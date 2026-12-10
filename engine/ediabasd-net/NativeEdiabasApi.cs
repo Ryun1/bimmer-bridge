@@ -65,6 +65,16 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     /// thread open in the window between that and the thread's return.
     internal Action? AfterJobForTests;
     List<Dictionary<string, EdiabasNet.ResultData>>? _results;
+
+    // What this request sent (S5): every closed cable's frames, gathered by DisposeLive; Init
+    // starts the request, End ends it. A request whose End never finished (its job did not
+    // stop) has no record that can be read.
+    readonly List<KlineSentFrame> _requestSent = [];
+    bool _requestLive;
+    bool _requestComplete = true;
+    bool _sentBegun;
+    bool _sentEnded;
+    SentRecord _lastSent = SentRecord.None;
     int _errorCode;
     string _errorText = "";
 
@@ -118,16 +128,44 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         EnsureIdle();
         DisposeLive();
         _screened.Clear();
+        _requestSent.Clear();
+        _requestLive = false;
+        _requestComplete = true;
+        _lastSent = SentRecord.None;
+        _sentBegun = true;
+        _sentEnded = false;
         return true;
     }
 
     /// Ends a request: the live instance and its port are closed (a refusal while the SGBD's
-    /// ENDE ran is latched).
+    /// ENDE ran is latched), and what the request sent is kept for <see cref="LastSent"/>.
     public void End()
     {
         EnsureIdle();
-        DisposeLive();
+        try
+        {
+            DisposeLive();
+        }
+        finally
+        {
+            _lastSent = SentRecord.Of(_requestLive, _requestComplete, _requestSent);
+            _sentEnded = true;
+        }
     }
+
+    /// Forgets the last request's record, before the next request reaches the job service:
+    /// a request the service refuses before Init sent nothing.
+    public void ForgetSent()
+    {
+        _sentBegun = false;
+        _sentEnded = false;
+        _lastSent = SentRecord.None;
+    }
+
+    /// What the request sent (S5): nothing when Init was not called since ForgetSent; not
+    /// complete when its End never finished (a job that did not stop still owns the session);
+    /// else every frame of every session of the request, ENDE's included.
+    public SentRecord LastSent => !_sentBegun ? SentRecord.None : !_sentEnded ? SentRecord.Unknown : _lastSent;
 
     public void Dispose()
     {
@@ -171,10 +209,49 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 }
                 finally
                 {
-                    _cable.Dispose();
-                    _cable = null;
+                    // The cable's frames are kept whatever its Dispose does; a Dispose that
+                    // throws may have left a session's frames uncopied, so the record is then
+                    // not complete (fail closed, as a stuck request).
+                    var disposed = false;
+                    try
+                    {
+                        _cable.Dispose();
+                        disposed = true;
+                    }
+                    finally
+                    {
+                        if (!disposed) _requestComplete = false;
+                        KeepSent(_cable);
+                        _cable = null;
+                    }
                 }
             }
+        }
+    }
+
+    /// The closed cable's frames, added to the request's (at most SentRecord.MaxFrames). Never
+    /// throws: frames that cannot be read make the record not complete.
+    void KeepSent(ILiveCable cable)
+    {
+        try
+        {
+            _requestLive |= cable.Opens > 0;
+            if (!cable.SentComplete) _requestComplete = false;
+            foreach (var frame in cable.Sent)
+            {
+                if (_requestSent.Count >= SentRecord.MaxFrames)
+                {
+                    _requestComplete = false;
+                    break;
+                }
+
+                _requestSent.Add(frame);
+            }
+        }
+        catch (Exception)
+        {
+            _requestLive = true;
+            _requestComplete = false;
         }
     }
 
@@ -190,7 +267,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
     void LatchIfRefused(ILiveCable cable, string? ecu, string? job)
     {
-        if (cable.Reason == KlineReason.GateRefused)
+        if (KlineTransport.Latches(cable.Reason))
         {
             _latch.Set(LatchInfo.From(cable.Refusal, ecu, job));
         }
@@ -483,7 +560,9 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     /// on a K+DCAN cable usually means the switch is not on K-line.
     internal static (int State, int Code, string Text) MapCableReason(int state, int code, string text, KlineReason reason)
     {
-        if (reason == KlineReason.GateRefused)
+        // A send libkline could not log or record wrote nothing and latched the cable: answered
+        // as a gate refusal is, with its own word (ediabasd/README.md D73).
+        if (KlineTransport.Latches(reason))
         {
             return (ApiState.Error, NativeErrorCodes.GateRefused, WithReason(text, reason));
         }
@@ -522,6 +601,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         KlineReason.NoDevice => "no_device",
         KlineReason.NotFtdi => "not_ftdi",
         KlineReason.GateRefused => "gate_refused",
+        KlineReason.NotRecorded => "not_recorded",
         KlineReason.ReplayMismatch => "replay_mismatch",
         _ => r.ToString().ToLowerInvariant(),
     };

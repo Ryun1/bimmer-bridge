@@ -12,6 +12,20 @@ namespace EdiabasLib.Native
     /// its whole length.
     public sealed record KlineRefusal(string What, string Reason, uint? Concept, string FrameHex, int FrameLength);
 
+    /// How a frame libkline logged went (kline.h, kline_sent_frame): written whole (on a replay,
+    /// matched), failed (the write failed, perhaps part-way; on a replay, mismatched), or
+    /// cancelled part-way.
+    public enum KlineSentStatus
+    {
+        Sent = 0,
+        Failed = 1,
+        Cancelled = 2,
+    }
+
+    /// One frame libkline logged as handed to the cable, before any byte was written: the
+    /// concept in force (null if none), the whole frame, and how the write went.
+    public sealed record KlineSentFrame(uint? Concept, byte[] Bytes, KlineSentStatus Status);
+
     /// The cable (or a replayed recording) behind one EdInterfaceObd. EdiabasLib opens it on
     /// the SGBD's xconnect and closes it on disconnect. Every failure keeps libkline's reason,
     /// because EdiabasLib reduces them all to IFH-0018 (connect) and IFH-0003 (send).
@@ -28,6 +42,7 @@ namespace EdiabasLib.Native
         uint[] _concept;
         volatile KlineReason _first = KlineReason.Ok;
         volatile bool _latched;
+        volatile KlineReason _latchedBy = KlineReason.GateRefused;
         volatile KlineRefusal _refusal;
         int _notified;
         static volatile string _lastOpenPath;
@@ -35,6 +50,13 @@ namespace EdiabasLib.Native
         volatile string _replayMismatch;
         volatile int _replayRemaining;
         volatile int _replayOpens;
+        volatile int _opens;
+        readonly System.Collections.Generic.List<KlineSentFrame> _sent = new();
+        volatile bool _sentOverflow;
+
+        /// The most frames Sent keeps (libkline's own cap for one handle); past it SentComplete
+        /// is false.
+        public const int MaxSentFrames = 4096;
 
         KlineTransport(string path, string recordDir, string replayPath, bool strict, int latencyMs)
         {
@@ -64,6 +86,29 @@ namespace EdiabasLib.Native
         /// Disconnect. A strict replay is one session; each open starts the recording again at
         /// its first event, so more than one open compares a later session with the first one's events.
         public int ReplayOpens => _replayOpens;
+
+        /// How many times Connect has opened the device or the recording (a session), kept
+        /// after Disconnect.
+        public int Opens => _opens;
+
+        /// Every frame libkline logged on this transport's sessions, in order: a session's are
+        /// copied when it is closed (Disconnect), so an open session's are not in yet. Kept
+        /// after Disconnect, across sessions, as ReplayMismatch is. A frame the gate refused, or
+        /// one libkline could not log, was never written and is not here.
+        public System.Collections.Generic.IReadOnlyList<KlineSentFrame> Sent
+        {
+            get
+            {
+                lock (_handleLock)
+                {
+                    return _sent.ToArray();
+                }
+            }
+        }
+
+        /// False when Sent does not hold every frame: more than MaxSentFrames, or one libkline
+        /// could not give back.
+        public bool SentComplete => !_sentOverflow;
 
         /// The replay's first mismatch as libkline words it (e.g. "event 1 (line): recorded
         /// 115200 8 none, asked 9600 8 even"); null when there is none. Kept after Disconnect,
@@ -105,6 +150,45 @@ namespace EdiabasLib.Native
             return System.Text.Encoding.UTF8.GetString(buf, 0, len);
         }
 
+        /// Copies the handle's sent log (kline_sent_count, kline_sent_frame) into Sent, before
+        /// the handle is closed. Called under _handleLock.
+        void KeepSent(IntPtr h)
+        {
+            var count = (ulong)KlineNative.kline_sent_count(h);
+            for (ulong i = 0; i < count; i++)
+            {
+                if (_sent.Count >= MaxSentFrames)
+                {
+                    _sentOverflow = true;
+                    return;
+                }
+
+                if (KlineNative.kline_sent_frame(h, (UIntPtr)i, null, UIntPtr.Zero, out var len, out _, out _, out _) != 0)
+                {
+                    _sentOverflow = true;
+                    return;
+                }
+
+                var bytes = new byte[(int)Math.Min((ulong)len, int.MaxValue)];
+                int rc;
+                uint concept;
+                int hasConcept;
+                int status;
+                fixed (byte* p = bytes)
+                {
+                    rc = KlineNative.kline_sent_frame(h, (UIntPtr)i, p, (UIntPtr)bytes.Length, out len, out concept, out hasConcept, out status);
+                }
+
+                if (rc != 0 || (ulong)len != (ulong)bytes.Length || status is < 0 or > 2)
+                {
+                    _sentOverflow = true;
+                    return;
+                }
+
+                _sent.Add(new KlineSentFrame(hasConcept != 0 ? concept : null, bytes, (KlineSentStatus)status));
+            }
+        }
+
         static int ReadRemaining(IntPtr h) => (int)Math.Min((ulong)KlineNative.kline_replay_remaining(h), int.MaxValue);
 
         /// The latency label ("1ms", "16ms", "unsupported") of the most recent device open in
@@ -120,21 +204,27 @@ namespace EdiabasLib.Native
         public bool IsOpen => _handle != IntPtr.Zero;
 
         /// The first failure since this transport was made or ClearReason last ran (receive
-        /// timeouts aside, which are routine), and GateRefused from the first refusal on,
-        /// whatever followed.
-        public KlineReason LastReason => _latched ? KlineReason.GateRefused : _first;
+        /// timeouts aside, which are routine), and from the first latch on what latched it,
+        /// whatever followed: GateRefused, or NotRecorded (a send libkline could not log or
+        /// record, which it did not write; ediabasd/README.md D73).
+        public KlineReason LastReason => _latched ? _latchedBy : _first;
 
-        /// Forgets the first failure, so the next job's LastReason is its own. A refusal stays
-        /// latched: LastReason is GateRefused and Refusal is kept. Not called from
+        /// Whether a reason latches the transport: a gate refusal, or a send libkline could not
+        /// log or record; after either nothing more is handed to libkline.
+        public static bool Latches(KlineReason r) => r is KlineReason.GateRefused or KlineReason.NotRecorded;
+
+        /// Forgets the first failure, so the next job's LastReason is its own. A latch stays:
+        /// LastReason is what latched and Refusal is kept. Not called from
         /// TransmitCancel(false), which EdiabasNet runs inside a job's INIT.
         public void ClearReason() => _first = KlineReason.Ok;
 
         /// What the gate refused first; null until this transport has latched. Kept after the
-        /// port closes.
+        /// port closes. A send libkline could not log or record is a send refused for
+        /// "not_recorded", with no concept and no frame.
         public KlineRefusal Refusal => _refusal;
 
-        /// Called once, the first time the gate refuses, with what it refused (null if libkline
-        /// could not say), on whichever thread met the refusal: the job's worker or EdiabasLib's
+        /// Called once, the first time the transport latches, with what was refused (null if
+        /// libkline could not say), on whichever thread met the refusal: the job's worker or EdiabasLib's
         /// comm thread. An exception from it is swallowed; the transport stays latched.
         public Action<KlineRefusal> OnRefused { get; set; }
 
@@ -169,10 +259,11 @@ namespace EdiabasLib.Native
         {
             var reason = (KlineReason)rc;
             if (reason == KlineReason.Ok) return true;
-            if (reason == KlineReason.GateRefused)
+            if (Latches(reason))
             {
+                if (!_latched) _latchedBy = reason;
                 _latched = true;
-                if (_refusal == null) _refusal = ReadRefusal();
+                if (_refusal == null) _refusal = reason == KlineReason.NotRecorded ? NotRecordedRefusal : ReadRefusal();
                 if (Interlocked.Exchange(ref _notified, 1) == 0)
                 {
                     try
@@ -188,6 +279,9 @@ namespace EdiabasLib.Native
             if (reason != KlineReason.Timeout && _first == KlineReason.Ok) _first = reason;
             return false;
         }
+
+        /// The latch for a send libkline could not log or record, as the Zig engine writes it.
+        static readonly KlineRefusal NotRecordedRefusal = new KlineRefusal("send", "not_recorded", null, "", 0);
 
         /// libkline's record of the refusal, read while the handle that latched is still open.
         KlineRefusal ReadRefusal()
@@ -255,6 +349,7 @@ namespace EdiabasLib.Native
             if (_replayPath == null) _lastOpenLatency = Marshal.PtrToStringUTF8(KlineNative.kline_latency(h));
             lock (_handleLock) _handle = h;
             _wasOpened = true;
+            _opens++;
             if (_replayPath != null) _replayOpens++;
             if (_concept != null && !Declare())
             {
@@ -270,9 +365,27 @@ namespace EdiabasLib.Native
             {
                 if (_handle != IntPtr.Zero)
                 {
-                    _replayMismatch ??= ReadMismatch(_handle);
-                    _replayRemaining = ReadRemaining(_handle);
-                    KlineNative.kline_close(_handle);
+                    // The sent log first, and the handle closed whatever throws: a log that
+                    // could not be copied makes SentComplete false (fail closed).
+                    try
+                    {
+                        try
+                        {
+                            KeepSent(_handle);
+                        }
+                        catch (Exception)
+                        {
+                            _sentOverflow = true;
+                        }
+
+                        _replayMismatch ??= ReadMismatch(_handle);
+                        _replayRemaining = ReadRemaining(_handle);
+                    }
+                    finally
+                    {
+                        KlineNative.kline_close(_handle);
+                        _handle = IntPtr.Zero;
+                    }
                 }
                 _handle = IntPtr.Zero;
             }

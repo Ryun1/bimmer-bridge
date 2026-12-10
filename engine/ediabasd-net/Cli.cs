@@ -176,9 +176,17 @@ public static class Cli
         var front = new Front(host, new AuditLog(config.AuditPath, auditOriginPrefix + "cli"));
         using var doc = JsonDocument.Parse(p.ToJsonString());
         var r = front.Handle(method, doc.RootElement);
-        output.WriteLine(r.Ok
-            ? JsonSerializer.Serialize(r.Result, r.Result?.GetType() ?? typeof(object), Pretty)
-            : JsonSerializer.Serialize(new ErrorBody(r.Error!), Pretty));
+        var body = r.Ok
+            ? JsonSerializer.SerializeToNode(r.Result, r.Result?.GetType() ?? typeof(object), Pretty)
+            : JsonSerializer.SerializeToNode(new ErrorBody(r.Error!), Pretty);
+        // A job's answer says what it sent (S5): sent after the result's keys or error.
+        if (r.Sent is { } sent)
+        {
+            if (body is not JsonObject o) throw new InvalidOperationException("a job's answer is not an object");
+            o["sent"] = JsonSerializer.SerializeToNode(sent, Pretty);
+        }
+
+        output.WriteLine(body!.ToJsonString(Pretty));
         output.Flush();
         if (host.Stuck)
         {

@@ -114,6 +114,10 @@ pub const Service = struct {
     /// EdiabasService._stuck: a job was still busy after its cancel and the grace. Nothing
     /// touches the runner again.
     is_stuck: bool = false,
+    /// What the last `runJob` or `runJobs` sent (S5, README D73), for the front to answer with:
+    /// the runner's record once the request began; nothing when it was refused before `begin`.
+    /// The frames are the runner's until its next `begin`.
+    last_sent: runner.SentRecord = .none,
 
     /// The constructor's clamps: the maximum at least 1, the default within 1 and the maximum.
     pub fn init(options: Options) Service {
@@ -140,19 +144,24 @@ pub const Service = struct {
     pub noinline fn runJob(self: *Service, arena: Allocator, body: request.JobBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
         audit.ecu = body.request.ecu;
         audit.job = body.request.job;
+        self.last_sent = .none;
         var session: Session = .init(self);
+        errdefer self.last_sent = session.sent();
         errdefer _ = session.dispose();
         const run = try self.runItem(&session, arena, body.request, self.effectiveTimeout(body.timeout_seconds));
         audit.ecu = run.ecu;
         audit.job = run.job;
         audit.rule = run.rule;
         const outcome: describe.Outcome(Value) = if (run.whole) |whole| .{ .failure = whole } else run.item;
-        return endWith(&session, arena, outcome);
+        const answer = try endWith(&session, arena, outcome);
+        self.last_sent = session.sent();
+        return answer;
     }
 
     /// RunJobs (:270): 1 to 20 items, run in one request; `{items, durationMs}`, or the
     /// failure of the whole request.
     pub fn runJobs(self: *Service, arena: Allocator, body: request.JobsBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
+        self.last_sent = .none;
         if (body.items.len < 1 or body.items.len > request.max_batch_items) {
             var details: std.json.ObjectMap = .empty;
             try details.put(arena, "parameter", .{ .string = "items" });
@@ -162,9 +171,12 @@ pub const Service = struct {
 
         const start = self.nowMs();
         var session: Session = .init(self);
+        errdefer self.last_sent = session.sent();
         errdefer _ = session.dispose();
         const outcome = try self.runBatch(&session, arena, body, audit, start);
-        return endWith(&session, arena, outcome);
+        const answer = try endWith(&session, arena, outcome);
+        self.last_sent = session.sent();
+        return answer;
     }
 
     /// RunBatch (:759): the items in order, `{items, durationMs}`, or the failure of the whole
@@ -440,6 +452,8 @@ const Session = struct {
     /// When the request arrived, for its budget.
     start_ms: i64,
     init_called: bool = false,
+    /// `begin` was called for this request (kept after `dispose`).
+    began: bool = false,
     init_failure: ?Failure = null,
     /// A job of this request was still busy after its cancel and the grace.
     poisoned: bool = false,
@@ -467,6 +481,7 @@ const Session = struct {
         }
         self.service.options.runner.begin();
         self.init_called = true;
+        self.began = true;
         return null;
     }
 
@@ -485,6 +500,16 @@ const Session = struct {
         if (!self.init_called or self.poisoned) return null;
         self.init_called = false;
         return self.service.options.runner.end();
+    }
+
+    /// What the request sent, once it ended (or went stuck): nothing when `begin` was never
+    /// called; not complete when a job never stopped (the request is poisoned, `end` was never
+    /// called, so the runner's record was never taken: a job that stops after the grace has
+    /// still written its frames on a session no one handed back); else the runner's record.
+    fn sent(self: *const Session) runner.SentRecord {
+        if (!self.began) return .none;
+        if (self.poisoned) return .stuck;
+        return self.service.options.runner.sent();
     }
 };
 
@@ -1424,4 +1449,31 @@ test "a group still at the car after its resolution is screened as the group's o
     try testing.expectEqual(1, scripted.begun);
     try testing.expectEqual(1, scripted.ended);
     try testing.expectEqual(0, scripted.ended_busy);
+}
+
+test "sent: a request poisoned by a job that did not stop answers not complete, whatever the runner's record says" {
+    // Task C2 review fix round 1: the runner's record is taken only at `end`, which a poisoned
+    // request never calls; a worker that publishes after the service's last busy read leaves
+    // the runner answering its `begin` record (nothing sent). The scripted runner is made to
+    // answer that, so only the poison can make the record.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+    defer fixed.deinit();
+    var b = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", "[\"E1\"]", 1, 60);
+    b.scripted.sent_override = .none;
+    var audit: Audit = .{};
+    _ = try b.service.runJob(a, .{ .request = .{ .ecu = "E1", .job = "IDENT" }, .timeout_seconds = 1 }, &audit);
+    try testing.expect(b.service.stuck());
+    try testing.expectEqual(0, b.scripted.ended);
+    try testing.expectEqual(runner.SentRecord.stuck, b.service.last_sent);
+
+    var c = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", "[\"E1\"]", 1, 60);
+    c.scripted.sent_override = .none;
+    var batch_audit: Audit = .{};
+    const items = [_]request.JobRequest{.{ .ecu = "E1", .job = "IDENT" }};
+    _ = try c.service.runJobs(a, .{ .items = &items, .timeout_seconds = 1 }, &batch_audit);
+    try testing.expect(c.service.stuck());
+    try testing.expectEqual(runner.SentRecord.stuck, c.service.last_sent);
 }

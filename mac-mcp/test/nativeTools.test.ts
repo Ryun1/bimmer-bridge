@@ -20,9 +20,11 @@ import { REPLAY_NOTICE, REPLAY_WARNING } from "../src/format.js";
 import type { KeepAwake } from "../src/keepAwake.js";
 import type { EnginePinCheck } from "../src/enginePin.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
+import { FINAL_CODES } from "../src/carLoop.js";
+import { TelegramRule } from "../src/telegramRule.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
 import { DESCRIBE_ENGINE_TIMEOUT_MS, NATIVE_INSTRUCTIONS, buildServer, createAppServer, type ServerParts } from "../src/server.js";
-import { agentErr, jobResult, phase2Health, startStubEngine, type StubEngine } from "./stubEngine.js";
+import { ALLOWED_FRAME, agentErr, allowedSent, jobResult, phase2Health, startStubEngine, type StubEngine } from "./stubEngine.js";
 
 const policy = PolicyGuard.load();
 /** This checkout's policy/telegrams.json, as createAppServer reads it. */
@@ -46,6 +48,7 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
     stateDir: STATE_DIR,
     stateDirFrom: "config",
     latchPath: join(STATE_DIR, "latch.json"),
+    sentLog: 1,
     ...o,
   };
 }
@@ -1472,7 +1475,7 @@ describe("createAppServer", () => {
       const a = await app(
         { EDIABAS_BACKEND: "native" },
         { ediabasdConfig: "/m2/e.json", dotnetRoot: "/opt/dotnet10", describeEnginePath: ZIG },
-        [{ answer: { ok: true, result: nativeHealth() } }, { answer: { ok: true, result: nativeHealth() } }, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE],
+        [{ answer: { ok: true, result: nativeHealth() } }, { answer: { ok: true, result: nativeHealth() } }, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]), sent: allowedSent(1) } }, NO_CODE],
         { describeScript: [{ answer: { ok: true, result: zigHealth() } }, { answer: { ok: true, result: describeList } }, { answer: { ok: true, result: zigHealth() } }] },
       );
       try {
@@ -1526,7 +1529,7 @@ describe("createAppServer", () => {
 
     it("a describe engine that exits at start fails ediabas_describe and ediabas_list_ecus, naming its path, and ediabas_job still runs", async () => {
       const health = { answer: { ok: true, result: nativeHealth() } };
-      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, health, health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE], {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, health, health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]), sent: allowedSent(1) } }, NO_CODE], {
         describeScript: [{ exit: 1 }, { exit: 1 }, { exit: 1 }],
       });
       try {
@@ -1588,7 +1591,7 @@ describe("createAppServer", () => {
       // that fake is starting (the client's timer starts at "spawn", and Node plus type stripping
       // took over 300 ms with the pre-push suites starting together).
       const health = { answer: { ok: true, result: nativeHealth() } };
-      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE], {
+      const a = await app({ EDIABAS_BACKEND: "native" }, { describeEnginePath: ZIG }, [health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]), sent: allowedSent(1) } }, NO_CODE], {
         describeScript: [{ hang: true }],
         describeEngineTimeoutMs: 300,
       });
@@ -1636,7 +1639,7 @@ describe("createAppServer", () => {
 
     it("with the key unset no second child is started", async () => {
       const health = { answer: { ok: true, result: nativeHealth() } };
-      const a = await app({ EDIABAS_BACKEND: "native" }, {}, [health, { answer: { ok: true, result: describeList } }, health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } }, NO_CODE, health], {
+      const a = await app({ EDIABAS_BACKEND: "native" }, {}, [health, { answer: { ok: true, result: describeList } }, health, NO_CODE, { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]), sent: allowedSent(1) } }, NO_CODE, health], {
         describeScript: [{ answer: { ok: true, result: zigHealth() } }],
       });
       try {
@@ -1731,7 +1734,7 @@ describe("createAppServer", () => {
     const a = await app(
       { EDIABAS_BACKEND: "native" },
       {},
-      [{ answer: { ok: true, result: nativeHealth() } }, NO_CODE, { answer: { ok: true, result: jobResult("N62_TUE", job, [{ STAT_X: 1 }]) } }, NO_CODE],
+      [{ answer: { ok: true, result: nativeHealth() } }, NO_CODE, { answer: { ok: true, result: jobResult("N62_TUE", job, [{ STAT_X: 1 }]), sent: allowedSent(1) } }, NO_CODE],
       { keepAwake },
     );
     try {
@@ -1751,7 +1754,7 @@ describe("createAppServer", () => {
     const a = await app({ EDIABAS_BACKEND: "native" }, {}, [
       { answer: { ok: true, result: nativeHealth() } },
       NO_CODE,
-      { answer: { ok: true, result: { items: [{ ok: false, result: null, error: { code: "ediabas_error", message: "EDIABAS reported error 13", details } }] } } },
+      { answer: { ok: true, result: { items: [{ ok: false, result: null, error: { code: "ediabas_error", message: "EDIABAS reported error 13", details } }] }, sent: allowedSent(1) } },
     ]);
     try {
       const r = await a.call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
@@ -1871,7 +1874,7 @@ describe("createAppServer", () => {
         const b = await app({ ...own, EDIABAS_AUDIT_LOG: join(dir, "audit.log") }, {}, [
           { answer: { ok: true, result: replayHealth() } },
           NO_CODE,
-          { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]) } },
+          { answer: { ok: true, result: jobResult("NVE_65", "IDENT", [{ STAT_X: 1 }]), sent: allowedSent(1) } },
           NO_CODE,
         ]);
         try {
@@ -2249,5 +2252,284 @@ describe("the Mac's latch at shutdown and between preflight and send (B4 review)
     expect(first.text).toMatch(/^\[frame_refused\]/);
     expect(second.text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: the engine's frame gate refused a telegram\. The Mac could not write the latch to /);
     expect(a.jobsSent()).toBe(1);
+  });
+});
+
+describe("the Mac's second check (C5): a frame its own rule refuses, or a job with no usable record, fails the call and latches", () => {
+  /** This test's folder; a test that needs a second engine with a state folder of its own calls fresh(). */
+  let dir: string;
+  const dirs: string[] = [];
+  const fresh = () => {
+    dir = mkdtempSync(join(tmpdir(), "native-sent-"));
+    dirs.push(dir);
+  };
+  beforeEach(fresh);
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  const IDENT = { ecu: "NVE_65", job: "IDENT" };
+  const UNLATCH = "/fake/ediabasd --config /m2/e.json unlatch";
+  const CLEAR = { concept: 271, hex: "83 12 F1 14 FF FF", status: "sent" };
+  const record = (...frames: unknown[]) => ({ live: true, complete: true, frames });
+
+  async function stubApp(health: Partial<NativeHealth> = {}) {
+    const engine = startStubEngine({}, health, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
+    const { config } = loadConfig({ EDIABAS_BACKEND: "native", EDIABAS_AUDIT_LOG: join(dir, "audit.log"), EDIABASD_PATH: "/fake/ediabasd" }, dir);
+    const server = createAppServer(
+      { ...config, ediabasdConfig: "/m2/e.json" },
+      {
+        execFile: async () => {
+          throw new Error("no commands in this test");
+        },
+        readFile: async () => "",
+        networkInterfaces: () => ({}) as never,
+        log: () => {},
+        spawnEdiabasd: engine.spawn,
+      },
+    );
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text?: string }[] };
+      return { ...r, text: r.content.map((c) => c.text ?? "").join("\n") };
+    };
+    const jobsSent = () => engine.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs").length;
+    const latch = () => JSON.parse(readFileSync(engine.latchPath, "utf8")) as Record<string, unknown>;
+    return { engine, call, jobsSent, latch };
+  }
+
+  /** The job answer the stub gives, with `sent` as given (undefined: no sent at all). */
+  const jobWith = (sent: unknown) => () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ ID_BMW_NR: "1234567", JOB_STATUS: "OKAY" }]), sent });
+
+  const unavailable = (why: string) =>
+    `[telegram_check_unavailable] The engine did not say what it sent for this request (${why}), so this Mac could not check it; its result is not shown. ` +
+    `The bridge has stopped: every job is refused until the owner runs "${UNLATCH}" in a terminal. Do not retry. Tell the user; only they can clear it. Do not run it yourself.`;
+
+  it("(1) a job whose record lists 83 12 F1 14 FF FF under 010F is telegram_not_allowed, its result not shown, latched mac_check; the next job is refused before it is sent", async () => {
+    const a = await stubApp();
+    a.engine.setResponders({ "POST /ediabas/job": jobWith(record(ALLOWED_FRAME, CLEAR)) });
+    const r = await a.call("ediabas_job", IDENT);
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe(
+      "[telegram_not_allowed] This Mac's own telegram check refused a frame the engine says it sent: 83 12 F1 14 FF FF under concept 010F (service). " +
+        "The job may have changed something on the car; its result is not shown. " +
+        `The bridge has stopped: every job is refused until the owner runs "${UNLATCH}" in a terminal. ` +
+        "Never retry, and do not look for another job, ECU or tool; tell the user exactly what was refused. Do not run it yourself.",
+    );
+    expect(r.text).not.toContain("1234567");
+    const latch = a.latch();
+    expect(latch).toEqual({ at: latch.at, ecu: "NVE_65", job: "IDENT", what: "mac_check", reason: "service", concept: "010F", frame: "83 12 F1 14 FF FF", frameLength: 6 });
+    expect(a.jobsSent()).toBe(1);
+
+    a.engine.setResponders({});
+    const again = await a.call("ediabas_job", IDENT);
+    expect(again.text).toBe(
+      `[frame_refused] The bridge is latched since ${String(latch.at)}: this Mac's own telegram check refused a frame the engine sent (83 12 F1 14 FF FF, concept 010F, service). ` +
+        `Every job is refused until the owner runs "${UNLATCH}" in a terminal. Nothing was sent. Do not retry. Tell the user; only they can clear it. bridge_health shows the latch. Do not run it yourself.`,
+    );
+    expect(a.jobsSent()).toBe(1);
+  });
+
+  it("(2) an ok live job whose whole record lists no frame returns its result and latches nothing: a job that only reads the cable writes none", async () => {
+    const a = await stubApp();
+    a.engine.setResponders({ "POST /ediabas/job": jobWith(record()) });
+    const r = await a.call("ediabas_job", IDENT);
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("1234567");
+    expect(existsSync(a.engine.latchPath)).toBe(false);
+    a.engine.setResponders({});
+    expect((await a.call("ediabas_job", IDENT)).isError).toBeFalsy();
+    expect(a.jobsSent()).toBe(2);
+  });
+
+  it("(2) ediabas_vehicle_status: the fixed request (UTILITY, TMODE) lists no frame, its four readings are shown, nothing latches, and the next call goes", async () => {
+    const a = await stubApp();
+    const fixed = ["STATUS_ZUENDUNG", "STATUS_UBATT", "LESE_SPANNUNG_KL30", "LESE_SPANNUNG_KL15"];
+    a.engine.setResponders({
+      "POST /ediabas/jobs": (q) => {
+        const items = (q.body as { items: { ecu: string; job: string }[] }).items;
+        expect(items.map((it) => it.job)).toEqual(fixed);
+        return {
+          status: 200,
+          body: { items: items.map((it) => ({ ok: true, result: jobResult(it.ecu, it.job, [{ STAT_WERT: 12.5 }]), error: null })), durationMs: 5 },
+          sent: record(),
+        };
+      },
+    });
+    const r = await a.call("ediabas_vehicle_status");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).not.toContain("telegram_check_unavailable");
+    expect(r.text).toMatch(/Ignition \(UTILITY STATUS_ZUENDUNG\): job status OKAY/);
+    expect(r.text).toMatch(/Cable supply \(UTILITY STATUS_UBATT; from the cable, not a battery reading\): job status OKAY/);
+    expect(r.text).toMatch(/Cable KL30 \(TMODE LESE_SPANNUNG_KL30; from the cable, not a battery reading\): job status OKAY/);
+    expect(r.text).toMatch(/Cable KL15 \(TMODE LESE_SPANNUNG_KL15\): job status OKAY/);
+    expect(existsSync(a.engine.latchPath)).toBe(false);
+    const again = await a.call("ediabas_vehicle_status");
+    expect(again.isError).toBeFalsy();
+    expect(again.text).not.toMatch(/frame_refused|latched/);
+    expect(a.jobsSent()).toBe(2);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a finding whose latch cannot be written says the Mac holds it in memory, in place of the unlatch command", async () => {
+    const a = await stubApp();
+    const state = a.engine.stateDir;
+    a.engine.setResponders({
+      "POST /ediabas/job": () => {
+        chmodSync(state, 0o500);
+        return jobWith(record(CLEAR))();
+      },
+    });
+    try {
+      const r = await a.call("ediabas_job", IDENT);
+      expect(r.text).toContain(
+        "its result is not shown. The bridge has stopped. The Mac could not write the latch to " +
+          `${a.engine.latchPath} (EACCES), so it holds it until the MCP server restarts (restart Claude); the user should check that folder first. Never retry,`,
+      );
+      expect(r.text).not.toContain("unlatch");
+      expect(existsSync(a.engine.latchPath)).toBe(false);
+    } finally {
+      chmodSync(state, 0o700);
+    }
+    a.engine.setResponders({});
+    expect((await a.call("ediabas_job", IDENT)).text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: this Mac's own telegram check refused a frame the engine sent \(83 12 F1 14 FF FF, concept 010F, service\)\. The Mac could not write/);
+    expect(a.jobsSent()).toBe(1);
+  });
+
+  it("(3) a job answer with no sent is telegram_check_unavailable, and latched", async () => {
+    const a = await stubApp();
+    a.engine.setResponders({ "POST /ediabas/job": jobWith(undefined) });
+    expect((await a.call("ediabas_job", IDENT)).text).toBe(unavailable("no record in its answer"));
+    expect(a.latch()).toMatchObject({ what: "mac", reason: "no_record" });
+  });
+
+  it("an incomplete record, or one that cannot be read, is telegram_check_unavailable", async () => {
+    const a = await stubApp();
+    a.engine.setResponders({ "POST /ediabas/job": jobWith({ live: true, complete: false, frames: [] }) });
+    expect((await a.call("ediabas_job", IDENT)).text).toBe(unavailable("the record is incomplete"));
+    fresh();
+    const b = await stubApp();
+    b.engine.setResponders({ "POST /ediabas/job": jobWith(record({ ...ALLOWED_FRAME, hex: "82 12 G1" })) });
+    expect((await b.call("ediabas_job", IDENT)).text).toBe(unavailable("the record cannot be read: frame 0 is not spaced hex bytes"));
+  });
+
+  it("(4) a jobs batch whose third item's frame is refused fails as a whole: no item's result is shown", async () => {
+    const a = await stubApp();
+    a.engine.setResponders({
+      "POST /ediabas/jobs": (q) => {
+        const items = (q.body as { items: { ecu: string; job: string }[] }).items;
+        return {
+          status: 200,
+          body: { items: items.map((it) => ({ ok: true, result: jobResult(it.ecu, it.job, [{ STAT_WERT: 77.7 }]), error: null })), durationMs: 5 },
+          sent: record(ALLOWED_FRAME, ALLOWED_FRAME, CLEAR),
+        };
+      },
+    });
+    const items = [IDENT, { ecu: "NVE_65", job: "STATUS_A" }, { ecu: "NVE_65", job: "STATUS_B" }];
+    const r = await a.call("ediabas_jobs", { jobs: items });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[telegram_not_allowed\] This Mac's own telegram check refused a frame the engine says it sent: 83 12 F1 14 FF FF under concept 010F \(service\)\./);
+    expect(r.text).not.toContain("77.7");
+    expect(a.latch()).toMatchObject({ ecu: null, job: null, what: "mac_check", reason: "service", concept: "010F" });
+  });
+
+  it("a jobs answer that has only per-item records, none at its top level, is no_record: the items' records are never read", async () => {
+    const a = await stubApp();
+    a.engine.setResponders({
+      "POST /ediabas/jobs": (q) => {
+        const items = (q.body as { items: { ecu: string; job: string }[] }).items;
+        return {
+          status: 200,
+          body: { items: items.map((it) => ({ ok: true, result: jobResult(it.ecu, it.job, [{ STAT_WERT: 77.7 }]), error: null, sent: allowedSent(1) })), durationMs: 5 },
+          sent: undefined,
+        };
+      },
+    });
+    const r = await a.call("ediabas_jobs", { jobs: [IDENT, { ecu: "NVE_65", job: "STATUS_A" }] });
+    expect(r.text).toBe(unavailable("no record in its answer"));
+    expect(r.text).not.toContain("77.7");
+    expect(a.latch()).toMatchObject({ what: "mac", reason: "no_record", ecu: null, job: null });
+  });
+
+  it("a live jobs answer whose whole record lists no frame is no finding, whether every item failed or one answered", async () => {
+    const batch = (failAll: boolean) => (q: { body: unknown }) => {
+      const items = (q.body as { items: { ecu: string; job: string }[] }).items;
+      return {
+        status: 200,
+        body: {
+          items: items.map((it, i) =>
+            failAll || i === 0
+              ? { ok: false, result: null, error: { code: "ediabas_error", message: "failed", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } } }
+              : { ok: true, result: jobResult(it.ecu, it.job, [{ STAT_WERT: 1 }]), error: null },
+          ),
+          durationMs: 5,
+        },
+        sent: record(),
+      };
+    };
+    const items = [IDENT, { ecu: "NVE_65", job: "STATUS_A" }];
+    const failed = await stubApp();
+    failed.engine.setResponders({ "POST /ediabas/jobs": batch(true) });
+    const f = await failed.call("ediabas_jobs", { jobs: items });
+    expect(f.text).not.toMatch(/^\[telegram_check_unavailable\]/);
+    expect(f.text).toContain("IFH-0009");
+    expect(existsSync(failed.engine.latchPath)).toBe(false);
+
+    fresh();
+    const one = await stubApp();
+    one.engine.setResponders({ "POST /ediabas/jobs": batch(false) });
+    const o = await one.call("ediabas_jobs", { jobs: items });
+    expect(o.isError).toBeFalsy();
+    expect(o.text).toContain("1 of 2 ran.");
+    expect(existsSync(one.engine.latchPath)).toBe(false);
+  });
+
+  it("an engine error with a refused frame in its record is telegram_not_allowed, and the latch is the Mac's check's (P13)", async () => {
+    const a = await stubApp();
+    a.engine.setResponders({ "POST /ediabas/job": () => ({ ...agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false }), sent: record(CLEAR) }) });
+    expect((await a.call("ediabas_job", IDENT)).text).toMatch(/^\[telegram_not_allowed\] /);
+    expect(a.latch()).toMatchObject({ what: "mac_check", reason: "service" });
+  });
+
+  it("(5) an engine whose health lacks sentLog: 1 is config_error, and nothing is sent", async () => {
+    const a = await stubApp({ sentLog: undefined });
+    const r = await a.call("ediabas_job", IDENT);
+    expect(r.text).toBe(
+      "[config_error] This engine (ediabasd-zig 0.1.0) does not report what it sends, so this Mac cannot check it. Nothing was sent. " +
+        "Tell the user to update the engine (dev/update-mac.sh) and restart Claude.",
+    );
+    expect(a.jobsSent()).toBe(0);
+    expect((await a.call("ediabas_list_ecus")).isError).toBeFalsy();
+  });
+
+  it("(5) a replay build without sentLog is refused too (P23), and so is a sentLog other than 1", async () => {
+    for (const h of [nativeHealth({ sentLog: undefined }, { state: "replay" }), nativeHealth({ sentLog: 2 })]) {
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, nativeHealth: async () => h });
+      expect((await call("ediabas_job", IDENT)).text).toMatch(/^\[config_error\] This engine \(ediabasd-net 0\.1\.0\) does not report what it sends/);
+      expect(backend.jobs).toEqual([]);
+    }
+  });
+
+  it("(6) the sweep and every car loop stop for good on both codes", () => {
+    expect(FINAL_CODES.has("telegram_not_allowed")).toBe(true);
+    expect(FINAL_CODES.has("telegram_check_unavailable")).toBe(true);
+  });
+
+  it("T13: a telegram rule that did not load refuses every car tool before sending (telegram_check_unavailable), with no latch", async () => {
+    const backend = new StubBackend();
+    const rule = TelegramRule.load(join(dir, "missing-telegrams.json"));
+    expect(rule.loadError).not.toBeNull();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth(), telegramRule: rule });
+    const r = await call("ediabas_job", IDENT);
+    expect(r.text).toMatch(
+      /^\[telegram_check_unavailable\] This Mac's own telegram rule \(policy\/telegrams\.json\) did not load \(.+\), so it could not check what the engine sends\. Nothing was sent\. /,
+    );
+    expect((await call("ediabas_read_faults", { ecus: ["NVE_65"] })).text).toMatch(/^\[telegram_check_unavailable\] /);
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+    expect(existsSync(join(STATE_DIR, "latch.json"))).toBe(false);
   });
 });

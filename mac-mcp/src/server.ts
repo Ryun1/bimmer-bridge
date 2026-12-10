@@ -12,7 +12,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion, olderSide } from "./versions.js";
-import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, cleanText, configError, describePolicyMismatch, enginePolicyMismatch, errorText, gateMismatch, invalidArguments, policyMismatch, toBridgeError } from "./errors.js";
+import { BridgeError, DESCRIBE_ENGINE_UNAVAILABLE_HINT, cleanText, configError, describePolicyMismatch, enginePolicyMismatch, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, policyMismatch, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -33,17 +33,18 @@ import { SWEEP_WORDS, type LoopWords } from "./carLoop.js";
 import { decide, isResumable, SweepStore } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
 import { type DescribeEngineStatus, REPLAY_NOTICE, describeApprovalsWarning, enginePinLine, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
-import { NativeClient, gateMatches, type NativeHealth, type SpawnFn } from "./nativeClient.js";
+import { NativeClient, gateMatches, type NativeClientOptions, type NativeHealth, type SpawnFn } from "./nativeClient.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { SplitBackend } from "./splitBackend.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, nativeHealthStamp, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig, type StampHealth } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
+import { judgeSent, type SentFinding } from "./sentCheck.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
-import { MacLatch, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence } from "./macLatch.js";
+import { MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence } from "./macLatch.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { TokenProvider } from "./token.js";
 import type { DiscoverySources } from "./vmAddress.js";
@@ -299,6 +300,37 @@ function engineBeforeStateDir(engine: string, version: string, stateDir: string 
   );
 }
 
+/** S3's `{why}` for a record the second check could not use. */
+function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
+  switch (f.kind) {
+    case "no_record":
+      return "no record in its answer";
+    case "incomplete":
+      return "the record is incomplete";
+    case "unreadable":
+      return `the record cannot be read: ${f.detail}`;
+  }
+}
+
+/**
+ * The job engine's checkSent (C5): the Mac's own rule judges what the engine says it sent, for
+ * every job or jobs answer, ok or not. A finding latches (S2) before it is returned, so nothing
+ * more is written to the engine.
+ */
+function sentChecker(rule: TelegramRule, macLatch: MacLatch, unlatch: string): NonNullable<NativeClientOptions["checkSent"]> {
+  return (a) => {
+    const f = judgeSent(rule, a.sent);
+    if (f === null) return null;
+    if (f.kind === "refused") {
+      macLatch.set({ what: "mac_check", reason: f.reason, ecu: a.ecu, job: a.job, concept: f.concept, frame: f.frame });
+      const more = f.frame.length > 64 ? ` … (${f.frame.length} bytes)` : "";
+      return sentFrameRefused(`${latchFrame(f.frame)}${more}`, latchConcept(f.concept) ?? "none", f.reason, bridgeStoppedSentence(macLatch, unlatch));
+    }
+    macLatch.set({ what: "mac", reason: "no_record", ecu: a.ecu, job: a.job });
+    return sentRecordUnusable(unusableWhy(f), bridgeStoppedSentence(macLatch, unlatch));
+  };
+}
+
 // Argument shapes. Names are only length-limited here: the job policy decides, so that a bad
 // name gets the policy's refusal and an audit line.
 const Name = z.string().max(256);
@@ -380,7 +412,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const stamp = preflightStamp(lastHealth);
     if (jobPreflight?.stamp === stamp) return jobPreflight.p;
     telegramRule ??= TelegramRule.load();
-    if (telegramRule.loadError !== null) parts.log(`warning: the pre-flight's telegram rule did not load (${telegramRule.loadError}); every job is sent unchecked.`);
+    if (telegramRule.loadError !== null) parts.log(`warning: the pre-flight's telegram rule did not load (${telegramRule.loadError}); ${native ? "every car tool is refused" : "every job is sent unchecked"}.`);
     const { preflight: p } = createPreflight({ client: ediabas, snapshots: parts.snapshots, rule: telegramRule, dataDir: parts.dataDir, health: lastHealth, log: parts.log });
     jobPreflight = { stamp, p };
     return p;
@@ -443,6 +475,10 @@ export function buildServer(parts: ServerParts): McpServer {
         if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", parts.engineConfigPath));
         const noLatch = noPersistentLatchRefusal(h.latchPath, parts.engineConfigPath);
         if (noLatch !== null) throw configError(noLatch);
+        // The Mac's second check (C5) needs the engine's record of what it sent, and its own rule.
+        if (h.sentLog !== 1) throw engineWithoutSentLog(h.engine, h.version);
+        telegramRule ??= TelegramRule.load();
+        if (telegramRule.loadError !== null) throw telegramRuleUnavailable(telegramRule.loadError);
       }
       // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
       lastHealth = nativeHealthStamp(h, macTelegrams);
@@ -1622,6 +1658,8 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
       : `${shellQuote(config.ediabasdPath)} unlatch`;
     const macLatch = new MacLatch({ now: deps.now ?? Date.now, log });
+    // One rule for the pre-flight and the second check of what the engine sent.
+    const telegramRule = TelegramRule.load();
     const enginePin = deps.enginePin ?? ((binary: string) => checkEnginePin(binary));
     const verify = (binary: string) => () => {
       const r = enginePin(binary);
@@ -1636,6 +1674,8 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       onLatch: (e) => macLatch.set(e),
       latchedHint: () => requestLostLatchedSentence(macLatch, unlatchCommand),
       latched: () => latchedRefusal(null, macLatch, unlatchCommand),
+      checkSent: sentChecker(telegramRule, macLatch, unlatchCommand),
+      checkStopped: () => bridgeStoppedSentence(macLatch, unlatchCommand),
       verifyBinary: verify(config.ediabasdPath),
       log,
     });
@@ -1662,6 +1702,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
       describeHealth: describeEngine ? () => describeEngine.health() : undefined,
       unlatchCommand,
       macLatch,
+      telegramRule,
       enginePinLine: () => enginePinLine(config.ediabasdPath, enginePin(config.ediabasdPath)),
       engineConfigPath: config.ediabasdConfig,
       backendError: config.backendError,

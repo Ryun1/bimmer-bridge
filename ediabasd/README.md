@@ -991,3 +991,39 @@ The job service (plan 5) adds these:
   would last only as long as the Mac server, and a terminal run of the engine would use the cable.
   Kept wrongly: the engines' latch file has a second writer, so a Mac bug could latch the bridge
   until the owner runs `ediabasd unlatch`.
+- D73 (proposed, to be confirmed by Ryan; sweep item 4, safety): every `job` and `jobs` answer
+  carries `sent` (docs/api.md, "`ediabasd` stdio"), and `health` gives `"sentLog": 1`. It holds
+  every frame libkline logged as handed to the cable during the request (its in-memory sent
+  log, kline/src/session.zig), for every session of the request in order (a reconnect within a
+  job included), the screen's live resolution and `ENDE` included, each with its concept, its
+  spaced hex and whether it was written whole. `Obd.disconnect` (`src/link/obd.zig`) copies a
+  session's log before handing it back; the engine runner closes the request's Live at its end
+  and copies the frames into the request's memory (`EngineRunner.sent`, `SentRecord`); the job
+  service keeps the runner's record for the front (`Service.last_sent`). A request that went
+  stuck answers `complete: false` with no frames (its job still owns the session); a request
+  the front or the service refused before `begin`, or that ran no live job, answers
+  `live: false`. Each request opens its own sessions and closes them at its end, so libkline's
+  per-session caps (4096 frames, 1 MiB) never add up across requests; at most 4096 frames are
+  listed per request, past which `complete` is false. A send libkline could not log or record
+  (`not_recorded`, kline/README.md) wrote nothing: the link latches on it as on a gate
+  refusal (nothing more is sent through that Live, `lastReason` is `not_recorded`), the job and
+  the request answer `frame_refused` (errorCode 9005, "(libkline: not_recorded)"), and the latch
+  file says `what` `send`, `reason` `not_recorded`, with no frame. The Mac checks the frames
+  against its own telegram rule (PR C task 5). Held by the tests named "sent:" (`engine_runner.zig`,
+  `stdio.zig`), "stdio: a job on the replay cable" (`testing/job_cases.zig`) and "a send libkline
+  cannot log (not_recorded)" (`link/obd.zig`). The .NET reference gives the same `sent` (from
+  libkline's log through `kline_sent_count`/`kline_sent_frame`, `KlineTransport.Sent`,
+  `NativeEdiabasApi.LastSent`), so `stdio-cases.json` and `job-cases.json` hold it and both
+  engines are held to it whole, `health`'s `sentLog` included, as the replay build's `job` test
+  is; the replay build's `job` prints `sent` after the result's keys or `error`. The .NET
+  reference latches on `not_recorded` the same way (`KlineTransport.LastReason` is
+  `NotRecorded`, `Refusal` a send refused for `not_recorded` with no frame, nothing more reaches
+  libkline; `NativeEdiabasApi` answers 9005 "(libkline: not_recorded)" and latches it). No
+  golden case drives it: a replay whose `recordDir` cannot be written fails its open instead
+  (kline/src/session.zig, `openReplayOpts`), and the 4096-frame cap needs a job that sends 4097
+  frames, which no fixture does; each engine's own tests hold it (Zig: "sent: a send libkline
+  cannot log"; .NET: `SendPastTheSentLogsCap_IsNotRecorded_AndNothingIsSent`,
+  `ASendLibklineCannotRecord_FailsTheJobAsFrameRefused_LatchesItsOwnReason_AndNothingMoreIsSent`).
+  The cost if rejected: the Mac
+  cannot check what the engine sent, so a frame the engine's own gate wrongly let through goes
+  unseen. Kept wrongly: each answer grows by up to 4096 frames.

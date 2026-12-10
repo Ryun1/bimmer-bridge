@@ -27,9 +27,44 @@ export function sendingCode(bytes: number[]): string {
   return Buffer.from([...move, 0x2a, 0x11, 0x21, 0x1d, 0x1d, 0x00]).toString("base64");
 }
 
+/**
+ * `sent`: for a job or jobs request, the answer's top-level `sent` (S5) in place of the default
+ * (allowedSent for an answer, a request that never opened the cable for an error); present but
+ * undefined, the answer has none.
+ */
 export type Reply =
-  | { status: number; body: unknown; headers?: Record<string, string> }
-  | { status: number; raw: Buffer; headers: Record<string, string> };
+  | { status: number; body: unknown; headers?: Record<string, string>; sent?: unknown }
+  | { status: number; raw: Buffer; headers: Record<string, string>; sent?: unknown };
+
+/** An allowed $1A frame under BMW-FAST (0x010F), as a real engine lists it. */
+export const ALLOWED_FRAME = { concept: 0x010f, hex: "82 12 F1 1A 80", status: "sent" } as const;
+
+/** A whole record of a live request that sent `n` allowed frames. */
+export function allowedSent(n: number): { live: boolean; complete: boolean; frames: { concept: number; hex: string; status: string }[] } {
+  return { live: true, complete: true, frames: Array.from({ length: n }, () => ({ ...ALLOWED_FRAME })) };
+}
+
+/**
+ * SGBDs whose jobs read the cable's own lines (ignition, KL30 and KL15 from DSR) and write no
+ * frame, as on a real engine: such a job opens the cable, so its request is live, and lists none.
+ */
+const CABLE_ONLY_SGBDS = new Set(["UTILITY", "TMODE"]);
+
+function sendsFrame(item: unknown): boolean {
+  const ecu = (item as { ecu?: unknown } | null)?.ecu;
+  return !(typeof ecu === "string" && CABLE_ONLY_SGBDS.has(ecu.toUpperCase()));
+}
+
+/**
+ * What the engine says it sent for a job or jobs request, by default: one allowed frame per job
+ * when it answered, none for a job that only reads the cable (so a request of only those is live
+ * with no frame, as ediabas_vehicle_status's fixed readings are), and none when it refused.
+ */
+function defaultSent(method: string, params: Record<string, unknown>, ok: boolean): unknown {
+  if (!ok) return { live: false, complete: true, frames: [] };
+  const items = method === "jobs" && Array.isArray(params.items) ? params.items : [params];
+  return allowedSent(items.filter(sendsFrame).length);
+}
 
 export type Responder = (r: StubRequest) => Reply;
 
@@ -327,6 +362,7 @@ function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHeal
     stateDir,
     stateDirFrom: "config",
     latchPath: join(stateDir, "latch.json"),
+    sentLog: 1,
     ...health,
   };
   for (const k of ["version", "policyVersion", "policySha256", "approvals"] as const) {
@@ -412,12 +448,17 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
         if (!responder) return write({ id, ok: false, error: { code: "not_found", message: "No such path." } });
         const reply = responder(request);
         const replyBody = "body" in reply ? reply.body : null;
-        if (reply.status < 400) {
+        const ok = reply.status < 400;
+        // S5: every job and jobs answer, ok or not, carries what the engine sent.
+        const runsJob = method === "job" || method === "jobs";
+        const sent = runsJob ? ("sent" in reply ? reply.sent : defaultSent(method, params ?? {}, ok)) : undefined;
+        const withSent = sent === undefined ? {} : { sent };
+        if (ok) {
           if (method === "describeFile" && o.ecuFolder !== undefined) placeSgbd(o.ecuFolder, replyBody);
           const result = method === "health" ? engineHealth((replyBody ?? {}) as Record<string, unknown>, health, ecuPath, stateDir) : replyBody;
-          return write({ id, ok: true, result });
+          return write({ id, ok: true, result, ...withSent });
         }
-        write({ id, ok: false, error: (replyBody as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` } });
+        write({ id, ok: false, error: (replyBody as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` }, ...withSent });
       });
     });
     setImmediate(() => proc.emit("spawn"));

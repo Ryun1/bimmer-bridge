@@ -430,7 +430,7 @@ fn runCase(a: Allocator, c: Case) !Outcome {
         const raw: ?[]const u8 = if (params) |p| try std.json.Stringify.valueAlloc(a, p, .{}) else null;
         const r = try front.handle(a, method, params, raw);
         var answer: std.json.ObjectMap = .empty;
-        switch (r) {
+        switch (r.body) {
             .ok => |v| {
                 try answer.put(a, "ok", .{ .bool = true });
                 try answer.put(a, "result", v);
@@ -440,11 +440,16 @@ fn runCase(a: Allocator, c: Case) !Outcome {
                 try answer.put(a, "error", try stdio.errorValue(a, f));
             },
         }
+        // The answer as stdio writes it: every job and jobs answer ends with what it sent (S5),
+        // compared with the reference's like the rest; no other method's answer has one.
+        if (std.mem.eql(u8, method, "job") or std.mem.eql(u8, method, "jobs")) {
+            try answer.put(a, "sent", r.sent orelse return error.NoSentRecord);
+        } else if (r.sent != null) return error.SentOnAnotherMethod;
         var value: Value = .{ .object = answer };
         // Through text and back: the answer as a client reads it.
         value = try std.json.parseFromSliceLeaky(Value, a, try std.json.Stringify.valueAlloc(a, value, .{}), .{});
         withoutDurations(&value);
-        if (std.mem.eql(u8, method, "health") and r == .ok) redact(&value.object.getPtr("result").?.object);
+        if (std.mem.eql(u8, method, "health") and r.body == .ok) redact(&value.object.getPtr("result").?.object);
         try responses.append(value);
         if (front.stuck()) break;
     }
@@ -909,6 +914,116 @@ test "stdio: a stuck job whose cable refused a write frame leaves the latch set 
     var ra: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ra.deinit();
     const r = try fresh.handle(ra.allocator(), "job", null, "{\"ecu\": \"FIX_STUCK\", \"job\": \"STATUS_HAENGT\"}");
-    try testing.expectEqualStrings("frame_refused", r.failure.code);
+    try testing.expectEqualStrings("frame_refused", r.body.failure.code);
     try testing.expectEqual(0, fresh_cab.lives);
+}
+
+// ---- what a request sent, through stdio (S5, README D73) ----------------------------------
+
+/// The 'cable: answered' case's job sent through `stdio.run`, on a cable over `recording` (in
+/// place of the case's own when given): the answer line, parsed.
+fn stdioAnswered(a: Allocator, recording_override: ?[]const Value) !struct { line: Value, recording: []const Value } {
+    const io = testing.io;
+    const c = for (try parseCases(a)) |x| {
+        if (std.mem.eql(u8, x.name, "cable: answered")) break x;
+    } else return error.NoSuchCase;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var cfg_obj: std.json.ObjectMap = .empty;
+    try cfg_obj.put(a, "ecuPath", .{ .string = options.fixtures_ecu });
+    var it = c.given.object.get("config").?.object.iterator();
+    while (it.next()) |kv| try cfg_obj.put(a, kv.key_ptr.*, kv.value_ptr.*);
+    const config_path = try std.fs.path.join(a, &.{ root, "config.json" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = config_path, .data = try std.json.Stringify.valueAlloc(a, Value{ .object = cfg_obj }, .{}) });
+    const env: config.Env = .{ .home = root, .xdg_state_home = try std.fs.path.join(a, &.{ root, "state" }) };
+    const cfg = switch (try config.load(io, a, config_path, env)) {
+        .ok => |x| x,
+        .errors => return error.ConfigError,
+    };
+    try std.Io.Dir.cwd().createDirPath(io, cfg.state_dir);
+    const recording = recording_override orelse c.given.object.get("recordings").?.array.items[0].array.items;
+    const replays = try a.alloc(replay.Replay, 1);
+    replays[0] = .init(testing.allocator, io, try link_cases.writeRecording(a, io, tmp.dir, "00.jsonl", recording), .{ .strict = false });
+    defer replays[0].deinit();
+    var cab: CaseCable = .{ .replays = replays, .holders = .null };
+    var engine_clock: EngineClock = .{};
+    var log: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer log.deinit();
+    var front = try front_mod.Front.init(io, testing.allocator, cfg, env, "zig-stdio", .{ .cable = cab.cable(), .engine_clock = engine_clock.clk() });
+    defer front.deinit();
+    front.logTo(&log.writer);
+    front.jobs.engine.?.max_steps = max_steps;
+
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"FIX_JOB\", \"job\": \"STATUS_LESEN_TEL\"}}\n");
+    var out: std.Io.Writer.Allocating = .init(a);
+    try testing.expectEqual(0, try stdio.run(testing.allocator, &front, &in, &out.writer));
+    return .{ .line = try std.json.parseFromSliceLeaky(Value, a, out.written(), .{}), .recording = recording };
+}
+
+/// A recording's hex as `sent` writes it: spaced pairs.
+fn spacedHex(a: Allocator, hex: []const u8) ![]const u8 {
+    var spaced: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i + 1 < hex.len) : (i += 2) {
+        if (i > 0) try spaced.append(a, ' ');
+        try spaced.appendSlice(a, hex[i .. i + 2]);
+    }
+    return spaced.items;
+}
+
+test "stdio: a job on the replay cable ('cable: answered') answers id, ok, result and sent, with the recording's send" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try stdioAnswered(a, null);
+    const line = got.line;
+    try expectKeys(&.{ "id", "ok", "result", "sent" }, line);
+    try testing.expect(line.object.get("ok").?.bool);
+    const sent = line.object.get("sent").?;
+    try expectKeys(&.{ "live", "complete", "frames" }, sent);
+    try testing.expect(sent.object.get("live").?.bool);
+    try testing.expect(sent.object.get("complete").?.bool);
+    const frames = sent.object.get("frames").?.array.items;
+    try testing.expect(frames.len >= 1);
+    try expectKeys(&.{ "concept", "hex", "status" }, frames[0]);
+    // The recording's first send, spaced upper-case.
+    var first_send: ?[]const u8 = null;
+    for (got.recording) |e| if (std.mem.eql(u8, e.object.get("op").?.string, "send")) {
+        first_send = e.object.get("hex").?.string;
+        break;
+    };
+    try testing.expectEqualStrings(try spacedHex(a, first_send orelse return error.NoSend), frames[0].object.get("hex").?.string);
+    try testing.expectEqualStrings("sent", frames[0].object.get("status").?.string);
+    try testing.expect(frames[0].object.get("concept").? == .integer);
+}
+
+test "stdio: a frame libkline logged as failed (the recording mismatches the send) is in sent with status failed" {
+    // Task C2 review fix round 1 (the controller's ruling): libkline's own log, not the engine's
+    // intended request. The case's recording with its send changed: the job's frame mismatches,
+    // libkline logs it as failed, and the job's answer lists it so, with the bytes the job sent.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const asked = try stdioAnswered(a, null);
+    const sent_hex = asked.line.object.get("sent").?.object.get("frames").?.array.items[0].object.get("hex").?.string;
+    const changed = try std.json.parseFromSliceLeaky(Value, a,
+        \\[{"op": "open", "v": 2}, {"op": "send", "hex": "8212F11A8020"}, {"op": "recv", "hex": "8212F11A8020"}, {"op": "recv", "hex": "82F1125A805F"}]
+    , .{});
+    const got = try stdioAnswered(a, changed.array.items);
+    try expectKeys(&.{ "id", "ok", "error", "sent" }, got.line);
+    const sent = got.line.object.get("sent").?;
+    try testing.expect(sent.object.get("live").?.bool);
+    try testing.expect(sent.object.get("complete").?.bool);
+    const frames = sent.object.get("frames").?.array.items;
+    try testing.expect(frames.len >= 1);
+    try testing.expectEqualStrings(sent_hex, frames[0].object.get("hex").?.string);
+    try testing.expect(!std.mem.eql(u8, try spacedHex(a, "8212F11A8020"), frames[0].object.get("hex").?.string));
+    try testing.expectEqualStrings("failed", frames[0].object.get("status").?.string);
+}
+
+fn expectKeys(want: []const []const u8, v: Value) !void {
+    const keys = v.object.keys();
+    try testing.expectEqual(want.len, keys.len);
+    for (want, keys) |w, k| try testing.expectEqualStrings(w, k);
 }

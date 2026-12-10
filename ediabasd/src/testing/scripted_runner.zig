@@ -105,6 +105,9 @@ pub const Scripted = struct {
     /// False: a resolution stores no variant, and `file` keeps answering `at_car`.
     stores_variant: bool = true,
     current: ?Running = null,
+    /// For the service's sent tests: what `sent` answers whatever the job's state (null: as
+    /// below).
+    sent_override: ?seam.SentRecord = null,
 
     started: std.ArrayList([]const u8) = .empty,
     started_with: std.ArrayList(Args) = .empty,
@@ -200,6 +203,7 @@ pub const Scripted = struct {
         .sets = sets,
         .refused = refused,
         .end = end,
+        .sent = sent,
     };
 
     fn of(ctx: *anyopaque) *Scripted {
@@ -220,6 +224,15 @@ pub const Scripted = struct {
             if (stateAt(r, self.fixed.mono_ms) == .busy) self.ended_busy += 1;
         }
         return self.end_refusal;
+    }
+
+    /// No cable: nothing is sent, unless a job is still busy (a stuck request), whose record
+    /// cannot be read. Not counted in `calls`: it is a read of the answer, not an EDIABAS call.
+    fn sent(ctx: *anyopaque) seam.SentRecord {
+        const self = of(ctx);
+        if (self.sent_override) |r| return r;
+        if (self.current) |r| if (stateAt(r, self.fixed.mono_ms) == .busy) return .stuck;
+        return .none;
     }
 
     /// A group not resolved yet is at the car; anything else is screened against its own name.

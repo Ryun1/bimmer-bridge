@@ -342,6 +342,12 @@ sealed class ReplayCable : ILiveCable
 
     public void Cancel() => _iface.Transport.Cancel();
 
+    public IReadOnlyList<KlineSentFrame> Sent => _iface.Transport.Sent;
+
+    public bool SentComplete => _iface.Transport.SentComplete;
+
+    public int Opens => _iface.Transport.Opens;
+
     public void Dispose()
     {
         if (_disposed)

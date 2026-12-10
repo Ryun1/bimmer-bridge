@@ -234,10 +234,14 @@ fn expectJsonEqual(want: Value, got: Value) !void {
     try testing.expectEqualStrings(try std.json.Stringify.valueAlloc(a, want, .{}), try std.json.Stringify.valueAlloc(a, got, .{}));
 }
 
-/// A job's printed result without its `durationMs` (an integer the cases do not hold).
-fn jobResult(a: std.mem.Allocator, stdout: []const u8) !Value {
+/// A job's printed result without its `durationMs` (an integer the cases do not hold), once its
+/// `sent` (S5), printed last, is the job-cases.json response's `want`.
+fn jobResult(a: std.mem.Allocator, stdout: []const u8, want: Value) !Value {
     var v = try std.json.parseFromSliceLeaky(Value, a, stdout, .{});
     if (v != .object) return error.NotAnObject;
+    try testing.expectEqualStrings("sent", v.object.keys()[v.object.count() - 1]);
+    const sent = v.object.fetchOrderedRemove("sent") orelse return error.NoSent;
+    try expectJsonEqual(try get(want, "sent"), sent.value);
     const d = v.object.fetchOrderedRemove("durationMs") orelse return error.NoDuration;
     if (d.value != .integer) return error.NoDuration;
     return v;
@@ -318,8 +322,8 @@ test "ediabasd-replay job FIX_JOB STATUS_TYPEN: exit 0 and the sets job-cases.js
     try testing.expectEqualStrings("", got.stderr);
     try testing.expectEqual(@as(u8, 0), got.code);
     try testing.expect(std.mem.startsWith(u8, got.stdout, "{\n  \"ecu\": \"FIX_JOB\",\n"));
-    const v = try jobResult(a, got.stdout);
     const want = try caseExpect(a, "results: every type");
+    const v = try jobResult(a, got.stdout, want);
     try expectJsonEqual(try get(try get(want, "result"), "sets"), try get(v, "sets"));
     try expectJsonEqual(try get(want, "result"), v);
 }
@@ -334,6 +338,10 @@ test "ediabasd-replay job: an error response is exit 1; job with one name is usa
     try testing.expectEqual(@as(u8, 1), raised.code);
     const v = try std.json.parseFromSliceLeaky(Value, a, raised.stdout, .{});
     try expectJsonEqual(try get(try caseExpect(a, "error: the SGBD raises"), "error"), try get(v, "error"));
+    // S5: the error answer says what was sent too, after `error`, as the reference does.
+    try testing.expectEqual(2, v.object.count());
+    try testing.expectEqualStrings("sent", v.object.keys()[1]);
+    try expectJsonEqual(try get(try caseExpect(a, "error: the SGBD raises"), "sent"), try get(v, "sent"));
     for ([_]struct { args: []const []const u8, says: []const u8 }{
         .{ .args = &.{ "job", "FIX_JOB" }, .says = "ediabasd: job needs ECU and JOB\n" },
         .{ .args = &.{ "job", "FIX_JOB", "STATUS_TYPEN", "X" }, .says = "ediabasd: job needs ECU and JOB\n" },
@@ -364,10 +372,10 @@ test "ediabasd-replay job: --args and --results reach the job" {
     try r.replayConfig(try r.path("none.jsonl"), "");
     const args = try r.run(&.{ "job", "FIX_JOB", "STATUS_ARGS", "--args", "1;2" });
     try testing.expectEqual(@as(u8, 0), args.code);
-    try expectJsonEqual(try get(try caseExpect(a, "args: plain"), "result"), try jobResult(a, args.stdout));
+    try expectJsonEqual(try get(try caseExpect(a, "args: plain"), "result"), try jobResult(a, args.stdout, try caseExpect(a, "args: plain")));
     const filtered = try r.run(&.{ "job", "FIX_JOB", "STATUS_TYPEN", "--results", "JOB_STATUS" });
     try testing.expectEqual(@as(u8, 0), filtered.code);
-    try expectJsonEqual(try get(try caseExpect(a, "results: a results filter"), "result"), try jobResult(a, filtered.stdout));
+    try expectJsonEqual(try get(try caseExpect(a, "results: a results filter"), "result"), try jobResult(a, filtered.stdout, try caseExpect(a, "results: a results filter")));
 }
 
 const lesen = "{\"method\": \"job\", \"params\": {\"ecu\": \"FIX_JOB\", \"job\": \"STATUS_LESEN_TEL\"}}";
@@ -416,6 +424,7 @@ test "ediabasd-replay serve: an empty folder answers every open with cable_not_f
     try testing.expectEqual(2, got.lines.len);
     for (got.lines) |l| {
         try expectJsonEqual(try get(try caseExpect(a, "cable: none"), "error"), try get(l, "error"));
+        try expectJsonEqual(try get(try caseExpect(a, "cable: none"), "sent"), try get(l, "sent"));
     }
 }
 

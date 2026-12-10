@@ -62,6 +62,8 @@ pub fn health(
         .{ "stateDirFrom", str(@tagName(cfg.state_dir_from)) },
         .{ "traceDir", optStr(cfg.trace_dir) },
         .{ "recordDir", optStr(cfg.record_dir) },
+        // S5: every job and jobs answer carries `sent`, what the request sent (README D73).
+        .{ "sentLog", .{ .integer = 1 } },
     });
 }
 
@@ -338,8 +340,10 @@ test "health has docs/api.md's shape and names this engine" {
     const f = try Fixture.init();
     defer f.deinit();
     const h = try f.report(null);
-    try expectKeys(&.{ "engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir" }, h);
+    try expectKeys(&.{ "engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir", "sentLog" }, h);
     try testing.expectEqualStrings("ediabasd-zig", (try get(h, "engine")).string);
+    // S5: every job and jobs answer carries what the request sent (README D73).
+    try testing.expectEqual(@as(i64, 1), (try get(h, "sentLog")).integer);
     try testing.expectEqualStrings(std.mem.trim(u8, @embedFile("version"), " \t\r\n"), (try get(h, "version")).string);
     try testing.expectEqualStrings(kline.version, (try get(h, "kline")).string);
     try testing.expectEqualStrings(f.cfg.ecu_path, (try get(h, "ecuPath")).string);

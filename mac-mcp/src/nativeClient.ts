@@ -27,7 +27,7 @@ import {
 } from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 import type { MacLatchEvent } from "./macLatch.js";
-import { BridgeError, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable } from "./errors.js";
+import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, sentRecordUnusable } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -77,6 +77,8 @@ export const NativeHealthSchema = z.object({
   stateDirFrom: z.enum(["config", "environment"]).nullable().optional(),
   traceDir: z.string().nullable().optional(),
   recordDir: z.string().nullable().optional(),
+  /** 1 when every job and jobs answer carries `sent`, what the engine sent (docs/api.md); absent from an engine before it. */
+  sentLog: z.number().int().optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
 
@@ -135,6 +137,20 @@ export interface NativeClientOptions {
    * start with engine_unavailable and that message, and nothing is spawned; null lets it start.
    */
   verifyBinary?: (() => string | null) | undefined;
+  /**
+   * The Mac's own check of what the engine says it sent (sentCheck.ts), asked for every job or
+   * jobs answer, ok or not, before it becomes the call's result or error: an error it returns is
+   * thrown in place of either. `sent` is the answer's top-level record (undefined when absent);
+   * `ecu`/`job` are the job request's names, null for jobs; `target` names the request for a log.
+   */
+  checkSent?:
+    | ((a: { method: "job" | "jobs"; target: string; ecu: string | null; job: string | null; ok: boolean; result: unknown; sent: unknown }) => BridgeError | null)
+    | undefined;
+  /**
+   * With checkSent: the sentence that says the bridge has stopped and how it is cleared
+   * (macLatch.ts bridgeStoppedSentence), for the error of a check that throws.
+   */
+  checkStopped?: (() => string) | undefined;
   log: (m: string) => void;
 }
 
@@ -143,6 +159,7 @@ const ANSWER = z.object({
   ok: z.boolean(),
   result: z.unknown().optional(),
   error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }).nullable().optional(),
+  sent: z.unknown().optional(),
 });
 type Answer = z.infer<typeof ANSWER>;
 
@@ -271,6 +288,26 @@ export class NativeClient implements EdiabasBackend {
     }
   }
 
+  /**
+   * checkSent, which must never let an answer through unjudged: a check that throws is a record
+   * this Mac cannot use, so it latches (mac, no_record) and fails the request as such. A latch
+   * that throws too still fails the request; the next one then rests on the engine's own latch.
+   */
+  private checkSentOrLatch(a: Parameters<NonNullable<NativeClientOptions["checkSent"]>>[0]): BridgeError | null {
+    try {
+      return this.opts.checkSent?.(a) ?? null;
+    } catch (err) {
+      const detail = cleanText(err instanceof Error ? err.message : String(err), 200) || "no detail";
+      this.opts.log(`ediabasd: the Mac's check of what it sent threw (${detail}); latching`);
+      try {
+        this.opts.onLatch?.({ what: "mac", reason: "no_record", ecu: a.ecu, job: a.job });
+      } catch (latchErr) {
+        this.opts.log(`ediabasd: the latch after that failed too (${cleanText(latchErr instanceof Error ? latchErr.message : String(latchErr), 200)})`);
+      }
+      return sentRecordUnusable(`the record cannot be read: the check failed: ${detail}`, this.opts.checkStopped?.() ?? "The bridge has stopped.");
+    }
+  }
+
   /** The job or jobs request in flight on `child`, if any, is lost: latched once (request_lost). */
   private latchLost(child: Child): void {
     const lost = child.inFlight;
@@ -339,6 +376,16 @@ export class NativeClient implements EdiabasBackend {
         }
         // A child that exited before answering (a config error exits 78) said why on stderr.
         throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint, outcome === "timeout" ? undefined : lastLine(child.stderr));
+      }
+      if (runsJob && this.opts.checkSent !== undefined) {
+        // First, so a finding (the more specific latch) is what is kept, and replaces the answer.
+        const names = jobNames(method, params);
+        const target = method === "job" ? describeTarget(params) : "jobs";
+        const finding = this.checkSentOrLatch({ method: method === "job" ? "job" : "jobs", target, ...names, ok: outcome.ok, result: outcome.result, sent: outcome.sent });
+        if (finding !== null) {
+          this.opts.log(`ediabasd ${what}: the Mac's check of what it sent failed the request (${finding.code})`);
+          throw finding;
+        }
       }
       if (!outcome.ok) {
         const err = outcome.error;

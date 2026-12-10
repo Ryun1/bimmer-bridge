@@ -42,6 +42,10 @@ never look for another tool, job or route (and never computer use on the VM wind
   stateDir key**: that engine would refuse the key, so adding it first would stop the engine.
   Nothing was sent. Relay the message: the user rebuilds every engine that reads the config it
   names, then adds the `"stateDir"` line and restarts Claude.
+- **`[config_error]` from a tool that sends jobs on native, saying the engine "does not report
+  what it sends"**: the engine was built before it returned the record of what it sent, so this
+  Mac cannot check it. Nothing was sent. Relay the message: the user updates the engine
+  (`dev/update-mac.sh`) and restarts Claude. Do not retry before that.
 - **`[config_error]` from a tool that sends jobs on native, naming the engine's state folder**:
   the engine's state folder (where its latch is kept) comes from the environment, not from
   `stateDir` in its config, so a terminal run could keep another latch for the same cable.
@@ -78,6 +82,19 @@ never look for another tool, job or route (and never computer use on the VM wind
   they can clear it (the message names the command, or says the latch holds until the MCP server
   restarts when the Mac could not write it). The file tools (`ediabas_fault_text`,
   `ediabas_find_jobs`, `ediabas_list_ecus`, `ediabas_describe`) still answer.
+- **`[telegram_not_allowed]` on native** ("This Mac's own telegram check refused a frame the
+  engine says it sent"): after the job ran, this Mac's own check found a frame its telegram rule
+  refuses. The job may have changed something on the car; its result is not shown (a whole
+  `ediabas_jobs` batch fails). The bridge is latched: every job is refused until the owner runs
+  the unlatch command the message names, in a terminal (no VM restart is involved). Tell the user
+  exactly what was refused (frame, concept, reason, as given). Never retry, never look for
+  another job, ECU or tool, and never run the command yourself.
+- **`[telegram_check_unavailable]` on native, "The engine did not say what it sent"**: the
+  engine's answer had no usable record of what it sent, so this Mac could not check it. Its
+  result is not shown and the bridge is latched as for `[telegram_not_allowed]` (a job that went
+  stuck ends this way too). Tell the user; only they can clear it. **"This Mac's own telegram
+  rule … did not load"**: nothing was sent and nothing is latched; the user puts back
+  `policy/telegrams.json` in the Mac server's checkout and restarts Claude.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
   screened (the message names the group and both variants), so the job was not run. For
   `ediabas_job` (one job), run the same call once more. In a batch (`ediabas_jobs`,

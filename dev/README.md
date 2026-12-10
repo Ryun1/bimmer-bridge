@@ -130,7 +130,10 @@ Talks to nothing. `compare` sets EDIABAS's IFH trace from the VM (`IfhTrace = 3`
 `libkline` recording of the same read: one exchange per `SENDECUTEL` block on the VM side, one
 per `send` natively, checksums and the K-line echo aside; it prints the first exchange where they
 diverge, with both sides' bytes. `timing` prints, per recording, its latency label, echo and
-reply times (min / median / max ms), short reads and refusals. `split` writes each recording's
+reply times (min / median / max ms), short reads and refusals. Echo times are not comparable
+between recording formats: from format 3 (PR C) libkline stamps `send` before the write, so the
+echo time includes the paced write (inter-byte time times the frame's length); format 2 stamped
+it after the write. Compare echo times only between recordings of the same format. `split` writes each recording's
 sessions (a session starts at each `open` event; lines before the first open go with the first
 session) to `DIR/<stem>-s<N>.jsonl`, N from 1, even for a recording of one session, and prints
 `<file>: N sessions` for each. An empty file has no session and writes nothing; a file with no

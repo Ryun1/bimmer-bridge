@@ -3,8 +3,8 @@
 //! runs; `load` reads them back for replay.
 //!
 //! Ops and their fields: open {path, latency?, v?}, line {baud, bits, parity}, dtr {on},
-//! rts {on}, break {on}, dsr {on}, concept {params}, interbyte {ms}, send {hex},
-//! recv {hex, want, timeout_ms, tel_end_ms, start_us, reason?}, purge,
+//! rts {on}, break {on}, dsr {on}, concept {params}, interbyte {ms}, send {hex, concept?},
+//! sendfail {written, reason}, recv {hex, want, timeout_ms, tel_end_ms, start_us, reason?}, purge,
 //! refused {hex, what, reason, concept?}, close. Every receive is a recv: want is the length asked
 //! for, start_us when it began (t_us is when it returned). A recv with a reason is a receive that
 //! failed, with the bytes that did arrive, perhaps none: a short read, an echo that never came, or
@@ -13,15 +13,21 @@
 //! what is send, concept, break or line; only a send's has bytes. A dsr is a DSR read on the device,
 //! with what it read. The open event's v is the format version; a recording whose open has none
 //! is version 1.
+//!
+//! Version 3 (2026-12-09): a device session's send is written before its bytes are, with the
+//! concept in force (`"concept":271`, absent when none was declared), and a send that then fails
+//! or is cancelled part-way is followed by a sendfail: written is how many of its bytes the port
+//! accepted, reason io, cancelled or timeout. Versions 1 and 2 have neither; their send was
+//! written after the bytes went out, and a send that failed was not recorded.
 
 const std = @import("std");
 const libc = @import("sys/libc.zig");
 const port = @import("port.zig");
 
 /// The version written in the open event's v.
-pub const format_version: u32 = 2;
+pub const format_version: u32 = 3;
 
-pub const Op = enum { open, line, dtr, rts, @"break", concept, interbyte, send, recv, purge, refused, close, dsr };
+pub const Op = enum { open, line, dtr, rts, @"break", concept, interbyte, send, recv, purge, refused, close, dsr, sendfail };
 
 /// One event, with the fields its op carries; the rest stay at their defaults.
 pub const Event = struct {
@@ -43,8 +49,12 @@ pub const Event = struct {
     want: ?usize = null,
     timeout_ms: ?u32 = null,
     tel_end_ms: ?u32 = null,
-    /// recv that failed: "timeout", "cancelled", "io".
+    /// recv that failed, and sendfail: "timeout", "cancelled", "io".
     reason: ?[]const u8 = null,
+    /// send (version 3): the concept in force; null when none was, or in older recordings.
+    concept: ?u32 = null,
+    /// sendfail: how many of the send's bytes the port accepted.
+    written: ?usize = null,
 };
 
 pub const Recording = struct {
@@ -106,7 +116,12 @@ pub noinline fn load(gpa: std.mem.Allocator, path: []const u8) LoadError!Recordi
                 e.tel_end_ms = try optInt(u32, obj, "tel_end_ms");
                 e.reason = try optString(obj, "reason");
             },
-            .send, .refused, .purge, .close => {},
+            .send => e.concept = try optInt(u32, obj, "concept"),
+            .sendfail => {
+                e.written = try optInt(usize, obj, "written");
+                e.reason = try optString(obj, "reason");
+            },
+            .refused, .purge, .close => {},
         }
         if (op == .send or op == .recv or op == .refused) {
             const h = obj.get("hex") orelse return error.BadRecording;
@@ -439,6 +454,34 @@ test "a recording with no v is version 1, with v 2 is version 2" {
     }
 }
 
+test "a version-3 recording loads, with the send's concept and a sendfail" {
+    var tmp = try @import("testing/pty.zig").TmpDir.create();
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+    const p = try writeTestFile(&buf, tmp.path, "v3.jsonl",
+        \\{"t_us":0,"op":"open","path":"/dev/x","latency":"1ms","v":3}
+        \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+        \\{"t_us":2,"op":"send","hex":"8212F11A809F","concept":271}
+        \\{"t_us":3,"op":"sendfail","written":1,"reason":"cancelled"}
+        \\{"t_us":4,"op":"send","hex":"8212F11A809F"}
+        \\{"t_us":5,"op":"close"}
+        \\
+    );
+    var r = try load(std.testing.allocator, p);
+    defer r.deinit();
+    try std.testing.expectEqual(@as(u32, 3), r.version);
+    const e = r.events;
+    try std.testing.expectEqual(@as(usize, 6), e.len);
+    try std.testing.expectEqual(@as(?u32, 271), e[2].concept);
+    try std.testing.expectEqualSlices(u8, &.{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F }, e[2].bytes);
+    try std.testing.expectEqual(Op.sendfail, e[3].op);
+    try std.testing.expectEqual(@as(?usize, 1), e[3].written);
+    try std.testing.expectEqualStrings("cancelled", e[3].reason.?);
+    try std.testing.expectEqual(@as(usize, 0), e[3].bytes.len);
+    // A send with no concept field (none declared, or an older recording) has none.
+    try std.testing.expect(e[4].concept == null);
+}
+
 test "a field of the wrong type is BadRecording" {
     var tmp = try @import("testing/pty.zig").TmpDir.create();
     defer tmp.cleanup();
@@ -451,6 +494,9 @@ test "a field of the wrong type is BadRecording" {
         "{\"t_us\":0,\"op\":\"recv\",\"hex\":\"\",\"reason\":7}\n",
         "{\"t_us\":0,\"op\":\"open\",\"v\":\"2\"}\n",
         "{\"t_us\":\"0\",\"op\":\"close\"}\n",
+        "{\"t_us\":0,\"op\":\"sendfail\",\"written\":\"1\",\"reason\":\"io\"}\n",
+        "{\"t_us\":0,\"op\":\"sendfail\",\"written\":1,\"reason\":5}\n",
+        "{\"t_us\":0,\"op\":\"send\",\"hex\":\"82\",\"concept\":\"271\"}\n",
     };
     var buf: [256]u8 = undefined;
     for (bad) |line| {

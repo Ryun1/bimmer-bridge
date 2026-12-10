@@ -149,8 +149,12 @@ pub const EngineRunner = struct {
     shared: machine.SharedMemory,
     /// AbortJobFunc and the clock's slices: set by `cancel`, cleared by `start` and before ENDE.
     abort: std.atomic.Value(bool) = .init(false),
-    /// Set by endRequest: the cable was latched at the request's end (`end`'s answer).
-    end_refused: bool = false,
+    /// Set by endRequest: what latched the cable by the request's end (`end`'s answer), null
+    /// when nothing did.
+    end_refused: ?live.Reason = null,
+    /// What this request sent (S5): set by `begin` (nothing) and by the request's end (the
+    /// Live's frames, copied into `request_arena`). `sent` answers it.
+    sent_record: runner_mod.SentRecord = .none,
     offline_box: ?*Box = null,
     /// The request's live engine and its Live. Set and cleared on the request thread, each time
     /// under `box_lock`, which `cancel` also holds while it reads the pointer and cancels the
@@ -218,6 +222,7 @@ pub const EngineRunner = struct {
         .sets = sets,
         .refused = refused,
         .end = end,
+        .sent = sent,
     };
 
     /// KlineTransport.LastOpenLatency: the last live session's open, kept after its request
@@ -277,6 +282,7 @@ pub const EngineRunner = struct {
         self.live_ecu = null;
         self.live_job = null;
         _ = self.request_arena.reset(.retain_capacity);
+        self.sent_record = .none;
         if (self.offline_box) |old| {
             if (!servesFolder(&old.e, self.options.ecu_path)) {
                 // The new engine first, so the shared memory is not emptied by the old one's
@@ -370,8 +376,19 @@ pub const EngineRunner = struct {
     fn end(ctx: *anyopaque) ?error_map.EngineError {
         const self = of(ctx);
         self.endRequest();
-        if (!self.end_refused) return null;
-        return .{ .code = native.gate_refused, .text = "(libkline: gate_refused)" };
+        const reason = self.end_refused orelse return null;
+        return .{ .code = native.gate_refused, .text = switch (reason) {
+            .not_recorded => "(libkline: not_recorded)",
+            else => "(libkline: gate_refused)",
+        } };
+    }
+
+    /// What the request sent (S5). A request that went stuck (or whose job still runs): its
+    /// worker owns the session, so its frames cannot be read.
+    fn sent(ctx: *anyopaque) runner_mod.SentRecord {
+        const self = of(ctx);
+        if (self.is_stuck or !self.published.load(.acquire)) return .stuck;
+        return self.sent_record;
     }
 
     // ---- the request's end ------------------------------------------------------------------
@@ -382,10 +399,11 @@ pub const EngineRunner = struct {
     /// is latched with job ENDE; the Live closes the session, from one place on every way out.
     /// A cable latched by then is `end`'s answer (D69).
     fn endRequest(self: *EngineRunner) void {
-        self.end_refused = false;
+        self.end_refused = null;
         if (self.is_stuck) return;
         if (!self.published.load(.acquire)) {
             self.is_stuck = true;
+            self.sent_record = .stuck;
             return;
         }
         self.joinFinished();
@@ -400,16 +418,40 @@ pub const EngineRunner = struct {
         self.spawn(.{ .kind = .ende, .live_box = b, .ed = &b.e });
         if (!self.waitPublished(self.options.ende_grace_ms orelse std.math.maxInt(u64))) {
             self.is_stuck = true;
+            self.sent_record = .stuck;
             return;
         }
         self.joinFinished();
         self.latchFrom(&b.cable_live.?, self.live_ecu, "ENDE");
         // The cable's reason is sticky once latched (Obd.lastReason), so this is any refusal of
         // the request: ENDE's, or a job's that the job's own answer did not carry (a timeout).
-        self.end_refused = b.cable_live.?.lastReason() == .gate_refused;
+        const reason = b.cable_live.?.lastReason();
+        self.end_refused = if (live.latches(reason)) reason else null;
         if (b.cable_live.?.latency()) |l| self.last_latency = l;
+        // The session is handed back first, so its frames are in the Live's (S5).
+        b.cable_live.?.close();
+        self.sent_record = self.copySent(&b.cable_live.?);
         self.setLiveBox(null);
         self.destroyBox(b);
+    }
+
+    /// The Live's sent frames, copied into `request_arena` (the Live's own memory is freed with
+    /// its box). No memory for the copy: the record says it is incomplete.
+    fn copySent(self: *EngineRunner, l: *const live.Live) runner_mod.SentRecord {
+        const a = self.request_arena.allocator();
+        const from = l.sentFrames();
+        const incomplete: runner_mod.SentRecord = .{ .live = l.wasLive(), .complete = false };
+        const frames = a.alloc(runner_mod.Frame, from.len) catch return incomplete;
+        for (from, frames) |f, *d| d.* = .{
+            .concept = f.concept,
+            .bytes = a.dupe(u8, f.bytes) catch return incomplete,
+            .status = switch (f.status) {
+                .sent => .sent,
+                .failed => .failed,
+                .cancelled => .cancelled,
+            },
+        };
+        return .{ .live = l.wasLive(), .complete = l.sentComplete(), .frames = frames };
     }
 
     /// Whether the outcome is published within `ms` of real time (the engine's own time may be
@@ -695,26 +737,38 @@ pub const EngineRunner = struct {
 
     /// LatchIfRefused(cable, ecu, job): the cable's refusal, if it refused.
     fn latchFrom(self: *EngineRunner, l: *live.Live, ecu: ?[]const u8, job: ?[]const u8) void {
-        if (l.lastReason() != .gate_refused) return;
-        self.latchRefusal(l.refusal(), ecu, job);
+        const reason = l.lastReason();
+        if (!live.latches(reason)) return;
+        self.latchRefusal(reason, l.refusal(), ecu, job);
     }
 
-    fn latchRefusal(self: *EngineRunner, info: ?live.RefusalInfo, ecu: ?[]const u8, job: ?[]const u8) void {
+    /// The latch for what latched the cable: a gate refusal from its info (an unknown send
+    /// when there is none); a send libkline could not log or record (README D73) as a send
+    /// refused for `not_recorded`, with no frame.
+    fn latchRefusal(self: *EngineRunner, reason: live.Reason, info: ?live.RefusalInfo, ecu: ?[]const u8, job: ?[]const u8) void {
         var scratch = std.heap.ArenaAllocator.init(self.options.gpa);
         defer scratch.deinit();
         var frame: [64]u8 = undefined;
         const r = if (info) |i| toRefusal(i, &frame) else null;
         const now = std.Io.Clock.real.now(self.options.io).toSeconds();
+        const word = if (reason == .not_recorded) "not_recorded" else "unknown";
         // No memory for the text: the refusal with no names and no time still latches.
-        const entry = latch.fromRefusal(scratch.allocator(), r, ecu, job, now) catch latch.Info{ .at = "", .what = "send", .reason = "unknown", .frame = "" };
+        var entry = latch.fromRefusal(scratch.allocator(), r, ecu, job, now) catch latch.Info{ .at = "", .what = "send", .reason = word, .frame = "" };
+        if (reason == .not_recorded) {
+            entry.what = "send";
+            entry.reason = word;
+            entry.concept = null;
+            entry.frame = "";
+            entry.frameLength = 0;
+        }
         self.options.latch.set(entry);
     }
 
     /// The Live's onRefused (KlineTransport.OnRefused): latch at the refusal itself, so a kill
     /// before the job ends still leaves the file. On the worker, inside the interface call.
-    fn onRefused(ctx: *anyopaque, info: ?live.RefusalInfo) void {
+    fn onRefused(ctx: *anyopaque, reason: live.Reason, info: ?live.RefusalInfo) void {
         const self = of(ctx);
-        self.latchRefusal(info, self.live_ecu, self.live_job);
+        self.latchRefusal(reason, info, self.live_ecu, self.live_job);
     }
 
     // ---- engines ----------------------------------------------------------------------------
@@ -853,7 +907,9 @@ pub fn engineError(arena: Allocator, last: errors.Code, f: engine.Failure) Alloc
 /// MapCableReason (:442).
 fn mapCableReason(arena: Allocator, o: Outcome, reason: live.Reason) Allocator.Error!Outcome {
     var m = o;
-    if (reason == .gate_refused) {
+    // A send libkline could not log or record wrote nothing and latched the link: answered as a
+    // gate refusal is (README D73), with its own word.
+    if (live.latches(reason)) {
         m.state = .failed;
         m.broke = false;
         m.code = native.gate_refused;
@@ -1443,7 +1499,7 @@ test "a refusal with no detail latches an unknown send" {
     defer t.destroy();
     t.r.live_ecu = "T";
     t.r.live_job = "J";
-    EngineRunner.onRefused(&t.r, null);
+    EngineRunner.onRefused(&t.r, .gate_refused, null);
     const info = (try t.latched()).?;
     try testing.expectEqualStrings("send", info.what);
     try testing.expectEqualStrings("unknown", info.reason);
@@ -2269,4 +2325,139 @@ test "cancel with no job running does nothing, as Break returns unless the state
     t.rr().cancel();
     try testing.expect(!t.r.abort.load(.acquire));
     try testing.expectEqual(runner_mod.State.ready, t.rr().state());
+}
+
+// ---- what a request sent (S5, README D73) -------------------------------------------------
+
+const ident_hex = "82 12 F1 1A 80 1F";
+
+fn expectFrames(rec: runner_mod.SentRecord, want: []const []const u8) !void {
+    try testing.expectEqual(want.len, rec.frames.len);
+    var buf: [64]u8 = undefined;
+    for (want, rec.frames) |w, f| {
+        var at: usize = 0;
+        for (f.bytes, 0..) |b, i| {
+            const pair = std.fmt.bytesToHex([1]u8{b}, .upper);
+            buf[at] = pair[0];
+            buf[at + 1] = pair[1];
+            at += 2;
+            if (i + 1 < f.bytes.len) {
+                buf[at] = ' ';
+                at += 1;
+            }
+        }
+        try testing.expectEqualStrings(w, buf[0..at]);
+        try testing.expectEqual(@as(?u32, 0x010F), f.concept);
+        try testing.expectEqual(runner_mod.Frame.Status.sent, f.status);
+    }
+}
+
+test "sent: a two-job request lists both jobs' frames and ENDE's, in order, once the request ends" {
+    const t = try Rig.create(.{ .events = "[" ++ connect_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ "]", .strict = true });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.SentRecord.none, t.rr().sent());
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(null, t.rr().end());
+    try testing.expectEqual(null, t.cab.mismatch());
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and rec.complete);
+    try expectFrames(rec, &.{ ident_hex, ident_hex, ident_hex });
+}
+
+test "sent: a reconnect within a request keeps the first session's frames" {
+    // TWICE sends, hangs up (its session handed back), connects and sends again; ENDE sends on
+    // the second session (lenient: the recording has no answer for it, so the send fails).
+    const t = try Rig.create(.{ .events =
+        \\[{"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+    });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "TWICE" }));
+    _ = t.rr().end();
+    try testing.expectEqual(2, t.cab.opens);
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and rec.complete);
+    // The first session's one frame, then the second's: TWICE's and ENDE's.
+    try testing.expectEqual(3, rec.frames.len);
+    try expectFrames(.{ .live = true, .complete = true, .frames = rec.frames[0..2] }, &.{ ident_hex, ident_hex });
+    try testing.expectEqualSlices(u8, ident_frame ++ "\x1F", rec.frames[2].bytes);
+}
+
+test "sent: a request with no live job sent nothing; a stuck request is not complete" {
+    {
+        const t = try Rig.create(.{});
+        defer t.destroy();
+        t.rr().begin();
+        try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "_JOBS" }));
+        _ = t.rr().end();
+        try testing.expectEqual(runner_mod.SentRecord.none, t.rr().sent());
+    }
+    // ENDE does not finish within the grace (0; the worker is held): the request is stuck.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
+    var h: HoldHooks = .{};
+    t.r.test_hooks = h.hooks();
+    t.r.options.ende_grace_ms = 0;
+    _ = t.rr().end();
+    try testing.expect(t.r.stuck());
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and !rec.complete);
+    try testing.expectEqual(0, rec.frames.len);
+    h.release.set(testing.io);
+    _ = t.r.waitPublished(std.math.maxInt(u64));
+    t.r.is_stuck = false;
+    t.r.test_hooks = null;
+    t.r.options.ende_grace_ms = null;
+}
+
+test "sent: each request opens its own sessions, so libkline's per-session cap never adds up across requests" {
+    // Every session may log 2 frames: a session kept across requests would refuse the third
+    // request's sends. Each request sends 2 (SEND's, ENDE's) and lists only its own.
+    const t = try Rig.create(.{ .events = "[" ++ connect_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ "]" });
+    defer t.destroy();
+    t.cab.max_frames = 2;
+    for (0..3) |i| {
+        t.rr().begin();
+        try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "SEND" }));
+        try testing.expectEqual(null, t.rr().end());
+        try expectFrames(t.rr().sent(), &.{ ident_hex, ident_hex });
+        try testing.expectEqual(i + 1, t.cab.opens);
+        try testing.expectEqual(i + 1, t.cab.closes);
+    }
+    try testing.expectEqual(null, try t.latched());
+}
+
+test "sent: a send libkline cannot log is not written, fails the job as frame_refused, latches, and nothing more is sent" {
+    // libkline's cap lowered to 0: the first send is refused with not_recorded (S4).
+    const t = try Rig.create(.{ .events = "[" ++ connect_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ "]" });
+    defer t.destroy();
+    t.cab.max_frames = 0;
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(native.gate_refused, t.rr().failure().code);
+    try testing.expect(std.mem.endsWith(u8, t.rr().failure().text, "(libkline: not_recorded)"));
+    const info = (try t.latched()).?;
+    try testing.expectEqualStrings("send", info.what);
+    try testing.expectEqualStrings("not_recorded", info.reason);
+    try testing.expectEqualStrings("T", info.ecu.?);
+    try testing.expectEqualStrings("SEND", info.job.?);
+    // ENDE's send is refused by the link's latch: libkline is not asked again.
+    const remaining = t.cab.remaining();
+    const ended = t.rr().end().?;
+    try testing.expectEqual(native.gate_refused, ended.code);
+    try testing.expectEqualStrings("(libkline: not_recorded)", ended.text);
+    try testing.expectEqual(remaining, t.cab.remaining());
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and rec.complete);
+    try testing.expectEqual(0, rec.frames.len);
+    // The next request is refused at the latch, before any session is opened.
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(1, t.cab.opens);
+    _ = t.rr().end();
+    try testing.expectEqual(runner_mod.SentRecord.none, t.rr().sent());
 }

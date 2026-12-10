@@ -216,7 +216,7 @@ pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.O
         break :blk text.written();
     } else null;
     const r = try front.handle(arena, method, params, raw);
-    const body: Value = switch (r) {
+    var body: Value = switch (r.body) {
         .ok => |v| v,
         .failure => |f| blk: {
             var o: std.json.ObjectMap = .empty;
@@ -224,12 +224,18 @@ pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.O
             break :blk .{ .object = o };
         },
     };
+    // A job's answer says what it sent (S5): `sent` after the result's keys or `error`.
+    if (r.sent) |sent| switch (body) {
+        .object => |*o| try o.put(arena, "sent", sent),
+        // Every job answer is an object; one that is not would hide `sent`.
+        else => return error.AnswerNotAnObject,
+    };
     try printIndented(arena, out, body);
     if (front.stuck()) {
         front.latchIfRefused();
         return stdio.exit_stuck;
     }
-    return if (r == .ok) exit_ok else exit_error_response;
+    return if (r.body == .ok) exit_ok else exit_error_response;
 }
 
 /// Preflight P5-F4: a job that does not stop may still run on its worker; nothing it can reach

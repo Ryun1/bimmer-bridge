@@ -403,6 +403,7 @@ public sealed class FrontTests : IDisposable
     {
         var r = Call("health");
         var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal(1, health.SentLog);
         Assert.Equal(2, health.Gate.RuleVersion);
         Assert.Equal(TelegramRule.Embedded.Sha256![..12], health.Gate.List);
         Assert.True(health.Gate.Matches);

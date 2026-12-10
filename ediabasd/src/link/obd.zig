@@ -62,9 +62,27 @@ pub const battery_voltage_value = 12000;
 /// (Obd:376), which the .NET engine never sets.
 pub const ignition_voltage_value = 12000;
 
-/// KlineTransport.OnRefused's callback: `info` is what the gate refused first, null when the
-/// session could not say. It must copy what it keeps: `info` lives in the link.
-pub const RefusedHook = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, info: ?RefusalInfo) void };
+/// KlineTransport.OnRefused's callback: `reason` is what latched the link (`gate_refused`, or
+/// `not_recorded`: a send libkline could not log or record, README D73); `info` is what the gate
+/// refused first, null when the session could not say (and always for `not_recorded`). It must
+/// copy what it keeps: `info` lives in the link.
+pub const RefusedHook = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, reason: Reason, info: ?RefusalInfo) void };
+
+/// The most frames one Obd keeps of what its sessions sent (S5): past it `sent_overflow` is set
+/// and the record is incomplete.
+pub const max_sent_frames: usize = 4096;
+
+/// A frame libkline logged as handed to the cable (its sent log, kline/src/session.zig), copied
+/// out of the session before it is closed: the concept in force, the whole frame, and whether
+/// it was written whole.
+pub const SentFrame = struct { concept: ?u32, bytes: []const u8, status: SentStatus };
+pub const SentStatus = kline.session.SentFrame.Status;
+
+/// Whether a reason latches the link: a gate refusal, or a send that could not be logged or
+/// recorded (`not_recorded`), after which nothing more may be sent in the link's life either.
+pub fn latches(r: Reason) bool {
+    return r == .gate_refused or r == .not_recorded;
+}
 
 /// What an opener answers: an open session, or libkline's reason for the open that failed
 /// (KlineTransport.Connect, KlineTransport.cs:250-253).
@@ -237,6 +255,7 @@ pub fn reasonName(r: Reason) []const u8 {
         .cancelled => "Cancelled",
         .replay_mismatch => "ReplayMismatch",
         .unsupported => "Unsupported",
+        .not_recorded => "NotRecorded",
     };
 }
 
@@ -264,6 +283,9 @@ pub const Obd = struct {
     first: Reason = .ok,
     /// KlineTransport._latched: set by the first gate refusal, for this Obd's life.
     latched: bool = false,
+    /// What latched it (`lastReason` from then on): `gate_refused`, or `not_recorded` (a send
+    /// libkline could not log or record is refused and latches as a gate refusal does).
+    latched_by: Reason = .gate_refused,
     /// KlineTransport._refusal: what the gate refused first, read from the session that latched.
     refusal_info: ?RefusalInfo = null,
     /// SendBufferThread (Obd:221), the buffer the transmit reads its request from: each request
@@ -314,6 +336,13 @@ pub const Obd = struct {
     /// 0 by each transmit (`obdTrans`), bounded by `max_pending` (ruling P4-R22). The job's
     /// thread's alone: no lock (the handle lock guards the session pointer only).
     pending_taken: u32 = 0,
+    /// Every frame every session of this Obd sent, in order, copied from libkline's sent log as
+    /// each session is handed back (`disconnect`), in `arena`. At most `max_sent_frames`.
+    sent: std.ArrayList(SentFrame) = .empty,
+    /// A frame was not kept: past `max_sent_frames`, or no memory for its copy.
+    sent_overflow: bool = false,
+    /// How many sessions this Obd has taken from its opener.
+    sessions_opened: u32 = 0,
 
     pub const CancelProbe = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, o: *Obd) void };
 
@@ -351,9 +380,34 @@ pub const Obd = struct {
         defer self.unlockHandle();
         if (self.session) |s| {
             self.session = null;
+            self.keepSent(s);
             self.opener.close(s);
         }
         return true;
+    }
+
+    /// Copies the session's sent log onto `sent` before the session is closed (S5).
+    fn keepSent(self: *Obd, s: *Session) void {
+        for (s.sentFrames()) |f| {
+            if (self.sent.items.len >= max_sent_frames) {
+                self.sent_overflow = true;
+                return;
+            }
+            const bytes = self.arena.dupe(u8, f.bytes) catch {
+                self.sent_overflow = true;
+                return;
+            };
+            self.sent.append(self.arena, .{ .concept = f.concept, .bytes = bytes, .status = f.status }) catch {
+                self.sent_overflow = true;
+                return;
+            };
+        }
+    }
+
+    /// The frames of every session handed back so far, in order (an open session's are added
+    /// when it is handed back). Valid while the Obd's arena is.
+    pub fn sentFrames(self: *const Obd) []const SentFrame {
+        return self.sent.items;
     }
 
     /// Connect's `lock (_handleLock) _handle = h` (KlineTransport.cs:255), and the cancel a
@@ -362,6 +416,7 @@ pub const Obd = struct {
         self.lockHandle();
         defer self.unlockHandle();
         self.session = s;
+        self.sessions_opened += 1;
         if (self.cancel_pending.load(.acquire)) s.cancel(true);
         const label = s.latencyLabel();
         if (label.len > 0) self.last_latency = label;
@@ -493,7 +548,7 @@ pub const Obd = struct {
     /// KlineTransport.LastReason, KlineTransport.cs:124: GateRefused from the first refusal on,
     /// otherwise the first failure (timeouts aside) since `init` or `clearReason`.
     pub fn lastReason(self: *const Obd) Reason {
-        return if (self.latched) .gate_refused else self.first;
+        return if (self.latched) self.latched_by else self.first;
     }
 
     /// KlineTransport.ClearReason, KlineTransport.cs:129: forgets the first failure, never the
@@ -1116,16 +1171,19 @@ pub const Obd = struct {
     }
 
     /// KlineTransport.Check, KlineTransport.cs:167: a refusal latches; the first failure that is
-    /// not a timeout is kept. A cancel is neither (ruling P4-F2).
+    /// not a timeout is kept. A cancel is neither (ruling P4-F2). This engine's own (README D73):
+    /// `not_recorded` (a send libkline could not log or record, so wrote nothing) latches as a
+    /// refusal does, so nothing more is sent on this link.
     fn check(self: *Obd, r: Reason) Done {
         switch (r) {
             .ok => return .ok,
             .cancelled => return .canceled,
-            .gate_refused => {
+            .gate_refused, .not_recorded => {
+                if (!self.latched) self.latched_by = r;
                 self.latched = true;
                 if (!self.notified) {
                     self.notified = true;
-                    if (self.refused_hook) |h| h.f(h.ctx, self.refusal_info);
+                    if (self.refused_hook) |h| h.f(h.ctx, self.latched_by, self.refusal_info);
                 }
             },
             else => {},
@@ -1201,8 +1259,8 @@ const Bench = struct {
 };
 
 test "reasonName spells every reason as KlineReason does, by number" {
-    // engine/EdiabasLib.Native/KlineNative.cs:11-24.
-    const names = [_][]const u8{ "Ok", "NoDevice", "Locked", "NotFtdi", "Permission", "GateRefused", "Io", "Timeout", "Cancelled", "ReplayMismatch", "Unsupported" };
+    // engine/EdiabasLib.Native/KlineNative.cs:11-25.
+    const names = [_][]const u8{ "Ok", "NoDevice", "Locked", "NotFtdi", "Permission", "GateRefused", "Io", "Timeout", "Cancelled", "ReplayMismatch", "Unsupported", "NotRecorded" };
     try testing.expectEqual(names.len, std.enums.values(Reason).len);
     for (names, 0..) |n, i| try testing.expectEqualStrings(n, reasonName(@enumFromInt(i)));
 }
@@ -3558,4 +3616,70 @@ test "quirk: after the 7-value KWP2000* block threw, a transmit runs TransKwp200
     try testing.expect(try o.setCommParameter(&.{ 0x010D, 9600, 1200, 20, 10, 5, 2 }) == .failed);
     try expectResponse(star_pending12, o.transmit(&star_request, true));
     try b.expectAllUsed();
+}
+
+// ---- the sent log (S5, README D73) --------------------------------------------------------
+
+test "disconnect keeps each session's sent frames, in order, across a reconnect" {
+    var b: Bench = undefined;
+    try b.init(fast_setter ++ ", {\"op\": \"interbyte\", \"ms\": 0}, {\"op\": \"purge\"}, {\"op\": \"send\", \"hex\": \"8212F11A801F\"}]", false);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(1, o.sessions_opened);
+    _ = try o.setCommParameter(&fast_block);
+    try testing.expectEqual(Done.ok, o.sendData(&ident, 0));
+    // Not in until the session is handed back.
+    try testing.expectEqual(0, o.sentFrames().len);
+    try testing.expect(o.disconnect());
+    try testing.expectEqual(1, o.sentFrames().len);
+    try testing.expect(o.connect());
+    try testing.expectEqual(2, o.sessions_opened);
+    try testing.expect(o.disconnect());
+    const sent = o.sentFrames();
+    try testing.expectEqual(1, sent.len);
+    try testing.expectEqualSlices(u8, &ident, sent[0].bytes);
+    try testing.expectEqual(@as(?u32, 0x010F), sent[0].concept);
+    try testing.expectEqual(SentStatus.sent, sent[0].status);
+    try testing.expect(!o.sent_overflow);
+}
+
+/// What an onRefused hook was given.
+const HookSeen = struct {
+    calls: u32 = 0,
+    reason: ?Reason = null,
+    info_null: bool = false,
+
+    fn f(ctx: *anyopaque, reason: Reason, info: ?RefusalInfo) void {
+        const self: *HookSeen = @ptrCast(@alignCast(ctx));
+        self.calls += 1;
+        self.reason = reason;
+        self.info_null = info == null;
+    }
+};
+
+test "a send libkline cannot log (not_recorded) latches the link: lastReason says so, the hook is called once, and nothing more reaches libkline" {
+    var b: Bench = undefined;
+    try b.init(fast_setter ++ ", {\"op\": \"interbyte\", \"ms\": 0}, {\"op\": \"purge\"}, {\"op\": \"send\", \"hex\": \"8212F11A801F\"}]", true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    var seen: HookSeen = .{};
+    o.refused_hook = .{ .ctx = &seen, .f = HookSeen.f };
+    _ = try o.setCommParameter(&fast_block);
+    o.session.?.max_frames = 0;
+    try testing.expectEqual(Done.failed, o.sendData(&ident, 0));
+    try testing.expect(o.isLatched());
+    try testing.expectEqual(Reason.not_recorded, o.lastReason());
+    try testing.expectEqual(1, seen.calls);
+    try testing.expectEqual(@as(?Reason, .not_recorded), seen.reason);
+    try testing.expect(seen.info_null);
+    // The send event was not used: libkline wrote nothing.
+    try testing.expectEqual(1, b.rig.replay.remaining());
+    try testing.expectEqual(null, b.rig.replay.mismatch());
+    // Latched for the link's life: a connect after a hang-up opens nothing.
+    try testing.expect(o.disconnect());
+    try testing.expect(!o.connect());
+    try testing.expectEqual(1, o.sessions_opened);
+    try testing.expectEqual(1, seen.calls);
+    try testing.expectEqual(Reason.not_recorded, o.lastReason());
+    try testing.expect(latches(.not_recorded) and latches(.gate_refused) and !latches(.io));
 }

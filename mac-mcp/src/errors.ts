@@ -63,6 +63,9 @@ export const LOCAL_ERROR_CODES = [
   "job_would_latch",
   // On native, also this Mac's own refusal while the bridge is latched (macLatch.ts).
   "frame_refused",
+  // On native, also this Mac's own check of what the engine says it sent (sentCheck.ts).
+  "telegram_not_allowed",
+  "telegram_check_unavailable",
   "internal_error",
 ] as const;
 
@@ -159,6 +162,46 @@ export function ediabasRequestLost(http?: { baseUrl: string; status: number }): 
 export function engineRequestLost(latchedHint?: string): BridgeError {
   if (latchedHint === undefined) return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
   return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLost.replace(/; ask again only if the result is still needed\.$/, ".")} ${latchedHint}`);
+}
+
+/**
+ * Native, the Mac's second check: a frame the engine says it sent is one this Mac's own telegram
+ * rule refuses. `frame` is spaced hex, `concept` four hex digits; `stopped` says the bridge has
+ * stopped and how it is cleared (macLatch.ts bridgeStoppedSentence). The result is not returned.
+ */
+export function sentFrameRefused(frame: string, concept: string, reason: string, stopped: string): BridgeError {
+  return new BridgeError(
+    "telegram_not_allowed",
+    `This Mac's own telegram check refused a frame the engine says it sent: ${frame} under concept ${concept} (${cleanText(reason, 40)}). ` +
+      `The job may have changed something on the car; its result is not shown. ${stopped} ` +
+      "Never retry, and do not look for another job, ECU or tool; tell the user exactly what was refused. Do not run it yourself.",
+  );
+}
+
+/** Native, the Mac's second check: the engine gave no usable record of what it sent (`why`). Latched as sentFrameRefused. */
+export function sentRecordUnusable(why: string, stopped: string): BridgeError {
+  return new BridgeError(
+    "telegram_check_unavailable",
+    `The engine did not say what it sent for this request (${why}), so this Mac could not check it; its result is not shown. ${stopped} ` +
+      "Do not retry. Tell the user; only they can clear it. Do not run it yourself.",
+  );
+}
+
+/** Native, before anything is sent: this Mac's telegram rule did not load, so the second check could not judge a job. Not latched. */
+export function telegramRuleUnavailable(loadError: string): BridgeError {
+  return new BridgeError(
+    "telegram_check_unavailable",
+    `This Mac's own telegram rule (policy/telegrams.json) did not load (${cleanText(loadError, 200)}), so it could not check what the engine sends. Nothing was sent. ` +
+      "Tell the user: policy/telegrams.json in the Mac server's checkout must be put back as the checkout has it, then restart Claude. Do not retry.",
+  );
+}
+
+/** Native, before anything is sent: the engine does not report what it sends (health has no `sentLog: 1`). */
+export function engineWithoutSentLog(engine: string, version: string): BridgeError {
+  return configError(
+    `This engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) does not report what it sends, so this Mac cannot check it. Nothing was sent. ` +
+      "Tell the user to update the engine (dev/update-mac.sh) and restart Claude.",
+  );
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
