@@ -1015,9 +1015,15 @@ The job service (plan 5) adds these:
   libkline's log through `kline_sent_count`/`kline_sent_frame`, `KlineTransport.Sent`,
   `NativeEdiabasApi.LastSent`), so `stdio-cases.json` and `job-cases.json` hold it and both
   engines are held to it whole, `health`'s `sentLog` included, as the replay build's `job` test
-  is; the replay build's `job` prints `sent` after the result's keys or `error`. One difference
-  stays: the .NET reference does not latch on `not_recorded` (the send is not written, the job
-  fails with EDIABAS's IFH-0003, and the next request may send again; it is retired after
-  trip E). The cost if rejected: the Mac
+  is; the replay build's `job` prints `sent` after the result's keys or `error`. The .NET
+  reference latches on `not_recorded` the same way (`KlineTransport.LastReason` is
+  `NotRecorded`, `Refusal` a send refused for `not_recorded` with no frame, nothing more reaches
+  libkline; `NativeEdiabasApi` answers 9005 "(libkline: not_recorded)" and latches it). No
+  golden case drives it: a replay whose `recordDir` cannot be written fails its open instead
+  (kline/src/session.zig, `openReplayOpts`), and the 4096-frame cap needs a job that sends 4097
+  frames, which no fixture does; each engine's own tests hold it (Zig: "sent: a send libkline
+  cannot log"; .NET: `SendPastTheSentLogsCap_IsNotRecorded_AndNothingIsSent`,
+  `ASendLibklineCannotRecord_FailsTheJobAsFrameRefused_LatchesItsOwnReason_AndNothingMoreIsSent`).
+  The cost if rejected: the Mac
   cannot check what the engine sent, so a frame the engine's own gate wrongly let through goes
   unseen. Kept wrongly: each answer grows by up to 4096 frames.

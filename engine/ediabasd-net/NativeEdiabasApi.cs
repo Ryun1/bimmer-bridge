@@ -246,7 +246,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
     void LatchIfRefused(ILiveCable cable, string? ecu, string? job)
     {
-        if (cable.Reason == KlineReason.GateRefused)
+        if (KlineTransport.Latches(cable.Reason))
         {
             _latch.Set(LatchInfo.From(cable.Refusal, ecu, job));
         }
@@ -539,7 +539,9 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     /// on a K+DCAN cable usually means the switch is not on K-line.
     internal static (int State, int Code, string Text) MapCableReason(int state, int code, string text, KlineReason reason)
     {
-        if (reason == KlineReason.GateRefused)
+        // A send libkline could not log or record wrote nothing and latched the cable: answered
+        // as a gate refusal is, with its own word (ediabasd/README.md D73).
+        if (KlineTransport.Latches(reason))
         {
             return (ApiState.Error, NativeErrorCodes.GateRefused, WithReason(text, reason));
         }
@@ -578,6 +580,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         KlineReason.NoDevice => "no_device",
         KlineReason.NotFtdi => "not_ftdi",
         KlineReason.GateRefused => "gate_refused",
+        KlineReason.NotRecorded => "not_recorded",
         KlineReason.ReplayMismatch => "replay_mismatch",
         _ => r.ToString().ToLowerInvariant(),
     };

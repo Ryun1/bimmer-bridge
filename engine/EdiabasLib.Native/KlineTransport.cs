@@ -42,6 +42,7 @@ namespace EdiabasLib.Native
         uint[] _concept;
         volatile KlineReason _first = KlineReason.Ok;
         volatile bool _latched;
+        volatile KlineReason _latchedBy = KlineReason.GateRefused;
         volatile KlineRefusal _refusal;
         int _notified;
         static volatile string _lastOpenPath;
@@ -203,21 +204,27 @@ namespace EdiabasLib.Native
         public bool IsOpen => _handle != IntPtr.Zero;
 
         /// The first failure since this transport was made or ClearReason last ran (receive
-        /// timeouts aside, which are routine), and GateRefused from the first refusal on,
-        /// whatever followed.
-        public KlineReason LastReason => _latched ? KlineReason.GateRefused : _first;
+        /// timeouts aside, which are routine), and from the first latch on what latched it,
+        /// whatever followed: GateRefused, or NotRecorded (a send libkline could not log or
+        /// record, which it did not write; ediabasd/README.md D73).
+        public KlineReason LastReason => _latched ? _latchedBy : _first;
 
-        /// Forgets the first failure, so the next job's LastReason is its own. A refusal stays
-        /// latched: LastReason is GateRefused and Refusal is kept. Not called from
+        /// Whether a reason latches the transport: a gate refusal, or a send libkline could not
+        /// log or record; after either nothing more is handed to libkline.
+        public static bool Latches(KlineReason r) => r is KlineReason.GateRefused or KlineReason.NotRecorded;
+
+        /// Forgets the first failure, so the next job's LastReason is its own. A latch stays:
+        /// LastReason is what latched and Refusal is kept. Not called from
         /// TransmitCancel(false), which EdiabasNet runs inside a job's INIT.
         public void ClearReason() => _first = KlineReason.Ok;
 
         /// What the gate refused first; null until this transport has latched. Kept after the
-        /// port closes.
+        /// port closes. A send libkline could not log or record is a send refused for
+        /// "not_recorded", with no concept and no frame.
         public KlineRefusal Refusal => _refusal;
 
-        /// Called once, the first time the gate refuses, with what it refused (null if libkline
-        /// could not say), on whichever thread met the refusal: the job's worker or EdiabasLib's
+        /// Called once, the first time the transport latches, with what was refused (null if
+        /// libkline could not say), on whichever thread met the refusal: the job's worker or EdiabasLib's
         /// comm thread. An exception from it is swallowed; the transport stays latched.
         public Action<KlineRefusal> OnRefused { get; set; }
 
@@ -252,10 +259,11 @@ namespace EdiabasLib.Native
         {
             var reason = (KlineReason)rc;
             if (reason == KlineReason.Ok) return true;
-            if (reason == KlineReason.GateRefused)
+            if (Latches(reason))
             {
+                if (!_latched) _latchedBy = reason;
                 _latched = true;
-                if (_refusal == null) _refusal = ReadRefusal();
+                if (_refusal == null) _refusal = reason == KlineReason.NotRecorded ? NotRecordedRefusal : ReadRefusal();
                 if (Interlocked.Exchange(ref _notified, 1) == 0)
                 {
                     try
@@ -271,6 +279,9 @@ namespace EdiabasLib.Native
             if (reason != KlineReason.Timeout && _first == KlineReason.Ok) _first = reason;
             return false;
         }
+
+        /// The latch for a send libkline could not log or record, as the Zig engine writes it.
+        static readonly KlineRefusal NotRecordedRefusal = new KlineRefusal("send", "not_recorded", null, "", 0);
 
         /// libkline's record of the refusal, read while the handle that latched is still open.
         KlineRefusal ReadRefusal()

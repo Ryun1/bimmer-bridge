@@ -273,18 +273,43 @@ public class KlineInterfaceTests : IDisposable
     {
         // libkline logs at most 4096 frames a handle (kline.h, kline_send); the 4097th send is
         // refused before the replay sees it.
+        // The transport latches on it as on a gate refusal (ediabasd/README.md D73): OnRefused
+        // once, LastReason not_recorded whatever follows, and nothing more reaches libkline.
         var exchange = File.ReadAllText(_rec.BmwFastExchange(Ident, IdentResponse));
-        var (ed, iface) = Create(KlineTransport.Replay(_rec.Write(string.Concat(Enumerable.Repeat(exchange, 4097)))));
+        var transport = KlineTransport.Replay(_rec.Write(string.Concat(Enumerable.Repeat(exchange, 4097))));
+        var seen = new List<KlineRefusal>();
+        transport.OnRefused = seen.Add;
+        var (ed, iface) = Create(transport);
         using (ed)
         {
             Assert.True(iface.InterfaceConnect());
             iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
             for (var i = 0; i < 4096; i++)
-                Assert.True(Transmit(iface, Ident, out _), $"send {i + 1}: {iface.Transport.LastReason}");
+                Assert.True(Transmit(iface, Ident, out _), $"send {i + 1}: {transport.LastReason}");
+            var remaining = transport.ReplayRemaining;
             Assert.False(Transmit(iface, Ident, out _));
-            Assert.Equal(KlineReason.NotRecorded, iface.Transport.LastReason);
-            Assert.Null(iface.Transport.Refusal);
-            Assert.Null(iface.Transport.ReplayMismatch);
+            Assert.Equal(KlineReason.NotRecorded, transport.LastReason);
+            // Latched with its own word and no frame, as the Zig engine's latch says.
+            var latched = new KlineRefusal("send", "not_recorded", null, "", 0);
+            Assert.Equal(latched, transport.Refusal);
+            Assert.Equal([latched], seen);
+            Assert.Null(transport.ReplayMismatch);
+
+            // ClearReason keeps the latch; the next send and a reconnect reach nothing.
+            transport.ClearReason();
+            Assert.Equal(KlineReason.NotRecorded, transport.LastReason);
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(remaining, transport.ReplayRemaining);
+            Assert.True(iface.InterfaceDisconnect());
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
+            Assert.Equal(1, transport.Opens);
+            Assert.Equal(KlineReason.NotRecorded, transport.LastReason);
+            Assert.Single(seen);
+            // The refused send was not written, so the sent log holds the 4096 that were.
+            Assert.Equal(4096, transport.Sent.Count);
         }
     }
 

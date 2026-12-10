@@ -9,7 +9,7 @@ public interface ILiveCable : IDisposable
     EdInterfaceBase Interface { get; }
 
     /// libkline's reason for the first failure since the cable was made or ClearReason last
-    /// ran (GateRefused once latched, whatever ran since).
+    /// ran (once latched, what latched it, GateRefused or NotRecorded, whatever ran since).
     KlineReason Reason { get; }
 
     /// Forgets the first failure before the next job, so Reason is that job's own; a latch stays.

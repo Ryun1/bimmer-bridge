@@ -291,6 +291,47 @@ public sealed class NativeEdiabasApiTests : IDisposable
     }
 
     [Fact]
+    public void ASendLibklineCannotRecord_FailsTheJobAsFrameRefused_LatchesItsOwnReason_AndNothingMoreIsSent()
+    {
+        // As the Zig engine's "sent: a send libkline cannot log ..." (README D73): the cable
+        // latches on not_recorded as KlineTransport does (its own test:
+        // SendPastTheSentLogsCap_IsNotRecorded_AndNothingIsSent); the job answers 9005 with
+        // "(libkline: not_recorded)", the latch says a send refused for not_recorded with no
+        // frame, and the next request opens nothing.
+        var latch = new MemoryLatch();
+        var iface = new FakeInterface();
+        var cables = new CableFactory(() => new FakeCable(iface) { Opens = 1 });
+        iface.Transmitting = () =>
+        {
+            var cable = (FakeCable)cables.Last!;
+            if (cable.Reason != KlineReason.NotRecorded) cable.Refuse(new KlineRefusal("send", "not_recorded", null, "", 0), KlineReason.NotRecorded);
+        };
+        using var api = Api(cables, latch);
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
+        Assert.EndsWith("(libkline: not_recorded)", api.ErrorText());
+        Assert.Equal(KlineReason.NotRecorded, cables.Last!.Reason);
+        var info = latch.Current;
+        Assert.NotNull(info);
+        Assert.Equal(("cmd_test2", "TEST_IFACE_FLAGS", "send", "not_recorded", null, "", 0),
+            (info.Ecu, info.Job, info.What, info.Reason, info.Concept, info.Frame, info.FrameLength));
+        api.End();
+        // Nothing was written, so nothing is listed; a session was opened.
+        Assert.Equal((true, true, 0), (api.LastSent.Live, api.LastSent.Complete, api.LastSent.Frames.Count));
+        Assert.Equal("TEST_IFACE_FLAGS", latch.Current!.Job);
+
+        // The next request is refused at the latch, before any cable is made.
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Assert.Equal(ApiState.Error, Wait(api));
+        Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
+        api.End();
+        Assert.Equal(1, cables.Calls);
+    }
+
+    [Fact]
     public void ARefusalWithNoDetail_LatchesAnUnknownSend()
     {
         var latch = new MemoryLatch();

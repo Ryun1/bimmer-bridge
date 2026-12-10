@@ -84,10 +84,11 @@ public sealed class FakeCable : ILiveCable
     public bool SentComplete { get; set; } = true;
     public int Opens { get; set; }
 
-    /// What KlineTransport does at its first refusal: latch, then call OnRefused.
-    public void Refuse(KlineRefusal? refusal)
+    /// What KlineTransport does at its first refusal (a gate refusal, or a send libkline could
+    /// not log or record): latch, then call OnRefused.
+    public void Refuse(KlineRefusal? refusal, KlineReason reason = KlineReason.GateRefused)
     {
-        Reason = KlineReason.GateRefused;
+        Reason = reason;
         Refusal = refusal;
         OnRefused?.Invoke(refusal);
     }
@@ -95,7 +96,7 @@ public sealed class FakeCable : ILiveCable
     /// What KlineTransport.ClearReason does: forgets the reason unless latched.
     public void ClearReason()
     {
-        if (Reason != KlineReason.GateRefused) Reason = KlineReason.Ok;
+        if (!KlineTransport.Latches(Reason)) Reason = KlineReason.Ok;
     }
 
     public void Cancel()
