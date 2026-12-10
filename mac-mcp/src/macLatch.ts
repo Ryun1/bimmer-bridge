@@ -302,22 +302,48 @@ export function latchedRefusal(engineLatch: ShownLatch | null | undefined, mac: 
 }
 
 /**
- * S3 "No persistent latch" (config_error), or null: the engine reports no latch file, or the
- * folder it is in cannot be written by this user (a missing folder is made first, as the engine
- * and the Mac's own write would).
+ * The size of the trial file the folder check writes: the Zig engine's opener check
+ * (ediabasd/src/latch.zig, Latch.probe_len) writes the same, more than any latch file, so a
+ * full disk or quota that still lets an empty file be made is refused here first.
  */
-export function noPersistentLatchRefusal(latchPath: string | null | undefined, configPath: string | undefined): string | null {
+export const LATCH_PROBE_BYTES = 8192;
+
+/**
+ * S3 "No persistent latch" (config_error), or null: the engine reports no latch file, or a
+ * latch-sized trial file cannot be made and written in the folder it is in (a missing folder is
+ * made first, as the engine and the Mac's own write would). The trial is the engine opener's
+ * own check, so the Mac refuses whenever the opener would; it is removed at once.
+ */
+export function noPersistentLatchRefusal(
+  latchPath: string | null | undefined,
+  configPath: string | undefined,
+  fs: Pick<LatchFs, "mkdirSync" | "writeFileSync" | "unlinkSync"> = nodeFs,
+): string | null {
   if (typeof latchPath !== "string" || latchPath === "") {
     return "The engine keeps its refusal latch only in memory (it reported no latch file), so a refusal could not outlast it. Nothing was sent. Tell the user to check the engine's state folder; bridge_health shows it.";
   }
   const dir = dirname(latchPath);
-  const writable = (): void => nodeFs.accessSync(dir, nodeFs.constants.W_OK);
+  const writable = (): void => {
+    const trial = join(dir, `.latch-probe-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+    try {
+      fs.writeFileSync(trial, " ".repeat(LATCH_PROBE_BYTES), { flag: "wx", mode: 0o600 });
+    } catch (err) {
+      // A partly written trial (a full disk) is still removed; none made is no error.
+      try {
+        fs.unlinkSync(trial);
+      } catch {
+        /* not made */
+      }
+      throw err;
+    }
+    fs.unlinkSync(trial);
+  };
   try {
     try {
       writable();
     } catch (err) {
       if (errorCode(err) !== "ENOENT") throw err;
-      nodeFs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       writable();
     }
     return null;
