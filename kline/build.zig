@@ -3,6 +3,9 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Debug or ReleaseSafe only: ReleaseFast and ReleaseSmall take the bounds and overflow checks
+    // out of the frame gate and of every parser of file and cable bytes (sweep M16).
+    if (optimize == .ReleaseFast or optimize == .ReleaseSmall) @panic("this build is Debug or ReleaseSafe only (-Doptimize=ReleaseSafe for the car)");
 
     const telegram = telegramPolicy(b);
 
@@ -69,6 +72,8 @@ pub fn build(b: *std.Build) void {
     capi_mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
     const capi_tests = b.addTest(.{ .root_module = capi_mod });
     test_step.dependOn(&b.addRunArtifact(capi_tests).step);
+    // `zig build run` runs the tests first, as an install does: the CLI opens devices too.
+    run_cmd.step.dependOn(test_step);
     // No libkline is installed whose tests (and so its telegram cases) fail: every artifact's
     // own install step waits for the tests, so a failing test leaves zig-out untouched.
     for ([_]*std.Build.Step{ &install_lib.step, &install_shared.step, &install_exe.step }) |install| {

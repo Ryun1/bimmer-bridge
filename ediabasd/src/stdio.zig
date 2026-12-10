@@ -701,6 +701,18 @@ fn stuckFixture(arena: *std.heap.ArenaAllocator) !struct { f: *Fixture, scripted
     return .{ .f = f, .scripted = sc };
 }
 
+test "a job request points the engine runner at the front's own policy, not the one init was given (README D70)" {
+    // Front.init gives the runner the policy of the Front it is building, which is moved once
+    // init returns: the D70 check would read a dead stack frame if each request did not point
+    // it at the front's policy again.
+    var never: cable_rig.NeverCable = .{};
+    const f = try Fixture.initWith(.{ .cable = never.cable() }, testing.allocator);
+    defer f.deinit();
+    const lines = try f.serve("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"X\", \"job\": \"J\"}}\n");
+    try testing.expectEqual(1, lines.len);
+    try testing.expect(f.front.jobs.engine.?.options.policy == &f.front.policy);
+}
+
 test "stdio: a job that does not stop is answered, any refusal is latched, and run returns 3" {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();

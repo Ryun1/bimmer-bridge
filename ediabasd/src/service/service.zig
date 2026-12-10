@@ -95,6 +95,7 @@ const not_run = "not_run";
 const job_timeout = "job_timeout";
 const frame_refused = "frame_refused";
 const job_needs_review = "job_needs_review";
+const job_not_allowed = "job_not_allowed";
 
 /// EdiabasService.StuckReason and StuckMessage.
 const stuck_reason = "an earlier job did not stop after apiBreak; the agent must be restarted";
@@ -237,6 +238,9 @@ pub const Service = struct {
                 // Native engine: the cable layer refused a telegram this job tried to send. The
                 // whole request fails and nothing more is started, whatever the SGBD made of it.
                 if (std.mem.eql(u8, f.code, frame_refused)) return wholeRequest(run, f);
+                if (std.mem.eql(u8, f.code, job_not_allowed)) {
+                    if (self.options.runner.refused()) |r| return fail(run, f, try arena.dupe(u8, r.rule));
+                }
                 return fail(run, f, null);
             },
             .ok => |r| r orelse return fail(run, try self.unreadableResults(arena, ecu, job), null),
@@ -338,7 +342,10 @@ pub const Service = struct {
             self.options.clock.sleep(poll_interval_ms);
         }
 
-        if (state != .ready) return .{ .failure = try self.ediabasFailure(arena, ecu, job) };
+        if (state != .ready) {
+            if (runs.refused()) |r| return .{ .failure = try variantRefused(arena, ecu, job, r) };
+            return .{ .failure = try self.ediabasFailure(arena, ecu, job) };
+        }
         if (!read_results) return .{ .ok = null };
         const sets = runs.sets() orelse return .{ .ok = null };
         return .{ .ok = try shaping.shape(arena, sets) };
@@ -492,6 +499,16 @@ fn endWith(session: *Session, arena: Allocator, outcome: describe.Outcome(Value)
         .ok => {},
     }
     return .{ .failure = try error_map.failure(arena, refused) };
+}
+
+/// README D70: the engine did not run `job` because the policy refuses it for the variant the
+/// group `ecu` resolved to. The refusal names the variant, and says what `ecu` is on this car.
+fn variantRefused(arena: Allocator, ecu: []const u8, job: []const u8, r: runner.Refused) Allocator.Error!Failure {
+    const variant = try arena.dupe(u8, r.ecu);
+    const rule = try arena.dupe(u8, r.rule);
+    var f = try describe.refused(arena, variant, job, rule);
+    f.message = try std.fmt.allocPrint(arena, "{s} ({s} is {s} on this car.)", .{ f.message, ecu, variant });
+    return f;
 }
 
 fn fail(run: Service.ItemRun, f: Failure, rule: ?[]const u8) Service.ItemRun {
@@ -1209,6 +1226,38 @@ test "a cable latched at the request's end fails the whole request as frame_refu
         const got = try runRequest(&c, a, try string(try field(c.given, "method")), try field(c.given, "request"));
         try expectSameExpect(c.name, c.expect, got.expect);
     }
+}
+
+test "D70: a job the runner refused for its group's variant is job_not_allowed with the variant's sentence; a batch goes on" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+    defer fixed.deinit();
+    var b = try bare(a, &fixed, "{\"E2 IDENT\": {}}", "[\"E1\", \"E2\"]", 30, 60);
+    try b.scripted.refuse("E1 IDENT", .{ .rule = "deny.ecuJob", .ecu = "t" });
+
+    var audit: Audit = .{};
+    const f = (try b.service.runJob(a, .{ .request = .{ .ecu = "e1", .job = "ident" }, .timeout_seconds = null }, &audit)).failure;
+    try testing.expectEqualStrings("job_not_allowed", f.code);
+    try testing.expectEqualStrings("The job policy refuses this job (rule deny.ecuJob). (E1 is t on this car.)", f.message);
+    try testing.expectEqualStrings("t", f.details.object.get("ecu").?.string);
+    try testing.expectEqualStrings("IDENT", f.details.object.get("job").?.string);
+    try testing.expectEqualStrings("deny.ecuJob", f.details.object.get("rule").?.string);
+    try testing.expectEqualStrings("deny.ecuJob", audit.rule.?);
+    try testing.expectEqualStrings("E1", audit.ecu.?);
+
+    var batch_audit: Audit = .{};
+    const items = [_]request.JobRequest{ .{ .ecu = "E1", .job = "IDENT" }, .{ .ecu = "E2", .job = "IDENT" } };
+    const batch = (try b.service.runJobs(a, .{ .items = &items, .timeout_seconds = null }, &batch_audit)).ok;
+    const got = (try field(batch, "items")).array.items;
+    try testing.expectEqual(2, got.len);
+    try testing.expectEqualStrings("job_not_allowed", try string(try field(try failureOf(got[0]), "code")));
+    try testing.expectEqual(null, optField(got[1], "error"));
+    try testing.expectEqualStrings("deny.ecuJob", batch_audit.items[0].rule.?);
+    try testing.expectEqual(null, batch_audit.items[1].rule);
+    try testing.expectEqual(null, batch_audit.items[1].error_code);
+    try testing.expectEqualStrings("E2 IDENT", b.scripted.started.items[b.scripted.started.items.len - 1]);
 }
 
 test "a response's JSON has the reference's key order and null fields" {

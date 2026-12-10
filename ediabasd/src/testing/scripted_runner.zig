@@ -34,6 +34,9 @@
 //! ends while a job was still busy (never right: a job is ended only once it stopped);
 //! `calls`, every call of the runner; `makes`, how often its source maker was asked. All of it
 //! lives in the arena it is given, which outlives the service's requests.
+//!
+//! `refuse` scripts a job as one the engine runner refused for its group's variant (README
+//! D70): `refused` then answers it.
 
 const std = @import("std");
 /// The clock module this runner runs on (its callers build the `clock.Fixed` it is given).
@@ -68,6 +71,8 @@ const Job = struct {
     err: ?error_map.EngineError = null,
     /// Ends ready, but its result sets cannot be read; the engine's error is then this.
     unreadable: ?error_map.EngineError = null,
+    /// Ends failed, not run: the policy refuses it for the group's variant (README D70).
+    refused: ?seam.Refused = null,
     sets: []const results.Set = &.{},
 };
 
@@ -193,6 +198,7 @@ pub const Scripted = struct {
         .cancel = cancel,
         .failure = failure,
         .sets = sets,
+        .refused = refused,
         .end = end,
     };
 
@@ -292,6 +298,20 @@ pub const Scripted = struct {
         const r = self.current orelse return null;
         if (r.job.unreadable != null) return null;
         return r.job.sets;
+    }
+
+    fn refused(ctx: *anyopaque) ?seam.Refused {
+        const self = of(ctx);
+        self.calls += 1;
+        const r = self.current orelse return null;
+        return r.job.refused;
+    }
+
+    /// Scripts `key` (`ECU JOB`) as a job the engine runner refused for its group's variant:
+    /// it ends failed at once, with no error code (as the engine runner answers it), and
+    /// `refused` answers `r`. Not a script key: the golden file's scripts are the reference's.
+    pub fn refuse(self: *Scripted, key: []const u8, r: seam.Refused) Allocator.Error!void {
+        try self.jobs.put(self.arena, key, .{ .err = .{ .code = 0, .text = "" }, .refused = r });
     }
 
     fn make(ctx: *anyopaque, _: Allocator) Allocator.Error!job_screen.Source {
