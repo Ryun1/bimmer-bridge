@@ -1959,7 +1959,8 @@ test "a send cancelled part-way is logged as cancelled, and recorded with sendfa
         const s = try openPty(&pty, &lock, rec.path);
         defer s.close();
         try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
-        try testing.expectEqual(Reason.ok, s.setInterByte(20));
+        // 100 ms between bytes: a 500 ms write, so the cancel lands part-way even under load.
+        try testing.expectEqual(Reason.ok, s.setInterByte(100));
         var first = FirstByte{ .fd = pty.master, .s = s, .cancel_after = true };
         const t = try std.Thread.spawn(.{}, FirstByte.run, .{&first});
         const res = s.send(&ident);
