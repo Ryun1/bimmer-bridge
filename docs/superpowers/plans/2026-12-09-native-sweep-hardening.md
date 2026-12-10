@@ -491,13 +491,13 @@ export const SentLogSchema = z.object({
 });
 export type SentFinding =
   | { kind: "refused"; index: number; concept: number | null; frame: Uint8Array; reason: string }
-  | { kind: "no_record" | "incomplete" | "no_frames" }
+  | { kind: "no_record" | "incomplete" }
   | { kind: "unreadable"; detail: string };
 /** `answered`: the job answer was ok, or a jobs answer had at least one item without an error. */
 export function judgeSent(rule: TelegramRule, sent: unknown, answered: boolean): SentFinding | null;
 ```
 
-Order: `sent === undefined` → `no_record`; schema failure → `unreadable` (zod's first issue, cleaned, 200 chars); `!complete` → `incomplete`; each frame: `parseHex(hex)` null or empty → `unreadable`; `rule.evaluate(concept, bytes)` not allowed → `refused` (first one); then `live && answered && frames.length === 0` → `no_frames`; else null. A rule that did not load refuses every frame (`rule_unavailable`), as `evaluate` already does: fail closed.
+Order: `sent === undefined` → `no_record`; schema failure → `unreadable` (zod's first issue, cleaned, 200 chars); `!complete` → `incomplete`; each frame: `parseHex(hex)` null or empty → `unreadable`; `rule.evaluate(concept, bytes)` not allowed → `refused` (first one); else null. (Amended by the final review: a whole record with no frames is no finding, as a cable-only job such as UTILITY sends none; `no_frames` was dropped.) A rule that did not load refuses every frame (`rule_unavailable`), as `evaluate` already does: fail closed.
 
 - [ ] **Step 1: Failing tests.** `sentCheck.test.ts`: every row of `policy/telegram-cases.json` as a one-frame record gives `refused` exactly where the case is refused (reads the file, so it moves with the list); the sweep's K1 `$14` frame under 0x010F → `refused` `service`; failed and cancelled frames are judged the same; the four record findings; not live with no frames → null; an answer that failed with no frames → null. `telegramRuleIndependence.test.ts`: `telegramRule.ts` and `sentCheck.ts` import only `node:*`, `zod` and each other / `./policy.js` (parse the import lines), and no file under `mac-mcp/src/` reads `gate/`, `kline/` or `ediabasd/` paths.
 - [ ] **Step 2: Run and see them fail.** **Step 3: Implement.**
