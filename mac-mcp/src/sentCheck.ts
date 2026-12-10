@@ -11,6 +11,7 @@ import { parseHex, REASON_UNAVAILABLE, type TelegramRule } from "./telegramRule.
 /** Spaced hex of the engine's largest frame (0x800 bytes): two digits a byte, one space between. */
 const MAX_HEX = 3 * 0x800 - 1;
 
+/** Strict: a key the Mac does not know could change what the record means, so it is unreadable. */
 export const SentLogSchema = z.object({
   live: z.boolean(),
   complete: z.boolean(),
@@ -20,10 +21,11 @@ export const SentLogSchema = z.object({
         concept: z.number().int().min(0).max(0xffffffff).nullable(),
         hex: z.string().max(MAX_HEX),
         status: z.enum(["sent", "failed", "cancelled"]),
-      }),
+      })
+      .strict(),
     )
     .max(4096),
-});
+}).strict();
 export type SentLog = z.infer<typeof SentLogSchema>;
 
 export type SentFinding =

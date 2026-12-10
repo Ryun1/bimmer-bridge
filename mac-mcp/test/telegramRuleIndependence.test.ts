@@ -136,8 +136,17 @@ function literalAt(literals: Literal[], at: number): string {
 
 /** A path into one of the folders: the folder's name as a segment followed by a separator. */
 const ENGINE_PATH = new RegExp(`(^|[/\\\\])(${ENGINE_FOLDERS.join("|")})[/\\\\]`);
+/** A relative path to one of the folders itself: only `./` and `../` segments, then the name, with or without a separator after it. */
+const ENGINE_FOLDER = new RegExp(`^(\\.\\.?[/\\\\])+(${ENGINE_FOLDERS.join("|")})[/\\\\]?$`);
 /** Calls that build a path from segments: a bare folder name passed to one names that folder. */
 const PATH_BUILDERS = /\b(join|resolve|normalize|URL)\s*$/;
+
+/** The code with every literal's text blanked too, so parentheses and `+` inside strings are not read as code. */
+function withoutLiterals(code: string, literals: Literal[]): string {
+  const out = code.split("");
+  for (const l of literals) for (let k = l.at; k < l.at + l.text.length; k++) if (out[k] !== "\n") out[k] = " ";
+  return out.join("");
+}
 
 /** The identifier before the call whose arguments hold position `at` in the code, or "" outside any call. */
 function enclosingCall(code: string, at: number): string {
@@ -153,24 +162,34 @@ function enclosingCall(code: string, at: number): string {
   return "";
 }
 
+/** True when the literal at `l` is joined to something with `+`, before or after it. */
+function concatenated(code: string, l: Literal): boolean {
+  const before = code.slice(0, Math.max(0, l.at - 1)).trimEnd();
+  const after = code.slice(l.at + l.text.length + 1).trimStart();
+  return before.endsWith("+") || after.startsWith("+");
+}
+
 /**
  * True when a literal names a path in gate/, kline/ or ediabasd/: a path through one of those
- * folders, or the bare folder name passed to a path builder. A literal with whitespace in it is
- * message text, not a path.
+ * folders, a relative path to one of them, or the bare folder name passed to a path builder or
+ * joined with `+`. A literal with whitespace in it is message text, not a path. `code` has
+ * comments and literal texts blanked.
  */
 export function namesEnginePath(code: string, l: Literal): boolean {
   if (/\s/.test(l.text)) return false;
-  if (ENGINE_PATH.test(l.text)) return true;
-  return ENGINE_FOLDERS.includes(l.text) && PATH_BUILDERS.test(enclosingCall(code, l.at));
+  const text = l.text.replace(/\\\\/g, "\\"); // an escaped backslash, as written, is one separator
+  if (ENGINE_PATH.test(text) || ENGINE_FOLDER.test(text)) return true;
+  return ENGINE_FOLDERS.includes(l.text) && (PATH_BUILDERS.test(enclosingCall(code, l.at)) || concatenated(code, l));
 }
 
 /** The literals in one file's code that name an engine path, the allowed one left out. */
 export function engineReads(file: string, src: string): string[] {
   const { code, literals } = lex(src);
+  const bare = withoutLiterals(code, literals);
   const found: string[] = [];
-  for (const spec of importSpecifiers(code, literals)) if (ENGINE_PATH.test(spec)) found.push(`imports ${spec}`);
+  for (const spec of importSpecifiers(code, literals)) if (ENGINE_PATH.test(spec) || ENGINE_FOLDER.test(spec)) found.push(`imports ${spec}`);
   for (const l of literals) {
-    if (!namesEnginePath(code, l)) continue;
+    if (!namesEnginePath(bare, l)) continue;
     if (ALLOWED.some((a) => a.file === file && a.text === l.text)) continue;
     found.push(`names ${l.text}`);
   }
@@ -228,6 +247,18 @@ describe("the scanner", () => {
     expect(reads('readFileSync(join(root, "ediabasd", "src", "x.zig"));')).toEqual(["names ediabasd"]);
     expect(reads('readFileSync(join(root, "gate/src/rule.zig"));')).toEqual(["names gate/src/rule.zig"]);
     expect(reads('const p = x ? "a" : "../../ediabasd/src/latch.zig";')).toEqual(["names ../../ediabasd/src/latch.zig"]);
+  });
+  it("finds a path to an engine folder itself, with no separator after it", () => {
+    expect(reads('const G = fileURLToPath(new URL("../../gate", import.meta.url));\nreadFileSync(join(G, "src", "rule.zig"));')).toEqual(["names ../../gate"]);
+    expect(reads('const k = await import("../../kline");')).toEqual(["imports ../../kline", "names ../../kline"]);
+    expect(reads('const e = "..\\\\..\\\\ediabasd";')).toEqual(["names ..\\\\..\\\\ediabasd"]);
+    expect(reads('const g = new URL("../../gate/", import.meta.url);')).toEqual(["names ../../gate/"]);
+    expect(reads('const k = new URL("./kline", base);')).toEqual(["names ./kline"]);
+    expect(reads('readFileSync(ROOT + "ediabasd" + "/src/x.zig");')).toEqual(["names ediabasd"]);
+    expect(reads('readFileSync("ediabasd" + rest);')).toEqual(["names ediabasd"]);
+  });
+  it("reads past parentheses inside strings when it looks for the call", () => {
+    expect(reads('readFileSync(join(root, ")", "gate"));')).toEqual(["names gate"]);
   });
   it("ignores comments, message text and other paths", () => {
     expect(reads('// readFileSync("../../gate/src/rule.zig")\nconst a = 1;')).toEqual([]);

@@ -140,6 +140,28 @@ describe("judgeSent: the record", () => {
     }
   });
 
+  it("unreadable when the record or a frame carries a key the Mac does not know", () => {
+    expect(judgeSent(rule, { ...record([frame(READ)]), truncated: true }, true)).toMatchObject({ kind: "unreadable" });
+    expect(judgeSent(rule, record([{ ...frame(READ), len: 99 } as never]), true)).toMatchObject({ kind: "unreadable" });
+    expect(judgeSent(rule, { ...record([]), truncated: true }, false)).toMatchObject({ kind: "unreadable" });
+  });
+
+  it("reads every sent record both engines answer in the golden files", () => {
+    const records: unknown[] = [];
+    const walk = (x: unknown): void => {
+      if (Array.isArray(x)) x.forEach(walk);
+      else if (typeof x === "object" && x !== null)
+        for (const [k, v] of Object.entries(x)) {
+          if (k === "sent" && typeof v === "object" && v !== null && !Array.isArray(v)) records.push(v);
+          walk(v);
+        }
+    };
+    for (const name of ["job-cases.json", "stdio-cases.json"])
+      walk(JSON.parse(readFileSync(fileURLToPath(new URL(`../../dev/golden/${name}`, import.meta.url)), "utf8")));
+    expect(records.length).toBeGreaterThan(100);
+    for (const r of records) expect(SentLogSchema.safeParse(r).error?.issues[0], JSON.stringify(r).slice(0, 200)).toBeUndefined();
+  });
+
   it("reads a record of 4096 frames", () => {
     expect(judgeSent(rule, record(Array.from({ length: 4096 }, () => frame(READ))), true)).toBeNull();
   });
