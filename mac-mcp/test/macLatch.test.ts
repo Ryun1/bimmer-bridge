@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MacLatch, latchText, latchWhy, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence, type LatchInfo, type MacLatchEvent } from "../src/macLatch.js";
+import { MacLatch, latchText, latchWhy, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence, LATCH_PROBE_BYTES, type LatchInfo, type MacLatchEvent } from "../src/macLatch.js";
 
 /** dev/golden/mac-latch.json (hand-written, S2): what the Mac writes, and what both engines say for it. */
 interface Case {
@@ -318,5 +318,42 @@ describe("the Mac's latch texts (S3)", () => {
     const deep = join(dir, "x", "y");
     expect(noPersistentLatchRefusal(join(deep, "latch.json"), "/c.json")).toBeNull();
     expect(statSync(deep).mode & 0o777).toBe(0o700);
+    expect(readdirSync(dir).sort()).toEqual(["x"]);
+    expect(readdirSync(deep)).toEqual([]);
+  });
+
+  it("noPersistentLatchRefusal: a trial file the folder cannot hold refuses, and is removed", () => {
+    const dir = tempDir();
+    const made: string[] = [];
+    const removed: string[] = [];
+    const full = {
+      mkdirSync: mkdirSync,
+      writeFileSync(path: string, data: string, options: { flag: string; mode: number }): void {
+        expect(data.length).toBe(LATCH_PROBE_BYTES);
+        expect(options).toEqual({ flag: "wx", mode: 0o600 });
+        writeFileSync(path, "", options);
+        made.push(path);
+        throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+      },
+      unlinkSync(path: string): void {
+        unlinkSync(path);
+        removed.push(path);
+      },
+    };
+    expect(noPersistentLatchRefusal(join(dir, "latch.json"), "/c.json", full)).toMatch(/cannot be written \(ENOSPC\)/);
+    expect(removed).toEqual(made);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("noPersistentLatchRefusal: a folder this user may read but not write refuses", () => {
+    if (process.getuid?.() === 0) return;
+    const dir = tempDir();
+    chmodSync(dir, 0o500);
+    try {
+      expect(noPersistentLatchRefusal(join(dir, "latch.json"), "/c.json")).toMatch(/cannot be written \(EACCES\)/);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(readdirSync(dir)).toEqual([]);
   });
 });
