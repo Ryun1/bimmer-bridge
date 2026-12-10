@@ -19,6 +19,8 @@ interface Literal {
   text: string;
   /** Where it starts in the file. */
   at: number;
+  /** A template's text next to a `${…}` substitution, so joined to whatever the substitution gives. */
+  besideSubstitution?: boolean;
 }
 
 /**
@@ -37,7 +39,7 @@ export function lex(src: string): { code: string; literals: Literal[] } {
   let prev = ""; // the last significant code character, to tell a regex from a division
   let i = 0;
 
-  const readTemplateText = () => {
+  const readTemplateText = (afterSubstitution: boolean) => {
     // i is just after "`" or after the "}" that closes a substitution.
     const start = i;
     while (i < src.length) {
@@ -45,12 +47,12 @@ export function lex(src: string): { code: string; literals: Literal[] } {
       if (c === "\\") {
         i += 2;
       } else if (c === "`") {
-        literals.push({ text: src.slice(start, i), at: start });
+        literals.push({ text: src.slice(start, i), at: start, besideSubstitution: afterSubstitution });
         i++;
         prev = "`";
         return;
       } else if (c === "$" && src[i + 1] === "{") {
-        literals.push({ text: src.slice(start, i), at: start });
+        literals.push({ text: src.slice(start, i), at: start, besideSubstitution: true });
         i += 2;
         templates.push(depth);
         depth++;
@@ -60,7 +62,7 @@ export function lex(src: string): { code: string; literals: Literal[] } {
         i++;
       }
     }
-    literals.push({ text: src.slice(start, i), at: start });
+    literals.push({ text: src.slice(start, i), at: start, besideSubstitution: afterSubstitution });
   };
 
   while (i < src.length) {
@@ -84,7 +86,7 @@ export function lex(src: string): { code: string; literals: Literal[] } {
       prev = c;
     } else if (c === "`") {
       i++;
-      readTemplateText();
+      readTemplateText(false);
     } else if (c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev) || /\b(return|typeof|case|of|in)$/.test(out.slice(Math.max(0, i - 8), i).join("")))) {
       // A regex literal: skip it, classes included.
       i++;
@@ -107,7 +109,7 @@ export function lex(src: string): { code: string; literals: Literal[] } {
         if (templates.length > 0 && templates[templates.length - 1] === depth) {
           templates.pop();
           i++;
-          readTemplateText();
+          readTemplateText(true);
           continue;
         }
       }
@@ -138,6 +140,8 @@ function literalAt(literals: Literal[], at: number): string {
 const ENGINE_PATH = new RegExp(`(^|[/\\\\])(${ENGINE_FOLDERS.join("|")})[/\\\\]`);
 /** A relative path to one of the folders itself: only `./` and `../` segments, then the name, with or without a separator after it. */
 const ENGINE_FOLDER = new RegExp(`^(\\.\\.?[/\\\\])+(${ENGINE_FOLDERS.join("|")})[/\\\\]?$`);
+/** One of the folders' names as a segment, with a separator before it, after it, both or neither: a path only when joined to something. */
+const ENGINE_SEGMENT = new RegExp(`^[/\\\\]?(${ENGINE_FOLDERS.join("|")})[/\\\\]?$`);
 /** Calls that build a path from segments: a bare folder name passed to one names that folder. */
 const PATH_BUILDERS = /\b(join|resolve|normalize|URL)\s*$/;
 
@@ -171,15 +175,16 @@ function concatenated(code: string, l: Literal): boolean {
 
 /**
  * True when a literal names a path in gate/, kline/ or ediabasd/: a path through one of those
- * folders, a relative path to one of them, or the bare folder name passed to a path builder or
- * joined with `+`. A literal with whitespace in it is message text, not a path. `code` has
- * comments and literal texts blanked.
+ * folders, a relative path to one of them, or the folder name as a segment (`gate`, `/gate`,
+ * `kline/`) passed to a path builder, joined with `+`, or written beside a template's
+ * substitution (`${ROOT}/gate`). A literal with whitespace in it is message text, not a path.
+ * `code` has comments and literal texts blanked.
  */
 export function namesEnginePath(code: string, l: Literal): boolean {
   if (/\s/.test(l.text)) return false;
   const text = l.text.replace(/\\\\/g, "\\"); // an escaped backslash, as written, is one separator
   if (ENGINE_PATH.test(text) || ENGINE_FOLDER.test(text)) return true;
-  return ENGINE_FOLDERS.includes(l.text) && (PATH_BUILDERS.test(enclosingCall(code, l.at)) || concatenated(code, l));
+  return ENGINE_SEGMENT.test(text) && (l.besideSubstitution === true || PATH_BUILDERS.test(enclosingCall(code, l.at)) || concatenated(code, l));
 }
 
 /** The literals in one file's code that name an engine path, the allowed one left out. */
@@ -256,6 +261,15 @@ describe("the scanner", () => {
     expect(reads('const k = new URL("./kline", base);')).toEqual(["names ./kline"]);
     expect(reads('readFileSync(ROOT + "ediabasd" + "/src/x.zig");')).toEqual(["names ediabasd"]);
     expect(reads('readFileSync("ediabasd" + rest);')).toEqual(["names ediabasd"]);
+  });
+  it("finds a folder segment with a separator before it, in a template or joined with +", () => {
+    expect(reads("const G = `${ROOT}/gate`;")).toEqual(["names /gate"]);
+    expect(reads("const G = `${ROOT}/gate/`;")).toEqual(["names /gate/"]);
+    expect(reads("const K = `kline/${rest}`;")).toEqual(["names kline/"]);
+    expect(reads('const K = ROOT + "/kline";')).toEqual(["names /kline"]);
+    expect(reads('const E = ROOT + "\\\\ediabasd";')).toEqual(["names \\\\ediabasd"]);
+    expect(reads('readFileSync(join(ROOT, "/ediabasd"));')).toEqual(["names /ediabasd"]);
+    expect(reads("const g = `/gate`; const t = `${a}/gateway`; const u = h[\"/kline\"];")).toEqual([]);
   });
   it("reads past parentheses inside strings when it looks for the call", () => {
     expect(reads('readFileSync(join(root, ")", "gate"));')).toEqual(["names gate"]);
