@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import type { Capture, Health, WindowList } from "./agentClient.js";
 import type { LogList, LogRead } from "./bridgeLogs.js";
+import type { EnginePinCheck } from "./enginePin.js";
 import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
 import { RESTART_HINT, updateHint } from "./errors.js";
 import { olderSide, type OlderSide } from "./versions.js";
@@ -431,6 +432,7 @@ export function describeApprovalsWarning(job: NativeHealth, d: NativeHealth): st
  * bridge_health: the Mac server, the native engine, the cable and who else holds it, the frame
  * gate and any latch, the job policy and the approved jobs. `unlatchCommand` is the server's own
  * ediabasd and config, so that the owner clears the latch in the state directory the engine reads.
+ * `macMemoryLatch` is the warning for a latch this Mac holds in memory only (macLatch.ts), after the engine's.
  */
 export function formatBridgeHealth(
   h: NativeHealth,
@@ -442,18 +444,22 @@ export function formatBridgeHealth(
   macPolicyRevision: string | null = null,
   describeEngine?: DescribeEngineStatus,
   pinNotes: Record<string, string> = {},
+  macMemoryLatch: string | null = null,
+  enginePin: string | null = null,
 ): string {
   const lines = [
     `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
     ...diskVersionLines(mac),
     `Engine: ${truncate(clean(h.engine), ENGINE_FIELD_MAX)} ${truncate(clean(h.version), ENGINE_FIELD_MAX)}, libkline ${truncate(clean(h.kline), ENGINE_FIELD_MAX)}`,
     ...(describeEngine ? [describeEngineLine(describeEngine)] : []),
+    ...(enginePin === null ? [] : [enginePin]),
     `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
     cableLine(h.cable),
   ];
   // The gate and latch warnings first: nothing a third process controls comes before them.
   lines.push(...frameGateLines(h.gate, macTelegramsSha256));
   if (h.latch) lines.push(latchLine(h.latch, unlatchCommand, h.latchPath));
+  if (macMemoryLatch !== null) lines.push(macMemoryLatch);
   lines.push(...holderLines(h.cable.holders ?? []));
   const engineV = h.policyVersion ?? null;
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;
@@ -485,6 +491,16 @@ export function formatBridgeHealth(
   }
   if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }, pinNotes));
   return lines.join("\n");
+}
+
+/**
+ * bridge_health's line for the job engine's pin (enginePin.ts). A refusal here means the binary
+ * changed after the running child started: that child runs on, and the next start is refused.
+ */
+export function enginePinLine(binary: string, r: EnginePinCheck): string {
+  if (!r.ok) return `WARNING: engine pin: the next start of the engine is refused: ${truncate(clean(r.message), 800)}`;
+  if (r.pinned === null) return `Engine pin: not pinned (${truncate(clean(binary), 200)} is not the checkout's build)`;
+  return `Engine pin: matches (commit ${truncate(clean(r.pinned.commit), 80)}, pinned ${truncate(clean(r.pinned.pinnedAt), 40)})`;
 }
 
 /** The running server against the files on disk: a restart was missed after an update. */

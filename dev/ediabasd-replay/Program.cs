@@ -14,22 +14,23 @@ namespace EdiabasdReplay;
 /// every open replays from its first event, or a folder whose <c>*.jsonl</c> files the opens take
 /// in ordinal name order, one each, every open past the last failing as no device) and
 /// <c>"replayStrict"</c> (optional, true or false). "An open" is one live instance: one per
-/// request that runs a live job. It refuses to start unless XDG_STATE_HOME names a state folder
-/// of its own (not the default one; empty or absent, when it writes the marker file
-/// <c>replay-build</c> there, or holding that marker), so a recording's refusal never latches the
-/// installed engine, whatever XDG_STATE_HOME that one runs with, and its
-/// <c>unlatch</c> never clears a real latch; its audit lines' origin is <c>replay-stdio</c> or
+/// request that runs a live job. It refuses to start unless the state folder its config resolves
+/// to (<c>stateDir</c>, else XDG_STATE_HOME's, else HOME's) is a folder of its own (not the
+/// default one; empty or absent, when it writes the marker file <c>replay-build</c> there, or
+/// holding that marker), judged right after the config loads and before any command touches it,
+/// so a recording's refusal never latches the installed engine, whatever state folder that one
+/// runs with, and its <c>unlatch</c> never clears a real latch; its audit lines' origin is <c>replay-stdio</c> or
 /// <c>replay-cli</c>. Health's cable is <c>{"state": "replay", "port": &lt;the source&gt;}</c>.
 /// </summary>
 public static class Program
 {
-    public const string StateRequired = "config: this is a replay build; set XDG_STATE_HOME to a folder of its own";
+    public const string StateRequired = "config: this is a replay build; set stateDir (or XDG_STATE_HOME) to a folder of its own";
 
     public const string ReplayRequired = "config: this is a replay build; \"replay\" is required";
 
     public const string StrictNotBoolean = "config: \"replayStrict\" must be true or false";
 
-    public const string StateNotOwn = "config: this is a replay build; its state folder is not a replay build's own (it is not empty and holds no replay-build marker): set XDG_STATE_HOME to an empty folder";
+    public const string StateNotOwn = "config: this is a replay build; its state folder is not a replay build's own (it is not empty and holds no replay-build marker): set stateDir (or XDG_STATE_HOME) to an empty folder";
 
     /// The file a replay build writes into an empty or absent state folder when it first uses
     /// it; a state folder that is not empty is taken only if it holds this file.
@@ -57,22 +58,25 @@ public static class Program
     }
 
     /// Main's work, with its streams and environment given (the tests run it in process). The
-    /// state folder is checked before anything reads the config or touches a file.
+    /// state folder the config resolved to is checked (CheckState) right after the config
+    /// loads, before any command, <c>unlatch</c> included, touches a file.
     public static int Run(string[] args, TextReader input, TextWriter output, TextWriter error, IReadOnlyDictionary<string, string?> env)
     {
-        if (!OwnStateFolder(env))
+        var home = env.TryGetValue("HOME", out var h) ? h : null;
+        return Cli.Run(args, input, output, error, env, DevKeys, config => MakeHost(config, error), "replay-", config => CheckState(config, home));
+    }
+
+    /// The state folder the config resolved to, whichever source gave it: not the default one
+    /// under HOME (the given environment's, nor this process's), and a replay build's own
+    /// (ClaimStateDir). The message to refuse with, or null.
+    internal static string? CheckState(NativeConfig config, string? home)
+    {
+        if (!OwnStateDir(config.StateDir, [home, Environment.GetEnvironmentVariable("HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)]))
         {
-            error.WriteLine("ediabasd: " + StateRequired);
-            return Cli.ConfigError;
+            return StateRequired;
         }
 
-        if (!ClaimStateDir(Path.Combine(env["XDG_STATE_HOME"]!, NativeConfig.AppDir)))
-        {
-            error.WriteLine("ediabasd: " + StateNotOwn);
-            return Cli.ConfigError;
-        }
-
-        return Cli.Run(args, input, output, error, env, DevKeys, config => MakeHost(config, error), "replay-");
+        return ClaimStateDir(config.StateDir) ? null : StateNotOwn;
     }
 
     /// The host Cli.Run uses: the installed engine's, with the recording as its cable, health's
@@ -93,22 +97,6 @@ public static class Program
 
         var source = ReplaySource.FromConfig(config, error);
         return new EdiabasdHost(config, source.Next, cableHolders: _ => [], cableHealth: () => new CableHealth("replay", source.Source, null, []));
-    }
-
-    /// XDG_STATE_HOME is an absolute path and its bimmer-bridge folder is not the default one
-    /// under HOME (the given environment's, nor this process's), compared after resolving links
-    /// and ignoring case: anything else would let NativeConfig read and write the owner's state.
-    internal static bool OwnStateFolder(IReadOnlyDictionary<string, string?> env)
-    {
-        var xdg = env.TryGetValue("XDG_STATE_HOME", out var x) ? x : null;
-        if (string.IsNullOrEmpty(xdg) || !Path.IsPathRooted(xdg))
-        {
-            return false;
-        }
-
-        var home = env.TryGetValue("HOME", out var h) ? h : null;
-        return OwnStateDir(Path.Combine(xdg, NativeConfig.AppDir),
-            [home, Environment.GetEnvironmentVariable("HOME"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)]);
     }
 
     /// Whether stateDir is a replay build's own: absent or empty (then it is created and gets the
@@ -174,6 +162,9 @@ public static class Program
         }
     }
 
+    /// stateDir is an absolute path that is not the default folder under any absolute home given,
+    /// compared after resolving links and ignoring case: anything else would let a replay build
+    /// read and write the owner's state.
     static bool OwnStateDir(string stateDir, string?[] homes)
     {
         if (string.IsNullOrEmpty(stateDir) || !Path.IsPathRooted(stateDir))

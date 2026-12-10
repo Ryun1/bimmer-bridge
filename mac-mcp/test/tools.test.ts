@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +22,7 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "ediabas-tools-"));
   // A real Ecu folder holding (made-up) files for the SGBDs the engine describes: the Mac keeps a
   // pre-flight verdict only with its file's hash, as it does with the engine's own folder.
-  agent = startStubEngine({}, {}, { ecuFolder: join(dir, "ecu") });
+  agent = startStubEngine({}, {}, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -164,7 +164,10 @@ describe("the stub engine", () => {
       const r = await call(tool, tool === "ediabas_job" ? { ecu: "NVE_65", job: "IDENT" } : { ecus: ["NVE_65"] });
       expect(r.isError).toBe(true);
       expect(r.text).toMatch(/may have run on the car\. It was not sent again/);
+      // A job lost to the engine latches the bridge (decision 2); the owner's unlatch removes the file.
+      expect(r.text).toMatch(/This Mac has latched the bridge: every job is refused until the owner runs ".*unlatch" in a terminal\.$/);
       expect(agent.requests.filter((q) => q.path === path)).toHaveLength(1);
+      rmSync(agent.latchPath);
     }
   });
 });

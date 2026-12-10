@@ -11,6 +11,7 @@ token.txt
 *.token
 .env
 config.local.json
+engine-pin.json
 
 # never commit BMW proprietary files or VM discovery dumps
 *.prg

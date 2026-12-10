@@ -50,6 +50,10 @@ const usage_text_job =
 /// Cli.Run calls its host factory.
 pub const CableFn = *const fn (io: std.Io, gpa: Allocator, arena: Allocator, cfg: config.Config, err: *std.Io.Writer) anyerror!?cable_mod.Cable;
 
+/// Judges the loaded config's state folder for a dev build, before `unlatch` or anything else
+/// touches it: the message to refuse with (a config error, exit 78), or null.
+pub const StateCheckFn = *const fn (io: std.Io, arena: Allocator, cfg: config.Config, env: config.Env) anyerror!?[]const u8;
+
 /// What a binary's command line runs with (Cli.Run's devKeys, makeHost and auditOriginPrefix).
 /// The default is the installed binary's: no extra config key, no cable, its own audit origins.
 pub const Setup = struct {
@@ -61,6 +65,9 @@ pub const Setup = struct {
     /// Put before each audit line's origin (`zig-stdio`, `zig-cli`), so that a dev build's lines
     /// cannot be read as the installed engine's (preflight P5-F1).
     origin_prefix: []const u8 = "",
+    /// Looks at the state folder the config resolved to, right after the config loads and before
+    /// any command (`unlatch` included) touches it. null: no look (the installed binary).
+    state_check: ?StateCheckFn = null,
 };
 
 const Flags = struct {
@@ -160,6 +167,13 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
             try err.flush();
             return exit_config_error;
         },
+    };
+
+    // A dev build's look at the state folder, before `unlatch` or the cable touches anything.
+    if (setup.state_check) |check| if (try check(io, arena, cfg, env)) |message| {
+        try err.print("ediabasd: {s}\n", .{message});
+        try err.flush();
+        return exit_config_error;
     };
 
     if (std.mem.eql(u8, method, "unlatch")) return unlatch(io, arena, try cfg.latchPath(arena), out, err);
@@ -287,6 +301,7 @@ test "Setup: the default has no cable function, no dev keys and the installed or
     try testing.expectEqual(null, s.cable);
     try testing.expectEqual(0, s.dev_keys.len);
     try testing.expectEqualStrings("", s.origin_prefix);
+    try testing.expectEqual(null, s.state_check);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqualStrings("zig-cli", try origin(arena.allocator(), s, "cli"));

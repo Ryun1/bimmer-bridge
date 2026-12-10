@@ -295,6 +295,8 @@ where the message is not enough. The ones that need judgement here:
 - **`[ediabas_error]`** — EDIABAS's own code and text. Report them as returned, with the ECU;
   do not guess what they mean on this car beyond what the message says.
 - **`[ediabas_request_lost]`** — the job may have run. Do not repeat it unless the user asks.
+  On native it also latches the bridge (the message ends "This Mac has latched the bridge"):
+  every job is refused until the user clears it; tell them, and do not run the command yourself.
 - **`[ediabas_busy]`** — another EDIABAS call was still running; this one was not sent. Wait
   for the other answer, then ask again once.
 Never retry in a loop: call `vm_health` once more after the user says they have fixed something.

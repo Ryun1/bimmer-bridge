@@ -53,7 +53,8 @@ seams that only it uses:
 ## The latch and the state files
 
 A frame-gate refusal latches: `ediabasd` writes it to `latch.json` in its state directory
-(`$XDG_STATE_HOME/bimmer-bridge`, default `~/.local/state/bimmer-bridge`), and every `job` and
+(the config's `stateDir`, an absolute path used as written; absent, `$XDG_STATE_HOME/bimmer-bridge`,
+default `~/.local/state/bimmer-bridge`), and every `job` and
 `jobs` is refused until the owner clears it in a terminal:
 
 ```sh
@@ -63,10 +64,10 @@ $DOTNET run --project engine/ediabasd-net -- unlatch [--config PATH]
 It prints what was refused and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`,
 and exits 0. A latch file it cannot remove prints `ediabasd: cannot remove <path>: <why>` on
 stderr and exits 1, and the latch stays. It needs neither the cable nor libkline; the config
-must load, but it does not choose the latch file. The state directory comes from
-`XDG_STATE_HOME` (an absolute path), else an absolute `HOME`; with neither it is a config error
-(exit 78), never a directory relative to the current one. Run it
-with those as the server's child has them (the Mac server passes its own `XDG_STATE_HOME` and
+must load, and it chooses the latch file when it has `stateDir`. Without `stateDir` the state
+directory comes from `XDG_STATE_HOME` (an absolute path), else an absolute `HOME`; with neither it
+is a config error (exit 78), never a directory relative to the current one. Without `stateDir`,
+run it with those as the server's child has them (the Mac server passes its own `XDG_STATE_HOME` and
 `HOME` to the child). On the native backend `bridge_health` prints the command with the
 server's `ediabasd` and `--config`, not its environment. A run that looks at another directory
 prints `not latched (<path>)` and the latch stays, so compare the path it prints.

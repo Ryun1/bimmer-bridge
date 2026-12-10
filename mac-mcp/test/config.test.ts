@@ -30,7 +30,7 @@ describe("loadConfig", () => {
       backend: "native",
       backendError: undefined,
       ediabasdPath: join(import.meta.dirname, "..", "..", "engine", "ediabasd-net", "bin", "Release", "net10.0", "ediabasd"),
-      ediabasdConfig: undefined,
+      ediabasdConfig: "/Users/test/.config/bimmer-bridge/config.json",
       dotnetRoot: undefined,
       describeEnginePath: undefined,
       preflight: "enforce",
@@ -70,6 +70,26 @@ describe("loadConfig", () => {
     const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "wine" }, "/h");
     expect(config.backendError).toMatch(/EDIABAS_BACKEND.*"wine".*vm or native/);
     expect(warnings).toHaveLength(1);
+  });
+
+  describe("on native the engine's config is always named", () => {
+    it("with no ediabasdConfig it is the engines' default: an absolute XDG_CONFIG_HOME, else ~/.config", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "native" }, "/h").config.ediabasdConfig).toBe("/h/.config/bimmer-bridge/config.json");
+      expect(loadConfig({ EDIABAS_BACKEND: "native", XDG_CONFIG_HOME: "/xdg" }, "/h").config.ediabasdConfig).toBe("/xdg/bimmer-bridge/config.json");
+    });
+
+    it("a relative or blank XDG_CONFIG_HOME is ignored, as the engines ignore it", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "native", XDG_CONFIG_HOME: "conf" }, "/h").config.ediabasdConfig).toBe("/h/.config/bimmer-bridge/config.json");
+      expect(loadConfig({ EDIABAS_BACKEND: "native", XDG_CONFIG_HOME: "" }, "/h").config.ediabasdConfig).toBe("/h/.config/bimmer-bridge/config.json");
+    });
+
+    it("with neither an absolute XDG_CONFIG_HOME nor an absolute home there is none (the engine reports its own error)", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "native" }, "").config.ediabasdConfig).toBeUndefined();
+    });
+
+    it("the VM backend gets no default", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "vm" }, "/h").config.ediabasdConfig).toBeUndefined();
+    });
   });
 
   it("EDIABASD_PATH sets the engine's path", () => {

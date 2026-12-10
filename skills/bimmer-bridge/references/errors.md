@@ -31,11 +31,23 @@ never look for another tool, job or route (and never computer use on the VM wind
 
 - **`[engine_unavailable]`**: the engine on the Mac (`ediabasd`) did not start or stopped
   answering during a call that cannot reach the car. Nothing reached the car. Relay the message
-  (it names the path); the user checks the build and `dotnetRoot` in `config.local.json`.
+  (it names the path); the user checks the build and `dotnetRoot` in `config.local.json`. When the
+  message says the engine is not the build `dev/update-mac.sh` pinned, or has no pin, nothing was
+  started: the user runs `dev/update-mac.sh` and restarts Claude.
 - **`[config_error]` from `bridge_health` and every `ediabas_*` tool on native**: an engine path
   (`ediabasdPath`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath`, or `EDIABASD_PATH` /
   `EDIABASD_DESCRIBE_PATH`) is not absolute; the message names it. No engine was started and
   nothing reached the car. The user writes the full path (or one starting `~/`) and restarts Claude.
+- **`[config_error]` from a tool that sends jobs on native, saying the engine is older than the
+  stateDir key**: that engine would refuse the key, so adding it first would stop the engine.
+  Nothing was sent. Relay the message: the user rebuilds every engine that reads the config it
+  names, then adds the `"stateDir"` line and restarts Claude.
+- **`[config_error]` from a tool that sends jobs on native, naming the engine's state folder**:
+  the engine's state folder (where its latch is kept) comes from the environment, not from
+  `stateDir` in its config, so a terminal run could keep another latch for the same cable.
+  Nothing was sent. Relay the message: the user adds the `"stateDir": "…"` line it gives to the
+  config file it names and restarts Claude (the engine reads it when it starts), then tries again. The file tools and
+  `ediabas_list_ecus` / `ediabas_describe` still answer.
 - **Every error on native names the engine (`ediabasd`), the cable on this Mac and
   `bridge_health`.** The VM advice further down (ticking the cable for the VM in UTM, restarting
   Windows, `vm_health`) is for the VM backend only; on native relay the message as given.
@@ -60,6 +72,12 @@ never look for another tool, job or route (and never computer use on the VM wind
   stopped using the cable"): an earlier refusal latched it, and this call was refused for that.
   Do not retry; tell the user that only they can clear it, with the exact command
   `bridge_health` shows. Never run it or suggest a way round it.
+- **`[frame_refused]` "The bridge is latched since …"** (native): the Mac refused before sending
+  anything, as the bridge is latched: by the engine, or by this Mac itself after a refused frame,
+  an engine that exited stuck, or a job lost to the engine. Do not retry; tell the user that only
+  they can clear it (the message names the command, or says the latch holds until the MCP server
+  restarts when the Mac could not write it). The file tools (`ediabas_fault_text`,
+  `ediabas_find_jobs`, `ediabas_list_ecus`, `ediabas_describe`) still answer.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
   screened (the message names the group and both variants), so the job was not run. For
   `ediabas_job` (one job), run the same call once more. In a batch (`ediabas_jobs`,
@@ -170,7 +188,9 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[ediabas_request_lost]`.** Tell the user the job may have run. That includes an answer the
   bridge could not read (the message then says the engine or the agent and this server may be
   different versions): the job ran and its result is lost. Call `vm_health` (`bridge_health` on
-  native); repeat the job only if the user asks.
+  native); repeat the job only if the user asks. On native, when the message ends "This Mac has
+  latched the bridge", every job is now refused until the user clears it: tell them, and stop
+  sending jobs; never run the unlatch command yourself.
 - **`[ediabas_error]` on a job run, with a hint about the job name.** A job the SGBD lacks
   also gives `ediabas_error`; the agent does not check. If the name may be wrong, check it with
   `ediabas_describe` (`[job_not_found]` comes from describe only); never try variations of the name.

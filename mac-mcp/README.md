@@ -108,7 +108,22 @@ backend); `config.local.example.json` lists the native keys. The engine's paths 
 `EDIABASD_PATH`, `ediabasdConfig`, `dotnetRoot`, `describeEnginePath` / `EDIABASD_DESCRIBE_PATH`)
 must be absolute or start with `~/`: on the native backend a relative one starts no engine, and
 `bridge_health` and every `ediabas_*` tool answer `config_error` until it is fixed (on the VM
-backend it is a warning and ignored).
+backend it is a warning and ignored). On the native backend the engine is always started with
+`--config`: `ediabasdConfig`, else the engines' default (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`
+when that variable is absolute, else `~/.config/bimmer-bridge/config.json`). That config must set
+`stateDir` (an absolute folder for the latch): a tool that sends jobs refuses with `config_error`
+while the engine's state folder comes from its environment.
+
+**The engine pin.** `dev/update-mac.sh` pins the Zig engine it builds,
+`ediabasd/zig-out/bin/ediabasd`, in `engine-pin.json` at the repo root (git-ignored: its real path,
+SHA-256 and commit). Before each start of an engine, restarts included, the server resolves the
+binary's real path and checks it (`src/enginePin.ts`): a pinned binary that hashes differently, or
+the checkout's build with no pin for it, starts nothing, and `bridge_health` and every `ediabas_*`
+tool answer `engine_unavailable` saying to run `dev/update-mac.sh` and restart Claude. So any other
+`zig build` in `ediabasd/` makes the bridge refuse until `dev/update-mac.sh` runs again. Any other
+engine path (the .NET reference, a replay or rehearsal build) is not pinned and runs;
+`bridge_health` says which (`Engine pin: matches (…)` or `Engine pin: not pinned (…)`). There is no
+config key for it.
 
 ## Finding the VM
 

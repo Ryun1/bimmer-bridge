@@ -37,9 +37,10 @@ public sealed class NativeConfigException(string message) : Exception(message);
 
 /// <summary>
 /// ediabasd's config: <c>$XDG_CONFIG_HOME/bimmer-bridge/config.json</c> (default
-/// <c>~/.config/…</c>). State (audit log, variant cache, refusal latch) goes to
-/// <c>$XDG_STATE_HOME/bimmer-bridge/</c> (default <c>~/.local/state/…</c>). An XDG value or a
-/// HOME that is not an absolute path is not used; with neither, there is no config.
+/// <c>~/.config/…</c>). State (audit log, variant cache, refusal latch) goes to the config's
+/// <c>stateDir</c> (an absolute path, used as written), else <c>$XDG_STATE_HOME/bimmer-bridge/</c>
+/// (default <c>~/.local/state/…</c>). An XDG value or a HOME that is not an absolute path is not
+/// used; with neither, there is no config.
 /// Unknown keys are errors: a typo must not leave a setting at its default silently.
 /// </summary>
 public sealed class NativeConfig
@@ -69,8 +70,13 @@ public sealed class NativeConfig
     /// Where this config was read from (not a key).
     public string? ConfigPath { get; set; }
 
-    /// <c>$XDG_STATE_HOME/bimmer-bridge</c> (not a key).
+    /// The <c>stateDir</c> key as written (an absolute path, nothing appended); absent, null or
+    /// blank: <c>$XDG_STATE_HOME/bimmer-bridge</c>, else <c>$HOME/.local/state/bimmer-bridge</c>.
     public string StateDir { get; set; } = "";
+
+    /// Where <see cref="StateDir"/> came from: <c>"config"</c> (the <c>stateDir</c> key) or
+    /// <c>"environment"</c> (not a key).
+    public string StateDirFrom { get; set; } = "environment";
 
     public string AuditPath => Path.Combine(StateDir, "audit.log");
 
@@ -88,7 +94,7 @@ public sealed class NativeConfig
 
     static readonly string[] Keys =
     [
-        "ecuPath", "port", "jobTimeoutSeconds", "maxJobTimeoutSeconds", "reviewedJobs", "traceDir", "recordDir", "latencyMs",
+        "ecuPath", "port", "jobTimeoutSeconds", "maxJobTimeoutSeconds", "reviewedJobs", "traceDir", "recordDir", "latencyMs", "stateDir",
     ];
 
     static readonly JsonSerializerOptions Options = new()
@@ -108,6 +114,7 @@ public sealed class NativeConfig
         public string? TraceDir { get; set; }
         public string? RecordDir { get; set; }
         public int? LatencyMs { get; set; }
+        public string? StateDir { get; set; }
     }
 
     /// The default config path for this environment; null when neither XDG_CONFIG_HOME nor HOME
@@ -219,7 +226,12 @@ public sealed class NativeConfig
             Dev = dev,
             DevKeys = [.. devKeys],
         };
-        if (XdgDir(env, "XDG_STATE_HOME", Path.Combine(".local", "state")) is { } state)
+        if (!string.IsNullOrWhiteSpace(dto.StateDir))
+        {
+            c.StateDir = dto.StateDir;
+            c.StateDirFrom = "config";
+        }
+        else if (XdgDir(env, "XDG_STATE_HOME", Path.Combine(".local", "state")) is { } state)
         {
             c.StateDir = Path.Combine(state, AppDir);
         }
@@ -242,6 +254,11 @@ public sealed class NativeConfig
         else if (!Directory.Exists(EcuPath))
         {
             errors.Add($"ecuPath: {EcuPath} is not a folder");
+        }
+
+        if (StateDirFrom == "config" && !Path.IsPathRooted(StateDir))
+        {
+            errors.Add($"stateDir: must be an absolute path (got {StateDir})");
         }
 
         if (MaxJobTimeoutSeconds is < 1 or > AgentConfig.MaxJobTimeoutLimitSeconds)

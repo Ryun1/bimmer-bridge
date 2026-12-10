@@ -37,10 +37,13 @@ public static class Cli
     /// (dev/ediabasd-replay) passes the extra config keys it accepts (devKeys, see
     /// <see cref="NativeConfig.Load"/>), its own host factory (makeHost; a
     /// <see cref="NativeConfigException"/> from it is a config error, exit 78) and a prefix
-    /// for its audit lines' origin, so they cannot be read as the installed engine's.
-    /// <c>unlatch</c> builds no host.
+    /// for its audit lines' origin, so they cannot be read as the installed engine's, and a look
+    /// at the state folder the config resolved to (checkState: the message to refuse with, a
+    /// config error, or null), made right after the config loads, before any command
+    /// (<c>unlatch</c> included) touches it. <c>unlatch</c> builds no host.
     public static int Run(string[] args, TextReader input, TextWriter output, TextWriter error, IReadOnlyDictionary<string, string?> env,
-        IReadOnlyList<string>? devKeys = null, Func<NativeConfig, EdiabasdHost>? makeHost = null, string auditOriginPrefix = "")
+        IReadOnlyList<string>? devKeys = null, Func<NativeConfig, EdiabasdHost>? makeHost = null, string auditOriginPrefix = "",
+        Func<NativeConfig, string?>? checkState = null)
     {
         var positional = new List<string>();
         var options = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -138,6 +141,12 @@ public static class Cli
                 error.WriteLine("ediabasd: " + e);
             }
 
+            return ConfigError;
+        }
+
+        if (checkState?.Invoke(config) is { } refusal)
+        {
+            error.WriteLine("ediabasd: " + refusal);
             return ConfigError;
         }
 

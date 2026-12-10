@@ -1,8 +1,8 @@
 # Golden files
 
 What the .NET engine (EdiabasLib on libkline, the reference) gives. The Zig engine is judged
-against these files. One file is the exception: `health-folders.json` is written by hand, and both
-engines are judged against it.
+against these files. Two files are the exception: `health-folders.json` and `mac-latch.json` are
+written by hand, and both engines are judged against them.
 
 Who owns a file: the .NET test named with it writes its `expect` (under
 `BIMMER_WRITE_FIXTURES=1`) and checks it without the variable; `given` is written by hand. A
@@ -391,6 +391,11 @@ The job service's two files are the clearest case:
   other did not (a doubled or trailing `/`) fails. Both engines' tests read it, `engine/ediabasd-net.Tests/FrontTests.cs`
   (`Health_FolderCases`) and `ediabasd/src/health.zig` ("health: the shared folder cases"), so
   they are held to one expectation, as `dev/engine-diff.ts` never asks `health`.
+- `mac-latch.json`: written by hand, not by an engine. The latch file the Mac server writes at the
+  engine's `latchPath` (`what` `mac` or `mac_check`, `ediabasd/README.md` D72): each case's
+  `text` is the file `mac-mcp/src/macLatch.ts` writes for `given`, and `message` the
+  `frame_refused` message both engines give while it holds. Read by `mac-mcp/test/macLatch.test.ts`,
+  `ediabasd/src/latch.zig` and `engine/ediabasd-net.Tests/RefusalLatchTests.cs`.
 
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
 `dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
@@ -463,7 +468,7 @@ whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` b
 "FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
 (the filter `FullyQualifiedName~InitRowsTests`), and `gate-rows.jsonl` by
 `dev/coverage.Tests/GateRowsTests.cs` (the filter `FullyQualifiedName~GateRowsTests`). Otherwise they check that the engine still gives exactly these
-files. Never edit them by hand (`health-folders.json` apart, which no test writes).
+files. Never edit them by hand (`health-folders.json` and `mac-latch.json` apart, which no test writes).
 
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,
 `fixtures.zig` for the fixtures: runs followed to their end, steps compared, the opcodes by name)

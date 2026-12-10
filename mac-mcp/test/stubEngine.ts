@@ -4,7 +4,8 @@
 // HTTP shape (docs/api.md), so the tools' tests read as they did on the VM agent's stub. Every
 // response here is synthetic test data, not a recording of a real ECU.
 import { EventEmitter } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
@@ -295,10 +296,13 @@ export interface StubEngine {
   beforeAnswer(fn: ((r: StubRequest) => void | Promise<void>) | undefined): void;
   /**
    * The next job or jobs request (not health, not a describe the pre-flight sends first) is not
-   * answered: the child exits after reading it, or never answers. A hang lasts until NativeClient's
+   * answered: the child exits after reading it (code 1, or 3 for "stuck"), or never answers. A hang lasts until NativeClient's
    * request timeout, 75 s, as createAppServer does not pass ediabasTimeoutMs on to the engine.
    */
-  failNext(how: "exit" | "hang"): void;
+  failNext(how: "exit" | "hang" | "stuck"): void;
+  /** The engine's state folder: its health's stateDir, holding latchPath (latch.json), which its health reads as the engines do. */
+  stateDir: string;
+  latchPath: string;
 }
 
 /**
@@ -306,7 +310,7 @@ export interface StubEngine {
  * checkout's and whose Ecu folder is `ecuPath`, then `version`, `policyVersion`, `policySha256`
  * and `approvals` from what the "GET /health" responder answers, when it has them.
  */
-function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHealth>, ecuPath: string): NativeHealth {
+function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHealth>, ecuPath: string, stateDir: string): NativeHealth {
   const policy = PolicyGuard.load();
   const telegrams = fileSha256();
   const h: NativeHealth = {
@@ -320,10 +324,21 @@ function engineHealth(agent: Record<string, unknown>, health: Partial<NativeHeal
     gate: { ruleVersion: 2, list: telegrams ? telegrams.slice(0, 12) : null, matches: true },
     latch: null,
     approvals: { pinned: 0, ignored: 0, entries: [], hash: "h0" },
+    stateDir,
+    stateDirFrom: "config",
+    latchPath: join(stateDir, "latch.json"),
     ...health,
   };
   for (const k of ["version", "policyVersion", "policySha256", "approvals"] as const) {
     if (agent[k] !== undefined) (h as Record<string, unknown>)[k] = agent[k];
+  }
+  // As the engines: the latch is what latch.json at latchPath says, read for every health.
+  if (health.latch === undefined && typeof h.latchPath === "string" && existsSync(h.latchPath)) {
+    try {
+      h.latch = JSON.parse(readFileSync(h.latchPath, "utf8")) as NativeHealth["latch"];
+    } catch {
+      h.latch = { at: "1970-01-01T00:00:00Z", ecu: null, job: null, what: "latch", reason: "latch_file_unreadable", concept: null, frame: "", frameLength: 0 };
+    }
   }
   return h;
 }
@@ -344,11 +359,14 @@ function placeSgbd(folder: string, body: unknown): void {
  * into which each describe-file answer's `file` is written (placeSgbd). Without it the engine
  * reports "/Users/test/ediabas-ecu/Ecu", which is no folder, and the Mac keeps no pre-flight verdict.
  */
-export function startStubEngine(overrides: Record<string, Responder> = {}, health: Partial<NativeHealth> = {}, o: { ecuFolder?: string } = {}): StubEngine {
+export function startStubEngine(overrides: Record<string, Responder> = {}, health: Partial<NativeHealth> = {}, o: { ecuFolder?: string; stateDir?: string } = {}): StubEngine {
   if (o.ecuFolder !== undefined) mkdirSync(o.ecuFolder, { recursive: true });
+  // A writable state folder of its own, as the Mac requires one for a car tool.
+  const stateDir = o.stateDir ?? mkdtempSync(join(tmpdir(), "stub-engine-state-"));
+  mkdirSync(stateDir, { recursive: true });
   const ecuPath = o.ecuFolder ?? "/Users/test/ediabas-ecu/Ecu";
   let responders: Record<string, Responder> = { ...defaultResponders(), ...overrides };
-  let failing: "exit" | "hang" | null = null;
+  let failing: "exit" | "hang" | "stuck" | null = null;
   let before: ((r: StubRequest) => void | Promise<void>) | undefined;
   const requests: StubEngine["requests"] = [];
 
@@ -385,7 +403,7 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
       if ((method === "job" || method === "jobs") && failing) {
         const how = failing;
         failing = null;
-        if (how === "exit") setImmediate(() => exit(1, null));
+        if (how !== "hang") setImmediate(() => exit(how === "stuck" ? 3 : 1, null));
         return;
       }
       const responder = responders[`${route.method} ${route.path}`];
@@ -396,7 +414,7 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
         const replyBody = "body" in reply ? reply.body : null;
         if (reply.status < 400) {
           if (method === "describeFile" && o.ecuFolder !== undefined) placeSgbd(o.ecuFolder, replyBody);
-          const result = method === "health" ? engineHealth((replyBody ?? {}) as Record<string, unknown>, health, ecuPath) : replyBody;
+          const result = method === "health" ? engineHealth((replyBody ?? {}) as Record<string, unknown>, health, ecuPath, stateDir) : replyBody;
           return write({ id, ok: true, result });
         }
         write({ id, ok: false, error: (replyBody as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` } });
@@ -409,6 +427,8 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
   return {
     spawn,
     requests,
+    stateDir,
+    latchPath: join(stateDir, "latch.json"),
     setResponders: (o) => {
       responders = { ...defaultResponders(), ...o };
     },

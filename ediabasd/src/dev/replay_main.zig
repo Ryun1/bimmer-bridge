@@ -4,9 +4,10 @@
 //! zig-out/dev/ediabasd-replay once every test passes.
 //!
 //! Its setup: the config keys `replay` and `replayStrict`, the cable src/dev/replay_cable.zig
-//! makes from them, and audit origins `replay-zig-stdio` and `replay-zig-cli`. Before anything
-//! reads the config or touches a file, it refuses (exit 78) a state folder that is not its own
-//! (rulings P5-F1, P5-R10: replay_cable.zig's head). Everything else (commands, options, exit
+//! makes from them, and audit origins `replay-zig-stdio` and `replay-zig-cli`. Right after the
+//! config loads, before any command (`unlatch` included) touches a file, it refuses (exit 78) a
+//! state folder that is not its own, from `stateDir` as from `XDG_STATE_HOME` (rulings P5-F1,
+//! P5-R10: replay_cable.zig's head). Everything else (commands, options, exit
 //! codes) is the installed binary's.
 
 const std = @import("std");
@@ -33,14 +34,11 @@ pub noinline fn main(init: std.process.Init) !u8 {
     var stdin = std.Io.File.stdin().readerStreaming(io, &in_buf);
     defer stdout.interface.flush() catch {};
     defer stderr.interface.flush() catch {};
-    if (try replay_cable.stateRefusal(io, arena, env, &.{replay_cable.homeOf(env.home)})) |message| {
-        try stderr.interface.print("ediabasd: {s}\n", .{message});
-        return ediabasd.cli.exit_config_error;
-    }
     return ediabasd.cli.run(io, init.gpa, arena, if (argv.len > 0) argv[1..] else argv, env, &stdin.interface, &stdout.interface, &stderr.interface, .{
         .dev_keys = &replay_cable.keys,
         .cable = replay_cable.fromConfig,
         .origin_prefix = "replay-",
+        .state_check = replay_cable.stateRefusal,
     });
 }
 
@@ -277,7 +275,7 @@ test "ediabasd-replay: a config without replay is a config error" {
     try r.replayConfig(empty, ", \"other\": 1");
     const other = try r.run(&.{"health"});
     try testing.expectEqual(@as(u8, 78), other.code);
-    try testing.expect(std.mem.startsWith(u8, other.stderr, "ediabasd: config: unknown key \"other\" (keys: ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs)\n"));
+    try testing.expect(std.mem.startsWith(u8, other.stderr, "ediabasd: config: unknown key \"other\" (keys: ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs, stateDir)\n"));
 }
 
 test "ediabasd-replay health: engine ediabasd-zig, cable.state replay, port the source, no holders" {
@@ -721,7 +719,7 @@ test "ediabasd-replay: a marker that is a link, or a folder, is not the build's 
     try testing.expectEqual(@as(u8, 78), (try r.run(&.{"health"})).code);
 }
 
-test "ediabasd-replay: the default state folder, or none, is refused (P5-F1), and nothing is made there" {
+test "ediabasd-replay: the default state folder is refused (P5-F1), however XDG_STATE_HOME leads to it, and nothing is made there" {
     const r = try Rig.init();
     defer r.deinit();
     const empty = try r.recording("empty.jsonl", "[]");
@@ -739,7 +737,7 @@ test "ediabasd-replay: the default state folder, or none, is refused (P5-F1), an
     try r.tmp.dir.symLink(testing.io, try r.path(".local/state"), "via", .{});
     try r.env.put("XDG_STATE_HOME", try r.path("via"));
     try testing.expectEqual(@as(u8, 78), (try r.run(&.{"health"})).code);
-    // Unset, empty or relative.
+    // Unset, empty or relative: HOME's, the default folder.
     _ = r.env.swapRemove("XDG_STATE_HOME");
     try testing.expectEqual(@as(u8, 78), (try r.run(&.{"health"})).code);
     try r.env.put("XDG_STATE_HOME", "");
@@ -747,6 +745,52 @@ test "ediabasd-replay: the default state folder, or none, is refused (P5-F1), an
     try r.env.put("XDG_STATE_HOME", "state");
     try testing.expectEqual(@as(u8, 78), (try r.run(&.{"health"})).code);
     try testing.expectError(error.FileNotFound, r.tmp.dir.access(testing.io, ".local/state/bimmer-bridge", .{}));
+}
+
+test "ediabasd-replay: a stateDir that is the default folder is refused like XDG_STATE_HOME's; its own stateDir needs no XDG_STATE_HOME" {
+    const r = try Rig.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    const empty = try r.recording("empty.jsonl", "[]");
+    // The default folder under HOME, named by stateDir with an XDG_STATE_HOME of its own set.
+    const default = try r.path(".local/state/bimmer-bridge");
+    try r.replayConfig(empty, try std.fmt.allocPrint(a, ", \"stateDir\": {f}", .{std.json.fmt(default, .{})}));
+    const refused = try r.run(&.{"health"});
+    try testing.expectEqual(@as(u8, 78), refused.code);
+    try testing.expectEqualStrings("ediabasd: " ++ replay_cable.state_required ++ "\n", refused.stderr);
+    try testing.expectError(error.FileNotFound, r.tmp.dir.access(testing.io, ".local", .{}));
+    // A stateDir of its own, and no XDG_STATE_HOME: it starts, there.
+    _ = r.env.swapRemove("XDG_STATE_HOME");
+    const own = try r.path("own");
+    try r.replayConfig(empty, try std.fmt.allocPrint(a, ", \"stateDir\": {f}", .{std.json.fmt(own, .{})}));
+    const got = try r.run(&.{"health"});
+    try testing.expectEqualStrings("", got.stderr);
+    try testing.expectEqual(@as(u8, 0), got.code);
+    const h = try std.json.parseFromSliceLeaky(Value, a, got.stdout, .{});
+    try testing.expectEqualStrings(own, (try get(h, "stateDir")).string);
+    try testing.expectEqualStrings("config", (try get(h, "stateDirFrom")).string);
+    try r.tmp.dir.access(testing.io, "own/" ++ replay_cable.marker, .{});
+}
+
+test "ediabasd-replay unlatch: a stateDir that is not its own is refused and its latch.json stays" {
+    const r = try Rig.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    const empty = try r.recording("empty.jsonl", "[]");
+    const latch_text = "{\"what\": \"send\"}";
+    // The default folder under HOME, and another engine's folder (no marker), each holding a latch.
+    for ([_][]const u8{ ".local/state/bimmer-bridge", "other-engine" }) |sub| {
+        try r.tmp.dir.createDirPath(testing.io, sub);
+        const latch_sub = try std.fs.path.join(a, &.{ sub, "latch.json" });
+        try r.tmp.dir.writeFile(testing.io, .{ .sub_path = latch_sub, .data = latch_text });
+        try r.replayConfig(empty, try std.fmt.allocPrint(a, ", \"stateDir\": {f}", .{std.json.fmt(try r.path(sub), .{})}));
+        const got = try r.run(&.{"unlatch"});
+        try testing.expectEqual(@as(u8, 78), got.code);
+        try testing.expectEqualStrings("", got.stdout);
+        try testing.expect(std.mem.startsWith(u8, got.stderr, "ediabasd: config: this is a replay build; "));
+        try testing.expectEqualStrings(latch_text, try r.tmp.dir.readFileAlloc(testing.io, latch_sub, a, .unlimited));
+        try testing.expectError(error.FileNotFound, r.tmp.dir.access(testing.io, try std.fs.path.join(a, &.{ sub, replay_cable.marker }), .{}));
+    }
 }
 
 test "ediabasd-replay holds no device open, and this test binary neither" {

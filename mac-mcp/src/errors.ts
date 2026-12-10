@@ -61,6 +61,8 @@ export const LOCAL_ERROR_CODES = [
   "variant_changed",
   "job_not_allowed",
   "job_would_latch",
+  // On native, also this Mac's own refusal while the bridge is latched (macLatch.ts).
+  "frame_refused",
   "internal_error",
 ] as const;
 
@@ -150,9 +152,13 @@ export function ediabasRequestLost(http?: { baseUrl: string; status: number }): 
   );
 }
 
-/** The native engine exited or stopped answering during a request that runs a job. */
-export function engineRequestLost(): BridgeError {
-  return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
+/**
+ * The native engine exited or stopped answering during a request that runs a job. `latchedHint`,
+ * when this Mac latched for it, replaces the "ask again" clause and ends the text.
+ */
+export function engineRequestLost(latchedHint?: string): BridgeError {
+  if (latchedHint === undefined) return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
+  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLost.replace(/; ask again only if the result is still needed\.$/, ".")} ${latchedHint}`);
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
@@ -176,6 +182,14 @@ export function engineUnavailable(binary: string, detail?: string, hint: string 
       `Nothing reached the car. ${hint} ` +
       "run bridge_health. Do not retry in a loop.",
   );
+}
+
+/**
+ * The engine binary is not the one dev/update-mac.sh pinned (enginePin.ts), so it was not started.
+ * engine_unavailable, as an engine that will not start; the message is the pin check's own text.
+ */
+export function enginePinMismatch(message: string): BridgeError {
+  return new BridgeError("engine_unavailable", cleanText(message, 800));
 }
 
 /** A tool's arguments were refused before anything was sent or read; the message says why. */

@@ -56,9 +56,10 @@ pub fn health(
         .{ "approvalsProblem", if (approvals_problem) |s| str(s) else .null },
         .{ "latchPath", str(latch_path) },
         // The state folder latch_path is in, as the config holds it (the .NET engine gives the
-        // same string); the trace and record folders as written, whether or not they exist
+        // same string), and whether the config's stateDir or the environment gave it; the trace and record folders as written, whether or not they exist
         // (the Mac checks).
         .{ "stateDir", str(cfg.state_dir) },
+        .{ "stateDirFrom", str(@tagName(cfg.state_dir_from)) },
         .{ "traceDir", optStr(cfg.trace_dir) },
         .{ "recordDir", optStr(cfg.record_dir) },
     });
@@ -337,7 +338,7 @@ test "health has docs/api.md's shape and names this engine" {
     const f = try Fixture.init();
     defer f.deinit();
     const h = try f.report(null);
-    try expectKeys(&.{ "engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir" }, h);
+    try expectKeys(&.{ "engine", "version", "kline", "ecuPath", "cable", "policyVersion", "policySha256", "latch", "gate", "approvals", "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir" }, h);
     try testing.expectEqualStrings("ediabasd-zig", (try get(h, "engine")).string);
     try testing.expectEqualStrings(std.mem.trim(u8, @embedFile("version"), " \t\r\n"), (try get(h, "version")).string);
     try testing.expectEqualStrings(kline.version, (try get(h, "kline")).string);
@@ -357,6 +358,9 @@ test "health: the state folder, and the trace and record folders or null" {
     try testing.expectEqualStrings(std.fs.path.dirname((try get(h, "latchPath")).string).?, (try get(h, "stateDir")).string);
     try testing.expect((try get(h, "traceDir")) == .null);
     try testing.expectEqualStrings("/tmp/rec", (try get(h, "recordDir")).string);
+    try testing.expectEqualStrings("environment", (try get(h, "stateDirFrom")).string);
+    f.cfg.state_dir_from = .config;
+    try testing.expectEqualStrings("config", (try get(try f.report(null), "stateDirFrom")).string);
 }
 
 /// One case of dev/golden/health-folders.json, with `$ROOT` not yet replaced.
@@ -364,7 +368,7 @@ const FolderCase = struct {
     name: []const u8,
     env: struct { HOME: ?[]const u8 = null, XDG_STATE_HOME: ?[]const u8 = null },
     config: Value,
-    expect: struct { latchPath: Value, stateDir: Value, traceDir: Value, recordDir: Value },
+    expect: struct { latchPath: Value, stateDir: Value, stateDirFrom: Value, traceDir: Value, recordDir: Value },
 };
 
 test "health: the shared folder cases" {
@@ -396,7 +400,7 @@ test "health: the shared folder cases" {
         };
         const h = try f.report(null);
         try expectKeys(file.keys, h);
-        inline for (.{ "latchPath", "stateDir", "traceDir", "recordDir" }) |key| {
+        inline for (.{ "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir" }) |key| {
             const want = @field(c.expect, key);
             const got = try get(h, key);
             switch (want) {
@@ -406,7 +410,7 @@ test "health: the shared folder cases" {
             }
         }
     }
-    try testing.expectEqual(6, file.cases.len);
+    try testing.expectEqual(10, file.cases.len);
 }
 
 test "health: the policy's version and the SHA-256 of policy/policy.json" {
