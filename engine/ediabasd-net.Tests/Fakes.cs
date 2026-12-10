@@ -80,6 +80,9 @@ public sealed class FakeCable : ILiveCable
     public Action<KlineRefusal?>? OnRefused { get; set; }
     public int CancelCount { get; private set; }
     public bool Disposed { get; private set; }
+    public IReadOnlyList<KlineSentFrame> Sent { get; set; } = [];
+    public bool SentComplete { get; set; } = true;
+    public int Opens { get; set; }
 
     /// What KlineTransport does at its first refusal: latch, then call OnRefused.
     public void Refuse(KlineRefusal? refusal)

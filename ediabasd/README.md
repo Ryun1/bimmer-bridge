@@ -1011,9 +1011,13 @@ The job service (plan 5) adds these:
   file says `what` `send`, `reason` `not_recorded`, with no frame. The Mac checks the frames
   against its own telegram rule (PR C task 5). Held by the tests named "sent:" (`engine_runner.zig`,
   `stdio.zig`), "stdio: a job on the replay cable" (`testing/job_cases.zig`) and "a send libkline
-  cannot log (not_recorded)" (`link/obd.zig`). Until PR C task 3 regenerates `stdio-cases.json` and
-  `job-cases.json` from the .NET engine, the Zig tests compare everything but `sent` (and
-  `health`'s `sentLog`) against them, as the replay build's `job` test does; the replay build's
-  `job` prints `sent` after the result's keys or `error`. The cost if rejected: the Mac
+  cannot log (not_recorded)" (`link/obd.zig`). The .NET reference gives the same `sent` (from
+  libkline's log through `kline_sent_count`/`kline_sent_frame`, `KlineTransport.Sent`,
+  `NativeEdiabasApi.LastSent`), so `stdio-cases.json` and `job-cases.json` hold it and both
+  engines are held to it whole, `health`'s `sentLog` included, as the replay build's `job` test
+  is; the replay build's `job` prints `sent` after the result's keys or `error`. One difference
+  stays: the .NET reference does not latch on `not_recorded` (the send is not written, the job
+  fails with EDIABAS's IFH-0003, and the next request may send again; it is retired after
+  trip E). The cost if rejected: the Mac
   cannot check what the engine sent, so a frame the engine's own gate wrongly let through goes
   unseen. Kept wrongly: each answer grows by up to 4096 frames.

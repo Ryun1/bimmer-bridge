@@ -582,4 +582,129 @@ public sealed class NativeEdiabasApiTests : IDisposable
         Assert.Equal(NativeErrorCodes.GateRefused, api.ErrorCode());
         Assert.Equal(0, asked);
     }
+
+    // ---- what a request sent (S5) -------------------------------------------------------------
+
+    static readonly KlineSentFrame IdentSent = new(0x010Fu, [0x82, 0x12, 0xF1, 0x1A, 0x80, 0x1F], KlineSentStatus.Sent);
+
+    [Fact]
+    public void LastSent_IsTheCablesFrames_InOrder_OnceTheRequestEnds()
+    {
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface())
+        {
+            Opens = 1,
+            Sent = [IdentSent, new(null, [0x83, 0x12, 0xF1], KlineSentStatus.Failed), IdentSent with { Status = KlineSentStatus.Cancelled }],
+        });
+        using var api = Api(cables);
+        api.ForgetSent();
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api);
+        api.End();
+        var sent = api.LastSent;
+        Assert.True(sent.Live);
+        Assert.True(sent.Complete);
+        Assert.Equal(
+            [new SentFrame(0x010Fu, "82 12 F1 1A 80 1F", "sent"), new SentFrame(null, "83 12 F1", "failed"), new SentFrame(0x010Fu, "82 12 F1 1A 80 1F", "cancelled")],
+            sent.Frames);
+        Assert.Equal(1, cables.Calls);
+    }
+
+    [Fact]
+    public void LastSent_IsNothing_BeforeInit_AndForARequestWithNoLiveJob()
+    {
+        var cables = EmptyReplay();
+        using var api = Api(cables);
+        api.ForgetSent();
+        Assert.Equal((false, true, 0), (api.LastSent.Live, api.LastSent.Complete, api.LastSent.Frames.Count));
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "_JOBS", "", "");
+        Wait(api);
+        api.End();
+        Assert.Equal((false, true, 0), (api.LastSent.Live, api.LastSent.Complete, api.LastSent.Frames.Count));
+        Assert.Equal(0, cables.Calls);
+    }
+
+    [Fact]
+    public void LastSent_ForARequestWhoseCableNeverOpened_IsNotLive()
+    {
+        // A replay with no file: the open fails as no device, so no session was opened.
+        var cables = new CableFactory(() => LiveCable.Replay(Path.Combine(_rec.Dir, "missing.jsonl")));
+        using var api = Api(cables);
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api);
+        api.End();
+        Assert.Equal(1, cables.Calls);
+        Assert.Equal((false, true, 0), (api.LastSent.Live, api.LastSent.Complete, api.LastSent.Frames.Count));
+    }
+
+    [Fact]
+    public void LastSent_OnAReplay_ListsTheFramesLibklineLogged()
+    {
+        // The empty replay answers no send: each frame the SGBD hands to the cable is logged as
+        // failed (a replay mismatch), and the session was opened.
+        var cables = EmptyReplay();
+        using var api = Api(cables);
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api);
+        api.End();
+        var sent = api.LastSent;
+        Assert.True(sent.Live);
+        Assert.True(sent.Complete);
+        Assert.NotEmpty(sent.Frames);
+        Assert.All(sent.Frames, f => Assert.Matches("^[0-9A-F]{2}( [0-9A-F]{2})*$", f.Hex));
+        Assert.Equal("failed", sent.Frames[0].Status);
+    }
+
+    [Fact]
+    public void LastSent_OfARequestThatDidNotEnd_IsNotComplete()
+    {
+        // A job that never stopped: End is never called (the service poisons the request), so
+        // what it sent cannot be read.
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface { BlockOnTransmit = true }) { Opens = 1, Sent = [IdentSent] });
+        using var api = Api(cables);
+        api.ForgetSent();
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        var until = Environment.TickCount64 + 5000;
+        while (cables.Last == null || api.State() != ApiState.Busy)
+        {
+            Assert.True(Environment.TickCount64 < until, "the job never started");
+            Thread.Sleep(5);
+        }
+
+        Assert.Equal((true, false, 0), (api.LastSent.Live, api.LastSent.Complete, api.LastSent.Frames.Count));
+        api.Break();
+        Wait(api);
+        // Stopped late, still no End: not complete.
+        Assert.Equal((true, false, 0), (api.LastSent.Live, api.LastSent.Complete, api.LastSent.Frames.Count));
+        // The next request starts afresh.
+        api.ForgetSent();
+        Assert.Equal((false, true, 0), (api.LastSent.Live, api.LastSent.Complete, api.LastSent.Frames.Count));
+    }
+
+    [Fact]
+    public void LastSent_PastTheFrameCap_OrACableMissingFrames_IsNotComplete()
+    {
+        var many = Enumerable.Repeat(IdentSent, SentRecord.MaxFrames + 1).ToList();
+        var cables = new CableFactory(() => new FakeCable(new FakeInterface()) { Opens = 1, Sent = many });
+        using var api = Api(cables);
+        Assert.True(api.Init());
+        api.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api);
+        api.End();
+        Assert.False(api.LastSent.Complete);
+        Assert.Equal(SentRecord.MaxFrames, api.LastSent.Frames.Count);
+
+        var short_ = new CableFactory(() => new FakeCable(new FakeInterface()) { Opens = 1, Sent = [IdentSent], SentComplete = false });
+        using var api2 = Api(short_);
+        Assert.True(api2.Init());
+        api2.Job("cmd_test2", "TEST_IFACE_FLAGS", "", "");
+        Wait(api2);
+        api2.End();
+        Assert.False(api2.LastSent.Complete);
+        Assert.Single(api2.LastSent.Frames);
+    }
 }

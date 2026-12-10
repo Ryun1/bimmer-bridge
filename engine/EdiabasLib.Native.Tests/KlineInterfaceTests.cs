@@ -550,4 +550,93 @@ public class KlineInterfaceTests : IDisposable
             Assert.Equal(Recordings.WithChecksum(Second), response.Take(Second.Length + 1).ToArray());
         }
     }
+
+    // ---- libkline's sent log, kept by the transport (S5) ------------------------------------
+
+    [Fact]
+    public void Sent_AfterDisconnect_IsTheRecordingsSends()
+    {
+        var transport = KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse));
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.Empty(transport.Sent);
+            Assert.Equal(0, transport.Opens);
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out _), "TransmitData failed: " + transport.LastReason);
+            // An open session's frames are in once it is handed back.
+            Assert.Empty(transport.Sent);
+            Assert.True(iface.InterfaceDisconnect());
+            var frame = Assert.Single(transport.Sent);
+            // The recording's send: the telegram and the checksum EdiabasLib appended.
+            Assert.Equal(Recordings.WithChecksum(Ident), frame.Bytes);
+            Assert.Equal(0x010Fu, frame.Concept);
+            Assert.Equal(KlineSentStatus.Sent, frame.Status);
+            Assert.True(transport.SentComplete);
+            Assert.Equal(1, transport.Opens);
+            // Kept after close, and a second disconnect adds nothing.
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.Single(transport.Sent);
+        }
+    }
+
+    [Fact]
+    public void Sent_KeepsEverySessionsFrames_InOrder_AcrossAReconnect()
+    {
+        var transport = KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse));
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                Assert.True(iface.InterfaceConnect());
+                iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+                Assert.True(Transmit(iface, Ident, out _), $"session {i + 1}: {transport.LastReason}");
+                Assert.True(iface.InterfaceDisconnect());
+            }
+
+            Assert.Equal(2, transport.Opens);
+            Assert.Equal(2, transport.Sent.Count);
+            Assert.All(transport.Sent, f => Assert.Equal(Recordings.WithChecksum(Ident), f.Bytes));
+        }
+    }
+
+    [Fact]
+    public void Sent_ListsAFrameTheReplayMismatched_AsFailed_AndNotARefusedOne()
+    {
+        var transport = KlineTransport.Replay(_rec.Empty());
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(KlineReason.ReplayMismatch, transport.LastReason);
+            // The gate refuses this one: never handed to the cable, so not listed.
+            Assert.False(Transmit(iface, ClearFaults, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            var frame = Assert.Single(transport.Sent);
+            Assert.Equal(Recordings.WithChecksum(Ident), frame.Bytes);
+            Assert.Equal(KlineSentStatus.Failed, frame.Status);
+        }
+    }
+
+    [Fact]
+    public void Sent_IsEmpty_AndNothingOpened_WhenTheOpenFails()
+    {
+        // A device path that does not exist: the open fails, no session, nothing sent.
+        var transport = KlineTransport.Device("/dev/does-not-exist-kline-sent", null);
+        var (ed, iface) = Create(transport, "/dev/does-not-exist-kline-sent");
+        using (ed)
+        {
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
+            Assert.Equal(0, transport.Opens);
+            Assert.Empty(transport.Sent);
+            Assert.True(transport.SentComplete);
+        }
+    }
 }

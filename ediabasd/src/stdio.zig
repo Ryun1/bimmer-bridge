@@ -648,11 +648,6 @@ test "stdio-cases.json: every line gets the reference's answer whole, and the na
         // Each answer whole, its durations removed (the C# writer nulls them).
         var got_v: Value = .{ .array = .fromOwnedSlice(a, try a.dupe(Value, served.lines)) };
         withoutDurations(&got_v);
-        // C2's temporary exception (removed by C3, which regenerates stdio-cases.json with the
-        // .NET engine's `sent`): every answer is compared on everything but `sent` (S5).
-        for (got_v.array.items) |*line| if (line.* == .object) {
-            _ = line.object.orderedRemove("sent");
-        };
         // The temp Ecu folder's path (no reference answer on file holds one).
         for (got_v.array.items) |*line| if (line.object.getPtr("result")) |r| if (r.* == .object) if (r.object.getPtr("ecuPath")) |e| {
             e.* = .{ .string = "(the Ecu folder)" };

@@ -29,7 +29,7 @@ public sealed class JobCasesTests : IDisposable
         "and hand-written recordings. given is written by hand: config holds the keys the case sets (ecuPath is the fixture folder; port names no device); variants and latch are the state files' contents before the first request " +
         "(null for no file; latch \"unreadable\" for a file that is not JSON; a variant's sha256 \"sha256(fix_group.grp)\" stands for that file's hash); holders is what the holder lookup answers for the port (null or a list of {pid, name}: those " +
         "processes; a string: the lookup fails with that message); recordings is one recording per open of the cable, in order (each event a line with t_us 0; an open past the list fails as no device, as the replay build's folder does); " +
-        "requests are sent to the front in order. expect: responses are the front's answers ({ok, result} or {ok, error}) with every durationMs removed, and in a health answer the values that depend on the build or the machine " +
+        "requests are sent to the front in order. expect: responses are the front's answers ({ok, result} or {ok, error}, then for job and jobs sent, what the request handed to the cable) with every durationMs removed, and in a health answer the values that depend on the build or the machine " +
         "(version, kline, ecuPath, policySha256, gate.list, latchPath, stateDir) written as \"(varies)\" and latch.at removed, and the time of a latch the case wrote, which a frame_refused message quotes, written as \"(the latch's time)\"; audit is each audit line's method, status, error code, ECU, job and rule; latch is latch.json after the " +
         "last request without its at (null for no file, \"unreadable\" for a file that is not JSON); variants is variants.json (null for no file, the group's hash written as in given); opens is how many times the cable factory was " +
         "called (one live instance per request that runs a live job). Written and checked by dev/coverage.Tests/JobCasesTests.cs; rebuild the fixtures with zig build fixtures -Dfixtures_untested=true before rewriting it.";
@@ -218,6 +218,38 @@ public sealed class JobCasesTests : IDisposable
                     Assert.False(e.TryGetProperty("t_us", out _), name + ": a recorded time");
                 }
             }
+        }
+    }
+
+    [Fact]
+    public void Sent_on_the_cable_is_the_recordings_send_and_nothing_is_sent_without_it()
+    {
+        // S5: 'cable: answered' lists the recording's send, spaced, as libkline logged it; a case
+        // whose cable factory was never called answers that nothing was sent.
+        foreach (var c in Parse(File.ReadAllText(Golden.Path(FileName))))
+        {
+            var run = RunCase(c);
+            foreach (var (response, i) in run.Expect["responses"]!.AsArray().Select((r, i) => (r!.AsObject(), i)))
+            {
+                var method = c.Given["requests"]![i]!["method"]!.GetValue<string>();
+                Assert.Equal(method is "job" or "jobs", response.ContainsKey("sent"));
+                if (!response.ContainsKey("sent")) continue;
+                Assert.Equal("sent", response.Select(p => p.Key).Last());
+                if (run.Expect["opens"]!.GetValue<int>() == 0)
+                {
+                    Assert.False(response["sent"]!["live"]!.GetValue<bool>(), c.Name);
+                    Assert.Empty(response["sent"]!["frames"]!.AsArray());
+                }
+            }
+
+            if (c.Name != "cable: answered") continue;
+            var sent = run.Expect["responses"]![0]!["sent"]!;
+            Assert.True(sent["live"]!.GetValue<bool>());
+            Assert.True(sent["complete"]!.GetValue<bool>());
+            var first = sent["frames"]![0]!;
+            Assert.Equal("82 12 F1 1A 80 1F", first["hex"]!.GetValue<string>());
+            Assert.Equal("sent", first["status"]!.GetValue<string>());
+            Assert.Equal(JsonValueKind.Number, first["concept"]!.GetValueKind());
         }
     }
 
@@ -465,6 +497,10 @@ public sealed class JobCasesTests : IDisposable
                 {
                     answer["error"] = JsonSerializer.SerializeToNode(r.Error, ApiRender);
                 }
+
+                // What the request sent (S5), as stdio writes it: last, on every job and jobs answer.
+                if ((method is "job" or "jobs") != (r.Sent != null)) throw new InvalidOperationException($"{method}: sent is {(r.Sent == null ? "missing" : "on another method")}");
+                if (r.Sent != null) answer["sent"] = JsonSerializer.SerializeToNode(r.Sent, ApiRender);
 
                 WithoutDurations(answer);
                 if (method == "health" && r.Ok)

@@ -332,11 +332,6 @@ fn withoutDurations(v: *Value) void {
 /// JobCasesTests.Redact; and the engine's name, which is each engine's own (docs/api.md:
 /// "ediabasd-zig" here), written as the reference's.
 fn redact(h: *std.json.ObjectMap) void {
-    // C2's temporary exception (removed by C3, which regenerates job-cases.json with the .NET
-    // engine's health): `sentLog` (S5) is left out of the comparison.
-    if (h.get("sentLog")) |v| if (v == .integer and v.integer == 1) {
-        _ = h.orderedRemove("sentLog");
-    };
     if (h.getPtr("engine")) |e| if (e.* == .string and std.mem.eql(u8, e.string, "ediabasd-zig")) {
         e.* = .{ .string = "ediabasd-net" };
     };
@@ -445,11 +440,10 @@ fn runCase(a: Allocator, c: Case) !Outcome {
                 try answer.put(a, "error", try stdio.errorValue(a, f));
             },
         }
-        // C2's temporary exception (removed by C3, which regenerates job-cases.json with the
-        // .NET engine's `sent`): the answer as stdio writes it, `sent` included, is compared
-        // with the reference's on everything but `sent`. Every job and jobs answer has one.
+        // The answer as stdio writes it: every job and jobs answer ends with what it sent (S5),
+        // compared with the reference's like the rest; no other method's answer has one.
         if (std.mem.eql(u8, method, "job") or std.mem.eql(u8, method, "jobs")) {
-            if (r.sent == null) return error.NoSentRecord;
+            try answer.put(a, "sent", r.sent orelse return error.NoSentRecord);
         } else if (r.sent != null) return error.SentOnAnotherMethod;
         var value: Value = .{ .object = answer };
         // Through text and back: the answer as a client reads it.

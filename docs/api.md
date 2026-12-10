@@ -862,7 +862,7 @@ no installed engine can report it.
 - `sentLog`: `1` when every `job` and `jobs` answer carries `sent` (below). An engine without it
   does not say what it sends.
 
-`sent`, on every `job` and `jobs` answer (ediabasd-zig; the .NET engine from PR C task 3):
+`sent`, on every `job` and `jobs` answer (both engines):
 
 ```json
 {"id":3,"ok":true,"result":{…},"sent":{"live":true,"complete":true,"frames":[{"concept":271,"hex":"82 12 F1 1A 80 9F","status":"sent"}]}}

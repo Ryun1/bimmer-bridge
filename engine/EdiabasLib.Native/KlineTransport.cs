@@ -12,6 +12,20 @@ namespace EdiabasLib.Native
     /// its whole length.
     public sealed record KlineRefusal(string What, string Reason, uint? Concept, string FrameHex, int FrameLength);
 
+    /// How a frame libkline logged went (kline.h, kline_sent_frame): written whole (on a replay,
+    /// matched), failed (the write failed, perhaps part-way; on a replay, mismatched), or
+    /// cancelled part-way.
+    public enum KlineSentStatus
+    {
+        Sent = 0,
+        Failed = 1,
+        Cancelled = 2,
+    }
+
+    /// One frame libkline logged as handed to the cable, before any byte was written: the
+    /// concept in force (null if none), the whole frame, and how the write went.
+    public sealed record KlineSentFrame(uint? Concept, byte[] Bytes, KlineSentStatus Status);
+
     /// The cable (or a replayed recording) behind one EdInterfaceObd. EdiabasLib opens it on
     /// the SGBD's xconnect and closes it on disconnect. Every failure keeps libkline's reason,
     /// because EdiabasLib reduces them all to IFH-0018 (connect) and IFH-0003 (send).
@@ -35,6 +49,13 @@ namespace EdiabasLib.Native
         volatile string _replayMismatch;
         volatile int _replayRemaining;
         volatile int _replayOpens;
+        volatile int _opens;
+        readonly System.Collections.Generic.List<KlineSentFrame> _sent = new();
+        volatile bool _sentOverflow;
+
+        /// The most frames Sent keeps (libkline's own cap for one handle); past it SentComplete
+        /// is false.
+        public const int MaxSentFrames = 4096;
 
         KlineTransport(string path, string recordDir, string replayPath, bool strict, int latencyMs)
         {
@@ -64,6 +85,29 @@ namespace EdiabasLib.Native
         /// Disconnect. A strict replay is one session; each open starts the recording again at
         /// its first event, so more than one open compares a later session with the first one's events.
         public int ReplayOpens => _replayOpens;
+
+        /// How many times Connect has opened the device or the recording (a session), kept
+        /// after Disconnect.
+        public int Opens => _opens;
+
+        /// Every frame libkline logged on this transport's sessions, in order: a session's are
+        /// copied when it is closed (Disconnect), so an open session's are not in yet. Kept
+        /// after Disconnect, across sessions, as ReplayMismatch is. A frame the gate refused, or
+        /// one libkline could not log, was never written and is not here.
+        public System.Collections.Generic.IReadOnlyList<KlineSentFrame> Sent
+        {
+            get
+            {
+                lock (_handleLock)
+                {
+                    return _sent.ToArray();
+                }
+            }
+        }
+
+        /// False when Sent does not hold every frame: more than MaxSentFrames, or one libkline
+        /// could not give back.
+        public bool SentComplete => !_sentOverflow;
 
         /// The replay's first mismatch as libkline words it (e.g. "event 1 (line): recorded
         /// 115200 8 none, asked 9600 8 even"); null when there is none. Kept after Disconnect,
@@ -103,6 +147,45 @@ namespace EdiabasLib.Native
                 KlineNative.kline_replay_mismatch(h, p, (UIntPtr)buf.Length);
             }
             return System.Text.Encoding.UTF8.GetString(buf, 0, len);
+        }
+
+        /// Copies the handle's sent log (kline_sent_count, kline_sent_frame) into Sent, before
+        /// the handle is closed. Called under _handleLock.
+        void KeepSent(IntPtr h)
+        {
+            var count = (ulong)KlineNative.kline_sent_count(h);
+            for (ulong i = 0; i < count; i++)
+            {
+                if (_sent.Count >= MaxSentFrames)
+                {
+                    _sentOverflow = true;
+                    return;
+                }
+
+                if (KlineNative.kline_sent_frame(h, (UIntPtr)i, null, UIntPtr.Zero, out var len, out _, out _, out _) != 0)
+                {
+                    _sentOverflow = true;
+                    return;
+                }
+
+                var bytes = new byte[(int)Math.Min((ulong)len, int.MaxValue)];
+                int rc;
+                uint concept;
+                int hasConcept;
+                int status;
+                fixed (byte* p = bytes)
+                {
+                    rc = KlineNative.kline_sent_frame(h, (UIntPtr)i, p, (UIntPtr)bytes.Length, out len, out concept, out hasConcept, out status);
+                }
+
+                if (rc != 0 || (ulong)len != (ulong)bytes.Length || status is < 0 or > 2)
+                {
+                    _sentOverflow = true;
+                    return;
+                }
+
+                _sent.Add(new KlineSentFrame(hasConcept != 0 ? concept : null, bytes, (KlineSentStatus)status));
+            }
         }
 
         static int ReadRemaining(IntPtr h) => (int)Math.Min((ulong)KlineNative.kline_replay_remaining(h), int.MaxValue);
@@ -255,6 +338,7 @@ namespace EdiabasLib.Native
             if (_replayPath == null) _lastOpenLatency = Marshal.PtrToStringUTF8(KlineNative.kline_latency(h));
             lock (_handleLock) _handle = h;
             _wasOpened = true;
+            _opens++;
             if (_replayPath != null) _replayOpens++;
             if (_concept != null && !Declare())
             {
@@ -272,6 +356,7 @@ namespace EdiabasLib.Native
                 {
                     _replayMismatch ??= ReadMismatch(_handle);
                     _replayRemaining = ReadRemaining(_handle);
+                    KeepSent(_handle);
                     KlineNative.kline_close(_handle);
                 }
                 _handle = IntPtr.Zero;
