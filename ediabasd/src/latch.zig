@@ -163,6 +163,11 @@ pub const Latch = struct {
     /// `what`, `reason`, `concept` and a 64-byte frame as spaced hex) is under 300 bytes, so
     /// names of up to some 1,800 bytes each fit too.
     const kept_buf_len = 4096;
+    /// folderWritable's trial size: twice the 4 KiB stack buffer set renders a latch into, so
+    /// more than any latch whose names fit that buffer (a real refusal's text is under 300
+    /// bytes). mac-mcp's noPersistentLatchRefusal writes the same size (LATCH_PROBE_BYTES).
+    pub const probe_len = 2 * kept_buf_len;
+    const probe_text: [probe_len]u8 = @splat(' ');
     const field_count = 7; // at, ecu, job, what, reason, concept, frame
 
     const Kept = struct {
@@ -248,12 +253,13 @@ pub const Latch = struct {
 
     /// Whether a refusal could be written now: false with no path (a latch kept in memory only),
     /// else whether the temp file a write starts with can be made beside the path (the state
-    /// folder made 0700 if missing, as a write makes it); the file is removed at once. Any
-    /// failure is false. Reads and writes no latch.
+    /// folder made 0700 if missing, as a write makes it) and hold `probe_len` bytes, more than
+    /// any latch file, so a full disk or quota that still lets an empty file be made is caught;
+    /// the file is removed at once. Any failure is false. Reads and writes no latch.
     pub fn folderWritable(self: *Latch) bool {
         const path = self.path orelse return false;
         var temp: state_files.Temp = .{};
-        if (self.tempBeside(&temp, path, "")) |_| return false;
+        if (self.tempBeside(&temp, path, &probe_text)) |_| return false;
         temp.remove();
         return true;
     }
@@ -880,6 +886,15 @@ test "folderWritable: a temp file is made beside the path and removed; false wit
         defer l.deinit();
         try testing.expect(l.folderWritable());
         try testing.expectEqualStrings("", try s.listing("."));
+    }
+    // The trial holds more than a latch whose every field shares the kept buffer, as set
+    // writes it.
+    {
+        const big = "X" ** (Latch.kept_buf_len / 7);
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try writeLatch(&out.writer, .{ .at = big, .ecu = big, .job = big, .what = big, .reason = big, .concept = big, .frame = big });
+        try testing.expect(out.written().len < Latch.probe_len);
     }
     // A state folder not made yet: made 0700, as a latch write makes it, and left empty.
     {
