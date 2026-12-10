@@ -141,7 +141,7 @@ Errors may carry structured details. `details` is `null` when there are none.
 | 403 | `path_not_allowed` | log path outside the configured roots, or an escape attempt | `{ reason }` |
 | 404 | `ecu_not_found` | no `.prg` or `.grp` of that name in the Ecu folder | `{ ecu }` |
 | 404 | `table_not_found` | `describe-file` was asked for a table the SGBD file does not have | `{ ecu, job }` (`job` holds the table name) |
-| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read | `{ ecu, reason }` |
+| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read, or a `.prg` whose header says it is a group file (Zig engine) | `{ ecu, reason }` |
 | 404 | `job_not_found` | `describe` was asked for a job the SGBD does not have. A run of a job the SGBD lacks gives `ediabas_error`. Message: "{ECU} has no job {JOB}." | `{ ecu, job }` |
 | 404 | `window_not_found` | no visible window matches | `null` |
 | 404 | `file_not_found` | log file does not exist | `null` |
@@ -263,7 +263,7 @@ descriptions that say they read) but the SGBD sends a write service: `$2E`/`$3B`
 `$14` clear fault memory, or a non-default session followed by a `$3B` of code and a routine
 (`DSC_E65`). The key is the name as the caller gives it, so each SGBD is listed together with
 every group (`.grp`) that can resolve to it: EDIABAS runs a group name as the variant it
-identifies (`D_DSC` runs `DSC_E65`). `dev/sgbd-sweep.ts` finds both by reading the SGBD and
+identifies (`D_DSC` runs `DSC_E65`). The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. `dev/sgbd-sweep.ts` finds both by reading the SGBD and
 group files ([policy/README.md](../policy/README.md)); its 2026-11-24 run over the VM's 1,251
 SGBDs and 353 groups gave 18 jobs on 13 SGBDs, reachable through 13 groups. It also lists 11
 jobs on the E61's own modules that actuate rather than read (`$30` with no report-current-state

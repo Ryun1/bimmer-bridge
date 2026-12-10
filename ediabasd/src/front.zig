@@ -174,6 +174,9 @@ pub const Front = struct {
                 .ecu_path = cfg.ecu_path,
                 .cable = c,
                 .latch = &jobs.latch,
+                // Set again before each request, as the service's: the Front is moved once
+                // init returns.
+                .policy = &self.policy,
                 .variants_path = self.variants_path,
                 .trace_dir = cfg.trace_dir,
                 .clock = engine_clock orelse jobs.system.clock(),
@@ -301,6 +304,7 @@ pub const Front = struct {
         // Front.Body (:274): the params' own text; absent params are {}.
         const body: []const u8 = raw orelse if (p) |v| try std.json.Stringify.valueAlloc(arena, v, .{}) else "{}";
         svc.options.policy = &self.policy;
+        if (jobs.engine) |*e| e.options.policy = &self.policy;
         svc.options.approvals = &self.approvals;
         var sa: service.Audit = .{};
         const outcome = if (std.mem.eql(u8, method, "job")) switch (try request.parseJob(arena, body)) {

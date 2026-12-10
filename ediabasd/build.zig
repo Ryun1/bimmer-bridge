@@ -3,6 +3,9 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Debug or ReleaseSafe only: ReleaseFast and ReleaseSmall take the bounds and overflow checks
+    // out of the frame gate and of every parser of file and cable bytes (sweep M16).
+    if (optimize == .ReleaseFast or optimize == .ReleaseSmall) @panic("this build is Debug or ReleaseSafe only (-Doptimize=ReleaseSafe for the car)");
     // -Dtest-filter=TEXT (repeatable): only the tests whose names contain TEXT, in every test root.
     // Every install waits for the tests, so with a filter no install is wired: `zig build`,
     // `fixtures`, `runner` and `replay` then install nothing.
@@ -232,6 +235,9 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
+    // `zig build run` runs the tests first, as an install does (sweep M15). With -Dtest-filter it
+    // runs only the filtered tests first.
+    run_cmd.step.dependOn(core_tests);
     b.step("run", "Run ediabasd").dependOn(&run_cmd.step);
 
     // Compiles (does not run) the engine's tests for Linux, as kline's check-linux does: the

@@ -50,8 +50,9 @@ list").
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
 -Drequire_test_ecu=true`, the build for the car and the release; CI builds and tests it too).
-ReleaseFast removes the bounds checks of a parser that reads files from the Ecu folder: it is
-not for anything shipped. The symbol checks (below) find functions by name in the symbol table,
+ReleaseFast and ReleaseSmall are refused by `build.zig` (they remove the bounds and overflow
+checks of the frame gate and of every parser of file and cable bytes); `zig build run` runs the
+tests first, as an install does. The symbol checks (below) find functions by name in the symbol table,
 and ReleaseSafe inlines a function into its caller and drops its name: every function they look
 for, a needle (libkline's device and recording opens, its recording loader and writer, the
 recording opener under `testing/`, the dev build's cable maker) or a canary, is declared
@@ -942,3 +943,35 @@ The job service (plan 5) adds these:
   unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to
   write to the car reads as a success. Kept wrongly: results a job did read are dropped when a
   later ENDE is refused.
+- D70 (proposed, to be confirmed by Ryan; sweep M4, safety): The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. The
+  engine runner checks the variant (`Policy.ecuRule`: `deny.ecuJobs`, then a restricted ECU's
+  own list; upper-cased, no shape rule) once it knows it: the cached variant an underscore job
+  runs on, or the variant the car names for a live job, after the `variant_changed` check. A
+  refused job is not run (`refused` in `src/service/runner.zig`), and the service answers it
+  `job_not_allowed` (403) with the variant in `details.ecu`, the rule in the audit, and the
+  message followed by "({ecu} is {variant} on this car.)"; in `jobs` the batch goes on. The
+  front points the runner at its policy before each request. Held by the tests named "D70" in
+  `src/service/engine_runner.zig` and `src/service/service.zig`, and "ecuRule" in
+  `src/policy.zig`. The cost if rejected: a job denied for an SGBD runs through any group not
+  listed beside it. Kept wrongly: a job allowed under the group's name is refused for its
+  variant.
+- D71 (proposed, to be confirmed by Ryan; sweep M5, safety): a `.prg` whose header gives file
+  type 0 (a group) is refused wherever it is asked for by name, resolved, opened as a group's
+  variant, or loaded as a file an SGBD uses (`sgbd_unreadable`; a job on it runs nothing). The
+  .NET engine decides by extension, as before. The folder reader
+  (`ecu_folder.readSgbdLinks`) answers `GroupAsPrg` for such a file of at least 0x14 bytes (a
+  shorter one keeps its treatment: the parser and the interpreter refuse it), so `describe`,
+  `describeFile` and the job screen answer "its header says it is a group file, but it is named
+  .prg; rename it to .grp"; the engine runner's group check cannot decide and answers SYS-0000;
+  the interpreter's `GetFileType` answers "Unable to read file" for a `.prg` of type 0, so no
+  path resolves a group through a `.prg` name; and the interpreter's open of `SgbdFileName`
+  answers the same when that `.prg`, or a `.prg` it uses, is of type 0, so a group whose
+  variant's `.prg` holds a group's bytes, or an SGBD whose used file does, runs nothing, whether
+  or not the job was screened (the engine runner answers SYS-0000). A used file shorter than
+  0x14 bytes is left out of the open, as before. Before, the engine runner and the screen took the
+  extension's word while the interpreter took the header's: a group's bytes under `X.prg` were
+  screened as `X` and run as the variant its `IDENTIFIKATION` picked, with no `variant_changed`
+  guard. Held by the tests named "a .prg whose header says group" (`engine_runner.zig`,
+  `job_screen.zig`, `interp/engine.zig`) and "readSgbdLinks: a .prg with file type 0 is
+  GroupAsPrg" (`ecu_folder.zig`). The cost if rejected: a job screened against one file runs
+  another's code. Kept wrongly: a `.prg` that upstream would run as a group is refused.
