@@ -39,7 +39,13 @@ public class NativeErrorMapTests
     [Fact]
     public void EchoMismatch_TellsTheUserToCheckTheSwitch()
     {
-        Assert.Contains("K-line", EdiabasErrorMap.Failure(NativeErrorCodes.EchoMismatch, "IFH-0003").Error.Message);
+        var message = EdiabasErrorMap.Failure(NativeErrorCodes.EchoMismatch, "IFH-0003").Error.Message;
+        Assert.Contains("(IFH-0003)", message);
+        Assert.Contains("K-line", message);
+        // A late echo after the cable was plugged in gave this at the car with everything in order,
+        // and the request was sent: the model tells the user rather than repeating it.
+        Assert.Contains("first read after the cable is plugged in", message);
+        Assert.Contains("do not repeat it unless the user asks", message);
     }
 
     [Fact]

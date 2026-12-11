@@ -969,11 +969,14 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
       "EDIABAS reported error 12: IFH-0002: NO RESPONSE FROM INTERFACE. The cable itself did not answer, so nothing reached the car: check that it is firmly in the car's OBD port " +
         "(it is powered from there) and plugged into this Mac (bridge_health shows the cable). Ask the user before trying again.",
     );
-    expect(text(13, "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED")).toBe(
-      "EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED. The exchange with the cable failed, which points at the cable before the ECU. " +
-        "Check that it is firmly in the car's OBD port and plugged into this Mac, and that its switch is set to K-line (bridge_health shows the cable). " +
-        "If all are fine and the ignition is on, this module may not have answered; say so rather than retrying. Ask the user before trying again.",
-    );
+    const noEcho =
+      "The exchange with the cable failed: no valid echo of the request came back from the cable in time, or the send itself failed. " +
+      "Check that its switch is set to K-line, the ignition is on, and the cable is firmly in the car's OBD port and plugged into this Mac (bridge_health shows the cable). " +
+      "The first read after the cable is plugged in can fail this way with everything in order. " +
+      "The request may have reached the car: tell the user, and do not repeat it unless the user asks. Ask the user before trying again.";
+    expect(text(13, "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED")).toBe(`EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED. ${noEcho}`);
+    // The engines' echo mismatch (9007, IFH-0003 with no cable reason): what Claude reads of it.
+    expect(text(9007, "IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED")).toBe(`EDIABAS reported error 9007: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED. ${noEcho}`);
     const notAccepted =
       "The cable did not accept the command: check that it is plugged into this Mac and firmly in the car's OBD port, and run bridge_health to see whether the engine finds it. ";
     expect(text(16, "IFH-0006: COMMAND NOT ACCEPTED")).toBe(

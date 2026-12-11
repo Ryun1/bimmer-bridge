@@ -59,6 +59,11 @@ never look for another tool, job or route (and never computer use on the VM wind
   the reason); run `bridge_health` and relay it. With reason `no_interpreter`, the engine was
   built before it could run jobs: nothing was sent; tell the user to run `dev/update-mac.sh` and
   restart Claude (Cmd+Q). Do not retry.
+- **`[ediabas_error]` 13 or 9007 `IFH-0003` on native**: no valid echo of the request came back
+  from the cable in time (or the send failed). Ask the user to check the cable switch is on
+  K-line, the ignition is on and the cable is seated at both ends. The first read after the cable
+  is plugged in can fail this way with everything in order (twice at the car, cause not known).
+  The request may have reached the car: tell the user, and do not repeat it unless they ask.
 - **`[cable_not_found]`** on native: the cable is not on the Mac. Most often UTM still passes it
   to the VM: ask the user to untick it in UTM's USB menu, then call `bridge_health` once.
 - **`[gate_mismatch]`**: the engine's frame gate (libkline) is not built from this Mac's

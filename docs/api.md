@@ -1033,8 +1033,12 @@ telegram check refused a frame the engine sent (service)") in place of the frame
 the engine reports no latch file, or the write fails, the Mac keeps the latch in memory only;
 it then holds until the MCP server restarts.
 
-An `ediabas_error` for IFH-0003 with no cable-layer reason says to check the cable switch is on
-K-line. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
+An `ediabas_error` for IFH-0003 with no cable-layer reason (9007) says no valid echo of the request
+came back from the cable in time; to check the cable switch is on K-line, the ignition is on and
+the cable is seated at both ends; that the first read after the cable is plugged in can fail this
+way with everything in order; and that the request was sent, so it is not repeated unless the
+user asks. The MCP server shows its own text in its place, from `details` (`mac-mcp/src/errors.ts`,
+the native IFH-0003 advice), saying the same. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
 or the engine gave the reason (`no_device`, `locked` or another process holding the cable,
 `not_ftdi`, `permission`, `gate_refused`, a group with no cached variant, an echo mismatch, a
 changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorMap.cs`, and
