@@ -91,13 +91,24 @@ export function blockingLines(health: string, healthIsError: boolean, allowWarni
 }
 
 /**
+ * Tools whose answer writes each item as a line that is not indented: ediabas_vehicle_status, one
+ * reading per line, `<label>: error: …` for one that failed (mac-mcp/src/formatEdiabas.ts,
+ * formatVehicle; trip F, open point 8).
+ */
+export const UNINDENTED_ITEM_TOOLS: ReadonlySet<string> = new Set(["ediabas_vehicle_status"]);
+
+/**
  * The lines of a tool's answer where the server says an item did not read (ruling P6-R10): an
  * EDIABAS tool answers a failed item inside a result that is not an error, as an indented
  * `<label>: error: …` line (`[code] message`, or the text that stood in for the item), or
- * `<label>: no result returned` (mac-mcp/src/formatEdiabas.ts, itemSection).
+ * `<label>: no result returned` (mac-mcp/src/formatEdiabas.ts, itemSection). For a tool in
+ * UNINDENTED_ITEM_TOOLS the same line counts without its indent too; for every other tool only
+ * the indented line does, as before.
  */
-export function failedItems(text: string): string[] {
-  return text.split("\n").filter((line) => /^\s+[^\s:][^:]*: (error: |no result returned$)/.test(line));
+export function failedItems(text: string, tool?: string): string[] {
+  const unindented = tool !== undefined && UNINDENTED_ITEM_TOOLS.has(tool);
+  const pattern = unindented ? /^\s*[^\s:][^:]*: (error: |no result returned$)/ : /^\s+[^\s:][^:]*: (error: |no result returned$)/;
+  return text.split("\n").filter((line) => pattern.test(line));
 }
 
 /** The one tool call gave no result; `health` is what bridge_health said before it. */

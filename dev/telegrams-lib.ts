@@ -11,7 +11,9 @@
  *
  * Recording (kline/src/recording.zig): JSON lines `{"t_us","op",…}`; a `send` starts an
  * exchange, the K-line echoes it back (the first bytes received after it), and what follows up
- * to the next send is the reply.
+ * to the next send is the reply. A device recording's `recv` may carry diagnostics (`reads`,
+ * `reads_dropped`, `outq_start`, `inq_end`, `outq_end`; recording.zig, "Diagnostics"): they are
+ * never part of a call, and `firstExchange` reads them.
  *
  * Recordings against recordings (parseSessions, compareSessions): every event but open and close
  * is a cable call, written as text without its time, so two engines doing the same thing on the
@@ -113,6 +115,19 @@ interface RecEvent {
   hex?: string;
   reason?: string;
   latency?: string;
+  /** Diagnostics (device recordings from 2026-12-11): each read()'s [t_us, bytes]. */
+  reads?: unknown;
+  outq_start?: unknown;
+  inq_end?: unknown;
+  outq_end?: unknown;
+}
+
+/** What the diagnostics say about a recording's first exchange (its first send). */
+export interface FirstExchange {
+  /** From the send to the first read() that returned bytes, in µs; null when no recv after it has `reads` with an entry. */
+  readUs: number | null;
+  /** The queue counts its first receive recorded, as text (`unsent 6 at start; unread 0, unsent 0 at end`, `?` for a query that failed); null when it has none. */
+  queues: string | null;
 }
 
 function fromHex(hex: string): number[] {
@@ -130,7 +145,7 @@ function startsWith(a: number[], prefix: number[]): boolean {
  * receive that got some bytes), empty receives (a failed receive that got none, such as an echo
  * that never came; recorded since 2026-12-04) and refusals.
  */
-export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency: string | null; shortReads: number; emptyReceives: number; refused: number } {
+export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency: string | null; shortReads: number; emptyReceives: number; refused: number; first: FirstExchange } {
   const events: RecEvent[] = [];
   jsonl.split("\n").forEach((line, i) => {
     if (!line.trim()) return;
@@ -200,7 +215,35 @@ export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency:
     }
   }
   flush();
-  return { exchanges, latency, shortReads, emptyReceives, refused };
+  return { exchanges, latency, shortReads, emptyReceives, refused, first: firstExchange(events) };
+}
+
+const count = (v: unknown) => (typeof v === "number" ? String(v) : "?");
+
+/** The first send's first read() with bytes, and its first receive's queue counts (recording.zig, "Diagnostics"). */
+function firstExchange(events: RecEvent[]): FirstExchange {
+  const at = events.findIndex((e) => e.op === "send");
+  const none: FirstExchange = { readUs: null, queues: null };
+  if (at < 0) return none;
+  const sendT = events[at]!.t_us;
+  const recvs: RecEvent[] = [];
+  for (const e of events.slice(at + 1)) {
+    if (e.op === "send" || e.op === "open" || e.op === "close") break;
+    if (e.op === "recv") recvs.push(e);
+  }
+  let readUs: number | null = null;
+  for (const r of recvs) {
+    const first = Array.isArray(r.reads) ? r.reads[0] : undefined;
+    if (Array.isArray(first) && typeof first[0] === "number") {
+      readUs = first[0] - sendT;
+      break;
+    }
+  }
+  const r = recvs[0];
+  const parts: string[] = [];
+  if (r && "outq_start" in r) parts.push(`unsent ${count(r.outq_start)} at start`);
+  if (r && ("inq_end" in r || "outq_end" in r)) parts.push(`unread ${count(r.inq_end)}, unsent ${count(r.outq_end)} at end`);
+  return { readUs, queues: parts.length ? parts.join("; ") : null };
 }
 
 /**
@@ -326,6 +369,11 @@ export function recordingLines(text: string): string[] {
 export interface RecCall {
   /** The call without its time or what it returned; two engines doing the same thing give the same text. */
   text: string;
+  /**
+   * A send that carries a concept (recording format 3): its text without the concept, what a
+   * format 3 send is compared by against an older recording's (compareSessions). Else absent.
+   */
+  bytesOnly?: string;
   /** What the call returned: a recv's bytes as spaced hex, then " (reason)" when it failed; a dsr's "on"/"off"; else "". */
   data: string;
   tUs: number;
@@ -333,12 +381,14 @@ export interface RecCall {
 
 export interface RecSession {
   latency: string | null;
+  /** The recording format of its open (`v`; 1 when the open has none). */
+  version: number;
   calls: RecCall[];
   /** Whether the session ended at its close (not at the next open or the end of the file). */
   closed: boolean;
 }
 
-/** The fields each op's text is written from; any other field (but op, t_us, start_us) is added as JSON. */
+/** The fields each op's text is written from; any other field (but op, t_us, start_us, and a recv's diagnostics) is added as JSON. */
 const CALL_FIELDS: Record<string, string[]> = {
   concept: ["params"],
   line: ["baud", "bits", "parity"],
@@ -353,6 +403,8 @@ const CALL_FIELDS: Record<string, string[]> = {
 };
 /** Never part of a call's text: when it happened. */
 const TIME_FIELDS = new Set(["op", "t_us", "start_us"]);
+/** Never part of a recv's text: the recorder's diagnostics of how its bytes reached the host (recording.zig, "Diagnostics"). */
+const RECV_DIAGNOSTICS = new Set(["reads", "reads_dropped", "outq_start", "inq_end", "outq_end"]);
 
 /** A field as text: `?` when the event lacks it. */
 function field(v: unknown): string {
@@ -414,9 +466,14 @@ function call(e: Record<string, unknown> & { op: string; t_us: number }): RecCal
     default:
       text = e.op;
   }
-  const extra = otherFields(e, known);
-  if (Object.keys(extra).length > 0) text += ` ${JSON.stringify(extra)}`;
-  return { text, data, tUs: e.t_us };
+  const withExtra = (skip: string[]) => {
+    const extra = otherFields(e, skip);
+    return Object.keys(extra).length > 0 ? `${text} ${JSON.stringify(extra)}` : text;
+  };
+  const full = withExtra(e.op === "recv" ? [...known, ...RECV_DIAGNOSTICS] : known);
+  // A format 3 send's concept (recording.zig, "Version 3"): left out only of bytesOnly.
+  if (e.op === "send" && Object.hasOwn(e, "concept")) return { text: full, bytesOnly: withExtra([...known, "concept"]), data, tUs: e.t_us };
+  return { text: full, data, tUs: e.t_us };
 }
 
 /**
@@ -442,7 +499,9 @@ export function parseSessions(jsonl: string): RecSession[] {
     if (typeof ev.t_us !== "number" || typeof ev.op !== "string" || !/^\S+$/.test(ev.op)) throw new Error(`recording line ${i + 1} is not an event`);
     const op = ev.op;
     if (op === "open") {
-      current = { latency: typeof ev.latency === "string" ? ev.latency : null, calls: [], closed: false };
+      const v = ev.v === undefined ? 1 : ev.v;
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 1) throw new Error(`recording line ${i + 1}: open's v is not a format version: ${JSON.stringify(ev.v)}`);
+      current = { latency: typeof ev.latency === "string" ? ev.latency : null, version: v, calls: [], closed: false };
       sessions.push(current);
       return;
     }
@@ -475,6 +534,26 @@ export interface RecordingComparison {
   same: boolean;
 }
 
+/** The format whose sends carry the concept in force (PR #95; kline/src/recording.zig, "Version 3"). */
+export const SEND_CONCEPT_FORMAT = 3;
+
+/**
+ * Whether a session pair compares its sends by their bytes alone: exactly one of the two is
+ * format 3 or later, so only one side could record a send's concept. Between two format 3
+ * sessions the concept is part of the send; between two older ones nothing is left out.
+ */
+export function crossesFormats(a: RecSession, b: RecSession): boolean {
+  return a.version >= SEND_CONCEPT_FORMAT !== b.version >= SEND_CONCEPT_FORMAT;
+}
+
+/** How many of the session pairs (sessions paired in order, as compareSessions does) cross formats, of how many. */
+export function formatCrossings(a: RecSession[], b: RecSession[]): { crossed: number; pairs: number } {
+  const pairs = Math.min(a.length, b.length);
+  let crossed = 0;
+  for (let s = 0; s < pairs; s++) if (crossesFormats(a[s]!, b[s]!)) crossed++;
+  return { crossed, pairs };
+}
+
 /** What --requests leaves out: what the line returned, not what the engine did to it. */
 const isReceive = (c: RecCall) => c.text.startsWith("recv ") || c.text === "dsr" || c.text.startsWith("dsr ");
 
@@ -484,6 +563,7 @@ const isReceive = (c: RecCall) => c.text.startsWith("recv ") || c.text === "dsr"
  * Same only when both sides have as many sessions, at least one call was compared, no call
  * differs, every session reached its close on both sides or on neither, and (without
  * requestsOnly) nothing returned differs: two sides with nothing to compare are not the same.
+ * In a pair whose formats cross (crossesFormats), a send is compared by its bytesOnly text.
  */
 export function compareSessions(a: RecSession[], b: RecSession[], opts: { requestsOnly: boolean }): RecordingComparison {
   const calls = (s: RecSession | undefined) => (s === undefined ? [] : opts.requestsOnly ? s.calls.filter((c) => !isReceive(c)) : s.calls);
@@ -495,15 +575,18 @@ export function compareSessions(a: RecSession[], b: RecSession[], opts: { reques
   outer: for (let s = 0; s < Math.max(a.length, b.length); s++) {
     const x = calls(a[s]);
     const y = calls(b[s]);
+    // Across formats a send is its bytes alone (crossesFormats); every other call is its whole text.
+    const bytesOnly = a[s] !== undefined && b[s] !== undefined && crossesFormats(a[s]!, b[s]!);
+    const text = (c: RecCall | undefined) => (c === undefined ? null : bytesOnly ? (c.bytesOnly ?? c.text) : c.text);
     for (let i = 0; i < Math.max(x.length, y.length); i++) {
       const p = x[i];
       const q = y[i];
-      if (p === undefined || q === undefined || p.text !== q.text) {
-        firstCallDifference = { session: s, index: i, a: p?.text ?? null, b: q?.text ?? null };
+      if (p === undefined || q === undefined || text(p) !== text(q)) {
+        firstCallDifference = { session: s, index: i, a: text(p), b: text(q) };
         break outer;
       }
       callsCompared++;
-      if (!opts.requestsOnly && p.data !== q.data) dataDifferences.push({ session: s, index: i, call: p.text, a: p.data, b: q.data });
+      if (!opts.requestsOnly && p.data !== q.data) dataDifferences.push({ session: s, index: i, call: text(p)!, a: p.data, b: q.data });
     }
     const sa = a[s];
     const sb = b[s];

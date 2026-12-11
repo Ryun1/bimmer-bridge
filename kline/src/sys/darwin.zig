@@ -19,6 +19,12 @@ pub const IOSSIOSPEED: c_ulong = 0x80085402; // _IOW('T', 2, speed_t)
 /// Takes the FTDI latency in milliseconds (unsigned long). Use 1, never 0. Resets on replug.
 pub const IOSSDATALAT: c_ulong = 0x80085400; // _IOW('T', 0, unsigned long)
 
+/// Bytes received and not yet read (an int), <sys/filio.h>. The recorder's diagnostics only.
+pub const FIONREAD: c_ulong = 0x4004667f; // _IOR('f', 127, int)
+/// Bytes written and not yet sent (an int), <sys/ttycom.h>: the tty's output queue only, not
+/// what the driver or the chip holds. The recorder's diagnostics only.
+pub const TIOCOUTQ: c_ulong = 0x40047473; // _IOR('t', 115, int)
+
 pub const TIOCM_DTR: c_int = 0x002;
 pub const TIOCM_RTS: c_int = 0x004;
 pub const TIOCM_DSR: c_int = 0x100;
@@ -123,6 +129,10 @@ test "darwin ioctl constants match the SDK headers" {
         std.debug.assert(@as(c_int, c.TIOCM_DTR) == TIOCM_DTR);
         std.debug.assert(@as(c_int, c.TIOCM_RTS) == TIOCM_RTS);
         std.debug.assert(@as(c_int, c.TIOCM_DSR) == TIOCM_DSR);
+        std.debug.assert(@as(c_ulong, c.FIONREAD) == FIONREAD);
+        std.debug.assert(@as(c_ulong, 0x4004667f) == FIONREAD);
+        std.debug.assert(@as(c_ulong, c.TIOCOUTQ) == TIOCOUTQ);
+        std.debug.assert(@as(c_ulong, 0x40047473) == TIOCOUTQ);
     }
     try std.testing.expectEqual(@as(c_ulong, c.TIOCEXCL), TIOCEXCL);
     try std.testing.expectEqual(@as(c_ulong, 0x2000740d), TIOCEXCL);
@@ -144,6 +154,8 @@ test "darwin ioctl constants match the SDK headers" {
     try std.testing.expectEqual(@as(c_int, c.TIOCM_DTR), TIOCM_DTR);
     try std.testing.expectEqual(@as(c_int, c.TIOCM_RTS), TIOCM_RTS);
     try std.testing.expectEqual(@as(c_int, c.TIOCM_DSR), TIOCM_DSR);
+    try std.testing.expectEqual(@as(c_ulong, c.FIONREAD), FIONREAD);
+    try std.testing.expectEqual(@as(c_ulong, c.TIOCOUTQ), TIOCOUTQ);
 }
 
 test "darwin termios and IOKit definitions match the SDK headers" {
