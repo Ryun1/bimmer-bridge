@@ -1212,7 +1212,7 @@ the module's answer was good). P6 says "A failure is diagnosed at the desk from 
 never by retrying at the car", and the plan's stop rule 6 says the same. Ryan overrode it: a
 second run in a fresh folder, on the same pinned build, ended `done` at every step, and at the
 desk meets every row of the pass criteria that the recordings can show. The minutes of
-ignition were not noted. **P6's verdict is Ryan's and is not given yet** (m3-results, section
+ignition were not measured (Ryan: under ten in all), and no charger was on the car. **P6's verdict is Ryan's and is not given yet** (m3-results, section
 60); P7, plan 5's task 15 and PR #93 wait for it.
 
 ### What plan 6 changed in the roadmap's P6, as it turned out
@@ -1254,7 +1254,8 @@ branch.
 - **A trip script should mark a passed step, not a step that ran** (finding 4).
 - **`main` since the pin:** PRs #91, #92, #94 and #95 (the line allow-list, the Mac's own latch,
   the engine's SHA-256 pin, the second check) have not been at the car.
-- **Ignition times** on 2026-12-11, if Ryan has them.
+- **The next trip's list:** a charger on the car and the ignition times written down; neither
+  happened on 2026-12-11.
 
 ## Left to the builder
 
