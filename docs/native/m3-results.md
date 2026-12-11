@@ -3033,8 +3033,9 @@ on 2026-12-09: every line as expected (section 54). Task 8, the car, on 2026-12-
 run stopped at its first step, on the .NET engine; a second run, on Ryan's override of stop
 rule 6, ended `done` at all six steps (sections 56 and 57). Task 9, the desk comparison, the
 same evening: the second run meets every row of the pass criteria the recordings can show
-(sections 58 to 60). **Whether trip E counts as passed is Ryan's to say** (section 60): the
-first run is off the table at one row, and the second exists only by the override.
+(sections 58 to 60). The first run is off the table at one row, and the second exists only by
+the override, so the verdict was left to Ryan. **Ryan, 2026-12-11: the second run stands;
+trip E passed** (section 60).
 
 ## 50. Before: the assumptions, checked
 
@@ -3436,8 +3437,11 @@ on the same bytes, and one fault read through the MCP server.
 past the band the plan writes up as a finding (20 to 120 ms); the plan's words for anything
 else off the table are "a fail: P7 does not start, and the cause is found at the desk". The
 second run exists only by the override of stop rule 6. So the verdict that plan 7, the device
-opener (plan 5, task 15) and PR #93 wait for is not given here. **It is Ryan's**: whether the
-second run stands as trip E passed, and whether P7 waits for the cause of the late echo.
+opener (plan 5, task 15) and PR #93 wait for was not the controller's to give.
+
+**Ryan, 2026-12-11, with this section before him: the second run stands. Trip E passed.** The
+late first echo stays an open finding (finding 1); he was not asked, and has not said, that
+plan 7 waits for its cause.
 
 Findings:
 
