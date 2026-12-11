@@ -589,12 +589,16 @@ function nativeCableAdvice(id: string | null): string | null {
         "The cable itself did not answer, so nothing reached the car: check that it is firmly in the car's OBD port (it is powered from there) " +
         "and plugged into this Mac (bridge_health shows the cable). "
       );
-    // The native engine's own text for IFH-0003 says to check the cable's switch (docs/api.md).
+    // 13, and the engines' echo mismatch (9007: IFH-0003 with no cable reason, whose own text
+    // this replaces; docs/api.md). Twice at the car the first read after the cable was plugged in
+    // gave it with everything in order (a late echo, cause not known): no cause is stated, and
+    // the request may have reached the car, so it is not repeated unasked.
     case "IFH-0003":
       return (
-        "The exchange with the cable failed, which points at the cable before the ECU. Check that it is firmly in the car's OBD port and plugged into this Mac, " +
-        "and that its switch is set to K-line (bridge_health shows the cable). " +
-        "If all are fine and the ignition is on, this module may not have answered; say so rather than retrying. "
+        "The exchange with the cable failed: no valid echo of the request came back from the cable in time, or the send itself failed. " +
+        "Check that its switch is set to K-line, the ignition is on, and the cable is firmly in the car's OBD port and plugged into this Mac (bridge_health shows the cable). " +
+        "The first read after the cable is plugged in can fail this way with everything in order. " +
+        "The request may have reached the car: tell the user, and do not repeat it unless the user asks. "
       );
     default:
       return null;

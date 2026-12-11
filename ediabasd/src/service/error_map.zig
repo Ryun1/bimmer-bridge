@@ -41,7 +41,7 @@ const table = [_]Row{
     .{ .code = native.permission, .api = "cable_permission", .message = "No permission to open the cable. On Linux, install the udev rule from kline/README.md and replug it." },
     .{ .code = native.gate_refused, .api = "frame_refused", .message = "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request." },
     .{ .code = native.needs_car, .api = "needs_car", .message = "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it." },
-    .{ .code = native.echo_mismatch, .api = "ediabas_error", .message = "No valid answer on the K-line (IFH-0003). Check the cable switch is on K-line and the ignition is on." },
+    .{ .code = native.echo_mismatch, .api = "ediabas_error", .message = "No valid echo of the request came back from the cable in time (IFH-0003). Check the cable switch is on K-line, the ignition is on and the cable is seated at both ends; the first read after the cable is plugged in can fail this way with everything in order. The request was sent: tell the user, and do not repeat it unless the user asks." },
     .{ .code = native.variant_changed, .api = "variant_changed", .message = "The group file resolved to another variant than the one its job was checked against; the job was not run." },
 };
 

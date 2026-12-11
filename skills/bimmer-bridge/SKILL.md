@@ -1,19 +1,23 @@
 ---
 name: bimmer-bridge
-description: Operate the read-only bimmer-bridge tools (vm_* and ediabas_*) that look into the Windows VM in UTM on the user's Mac, where BMW Standard Tools and EDIABAS talk to the user's BMW over the cable. Use this skill whenever the user wants to read the faults, fault codes or live values from their BMW (night vision, engine, any module), asks about a battery drain, mentions EDIABAS, an SGBD or a .prg/.grp file, asks "is the VM up" or what is open in the VM, or wants a screenshot of the VM or an EDIABAS / NCS Expert trace file, even if they do not name the bridge. Covers the health check to run first, keeping ignition-on time short, finding ECUs and jobs with ediabas_list_ecus and ediabas_describe instead of guessing, what each error and refusal means and what to tell the user, and handing results to a car-specific skill if one is installed.
+description: Operate the read-only bimmer-bridge tools (ediabas_*, bridge_* and vm_*) that read the user's BMW, by default through the bridge's own engine on the user's Mac, the K+DCAN cable plugged into the Mac, or through BMW Standard Tools and EDIABAS in the Windows VM in UTM. Use this skill whenever the user wants to read the faults, fault codes or live values from their BMW (night vision, engine, any module), asks about a battery drain, mentions EDIABAS, an SGBD or a .prg/.grp file, asks "is the bridge up", "is the VM up" or what is open in the VM, mentions bridge_health or the cable on the Mac, or wants a screenshot of the VM or an EDIABAS / NCS Expert trace file, even if they do not name the bridge. Covers the health check to run first, keeping ignition-on time short, finding ECUs and jobs with ediabas_list_ecus and ediabas_describe instead of guessing, what each error and refusal means and what to tell the user, and handing results to a car-specific skill if one is installed.
 ---
 
 # bimmer-bridge
 
-The `bimmer-bridge` MCP server lets you look into the Windows VM in UTM on the user's Mac. The
-VM runs BMW Standard Tools (INPA, Tool32, NCS Expert, WinKFP) over EDIABAS and a cable (usually
-K+DCAN) to the user's BMW. Which car it is, and which modules it has, comes from the car and
-the VM (`ediabas_list_ecus`, `ediabas_describe`), not from this skill. The bridge was built on a
-2005 E61 550i; notes below that hold only for an E60/E61 say so, and the reference files were
-recorded on that car.
+The `bimmer-bridge` MCP server reads the user's BMW, read-only, over a cable (usually K+DCAN).
+It has two backends. On the native backend (the default) its own engine, `ediabasd`, runs on the
+user's Mac with the cable plugged into the Mac; the session offers `bridge_health`. On the VM
+backend it looks into the Windows VM in UTM on the user's Mac, which runs BMW Standard Tools
+(INPA, Tool32, NCS Expert, WinKFP) over EDIABAS and the cable; the session offers `vm_health`.
+A session that offers `bridge_health` is on native, even when a second server adds the `vm_*`
+tools; **Native backend** below says what changes there. Which car it is, and which modules it
+has, comes from the car and its SGBD files (`ediabas_list_ecus`, `ediabas_describe`), not from
+this skill. The bridge was built on a 2005 E61 550i; notes below that hold only for an E60/E61
+say so, and the reference files were recorded on that car.
 
-This skill is guidance. The tools enforce the limits themselves, on the Mac and in the VM;
-nothing here is a way around them, and none is needed.
+This skill is guidance. The tools enforce the limits themselves, on the Mac, in the engine and in
+the VM; nothing here is a way around them, and none is needed.
 
 ## What you can and cannot do
 

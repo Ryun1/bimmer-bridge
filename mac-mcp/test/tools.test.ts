@@ -445,8 +445,8 @@ describe("what an ediabas_error message sends the user to check, by code", () =>
   // (that is SYS-0008). A null text checks the number alone (IFH runs from 10 to 59).
   it.each([
     [12, "IFH-0002: NO RESPONSE FROM INTERFACE", false, false, "The cable itself did not answer"],
-    [13, "IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED", false, false, "points at the cable before the ECU"],
-    [13, null, false, false, "points at the cable before the ECU"],
+    [13, "IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED", false, false, "no valid echo of the request came back from the cable in time"],
+    [13, null, false, false, "no valid echo of the request came back from the cable in time"],
     [17, "IFH-0007: WRONG UBATT", false, false, "stop reading the car"],
     [47, "IFH-0037: LOW UBATT", false, false, "stop reading the car"],
     [47, null, false, false, "stop reading the car"],
@@ -857,7 +857,7 @@ describe("ediabas_job", () => {
       "ediabas_error",
       502,
       { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED" },
-      /^\[ediabas_error\] (?![\s\S]*(ECU did not answer|D_MOTOR|identification|UTM))EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED\. The exchange with the cable failed, which points at the cable before the ECU\. .*OBD port and plugged into this Mac.*If all are fine and the ignition is on, this module may not have answered; say so rather than retrying\./,
+      /^\[ediabas_error\] (?![\s\S]*(ECU did not answer|D_MOTOR|identification|UTM))EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED\. The exchange with the cable failed: no valid echo of the request came back from the cable in time, or the send itself failed\. .*switch is set to K-line, the ignition is on.*OBD port and plugged into this Mac.*The first read after the cable is plugged in can fail this way with everything in order\. The request may have reached the car: tell the user, and do not repeat it unless the user asks\./,
     ],
     // errors.ts:495
     [

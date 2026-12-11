@@ -168,7 +168,15 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   session's `send` is written before its bytes are and carries the concept in force
   (`"concept":271`, absent with none), and a send that fails or is cancelled part-way is
   followed by `{"op":"sendfail","written":N,"reason":"io|cancelled|timeout"}`. Format 2 wrote
-  the `send` after the bytes and nothing for a send that failed. A record directory that
+  the `send` after the bytes and nothing for a send that failed. A device session's `recv` also
+  carries diagnostics, for telling apart why bytes came late, and nothing else
+  (`src/recording.zig`, "Diagnostics"; still format 3): `reads`, each `read()` that returned
+  bytes as `[t_us, n]` (the first 64, `reads_dropped` counting the rest); `outq_start`, the
+  tty's unsent bytes (`TIOCOUTQ`) at the start of the first receive after a send; and, on a
+  receive that ran out of time, `inq_end` (`FIONREAD`, received and unread) and `outq_end`
+  (unsent) as it ended. A query the driver refuses is `null`. They are asked only while a
+  recording is written, never on a replay, and nothing reads them back: replay and the
+  recording comparison ignore them. A record directory that
   cannot be written does not stop a device open, but every send is then `KLINE_NOT_RECORDED`:
   recording is optional, but one asked for is never skipped.
 - **Replay.** `kline_open_replay` opens a recording in place of the cable, leniently;

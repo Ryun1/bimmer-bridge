@@ -71,6 +71,12 @@ pub const TIOCCBRK: c_ulong = 0x5428;
 pub const TIOCMGET: c_ulong = 0x5415;
 pub const TIOCMBIS: c_ulong = 0x5416;
 pub const TIOCMBIC: c_ulong = 0x5417;
+/// Bytes received and not yet read (an int; TIOCINQ is the same request). The recorder's
+/// diagnostics only. std.os.linux.T.FIONREAD has the same asm-generic value.
+pub const FIONREAD: c_ulong = 0x541b;
+/// Bytes written and not yet sent (an int): the tty's output buffer, as the driver reports it.
+/// The recorder's diagnostics only. std.os.linux.T.IOCOUTQ has the same asm-generic value.
+pub const TIOCOUTQ: c_ulong = 0x5411;
 
 pub const TIOCM_DTR: c_int = 0x002;
 pub const TIOCM_RTS: c_int = 0x004;
@@ -145,6 +151,8 @@ test "linux constants match the kernel headers" {
         std.debug.assert(@as(c_int, c.TIOCM_DTR) == TIOCM_DTR);
         std.debug.assert(@as(c_int, c.TIOCM_RTS) == TIOCM_RTS);
         std.debug.assert(@as(c_int, c.TIOCM_DSR) == TIOCM_DSR);
+        std.debug.assert(@as(c_ulong, c.FIONREAD) == FIONREAD);
+        std.debug.assert(@as(c_ulong, c.TIOCOUTQ) == TIOCOUTQ);
     }
     try std.testing.expectEqual(@as(usize, @sizeOf(c.struct_termios2)), @sizeOf(struct_termios2));
     try std.testing.expectEqual(@as(usize, @offsetOf(c.struct_termios2, "c_ispeed")), @offsetOf(struct_termios2, "c_ispeed"));
@@ -167,6 +175,8 @@ test "linux constants match the kernel headers" {
     try std.testing.expectEqual(@as(c_int, c.TIOCM_DTR), TIOCM_DTR);
     try std.testing.expectEqual(@as(c_int, c.TIOCM_RTS), TIOCM_RTS);
     try std.testing.expectEqual(@as(c_int, c.TIOCM_DSR), TIOCM_DSR);
+    try std.testing.expectEqual(@as(c_ulong, c.FIONREAD), FIONREAD);
+    try std.testing.expectEqual(@as(c_ulong, c.TIOCOUTQ), TIOCOUTQ);
 }
 
 test "linux termios2 flag bits match the kernel headers" {

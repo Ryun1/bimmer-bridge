@@ -36,6 +36,40 @@ pub const LatencyError = error{ Unsupported, Io };
 pub const ReceiveError = error{ Timeout, Io };
 pub const CancellableReceiveError = ReceiveError || error{Cancelled};
 
+/// Each read() of a receive that returned bytes: when it returned (the monotonic clock, ns) and
+/// how many bytes. Filled by receiveTraced for the recorder's diagnostics; a receive of N bytes
+/// makes at most N entries, and the first max_reads are kept, the rest only counted (dropped).
+pub const ReadTrace = struct {
+    pub const max_reads = 64;
+    pub const Read = struct { ns: u64, n: usize };
+
+    entries: [max_reads]Read = undefined,
+    len: usize = 0,
+    /// Reads past max_reads, not listed.
+    dropped: usize = 0,
+
+    pub fn add(self: *ReadTrace, ns: u64, n: usize) void {
+        if (self.len < max_reads) {
+            self.entries[self.len] = .{ .ns = ns, .n = n };
+            self.len += 1;
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    pub fn reads(self: *const ReadTrace) []const Read {
+        return self.entries[0..self.len];
+    }
+};
+
+/// Tests only: every queue query (inputQueued, outputQueued) is counted, and fails while
+/// fail_queries is set, so a test can see that a session made none, or that one that fails
+/// changes nothing else. Nothing outside the test build has it.
+pub const test_hooks = if (builtin.is_test) struct {
+    pub var queries: std.atomic.Value(usize) = .init(0);
+    pub var fail_queries: bool = false;
+} else struct {};
+
 pub const Port = struct {
     fd: c_int,
     lock_fd: c_int,
@@ -242,6 +276,13 @@ pub const Port = struct {
     /// polls of at most 10 ms). got_out, if given, says how many bytes arrived, also when it
     /// fails (a short read or a drain that ends in a timeout).
     pub fn receiveCancellable(self: *Port, buf: []u8, timeout_ms: u32, timeout_tel_end_ms: u32, cancel: ?*const std.atomic.Value(bool), got_out: ?*usize) CancellableReceiveError!void {
+        return self.receiveTraced(buf, timeout_ms, timeout_tel_end_ms, cancel, got_out, null);
+    }
+
+    /// receiveCancellable, noting in trace, if given, each read() that returned bytes: when it
+    /// returned and how many. The time is the one the gap deadline is taken from, so a trace
+    /// adds no system call and changes no wait.
+    pub fn receiveTraced(self: *Port, buf: []u8, timeout_ms: u32, timeout_tel_end_ms: u32, cancel: ?*const std.atomic.Value(bool), got_out: ?*usize, trace: ?*ReadTrace) CancellableReceiveError!void {
         var got: usize = 0;
         defer if (got_out) |g| {
             g.* = got;
@@ -268,7 +309,9 @@ pub const Port = struct {
             const n = std.c.read(self.fd, buf[got..].ptr, buf.len - got);
             if (n > 0) {
                 got += @intCast(n);
-                deadline = libc.monotonicNs() + @as(u64, timeout_tel_end_ms) * std.time.ns_per_ms;
+                const read_ns = libc.monotonicNs();
+                deadline = read_ns + @as(u64, timeout_tel_end_ms) * std.time.ns_per_ms;
+                if (trace) |t| t.add(read_ns, @intCast(n));
             } else if (n == 0) {
                 // With VMIN=0/VTIME=0 a read can return 0 on a spurious wakeup (Linux), so only
                 // a hang-up or error means the other end has gone; otherwise the deadline rules.
@@ -278,6 +321,29 @@ pub const Port = struct {
                 else => return error.Io,
             }
         }
+    }
+
+    /// The bytes the tty holds received and not yet read (FIONREAD), or null when the query
+    /// fails. For the recorder's diagnostics: never part of a receive or a send.
+    pub fn inputQueued(self: *Port) ?u32 {
+        return self.queueCount(sys.FIONREAD);
+    }
+
+    /// The bytes written and not yet sent as the tty reports them (TIOCOUTQ), or null when the
+    /// query fails. Only the tty's own queue: bytes the driver has taken (into a USB transfer)
+    /// or the chip holds are not counted. For the recorder's diagnostics only.
+    pub fn outputQueued(self: *Port) ?u32 {
+        return self.queueCount(sys.TIOCOUTQ);
+    }
+
+    fn queueCount(self: *Port, request: c_ulong) ?u32 {
+        if (builtin.is_test) {
+            _ = test_hooks.queries.fetchAdd(1, .monotonic);
+            if (test_hooks.fail_queries) return null;
+        }
+        var n: c_int = 0;
+        if (sys.ioctl(self.fd, request, &n) != 0) return null;
+        return std.math.cast(u32, n);
     }
 
     fn modemBits(self: *Port, bits: c_int, on: bool) IoError!void {
@@ -1000,4 +1066,103 @@ test "reportedLatencyMs of a pty is null" {
 
 test "reportedLatencyMs of a missing device is null" {
     try std.testing.expectEqual(@as(?u8, null), reportedLatencyMs("/dev/kline-no-such-device"));
+}
+
+// ---- Recorder diagnostics: each read()'s time and count, and the tty's queue counts ----
+
+test "inputQueued counts what the other end wrote and nothing has read" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    try std.testing.expectEqual(@as(?u32, 0), p.inputQueued());
+    try writeMaster(&pty, "\x01\x02\x03");
+    var fds = [_]std.c.pollfd{.{ .fd = p.fd, .events = std.c.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(@as(c_int, 1), std.c.poll(&fds, 1, 5000));
+    try std.testing.expectEqual(@as(?u32, 3), p.inputQueued());
+}
+
+test "outputQueued of a pty with nothing written is 0" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    try std.testing.expectEqual(@as(?u32, 0), p.outputQueued());
+}
+
+test "a queue query the driver refuses is null, not an error" {
+    // A closed descriptor: the ioctl fails with EBADF, as a driver without the request fails.
+    var p: Port = .{ .fd = -1, .lock_fd = -1 };
+    try std.testing.expect(p.inputQueued() == null);
+    try std.testing.expect(p.outputQueued() == null);
+}
+
+test "the test hook fails queue queries and counts every one" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    const before = test_hooks.queries.load(.monotonic);
+    test_hooks.fail_queries = true;
+    defer test_hooks.fail_queries = false;
+    try std.testing.expect(p.inputQueued() == null);
+    try std.testing.expect(p.outputQueued() == null);
+    try std.testing.expectEqual(before + 2, test_hooks.queries.load(.monotonic));
+}
+
+test "ReadTrace keeps the first max_reads reads and counts the rest" {
+    var t: ReadTrace = .{};
+    for (0..ReadTrace.max_reads + 3) |i| t.add(1000 + i, 1);
+    try std.testing.expectEqual(@as(usize, ReadTrace.max_reads), t.reads().len);
+    try std.testing.expectEqual(@as(usize, 3), t.dropped);
+    try std.testing.expectEqual(@as(u64, 1000), t.reads()[0].ns);
+    try std.testing.expectEqual(@as(u64, 1000 + ReadTrace.max_reads - 1), t.reads()[ReadTrace.max_reads - 1].ns);
+}
+
+const LateWriter = struct {
+    fn run(pty: *Pty, delay_ms: u64, bytes: []const u8) void {
+        libc.sleepNs(delay_ms * std.time.ns_per_ms);
+        writeMaster(pty, bytes) catch return;
+    }
+};
+
+test "a traced receive lists each read() that returned bytes, in order, within the receive" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    try writeMaster(&pty, "\x01\x02");
+    const t0 = libc.monotonicNs();
+    const th = try std.Thread.spawn(.{}, LateWriter.run, .{ &pty, 30, "\x03\x04" });
+    defer th.join();
+    var buf: [4]u8 = undefined;
+    var trace: ReadTrace = .{};
+    try p.receiveTraced(&buf, 5000, 2000, null, null, &trace);
+    const t1 = libc.monotonicNs();
+    try std.testing.expectEqualSlices(u8, "\x01\x02\x03\x04", &buf);
+    const reads = trace.reads();
+    // The first two bytes were there before the receive; the last two came about 30 ms later,
+    // so two reads at least (one only if this thread was held up 30 ms before its first read).
+    try std.testing.expect(reads.len >= 1 and reads.len <= 4);
+    try std.testing.expectEqual(@as(usize, 0), trace.dropped);
+    var sum: usize = 0;
+    var last: u64 = t0;
+    for (reads) |r| {
+        try std.testing.expect(r.n > 0);
+        try std.testing.expect(r.ns >= last and r.ns <= t1);
+        last = r.ns;
+        sum += r.n;
+    }
+    try std.testing.expectEqual(@as(usize, 4), sum);
+}
+
+test "a traced receive that gets nothing lists no read" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    var buf: [2]u8 = undefined;
+    var trace: ReadTrace = .{};
+    try std.testing.expectError(error.Timeout, p.receiveTraced(&buf, 20, 20, null, null, &trace));
+    try std.testing.expectEqual(@as(usize, 0), trace.reads().len);
 }
