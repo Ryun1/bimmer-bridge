@@ -300,6 +300,13 @@ table has the same cases.
 
 ## Updating
 
+**Coming from 0.14.0 or earlier on the VM backend:** since 0.15.0 the default backend is the
+native engine on the Mac. Before the first restart of Claude, add `"backend": "vm"` to
+`config.local.json` (or set `EDIABAS_BACKEND=vm`); without it the `vm_*` tools are gone and the
+`ediabas_*` tools answer an error instead of reaching the VM. A VM-only setup then updates the
+Mac side with `dev/update-mac.sh --no-engine`, which needs no Zig
+([Updating the Mac side](#updating-the-mac-side)).
+
 After a code change, or to install a newer build:
 
 1. On the Mac: `./release.sh`. It prints the new SHA-256.
@@ -374,7 +381,7 @@ pin as it is. An engine at any other path (the .NET reference through `dev/refer
 replay or rehearsal build) is not pinned and runs; `bridge_health` shows `Engine pin: matches
 (commit …, pinned …)` or `Engine pin: not pinned (… is not the checkout's build)`.
 
-### Optional keys in `config.local.json` (0.12.0 to 0.14.0)
+### Optional keys in `config.local.json` (0.12.0 to 0.15.0)
 
 All are optional; a mistyped value gives a start-up warning naming the key and is ignored, and
 every other key still loads. Restart Claude after editing. `config.local.example.json` shows each.
@@ -392,7 +399,9 @@ every other key still loads. Restart Claude after editing. `config.local.example
 | `preflightExceptions` | (0.14.0) up to 50 `{ "job": "ECU:JOB", "reason": "…" }` (reason 1 to 120 characters): that job runs although the pre-flight would block it, after `WARNING: pre-flight would block this (…); allowed by preflightExceptions: <reason>`. For one confirmed false alarm; none by default |
 | `trend` | (0.14.0) `{ "codes": [ { "ecu", "code" (hex), "info"?: true for an info-memory code, "label" (1 to 20 characters) } ] }`, at most 8: one `ediabas_trend` column per code (`present` / `stored` / `absent` / `not read`), e.g. `{ "ecu": "N62_TUE", "code": "2DED", "label": "2DED" }` |
 | `optionChecks` | (0.14.0) up to 20 `{ "code": "<3 letters or digits>", "label": "…" }`, e.g. `{ "code": "322", "label": "Comfort Access" }`: `ediabas_module_check` says whether each is in the vehicle order (`fa.trc` in the VM, or the copy `vehicleOrder.file` names). "Not in the vehicle order" means not ordered, not "not fitted"; the code is the owner's to find, the bridge never maps codes to meanings |
-| `vehicleOrder` | `{ "file": "~/car/fa.trc" }` (absolute or `~/…`; a relative path is ignored with a warning): a copy of NCS Expert's `fa.trc` on this Mac (Windows-1252 text, as NCS Expert writes it), read by `ediabas_sweep`, `ediabas_census` and `ediabas_module_check` when the VM gives no `fa.trc` (always on the native backend). `ediabas_module_check`'s vehicle-order line names the copy and its modified time and says it is a copy: it does not change when the car is recoded, so copy it again after a recode. It counts only as a whole order (a chassis, at least one option code and no text the bridge cannot place); otherwise the line says it is not a vehicle order and why, and nothing from it is used. Without it the native backend expects only the `always` modules |
+| `backend` | (0.15.0) `"native"` (the default) or `"vm"`: where the `ediabas_*` tools go. `EDIABAS_BACKEND` wins over it, and a set `EDIABAS_AGENT_URL` with neither named means `vm` ([tools.md](tools.md), "Backends") |
+| `ediabasdPath`, `ediabasdConfig` | (0.15.0, native) the engine to start and its config file, each absolute or `~/…`. The defaults are this checkout's `ediabasd/zig-out/bin/ediabasd`, which `dev/update-mac.sh` builds and pins, and the engine's own default config path; `EDIABASD_PATH` wins over `ediabasdPath` ([development.md](development.md#the-native-backend)) |
+| `vehicleOrder` | (0.15.0) `{ "file": "~/car/fa.trc" }` (absolute or `~/…`; a relative path is ignored with a warning): a copy of NCS Expert's `fa.trc` on this Mac (Windows-1252 text, as NCS Expert writes it), read by `ediabas_sweep`, `ediabas_census` and `ediabas_module_check` when the VM gives no `fa.trc` (always on the native backend). `ediabas_module_check`'s vehicle-order line names the copy and its modified time and says it is a copy: it does not change when the car is recoded, so copy it again after a recode. It counts only as a whole order (a chassis, at least one option code and no text the bridge cannot place); otherwise the line says it is not a vehicle order and why, and nothing from it is used. Without it the native backend expects only the `always` modules |
 | `capturesDir` | where `ediabas_session_report` saves (absolute or `~/…`); default `<data dir>/captures` |
 
 Not a key: `ediabas_trend`'s hand-kept rows (readings from before the bridge, or from the
