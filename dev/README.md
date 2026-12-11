@@ -207,6 +207,24 @@ recordings that cannot match receive for receive: one made before 2026-12-04 has
 timeouts in its receives and no receive for one that got nothing, and one made before libkline's
 recording format 2 (P1) has no DSR reads.
 
+Recording formats (trip F, P1). Since format 3 (PR #95) every `send` carries `concept`, the
+protocol concept in force (null or absent when none was declared). Each session's format is its
+own `open`'s `v` (1 when absent; a `v` that is not a whole number from 1 is an error naming the
+line), and the rule is decided per session pair, so a file whose sessions differ in format is
+handled session by session. In a pair where exactly one side is format 3 or later, a `send` is
+compared by its bytes alone: its `concept` is left out of its text on both sides, and only that
+field of only that op (a `send`'s other fields, a `refused`'s `concept` and every other call are
+compared as always). One line after the counts says so, naming each side's formats:
+
+```
+Recording formats differ (zig-e: format 2, zig-f: format 3): each send is compared by its bytes alone, without the concept recorded since format 3.
+```
+
+When only some pairs cross, it ends `… (a: formats 2 and 3, b: format 3) in 1 of 2 session pairs:
+in those, each send is compared …`. A send whose bytes differ is still a difference, shown without
+its concept. Between two format 3 sessions the concept is part of the send (`send … {"concept":271}`),
+so a concept difference is a difference; between two older ones nothing changes and no line is printed.
+
 `timing`'s tenth column, `gap ms min/median/max`, is the time from the last receive before a send
 to that send, in the same session (`-` when no send follows a receive). The last two read the
 recorder's diagnostics (device recordings from 2026-12-11; `-` in older ones and in recordings of a
