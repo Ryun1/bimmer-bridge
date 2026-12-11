@@ -22,8 +22,8 @@ This file has seven parts. Sections 1 to 5 are this comparison. Sections 6 to 10
 Sections 29 to 38, [part 5](#part-5-the-bmw-fast-link), are the BMW-FAST link (2026-12-06).
 Sections 39 to 49, [part 6](#part-6-the-job-service-and-the-desk-gate), are the job service and
 the desk gate (2026-12-07 to 2026-12-09).
-Sections 50 on, [part 7](#part-7-trip-e), are trip E, the Zig engine at the car (from
-2026-12-09).
+Sections 50 on, [part 7](#part-7-trip-e), are trip E, the Zig engine at the car (2026-12-09
+to 2026-12-11).
 
 ---
 
@@ -3013,12 +3013,12 @@ From plan 5's ledger, rulings and reviews, and the runs after it.
 
 # Part 7: Trip E
 
-Plan: [trip E](../superpowers/plans/2026-12-05-trip-e.md) (the roadmap's phase P6), tasks 5 to
-7 so far: the assumptions checked, the trip worktree and its builds, `~/m2/trip-e.sh`, the
-rehearsals on replay and the bare-cable desk run. Tasks 8 and 9 (the car, the desk comparison)
-add to this part.
+Plan: [trip E](../superpowers/plans/2026-12-05-trip-e.md) (the roadmap's phase P6). Sections 50 to 54 are
+tasks 5 to 7: the assumptions checked, the trip worktree and its builds, `~/m2/trip-e.sh`, the
+rehearsals on replay and the bare-cable desk run. Sections 55 to 60 are tasks 8 and 9: the car
+on 2026-12-11 and the desk comparison.
 
-**Nothing here talks to a car.** Only task 7 opens a device: the real cable, its OBD end loose.
+**Nothing in sections 50 to 54 talks to a car.** Only task 7 opens a device: the real cable, its OBD end loose.
 Task 5 built the engines, wrote the script and ran three of its steps that start no engine
 (the usage, `setup`, and `zig-c` refused before anything starts). The only engine processes were the two replay builds' `health` on an empty
 recording, in a temp state folder, for the texts of section 50. Task 6's three rehearsals ran the
@@ -3029,7 +3029,12 @@ output are under `~/m2/`, outside the repo.
 Status: task 5, steps 1 to 6, on 2026-12-09: Ryan read the script through that day (section
 52). His read of part 6 (A1) is pending. Task 6, the three rehearsals on replay and R1's desk
 comparison, on 2026-12-09: as written (section 53). Task 7, the bare-cable desk run and `pin`,
-on 2026-12-09: every line as expected (section 54). Task 8, the car, may follow.
+on 2026-12-09: every line as expected (section 54). Task 8, the car, on 2026-12-11: the first
+run stopped at its first step, on the .NET engine; a second run, on Ryan's override of stop
+rule 6, ended `done` at all six steps (sections 56 and 57). Task 9, the desk comparison, the
+same evening: the second run meets every row of the pass criteria the recordings can show
+(sections 58 to 60). **Whether trip E counts as passed is Ryan's to say** (section 60): the
+first run is off the table at one row, and the second exists only by the override.
 
 ## 50. Before: the assumptions, checked
 
@@ -3222,3 +3227,234 @@ the one above):
    not set in the controller's shell. `~/m2/trip-e.sh` sets it itself.
 2. The first `timing` of step 6 failed on the controller's zsh `(N)` glob qualifier before it
    read anything; it was run again with plain globs.
+
+## 55. The day, before the car (task 8's list)
+
+2026-12-11. The trip worktree, the script and `~/m2/e` were as section 54 left them.
+
+| Task 8's line | As found |
+|---|---|
+| A1: plans 3 to 5 merged; the desk gate written up and read by Ryan | Part 6 is on `main` (PR #84, merged 2026-12-09). Asked before the desk `check` whether his read of it was still pending, Ryan answered "it's fine" |
+| Every suite passes on the pinned commit, CI green | section 51's suites; CI run 48295956515 on `dd7684d`, success |
+| Tasks 6 and 7 as written | sections 53 and 54 |
+| `check` passes on the day, at the desk, the cable on the Mac | 17:52:18, `done`: `HEAD at dd7684d`, both engines `cable free /dev/cu.usbserial-A50285BI, gate v2 5582f713aa89, policy 7 \| ready`. Before it: the worktree clean at `dd7684d`, all 79 pinned files' SHA-256 the same, the script at section 52's SHA-256, no `ediabasd` process, both engines' `latch` null, `variants.json` equal to `variants.before.json` |
+| Ryan has read the script and said go | section 52; the go was his message that he was heading to the car |
+| `~/m2/e/` holds only what `setup`, `pin` and `check` left | so: `cfg/`, six empty `rec/` folders, `xdg-mcp/`, an empty `mcp-data/`, `vm-state.mjs`, the two `pinned.*`, `variants.before.json`, `trip-e.log` |
+
+Ryan said that Claude Desktop was quit and the VM shut down; `check`'s own test (no `ediabasd`
+running, the VM off or not reachable) agreed. The desk `check` was typed by Claude (the
+controller) once Ryan had the cable on the Mac. It starts `health` only and sends nothing.
+
+Not confirmed in the session, though asked for: that the charger was on the car, that the Mac
+was on power, and the position of the cable's switch. The trip's two voltage reads are in
+section 59.
+
+## 56. At the car: the first run, stopped at step 1
+
+Ryan typed each step in Terminal and pasted its output to Claude Code, as the plan says.
+
+| Time | Step | Seen |
+|---|---|---|
+| 19:47:31 | `check`, ignition off, the cable in the car | `done`, both engines `\| ready` |
+| 19:47 | ignition on (Ryan) | |
+| 19:48:05 | `net-volts` (.NET) | `KOMB60 STATUS_KLEMMENSPANNUNG: [ediabas_error] (652 ms)`, `EDIABAS reported error 9007: IFH-0003`; `STOPPED after job 1 of 1`; the script's `The .NET voltage read failed. IGNITION OFF. The trip ends here` |
+| 19:49:30 | `net-volts` typed a second time | `REFUSED: …/net-volts.jsonl exists; this step already ran. Not running it again.` No engine started; nothing was sent |
+| 19:51:40 | `after` | both engines `\| ready` (no latch); one recording, its row in section 59; one file, `net-volts.jsonl` |
+
+The Zig engine was not started in this run. The ignition-off time was not noted.
+
+What the recording shows (`rec/net-volts/`, one session, 12 events): the engine opened the
+cable, set the line to 115200 baud 8N1 and sent one 6-byte request to the instrument cluster.
+Its read of the 6 echo bytes started 0.3 ms after the send and ended empty when EdiabasLib's
+120 ms echo wait ran out. Its next read (EdiabasLib's drain) started at once and returned
+264.1 ms after the send with 14 bytes together: the 6 echo bytes and a complete 8-byte positive
+answer whose checksum is right. The engine had by then counted the missing echo as IFH-0003.
+So the cable, its K-line switch and the cluster all worked. The recording shows that no byte
+had reached the engine 121.6 ms after the send and that all 14 had by 264.1 ms; `timing`'s
+echo figure is the second of those. This was the first exchange after the cable was plugged
+into the car. On trip BC (2026-12-04) the first native read after the cable moved from the VM
+to the Mac was the same: no echo within the wait, then echo and reply together, 255.6 ms after
+the send ([m2-results.md, section 3](m2-results.md#3-trip-bc-nve_65-ident-with-telegrams-and-echo-timing-then-session-c-ryan-at-the-car),
+"The 1 ms IDENT"). Trip D looked for it and did not see it (m2-results, section 7); the plan's
+pass table calls a repeat "the anomaly". This is the repeat. Section 60, finding 1.
+
+The folder of this run was moved, untouched, to `~/m2/e-run1` (section 57).
+
+## 57. The override, and the second run
+
+Stop rule 6: "No step is repeated 'to see if it works this time', and nothing is changed and
+re-run at the car." After the stop Ryan wrote "the cable is all the way in now, try again".
+Claude answered with what the recording shows (the cable had not been the fault), that a second
+run would override rule 6 and that this was Ryan's call, and proposed a way that keeps the
+first run's evidence. Ryan ran `after` and went on. **The second run is Ryan's override of stop
+rule 6.** Nothing was rebuilt or edited: the same pinned build, the same script.
+
+Between the runs, typed by Claude (the plan has Claude run nothing at the car; none of these
+starts an engine or sends anything):
+
+| Time | Command | Result |
+|---|---|---|
+| 19:52 | `mv ~/m2/e ~/m2/e-run1` | the first run's folder, as it was |
+| 19:52:07 | `~/m2/trip-e.sh setup` | `done`: a new `~/m2/e` |
+| 19:52:07 | `~/m2/trip-e.sh pin` | `pinned dd7684d5b7e5912f87e4a8cce4d557a6eb602f59, 79 files`. `pinned.commit` and `pinned.sha256` are byte for byte the first run's; so are the six configs and `vm-state.mjs` |
+
+The second run, typed by Ryan:
+
+| Time | Step | Seen |
+|---|---|---|
+| 19:54:03 | `check`, ignition off (as Ryan was asked) | `done`, both engines `\| ready` |
+| | ignition on | time not noted |
+| 19:55:37 | `net-volts` (.NET) | `KOMB60 STATUS_KLEMMENSPANNUNG: ok (397 ms)`; `battery: 12262 mV`; `done` |
+| 19:55:53 | `net-ident` (.NET) | `NVE_65 IDENT: ok (330 ms)`; `done` |
+| 19:56:13 | `zig-ident-1` (Zig) | `NVE_65 IDENT: ok (462 ms)`; `NVE_65 IDENT: match`; `net: 1 session, 11 calls; zig: 1 session, 11 calls.`; `All 11 calls are the same, and so is everything they returned.`; `IDENT TRIPWIRE: PASS (zig-ident-1)`; `done` |
+| 19:56:27 | `zig-ident-2` (Zig) | the same, `ok (459 ms)`, `IDENT TRIPWIRE: PASS (zig-ident-2)`; `done` |
+| 19:56:45 | `zig-c` (Zig) | 20 lines, 19 `ok` and `D_PGS FS_LESEN: [ediabas_error] (3959 ms)`; `20 jobs in 13 s`; `net-1204: 20 sessions, 307 calls; zig: 20 sessions, 316 calls.`; `All 210 line changes and sends are the same; receives and what they returned were not compared.`; `done` |
+| 19:57:20 | `zig-faults` (Zig, through the MCP server) | `## bridge_health` with no `WARNING`: `Engine: ediabasd-zig 0.14.0, libkline 0.1.0`, `Frame gate: rule v2, list 5582f713aa89; Mac list 5582f713aa89.`, policy 7 on both sides. `## ediabas_read_faults`: `NVE_65`, `Fault memory: no faults stored.`; `done` |
+| | ignition off | time not noted |
+| 19:57:44 | `after` | both engines `\| ready` (no latch); the timing rows of section 59; six output files |
+
+The six steps' reads ran from 19:55:37 to 19:57:21, 1 minute 44 seconds. **The minutes of
+ignition are not known**: Ryan gave 19:47 for the first run, and no other time was noted. If
+the ignition had stayed on from 19:47 to the second `after`, that would be about 10.5 minutes.
+
+## 58. The desk comparison (task 9)
+
+Run on 2026-12-11 from 20:00, on the second run's files, from the trip worktree at `dd7684d`;
+the cable was off the Mac and no installed engine sent anything. `NET_DEV` is section 51's .NET
+replay build.
+
+| Step | Pass | Seen |
+|---|---|---|
+| 1. `IDENT`, results, `compare --exact`, N = 1, 2 | `match`, exit 0 | both: `NVE_65 IDENT: match`, `match 1`, `IFH-0003: net 0, zig 0`, exit 0 |
+| 2. `IDENT`, every cable call, `recordings`, N = 1, 2 | every call and everything it returned the same, exit 0 | both: `net: 1 session, 11 calls; zig: 1 session, 11 calls.`, `All 11 calls are the same, and so is everything they returned.`, exit 0 |
+| 3. Session C, what was sent, against trip BC (`--requests`) | 20 sessions a side, all 210 line changes and sends the same | `net-1204: 20 sessions, 307 calls; zig: 20 sessions, 316 calls.`, `All 210 line changes and sends are the same`, exit 0. 35 sends, `D_PGS`'s two at 9600 baud 8E1 among them |
+| 4. Session C, results, exactly: the .NET replay build on a strict replay of the Zig run's own recordings | every job `match`, or `both_error` with the same code and message; nothing left over | `m2-corpus build`: 20 sessions in 10 files, 20 jobs. The replay run: 19 `ok` and `D_PGS FS_LESEN: [ediabas_error]`, `20 jobs in 2 s`, exit 0. `compare --exact`: 19 `match`, `D_PGS FS_LESEN: both_error` with the same `error 19: IFH-0009: NO RESPONSE FROM CONTROLUNIT` message on both sides, no `  code:` or `  message:` line, no `differ`; `match 19, both_error 1`, `IFH-0003: net-replay 0, zig 0`, exit 1 (P6-F2). Nothing left over: `net-replay: 20 sessions, 316 calls; zig: 20 sessions, 316 calls.`, `All 316 calls are the same, and so is everything they returned.`, exit 0 |
+| 5. The MCP read on the .NET replay build, replaying `rec/zig-faults/` | its `## ediabas_read_faults` section equal to `zig-faults.txt`'s but for the car-session line; the fault codes those of `NVE_65 FS_LESEN` in `zig-c.jsonl` | exit 0; `Engine: ediabasd-net 0.1.0`; the replay `WARNING` (allowed) and no other. The two sections differ only by the replay build's own line (`REPLAY BUILD: this answer comes from a recording, not from the car.` and the blank line after it); the car-session lines are the same. Both: `NVE_65`, `Fault memory: no faults stored.`; `NVE_65 FS_LESEN` in `zig-c.jsonl` is one set, `JOB_STATUS` `OKAY`, no fault location. `recordings`: `1 session, 11 calls` a side, all the same |
+| 6. Timings | the pass table | section 59 |
+| 7. The state the trip left | `variants.json` as before, or only what the same reads through the .NET engine would have stored; `latch` null; nothing new in the owner's App Support folder | `variants.json` has no difference from `variants.before.json` (the same copy in both runs); both installed engines' `health`: `latch` null; no `refused` event in any recording and no `frame_refused` in either log; nothing in `~/Library/Application Support/ediabas-bridge` or `~/Library/Logs/ediabas-bridge` newer than 2026-12-04 |
+
+**307 calls against 316 (step 3).** The nine more are not sends and not line changes. Trip BC's
+recordings are the older kind (their `open` has no `"v":2`): they hold no `dsr` event and no
+receive that ended empty. The second run's hold 5 `dsr` reads, in the four sessions of the
+`UTILITY` and `TMODE` jobs, and 4 empty receives, all in `D_PGS`'s session, one after each of
+its four sends. The plan allowed one difference here, "`D_PGS` answered this time, so its
+session is shorter". It did not happen: `D_PGS` gave no answer, as on 2026-12-04, and its
+session took 3.6 s both times.
+
+Step 4 and 5 wrote into `~/m2/e`, as the plan says and beside the trip's own files:
+`replay-zig-c/`, `replay-zig-faults/` (a copy of `rec/zig-faults/`, so the replay reads no
+original), `rec/net-replay-c/`, `rec/net-replay-faults/`, `cfg/net-replay-c.json`,
+`xdg-mcp-net-replay/`, `mcp-data-net-replay/`, `mcp-audit-net-replay.log`, `replay-state/`,
+`net-replay-c.jsonl` and `net-replay-faults.txt`. `~/m2/e-run1` was only read.
+
+## 59. Timings
+
+`telegrams.ts timing`, one row per recording, as printed (ms; no byte of any telegram).
+
+| Run, step | Recording | Latency | Echoes | Echo min / median / max | Replies | Reply min / median / max | Short reads | Empty receives | Refused | Gap min / median / max |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1, `net-volts` | `kline-20261211T194806Z-26762` | 1ms | 1 | 264.1 / 264.1 / 264.1 | 1 | 0.0 / 0.0 / 0.0 | 1 | 1 | 0 | - |
+| 2, `net-volts` | `kline-20261211T195537Z-27542` | 1ms | 1 | 16.1 / 16.1 / 16.1 | 1 | 0.1 / 0.1 / 0.1 | 0 | 0 | 0 | - |
+| 2, `net-ident` | `kline-20261211T195554Z-27643` | 1ms | 1 | 1.3 / 1.3 / 1.3 | 1 | 30.9 / 30.9 / 30.9 | 0 | 0 | 0 | - |
+| 2, `zig-ident-1` | `kline-20261211T195614Z-27703` | 1ms | 1 | 1.2 / 1.2 / 1.2 | 1 | 29.9 / 29.9 / 29.9 | 0 | 0 | 0 | - |
+| 2, `zig-ident-2` | `kline-20261211T195628Z-27774` | 1ms | 1 | 1.2 / 1.2 / 1.2 | 1 | 28.9 / 28.9 / 28.9 | 0 | 0 | 0 | - |
+| 2, `zig-c` | `kline-20261211T195646Z-27844` | 1ms | 0 | - | 0 | - | 0 | 0 | 0 | - |
+| | `kline-20261211T195647Z-27844` | 1ms | 1 | 1.7 / 1.7 / 1.7 | 1 | 6.0 / 6.0 / 6.0 | 0 | 0 | 0 | - |
+| | `kline-20261211T195648Z-27844` | 1ms | 4 | 1.4 / 1.6 / 1.7 | 4 | 3.0 / 23.0 / 36.9 | 0 | 0 | 0 | 22.4 / 23.4 / 24.5 |
+| | `kline-20261211T195649Z-27844` | 1ms | 7 | 1.1 / 1.7 / 9.4 | 3 | 19.0 / 21.0 / 26.9 | 0 | 4 | 0 | 3.2 / 19.1 / 27.4 |
+| | `kline-20261211T195653Z-27844` | 1ms | 1 | 1.8 / 1.8 / 1.8 | 1 | 7.0 / 7.0 / 7.0 | 0 | 0 | 0 | - |
+| | `kline-20261211T195654Z-27844` | 1ms | 3 | 1.3 / 1.4 / 2.1 | 3 | 5.0 / 5.0 / 30.0 | 0 | 0 | 0 | 17.7 / 17.7 / 17.7 |
+| | `kline-20261211T195655Z-27844` | 1ms | 2 | 1.3 / 1.5 / 1.8 | 2 | 3.0 / 7.0 / 11.0 | 0 | 0 | 0 | - |
+| | `kline-20261211T195656Z-27844` | 1ms | 2 | 1.1 / 1.1 / 1.2 | 2 | 4.0 / 7.5 / 11.0 | 0 | 0 | 0 | - |
+| | `kline-20261211T195657Z-27844` | 1ms | 2 | 1.2 / 1.4 / 1.7 | 2 | 20.9 / 22.4 / 23.9 | 0 | 0 | 0 | - |
+| | `kline-20261211T195658Z-27844` | 1ms | 13 | 1.0 / 1.3 / 1.9 | 13 | 18.9 / 21.0 / 24.9 | 0 | 0 | 0 | 24.8 / 27.0 / 27.9 |
+| 2, `zig-faults` | `kline-20261211T195721Z-27915` | 1ms | 1 | 1.3 / 1.3 / 1.3 | 1 | 6.0 / 6.0 / 6.0 | 0 | 0 | 0 | - |
+
+Read with the recordings beside them:
+
+- **Echoes, second run:** 40. The first of the run, `net-volts`, took 16.1 ms. The 37 others at
+  115200 baud took 1.0 to 2.1 ms, and `D_PGS`'s two at 9600 baud 8.5 and 9.4 ms. In `net-volts` the echo and the
+  reply came in one read, as in the first run.
+- **Replies:** the first byte 3.0 to 36.9 ms after the echo, but for the two `net-volts` rows,
+  where the reply was already there when the late echo was read (0.0 and 0.1 ms).
+- **Gaps:** 16 sends follow a reply, 17.7 to 27.9 ms after it (M2: 19 gaps, 16.9 ms the
+  shortest). The column's 3.2 ms is not one of them: `timing` also counts the three sends that
+  follow a receive that ended empty, all in `D_PGS`'s session (3.2 and 3.5 ms after the 1220 ms
+  wait ran out, and 19.1 ms across the change to 9600 baud). Trip BC's recordings hold no empty
+  receive, so their row for that session shows 523.8 to 1240.2 ms instead: the same waits,
+  measured from the echo.
+- **Battery:** 12262 mV at `net-volts` (19:55:38), 12291 mV at session C's `KOMB60` read
+  (about 19:56:58).
+- **Each run:** .NET `IDENT` 330 ms; Zig `IDENT` 462 and 459 ms; session C 13 s (the .NET
+  engine on 2026-12-04: 11 s).
+
+## 60. Result
+
+Against the plan's pass criteria, for the second run, with the first run where it differs:
+
+| Row | Pass | Second run | |
+|---|---|---|---|
+| `IDENT` results, Zig against .NET, twice | `match` under `--exact` | `match`, twice | passed |
+| `IDENT` cable calls, Zig against .NET, twice | every call and every byte returned the same | 11 calls a side, all the same, twice | passed |
+| Session C, outcomes | 20 reads sent; no error where the .NET engine had a result on 2026-12-04 | 20 sent; 19 `ok`, `D_PGS FS_LESEN` IFH-0009 as then | passed |
+| Session C, sends and line settings against trip BC | all the same: 20 sessions, 35 sends | 20 sessions, 35 sends, all 210 the same | passed |
+| Session C, results | equal to the .NET engine's on the same recording, `--exact` | 19 `match`, 1 `both_error` with the same code and message; all 316 calls the same | passed |
+| IFH-0003 on the Zig side | 0 | 0 | passed. The first run's one IFH-0003 was the .NET engine's |
+| `frame_refused`, `refused` events, latch afterwards | none | none, in both runs | passed |
+| Echo time | every echo within 20 ms | 40 echoes, 16.1 ms the longest | passed. **The first run's one echo, 264.1 ms, is off the table** |
+| Reply time | first reply byte within 66 ms of the echo | 36.9 ms the longest | passed |
+| Gap from a reply to the next send | none under 15 ms | 17.7 ms the shortest of 16 | passed (section 59 for the column's 3.2 ms) |
+| Empty receives, short reads | 0 in the `IDENT` runs; elsewhere only in `D_PGS`'s session | 0 and 0 in the three `IDENT`s; 4 empty, all `D_PGS`'s; no short read | passed. The first run's `net-volts`: 1 short read, 1 empty receive |
+| Time per run | each `IDENT` within 1 s; session C within 20 s | 462 and 459 ms; 13 s | passed |
+| MCP read | `bridge_health` without a `WARNING`; the table equal to the .NET engine's on the same recording | no `WARNING`; equal | passed |
+| Ignition on | 10 minutes at most | not noted (section 57) | **open: Ryan to say** |
+
+**The second run meets every row the recordings can show.** In it the Zig engine read the car
+for the first time: two `IDENT`s that are the .NET engine's call for call and byte for byte, 20
+reads whose sends are the .NET engine's of 2026-12-04 and whose results are the .NET engine's
+on the same bytes, and one fault read through the MCP server.
+
+**Trip E as planned was one run, and that run stopped at its first step.** Its late echo is
+past the band the plan writes up as a finding (20 to 120 ms); the plan's words for anything
+else off the table are "a fail: P7 does not start, and the cause is found at the desk". The
+second run exists only by the override of stop rule 6. So the verdict that plan 7, the device
+opener (plan 5, task 15) and PR #93 wait for is not given here. **It is Ryan's**: whether the
+second run stands as trip E passed, and whether P7 waits for the cause of the late echo.
+
+Findings:
+
+1. **The late first echo is real and repeats.** Twice now (2026-12-04, trip BC, and
+   2026-12-11) a first exchange had no echo within EdiabasLib's 120 ms wait and then the echo
+   and a good reply together, some 260 ms after the send (255.6 and 264.1 ms), each time on the
+   .NET engine. That is an IFH-0003 on the first job of a car session. Trip D did not see it.
+   What the two have in common is a cable that had just been moved: from the VM to the Mac
+   then, into the car now. Trip BC's hypothesis, the hand-back from the VM, does not fit this
+   time: the VM was off. In the second run the first exchange was slow as well, far less: echo
+   and reply together again, at 16.1 ms, and every later echo at 115200 baud in 1.0 to 2.1 ms.
+   The cause is open. Seen, and not conclusions: echo and reply arriving in one read points at
+   the Mac's side of the cable (the USB chip and its driver) holding bytes back, not at the
+   K-line; 16 ms is the FTDI driver's default latency timer, and `bridge_health` before a first
+   session says `latency not applied yet`; it is not known whether the cable's USB end was
+   unplugged between the desk `check` (17:52) and the car. **The Zig engine has not met a late
+   first echo at the car**: its steps all came after two .NET sessions. What either engine
+   should do about it (a longer wait for a first echo, a first exchange that is allowed to
+   fail, or nothing) is a safety-relevant timing decision and is not made here.
+2. **Stop rule 6 was overridden**, by Ryan, knowingly (section 57). The evidence of both runs
+   is whole: `~/m2/e-run1` and `~/m2/e`.
+3. **Claude typed four commands the plan gives to Ryan or to nobody:** the desk `check` at
+   17:52, and `mv`, `setup` and `pin` between the runs. None starts a job. Every step that
+   sends to the car was typed by Ryan.
+4. **The script holds a step that ran, not a step that failed.** After the first run's failed
+   `net-volts`, a second `net-volts` was refused (its output file existed). `net-ident` asks
+   only that `net-volts.jsonl` exists, and the failed run had written it: typed then, it would
+   have started. Nothing did; the stop was kept by the rule and by the people, not by the
+   script. A later trip script should mark a passed step with a file of its own, as `ident.ok`
+   and `c.ok` do.
+5. **`timing`'s gap column counts a send after an empty receive** as a gap (section 59). With
+   recordings that hold empty receives it reads lower than M2's figure for the same behaviour.
+6. **Not confirmed on the day:** the charger, the Mac's power, the cable's switch, and every
+   ignition time but the first (sections 55 and 57).
+7. **What this trip does not cover:** the pinned build is `dd7684d`. The sweep fixes and the
+   hardening merged to `main` since (PRs #91, #92, #94, #95: libkline's line allow-list, the
+   Mac's own latch, the engine's SHA-256 pin, the Mac's second check) have not been at the car
+   on either engine.
