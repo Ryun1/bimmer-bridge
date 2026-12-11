@@ -285,7 +285,11 @@ audit lines and `variants.json` in the owner's state folder, where its latch is,
 share one latch. Only the Mac server's own data, history and audit log are the trip's.
 
 The trip's call is kept in `dev/m2/session-e-mcp.json` (`{ "tool": …, "args": { … } }`): a script
-passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. On a replay build (the
+passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. Trip F's status step is kept
+the same way in `dev/m2/session-f-status.json` (`ediabas_vehicle_status`, no arguments); with no
+`voltageSources` configured it sends exactly `UTILITY STATUS_ZUENDUNG`, `UTILITY STATUS_UBATT`,
+`TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15` (`mac-mcp/src/faults.ts`,
+`runVehicleSplit`), session C's first four, as a test pins. On a replay build (the
 rehearsals) add `--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
 be given more than once.
 
