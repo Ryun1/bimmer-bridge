@@ -164,6 +164,11 @@ pub const Latch = struct {
     /// `what`, `reason`, `concept` and a 64-byte frame as spaced hex) is under 300 bytes, so
     /// names of up to some 1,800 bytes each fit too.
     const kept_buf_len = 4096;
+    /// folderWritable's trial size: twice the 4 KiB stack buffer set renders a latch into, so
+    /// more than any latch whose names fit that buffer (a real refusal's text is under 300
+    /// bytes). mac-mcp's noPersistentLatchRefusal writes the same size (LATCH_PROBE_BYTES).
+    pub const probe_len = 2 * kept_buf_len;
+    const probe_text: [probe_len]u8 = @splat(' ');
     const field_count = 7; // at, ecu, job, what, reason, concept, frame
 
     const Kept = struct {
@@ -231,7 +236,7 @@ pub const Latch = struct {
         };
 
         var temp: state_files.Temp = .{};
-        if (temp.create(self.io, path, "latch", text)) |f| return self.keepUnwritten(info, path, null, f);
+        if (self.tempBeside(&temp, path, text)) |f| return self.keepUnwritten(info, path, null, f);
         defer temp.remove();
         const linked = self.steps.hard_link(temp.tempZ(), temp.pathZ());
         if (linked == .SUCCESS) return;
@@ -245,6 +250,26 @@ pub const Latch = struct {
         const renamed = self.steps.rename(temp.tempZ(), temp.pathZ());
         if (renamed == .SUCCESS) return;
         self.keepUnwritten(info, path, if (linked == .EXIST) null else .{ .step = .hard_link, .errno = linked }, .{ .step = .rename, .errno = renamed });
+    }
+
+    /// Whether a refusal could be written now: false with no path (a latch kept in memory only),
+    /// else whether the temp file a write starts with can be made beside the path (the state
+    /// folder made 0700 if missing, as a write makes it) and hold `probe_len` bytes, more than
+    /// any latch file, so a full disk or quota that still lets an empty file be made is caught;
+    /// the file is removed at once. Any failure is false. Reads and writes no latch.
+    pub fn folderWritable(self: *Latch) bool {
+        const path = self.path orelse return false;
+        var temp: state_files.Temp = .{};
+        if (self.tempBeside(&temp, path, &probe_text)) |_| return false;
+        temp.remove();
+        return true;
+    }
+
+    /// The first step of a write (set's, and folderWritable's trial): the state folder's missing
+    /// directories (0700), then a new 0600 temp file beside `path` holding `text`. Null when it
+    /// is made; the caller removes it (`temp.remove`).
+    fn tempBeside(self: *Latch, temp: *state_files.Temp, path: []const u8, text: []const u8) ?state_files.Failure {
+        return temp.create(self.io, path, "latch", text);
     }
 
     const Probe = enum { absent, latch, unreadable };
@@ -855,6 +880,67 @@ test "set: a directory that cannot be written keeps the refusal in memory and sa
         l.set(testInfo("IDENT"));
         try testing.expectEqualStrings("", try s.listing("ro"));
         try testing.expectEqualDeep(testInfo("FS_LESEN"), (try l.current(s.a())).?);
+    }
+}
+
+test "folderWritable: a temp file is made beside the path and removed; false with no path or a folder that cannot be written" {
+    const s = try State.init();
+    defer s.deinit();
+    const io = testing.io;
+
+    // A fresh state folder: writable, and nothing is left in it.
+    {
+        var l: Latch = .init(io, testing.allocator, try s.path("latch.json"), null);
+        defer l.deinit();
+        try testing.expect(l.folderWritable());
+        try testing.expectEqualStrings("", try s.listing("."));
+    }
+    // The trial holds more than a latch whose every field shares the kept buffer, as set
+    // writes it.
+    {
+        const big = "X" ** (Latch.kept_buf_len / 7);
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try writeLatch(&out.writer, .{ .at = big, .ecu = big, .job = big, .what = big, .reason = big, .concept = big, .frame = big });
+        try testing.expect(out.written().len < Latch.probe_len);
+    }
+    // A state folder not made yet: made 0700, as a latch write makes it, and left empty.
+    {
+        var l: Latch = .init(io, testing.allocator, try s.path("state/latch.json"), null);
+        defer l.deinit();
+        try testing.expect(l.folderWritable());
+        try testing.expectEqual(0o700, try s.mode("state"));
+        try testing.expectEqualStrings("", try s.listing("state"));
+    }
+    // MemoryLatch: no file a refusal could be written to.
+    {
+        var l: Latch = .init(io, testing.allocator, null, null);
+        defer l.deinit();
+        try testing.expect(!l.folderWritable());
+    }
+    // A regular file where the state folder should be.
+    {
+        _ = try s.write("file", "");
+        var l: Latch = .init(io, testing.allocator, try s.path("file/latch.json"), null);
+        defer l.deinit();
+        try testing.expect(!l.folderWritable());
+        try s.tmp.dir.deleteFile(io, "file");
+    }
+
+    if (try s.privileged()) return skipPrivileged("a state folder of mode 0500");
+
+    // A state folder this process may read but not write.
+    {
+        try s.tmp.dir.createDirPath(io, "ro");
+        try s.chmod("ro", 0o500);
+        var l: Latch = .init(io, testing.allocator, try s.path("ro/latch.json"), null);
+        defer l.deinit();
+        try testing.expect(!l.folderWritable());
+        try s.chmod("ro", 0o700);
+        try testing.expectEqualStrings("", try s.listing("ro"));
+        // Writable again, the same Latch says so.
+        try testing.expect(l.folderWritable());
+        try testing.expectEqualStrings("", try s.listing("ro"));
     }
 }
 

@@ -6,14 +6,17 @@
 //! the gate's identity and the holder check (the structure tests in src/root.zig hold both).
 //!
 //! An open, in order, each a reason to open nothing: the latch holds a refusal (`gate_refused`);
-//! the gate is not this engine's own (`gate_refused`); no port resolves (`no_device`); another
-//! process holds the cable, or that could not be checked (`locked`); then the device function,
-//! with the port, `recordDir`, libkline's default lock folder and `latencyMs`, whose error is
-//! libkline's reason (kline.session.reasonOf). The front refuses a latch and a foreign gate, and
-//! the engine runner a holder, with their own sentences before any open is asked for (tasks 9
-//! and 10); here they are a second lock on the door itself. The reference checks none of the
-//! four at its open: it opens the port its host resolved when the request's Live was made,
-//! "" when none did (libkline then answers no_device).
+//! the latch's folder cannot be written, so a refusal met on this cable could not outlast the
+//! process, or the latch has no file path, being kept in memory only (`gate_refused`, with a line on stderr naming the
+//! latch's path; the hardening plan's decision 8); the gate is not this engine's own
+//! (`gate_refused`); no port resolves (`no_device`); another process holds the cable, or that
+//! could not be checked (`locked`); then the device function, with the port, `recordDir`,
+//! libkline's default lock folder and `latencyMs`, whose error is libkline's reason
+//! (kline.session.reasonOf). The front refuses a latch and a foreign gate, and the engine runner
+//! a holder, with their own sentences before any open is asked for (tasks 9 and 10); here they
+//! are a second lock on the door itself. The reference checks none of these at its open: it
+//! opens the port its host resolved when the request's Live was made, "" when none did
+//! (libkline then answers no_device).
 //!
 //! The latch here is the Device's own `latch.Latch` over the state folder's `latch.json`
 //! (src/main.zig makes it): it reads the file, so it cannot see a refusal the front's latch
@@ -151,6 +154,12 @@ pub const Device = struct {
         // Latch.current's out of memory: the caller must answer as latched.
         const held = self.latch.current(scratch.allocator()) catch return .{ .failed = .gate_refused };
         if (held != null) return .{ .failed = .gate_refused };
+        // A refusal met on this cable could not be written to the latch file, so it would not
+        // outlast this process: nothing is opened (decision 8).
+        if (!self.latch.folderWritable()) {
+            self.warn("ediabasd: the latch folder of {s} cannot be written; the cable is not opened\n", .{self.latch.path orelse "(no latch path)"});
+            return .{ .failed = .gate_refused };
+        }
         if (!self.gate.matches) return .{ .failed = .gate_refused };
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const p = self.port(&buf, self.log) orelse return .{ .failed = .no_device };
@@ -166,6 +175,13 @@ pub const Device = struct {
         const latency: u8 = if (self.cfg.latency_ms == 1) 1 else 16;
         const s = self.open_fn(self.gpa, p, self.cfg.record_dir, null, latency) catch |e| return .{ .failed = kline.session.reasonOf(e) };
         return .{ .session = s };
+    }
+
+    /// One line on the log (the process's stderr); a log that fails is ignored.
+    fn warn(self: *Device, comptime fmt: []const u8, args: anytype) void {
+        const w = self.log orelse return;
+        w.print(fmt, args) catch return;
+        w.flush() catch {};
     }
 
     /// The link hands the session back here (under its handle lock): libkline's close.
@@ -192,6 +208,7 @@ pub const Device = struct {
 // port, whose cable lookup is a function of the test's own.
 
 const testing = std.testing;
+const state_files = @import("../state_files.zig");
 
 /// The device function and the holder check a test gives a Device: each call counted, the open's
 /// arguments kept. One at a time (the functions have no context, so the probe is a global).
@@ -266,15 +283,53 @@ fn testConfig(port: ?[]const u8) config.Config {
 
 const own_gate: health.Gate = .{ .rule_version = 2, .list = "000000000000", .matches = true, .problem = null };
 
-/// A Device over the probe, with a latch kept in memory (no file) and the gate given.
+/// A state folder in a temp directory: `latch_path` is its `latch.json`, absent at first.
+const StateDir = struct {
+    tmp: testing.TmpDir,
+    arena: std.heap.ArenaAllocator,
+    latch_path: []const u8,
+
+    fn init(s: *StateDir) !void {
+        s.tmp = testing.tmpDir(.{});
+        errdefer s.tmp.cleanup();
+        s.arena = .init(testing.allocator);
+        errdefer s.arena.deinit();
+        const root = try s.tmp.dir.realPathFileAlloc(testing.io, ".", s.arena.allocator());
+        s.latch_path = try std.fs.path.join(s.arena.allocator(), &.{ root, "latch.json" });
+    }
+
+    fn deinit(s: *StateDir) void {
+        s.arena.deinit();
+        s.tmp.cleanup();
+    }
+
+    /// Another process's refusal: a whole latch file written by a Latch of its own.
+    fn writeLatch(s: *StateDir) !void {
+        var other: latch.Latch = .init(testing.io, testing.allocator, s.latch_path, null);
+        defer other.deinit();
+        other.set(.{ .at = "2026-12-07T00:00:00Z", .what = "send", .reason = "write_service", .frame = "2E" });
+        try testing.expect(try latch.read(testing.io, s.arena.allocator(), s.latch_path) != null);
+    }
+
+    /// The state folder's own mode (0500: it may be read but not written).
+    fn chmod(s: *StateDir, mode: std.posix.mode_t) !void {
+        try s.tmp.dir.setFilePermissions(testing.io, ".", .fromMode(mode), .{});
+    }
+};
+
+/// A Device over the probe and the gate given, with its latch read from the `latch.json` of a
+/// temp state folder of its own (absent at first), as the installed binary's Device reads the
+/// state folder's. A latch kept in memory only would refuse every open (no folder to write to).
 const Rig = struct {
+    state: StateDir,
     l: latch.Latch,
     log: std.Io.Writer.Allocating,
     device: Device,
 
-    fn init(r: *Rig, port: ?[]const u8, gate: health.Gate) void {
+    fn init(r: *Rig, port: ?[]const u8, gate: health.Gate) !void {
+        try r.state.init();
         Probe.now = .{};
-        r.l = .init(testing.io, testing.allocator, null, null);
+        r.l = .init(testing.io, testing.allocator, r.state.latch_path, null);
         r.log = .init(testing.allocator);
         r.device = .init(testing.io, testing.allocator, testConfig(port), &r.l, gate, &r.log.writer, Probe.check, Probe.open);
         r.device.find = noCable;
@@ -283,6 +338,7 @@ const Rig = struct {
     fn deinit(r: *Rig) void {
         r.l.deinit();
         r.log.deinit();
+        r.state.deinit();
     }
 
     fn open(r: *Rig) live.OpenResult {
@@ -300,7 +356,7 @@ fn expectFailed(want: kline.session.Reason, got: live.OpenResult) !void {
 
 test "open: a latch means the device function is not called" {
     var r: Rig = undefined;
-    r.init(no_device_port, own_gate);
+    try r.init(no_device_port, own_gate);
     defer r.deinit();
     r.l.set(.{ .at = "2026-12-07T00:00:00Z", .what = "send", .reason = "write_service", .frame = "2E" });
     try expectFailed(.gate_refused, r.open());
@@ -308,9 +364,70 @@ test "open: a latch means the device function is not called" {
     try testing.expectEqual(0, Probe.now.holder_checks);
 }
 
+test "open: a latch read that runs out of memory means the device function is not called" {
+    var r: Rig = undefined;
+    try r.init(no_device_port, own_gate);
+    defer r.deinit();
+    try r.state.writeLatch();
+    // The Device's allocator fails at its first allocation: the latch file cannot be read
+    // (Latch.current's OutOfMemory), and the open must answer as latched.
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    r.device.gpa = failing.allocator();
+    try expectFailed(.gate_refused, r.open());
+    try testing.expect(failing.has_induced_failure);
+    try testing.expectEqual(0, Probe.now.opens);
+    try testing.expectEqual(0, Probe.now.holder_checks);
+}
+
+test "open: a latch file that cannot be read means the device function is not called" {
+    var r: Rig = undefined;
+    try r.init(no_device_port, own_gate);
+    defer r.deinit();
+    // A directory at latch.json's path: Latch.current answers the unreadable latch.
+    try r.state.tmp.dir.createDir(testing.io, "latch.json", .default_dir);
+    try expectFailed(.gate_refused, r.open());
+    try testing.expectEqual(0, Probe.now.opens);
+    try testing.expectEqual(0, Probe.now.holder_checks);
+}
+
+test "open: a latch file written while the Device is made is seen at the next open" {
+    var r: Rig = undefined;
+    try r.init(no_device_port, own_gate);
+    defer r.deinit();
+    // No latch file yet: the device function is called (the probe answers NoDevice).
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(1, Probe.now.opens);
+    // Another process latches; this Device reads the file again at its next open.
+    try r.state.writeLatch();
+    try expectFailed(.gate_refused, r.open());
+    try testing.expectEqual(1, Probe.now.opens);
+    try testing.expectEqual(1, Probe.now.holder_checks);
+}
+
+test "open: a latch folder that cannot be written means the device function is not called" {
+    var r: Rig = undefined;
+    try r.init(no_device_port, own_gate);
+    defer r.deinit();
+    try r.state.chmod(0o500);
+    defer r.state.chmod(0o700) catch {};
+    // A process that writes past file modes (root?) would show nothing here.
+    if (r.l.folderWritable()) return state_files.test_support.skipPrivileged("a state folder of mode 0500");
+    try expectFailed(.gate_refused, r.open());
+    try testing.expectEqual(0, Probe.now.opens);
+    try testing.expectEqual(0, Probe.now.holder_checks);
+    const line = try std.fmt.allocPrint(r.state.arena.allocator(), "ediabasd: the latch folder of {s} cannot be written; the cable is not opened\n", .{r.state.latch_path});
+    try testing.expectEqualStrings(line, r.log.written());
+    // Writable again: the device function is called.
+    try r.state.chmod(0o700);
+    r.log.clearRetainingCapacity();
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(1, Probe.now.opens);
+    try testing.expectEqualStrings("", r.log.written());
+}
+
 test "open: a gate that is not this engine's own means the device function is not called" {
     var r: Rig = undefined;
-    r.init(no_device_port, .{ .rule_version = 1, .list = "ffffffffffff", .matches = false, .problem = "libkline enforces rule v1 where this engine has rule v2" });
+    try r.init(no_device_port, .{ .rule_version = 1, .list = "ffffffffffff", .matches = false, .problem = "libkline enforces rule v1 where this engine has rule v2" });
     defer r.deinit();
     try expectFailed(.gate_refused, r.open());
     try testing.expectEqual(0, Probe.now.opens);
@@ -319,7 +436,7 @@ test "open: a gate that is not this engine's own means the device function is no
 
 test "open: another process holding the cable means the device function is not called, and the reason is locked" {
     var r: Rig = undefined;
-    r.init(no_device_port, own_gate);
+    try r.init(no_device_port, own_gate);
     defer r.deinit();
     Probe.now.holders = .{ .busy = "screen (pid 42) has the cable open; close it first." };
     try expectFailed(.locked, r.open());
@@ -329,7 +446,7 @@ test "open: another process holding the cable means the device function is not c
 
 test "open: a holder lookup that fails means the device function is not called" {
     var r: Rig = undefined;
-    r.init(no_device_port, own_gate);
+    try r.init(no_device_port, own_gate);
     defer r.deinit();
     // The lookup's own failure is a busy sentence (`holders`); a check that cannot even answer
     // refuses the same way.
@@ -345,7 +462,7 @@ test "open: a holder lookup that fails means the device function is not called" 
 
 test "open: no configured port and no single cable is no_device, without a call" {
     var r: Rig = undefined;
-    r.init(null, own_gate);
+    try r.init(null, own_gate);
     defer r.deinit();
     try expectFailed(.no_device, r.open());
     try testing.expectEqual(0, Probe.now.opens);
@@ -371,7 +488,7 @@ test "open: no configured port and no single cable is no_device, without a call"
 
 test "open: all clear calls the device function once, with the port, recordDir, the default lock folder and latencyMs" {
     var r: Rig = undefined;
-    r.init(no_device_port, own_gate);
+    try r.init(no_device_port, own_gate);
     defer r.deinit();
     try expectFailed(.no_device, r.open());
     try testing.expectEqual(1, Probe.now.holder_checks);
@@ -412,7 +529,7 @@ test "open: all clear calls the device function once, with the port, recordDir, 
 
 test "open: the device function's errors become libkline's reasons" {
     var r: Rig = undefined;
-    r.init(no_device_port, own_gate);
+    try r.init(no_device_port, own_gate);
     defer r.deinit();
     for ([_]struct { kline.session.OpenError, kline.session.Reason }{
         .{ error.NoDevice, .no_device },
