@@ -20,7 +20,7 @@ differ from the first.
 
 | Milestone | State | Evidence |
 |---|---|---|
-| M0 census and cable bring-up | done (Linux hardware half deferred) | `docs/native/m0-results.md` |
+| M0 census and cable bring-up | done (the Linux hardware half was never run: it became plan 9's bench, dropped on 2026-12-11) | `docs/native/m0-results.md` |
 | M1 `.NET ediabasd` at the desk | done | `docs/native/m1-results.md` |
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
 | Native as default backend | done: PR #49 (the .NET engine is the default; `vm` stays selectable). The owner's `config.local.json` keeps `"backend": "vm"` until the first full sweep has run (decision I). The Zig engine as the default: **done**, [plan 7](../plans/2026-12-05-zig-switch-over.md), merged as PR #83 on 2026-12-11 after trip E passed and the device opener merged (PR #98); see "Amendments from plan 7" below | one line of `mac-mcp/src/config.ts` plus docs |
@@ -68,7 +68,9 @@ Facts that shape the plan:
 2. The MCP server starts only that binary. The .NET engine is a test reference, built by dev
    tooling only.
 3. The bridge has no VM backend; what the owner still needs from the VM has a home.
-4. Linux works with the same cable.
+4. Linux builds and passes the suites in a container and in CI (plan 9's part A). Until
+   2026-12-11 this goal read "Linux works with the same cable"; Ryan dropped the rest of
+   plan 9 that day, so no cable is run on Linux (see "Decisions of 2026-12-11" below).
 5. Published: CI, install docs, release artifacts, a support table that says what was tested on
    a car and what only by replay.
 
@@ -100,22 +102,25 @@ activations (#46); improving on EdiabasLib before parity.
   truth, and the design pins EdiabasLib's quirks as the reference. It stays a reading aid.
 
 A is proposed because the remaining risk is divergence, not the cable, and because the engine
-needs the car once (Linux needs it once more, briefly).
+needs the car once (Linux needs it once more, briefly). *The Linux trip was dropped on
+2026-12-11.*
 
 ## The phases
 
 ```
 P0 land ──> P1 harness ──> P2 interpreter ──> P3 BMW-FAST ──> P4 job service ──> P5 desk gate
                                                                                      │
-        P9 Linux (any time after P0) ─────────────────────────────┐                  v
-        P8 native replacements (any time after P0) ───────────────┤            P6 trip E (car)
+        P9 Linux, part A only (built; the rest dropped 2026-12-11)                   v
+        P8 native replacements (any time after P0) ───────────────┐            P6 trip E (car)
                                                                   v                  │
-                              P11 publish <── trip F (Linux) <── P7 switch-over <────┘
+                              P11 publish <──────────────────── P7 switch-over <────┘
                                                   ^
                                  P10 DS2 (before or after P11: decision B)
 ```
 
-Only P6 (trip E) and P9's last step (trip F) need the car. Everything else never runs a job
+Only P6 (trip E) needs the car; P9's last step, a trip with the cable on Linux, was dropped on
+2026-12-11, and the trip F planned since (plan 12, on the Mac) gates no phase. Everything else
+never runs a job
 against a device; the global
 constraints of the [Zig front plan](../plans/2026-12-01-zig-policy-sgbd-front.md) (no car, no
 `ssh ediabas-vm` for BMW tools, no BMW file in the repo, upstream unmodified, tests before
@@ -321,6 +326,11 @@ To settle before the VM backend can go (decisions E and F):
 
 ### P9. Linux
 
+**Dropped on 2026-12-11 (Ryan), apart from what was already on `main`.** Part A's desk work
+(PR #68) stands: the Linux code, the container run and the CI job. The bench with the cable on
+a Linux machine and the trip at the car are not run, and P11 no longer waits for them. The
+section below is kept as it was written. See "Decisions of 2026-12-11" below.
+
 Independent of P1 to P7. The hardware half of M0 section 7 (`kline probe`, latency through
 sysfs, the udev rule) on a Linux machine or a UTM Linux VM with the cable passed through; the
 Mac server's `~/Library` paths and keep-awake given Linux equivalents; SGBD names on a
@@ -379,7 +389,7 @@ Blocked on decision B. When it runs:
 | D | Virtual jobs in Zig | Only those corpus a calls | `describe` reads the file (D3); nothing else needs them |
 | E | Option checks without `fa.trc` | Read the vehicle order from the car, cached | No VM file to read natively |
 | F | The `vm_*` tools at M4 | Split into a VM-watch server; not in the published bridge | The owner's manual INPA/NCS/Tool32 work uses watching mode |
-| G | Linux proof at publish | Bench (probe, loopback) plus one `IDENT` at the car | M2's Linux repeat was dropped; "builds in Docker" is not a car read |
+| G | Linux proof at publish | Bench (probe, loopback) plus one `IDENT` at the car. *Withdrawn 2026-12-11 with plan 9: there is no Linux proof at publish, and the support table says so* | M2's Linux repeat was dropped; "builds in Docker" is not a car read |
 | H | Packaging | Homebrew tap from source; Linux tarballs | A downloaded unsigned macOS binary is quarantined; notarising needs a developer account |
 | I | The first full sweep | On the VM as planned, before the owner's config goes native | Its desk check was done on the VM; native lacks `fa.trc` until P8 |
 | J | Concepts in the Zig engine | BMW-FAST and KWP2000\*; D-CAN answers `IFH-0014`; DS2 per decision B | `D_PGS` reached KWP2000\* at the car, so session C cannot replay without it; it is about 40 lines. This amends M0's decision 9 |
@@ -418,13 +428,14 @@ means and for what they found.
 | 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; tasks 5 to 7 (the script, the rehearsals, the bare-cable desk run) on 2026-12-09. **At the car on 2026-12-11:** the first run stopped at its first step (the .NET voltage read, a late first echo); a second run, on Ryan's override of stop rule 6, ended `done` at all six steps and meets every row of the pass criteria the recordings can show. **Ryan, 2026-12-11: the second run stands, trip E passed.** Plan 5's task 15 (the device opener) and plan 7 are no longer held by the trip; each still merges on Ryan's word. See "Amendments from plan 6" below and [m3-results.md](../../native/m3-results.md#part-7-trip-e), sections 55 to 60 |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | built: task 5 merged as PR #80; tasks 1 to 4, 6 and 7 merged as PR #83 on 2026-12-11, after trip E passed (Ryan's verdict, 2026-12-11) and the device opener merged (PR #98). The Zig `ediabasd` is the one engine and the default. Task 8 is the owner's desk check after the merge. See "Amendments from plan 7" below |
 | 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
-| 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
+| 9 | P9 Linux | [linux](../plans/2026-12-05-linux.md) | **dropped on 2026-12-11 (Ryan)**. Part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05 and stands. Its bench (tasks 4 and 5, the cable on a Linux machine) and part B (tasks 10 to 12, the trip at the car from Linux) never ran and are not run. See "Amendments from plan 9" and "Decisions of 2026-12-11" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
 | 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written; task 9 (the mutation and fuzz pass) merged as PR #78 on 2026-12-07, ahead of the plan; the outward steps are Claude's, each on Ryan's word (decision 6, 2026-12-07) |
-| 12 | after P7: trip F, the hardened default build and the late first echo at the car | [trip-f](../plans/2026-12-11-trip-f.md) | written 2026-12-11; not run. Not plan 9's trip F (Linux), whose name came first: see the plan's open point 1 |
+| 12 | after P7: trip F, the hardened default build and the late first echo at the car | [trip-f](../plans/2026-12-11-trip-f.md) | written 2026-12-11; not run. Plan 9's own "trip F" (Linux), whose name came first, was dropped the same day, so this is the only trip F |
 
 Build order: 3, 4, 5, 6, 7, then 11. Plan 8's parts A to D and plan 9's part A depend on none
-of them and can be built at any time; plan 10 follows 11 (decision B).
+of them and can be built at any time; plan 10 follows 11 (decision B). Since 2026-12-11 plan 11
+no longer waits for a Linux trip: the rest of plan 9 was dropped.
 
 ## Amendments from the P1 plan (2026-12-04)
 
@@ -673,16 +684,23 @@ changed.
   keep-awake (R3), both built as proposed in part A, each removable alone if ruled otherwise;
   x86_64 Linux in the support table as "passes the suites in CI; never on a cable" (R4).
   *Decided 2026-12-07: R1 a Debian aarch64 VM in UTM on the Apple Silicon Mac; R2 to R4 as
-  proposed.*
+  proposed. Dropped 2026-12-11: no bench and no Linux trip, so R1 names a machine that is not
+  set up; R2 and R3 stay as built, and R4's wording now covers aarch64 too.*
 - **Plan 10:** the nine decisions of the DS2 design, first among them whether telegram bytes
   taken from BMW SGBD files may be committed as reviewed list entries. *Deferred 2026-12-07:
   plan 10 waits until after publish (M4); the design is not approved.*
 - **Plan 11:** the version number of the first release without the VM backend; keep or retire
   the .NET reference; where the Homebrew tap lives; everything outward (tags, the release).
   *Everything outward decided 2026-12-07: Claude does it, each step on Ryan's word; the rest
-  open.*
+  open.* Added 2026-12-11, open: what the release ships and says for Linux, now that no cable
+  is run there (the plan's decision 9).
 
 ## Amendments from plan 9 (2026-12-05)
+
+**Plan 9 was dropped on 2026-12-11 (Ryan).** What part A built is on `main` and stays. The bench
+(tasks 4 and 5) and the Linux trip (part B) are not run, so every "pending", "waits" and "to
+confirm" below now reads "not done": nothing in this project is a result from a cable on Linux.
+The section is otherwise as it was written.
 
 Found while writing and building part A of the [Linux plan](../plans/2026-12-05-linux.md) (its
 "What this plan changes in the roadmap's P9"). Where the P9 section above says otherwise, these
@@ -751,6 +769,9 @@ What failed on Linux, and why (tasks 1 and 8):
 - Task 8 found nothing more.
 
 ### Open for the Linux machine (tasks 4, 5 and 10)
+
+With plan 9 dropped (2026-12-11) these are not going to be answered by this project; they are
+what a Linux user with the cable would meet first.
 
 - Which udev rule gives a login, with a seat or without one, the cable. The machine is decided
   (R1, 2026-12-07): a minimal Debian aarch64 VM in UTM on the Apple Silicon Mac, the cable
@@ -1260,6 +1281,28 @@ the plans are not rewritten.
 - **The desk gate:** the rows of task 16 step 7 and task 18 step 6 that differ from the plan as
   written are accepted as limits of the replay method; the two engines answer identically there.
   Task 20 writes the results up in `docs/native/m3-results.md` part 6.
+
+## Decisions of 2026-12-11
+
+- **Plan 9 (Linux) is dropped** (Ryan). Not run, and no longer planned: the bench with the cable
+  on a Linux machine (tasks 4 and 5) and part B, the trip at the car from Linux (tasks 10 to
+  12). The Debian VM of R1 was never set up.
+- **What stays** is what part A put on `main` with PR #68: kline's and the engine's Linux
+  branches, the refusal of two SGBD files that differ only by case, the latency read-back, the
+  MCP server's XDG paths, `systemd-inhibit` as the keep-awake, `dev/linux-suite.sh` and the
+  `zig-linux` CI job. None of it is removed, and CI goes on running it.
+- **Goal 4 changes** from "Linux works with the same cable" to "Linux builds and passes the
+  suites". Decision G (a bench and one `IDENT` at the car as the Linux proof at publish) is
+  withdrawn. Linux is, for both architectures, what R4 said of x86_64: it passes the suites in a
+  container and in CI and has never been on a cable. The udev rule, a root daemon that opens
+  the cable on plug, the driver's latency read-back and `systemd-inhibit`'s behaviour stay
+  untried on a real machine.
+- **Plan 11 (publish) no longer waits for a Linux trip.** Its "Depends on" row for plan 9, its
+  install step and its support table are amended to match. One thing is left open there for
+  Ryan (its decision 9): whether the release still carries Linux tarballs and a Linux install
+  section when no cable has run on Linux.
+- **"Trip F" now names one trip**: plan 12's, on the Mac
+  ([trip-f](../plans/2026-12-11-trip-f.md)). Its open point 1 is closed.
 
 ## Amendments from plan 6 (2026-12-11)
 
