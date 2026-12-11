@@ -287,11 +287,20 @@ original owner's `bmw-e61` skill; adapt the names.
 
 ### 6. First check
 
-Start a new Claude Code session (or a new chat in the desktop app) and ask "is the BMW VM up?".
-Claude should call `vm_health` and report the agent's version, the Windows session it runs in,
-any BMW tools that are open, whether the EDIABAS DLL was found, the agent's features and the
-job policy version on both sides. In Claude Code, `/mcp` shows whether `bimmer-bridge` is
-connected.
+Start a new Claude Code session (or a new chat in the desktop app). In Claude Code, `/mcp` shows
+whether `bimmer-bridge` is connected.
+
+**VM backend.** Ask "is the BMW VM up?". Claude should call `vm_health` and report the agent's
+version, the Windows session it runs in, any BMW tools that are open, whether the EDIABAS DLL was
+found, the agent's features and the job policy version on both sides.
+
+**Native backend** ([its setup](development.md#the-native-backend)). Ask "is the bridge up?".
+Claude should call `bridge_health` and report the Mac server's version and `backend: native`, the
+engine (`Engine: ediabasd-zig <version>`, the same version as the Mac server), the `Engine pin:`
+line, the Ecu folder, the cable (`cable: free` once it is plugged into the Mac and not ticked for
+the VM in UTM), the frame gate's list beside the Mac's, and the job policy on both sides. A
+`WARNING` line says what to fix before any read. If you also registered `bimmer-vm-watch`, its
+`vm_health` shows the VM; `bridge_health` stays the first call.
 
 If it reports an error, the message says what to do; the [Troubleshooting](#troubleshooting)
 table has the same cases.
