@@ -930,7 +930,7 @@ The job service (plan 5) adds these:
   `ENDE` would run inline, unbounded, with the cable open. Kept wrongly: the Zig engine answers
   SYS-0000 where the reference answers `internal_error`, and closes the cable where the reference
   leaves it open.
-- D69 (proposed, to be confirmed by Ryan; sweep 2026-12-09 I-1, safety): a request at whose end
+- D69 (confirmed by Ryan 2026-12-11; sweep 2026-12-09 I-1, safety): a request at whose end
   the cable is latched by a frame-gate refusal is answered `frame_refused` (403, `errorCode`
   9005), whatever its jobs answered: a refusal in the request's `ENDE`, or in a job that then ran
   out of time and stopped (`job_timeout` before); a refused job still busy after the break's grace
@@ -943,7 +943,7 @@ The job service (plan 5) adds these:
   unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to
   write to the car reads as a success. Kept wrongly: results a job did read are dropped when a
   later ENDE is refused.
-- D70 (proposed, to be confirmed by Ryan; sweep M4, safety): The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. The
+- D70 (confirmed by Ryan 2026-12-11; sweep M4, safety): The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. The
   engine runner checks the variant (`Policy.ecuRule`: `deny.ecuJobs`, then a restricted ECU's
   own list; upper-cased, no shape rule) once it knows it: the cached variant an underscore job
   runs on, or the variant the car names for a live job, after the `variant_changed` check. A
@@ -955,7 +955,7 @@ The job service (plan 5) adds these:
   `src/policy.zig`. The cost if rejected: a job denied for an SGBD runs through any group not
   listed beside it. Kept wrongly: a job allowed under the group's name is refused for its
   variant.
-- D71 (proposed, to be confirmed by Ryan; sweep M5, safety): a `.prg` whose header gives file
+- D71 (confirmed by Ryan 2026-12-11; sweep M5, safety): a `.prg` whose header gives file
   type 0 (a group) is refused wherever it is asked for by name, resolved, opened as a group's
   variant, or loaded as a file an SGBD uses (`sgbd_unreadable`; a job on it runs nothing). The
   .NET engine decides by extension, as before. The folder reader
@@ -975,7 +975,7 @@ The job service (plan 5) adds these:
   `job_screen.zig`, `interp/engine.zig`) and "readSgbdLinks: a .prg with file type 0 is
   GroupAsPrg" (`ecu_folder.zig`). The cost if rejected: a job screened against one file runs
   another's code. Kept wrongly: a `.prg` that upstream would run as a group is refused.
-- D72 (proposed, to be confirmed by Ryan; sweep item 6, safety): the Mac server latches the
+- D72 (confirmed by Ryan 2026-12-11; sweep item 6, safety): the Mac server latches the
   cable itself by writing the engines' own `latch.json`, at the `latchPath` the engine last
   reported in `health`, in the engines' format (`dev/golden/mac-latch.json`, hand-written), never
   replacing a latch already there; it keeps the latch in memory only when it has no path or the
@@ -991,7 +991,7 @@ The job service (plan 5) adds these:
   would last only as long as the Mac server, and a terminal run of the engine would use the cable.
   Kept wrongly: the engines' latch file has a second writer, so a Mac bug could latch the bridge
   until the owner runs `ediabasd unlatch`.
-- D73 (proposed, to be confirmed by Ryan; sweep item 4, safety): every `job` and `jobs` answer
+- D73 (confirmed by Ryan 2026-12-11; sweep item 4, safety): every `job` and `jobs` answer
   carries `sent` (docs/api.md, "`ediabasd` stdio"), and `health` gives `"sentLog": 1`. It holds
   every frame libkline logged as handed to the cable during the request (its in-memory sent
   log, kline/src/session.zig), for every session of the request in order (a reconnect within a
