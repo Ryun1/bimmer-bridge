@@ -421,6 +421,7 @@ means and for what they found.
 | 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
 | 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written; task 9 (the mutation and fuzz pass) merged as PR #78 on 2026-12-07, ahead of the plan; the outward steps are Claude's, each on Ryan's word (decision 6, 2026-12-07) |
+| 12 | after P7: trip F, the hardened default build and the late first echo at the car | [trip-f](../plans/2026-12-11-trip-f.md) | written 2026-12-11; not run. Not plan 9's trip F (Linux), whose name came first: see the plan's open point 1 |
 
 Build order: 3, 4, 5, 6, 7, then 11. Plan 8's parts A to D and plan 9's part A depend on none
 of them and can be built at any time; plan 10 follows 11 (decision B).
