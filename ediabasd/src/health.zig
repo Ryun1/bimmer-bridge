@@ -111,24 +111,41 @@ fn stateName(s: kline.cable_state.CableState) []const u8 {
     };
 }
 
+/// One process that has the cable's device open (EdiabasdHost's CableHolder).
+pub const Holder = struct { pid: i32, name: []const u8 };
+
+/// This user's other processes that have the device at `port` open, each with its name
+/// (EdiabasdHost.CableHolders): health's list, and the sentence service/device.zig's holder
+/// check makes of it. `error.Io` when the lookup fails, so a failure is never read as none.
+/// Opens nothing. Allocated in `arena`.
+pub fn cableHolders(io: std.Io, arena: Allocator, port: []const u8) error{ OutOfMemory, Io }![]const Holder {
+    var cap: usize = 16;
+    const pids = while (true) {
+        const buf = try arena.alloc(i32, cap);
+        const n = try kline.holders.list(port, buf);
+        if (n <= cap) break buf[0..n];
+        cap = n;
+    };
+    const out = try arena.alloc(Holder, pids.len);
+    for (pids, out) |pid, *h| h.* = .{ .pid = pid, .name = try processName(io, arena, pid) };
+    return out;
+}
+
 /// This user's other processes that have the device at `port` open, each `{ pid, name }`;
 /// empty, with `failed` set to the port, when the lookup fails.
 fn holdersOf(io: std.Io, arena: Allocator, port: []const u8, failed: *?[]const u8) !Value {
     var list = std.json.Array.init(arena);
-    var cap: usize = 16;
-    const pids = while (true) {
-        const buf = try arena.alloc(i32, cap);
-        const n = kline.holders.list(port, buf) catch {
+    const holders = cableHolders(io, arena, port) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Io => {
             failed.* = port;
             return .{ .array = list };
-        };
-        if (n <= cap) break buf[0..n];
-        cap = n;
+        },
     };
-    for (pids) |pid| {
+    for (holders) |h| {
         try list.append(try object(arena, &.{
-            .{ "pid", .{ .integer = pid } },
-            .{ "name", str(try processName(io, arena, pid)) },
+            .{ "pid", .{ .integer = h.pid } },
+            .{ "name", str(h.name) },
         }));
     }
     return .{ .array = list };

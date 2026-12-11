@@ -23,11 +23,11 @@ differ from the first.
 | M0 census and cable bring-up | done (Linux hardware half deferred) | `docs/native/m0-results.md` |
 | M1 `.NET ediabasd` at the desk | done | `docs/native/m1-results.md` |
 | M2 at the car | done 2026-12-04 (trips BC and D) | `docs/native/m2-results.md` |
-| Native as default backend | done: PR #49 (the .NET engine is the default; `vm` stays selectable). The owner's `config.local.json` keeps `"backend": "vm"` until the first full sweep has run (decision I). The Zig engine as the default: **built, held until trip E and the device opener** ([plan 7](../plans/2026-12-05-zig-switch-over.md), branch `native/zig-7-switch-over`); see "Amendments from plan 7" below | one line of `mac-mcp/src/config.ts` plus docs |
+| Native as default backend | done: PR #49 (the .NET engine is the default; `vm` stays selectable). The owner's `config.local.json` keeps `"backend": "vm"` until the first full sweep has run (decision I). The Zig engine as the default: **done**, [plan 7](../plans/2026-12-05-zig-switch-over.md), merged as PR #83 on 2026-12-11 after trip E passed and the device opener merged (PR #98); see "Amendments from plan 7" below | one line of `mac-mcp/src/config.ts` plus docs |
 | M3.1 policy, M3.2 SGBD reader and `describe` in Zig | done | `docs/native/m3-results.md` (1 accepted difference in 1,604 files) |
 | M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside. The installed Zig binary's `job`/`jobs` still answer `no_interpreter` (`ediabasd/src/front.zig`): the job service (plan 5, PR #76) runs only in tests and the replay build until task 15 gives it a device |
 | M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
-| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`. Task 14 (the owner's screen) not done; task 15 (the device opener, `ediabasd/src/service/device.zig`) held until after the supervised trip (PROG-R1), and until trip E passes (Ryan, 2026-12-07). The desk gate: task 18 steps 1 to 4 and task 19 merged as PR #77 on 2026-12-07; task 20's write-up not yet done | table in phase 4; "Amendments from plan 5" below |
+| Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; task 14's screen of the owner's files passed on 2026-12-09 (m3-results, part 6). Task 15 (the device opener, `ediabasd/src/service/device.zig`) was held until trip E had passed; it did on 2026-12-11 (Ryan's verdict), and the opener merged as PR #98 that day: the installed binary runs `job` and `jobs` on the cable. It is not the default engine until plan 7 lands. The desk gate: task 18 steps 1 to 4 and task 19 merged as PR #77 on 2026-12-07; task 20's write-up not yet done | table in phase 4; "Amendments from plan 5" below |
 | M4 publish | **not started**, apart from task 9 (the mutation and fuzz pass, PR #78, built ahead of the plan); planned: [plan 11](../plans/2026-12-05-publish.md). Its outward steps (tags, the release, Homebrew, the public tree) are Claude's, each on Ryan's word (2026-12-07) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); no native install docs; `release.sh` knows only the VM agent |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
@@ -413,10 +413,10 @@ means and for what they found.
 | 2 | P2, I1 to I5: interpreter core | [zig-interpreter-core](../plans/2026-12-05-zig-interpreter-core.md) | built (PR #61) |
 | 3 | P2, I6 to I8: jobs and the outside | [zig-interpreter-jobs-outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md) | merged as PR #72 on 2026-12-06; see "Amendments from plan 3" below |
 | 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | merged as PR #73 on 2026-12-06; see "Amendments from plan 4" below |
-| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | tasks 1 to 13 merged as PR #76 on 2026-12-07; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) not done, task 15 (the device opener) held until after the supervised trip (PROG-R1). See "Amendments from plan 5" below |
+| 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | tasks 1 to 13 merged as PR #76 on 2026-12-07; task 15 (the device opener) merged as PR #98 on 2026-12-11, after trip E passed: the installed binary runs `job` and `jobs` on the cable. See "Amendments from plan 5" below |
 | 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | task 18 steps 1 to 4 (`dev/mcp-desk.ts`) and task 19 (the documents) merged as PR #77 on 2026-12-07. The desk runs of tasks 16 to 18 are outside the repo (`~/m3/p5/`); the rows of task 16 step 7 and task 18 step 6 that differ from the plan as written are accepted as limits of the replay method, the two engines answering identically (Ryan, 2026-12-07). Task 20's write-up, which records them, is not yet done |
-| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate. Not next: Ryan wants more desk work first (2026-12-07) |
-| 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | built, held until trip E and the device opener: task 5 merged as PR #80; tasks 1 to 4, 6 and 7 on branch `native/zig-7-switch-over`, which merges only after trip E passes and after `native/zig-9-device-opener` (plan 5 task 15) merges; task 8 is the owner's desk check after the merge. See "Amendments from plan 7" below |
+| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; tasks 5 to 7 (the script, the rehearsals, the bare-cable desk run) on 2026-12-09. **At the car on 2026-12-11:** the first run stopped at its first step (the .NET voltage read, a late first echo); a second run, on Ryan's override of stop rule 6, ended `done` at all six steps and meets every row of the pass criteria the recordings can show. **Ryan, 2026-12-11: the second run stands, trip E passed.** Plan 5's task 15 (the device opener) and plan 7 are no longer held by the trip; each still merges on Ryan's word. See "Amendments from plan 6" below and [m3-results.md](../../native/m3-results.md#part-7-trip-e), sections 55 to 60 |
+| 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | built: task 5 merged as PR #80; tasks 1 to 4, 6 and 7 merged as PR #83 on 2026-12-11, after trip E passed (Ryan's verdict, 2026-12-11) and the device opener merged (PR #98). The Zig `ediabasd` is the one engine and the default. Task 8 is the owner's desk check after the merge. See "Amendments from plan 7" below |
 | 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
 | 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
@@ -1174,11 +1174,12 @@ for [m3-results.md](../../native/m3-results.md) part 6 (task 20).
 Found while writing and building the [switch-over plan](../plans/2026-12-05-zig-switch-over.md)
 (its "What this plan changes in the roadmap's P7"). Where the P7 section above says otherwise,
 these hold. Each is recorded as built. Task 5 (the scripts) merged as PR #80; tasks 1 to 4, 6
-and 7 are on branch `native/zig-7-switch-over`. **That branch merges only after trip E passes
-and after the device opener, branch `native/zig-9-device-opener` (plan 5 task 15), merges:**
-until then the installed Zig `ediabasd` answers every `job` and `jobs` with `no_interpreter`, so
-a merge would leave every car read on the default config refused (rulings P7-R2, P7-R3). Task 8
-(the owner's desk check) follows the merge.
+and 7 were built on branch `native/zig-7-switch-over` and held until trip E had passed and the
+device opener (plan 5 task 15) had merged: before the opener the installed Zig `ediabasd`
+answered every `job` and `jobs` with `no_interpreter`, so a merge would have left every car read
+on the default config refused (rulings P7-R2, P7-R3). Trip E passed on 2026-12-11 (Ryan's
+verdict; "Amendments from plan 6" above), the opener merged as PR #98, and this branch as PR #83,
+the same day. Task 8 (the owner's desk check) follows the merge.
 
 - **`dev/update-mac.sh` built no .NET, so nothing was taken out of it.** It gained the two Zig
   builds: `kline/`, then `ediabasd/`, each `zig build -Doptimize=ReleaseSafe`, before the Mac
@@ -1258,6 +1259,65 @@ the plans are not rewritten.
 - **The desk gate:** the rows of task 16 step 7 and task 18 step 6 that differ from the plan as
   written are accepted as limits of the replay method; the two engines answer identically there.
   Task 20 writes the results up in `docs/native/m3-results.md` part 6.
+
+## Amendments from plan 6 (2026-12-11)
+
+From the [trip E plan](../plans/2026-12-05-trip-e.md) as built and run; the results are
+[m3-results.md](../../native/m3-results.md#part-7-trip-e), part 7. Where the P6 section above
+says otherwise, these hold.
+
+**What happened.** Trip E ran at the car on 2026-12-11 from the pinned commit `dd7684d` of the
+held branch `native/zig-9-device-opener`. The first run stopped at its first step: the .NET
+engine's voltage read answered IFH-0003, its echo late (the anomaly of trip BC, a second time;
+the module's answer was good). P6 says "A failure is diagnosed at the desk from the recording,
+never by retrying at the car", and the plan's stop rule 6 says the same. Ryan overrode it: a
+second run in a fresh folder, on the same pinned build, ended `done` at every step, and at the
+desk meets every row of the pass criteria that the recordings can show. The minutes of
+ignition were not measured (Ryan: under ten in all), and no charger was on the car. **P6's
+verdict was left to Ryan, and he gave it on 2026-12-11: the second run stands, trip E passed**
+(m3-results, section 60). P7, plan 5's task 15 and PR #93 are no longer held by the trip.
+
+### What plan 6 changed in the roadmap's P6, as it turned out
+
+- **A voltage read comes first:** as planned, and it is where the first run stopped. Second
+  run: 12262 mV, above the 11,800 mV floor.
+- **The Zig `IDENT` is judged at the car:** as planned. Both tripwires passed in under a second
+  each (11 calls a side, all the same), and the desk comparison agrees.
+- **Session C stops at the first read that fails where the .NET engine's did not:** as planned;
+  it did not stop (19 `ok`, `D_PGS FS_LESEN` IFH-0009 as on 2026-12-04).
+- **A desk run on the real cable before the trip:** done on 2026-12-09 (m3-results, section
+  54).
+- **The VM is shut down for the trip:** it was; `check` said so each time.
+- **The MCP read writes the Mac server's data to the trip's own folder:** as planned; the
+  owner's store was not touched, and `variants.json` in the owner's state folder is unchanged.
+- **The results are proved by replay, exactly:** done. The .NET replay build on the Zig run's
+  own recordings: 19 `match`, 1 `both_error` with the same code and message, all 316 calls the
+  same.
+- **`telegrams.ts` compares every cable call, and `timing` has the gap:** used as built. The gap
+  column also counts a send after an empty receive (m3-results, section 60, finding 5).
+- **`car-compare.ts` changed and `dev/mcp-call.ts` is new:** used as built, no change on the
+  day.
+- **This is a plan file; the results are part 7 of `m3-results.md`:** so.
+- **The script runs from its own worktree at a pinned commit:** so, `.worktrees/trip-e` at
+  `dd7684d`, 79 files hashed; the same pin for both runs.
+
+Not in the plan: the second run (the override), and four commands typed by Claude instead of
+Ryan, none of which starts a job (m3-results, section 60, findings 2 and 3).
+
+A1 to A7 as task 5 found them are in m3-results, section 50. Since then: part 6 is on `main`
+(PR #84), and Ryan called his read of it fine on 2026-12-11. A2 still holds only on the held
+branch.
+
+### Follow-ups
+
+- **The late first echo** (m3-results, section 60, finding 1): its cause, and what an engine
+  should do when a first exchange has no echo in time. The Zig engine has not met one at the
+  car.
+- **A trip script should mark a passed step, not a step that ran** (finding 4).
+- **`main` since the pin:** PRs #91, #92, #94 and #95 (the line allow-list, the Mac's own latch,
+  the engine's SHA-256 pin, the second check) have not been at the car.
+- **The next trip's list:** a charger on the car and the ignition times written down; neither
+  happened on 2026-12-11.
 
 ## Left to the builder
 

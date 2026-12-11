@@ -32,8 +32,13 @@ pub const service = struct {
     pub const engine_runner = @import("service/engine_runner.zig");
 };
 
+/// The device opener (plan 5, task 15): the installed binary's cable, and the one file that
+/// names libkline's device open. A declaration of its own so that src/main.zig, which names
+/// only this module's top-level members, can name it.
+pub const device = @import("service/device.zig");
+
 /// The BEST/2 interpreter: reached from tests, the dev runner, and the job service's files
-/// (service/), which the front builds; the installed binary links it, but is given no cable.
+/// (service/), which the front builds; the installed binary runs it on the device.
 pub const interp = struct {
     pub const container = @import("interp/container.zig");
     pub const engine = @import("interp/engine.zig");
@@ -68,8 +73,9 @@ pub const interp = struct {
 /// The link: what an SGBD's interface opcodes say to the cable, ported from EdiabasLib's
 /// EdInterfaceObd, and the live interface that puts it behind the interpreter's interface table.
 /// Reached from tests and from the job service's engine runner (service/engine_runner.zig),
-/// which the front builds when it is given a cable (main.zig gives none); with the recording
-/// opener under testing/, the only code that names libkline's session.
+/// which the front builds on the cable it is given (main.zig gives the device,
+/// service/device.zig); with the recording opener under testing/ and the device opener, the
+/// only code that names libkline's session.
 pub const link = struct {
     pub const live = @import("link/live.zig");
     pub const obd = @import("link/obd.zig");
@@ -113,10 +119,12 @@ test {
     std.testing.refAllDecls(service);
 }
 
-// The structure tests: the roadmap's anti-goals, tested. No Zig engine code can open a real
-// device; a recording is opened in place of the cable only by the opener under testing/; and
-// nothing the installed ediabasd is built from reaches the link, the interpreter, the dev tools or
-// that opener.
+// The structure tests: the roadmap's anti-goals, tested. Only src/service/device.zig names
+// libkline's device open, and only the installed ediabasd (src/main.zig) is given it, through
+// the one constructor that also takes the latch, the gate's identity and the holder check (plan
+// 5, task 15); no test, dev tool or test helper can reach it. A recording is opened in place of
+// the cable only by the opener under testing/; and nothing the installed ediabasd is built from
+// reaches the dev tools or that opener.
 //
 // Each walks the real tree (src/ and the package around it), never a list of files, and fails on
 // a file it cannot read, a symbolic link, or anything that is neither a file nor a folder. The
@@ -413,64 +421,426 @@ test "importsOf: a module bound to one name in several places is followed at eac
     try std.testing.expectError(error.TestUnexpectedResult, importsOf(a, .{ .path = "x.zig", .text = other, .decoded = other }));
 }
 
-test "D1: only src/link/ and src/testing/replay.zig name the parts of libkline that open the cable" {
+/// The device opener (plan 5, task 15): the one file outside the link and the recording opener
+/// that names libkline's session, and the only one that names its device open.
+const device_file = "service/device.zig";
+
+/// The name of device.zig's device open, from pieces (no test may hold it whole).
+const open_device_name = "open_" ++ "device";
+
+/// What src/service/device.zig may name of libkline (`k.X` or `k.X.Y`): the session type and its
+/// device open, the open's errors and their reasons, and the cable lookup. Nothing of the port,
+/// the recordings, the system calls or the pty helpers.
+const device_kline_names = [_][]const u8{ "Session", "Session.open" ++ "Device", "session.OpenError", "session.reasonOf", "session.Reason", "identity.findCable" };
+
+test "D1: only src/link/, src/testing/replay.zig and src/service/device.zig name the parts of libkline that open the cable" {
     // Catches, outside those files: libkline's module name, a period and one of the parts, written
     // out (in code or a comment), the libkline module imported under another name and used as `k.Session`, the
     // module passed on or aliased (refused: the test could not follow it), a module these tests
-    // do not know (refused), and an import through a path that leaves src/. Cannot see: a member
-    // named at compile time (`@field(k, "Ses" ++ "sion")`), or libkline's session reached through
-    // a public type of the link (`*Session` in obd.OpenResult). The symbol check in src/main.zig
-    // keeps both out of the installed executable, and src/testing/symbols.zig keeps a device open
-    // out of every binary. Escaped identifiers are decoded before the scan.
+    // do not know (refused), and an import through a path that leaves src/. In device.zig: any
+    // libkline name but `device_kline_names`, and any reflection builtin or `meta`. Cannot see: a
+    // member named at compile time (`@field(k, "Ses" ++ "sion")`), or libkline's session reached
+    // through a public type of the link (`*Session` in obd.OpenResult). The symbol check in
+    // src/main.zig keeps both out of the installed executable but its one device open, and
+    // src/testing/symbols.zig keeps a device open out of every other binary. Escaped identifiers
+    // are decoded before the scan.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var named_in_link: usize = 0;
+    var named_in_device: usize = 0;
     var found: usize = 0;
     for (try readSources(a)) |f| {
         if (!f.isZig()) continue;
         const kline_members = (try importsOf(a, f)).members("kline");
+        const is_device = std.mem.eql(u8, f.path, device_file);
         for (cable_parts) |part| {
             const needle = try std.mem.concat(a, u8, &.{ "kl" ++ "ine.", part });
             const names = f.holds(needle) or named(kline_members, part);
             if (!names) continue;
             if (mayNameCable(f)) {
                 named_in_link += 1;
+            } else if (is_device) {
+                named_in_device += 1;
             } else {
                 found += 1;
                 std.debug.print("{s} names libkline's {s}\n", .{ f.path, part });
             }
         }
-    }
-    try std.testing.expectEqual(0, found);
-    // The scan sees what it looks for: link/obd.zig and testing/replay.zig name the session.
-    try std.testing.expect(named_in_link >= 2);
-}
-
-test "no source file names libkline's device open" {
-    // Catches libkline's device open (both of its functions), the port's own open, and every C
-    // entry point of libkline that opens anything (the needles below), anywhere under src/ and in
-    // build.zig, whatever the file, written out or as an escaped identifier (`@"openDev\x69ce"`
-    // is decoded first). How the files that may name the session are held further is the next
-    // test's. Cannot see: a name built at compile time in a file that may use reflection, applied
-    // to a type reached through the link; the symbol check (src/testing/symbols.zig) holds every
-    // binary the package builds to it.
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var scanned: usize = 0;
-    var found: usize = 0;
-    for ([_][]const Source{ try readSources(a), try readPackageZig(a) }) |files| {
-        for (files) |f| {
-            scanned += 1;
-            for (device_open_needles) |n| if (f.holds(n)) {
+        if (!is_device) continue;
+        for (try klineNames(a, f)) |n| if (!named(&device_kline_names, n)) {
+            found += 1;
+            std.debug.print("{s} names libkline's {s}\n", .{ f.path, n });
+        };
+        const toks = try tokensOf(a, f.text);
+        for (toks, 0..) |t, i| {
+            if (t.tag == .builtin and named(&reflection_builtins, tokenText(f.text, t))) {
                 found += 1;
-                std.debug.print("{s} names {s}\n", .{ f.path, n });
-            };
+                std.debug.print("{s} uses {s}\n", .{ f.path, tokenText(f.text, t) });
+            }
+            if (t.tag == .identifier and i > 0 and toks[i - 1].tag == .period and std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "meta")) {
+                found += 1;
+                std.debug.print("{s} uses .meta\n", .{f.path});
+            }
         }
     }
     try std.testing.expectEqual(0, found);
-    try std.testing.expect(scanned >= 41);
+    // The scan sees what it looks for: link/obd.zig and testing/replay.zig name the session, and
+    // so does the device opener.
+    try std.testing.expect(named_in_link >= 2);
+    try std.testing.expect(named_in_device >= 1);
+}
+
+/// Where libkline's device open is named in `f` (each needle's every place), as `Place`s.
+const Place = struct { path: []const u8, line: []const u8 };
+
+fn lineAt(text: []const u8, at: usize) []const u8 {
+    const start = if (std.mem.lastIndexOfScalar(u8, text[0..at], '\n')) |n| n + 1 else 0;
+    const end = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
+    return std.mem.trim(u8, text[start..end], " \t\r");
+}
+
+/// Every place a device-open needle is written in `files`, in the text as written and with its
+/// escaped identifiers decoded (a place found both ways counts once).
+fn deviceOpenPlaces(a: std.mem.Allocator, files: []const Source) ![]const Place {
+    var out: std.ArrayList(Place) = .empty;
+    for (files) |f| {
+        for (device_open_needles) |n| {
+            var lines: std.ArrayList([]const u8) = .empty;
+            const texts: []const []const u8 = if (f.decoded.ptr == f.text.ptr) &.{f.text} else &.{ f.text, f.decoded };
+            for (texts, 0..) |text, pass| {
+                const seen = lines.items.len;
+                var at: usize = 0;
+                while (std.mem.indexOfPos(u8, text, at, n)) |i| : (at = i + 1) {
+                    const line = lineAt(text, i);
+                    // The decoded pass adds only what the text as written did not show.
+                    if (pass == 1 and named(lines.items[0..seen], line)) continue;
+                    try lines.append(a, line);
+                }
+            }
+            for (lines.items) |line| try out.append(a, .{ .path = f.path, .line = line });
+        }
+    }
+    return out.items;
+}
+
+/// The one line that names libkline's device open.
+const open_device_line = "pub const " ++ open_device_name ++ ": OpenDeviceFn = kl" ++ "ine.Session.open" ++ "Device;";
+
+test "libkline's device open is named once, in src/service/device.zig, as open_device" {
+    // Catches libkline's device open (both of its functions), the port's own open, and every C
+    // entry point of libkline that opens anything (the needles below), anywhere under src/ and in
+    // build.zig, whatever the file, written out (a comment too) or as an escaped identifier
+    // (`@"openDev\x69ce"` is decoded first), but for the one declaration in device.zig that binds
+    // it to `open_device`. How the files that may name the session are held further is the D1
+    // test's and the next one's; who may name `open_device`, the test after. Cannot see: a name
+    // built at compile time in a file that may use reflection, applied to a type reached through
+    // the link; the symbol check (src/testing/symbols.zig) holds every binary but the installed
+    // one to it, and src/main.zig's the installed one to its device opener.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = try readSources(a);
+    const pkg = try readPackageZig(a);
+    try std.testing.expect(src.len + pkg.len >= 42);
+    const places = try std.mem.concat(a, Place, &.{ try deviceOpenPlaces(a, src), try deviceOpenPlaces(a, pkg) });
+    var found: usize = 0;
+    for (places) |p| {
+        if (std.mem.eql(u8, p.path, device_file) and std.mem.eql(u8, p.line, open_device_line)) continue;
+        found += 1;
+        std.debug.print("{s} names libkline's device open: {s}\n", .{ p.path, p.line });
+    }
+    try std.testing.expectEqual(0, found);
+    try std.testing.expectEqual(1, places.len);
+    // The scan sees a second naming, in device.zig or anywhere else, and an escaped one.
+    for ([_]struct { path: []const u8, add: []const u8 }{
+        .{ .path = device_file, .add = "\nconst again = kl" ++ "ine.Session.open" ++ "Device;\n" },
+        .{ .path = device_file, .add = "\n// see Session.open" ++ "Device\n" },
+        .{ .path = "front.zig", .add = "\nconst p = @\"Port\".open;\n" },
+        .{ .path = "health.zig", .add = "\nconst x = k.@\"open\\x44evice\";\n" },
+        .{ .path = "dev/run_main.zig", .add = "\nextern fn kline" ++ "_open() void;\n" },
+    }) |m| {
+        const files = try a.dupe(Source, src);
+        for (files) |*f| if (std.mem.eql(u8, f.path, m.path)) {
+            const text = try std.mem.concatWithSentinel(a, u8, &.{ f.text, m.add }, 0);
+            f.* = .{ .path = f.path, .text = text, .decoded = try decodedText(a, f.path, text) };
+        };
+        const more = try deviceOpenPlaces(a, files);
+        if (more.len != 2) {
+            std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.add });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// Where `open_device` is named in `f` outside code only its tests reach, and inside it: an
+/// identifier (escapes decoded), or a string literal holding the name (for @field).
+fn namingsOfTheOpen(a: std.mem.Allocator, f: Source) !struct { live: usize, in_tests: usize } {
+    const toks = try tokensOf(a, f.text);
+    const mask = try testOnlyWide(a, f.path, f.text, toks);
+    var live: usize = 0;
+    var in_tests: usize = 0;
+    for (toks, 0..) |t, i| {
+        const hit = switch (t.tag) {
+            .identifier => std.mem.eql(u8, try identName(a, tokenText(f.text, t)), open_device_name),
+            // This file's own strings (its test names, its reasons) are not read: what it
+            // compiles is held by the root test binary's symbol check.
+            .string_literal, .multiline_string_literal_line => !std.mem.eql(u8, f.path, "root.zig") and std.mem.indexOf(u8, tokenText(f.text, t), open_device_name) != null,
+            else => false,
+        };
+        if (!hit) continue;
+        if (mask[i]) in_tests += 1 else live += 1;
+    }
+    return .{ .live = live, .in_tests = in_tests };
+}
+
+/// What the files do that breaks "open_device is named in device.zig and main.zig only, outside
+/// their tests", or null: a naming in any other .zig file (tests, dev/ and testing/ included);
+/// in device.zig, any but its one declaration; in main.zig, one inside its tests, or none
+/// outside them.
+fn namingBreaks(a: std.mem.Allocator, files: []const Source) !?[]const u8 {
+    var in_main: usize = 0;
+    for (files) |f| {
+        if (!f.isZig()) continue;
+        const n = try namingsOfTheOpen(a, f);
+        if (std.mem.eql(u8, f.path, device_file)) {
+            if (n.in_tests > 0) return "names open_device in device.zig's tests";
+            if (n.live != 1) return "names open_device in device.zig other than in its declaration";
+        } else if (std.mem.eql(u8, f.path, "main.zig")) {
+            if (n.in_tests > 0) return "names open_device in main.zig's tests";
+            in_main += n.live;
+        } else if (n.live + n.in_tests > 0) return "names open_device outside device.zig and main.zig";
+    }
+    if (in_main == 0) return "main.zig does not name open_device";
+    return null;
+}
+
+test "open_device is named in device.zig and main.zig only: no test, and nothing under dev/ or testing/, can reach the device" {
+    // Every .zig file under src/: `open_device` as an identifier (escapes decoded) or inside a
+    // string literal (for @field) only in device.zig's declaration and in main.zig's code, never
+    // in a test block or in a declaration only tests reach (`testOnlyWide`). main.zig's own tests
+    // run the compiled binary as a child process, each on a request refused before any open
+    // (P5-F2: a port that names no device), and name nothing of it. Cannot see: the name built
+    // from pieces at compile time (`@field(d, "open_" ++ "dev" ++ "ice")`) or the function taken
+    // from the Session type by reflection; the symbol check (src/testing/symbols.zig) holds every
+    // test binary, the dev runner, the fixtures' writer and the dev build on a recording to
+    // holding no device open at all.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    if (try namingBreaks(a, files)) |why| {
+        std.debug.print("{s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    const head = "const std = @import(\"std\");";
+    const M = struct { path: []const u8, from: []const u8 = head, to: []const u8, why: []const u8 };
+    for ([_]M{
+        .{ .path = "front.zig", .to = head ++ " test { _ = @import(\"service/device.zig\")." ++ open_device_name ++ "; }", .why = "names open_device outside device.zig and main.zig" },
+        .{ .path = "dev/run_main.zig", .to = head ++ " const o = @import(\"ediabasd\").service.device.@\"" ++ open_device_name ++ "\";", .why = "names open_device outside device.zig and main.zig" },
+        .{ .path = "testing/cable_rig.zig", .to = head ++ " const o = @field(@import(\"../service/device.zig\"), \"" ++ open_device_name ++ "\");", .why = "names open_device outside device.zig and main.zig" },
+        .{ .path = device_file, .to = head ++ " test { _ = " ++ open_device_name ++ "; }", .why = "names open_device in device.zig's tests" },
+        .{ .path = device_file, .to = head ++ " pub const again = " ++ open_device_name ++ ";", .why = "names open_device in device.zig other than in its declaration" },
+        .{ .path = "main.zig", .to = head ++ " test { _ = ediabasd.service.device." ++ open_device_name ++ "; }", .why = "names open_device in main.zig's tests" },
+    }) |m| {
+        imports_say_why = false;
+        defer imports_say_why = true;
+        const why = try namingBreaks(a, try mutatedFiles(a, files, m.path, m.from, m.to)) orelse {
+            std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.to });
+            return error.TestUnexpectedResult;
+        };
+        if (!std.mem.eql(u8, m.why, why)) {
+            std.debug.print("{s}: {s}: caught as \"{s}\", not \"{s}\"\n", .{ m.path, m.to, why, m.why });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "front.zig holds no no_interpreter" {
+    // Plan 5, task 15: the answer for a front given no cable is gone with that front
+    // (front.Options.cable has no default), and so is its word, in code and comments; plan 11
+    // checks the same with `grep -c` on front.zig, so the test lives here, not there. The word is
+    // built from pieces, so that this file does not hold it.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const front_zig = sourceAt(try readSources(a), "front.zig") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(0, std.mem.count(u8, front_zig.text, "no_" ++ "interpreter"));
+    try std.testing.expect(std.mem.indexOf(u8, front_zig.text, "fn runJobs(") != null);
+}
+
+/// A function declared in a file: its name, the struct it is a member of (null at the top),
+/// its parameter types (white space removed), and whether only tests reach it.
+const FnDecl = struct { name: []const u8, parent: ?[]const u8, params: []const []const u8, body: Span, in_tests: bool };
+
+/// The functions of `text`, read with the tokenizer: `fn name(…)` with each parameter's type,
+/// and the struct they are declared in (`const Name = struct {`), one level deep.
+fn fnDecls(a: std.mem.Allocator, path: []const u8, text: [:0]const u8) ![]const FnDecl {
+    const toks = try tokensOf(a, text);
+    const mask = try testOnlyWide(a, path, text, toks);
+    var out: std.ArrayList(FnDecl) = .empty;
+    // The open structs: name and the depth of their `{`.
+    var structs: std.ArrayList(struct { name: []const u8, depth: usize }) = .empty;
+    var depth: usize = 0;
+    for (toks, 0..) |t, i| {
+        switch (t.tag) {
+            .l_brace => {
+                depth += 1;
+                if (i >= 4 and toks[i - 1].tag == .keyword_struct and toks[i - 2].tag == .equal and toks[i - 3].tag == .identifier and toks[i - 4].tag == .keyword_const)
+                    try structs.append(a, .{ .name = try identName(a, tokenText(text, toks[i - 3])), .depth = depth });
+            },
+            .r_brace => {
+                if (structs.items.len > 0 and structs.items[structs.items.len - 1].depth == depth) _ = structs.pop();
+                depth -|= 1;
+            },
+            .keyword_fn => if (i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .l_paren) {
+                const args = try callArgs(a, toks, i + 2) orelse return error.TestUnexpectedResult;
+                var params: std.ArrayList([]const u8) = .empty;
+                for (args) |arg| {
+                    // `name: Type`: the type, from the token after the colon.
+                    var from = arg.start;
+                    if (arg.end > arg.start + 1 and toks[arg.start].tag == .identifier and toks[arg.start + 1].tag == .colon) from = arg.start + 2;
+                    try params.append(a, try spanText(a, text, toks, .{ .start = from, .end = arg.end }));
+                }
+                // The body: from the `{` after the parameter list's `)`, to its `}`.
+                const close = if (args.len == 0) i + 3 else args[args.len - 1].end;
+                var j = close + 1;
+                while (j < toks.len and toks[j].tag != .l_brace and toks[j].tag != .semicolon) : (j += 1) {}
+                var body: Span = .{ .start = j, .end = j };
+                if (j < toks.len and toks[j].tag == .l_brace) {
+                    var d: usize = 0;
+                    var k = j;
+                    while (k < toks.len) : (k += 1) switch (toks[k].tag) {
+                        .l_brace => d += 1,
+                        .r_brace => {
+                            d -= 1;
+                            if (d == 0) break;
+                        },
+                        else => {},
+                    };
+                    body = .{ .start = j, .end = k };
+                }
+                try out.append(a, .{
+                    .name = try identName(a, tokenText(text, toks[i + 1])),
+                    .parent = if (structs.items.len > 0) structs.items[structs.items.len - 1].name else null,
+                    .params = params.items,
+                    .body = body,
+                    .in_tests = mask[i],
+                });
+            },
+            else => {},
+        }
+    }
+    return out.items;
+}
+
+/// What device.zig does that breaks "Device.init is the only function that takes an
+/// OpenDeviceFn, and it also takes a latch, a gate identity and a holder check", or null.
+/// Outside its tests: one function takes `OpenDeviceFn` (or a function type that returns
+/// libkline's session), `Device.init`, whose parameters also hold `*latch.Latch`,
+/// `health.Gate` and `HoldersFn`; `open_fn` is set (`.open_fn =`) only in it; and the open
+/// calls `open_fn` once, after it has read the latch, asked whether the latch's folder can be
+/// written, then the gate, the port and the holder check, in that order.
+fn deviceInitBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
+    const toks = try tokensOf(a, text);
+    const mask = try testOnlyWide(a, device_file, text, toks);
+    var takers: usize = 0;
+    var init_body: ?Span = null;
+    var open_body: ?Span = null;
+    for (try fnDecls(a, device_file, text)) |d| {
+        if (d.in_tests) continue;
+        if (d.parent != null and std.mem.eql(u8, d.parent.?, "Device") and std.mem.eql(u8, d.name, "openFn")) open_body = d.body;
+        var takes = false;
+        // OpenDeviceFn, or any function type that answers libkline's session.
+        for (d.params) |p| {
+            if (std.mem.indexOf(u8, p, "OpenDeviceFn") != null or (std.mem.indexOf(u8, p, "fn(") != null and std.mem.indexOf(u8, p, "Session") != null)) takes = true;
+        }
+        if (!takes) continue;
+        takers += 1;
+        if (d.parent == null or !std.mem.eql(u8, d.parent.?, "Device") or !std.mem.eql(u8, d.name, "init")) return "has a function other than Device.init that takes an OpenDeviceFn";
+        for ([_][]const u8{ "*latch.Latch", "health.Gate", "HoldersFn" }) |want| {
+            if (!named(d.params, want)) return "has a Device.init that does not take a latch, a gate identity and a holder check";
+        }
+        init_body = d.body;
+    }
+    if (takers != 1) return "has no Device.init that takes an OpenDeviceFn";
+    const body = open_body orelse return "has no Device.openFn this test knows";
+    // `.open_fn =` only in init's body.
+    for (toks, 0..) |t, i| {
+        if (mask[i] or t.tag != .period or i + 2 >= toks.len or toks[i + 2].tag != .equal) continue;
+        if (!std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 1])), "open_fn")) continue;
+        if (i < init_body.?.start or i > init_body.?.end) return "sets open_fn outside Device.init";
+    }
+    // In the open: `latch.current`, `latch.folderWritable`, `gate.matches`, `port(`, `holders_fn(`, then `open_fn(`.
+    const steps = [_][2][]const u8{ .{ "latch", "current" }, .{ "latch", "folderWritable" }, .{ "gate", "matches" }, .{ "self", "port" }, .{ "self", "holders_fn" }, .{ "self", "open_fn" } };
+    var next: usize = 0;
+    var calls: usize = 0;
+    var i = body.start;
+    while (i + 2 < body.end) : (i += 1) {
+        if (toks[i].tag != .identifier or toks[i + 1].tag != .period or toks[i + 2].tag != .identifier) continue;
+        const left = try identName(a, tokenText(text, toks[i]));
+        const right = try identName(a, tokenText(text, toks[i + 2]));
+        if (std.mem.eql(u8, right, "open_fn")) calls += 1;
+        if (next < steps.len and std.mem.eql(u8, left, steps[next][0]) and std.mem.eql(u8, right, steps[next][1])) next += 1;
+    }
+    // `.open_fn` read only in init and the open.
+    for (toks, 0..) |t, k| {
+        if (mask[k] or t.tag != .identifier or k == 0 or toks[k - 1].tag != .period) continue;
+        if ((k >= body.start and k <= body.end) or (k >= init_body.?.start and k <= init_body.?.end)) continue;
+        if (std.mem.eql(u8, try identName(a, tokenText(text, t)), "open_fn")) return "uses open_fn outside Device.init and the open";
+    }
+    if (next != steps.len or calls != 1) return "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once";
+    return null;
+}
+
+test "Device.init is the only function in device.zig that takes an OpenDeviceFn, and it also takes a latch, a gate identity and a holder check" {
+    // Its parameter list, read from the source (`deviceInitBreaks`); then mutations, each caught
+    // for the reason it gives. With "open_device is named in device.zig and main.zig only", the
+    // device is reached only through this constructor: a Device's fields have no defaults (but
+    // the tests' lookup seam, `void` outside a test build), so a struct literal elsewhere would
+    // have to name all three too.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    const text = (sourceAt(files, device_file) orelse return error.TestUnexpectedResult).text;
+    if (try deviceInitBreaks(a, text)) |why| {
+        std.debug.print("{s} {s}\n", .{ device_file, why });
+        return error.TestUnexpectedResult;
+    }
+    const sig = "pub fn init(io: std.Io, gpa: Allocator, cfg: config.Config, l: *latch.Latch, gate: health.Gate, log: ?*std.Io.Writer, holders_fn: HoldersFn, open_fn: OpenDeviceFn) Device {";
+    const holder_step = "switch (self.holders_fn(self.io, scratch.allocator(), p) catch return .{ .failed = .locked }) {";
+    // The folder check, whole: its warning and its return go with it.
+    const folder_step = "if (!self.latch.folderWritable()) {\n" ++
+        "            self.warn(\"ediabasd: the latch folder of {s} cannot be written; the cable is not opened\\n\", .{self.latch.path orelse \"(no latch path)\"});\n" ++
+        "            return .{ .failed = .gate_refused };\n" ++
+        "        }";
+    const M = struct { from: []const u8, to: []const u8, why: []const u8 };
+    for ([_]M{
+        .{ .from = sig, .to = "pub fn init(io: std.Io, gpa: Allocator, cfg: config.Config, gate: health.Gate, log: ?*std.Io.Writer, holders_fn: HoldersFn, open_fn: OpenDeviceFn) Device {", .why = "has a Device.init that does not take a latch, a gate identity and a holder check" },
+        .{ .from = sig, .to = "pub fn init(io: std.Io, gpa: Allocator, cfg: config.Config, l: *latch.Latch, gate: health.Gate, open_fn: OpenDeviceFn) Device {", .why = "has a Device.init that does not take a latch, a gate identity and a holder check" },
+        .{ .from = sig, .to = "pub fn bare(o: OpenDeviceFn) void { _ = o; } " ++ sig, .why = "has a function other than Device.init that takes an OpenDeviceFn" },
+        .{ .from = "fn findCable(", .to = "pub fn raw(o: *const fn () anyerror!*kl" ++ "ine.Session) void { _ = o; } fn findCable(", .why = "has a function other than Device.init that takes an OpenDeviceFn" },
+        .{ .from = "    fn port(self: *Device", .to = "    pub fn swap(self: *Device, o: anytype) void { self.open_fn = o; }\n    fn port(self: *Device", .why = "sets open_fn outside Device.init" },
+        .{ .from = holder_step, .to = "_ = self.open_fn; " ++ holder_step, .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
+        .{ .from = "if (!self.gate.matches) return .{ .failed = .gate_refused };", .to = "", .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
+        .{ .from = holder_step, .to = "switch (Holders.none) {", .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
+        .{ .from = folder_step, .to = "", .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
+    }) |m| {
+        const at = std.mem.indexOf(u8, text, m.from) orelse {
+            std.debug.print("{s} no longer holds {s}\n", .{ device_file, m.from });
+            return error.TestUnexpectedResult;
+        };
+        const mutated = try std.mem.concatWithSentinel(a, u8, &.{ text[0..at], m.to, text[at + m.from.len ..] }, 0);
+        const why = try deviceInitBreaks(a, mutated) orelse {
+            std.debug.print("not caught: {s}\n", .{m.to});
+            return error.TestUnexpectedResult;
+        };
+        if (!std.mem.eql(u8, m.why, why)) {
+            std.debug.print("{s}: caught as \"{s}\", not \"{s}\"\n", .{ m.to, why, m.why });
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 const device_open_needles = [_][]const u8{ "open" ++ "Device", "Port" ++ ".open", "kline" ++ "_open" };
@@ -545,7 +915,9 @@ test "every function the symbol checks look for is noinline" {
     // In ReleaseSafe a function called from one place is inlined into its caller, and its name
     // leaves the symbol table: a device open linked into a binary would then pass the check
     // unseen. Each function the device needles (testing/symbols.zig, main.zig) and main.zig's
-    // recording needles name is declared `noinline`, so a binary that links it keeps its name.
+    // recording needles name is declared `noinline`, so a binary that links it keeps its name;
+    // so is the device opener's open, which main.zig's check requires the installed binary to
+    // hold (plan 5, task 15).
     // Files are from the repository root; names are built from pieces, as the needles are.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -557,14 +929,17 @@ test "every function the symbol checks look for is noinline" {
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Device" },
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "DeviceOpts" },
         .{ .file = &.{ "kline", "src", "port.zig" }, .name = "op" ++ "en" },
-        // The session's recording opens, the recording loader and the recording writer.
+        // The session's recording opens and the recording loader. The recording writer is no
+        // needle since plan 5, task 15: the installed binary links it, for the device open's
+        // recordDir.
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Re" ++ "play" },
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Re" ++ "playOpts" },
         .{ .file = &.{ "kline", "src", "recording.zig" }, .name = "lo" ++ "ad" },
-        .{ .file = &.{ "kline", "src", "recording.zig" }, .name = "cre" ++ "ate" },
         // The recording opener under testing/ and the dev build's cable maker.
         .{ .file = &.{ "ediabasd", "src", "testing", "re" ++ "play.zig" }, .name = "open" ++ "Session" },
         .{ .file = &.{ "ediabasd", "src", "dev", "re" ++ "play_cable.zig" }, .name = "from" ++ "Config" },
+        // The device opener's open, which main.zig's check requires (`device.Device.openFn`).
+        .{ .file = &.{ "ediabasd", "src", "service", "device.zig" }, .name = "open" ++ "Fn" },
     };
     // The device needles this list covers: a needle added to testing/symbols.zig's list fails
     // here until its function is added above.
@@ -1275,22 +1650,31 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
 }
 
 /// What main.zig does that breaks "names nothing of link, interp, dev or testing" or "gives the
-/// command line no cable", or null (task 11: main.zig is the command line of src/cli.zig with
-/// the default setup). Every import path (tests too) outside those folders, case-blind; of the
-/// engine module only `cli` and `config`, and `cli` only to call `ediabasd.cli.run(`, whose
-/// every call (at least one) ends in `.{}`; no builtin but `@import`, `@as` and `@intCast`; no
-/// identifier that names the front, its options, a cable, the setup or a dev key; no front
-/// option or setup field written as a field (an init or an assignment).
+/// command line the device and no other cable", or null (task 11: main.zig is the command line
+/// of src/cli.zig; task 15: with the device's cable function). Every import path (tests too)
+/// outside those folders, case-blind; of the engine module only `main_members`, and `cli` only to
+/// call `ediabasd.cli.run(`, whose every call (at least one) ends in `.{ .cable = deviceCable }`;
+/// `deviceCable` a function declared once and named nowhere else; of service/device.zig only
+/// `main_device_members`, `Device` only in `arena.create(device.Device)`, and `holders` and
+/// `open_device` only as the last two arguments of the one `.init(` call; no builtin but
+/// `@import`, `@as` and `@intCast`; no identifier that names the front, its options, the setup's
+/// other fields, a dev key or a Device's fields; `cable` only in that setup and as `.cable()`,
+/// `Cable` only as `device.Cable`; no front option, setup field or Device field set by name.
 /// The members of the engine module main.zig names (S1, task 10 fix round 1): a new one is a
-/// decision, made here.
-const main_members = [_][]const u8{ "cli", "config" };
+/// decision, made here. Task 15 added the device opener, the latch it reads and the gate it is given.
+const main_members = [_][]const u8{ "cli", "config", "device", "latch", "health" };
+/// What main.zig names of service/device.zig (task 15): a new one is a decision, made here.
+const main_device_members = [_][]const u8{ "Cable", "Device", "holders", "open_" ++ "device" };
 /// The builtins main.zig may use (task 10 re-review, N2): an allow-list, so that no reflection
 /// or pointer cast (`@field`, `@call`, `@FieldType`, `@typeInfo`, `@offsetOf`, `@ptrFromInt`,
 /// `@intFromPtr`, `@ptrCast`, `@bitCast`, ...) can reach a field the other rules name.
 const main_builtins = [_][]const u8{ "@import", "@as", "@intCast" };
 /// Identifiers main.zig never names, compared without letter case: the front and what it is
-/// given, the cable, the setup and its fields, and `meta` (std.meta reaches fields by name).
-const main_refused_names = [_][]const u8{ "jobs", "options", "cable", "opener", "meta", "front", "setup", "cablefn", "dev_keys", "origin_prefix", "loadwith" };
+/// given, the setup and its other fields, a Device's fields, and `meta` (std.meta reaches
+/// fields by name). `cable` is read on its own (`mainBreaks`).
+const main_refused_names = [_][]const u8{ "jobs", "options", "opener", "meta", "front", "setup", "cablefn", "dev_keys", "origin_prefix", "loadwith", "runner", "open_fn", "holders_fn", "find", "openfn", "closefn", "holdersfn" };
+/// The installed binary's cable function, declared in main.zig.
+const main_cable_fn = "deviceCable";
 
 fn mainBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const f: Source = .{ .path = "main.zig", .text = text, .decoded = text };
@@ -1310,71 +1694,117 @@ fn mainBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     for (imports.modules) |m| if (!named(&.{ "std", "ediabasd", "cli_options" }, m.name)) return "imports a module other than std, ediabasd or cli_options";
     for (imports.members("ediabasd")) |m| for (not_installed) |n| if (std.ascii.eqlIgnoreCase(m, n)) return "names ediabasd.link, .interp, .dev or .testing";
     // What main.zig names of the engine module today, and nothing else: not `front` or
-    // `service` (the front, the cable and the engine runner), nor a member to be added later.
+    // `service` (the front, the cable type's file and the engine runner), nor a member to be
+    // added later.
     for (imports.members("ediabasd")) |m| {
-        for (main_members) |n| {
-            if (std.mem.eql(u8, m, n)) break;
-        } else return "names an ediabasd member other than cli or config";
+        if (!named(&main_members, m)) return "names an ediabasd member other than cli, config, device, latch or health";
     }
     if (fieldNamed(text, "link") or fieldNamed(text, "inter" ++ "p") or fieldNamed(text, "dev") or fieldNamed(text, "testing")) return "names link, interp, dev or testing by @field";
+    // The one setup, by position: the last argument of each cli.run call.
+    var setup_tokens: std.ArrayList(usize) = .empty;
     var runs: usize = 0;
+    for (toks, 0..) |t, i| {
+        if (t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(text, t)), "cli")) continue;
+        // `cli` only as `ediabasd.cli.run(`: no alias of it or of `run`, no other member.
+        const as_run = i >= 2 and i + 3 < toks.len and toks[i - 1].tag == .period and toks[i - 2].tag == .identifier and
+            std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "ediabasd") and toks[i + 1].tag == .period and
+            toks[i + 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "run") and toks[i + 3].tag == .l_paren;
+        if (!as_run) return "names cli other than to call ediabasd.cli.run";
+        const args = try callArgs(a, toks, i + 3) orelse return "has a call this test cannot read";
+        if (args.len == 0) return "gives cli.run a setup other than .{ .cable = deviceCable }";
+        const last = args[args.len - 1];
+        const arg = toks[last.start..last.end];
+        const want = [_]std.zig.Token.Tag{ .period, .l_brace, .period, .identifier, .equal, .identifier, .r_brace };
+        const shaped = arg.len == want.len and for (arg, want) |got, w| {
+            if (got.tag != w) break false;
+        } else true;
+        if (!shaped or !std.mem.eql(u8, try identName(a, tokenText(text, arg[3])), "cable") or !std.mem.eql(u8, try identName(a, tokenText(text, arg[5])), main_cable_fn))
+            return "gives cli.run a setup other than .{ .cable = deviceCable }";
+        for (last.start..last.end) |k| try setup_tokens.append(a, k);
+        runs += 1;
+    }
+    if (runs < 1) return "has no ediabasd.cli.run call this test knows";
+    // `deviceCable`: declared once (`fn deviceCable(`), named in the setups and nowhere else.
+    var cable_fn_decls: usize = 0;
+    // `device.Device` once, in `arena.create(device.Device)`; `.init(` with `device.holders,
+    // device.open_device` as its last two arguments, once.
+    var device_types: usize = 0;
+    var device_inits: usize = 0;
+    var device_init_args: [2]usize = .{ 0, 0 };
+    for (toks, 0..) |t, i| {
+        if (t.tag == .period and i + 3 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .l_paren and
+            std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 1])), "init"))
+        {
+            const args = try callArgs(a, toks, i + 2) orelse return "has a call this test cannot read";
+            if (args.len < 2) continue;
+            const pair = [_]Span{ args[args.len - 2], args[args.len - 1] };
+            const names = [_][]const u8{ "holders", "open_" ++ "device" };
+            var ok = true;
+            for (pair, names) |sp, n| {
+                ok = ok and sp.end - sp.start == 3 and toks[sp.start].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[sp.start])), "device") and
+                    toks[sp.start + 1].tag == .period and std.mem.eql(u8, try identName(a, tokenText(text, toks[sp.start + 2])), n);
+            }
+            if (ok) {
+                device_inits += 1;
+                device_init_args = .{ args[args.len - 2].start + 2, args[args.len - 1].start + 2 };
+            }
+        }
+    }
     for (toks, 0..) |t, i| {
         if (t.tag == .builtin) {
             if (!named(&main_builtins, tokenText(text, t))) return "uses a builtin other than @import, @as or @intCast";
         }
-        if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal) {
+        const in_setup = named_usize(setup_tokens.items, i);
+        if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal and !named_usize(setup_tokens.items, i + 1)) {
             const field = try identName(a, tokenText(text, toks[i + 1]));
-            for ([_][]const u8{ "cable", "runner", "source", "clock", "engine_clock", "gate", "dev_keys", "origin_prefix" }) |n| {
-                if (std.ascii.eqlIgnoreCase(field, n)) return "sets a front option or a setup field";
+            for ([_][]const u8{ "cable", "runner", "source", "clock", "engine_clock", "gate", "dev_keys", "origin_prefix", "latch", "open_fn", "holders_fn", "find", "cfg" }) |n| {
+                if (std.ascii.eqlIgnoreCase(field, n)) return "sets a front option, a setup field or a Device's field";
             }
         }
         if (t.tag != .identifier) continue;
         const id = try identName(a, tokenText(text, t));
         for (main_refused_names) |n| {
-            if (std.ascii.eqlIgnoreCase(id, n)) return "names the front, its options, a cable, the setup or a dev key";
+            if (std.ascii.eqlIgnoreCase(id, n)) return "names the front, its options, the setup, a dev key or a Device's fields";
+        }
+        const after_period = i > 0 and toks[i - 1].tag == .period;
+        const of_device = i >= 2 and after_period and toks[i - 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "device");
+        if (std.ascii.eqlIgnoreCase(id, "cable")) {
+            const call = std.mem.eql(u8, id, "cable") and after_period and i + 2 < toks.len and toks[i + 1].tag == .l_paren and toks[i + 2].tag == .r_paren;
+            const type_name = std.mem.eql(u8, id, "Cable") and of_device;
+            if (!in_setup and !call and !type_name) return "names cable other than in the setup, as .cable() or as device.Cable";
+        }
+        if (std.mem.eql(u8, id, main_cable_fn)) {
+            const decl = i > 0 and toks[i - 1].tag == .keyword_fn and i + 1 < toks.len and toks[i + 1].tag == .l_paren;
+            if (decl) cable_fn_decls += 1;
+            if (!decl and !in_setup) return "names deviceCable other than in its declaration and the setup";
+        }
+        if (of_device and !named(&main_device_members, id)) return "names a member of device.zig other than Cable, Device, holders or open_device";
+        if (std.mem.eql(u8, id, "Device")) {
+            const in_create = of_device and i >= 5 and toks[i - 3].tag == .l_paren and toks[i - 4].tag == .identifier and
+                std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 4])), "create") and i + 1 < toks.len and toks[i + 1].tag == .r_paren;
+            if (!in_create) return "names Device other than in arena.create(device.Device)";
+            device_types += 1;
+        }
+        if (std.mem.eql(u8, id, "holders") or std.mem.eql(u8, id, "open_" ++ "device")) {
+            if (i != device_init_args[0] and i != device_init_args[1]) return "names holders or open_device other than as the device's init's last two arguments";
         }
     }
-    // Then the calls, once nothing above is found.
-    for (toks, 0..) |t, i| {
-        if (t.tag != .identifier) continue;
-        const id = try identName(a, tokenText(text, t));
-        // `cli` only as `ediabasd.cli.run(`: no alias of it or of `run`, no other member.
-        if (std.mem.eql(u8, id, "cli")) {
-            const as_run = i >= 2 and i + 3 < toks.len and toks[i - 1].tag == .period and toks[i - 2].tag == .identifier and
-                std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "ediabasd") and toks[i + 1].tag == .period and
-                toks[i + 2].tag == .identifier and std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "run") and toks[i + 3].tag == .l_paren;
-            if (!as_run) return "names cli other than to call ediabasd.cli.run";
-            // The call's last argument: the tokens after its last top-level comma.
-            var depth: usize = 0;
-            var last_comma: usize = i + 3;
-            var j = i + 4;
-            const close = while (j < toks.len) : (j += 1) {
-                switch (toks[j].tag) {
-                    .l_paren, .l_brace, .l_bracket => depth += 1,
-                    .r_paren => if (depth == 0) break j else {
-                        depth -= 1;
-                    },
-                    .r_brace, .r_bracket => depth -|= 1,
-                    .comma => if (depth == 0) {
-                        last_comma = j;
-                    },
-                    else => {},
-                }
-            } else return "has a call this test cannot read";
-            var arg = toks[last_comma + 1 .. close];
-            if (arg.len > 0 and arg[arg.len - 1].tag == .comma) arg = arg[0 .. arg.len - 1];
-            if (arg.len != 3 or arg[0].tag != .period or arg[1].tag != .l_brace or arg[2].tag != .r_brace) return "gives cli.run a setup other than .{}";
-            runs += 1;
-        }
-    }
-    if (runs < 1) return "has no ediabasd.cli.run call this test knows";
+    if (cable_fn_decls != 1) return "has no one deviceCable function this test knows";
+    if (device_types != 1 or device_inits != 1) return "makes the device other than in the one way this test knows";
     return null;
 }
 
+fn named_usize(list: []const usize, x: usize) bool {
+    for (list) |v| if (v == x) return true;
+    return false;
+}
+
 test "main.zig names nothing of link, interp, dev or testing" {
-    // And gives the command line no cable: its one cli.run call passes the default setup, and
-    // nothing in it can name the front, a cable, the setup or a dev key. Then the same rules on
-    // mutations of main.zig, each of which must be caught for the reason it gives.
+    // And gives the command line the device's cable and no other: its cli.run call passes
+    // `.{ .cable = deviceCable }`, which makes one Device with libkline's device open, the
+    // holder check, a latch and the gate (plan 5, task 15), and nothing in it can name the front,
+    // the setup's other fields or a dev key. Then the same rules on mutations of main.zig, each
+    // of which must be caught for the reason it gives.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1386,23 +1816,50 @@ test "main.zig names nothing of link, interp, dev or testing" {
     }
     const name = "inter" ++ "p";
     const head = "const ediabasd = @import(\"ediabasd\");";
-    const call = "&stderr.interface, .{});";
+    const call = "&stderr.interface, .{ .cable = deviceCable });";
+    const init_call = "device.holders, device.open_" ++ "device);";
+    const names_why = "names the front, its options, the setup, a dev key or a Device's fields";
+    const sets_why = "sets a front option, a setup field or a Device's field";
+    const setup_why = "gives cli.run a setup other than .{ .cable = deviceCable }";
+    const cable_why = "names cable other than in the setup, as .cable() or as device.Cable";
     const Mutation = struct { from: []const u8 = head, to: []const u8, why: []const u8 };
     for ([_]Mutation{
-        // A setup other than the default, however spelled (task 11).
-        .{ .from = call, .to = "&stderr.interface, .{ .cable = undefined });", .why = "sets a front option or a setup field" },
-        .{ .from = call, .to = "&stderr.interface, .{ .dev_keys = &.{\"x\"} });", .why = "sets a front option or a setup field" },
-        .{ .from = call, .to = "&stderr.interface, .{ .origin_prefix = \"x\" });", .why = "sets a front option or a setup field" },
-        .{ .from = call, .to = "&stderr.interface, s);", .why = "gives cli.run a setup other than .{}" },
-        .{ .from = call, .to = "&stderr.interface, .{} ++ .{});", .why = "gives cli.run a setup other than .{}" },
+        // A setup other than the device's, however spelled (tasks 11, 15).
+        .{ .from = call, .to = "&stderr.interface, .{});", .why = setup_why },
+        .{ .from = call, .to = "&stderr.interface, .{ .cable = undefined });", .why = setup_why },
+        .{ .from = call, .to = "&stderr.interface, .{ .cable = deviceCable, .dev_keys = &.{\"x\"} });", .why = setup_why },
+        .{ .from = call, .to = "&stderr.interface, .{ .cable = otherCable });", .why = setup_why },
+        .{ .from = call, .to = "&stderr.interface, .{ .cable = deviceCable } ++ .{});", .why = setup_why },
+        .{ .from = call, .to = "&stderr.interface, .{ .origin_prefix = deviceCable });", .why = setup_why },
+        .{ .from = call, .to = "&stderr.interface, s);", .why = setup_why },
         .{ .from = "return ediabasd.cli.run(", .to = "const r = ediabasd.cli.run; return r(", .why = "names cli other than to call ediabasd.cli.run" },
         .{ .from = "return ediabasd.cli.run(", .to = "const c = ediabasd.cli; return c.run(", .why = "names cli other than to call ediabasd.cli.run" },
         .{ .from = "return ediabasd.cli.run(", .to = "return ediabasd.cli.answer(", .why = "names cli other than to call ediabasd.cli.run" },
         .{ .from = "return ediabasd.cli.run(", .to = "return run(", .why = "has no ediabasd.cli.run call this test knows" },
-        .{ .to = head ++ " const S = ediabasd.cli.Setup;", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.cableFn; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.CableFn; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = config.loadWith(x); }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " const S = ediabasd.cli.Setup;", .why = "names cli other than to call ediabasd.cli.run" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Setup; }", .why = names_why },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.cableFn; }", .why = names_why },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.CableFn; }", .why = names_why },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = config.loadWith(x); }", .why = names_why },
+        // The device: made once, in the one way; its open and holder check only as init's last two
+        // arguments; the cable function named only in its declaration and the setup (task 15).
+        .{ .to = head ++ " fn g() void { _ = deviceCable; }", .why = "names deviceCable other than in its declaration and the setup" },
+        .{ .to = head ++ " const o = device.open_" ++ "device;", .why = "names holders or open_device other than as the device's init's last two arguments" },
+        .{ .to = head ++ " const h = device.holders;", .why = "names holders or open_device other than as the device's init's last two arguments" },
+        .{ .from = init_call, .to = "device.holders, other);", .why = "names holders or open_device other than as the device's init's last two arguments" },
+        .{ .from = init_call, .to = "device.open_" ++ "device, device.holders);", .why = "names holders or open_device other than as the device's init's last two arguments" },
+        .{ .to = head ++ " const D = device.Device;", .why = "names Device other than in arena.create(device.Device)" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = device.resolvePort(x); }", .why = "names a member of device.zig other than Cable, Device, holders or open_device" },
+        .{ .to = head ++ " fn g(d: anytype) void { d.open_fn = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn g(d: anytype) void { d.latch = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn g(d: anytype) void { _ = d.holders_fn; }", .why = names_why },
+        .{ .to = head ++ " fn g(d: anytype) void { _ = d.find; }", .why = names_why },
+        .{ .to = head ++ " fn g(d: anytype) void { _ = d.opener; }", .why = names_why },
+        .{ .to = head ++ " fn g(d: anytype) void { _ = d.openFn; }", .why = names_why },
+        .{ .to = head ++ " fn g(d: anytype) void { _ = d.cable; }", .why = cable_why },
+        .{ .to = head ++ " fn g(d: anytype) void { _ = d.cable(1); }", .why = cable_why },
+        .{ .to = head ++ " const C = ediabasd.service.cable.Cable;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
+        .{ .to = head ++ " fn g() type { return Cable; }", .why = cable_why },
         // Imports and members of the engine module.
         .{ .to = head ++ " const t = @import(\"testing/cable_rig.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
         .{ .to = head ++ " const t = @import(\"Link/live.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
@@ -1412,10 +1869,9 @@ test "main.zig names nothing of link, interp, dev or testing" {
         .{ .to = head ++ " const t = ediabasd.Dev.listing;", .why = "names ediabasd.link, .interp, .dev or .testing" },
         .{ .to = head ++ " const t = @field(ediabasd, \"link\");", .why = "has an import these tests cannot follow" },
         .{ .to = head ++ " const t = @field(ediabasd, \"testing\");", .why = "has an import these tests cannot follow" },
-        .{ .to = head ++ " const C = ediabasd.service.cable.Cable;", .why = "names an ediabasd member other than cli or config" },
-        .{ .to = head ++ " const F = ediabasd.front.Front;", .why = "names an ediabasd member other than cli or config" },
-        .{ .to = head ++ " const S = ediabasd.stdio;", .why = "names an ediabasd member other than cli or config" },
-        .{ .to = head ++ " const S = ediabasd.shared_log;", .why = "names an ediabasd member other than cli or config" },
+        .{ .to = head ++ " const F = ediabasd.front.Front;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
+        .{ .to = head ++ " const S = ediabasd.stdio;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
+        .{ .to = head ++ " const S = ediabasd.shared_log;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
         // Builtins: an allow-list (task 10 re-review, N2), each refused one by its own mutation.
         .{ .to = head ++ " fn g(o: anytype, c: anytype) void { @field(o, \"ca\" ++ \"ble\") = c; }", .why = "uses a builtin other than @import, @as or @intCast" },
         .{ .to = head ++ " fn g(x: anytype) void { _ = @call(.auto, x, .{}); }", .why = "uses a builtin other than @import, @as or @intCast" },
@@ -1428,23 +1884,23 @@ test "main.zig names nothing of link, interp, dev or testing" {
         .{ .to = head ++ " fn g(x: u32) f32 { return @bitCast(x); }", .why = "uses a builtin other than @import, @as or @intCast" },
         .{ .to = head ++ " fn g(x: anytype) void { _ = @TypeOf(x); }", .why = "uses a builtin other than @import, @as or @intCast" },
         // Names (case-blind), `meta` among them (std.meta.fields reaches a field by name).
-        .{ .to = head ++ " fn g(T: type) void { _ = std.meta.fields(T); }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(f: anytype, e: anytype) void { f.jobs.engine = e; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(f: anytype, e: anytype) void { f.Jobs.* = e; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Opener; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Options; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Front.init; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        // Front options and setup fields set by name, in an init or an assignment.
-        .{ .to = head ++ " fn f(o: anytype) void { o.runner = undefined; }", .why = "sets a front option or a setup field" },
-        .{ .to = head ++ " fn f(o: anytype) void { o.gate = undefined; }", .why = "sets a front option or a setup field" },
-        .{ .to = head ++ " fn f(o: anytype) void { o.source = undefined; }", .why = "sets a front option or a setup field" },
-        .{ .to = head ++ " fn f(o: anytype) void { o.clock = undefined; }", .why = "sets a front option or a setup field" },
-        .{ .to = head ++ " fn f(o: anytype) void { o.engine_clock = undefined; }", .why = "sets a front option or a setup field" },
-        .{ .to = head ++ " fn f(o: anytype) void { o.Cable = undefined; }", .why = "sets a front option or a setup field" },
+        .{ .to = head ++ " fn g(T: type) void { _ = std.meta.fields(T); }", .why = names_why },
+        .{ .to = head ++ " fn g(f: anytype, e: anytype) void { f.jobs.engine = e; }", .why = names_why },
+        .{ .to = head ++ " fn g(f: anytype, e: anytype) void { f.Jobs.* = e; }", .why = names_why },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Opener; }", .why = names_why },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Options; }", .why = names_why },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.Front.init; }", .why = names_why },
+        // Front options, setup fields and a Device's fields set by name.
+        .{ .to = head ++ " fn f(o: anytype) void { o.runner = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn f(o: anytype) void { o.gate = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn f(o: anytype) void { o.source = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn f(o: anytype) void { o.clock = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn f(o: anytype) void { o.engine_clock = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn f(o: anytype) void { o.Cable = undefined; }", .why = sets_why },
+        .{ .to = head ++ " fn f(o: anytype) void { o.cable = undefined; }", .why = sets_why },
         // Fix round 1 (S4): the plain names, and @field of a folder on a value that is no module.
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.cable; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.dev_keys; }", .why = "names the front, its options, a cable, the setup or a dev key" },
-        .{ .to = head ++ " fn g(x: anytype) void { _ = x.origin_prefix; }", .why = "names the front, its options, a cable, the setup or a dev key" },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.dev_keys; }", .why = names_why },
+        .{ .to = head ++ " fn g(x: anytype) void { _ = x.origin_prefix; }", .why = names_why },
         .{ .to = head ++ " fn g(x: anytype) void { _ = @field(x, \"dev\"); }", .why = "names link, interp, dev or testing by @field" },
         // Fix round 1 (S3, M3): no file but through the engine module, no other module, and
         // `ediabasd` is the engine module.
@@ -1571,6 +2027,10 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     if (try hookBreaks(a, f, toks, mask)) |why| return why;
     const is_cli = std.mem.eql(u8, f.path, "cli.zig");
     const is_front = std.mem.eql(u8, f.path, "front.zig");
+    // Task 15: the device opener builds the installed binary's one Cable and Opener, and
+    // main.zig hands it to the command line as `.cable = deviceCable` (`mainBreaks` reads how).
+    const is_device = std.mem.eql(u8, f.path, device_file);
+    const is_main = std.mem.eql(u8, f.path, "main.zig");
     // An Opener is built by its `openFn` and `closeFn`, a Cable by its `holdersFn` (cable.zig:
     // no default for either); `opener` is passed on by the link and the engine files only.
     const builds = [_][]const u8{ "openFn", "closeFn", "holdersFn" };
@@ -1587,8 +2047,8 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
         if (names_front and t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@TypeOf")) return "unwraps a type in a file that names Front";
         if (t.tag == .period and i + 2 < toks.len and toks[i + 1].tag == .identifier and toks[i + 2].tag == .equal) {
             const n = try identName(a, tokenText(f.text, toks[i + 1]));
-            for (builds) |b| if (std.ascii.eqlIgnoreCase(n, b)) return "builds a Cable or an Opener";
-            if (!is_front and !is_cli and std.ascii.eqlIgnoreCase(n, "cable")) return "passes a cable on";
+            if (!is_device) for (builds) |b| if (std.ascii.eqlIgnoreCase(n, b)) return "builds a Cable or an Opener";
+            if (!is_front and !is_cli and !is_main and std.ascii.eqlIgnoreCase(n, "cable")) return "passes a cable on";
             if (!passes_opener and std.ascii.eqlIgnoreCase(n, "opener")) return "passes an opener on";
         }
         if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@field")) {
@@ -1702,9 +2162,10 @@ const cli_builtins = [_][]const u8{ "@import", "@errorName", "@as" };
 /// uses none of `cli_refused_builtins`; names no `jobs`, `Options`, `opener` or `meta`; names
 /// `Front` only in `const Front = front_mod.Front;`, as `Front.init(` and as `*Front`;
 /// `cable_mod` only in its import and as the type `cable_mod.Cable;`. The one cable is made in
-/// one declaration, `const cable = if (setup.cable) |make| (try make(...)) orelse return
-/// exit_config_error else null;`, and handed to the front by its two `Front.init` calls, each
-/// whose options are `.{ .cable = cable }`; `setup.cable` is otherwise only compared with null.
+/// one declaration, `const cable = (try setup.cable(...)) orelse return exit_config_error;`
+/// (task 15: the setup's cable function has no default), and handed to the front by its two
+/// `Front.init` calls, each whose options are `.{ .cable = cable }`; `setup.cable` is named
+/// nowhere else.
 fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const f: Source = .{ .path = "cli.zig", .text = text, .decoded = text };
     const toks = try tokensOf(a, text);
@@ -1714,8 +2175,8 @@ fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     for (imports.modules) |m| if (!std.mem.eql(u8, m.name, "std")) return "imports a module other than std";
     const Tag = std.zig.Token.Tag;
     const P = struct { tag: Tag, name: ?[]const u8 = null };
-    const decl_head = [_]P{ .{ .tag = .keyword_const }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .equal }, .{ .tag = .keyword_if }, .{ .tag = .l_paren }, .{ .tag = .identifier, .name = "setup" }, .{ .tag = .period }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .r_paren }, .{ .tag = .pipe }, .{ .tag = .identifier, .name = "make" }, .{ .tag = .pipe }, .{ .tag = .l_paren }, .{ .tag = .keyword_try }, .{ .tag = .identifier, .name = "make" }, .{ .tag = .l_paren } };
-    const decl_tail = [_]P{ .{ .tag = .r_paren }, .{ .tag = .keyword_orelse }, .{ .tag = .keyword_return }, .{ .tag = .identifier, .name = "exit_config_error" }, .{ .tag = .keyword_else }, .{ .tag = .identifier, .name = "null" }, .{ .tag = .semicolon } };
+    const decl_head = [_]P{ .{ .tag = .keyword_const }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .equal }, .{ .tag = .l_paren }, .{ .tag = .keyword_try }, .{ .tag = .identifier, .name = "setup" }, .{ .tag = .period }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .l_paren } };
+    const decl_tail = [_]P{ .{ .tag = .r_paren }, .{ .tag = .keyword_orelse }, .{ .tag = .keyword_return }, .{ .tag = .identifier, .name = "exit_config_error" }, .{ .tag = .semicolon } };
     const options = [_]P{ .{ .tag = .period }, .{ .tag = .l_brace }, .{ .tag = .period }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .equal }, .{ .tag = .identifier, .name = "cable" }, .{ .tag = .r_brace } };
     const front_decl = [_]P{ .{ .tag = .keyword_const }, .{ .tag = .identifier, .name = "Front" }, .{ .tag = .equal }, .{ .tag = .identifier, .name = "front_mod" }, .{ .tag = .period }, .{ .tag = .identifier, .name = "Front" }, .{ .tag = .semicolon } };
     const Match = struct {
@@ -1746,7 +2207,7 @@ fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
             break .{ .start = i + 4, .end = j };
         }
     } else .{ .start = 0, .end = 0 };
-    // Tokens a pattern below has read: `cable`, `setup.cable`, `make` and `Front` there are allowed.
+    // Tokens a pattern below has read: `cable`, `setup.cable` and `Front` there are allowed.
     const read = try a.alloc(bool, toks.len);
     @memset(read, false);
     var decls: usize = 0;
@@ -1792,17 +2253,10 @@ fn cliBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
             if (!imported and !as_type) return "names service/cable.zig other than for the Cable type";
             if (as_type) read[i + 2] = true;
         } else if (std.ascii.eqlIgnoreCase(id, "cable")) {
-            // `setup.cable` compared with null (the usage text, and D1's usage error).
-            const compared = i >= 2 and toks[i - 1].tag == .period and toks[i - 2].tag == .identifier and
-                std.mem.eql(u8, try identName(a, tokenText(text, toks[i - 2])), "setup") and i + 2 < toks.len and
-                (toks[i + 1].tag == .bang_equal or toks[i + 1].tag == .equal_equal) and toks[i + 2].tag == .identifier and
-                std.mem.eql(u8, try identName(a, tokenText(text, toks[i + 2])), "null");
-            // The field of Setup, declared in the struct: `cable: ?CableFn = null,` (no
-            // parameter, field or label of that name elsewhere: fix round 1, M1).
+            // The field of Setup, declared in the struct: `cable: CableFn,` (no parameter, field
+            // or label of that name elsewhere: fix round 1, M1).
             const field = i + 1 < toks.len and toks[i + 1].tag == .colon and i > setup_span.start and i < setup_span.end;
-            if (!compared and !field) return "names cable other than where its one cable is made and handed to the front";
-        } else if (std.mem.eql(u8, id, "make")) {
-            return "calls the setup's cable function other than in its one declaration";
+            if (!field) return "names cable other than where its one cable is made and handed to the front";
         }
     }
     if (decls != 1) return "makes its cable other than in the one declaration this test knows";
@@ -1823,19 +2277,19 @@ test "cli.zig makes no cable and hands the front only the one its setup's functi
         return error.TestUnexpectedResult;
     }
     const head = "const Front = front_mod.Front;";
-    const decl = "const cable = if (setup.cable) |make| (try make(io, gpa, arena, cfg, err)) orelse return exit_config_error else null;";
+    const decl = "const cable = (try setup.cable(io, gpa, arena, cfg, err)) orelse return exit_config_error;";
     const serve_init = "try origin(arena, setup, \"stdio\"), .{ .cable = cable });";
     const Mutation = struct { from: []const u8 = head, to: []const u8, why: []const u8 };
     for ([_]Mutation{
         .{ .from = serve_init, .to = "try origin(arena, setup, \"stdio\"), .{ .cable = cable, .gate = undefined });", .why = "gives Front.init options other than .{ .cable = cable }" },
         .{ .from = serve_init, .to = "try origin(arena, setup, \"stdio\"), .{ .cable = other });", .why = "gives Front.init options other than .{ .cable = cable }" },
         .{ .from = serve_init, .to = "try origin(arena, setup, \"stdio\"), o);", .why = "gives Front.init options other than .{ .cable = cable }" },
-        .{ .from = decl, .to = "const cable = if (setup.cable) |make| (try make(io, gpa, arena, cfg, err)) orelse return exit_config_error else made;", .why = "makes its cable other than in the one declaration this test knows" },
-        .{ .from = decl, .to = decl ++ " const again = if (setup.cable) |make| (try make(io, gpa, arena, cfg, err)) orelse return exit_config_error else null;", .why = "names cable other than where its one cable is made and handed to the front" },
-        .{ .from = decl, .to = decl ++ " const c2 = setup.cable.?;", .why = "names cable other than where its one cable is made and handed to the front" },
-        .{ .from = decl, .to = decl ++ " if (setup.cable) |m| _ = try m(io, gpa, arena, cfg, err);", .why = "names cable other than where its one cable is made and handed to the front" },
+        .{ .from = decl, .to = "const cable = (try setup.cable(io, gpa, arena, cfg, err)) orelse made;", .why = "makes its cable other than in the one declaration this test knows" },
+        .{ .from = decl, .to = "const cable = (try setup.cable(io, gpa, arena, cfg, err)) orelse return exit_config_error orelse x;", .why = "makes its cable other than in the one declaration this test knows" },
+        .{ .from = decl, .to = decl ++ " const again = (try setup.cable(io, gpa, arena, cfg, err)) orelse return exit_config_error;", .why = "names cable other than where its one cable is made and handed to the front" },
+        .{ .from = decl, .to = decl ++ " const c2 = setup.cable;", .why = "names cable other than where its one cable is made and handed to the front" },
+        .{ .from = decl, .to = decl ++ " _ = try setup.cable(io, gpa, arena, cfg, err);", .why = "names cable other than where its one cable is made and handed to the front" },
         .{ .from = decl, .to = decl ++ " const c3 = cable;", .why = "names cable other than where its one cable is made and handed to the front" },
-        .{ .from = decl, .to = decl ++ " _ = try make(io, gpa, arena, cfg, err);", .why = "calls the setup's cable function other than in its one declaration" },
         .{ .to = head ++ " pub fn g(x: anytype) !void { _ = try Front.init(x, x, x, x, \"x\", .{ .cable = cable }); }", .why = "has other than the two Front.init calls this test knows" },
         .{ .to = head ++ " pub const F = Front;", .why = "names Front other than to call Front.init or as *Front" },
         .{ .to = head ++ " pub fn g() void { _ = cable_mod.Cable{}; }", .why = "names service/cable.zig other than for the Cable type" },
@@ -1945,7 +2399,7 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
     const seen = try installedClosure(a, files, &found);
     try std.testing.expectEqual(0, found);
     // The closure holds what the installed front is built from, the job service with it.
-    for ([_][]const u8{ "cli.zig", "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig", "shared_log.zig", "service/service.zig", "service/engine_runner.zig", "service/cable.zig", "link/live.zig", "inter" ++ "p/engine.zig" }) |p| {
+    for ([_][]const u8{ "cli.zig", "front.zig", "stdio.zig", "health.zig", "config.zig", "describe.zig", "latch.zig", "shared_log.zig", "service/service.zig", "service/engine_runner.zig", "service/cable.zig", "service/device.zig", "link/live.zig", "inter" ++ "p/engine.zig" }) |p| {
         if (!seen.contains(p)) std.debug.print("the closure lacks {s}\n", .{p});
         try std.testing.expect(seen.contains(p));
     }
@@ -2744,7 +3198,7 @@ const service_interp_files = [_][]const u8{ "inter" ++ "p/clock.zig", "inter" ++
 /// cable has no other waiver: it is scanned as a plain file. Rule (d) keeps every other scanned
 /// file from importing one of them, and the closure test keeps the installed front from
 /// reaching them.
-const engine_files = [_][]const u8{ "service/cable.zig", "service/engine_runner.zig" };
+const engine_files = [_][]const u8{ "service/cable.zig", "service/engine_runner.zig", "service/device.zig" };
 const engine_runner_files = [_][]const u8{"service/engine_runner.zig"};
 const engine_interp_files = [_][]const u8{
     "inter" ++ "p/engine.zig",        "inter" ++ "p/clock.zig",   "inter" ++ "p/container.zig", "inter" ++ "p/iface.zig",
@@ -2764,7 +3218,10 @@ const front_service_files = [_][]const u8{"front.zig"};
 /// The test helpers each front file's tests run on (fix round 1, S6: per file, what it needs).
 const front_test_helpers = [_]struct { file: []const u8, helper: []const u8 }{
     .{ .file = "front.zig", .helper = "testing/scripted_runner.zig" },
+    // Task 15: every front is given a cable; the fronts whose requests reach none get this one.
+    .{ .file = "front.zig", .helper = "testing/cable_rig.zig" },
     .{ .file = "cli.zig", .helper = "testing/scripted_runner.zig" },
+    .{ .file = "cli.zig", .helper = "testing/cable_rig.zig" },
     .{ .file = "stdio.zig", .helper = "testing/scripted_runner.zig" },
     .{ .file = "stdio.zig", .helper = "testing/cable_rig.zig" },
 };
@@ -2981,8 +3438,9 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
 }
 
 test "R-nointerp: no source file outside the interpreter, the dev runner and the test helpers reaches the interpreter" {
-    // The installed ediabasd (main.zig, front.zig and the files they import) runs no job until
-    // the job-service plan: this holds that by a test, not by lazy compilation alone. A file is
+    // The installed ediabasd (main.zig, front.zig and the files they import) reaches the
+    // interpreter only through the job service's files (since plan 5, task 15 it runs jobs on
+    // the device): this holds that by a test, not by lazy compilation alone. A file is
     // scanned unless it is in interp/, dev/ or testing/, or is root.zig; the helpers on
     // testing_allowed are scanned too, as the installed files import them. The link files on
     // link_names_interp, and the helpers on link_test_helpers that they import, are scanned with
@@ -3140,7 +3598,9 @@ test "R-nointerp: the engine runner's waiver and no more (plan 5, task 9)" {
         .{ .path = "stdio.zig", .code = "const e = @import(\"service/engine_runner.zig\");", .why = "imports the engine runner" },
         .{ .path = "stdio.zig", .code = "const c = @import(\"service/cable.zig\");", .why = "imports the engine runner" },
         .{ .path = "stdio.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
-        .{ .path = "front.zig", .code = "const c = @import(\"testing/cable_rig.zig\");", .why = "imports a test helper that is not on the list" },
+        // Task 15: front.zig's and cli.zig's tests give their fronts the cable no request opens.
+        .{ .path = "front.zig", .code = "const c = @import(\"testing/cable_rig.zig\");", .why = null },
+        .{ .path = "front.zig", .code = "const c = @import(\"testing/re" ++ "play.zig\");", .why = "imports a test helper that is not on the list" },
         .{ .path = "front.zig", .code = "const c = @import(\"testing/best_asm.zig\");", .why = "imports a test helper that is not on the list" },
         .{ .path = "front.zig", .code = "const t = @import(\"testing/link_cases.zig\");", .why = "imports a test helper that is not on the list" },
         .{ .path = "health.zig", .code = "const c = @import(\"testing/cable_rig.zig\");", .why = "imports a test helper that is not on the list" },
@@ -3284,10 +3744,18 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "service/new.zig", .code = "const c = @import(\"../" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
         .{ .path = "sgbd.zig", .code = "const s = @import(\"testing/scripted_runner.zig\");", .why = "imports a test helper that is not on the list" },
         // The command line imports service/cable.zig and no other engine or service file, and of
-        // the test helpers only the scripted runner (task 11).
+        // the test helpers only the scripted runner (task 11) and the cable no request opens
+        // (task 15).
         .{ .path = "cli.zig", .code = "const e = @import(\"service/engine_runner.zig\");", .why = "imports the engine runner" },
         .{ .path = "cli.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
-        .{ .path = "cli.zig", .code = "const t = @import(\"testing/cable_rig.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "cli.zig", .code = "const t = @import(\"testing/link_cases.zig\");", .why = "imports a test helper that is not on the list" },
+        // Task 15: the device opener takes the link's Opener from live.zig, as the cable does, and
+        // nothing else of the link or the interpreter; nothing imports it by path.
+        .{ .path = "service/device.zig", .code = "const o = @import(\"../link/obd.zig\");", .why = "imports a link file that names the interpreter" },
+        .{ .path = "service/device.zig", .code = "const k = @import(\"../" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
+        .{ .path = "service/device.zig", .code = "const t = @import(\"../testing/cable_rig.zig\");", .why = "imports a test helper that is not on the list" },
+        .{ .path = "main.zig", .code = "const d = @import(\"service/device.zig\");", .why = "imports the engine runner" },
+        .{ .path = "health.zig", .code = "const d = @import(\"service/device.zig\");", .why = "imports the engine runner" },
         .{ .path = "cli.zig", .code = "const r = @import(\"dev/re" ++ "play_cable.zig\");", .why = "imports the dev runner" },
         .{ .path = "health.zig", .code = "const c = @import(\"service/cable.zig\");", .why = "imports the engine runner" },
         .{ .path = "main.zig", .code = "const c = @import(\"service/cable.zig\");", .why = "imports the engine runner" },
@@ -3315,6 +3783,10 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
     }
     // None breaks a rule: the standard library's testing, a device path, the helpers on the list.
     for ([_]Case{
+        // Task 15: the command line's tests give their fronts the cable no request opens; the
+        // device opener takes the link's Opener from live.zig, as the cable does.
+        .{ .path = "cli.zig", .code = "const t = @import(\"testing/cable_rig.zig\");" },
+        .{ .path = "service/device.zig", .code = "const l = @import(\"../link/live.zig\"); const c = @import(\"cable.zig\"); const h = @import(\"../health.zig\");" },
         .{ .path = "front.zig", .code = "const std = @import(\"std\");\nconst testing = std.testing; _ = @import(\"std\").testing;" },
         .{ .path = "config.zig", .code = "const p = \"/dev/cu.usbserial-X\"; _ = x.device; _ = y.devices;" },
         .{ .path = "sgbd.zig", .code = "const e = @import(\"testing/ecu.zig\"); const b = @import(\"testing/sgbd_builder.zig\");" },
