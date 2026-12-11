@@ -25,7 +25,10 @@
  * did to the line and what it sent.
  *   node dev/telegrams.ts timing ~/m2/b/*.jsonl
  *
- * timing's last column is the gap from the last receive before a send to that send. A file whose
+ * timing's tenth column is the gap from the last receive before a send to that send. The last two
+ * read the recorder's diagnostics (device recordings from 2026-12-11; "-" in older ones): from the
+ * file's first send to the first read() that returned bytes, and the queue counts its first
+ * receive recorded (unsent at its start; unread and unsent when it ran out of time). A file whose
  * sessions cannot be read is an error on stderr, and exit 1 (the other rows still print): an event
  * before its first open or after a close, a send or recv whose hex is not whole bytes, an op with
  * a space, a line that is not an event, or a file that cannot be read.
@@ -79,7 +82,7 @@ function compare(tracePath: string, recordingPaths: string[], at: number | null)
 const ms = (s: Stats) => (s.n === 0 ? "-" : `${s.minMs.toFixed(1)} / ${s.medianMs.toFixed(1)} / ${s.maxMs.toFixed(1)}`);
 
 function timingTable(paths: string[]): number {
-  console.log(["recording", "latency", "echoes", "echo ms min/median/max", "replies", "reply ms min/median/max", "short reads", "empty receives", "refused", "gap ms min/median/max"].join("\t"));
+  console.log(["recording", "latency", "echoes", "echo ms min/median/max", "replies", "reply ms min/median/max", "short reads", "empty receives", "refused", "gap ms min/median/max", "first read ms", "first receive's queues"].join("\t"));
   let code = 0;
   for (const p of paths) {
     let row: (string | number)[];
@@ -87,7 +90,8 @@ function timingTable(paths: string[]): number {
       const text = readFileSync(p, "utf8");
       const r = parseRecording(text);
       const t = timing(r.exchanges);
-      row = [basename(p), r.latency ?? "-", t.echo.n, ms(t.echo), t.reply.n, ms(t.reply), r.shortReads, r.emptyReceives, r.refused, ms(gapStats(parseSessions(text)))];
+      const first = r.first;
+      row = [basename(p), r.latency ?? "-", t.echo.n, ms(t.echo), t.reply.n, ms(t.reply), r.shortReads, r.emptyReceives, r.refused, ms(gapStats(parseSessions(text))), first.readUs === null ? "-" : (first.readUs / 1000).toFixed(1), first.queues ?? "-"];
     } catch (e) {
       // A file that cannot be read whole is an error, never a row of dashes.
       console.error(`telegrams: ${p}: ${e instanceof Error ? e.message : String(e)}`);

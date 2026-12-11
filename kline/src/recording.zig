@@ -4,7 +4,8 @@
 //!
 //! Ops and their fields: open {path, latency?, v?}, line {baud, bits, parity}, dtr {on},
 //! rts {on}, break {on}, dsr {on}, concept {params}, interbyte {ms}, send {hex, concept?},
-//! sendfail {written, reason}, recv {hex, want, timeout_ms, tel_end_ms, start_us, reason?}, purge,
+//! sendfail {written, reason}, recv {hex, want, timeout_ms, tel_end_ms, start_us, reason?, and
+//! the diagnostics below: reads?, reads_dropped?, outq_start?, inq_end?, outq_end?}, purge,
 //! refused {hex, what, reason, concept?}, close. Every receive is a recv: want is the length asked
 //! for, start_us when it began (t_us is when it returned). A recv with a reason is a receive that
 //! failed, with the bytes that did arrive, perhaps none: a short read, an echo that never came, or
@@ -19,6 +20,31 @@
 //! or is cancelled part-way is followed by a sendfail: written is how many of its bytes the port
 //! accepted, reason io, cancelled or timeout. Versions 1 and 2 have neither; their send was
 //! written after the bytes went out, and a send that failed was not recorded.
+//!
+//! Diagnostics (2026-12-11, still version 3): a device session's recv may carry fields that say
+//! how the bytes reached the host, for telling apart why an echo came late
+//! (docs/spikes/2026-12-11-late-first-echo.md). They are observations only: written only by a
+//! device session with a recording (a replay, or a session not recording, asks nothing), never
+//! a call, never compared, and ignored by `load` and by replay. Times are µs on the t_us clock.
+//! - reads [[t_us, n], ...]: each read() of the receive that returned bytes, when it returned and
+//!   how many it returned, in order; their n add up to the bytes recorded. A receive of N bytes
+//!   has at most N, and only the first 64 are listed: reads_dropped (absent when 0) counts the
+//!   rest. Empty for a receive that got nothing.
+//! - outq_start: on the first receive after a device send, the bytes the tty still held unsent
+//!   (TIOCOUTQ) when that receive began, about as the send's write returned. A baseline: the
+//!   write does not wait for the line, so a few bytes here are normal.
+//! - inq_end, outq_end: on a receive that ran out of time (reason timeout, with no bytes or
+//!   short), the bytes the tty held received but unread (FIONREAD) and held unsent (TIOCOUTQ)
+//!   as it ended. inq_end above 0 means poll did not report bytes that were there. outq_end
+//!   above 0 after an echo wait means the request had not left the tty 120 ms after its send.
+//!   A short receive gets them as well as an empty one: EdiabasLib's drain always ends short in
+//!   a timeout, and it is where late bytes land, so its end is as telling as the echo wait's.
+//!   A receive that succeeded, failed for another reason, or was cancelled has neither.
+//! A query the tty refuses (not every driver has TIOCOUTQ) is written as null, and the receive
+//! goes on as it would have. TIOCOUTQ counts the tty's queue only: bytes the driver has passed
+//! on to a USB transfer, or the chip still holds, are not in it. The version stays 3: no op is
+//! new, no field changes meaning, and a reader that ignores unknown fields, as this one does,
+//! reads these recordings as before.
 
 const std = @import("std");
 const libc = @import("sys/libc.zig");
@@ -520,4 +546,26 @@ test "a line cut off mid-object is BadRecording" {
     var buf: [256]u8 = undefined;
     const p = try writeTestFile(&buf, tmp.path, "cut.jsonl", "{\"t_us\":0,\"op\":\"send\",\"hex\":\"82");
     try std.testing.expectError(error.BadRecording, load(std.testing.allocator, p));
+}
+
+test "a recv's diagnostic fields are ignored: it loads as the same recv without them" {
+    var tmp = try @import("testing/pty.zig").TmpDir.create();
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+    const p = try writeTestFile(&buf, tmp.path, "diag.jsonl",
+        \\{"t_us":0,"op":"open","path":"/dev/x","latency":"1ms","v":3}
+        \\{"t_us":9,"op":"recv","hex":"","want":6,"timeout_ms":120,"tel_end_ms":30,"start_us":2,"reason":"timeout","reads":[],"outq_start":6,"inq_end":0,"outq_end":null}
+        \\{"t_us":19,"op":"recv","hex":"82F1","want":4,"timeout_ms":120,"tel_end_ms":30,"start_us":10,"reason":"timeout","reads":[[12,1],[13,1]],"reads_dropped":0,"inq_end":null,"outq_end":0}
+        \\
+    );
+    var r = try load(std.testing.allocator, p);
+    defer r.deinit();
+    try std.testing.expectEqual(@as(u32, 3), r.version);
+    try std.testing.expectEqual(@as(usize, 3), r.events.len);
+    const e = r.events[1];
+    try std.testing.expectEqual(Op.recv, e.op);
+    try std.testing.expectEqual(@as(usize, 0), e.bytes.len);
+    try std.testing.expect(e.want.? == 6 and e.timeout_ms.? == 120 and e.tel_end_ms.? == 30);
+    try std.testing.expectEqualStrings("timeout", e.reason.?);
+    try std.testing.expectEqualSlices(u8, &.{ 0x82, 0xF1 }, r.events[2].bytes);
 }

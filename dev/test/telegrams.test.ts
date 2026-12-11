@@ -685,13 +685,49 @@ describe("telegrams.ts recordings and timing", () => {
     expect(log.at(-1)).toBe("2 sessions ended without their close on both sides: both recordings are incomplete.");
   });
 
+  it("a recv's diagnostics (reads, reads_dropped, outq_start, inq_end, outq_end) are not compared: runs that differ only there are the same", () => {
+    const withDiag = (reads: number[][], q: number | null) =>
+      session().map((e) => (e.op === "recv" ? { ...e, reads, reads_dropped: reads.length, outq_start: q, inq_end: q, outq_end: null } : e));
+    const a = input("a.jsonl", withDiag([[1500, 6]], 6));
+    const b = input("b.jsonl", withDiag([[300, 3], [1500, 3]], 0));
+    expect(main(["recordings", a, "--with", b, "--labels", "net,zig"])).toBe(0);
+    expect(log.at(-1)).toBe("All 8 calls are the same, and so is everything they returned.");
+    log.length = 0;
+    expect(main(["recordings", a, "--with", input("plain.jsonl", session())])).toBe(0);
+    log.length = 0;
+    // Any other field a recv carries is still compared.
+    const future = input("future.jsonl", session().map((e) => (e.op === "recv" ? { ...e, future: 1 } : e)));
+    expect(main(["recordings", a, "--with", future])).toBe(1);
+    expect(log[1]).toBe("The calls differ at session 0, call 6:");
+  });
+
+  it("timing's last two columns: the first exchange's first read, and the queues its first receive saw", () => {
+    const head = session().slice(0, 7);
+    const late = input("late.jsonl", [
+      ...head,
+      { t_us: 120300, op: "recv", hex: "", want: 6, timeout_ms: 120, tel_end_ms: 30, start_us: 400, reason: "timeout", reads: [], outq_start: 6, inq_end: 0, outq_end: null },
+      { t_us: 264000, op: "recv", hex: "8212F11A809F82F1125A80", want: 2048, timeout_ms: 120, tel_end_ms: 30, start_us: 120400, reason: "timeout", reads: [[234000, 6], [234050, 5]], inq_end: 0, outq_end: 0 },
+      { t_us: 264100, op: "close" },
+    ]);
+    const onTime = input("ontime.jsonl", session().map((e) => (e.op === "recv" && e.want === 6 ? { ...e, reads: [[1300, 6]], outq_start: 0 } : e.op === "recv" ? { ...e, reads: [[25000, 5]] } : e)));
+    const old = input("old.jsonl", session());
+    expect(main(["timing", late, onTime, old])).toBe(0);
+    const rows = log.map((l) => l.split("\t"));
+    expect(rows[0]).toHaveLength(12);
+    expect(rows[0]!.slice(10)).toEqual(["first read ms", "first receive's queues"]);
+    // The send at 100 µs, the first read() with bytes at 234000.
+    expect(rows[1]!.slice(10)).toEqual(["233.9", "unsent 6 at start; unread 0, unsent ? at end"]);
+    expect(rows[2]!.slice(10)).toEqual(["1.2", "unsent 0 at start"]);
+    expect(rows[3]!.slice(10)).toEqual(["-", "-"]);
+  });
+
   it("timing has a tenth column, the gap from a reply to the next send; a file parseSessions refuses is an error, not '-'", () => {
     const s = session();
     const gap = input("gap.jsonl", [...s.slice(0, -1), { t_us: 47100, op: "send", hex: "8212F11A809F" }, s[s.length - 1]!]);
     const single = input("single.jsonl", session());
     expect(main(["timing", gap, single, input("cut.jsonl", session().slice(0, -1))])).toBe(0);
     expect(log).toHaveLength(4);
-    expect(log[0]!.split("\t")).toHaveLength(10);
+    expect(log[0]!.split("\t")).toHaveLength(12);
     expect(log[0]!.split("\t")[9]).toBe("gap ms min/median/max");
     expect(log[1]!.split("\t")[9]).toBe("22.0 / 22.0 / 22.0");
     expect(log[2]!.split("\t")[9]).toBe("-");

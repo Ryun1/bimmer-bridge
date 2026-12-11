@@ -303,6 +303,50 @@ fn labelFor(asked_ms: u8, set_ok: bool, reported_ms: ?u8) []const u8 {
     };
 }
 
+/// What a recorded device receive notes for diagnosis (recording.zig, "Diagnostics").
+const Diag = struct {
+    /// A query that was made: its count, or null when the tty refused it.
+    const Asked = struct { value: ?u32 };
+    /// The longest text render gives: every read at its longest, and the queue fields.
+    const max_text = port_mod.ReadTrace.max_reads * 44 + 160;
+
+    /// Whether the reads were noted (a recorded device session): only then is "reads" written.
+    traced: bool = false,
+    trace: port_mod.ReadTrace = .{},
+    outq_start: ?Asked = null,
+    inq_end: ?Asked = null,
+    outq_end: ?Asked = null,
+
+    /// The fields, each starting with a comma, into out; times in µs from start_ns (the
+    /// recording's t_us 0). Nothing at all when out is too small, never half a field.
+    fn render(self: *const Diag, out: []u8, start_ns: u64) []const u8 {
+        var n: usize = 0;
+        if (self.traced) {
+            n += put(out[n..], ",\"reads\":[", .{}) orelse return "";
+            for (self.trace.reads(), 0..) |r, i| {
+                const t_us = (r.ns -| start_ns) / std.time.ns_per_us;
+                n += put(out[n..], "{s}[{d},{d}]", .{ if (i == 0) "" else ",", t_us, r.n }) orelse return "";
+            }
+            n += put(out[n..], "]", .{}) orelse return "";
+            if (self.trace.dropped > 0) n += put(out[n..], ",\"reads_dropped\":{d}", .{self.trace.dropped}) orelse return "";
+        }
+        inline for (.{ "outq_start", "inq_end", "outq_end" }) |name| {
+            if (@field(self, name)) |q| {
+                n += (if (q.value) |v|
+                    put(out[n..], ",\"" ++ name ++ "\":{d}", .{v})
+                else
+                    put(out[n..], ",\"" ++ name ++ "\":null", .{})) orelse return "";
+            }
+        }
+        return out[0..n];
+    }
+
+    fn put(out: []u8, comptime fmt: []const u8, args: anytype) ?usize {
+        const t = std.fmt.bufPrint(out, fmt, args) catch return null;
+        return t.len;
+    }
+};
+
 pub const Session = struct {
     alloc: std.mem.Allocator,
     device: union(enum) { port: Port, replay: Replay },
@@ -326,6 +370,9 @@ pub const Session = struct {
     /// The sent log's caps; only tests lower them.
     max_frames: usize = max_sent_frames,
     max_bytes: usize = max_sent_bytes,
+    /// A device send has written its bytes since the last receive: the next receive, when
+    /// recorded, notes the tty's output queue at its start (outq_start).
+    sent_since_receive: bool = false,
 
     /// Opens the cable (FTDI 0403:6001 only) with its lock, exclusive access and the latency
     /// asked for (1 or 16 ms; the caller checks the value).
@@ -614,6 +661,7 @@ pub const Session = struct {
                 }
                 var written: usize = 0;
                 const res = self.writePaced(p, bytes, &written);
+                self.sent_since_receive = res == .ok;
                 if (res != .ok) {
                     entry.status = if (res == .cancelled) .cancelled else .failed;
                     if (self.rec) |*w| {
@@ -697,30 +745,52 @@ pub const Session = struct {
     /// it started (start_us; t_us is when it returned). One that fails records the bytes that
     /// did arrive, none included, with the reason: a short read, a receive that got nothing
     /// (an echo that never came), or EdiabasLib's drain that always ends in a timeout.
+    ///
+    /// A device session that is recording also notes, for the recording only (recording.zig,
+    /// "Diagnostics"): each read() that returned bytes (reads), the tty's output queue at the
+    /// start of the first receive after a send (outq_start), and its input and output queues
+    /// when a receive runs out of time (inq_end, outq_end). Not recording, or on a replay, none
+    /// of this is asked: the receive makes exactly the system calls it made before. A query
+    /// that fails is recorded as null and changes nothing else.
     pub fn receive(self: *Session, buf: []u8, timeout_ms: u32, tel_end_ms: u32) Reason {
         if (self.cancelled.load(.acquire)) return self.done(.cancelled);
         const start_ns = libc.monotonicNs();
         var got: usize = buf.len;
         var res: Reason = .ok;
+        const after_send = self.sent_since_receive;
+        self.sent_since_receive = false;
+        var diag: Diag = .{};
         switch (self.device) {
             .replay => |*r| {
                 res = r.receive(buf, timeout_ms, tel_end_ms, &got);
                 if (res == .replay_mismatch) return self.done(res);
             },
-            .port => |*p| p.receiveCancellable(buf, timeout_ms, tel_end_ms, &self.cancelled, &got) catch |e| {
-                res = reasonOf(e);
+            .port => |*p| {
+                const observe = if (self.rec) |w| !w.failed else false;
+                if (observe and after_send) diag.outq_start = .{ .value = p.outputQueued() };
+                p.receiveTraced(buf, timeout_ms, tel_end_ms, &self.cancelled, &got, if (observe) &diag.trace else null) catch |e| {
+                    res = reasonOf(e);
+                };
+                if (observe) {
+                    diag.traced = true;
+                    if (res == .timeout) {
+                        diag.inq_end = .{ .value = p.inputQueued() };
+                        diag.outq_end = .{ .value = p.outputQueued() };
+                    }
+                }
             },
         }
         if (self.rec) |*w| {
             const start_us = (start_ns -| w.start_ns) / std.time.ns_per_us;
-            var extra: [160]u8 = undefined;
+            var extra: [Diag.max_text + 256]u8 = undefined;
             const asked = std.fmt.bufPrint(&extra, ",\"want\":{d},\"timeout_ms\":{d},\"tel_end_ms\":{d},\"start_us\":{d}", .{ buf.len, timeout_ms, tel_end_ms, start_us }) catch "";
-            if (res == .ok) {
-                w.bytesEvent(.recv, buf, asked);
-            } else {
-                const with_reason = std.fmt.bufPrint(extra[asked.len..], ",\"reason\":\"{s}\"", .{@tagName(res)}) catch "";
-                w.bytesEvent(.recv, buf[0..got], extra[0 .. asked.len + with_reason.len]);
+            var n = asked.len;
+            if (res != .ok) {
+                const with_reason = std.fmt.bufPrint(extra[n..], ",\"reason\":\"{s}\"", .{@tagName(res)}) catch "";
+                n += with_reason.len;
             }
+            n += diag.render(extra[n..], w.start_ns).len;
+            w.bytesEvent(.recv, if (res == .ok) buf else buf[0..got], extra[0..n]);
         }
         return self.done(res);
     }
@@ -2175,4 +2245,378 @@ test "a Port's write is called only from writePaced, and from the CLI's loopback
     try portWrites(@embedFile("cli.zig"), &found);
     try testing.expectEqual(@as(usize, 1), found.items.len);
     try testing.expectEqualStrings("loopback", found.items[0]);
+}
+
+// ---------------------------------------------------------------- recorder diagnostics
+
+/// The recording's recv events, parsed as JSON objects, in order.
+fn recvObjects(a: std.mem.Allocator, path: [:0]const u8) ![]std.json.ObjectMap {
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY });
+    if (fd < 0) return error.Io;
+    defer _ = std.c.close(fd);
+    var text: std.ArrayList(u8) = .empty;
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = std.c.read(fd, &chunk, chunk.len);
+        if (n < 0) return error.Io;
+        if (n == 0) break;
+        try text.appendSlice(a, chunk[0..@intCast(n)]);
+    }
+    var out: std.ArrayList(std.json.ObjectMap) = .empty;
+    var it = std.mem.splitScalar(u8, text.items, '\n');
+    while (it.next()) |l| {
+        if (std.mem.indexOf(u8, l, "\"op\":\"recv\"") == null) continue;
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, a, l, .{});
+        if (v != .object) return error.NotAnObject;
+        try out.append(a, v.object);
+    }
+    return out.items;
+}
+
+fn intField(o: std.json.ObjectMap, key: []const u8) !i64 {
+    const v = o.get(key) orelse return error.MissingField;
+    if (v != .integer) return error.NotAnInteger;
+    return v.integer;
+}
+
+/// The recv's reads, checked: each [t_us, n] with n > 0, in time order, within the receive
+/// (start_us to t_us). Returns the bytes they add up to and how many there are.
+fn checkReads(o: std.json.ObjectMap) !struct { bytes: i64, count: usize } {
+    const v = o.get("reads") orelse return error.MissingField;
+    if (v != .array) return error.NotAnArray;
+    var last = try intField(o, "start_us");
+    const end = try intField(o, "t_us");
+    var sum: i64 = 0;
+    for (v.array.items) |r| {
+        if (r != .array or r.array.items.len != 2) return error.NotAPair;
+        const t = r.array.items[0];
+        const n = r.array.items[1];
+        if (t != .integer or n != .integer) return error.NotAnInteger;
+        try testing.expect(n.integer > 0);
+        try testing.expect(t.integer >= last and t.integer <= end);
+        last = t.integer;
+        sum += n.integer;
+    }
+    return .{ .bytes = sum, .count = v.array.items.len };
+}
+
+fn isNullField(o: std.json.ObjectMap, key: []const u8) bool {
+    const v = o.get(key) orelse return false;
+    return v == .null;
+}
+
+const LateBytes = struct {
+    fn run(fd: c_int, delay_ms: u64, bytes: []const u8) void {
+        libc.sleepNs(delay_ms * std.time.ns_per_ms);
+        _ = std.c.write(fd, bytes.ptr, bytes.len);
+    }
+};
+
+test "a device recording's recv lists each read() with when it returned and how many bytes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        _ = std.c.write(pty.master, "\x82\xF1", 2);
+        const th = try std.Thread.spawn(.{}, LateBytes.run, .{ pty.master, 30, "\x12\x5A" });
+        defer th.join();
+        var buf: [4]u8 = undefined;
+        try testing.expectEqual(Reason.ok, s.receive(&buf, 5000, 2000));
+        try testing.expectEqualSlices(u8, "\x82\xF1\x12\x5A", &buf);
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    const recvs = try recvObjects(arena.allocator(), path);
+    try testing.expectEqual(@as(usize, 1), recvs.len);
+    const reads = try checkReads(recvs[0]);
+    try testing.expectEqual(@as(i64, 4), reads.bytes);
+    // Two bytes were there at the start, two came 30 ms later: two reads, one only if this
+    // thread was held up that long before its first read.
+    try testing.expect(reads.count >= 1 and reads.count <= 4);
+    // A receive that succeeded records no queue counts; one with no send before it, no outq_start.
+    for ([_][]const u8{ "inq_end", "outq_end", "outq_start", "reads_dropped" }) |k| try testing.expect(recvs[0].get(k) == null);
+}
+
+test "a receive that runs out of time records what the tty could still read and had not sent" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        var buf: [4]u8 = undefined;
+        // Nothing comes (an echo that never came)...
+        try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+        // ... and a short one (a drain that always ends in a timeout).
+        _ = std.c.write(pty.master, "\x82\xF1", 2);
+        try testing.expectEqual(Reason.timeout, s.receive(&buf, 2000, 20));
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    const recvs = try recvObjects(arena.allocator(), path);
+    try testing.expectEqual(@as(usize, 2), recvs.len);
+    try testing.expectEqual(@as(usize, 0), (try checkReads(recvs[0])).count);
+    try testing.expectEqual(@as(i64, 2), (try checkReads(recvs[1])).bytes);
+    for (recvs) |o| {
+        // On a pty nothing is left unread when poll reports nothing, and nothing waits to go.
+        try testing.expectEqual(@as(i64, 0), try intField(o, "inq_end"));
+        try testing.expectEqual(@as(i64, 0), try intField(o, "outq_end"));
+        try testing.expect(o.get("outq_start") == null);
+    }
+}
+
+test "the first receive after a send records the tty's unsent bytes at its start; later ones do not" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+        try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+        try testing.expectEqual(Reason.ok, s.send(&ident));
+        var buf: [4]u8 = undefined;
+        try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+        try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    const recvs = try recvObjects(arena.allocator(), path);
+    try testing.expectEqual(@as(usize, 2), recvs.len);
+    const q = try intField(recvs[0], "outq_start");
+    try testing.expect(q >= 0 and q <= ident.len);
+    try testing.expect(recvs[1].get("outq_start") == null);
+}
+
+test "a queue query that fails leaves the receive as it was and records null" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    port_mod.test_hooks.fail_queries = true;
+    defer port_mod.test_hooks.fail_queries = false;
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+        try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+        try testing.expectEqual(Reason.ok, s.send(&ident));
+        var buf: [4]u8 = undefined;
+        try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+        _ = std.c.write(pty.master, "\x82\xF1\x12\x5A", 4);
+        try testing.expectEqual(Reason.ok, s.receive(&buf, 2000, 30));
+        try testing.expectEqualSlices(u8, "\x82\xF1\x12\x5A", &buf);
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    const recvs = try recvObjects(arena.allocator(), path);
+    try testing.expectEqual(@as(usize, 2), recvs.len);
+    for ([_][]const u8{ "outq_start", "inq_end", "outq_end" }) |k| try testing.expect(isNullField(recvs[0], k));
+    try testing.expectEqualStrings("timeout", recvs[0].get("reason").?.string);
+    try testing.expectEqual(@as(usize, 0), (try checkReads(recvs[0])).count);
+    try testing.expectEqual(@as(i64, 4), (try checkReads(recvs[1])).bytes);
+    try testing.expect(recvs[1].get("inq_end") == null and recvs[1].get("reason") == null);
+}
+
+/// A send, a receive that gets nothing, and one that gets its bytes, on a pty session.
+fn diagCalls(s: *Session, pty: *Pty) !void {
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    try testing.expectEqual(Reason.ok, s.send(&ident));
+    var sent: [6]u8 = undefined;
+    _ = readMaster(pty.master, &sent, 500);
+    var buf: [4]u8 = undefined;
+    try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+    _ = std.c.write(pty.master, "\x82\xF1\x12\x5A", 4);
+    try testing.expectEqual(Reason.ok, s.receive(&buf, 2000, 30));
+}
+
+test "a session that is not recording asks the tty nothing more" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    const before = port_mod.test_hooks.queries.load(.monotonic);
+    {
+        const s = try openPty(&pty, &lock, null);
+        defer s.close();
+        try diagCalls(s, &pty);
+    }
+    try testing.expectEqual(before, port_mod.test_hooks.queries.load(.monotonic));
+    // The same calls, recorded, do: outq_start, then inq_end and outq_end at the timeout.
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        try diagCalls(s, &pty);
+    }
+    try testing.expectEqual(before + 3, port_mod.test_hooks.queries.load(.monotonic));
+}
+
+/// A recording's text with each line's t_us and start_us taken out.
+fn withoutTimes(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        var skipped = false;
+        inline for (.{ "\"t_us\":", ",\"start_us\":" }) |key| {
+            if (!skipped and std.mem.startsWith(u8, text[i..], key)) {
+                i += key.len;
+                while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+                if (key[0] == '"' and i < text.len and text[i] == ',') i += 1;
+                skipped = true;
+            }
+        }
+        if (!skipped) {
+            try out.append(a, text[i]);
+            i += 1;
+        }
+    }
+    return out.items;
+}
+
+fn readWhole(a: std.mem.Allocator, path: [:0]const u8) ![]const u8 {
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY });
+    if (fd < 0) return error.Io;
+    defer _ = std.c.close(fd);
+    var text: std.ArrayList(u8) = .empty;
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = std.c.read(fd, &chunk, chunk.len);
+        if (n < 0) return error.Io;
+        if (n == 0) break;
+        try text.appendSlice(a, chunk[0..@intCast(n)]);
+    }
+    return text.items;
+}
+
+const plain_exchange =
+    \\{"t_us":0,"op":"open","path":"/dev/x","latency":"1ms","v":3}
+    \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+    \\{"t_us":2,"op":"line","baud":115200,"bits":8,"parity":"none"}
+    \\{"t_us":3,"op":"purge"}
+    \\{"t_us":4,"op":"send","hex":"8212F11A80A0","concept":271}
+    \\{"t_us":121000,"op":"recv","hex":"","want":6,"timeout_ms":120,"tel_end_ms":30,"start_us":5,"reason":"timeout"}
+    \\{"t_us":264000,"op":"recv","hex":"8212F11A80A082F1125A","want":2048,"timeout_ms":120,"tel_end_ms":30,"start_us":121001,"reason":"timeout"}
+    \\{"t_us":264100,"op":"close"}
+    \\
+;
+
+/// plain_exchange as this recorder writes it now: the same events with the diagnostic fields.
+const diag_exchange =
+    \\{"t_us":0,"op":"open","path":"/dev/x","latency":"1ms","v":3}
+    \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+    \\{"t_us":2,"op":"line","baud":115200,"bits":8,"parity":"none"}
+    \\{"t_us":3,"op":"purge"}
+    \\{"t_us":4,"op":"send","hex":"8212F11A80A0","concept":271}
+    \\{"t_us":121000,"op":"recv","hex":"","want":6,"timeout_ms":120,"tel_end_ms":30,"start_us":5,"reason":"timeout","reads":[],"outq_start":6,"inq_end":0,"outq_end":null}
+    \\{"t_us":264000,"op":"recv","hex":"8212F11A80A082F1125A","want":2048,"timeout_ms":120,"tel_end_ms":30,"start_us":121001,"reason":"timeout","reads":[[233900,6],[233950,4]],"reads_dropped":0,"inq_end":0,"outq_end":0}
+    \\{"t_us":264100,"op":"close"}
+    \\
+;
+
+/// The engine's calls for plain_exchange: an echo that never came, then the drain.
+fn lateEchoCalls(s: *Session, out: *[2]Reason, drained: *[2048]u8) !void {
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(.{ .baud = 115200, .data_bits = 8, .parity = .none }));
+    try testing.expectEqual(Reason.ok, s.purge());
+    try testing.expectEqual(Reason.ok, s.send(&ident_a0));
+    var echo: [6]u8 = undefined;
+    out[0] = s.receive(&echo, 120, 30);
+    out[1] = s.receive(drained, 120, 30);
+}
+
+test "a recording with the diagnostic fields replays as the same recording without them, and a recorded replay writes none" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    const plain = try writeFile(dir.path, "plain.jsonl", plain_exchange);
+    defer testing.allocator.free(plain);
+    const diag = try writeFile(dir.path, "diag.jsonl", diag_exchange);
+    defer testing.allocator.free(diag);
+    // The reader gives the same events for both.
+    {
+        var rp = try recording.load(testing.allocator, plain);
+        defer rp.deinit();
+        var rd = try recording.load(testing.allocator, diag);
+        defer rd.deinit();
+        try testing.expectEqual(rp.version, rd.version);
+        try testing.expectEqual(rp.events.len, rd.events.len);
+        for (rp.events, rd.events) |x, y| {
+            try testing.expectEqual(x.op, y.op);
+            try testing.expectEqualSlices(u8, x.bytes, y.bytes);
+            try testing.expect(x.want == y.want and x.timeout_ms == y.timeout_ms and x.tel_end_ms == y.tel_end_ms);
+            try testing.expect((x.reason == null) == (y.reason == null));
+        }
+    }
+    for ([_]bool{ true, false }) |strict| {
+        var recordings: [2][]const u8 = undefined;
+        var results: [2][2]Reason = undefined;
+        var drained: [2][2048]u8 = undefined;
+        for ([_][:0]const u8{ plain, diag }, 0..) |src, i| {
+            var rec = try TmpDir.create();
+            defer rec.cleanup();
+            {
+                const s = try Session.openReplayOpts(testing.allocator, src, .{ .strict = strict, .record_dir = rec.path });
+                defer s.close();
+                try lateEchoCalls(s, &results[i], &drained[i]);
+                try testing.expect(s.replayMismatch() == null);
+                try testing.expectEqual(@as(usize, 0), s.replayRemaining());
+            }
+            const path = (try onlyFile(rec.path)).?;
+            defer testing.allocator.free(path);
+            recordings[i] = try withoutTimes(a, try readWhole(a, path));
+        }
+        try testing.expectEqual(results[0], results[1]);
+        if (strict) {
+            try testing.expectEqual([2]Reason{ .timeout, .timeout }, results[0]);
+            try testing.expectEqualSlices(u8, drained[0][0..10], drained[1][0..10]);
+        }
+        try testing.expectEqualStrings(recordings[0], recordings[1]);
+        // A replay has no tty to ask: its recording carries none of the device's diagnostics.
+        for ([_][]const u8{ "reads", "inq_end", "outq_" }) |k| try testing.expect(std.mem.indexOf(u8, recordings[1], k) == null);
+    }
+}
+
+test "the diagnostic fields of a full trace fit their buffer, list max_reads reads and count the rest" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var d: Diag = .{ .traced = true, .outq_start = .{ .value = 6 }, .inq_end = .{ .value = null }, .outq_end = .{ .value = std.math.maxInt(u32) } };
+    const max_ns = std.math.maxInt(u64);
+    for (0..port_mod.ReadTrace.max_reads + 5) |_| d.trace.add(max_ns, std.math.maxInt(usize));
+    var buf: [Diag.max_text]u8 = undefined;
+    const text = d.render(&buf, 0);
+    try testing.expect(text.len > 0);
+    const json = try std.fmt.allocPrint(arena.allocator(), "{{\"op\":\"recv\"{s}}}", .{text});
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), json, .{});
+    try testing.expectEqual(@as(usize, port_mod.ReadTrace.max_reads), v.object.get("reads").?.array.items.len);
+    try testing.expectEqual(@as(i64, 5), v.object.get("reads_dropped").?.integer);
+    try testing.expectEqual(@as(i64, 6), v.object.get("outq_start").?.integer);
+    try testing.expect(v.object.get("inq_end").? == .null);
+    // Too small a buffer gives no field at all, never a cut one.
+    try testing.expectEqualStrings("", d.render(buf[0..40], 0));
 }
