@@ -170,7 +170,7 @@ environment overrides it), which sets `DOTNET_ROOT` itself
   `/logs/read`, or, when that gives none (always on native), the copy `vehicleOrder.file` names on the
   Mac; the source and the file's written time are printed with every use.
 - **Config keys of 0.14.0** (`config.local.json` on the Mac, read at start-up; full shapes in
-  [install.md](install.md#optional-keys-in-configlocaljson-0120-to-0140)): `preflight` (`"enforce"`,
+  [install.md](install.md#optional-keys-in-configlocaljson-0120-to-0150)): `preflight` (`"enforce"`,
   the default, or `"warn"`) and `preflightExceptions` (`[{ "job": "ECU:JOB", "reason" }]`) for the
   pre-flight; `trend.codes` (the watched-code columns of `ediabas_trend`); `moduleLabels` (the
   owner's label beside a module's ident in `ediabas_census`, never compared); `optionChecks`

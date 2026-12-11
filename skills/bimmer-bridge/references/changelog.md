@@ -4,7 +4,23 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
-- **Engine switch-over** (after 0.14.0; native backend only): the Mac server starts the Zig
+- **0.15.0** (update the Mac server **and the agent**: the agent's version is 0.15.0 and its
+  SGBD reader changed slightly, so run the Update line in the VM too, or `vm_health` warns the
+  versions differ; the policy, version 7, and the telegram rule are unchanged). **The native
+  backend is new and is the default:** the `ediabas_*` tools go to `ediabasd`, an engine on the
+  Mac with the cable plugged into the Mac, and `bridge_health`, `bridge_logs_list` and
+  `bridge_logs_read` take the place of the `vm_*` tools. **A VM setup must add `"backend": "vm"`
+  to `config.local.json`** (or `EDIABAS_BACKEND=vm`) before restarting, and updates with
+  `dev/update-mac.sh --no-engine`. On native a refused frame is `frame_refused` and latches
+  until the user runs `ediabasd unlatch`; the Mac checks every frame the engine sent
+  (`telegram_not_allowed`, `telegram_check_unavailable`); the engine runs only while it matches
+  `engine-pin.json`, which `dev/update-mac.sh` writes (`engine_unavailable` otherwise); the
+  engine's config needs `stateDir` (`config_error` names the line). `fa.trc` reads are fixed on
+  the VM backend, and `vehicleOrder.file` names a copy of it on the Mac (the only source on
+  native). `vm_logs_read` and `bridge_logs_read` fence the file's text. Known, cause open: the
+  first read after the cable is moved has twice answered IFH-0003 with the next read normal; the
+  error's advice now says so, and says to tell the user and not repeat the read unasked.
+  Coming from the .NET engine of a checkout after 0.14.0: the Mac server starts the Zig
   `ediabasd` in place of the .NET engine. The user runs `dev/update-mac.sh` (Zig 0.16.0), removes
   `dotnetRoot` and `describeEnginePath` from `config.local.json` and unsets `EDIABASD_DESCRIBE_PATH`
   (each is now a warning), removes an `ediabasdPath` / `EDIABASD_PATH` that names the .NET build

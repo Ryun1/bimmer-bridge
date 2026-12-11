@@ -1,6 +1,48 @@
-# What changed in 0.3.0 to 0.13.0
+# What changed in 0.3.0 to 0.14.0
 
 > Historical record: the release notes of earlier versions, moved from the README. For the current state, see the [README's Status](../../README.md#status).
+
+## What changed in 0.14.0
+
+Safety for the CAS reads, a pre-flight telegram check, and better reading of stored sessions.
+**Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
+Desktop and reopen; the Update line in the VM ([install.md "Updating"](../install.md#updating)).
+The agent's code is unchanged, but it embeds the job policy, which is now version 7: without
+the Update line `vm_health` warns that the policy versions differ and every `ediabas_*` call is
+refused (`policy_mismatch`). The telegram rule and the gate are unchanged. After the update, warm
+the pre-flight cache at the desk ([at-the-car.md](../at-the-car.md#before-going-to-the-car)).
+
+- **Policy version 7:** the CAS jobs whose code sends `$31` or `$30` (they would latch the gate:
+  `STATUS_WAKEUP_HISTORY`, `STATUS_KL15_ABSCHALTUNG`, `STATUS_CC_DATEN_ARG`,
+  `STATUS_FNDCOM_FUNKTION`, `STATUS_CAS_DIAGNOSE`), the CAS jobs that return key material
+  (`STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`, `STATUS_MECHANISCHER_SCHLUESSELCODE`,
+  `STATUS_TRANSPONDER_PAGE`, `STATUS_XTRSP_TEST_DATA`) and `NVE_65` `STATUS_PAIRING` are refused by
+  name. A refusal by `deny.ecuJob` says why (Mac-only `policy/deny-reasons.json`). The audit:
+  [safety.md](../safety.md#policy-version-7-the-cas-jobs-refused-and-why-0140).
+- **Pre-flight telegram check (Mac):** before any job is sent, the Mac reads its code from the
+  SGBD file and judges each request with a TypeScript port of the telegram rule; a job the gate
+  would refuse is not sent (`job_would_latch`). Cached in `<data dir>/preflight-cache.json`;
+  `dev/preflight-check.ts warm` fills it at the desk and `regression` checks it against every job
+  that has run. `preflight` / `preflightExceptions` in `config.local.json` are for a confirmed
+  false alarm ([safety.md](../safety.md#the-pre-flight-telegram-check-mac-0140)).
+- **New tools:** `ediabas_trend` (one row per stored read: dash miles, `Q SOC (Ah)`, SOC fit,
+  sleep cycles, IBS volts, new KGM wake-up rows, watched codes; hand-kept rows from
+  `trend-seed.json`; nothing sent) and `ediabas_census` (`IDENT` of every expected module on the
+  sweep's loop, stored and compared with the previous census; a sweep and a census never run at
+  once).
+- **Value meanings:** a numeric result prints the SGBD's own meaning beside it
+  (`KEY3=0 (= freigeschaltet; SGBD)`, or `(not in the SGBD's list)`), and ten or more numbered
+  results of one shape print as one table.
+- **Stored sessions:** KGM block 3 says when the buffer wrapped and that rows cannot be dated;
+  all-ones mileages print `no stamp`, and a stamp above the dash is labelled not on the dash
+  scale (`odometerOffsets` `km: 0` declares a dash-scale module); `ediabas_fault_text` tries the
+  other text table and sibling SGBDs before "no text"; a code whose list and detail disagree says
+  so.
+- **Vehicle order:** `optionChecks` in `config.local.json` makes `ediabas_module_check` say
+  whether each option is in `fa.trc`'s order ("not in the vehicle order" means not ordered, not
+  "not fitted").
+- **Config:** `preflight`, `preflightExceptions`, `trend`, `moduleLabels`, `optionChecks`
+  ([install.md](../install.md#optional-keys-in-configlocaljson-0120-to-0150)).
 
 ## What changed in 0.13.0
 
@@ -17,7 +59,7 @@ warns that the versions differ. The policy and the telegram rule are unchanged.
   session) and `ediabas_module_check` (the modules the car should have, from `expectedModules`
   and `fa.trc`, against the ones that answered). The last two send nothing to the car.
 - **Config:** `expectedModules` and `battery.sweepStopBelowVolts` in `config.local.json`
-  ([install.md](../install.md#optional-keys-in-configlocaljson-0120-to-0140)).
+  ([install.md](../install.md#optional-keys-in-configlocaljson-0120-to-0150)).
 - **Fault state from the module's own fields:** each fault says present now or stored (or still
   debouncing), whether its test conditions were met, and the warning lamp, read from the module's
   `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (the numbers differ between modules, so they are not

@@ -112,13 +112,101 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.14.0, job policy version 7, telegram rule version 2, twenty-one MCP tools on the VM backend, nineteen on native. The first session
+Version 0.15.0, job policy version 7, telegram rule version 2, twenty-one MCP tools on the VM backend, nineteen on native. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
-### Engine switch-over
+### What changed in 0.15.0
 
-The native backend now starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`) in place of
+The native backend: the bridge's own engine on the Mac, with the cable plugged into the Mac
+and no VM in the path. It is new in this release, it is the default, and it runs on the Zig
+`ediabasd`. The VM backend is still there and unchanged in what it does. The job policy
+(version 7) and the telegram rule (version 2) are unchanged, so no new `XGate32.dll` is needed.
+**Update the Mac server and the agent**, in this order:
+
+1. **A VM setup: add `"backend": "vm"` to `config.local.json` first** (or set
+   `EDIABAS_BACKEND=vm`). Without it the server starts on the native backend: the `vm_*` tools
+   are gone and the `ediabas_*` tools answer an error instead of reaching the VM. A setup that
+   names its agent with `EDIABAS_AGENT_URL` stays on the VM without the key.
+2. `dev/update-mac.sh` on the Mac. It now builds the native engine too and needs Zig 0.16.0
+   (`brew install zig`); a VM-only setup runs `dev/update-mac.sh --no-engine` and needs no Zig.
+3. The Update line in the VM ([install.md "Updating"](docs/install.md#updating)). The agent's
+   code changed a little (an SGBD file with no info section now reads as jobs without
+   descriptions instead of failing) and its version is 0.15.0, so without the Update line
+   `vm_health` warns that the versions differ.
+4. Quit Claude Desktop (Cmd+Q) and reopen it, then warm the pre-flight cache at the desk
+   ([at-the-car.md](docs/at-the-car.md#before-going-to-the-car)): a new version empties it.
+5. Skills: run `skills/install.sh` again and upload the new `.skill` files on claude.ai.
+
+To use the native backend, see [development.md](docs/development.md#the-native-backend): the
+engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `ecuPath` and
+`stateDir`), and the cable unticked in UTM so that the Mac has it.
+
+- **Native backend, the default.** With no `backend` key the `ediabas_*` tools go to
+  `ediabasd`, a child process of the Mac server that reads the SGBD files and drives the K+DCAN
+  cable itself. `"backend": "vm"` or `EDIABAS_BACKEND=vm` chooses the VM
+  ([tools.md](docs/tools.md), "Backends"). On native there are nineteen tools: the sixteen
+  `ediabas_*` tools and `bridge_health`, `bridge_logs_list` and `bridge_logs_read` in place of
+  the five `vm_*` tools. `bridge_health` is the first call of a session, as `vm_health` is on
+  the VM. The log tools read the engine's audit log, traces and recordings; a trace or a
+  recording starts with a note that it holds the VIN.
+- **The same telegram rule, enforced on the Mac.** The cable layer (`libkline`) has its own
+  frame gate built from `policy/telegrams.json`, and it sets only the line a concept asks for
+  (BMW-FAST and D-CAN 115200 8N1, KWP2000\* 9600 8E1). A refusal is `frame_refused`: it latches
+  the bridge until the owner runs `ediabasd unlatch`. The Mac server checks every frame the
+  engine says it sent against its own copy of the rule (`telegram_not_allowed`,
+  `telegram_check_unavailable`) and writes its own latch when the engine cannot (a stuck or
+  killed engine, Claude quitting mid-job). The engine opens no cable when its latch folder
+  cannot be written ([safety.md](docs/safety.md#native-engine)).
+- **The engine is a deliberate install.** `dev/update-mac.sh` builds `kline/` and `ediabasd/`
+  (their tests run first), writes `engine-pin.json` with the binary's SHA-256, then builds the
+  Mac server. The server starts the checkout's engine only while it matches the pin
+  (`engine_unavailable` otherwise), so any other `zig build` in `ediabasd/` stops the bridge
+  until `dev/update-mac.sh` runs again. New flags: `--no-pull`, `--no-engine`, `--engine-only`
+  ([install.md](docs/install.md#updating-the-mac-side)).
+- **Engine config.** `stateDir` is required: without it the native car tools answer
+  `config_error` naming the line to add. Group files: one saved as `.prg` is refused, and the
+  per-ECU policy applies to the variant a group resolves to.
+- **`ediabas_describe` and `ediabas_find_jobs` on native** read the SGBD file through the
+  engine: `ediabas_describe` shows what each job sends and the file's tables, and
+  `ediabas_find_jobs` searches arguments and results.
+- **Vehicle order.** On the VM backend the Mac's read of `fa.trc` always failed, so
+  `ediabas_sweep`, `ediabas_census` and `ediabas_module_check` used only the `always` modules
+  and the option checks said there was no `fa.trc`; that is fixed. New key `vehicleOrder`
+  (`{ "file": "~/car/fa.trc" }`): a copy of the order on the Mac, used after the VM's own on
+  the VM backend and the only source on native
+  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
+- **Log reads are fenced.** `vm_logs_read` and `bridge_logs_read` put a file's text between an
+  opening line and `[end of file text <tag>]`, with a new tag on each call.
+- **Errors.** New on native: `engine_unavailable`, `frame_refused`, `cable_unsupported`,
+  `cable_permission`, `needs_car`, `variant_changed`. On both backends an answer that cannot be
+  read is `ediabas_request_lost`, `ediabas_read_faults` sends no detail request after a request
+  that failed, and the tools that send a job are no longer marked idempotent
+  ([tools.md](docs/tools.md#errors)).
+- **The watch server.** `vm-watch/` is a second MCP server with only the five `vm_*` tools, for
+  looking into the VM while the bridge runs on native. It is built and registered on its own
+  ([install.md](docs/install.md#4-register-the-mcp-server)); `dev/update-mac.sh` does not build
+  it.
+- **Licence:** GPL-3.0-only (it was MIT).
+- **At the car.** The Zig engine first read the car on 2026-12-11 (trip E): two `IDENT`s that
+  are the .NET engine's call for call, twenty reads whose sends and results are the .NET
+  engine's, and a fault read through the MCP server
+  ([m3-results.md, part 7](docs/native/m3-results.md#part-7-trip-e)). **Known, cause open:**
+  twice (2026-12-04 and 2026-12-11) the first read after the cable was moved answered IFH-0003,
+  its echo late and the module's answer good; the read after it was normal
+  ([the investigation](docs/spikes/2026-12-11-late-first-echo.md)). The error's advice now says
+  so: check the cable switch, the ignition and the cable's seating, the first read after the
+  cable is plugged in can fail this way with everything in order, and Claude tells you and does
+  not repeat the read unasked. Nothing about the engine's timing changed. A cable recording now
+  also notes when each read returned and the tty's queue counts, to find the cause the next
+  time it happens. What was merged after that trip's build (the line settings check, the Mac's
+  latch, the pin, the Mac's second check) has not yet been at the car; the next trip's plan is
+  [2026-12-11-trip-f.md](docs/superpowers/plans/2026-12-11-trip-f.md).
+- **Linux.** The engine builds and its suites run on Linux (XDG paths, `systemd-inhibit`, a
+  udev rule for the cable); no cable has been run on a Linux machine yet.
+
+**Coming from the .NET engine** (a checkout of `main` between 0.14.0 and this release):
+the native backend now starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`) in place of
 the .NET engine. To move over: run `dev/update-mac.sh` (it builds the engine and the Mac server;
 it needs Zig 0.16.0), remove `dotnetRoot` and `describeEnginePath` from `config.local.json` and
 unset `EDIABASD_DESCRIBE_PATH` if it is set (each is now a start-up warning). If `ediabasdPath`
@@ -173,7 +261,7 @@ the pre-flight cache at the desk ([at-the-car.md](docs/at-the-car.md#before-goin
   whether each option is in `fa.trc`'s order ("not in the vehicle order" means not ordered, not
   "not fitted").
 - **Config:** `preflight`, `preflightExceptions`, `trend`, `moduleLabels`, `optionChecks`
-  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0140)).
+  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
 
 ### What changed in 0.13.0
 
@@ -190,7 +278,7 @@ warns that the versions differ. The policy and the telegram rule are unchanged.
   session) and `ediabas_module_check` (the modules the car should have, from `expectedModules`
   and `fa.trc`, against the ones that answered). The last two send nothing to the car.
 - **Config:** `expectedModules` and `battery.sweepStopBelowVolts` in `config.local.json`
-  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0140)).
+  ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
 - **Fault state from the module's own fields:** each fault says present now or stored (or still
   debouncing), whether its test conditions were met, and the warning lamp, read from the module's
   `F_VORHANDEN`/`F_READY`/`F_WARNUNG` texts (the numbers differ between modules, so they are not
@@ -203,24 +291,7 @@ warns that the versions differ. The policy and the telegram rule are unchanged.
 - **`KGM_60` block 3** names the row with the highest relative time.
 - Skill: `playbooks/wake-cause.md`, the read to run straight after a wake.
 
-### What changed in 0.12.0
-
-Open-faults tooling, from the 2026-12-01 read. **Deploy the Mac server and the agent together**
-(`ediabas_find_jobs` needs agent 0.12.0 for argument and result search): `dev/update-mac.sh` on the
-Mac, then quit Claude Desktop and reopen; the Update line in the VM
-([install.md "Updating"](docs/install.md#updating)). The policy and the telegram rule are unchanged.
-
-- **New tools:** `ediabas_fault_text` (fault and info texts from the SGBD files), `ediabas_find_jobs`
-  (keyword search over job names, arguments and results), `ediabas_changes` (this car session
-  against the one before), `ediabas_session_report` (a session as markdown, saved on request) and
-  `ediabas_watch` (one allowed status job every 1 to 10 s for at most 45 s, changes only).
-- **Config keys** in `config.local.json`: `odometerOffsets`, `battery`, `expectedSilent`,
-  `pinNotes`, `capturesDir`; `EDIABAS_DATA_DIR` moves the data directory.
-- **Mileage** prints the dash scale first with the module's own scale beside it. **Battery guard:**
-  a WARNING on reads below `battery.warnBelowVolts`.
-- **`vm_health`:** version warnings name the older side; pin notes; a notice of approvals added
-  or removed. `update.ps1` lists the pins it kept.
-- The 0.11.0 notes and earlier are in [docs/history/changes.md](docs/history/changes.md#what-changed-in-0110).
+The 0.12.0 notes and earlier are in [docs/history/changes.md](docs/history/changes.md#what-changed-in-0120).
 
 Evals run 2026-11-23 against the Phase 6 fixtures: 03 passes; 01 and 06 fail with the skill because Claude takes names from the skill's references instead of `ediabas_list_ecus`/`ediabas_describe` (rubric vs skill: owner to decide). See [docs/history/evals-2026-11-23.md](docs/history/evals-2026-11-23.md).
 
