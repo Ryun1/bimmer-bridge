@@ -164,7 +164,7 @@ public sealed class ReplayBuildTests : IDisposable
     public void A_replay_build_with_no_XDG_STATE_HOME_or_the_default_one_is_a_config_error_and_touches_no_state_file()
     {
         // The default state folder exists and holds a latch: unlatch must not clear it, and no
-        // command may read the config or write anything.
+        // command may write anything (the config is read, nothing else).
         var defaultState = Path.Combine(Home, ".local", "state");
         Directory.CreateDirectory(Path.Combine(defaultState, NativeConfig.AppDir));
         var latch = Path.Combine(defaultState, NativeConfig.AppDir, "latch.json");
@@ -275,9 +275,53 @@ public sealed class ReplayBuildTests : IDisposable
     }
 
     [Fact]
+    public void A_stateDir_that_is_the_default_folder_is_refused_and_its_own_stateDir_needs_no_XDG_STATE_HOME()
+    {
+        var defaultFolder = Path.Combine(Home, ".local", "state", NativeConfig.AppDir);
+        var source = Recording("a.jsonl");
+        var before = Snapshot(_dir);
+        var (exit, output, err) = Run("health", "--config", Config(ReplayKey(source) + ", \"stateDir\": " + JsonSerializer.Serialize(defaultFolder)));
+        Assert.Equal(78, exit);
+        Assert.Equal(Ok, output);
+        Assert.Equal("ediabasd: " + Replay.StateRequired + Environment.NewLine, err);
+        Assert.False(Directory.Exists(Path.Combine(Home, ".local")));
+
+        // Its own stateDir, and no XDG_STATE_HOME: it starts, there.
+        var own = Path.Combine(_dir, "own");
+        var env = Env();
+        env.Remove("XDG_STATE_HOME");
+        var (ownExit, ownOutput, ownErr) = Run(env, "", "health", "--config", Config(ReplayKey(source) + ", \"stateDir\": " + JsonSerializer.Serialize(own)));
+        Assert.True(ownExit == 0, ownErr);
+        var health = JsonNode.Parse(ownOutput)!;
+        Assert.Equal(own, health["stateDir"]!.GetValue<string>());
+        Assert.Equal("config", health["stateDirFrom"]!.GetValue<string>());
+        Assert.True(File.Exists(Path.Combine(own, Replay.Marker)));
+    }
+
+    [Fact]
+    public void Unlatch_with_a_stateDir_that_is_not_its_own_is_refused_and_latch_json_stays()
+    {
+        const string latchText = "{\"what\": \"send\"}";
+        var source = Recording("a.jsonl");
+        // The default folder under HOME, and another engine's folder (no marker), each holding a latch.
+        foreach (var folder in new[] { Path.Combine(Home, ".local", "state", NativeConfig.AppDir), Path.Combine(_dir, "other-engine") })
+        {
+            Directory.CreateDirectory(folder);
+            var latch = Path.Combine(folder, "latch.json");
+            File.WriteAllText(latch, latchText);
+            var (exit, output, err) = Run("unlatch", "--config", Config(ReplayKey(source) + ", \"stateDir\": " + JsonSerializer.Serialize(folder)));
+            Assert.Equal(78, exit);
+            Assert.Equal(Ok, output);
+            Assert.StartsWith("ediabasd: config: this is a replay build; ", err);
+            Assert.Equal(latchText, File.ReadAllText(latch));
+            Assert.False(File.Exists(Path.Combine(folder, Replay.Marker)));
+        }
+    }
+
+    [Fact]
     public void The_default_state_folder_with_a_marker_planted_is_still_refused_as_the_default()
     {
-        // OwnStateFolder runs before ClaimStateDir: a marker in the owner's folder takes nothing.
+        // OwnStateDir runs before ClaimStateDir: a marker in the owner's folder takes nothing.
         var defaultFolder = Path.Combine(Home, ".local", "state", NativeConfig.AppDir);
         Directory.CreateDirectory(defaultFolder);
         File.WriteAllText(Path.Combine(defaultFolder, Replay.Marker), "");

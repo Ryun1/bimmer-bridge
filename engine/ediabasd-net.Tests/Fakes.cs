@@ -80,11 +80,15 @@ public sealed class FakeCable : ILiveCable
     public Action<KlineRefusal?>? OnRefused { get; set; }
     public int CancelCount { get; private set; }
     public bool Disposed { get; private set; }
+    public IReadOnlyList<KlineSentFrame> Sent { get; set; } = [];
+    public bool SentComplete { get; set; } = true;
+    public int Opens { get; set; }
 
-    /// What KlineTransport does at its first refusal: latch, then call OnRefused.
-    public void Refuse(KlineRefusal? refusal)
+    /// What KlineTransport does at its first refusal (a gate refusal, or a send libkline could
+    /// not log or record): latch, then call OnRefused.
+    public void Refuse(KlineRefusal? refusal, KlineReason reason = KlineReason.GateRefused)
     {
-        Reason = KlineReason.GateRefused;
+        Reason = reason;
         Refusal = refusal;
         OnRefused?.Invoke(refusal);
     }
@@ -92,7 +96,7 @@ public sealed class FakeCable : ILiveCable
     /// What KlineTransport.ClearReason does: forgets the reason unless latched.
     public void ClearReason()
     {
-        if (Reason != KlineReason.GateRefused) Reason = KlineReason.Ok;
+        if (!KlineTransport.Latches(Reason)) Reason = KlineReason.Ok;
     }
 
     public void Cancel()
@@ -101,7 +105,14 @@ public sealed class FakeCable : ILiveCable
         (Interface as FakeInterface)?.Cancelled.Set();
     }
 
-    public void Dispose() => Disposed = true;
+    /// Makes Dispose throw (after marking the cable disposed).
+    public bool ThrowOnDispose { get; set; }
+
+    public void Dispose()
+    {
+        Disposed = true;
+        if (ThrowOnDispose) throw new IOException("the cable could not be closed");
+    }
 }
 
 /// Hosts for tests that never depend on what is plugged into the machine: no other process

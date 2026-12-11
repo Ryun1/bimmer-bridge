@@ -141,7 +141,7 @@ Errors may carry structured details. `details` is `null` when there are none.
 | 403 | `path_not_allowed` | log path outside the configured roots, or an escape attempt | `{ reason }` |
 | 404 | `ecu_not_found` | no `.prg` or `.grp` of that name in the Ecu folder | `{ ecu }` |
 | 404 | `table_not_found` | `describe-file` was asked for a table the SGBD file does not have | `{ ecu, job }` (`job` holds the table name) |
-| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read | `{ ecu, reason }` |
+| 422 | `sgbd_unreadable` | `describe-file`: the name is a group file (reason `group_file`), or the file is not an SGBD of the known layout, too large, or cannot be read, or a `.prg` whose header says it is a group file (Zig engine) | `{ ecu, reason }` |
 | 404 | `job_not_found` | `describe` was asked for a job the SGBD does not have. A run of a job the SGBD lacks gives `ediabas_error`. Message: "{ECU} has no job {JOB}." | `{ ecu, job }` |
 | 404 | `window_not_found` | no visible window matches | `null` |
 | 404 | `file_not_found` | log file does not exist | `null` |
@@ -263,7 +263,7 @@ descriptions that say they read) but the SGBD sends a write service: `$2E`/`$3B`
 `$14` clear fault memory, or a non-default session followed by a `$3B` of code and a routine
 (`DSC_E65`). The key is the name as the caller gives it, so each SGBD is listed together with
 every group (`.grp`) that can resolve to it: EDIABAS runs a group name as the variant it
-identifies (`D_DSC` runs `DSC_E65`). `dev/sgbd-sweep.ts` finds both by reading the SGBD and
+identifies (`D_DSC` runs `DSC_E65`). The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. `dev/sgbd-sweep.ts` finds both by reading the SGBD and
 group files ([policy/README.md](../policy/README.md)); its 2026-11-24 run over the VM's 1,251
 SGBDs and 353 groups gave 18 jobs on 13 SGBDs, reachable through 13 groups. It also lists 11
 jobs on the E61's own modules that actuate rather than read (`$30` with no report-current-state
@@ -617,7 +617,9 @@ telegram is refused by the gate as `no_concept` and latches the agent (desk, 202
   `table` is `bad_request`. Since 0.14.0 the Mac reads one job with `code=true` before it sends
   that job (the pre-flight telegram check, [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140))
   and keeps the code's verdict and the job's result descriptions (for value meanings) in
-  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version.
+  `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per agent version (on native,
+  again whenever the SGBD file it was read from changes;
+  [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140)).
 - `detail=true` (agent 0.12.0; an older agent answers `bad_request` for the unknown
   parameter) (default false; the job list only): each listed job also carries `arguments` and
   `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are
@@ -792,7 +794,11 @@ resent. Log lines go to stderr.
 Request, one per line: `{"id": <any JSON value>, "method": "<name>", "params": {…}}`.
 Response, one per line: `{"id": <the same>, "ok": true, "result": {…}}` or
 `{"id": <the same>, "ok": false, "error": {"code", "message", "details"}}`. A line that is not a
-request object gets `bad_request` with `"id": null`; the server carries on.
+request object gets `bad_request` with `"id": null`; the server carries on. Every answer to `job`
+and `jobs`, ok or not (the engine's own refusals included), carries `"sent"` after `"result"` or
+`"error"`: what the request handed to the cable (below); no other method's answer has it, and
+neither has a `bad_request` for a line the server cannot read as a request (an unknown root key,
+a bad `method` field; nothing was sent for it).
 
 | `method` | `params` | `result` |
 |---|---|---|
@@ -801,7 +807,7 @@ request object gets `bad_request` with `"id": null`; the server carries on.
 | `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool, "detail"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` and `detail` are JSON booleans). `detail: true` means what `detail=true` means there (each job in the list carries `arguments` and `results`; with `job` or `table` it is `bad_request`); an engine from before it answers `bad_request` for the unknown key, as an agent before 0.12.0 does |
 | `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
 | `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
-| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "traceDir", "recordDir" }` |
+| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir", "sentLog": 1 }` |
 
 Unknown params are `bad_request`. `health` never opens the cable: it reads USB identities and
 try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
@@ -818,9 +824,10 @@ no installed engine can report it.
 - `latch`: the frame-gate refusal that stops every job, or `null`. `{ "at", "ecu", "job", "what",
   "reason", "concept", "frame", "frameLength" }`: `at` is UTC, ISO 8601 to the second; `ecu`
   and `job` are the request's (`job` is `ENDE` for a refusal found as the live instance closed;
-  either may be null); `what` is `send`, `concept` or `break`; `reason` is the rule's reason
-  (as in `policy/telegram-cases.json`); `concept` is four hex digits or null; `frame` is the
-  refused frame's first 64 bytes as spaced hex, checksum included (`""` for a concept or break);
+  either may be null); `what` is `send`, `concept`, `break` or `line`; `reason` is the rule's
+  reason (as in `policy/telegram-cases.json`), or `line_settings` for a line the concept does
+  not use; `concept` is four hex digits or null; `frame` is the refused frame's first 64 bytes
+  as spaced hex, checksum included (`""` for a concept, break or line);
   `frameLength` is its whole length. A latch file that cannot be read or parsed reads as
   `{ "at": "", "what": "latch", "reason": "latch_file_unreadable", "frame": "", "frameLength": 0 }`
   with the rest null, and is a latch all the same.
@@ -838,20 +845,52 @@ no installed engine can report it.
   memory. `bridge_health` prints it in the LATCHED line, so the owner can compare it with the path
   `ediabasd unlatch` prints.
 - `stateDir`: the state folder `latchPath` is in, where the audit log is written too, as the
-  engine's config holds it (not normalised): `$XDG_STATE_HOME/bimmer-bridge`, else
-  `$HOME/.local/state/bimmer-bridge`; an `XDG_STATE_HOME` or `HOME` that is not an absolute path is
-  ignored, and with neither the config is refused. `null` only with a latch kept in memory, which
+  engine's config holds it (not normalised): the config's `stateDir` as written, else
+  `$XDG_STATE_HOME/bimmer-bridge`, else `$HOME/.local/state/bimmer-bridge`; an `XDG_STATE_HOME` or
+  `HOME` that is not an absolute path is ignored, and with none of them the config is refused. `null` only with a latch kept in memory, which
   a real run cannot reach (the config reader always gives a state folder): a .NET config built in
   code, as in tests.
+- `stateDirFrom`: `"config"` when the config's `stateDir` gave `stateDir`, `"environment"` when
+  `XDG_STATE_HOME` or `HOME` did; `null` where `stateDir` is `null`.
 - `traceDir` and `recordDir`: the config's `traceDir` (EdiabasLib's traces) and `recordDir`
   (libkline's recordings) exactly as written, or `null` when the key is absent, null or blank.
   They need not be absolute: a relative path is relative to the engine's working folder, and `~`
   is not expanded. The engine does not check that a folder exists. The Mac lists a reported
   folder that is not an absolute path as absent and reads nothing from it; it never resolves one
   against its own working folder.
-- An engine before these three leaves them out (absent is not `null`). Both engines give the same
+- An engine older than one of these four keys (`stateDir`, `stateDirFrom`, `traceDir`, `recordDir`) leaves it out (absent is not `null`); `stateDirFrom` is the newest. Both engines give the same
   keys in the same order and the same strings for the same config and environment: their tests
   are held to one file, `dev/golden/health-folders.json`.
+- `sentLog`: `1` when every `job` and `jobs` answer carries `sent` (below). An engine without it
+  does not say what it sends.
+
+`sent`, on every `job` and `jobs` answer (both engines):
+
+```json
+{"id":3,"ok":true,"result":{…},"sent":{"live":true,"complete":true,"frames":[{"concept":271,"hex":"82 12 F1 1A 80 9F","status":"sent"}]}}
+```
+
+- `live`: a cable session was opened during this request.
+- `complete`: false only when the frames cannot all be listed, for example: the request went
+  stuck (its job still owns the session; `frames` is then `[]`), it sent more than 4096 frames
+  (the first 4096 are listed), the engine ran out of memory copying the log (Zig), or a cable
+  could not be closed cleanly or a frame could not be read from libkline (.NET). A whole record
+  with no frames means nothing was written: a job that only reads the cable's lines (`UTILITY`
+  `STATUS_ZUENDUNG`, `TMODE` `LESE_SPANNUNG_KL30`) opens the cable (`live: true`) and lists none.
+- `frames`: every frame libkline logged as handed to the cable, for every session of the
+  request in order (a hang-up and connect within a job included), the screen's live resolution
+  of a group and `ENDE` included. `concept` is the concept in force (an integer) or `null`;
+  `hex` the whole frame, checksum included, as spaced upper-case hex; `status` `sent` (written
+  whole; on a replay, matched), `failed` (the write failed, perhaps part-way; on a replay,
+  mismatched) or `cancelled` (cancelled part-way). A frame the gate refused, or one libkline
+  could not log or record (`not_recorded`), was not written and is not listed.
+- A request refused before it reached the job service (the latch, the gate identity, the
+  params, the policy) or that ran no live job answers `{"live": false, "complete": true,
+  "frames": []}`.
+- Only the answer's top-level `sent` counts. The Mac server judges it with its own copy of the
+  telegram rule after every answer and refuses every tool that sends jobs while `sentLog` is not
+  `1` ([safety.md](safety.md), rule 3a on native; [tools.md](tools.md#errors)).
+
 There is no `vehicle` method, as the agent has no vehicle endpoint: the MCP server reads vehicle
 status as `jobs` batches (one on the VM; on native two, the voltage sources apart, so a gate
 refusal of one cannot fail the fixed readings).
@@ -873,6 +912,11 @@ libkline finds; none is `no_device`) and no other process holds the cable (`cabl
 - D7: in audit lines every byte outside printable ASCII becomes `_`.
 - D4 to D7 all fail closed. They are this engine's rules, not faults to be fixed: once the .NET
   engine is retired they are the only behaviour.
+- D69: a request at whose end the cable is latched by a frame-gate refusal, in its `ENDE` or in a
+  job that ran out of time and stopped, is answered `frame_refused` (`errorCode` 9005), the whole
+  request for `jobs`; a refused job that does not stop after the break is answered `job_timeout`
+  and the process exits stuck, latched. The .NET engine answers it as its jobs ended and latches
+  all the same.
 - Its audit lines give `zig-stdio` or `zig-cli` as the remote address, so that the log both
   engines append to tells them apart. A replay build puts `replay-` before the address
   (`replay-zig-stdio`, and the .NET replay build's `replay-stdio`).
@@ -941,7 +985,7 @@ proposed and Ryan's to confirm):
 |---|---|
 | `cable_unsupported` | the serial device is not an FTDI FT232R (USB `0403:6001`) |
 | `cable_permission` | the device cannot be opened for lack of permission (on Linux, the udev rule) |
-| `frame_refused` (403) | the cable layer's frame gate refused a telegram the telegram rule does not allow (see "Telegram rule"), a concept it does not read, or a break with no accepted concept. The whole request fails, whatever the SGBD made of the send error. Nothing more is sent, and no line is changed except to release a break. The refusal is then **latched** (below). `details` is `{ errorCode: 9005, errorText }`. While latched, every `job` and `jobs` request gets `frame_refused` before anything else, with `details` `{ what, reason, concept, frame, latched: true }` (`FrameRefusalDetails`; the fields as in `health`'s `latch`) and a message saying since when and that the owner must run `ediabasd unlatch`. A refusal in a job that then runs out of time is answered `job_timeout`, not `frame_refused`; the latch is set all the same, and `health` shows it |
+| `frame_refused` (403) | the cable layer's frame gate refused a telegram the telegram rule does not allow (see "Telegram rule"), a concept it does not read, a line other than the concept's own, or a break with no accepted concept. The whole request fails, whatever the SGBD made of the send error. Nothing more is sent, and no line is changed except to release a break. The refusal is then **latched** (below). `details` is `{ errorCode: 9005, errorText }`. While latched, every `job` and `jobs` request gets `frame_refused` before anything else, with `details` `{ what, reason, concept, frame, latched: true }` (`FrameRefusalDetails`; the fields as in `health`'s `latch`) and a message saying since when and that the owner must run `ediabasd unlatch`. The .NET engine answers a refusal in a job that then runs out of time `job_timeout`, and one in the request's `ENDE` as the job ended; the latch is set all the same, and `health` shows it. The Zig engine answers both `frame_refused` (D69), except a job that does not stop after the break: `job_timeout`, then a stuck exit, latched |
 | `needs_car` (409) | a describe on a group file whose variant is not cached yet |
 | `variant_changed` (409) | a job on a group file was screened against the variant cached from an earlier session, and at the car the group resolves to another. The job is not run, nor the new variant's `INITIALISIERUNG`; the cache now holds the new variant, so the same call then works. `details` is `{ errorCode: 9008, errorText }`; the text names the group, the new and the old variant. In `jobs` it is that item's error. The guard relies on the screen and the job running in one request, which the service always does |
 | `telegram_check_unavailable` (503), `details.reason` `gate_mismatch` | libkline's frame gate is not this engine's own: its rule version or allow-list hash differs from the engine's embedded `policy/telegrams.json`, or it could not be asked (checked once, at start). Every `job` and `jobs` request is refused; `ecus`, `describe` and `health` still answer, and `health`'s `gate.matches` is false. The Mac server refuses every `ediabas_*` tool itself with its own `gate_mismatch` when `health` reports no `gate`, no `gate.list`, or `gate.matches` false, or when `gate.list` is not the first 12 hex digits of the SHA-256 of the Mac's own `policy/telegrams.json` (or the Mac cannot read that file) ([tools.md](tools.md)) |
@@ -965,6 +1009,20 @@ more before a stuck exit (`ediabasd/src/stdio.zig`, `ediabasd/src/cli.zig`). The
 engines read and write one file, in one format (`dev/golden/state-files.json` holds the bytes);
 the installed Zig binary also reads it in `health` and removes it in `unlatch`. A replay build of either engine keeps its own latch in its own state folder.
 
+**A latch the Mac server writes.** On native, the Mac server latches the cable itself when it
+decides the cable must stop: it writes this same `latch.json`, at the `latchPath` the engine last
+reported in `health`, in the same format, through a temp file and a hard link (mode 0600, the
+folder 0700), so a latch already there is never replaced. Its `what` is `mac` (`reason`
+`frame_refused`, `stuck_exit`, `request_lost` or `no_record`) or `mac_check` (the reason of the
+Mac's own telegram check, with the refused frame's `concept`, `frame` and `frameLength`).
+`ecu` and `job` are the `job` request's, null for `jobs`. Both engines treat it as any latch:
+every `job` and `jobs` is refused, `health` shows it, and `ediabasd unlatch` clears it. Their
+`frame_refused` message names the Mac ("the Mac server latched it (stuck_exit)", "the Mac's own
+telegram check refused a frame the engine sent (service)") in place of the frame gate
+(`ediabasd/README.md` D72; `dev/golden/mac-latch.json` holds the bytes and the messages). When
+the engine reports no latch file, or the write fails, the Mac keeps the latch in memory only;
+it then holds until the MCP server restarts.
+
 An `ediabas_error` for IFH-0003 with no cable-layer reason says to check the cable switch is on
 K-line. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
 or the engine gave the reason (`no_device`, `locked` or another process holding the cable,
@@ -979,27 +1037,47 @@ changed variant; `NativeErrorCodes` in `vm-agent/EdiabasAgent.Core/EdiabasErrorM
 refusal its cable holds, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`;
 `exit_stuck` in `ediabasd/src/stdio.zig`); the next request starts a fresh one.
 
+**How long the Mac waits.** The MCP server waits 90 s for the answer to each request, counted from
+when the line is written (`NATIVE_REQUEST_TIMEOUT_MS` in `mac-mcp/src/nativeClient.ts`): the 60 s
+`maxJobTimeoutSeconds` can be at most, the 10 s grace after a break, the Zig engine's 10 s grace
+for `ENDE` (`ende_grace_ms` in `ediabasd/src/service/engine_runner.zig`), and 10 s to spare
+(`mac-mcp/test/engineTimeout.test.ts` reads the three from the engine's source). With no answer by
+then it kills the process (`SIGKILL`); a request that runs a job is then `ediabas_request_lost`, and
+the next request starts a fresh process. A `job` or `jobs` request lost this way (or to an exit or a
+signal while in flight, or to the Mac's own kill when the MCP server shuts down, as when Claude quits
+during a job) latches the bridge, as what reached the car is unknown: the Mac writes the
+engine's `latch.json` with `what` `"mac"`, `reason` `"request_lost"` (an exit with code 3, at any
+time, is `"stuck_exit"`; a `frame_refused` answer is `"frame_refused"`), and every later job is
+refused until the owner runs `ediabasd unlatch`. There is no stdio message to cancel a request: the Mac
+cannot ask for a break, only kill. The .NET engine bounds a job the same way but not its `ENDE`, so
+for it the kill is what ends an `ENDE` that never returns. The VM client waits 75 s
+(`POST /ediabas/job`).
+
 **Config** (`$XDG_CONFIG_HOME/bimmer-bridge/config.json`, default `~/.config/…`): `ecuPath`
 (required), `port` (optional when exactly one cable is present), `jobTimeoutSeconds` (30),
 `maxJobTimeoutSeconds` (60, at most 60), `reviewedJobs`,
 `traceDir`, `recordDir`, `latencyMs` (1 or 16, default 1: the FTDI latency timer set when the
-cable opens; 16 is for M2's echo measurement). These are both engines' keys
+cable opens; 16 is for M2's echo measurement), `stateDir` (the folder for `latch.json`,
+`audit.log` and `variants.json`, an absolute path used as written; absent,
+`$XDG_STATE_HOME/bimmer-bridge`, else `~/.local/state/bimmer-bridge`; a path that is not
+absolute is a config error). These are both engines' keys
 (`engine/ediabasd-net/NativeConfig.cs`, `ediabasd/src/config.zig`). Unknown keys are errors, and
 so is a key given twice. A dev replay build reads two more, `replay` (the recording, or a folder
-of them) and `replayStrict`, and refuses to start unless `XDG_STATE_HOME` names a state folder
-of its own; an installed engine of either kind refuses both as unknown keys (exit 78), so a
+of them) and `replayStrict`, and refuses to start unless its state folder (`stateDir`, else
+`XDG_STATE_HOME`'s) is a folder of its own, not the default one under `HOME`; an installed engine of either kind refuses both as unknown keys (exit 78), so a
 config that names a recording stops it. `reviewedJobs` is re-read from the file before every request, `health` included, so an
 approval added or removed applies without a restart; nothing else is taken from the re-read.
 The whole file must still be valid: if it is not (an `ecuPath` that does not exist, say), the
 previous list stays in force, with a warning on stderr, until the file validates. The audit log is
-`$XDG_STATE_HOME/bimmer-bridge/audit.log` (default `~/.local/state/…`), in the format below,
+`audit.log` in the state directory (`stateDir`, else `$XDG_STATE_HOME/bimmer-bridge`, default
+`~/.local/state/…`), in the format below,
 with `stdio` or `cli` as the remote address (`zig-stdio` or `zig-cli` from the Zig engine)
 and the method as the request. The state directory
 is created 0700 and `audit.log`, `variants.json` and `latch.json` 0600. A state directory or
 `audit.log` from an older build keeps its mode; the other two are replaced whole at each write.
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are used only when they are absolute paths, and so is
-`HOME` for the defaults; when neither gives the config path or the state directory, that is a
-config error (exit 78 from the command line).
+`HOME` for the defaults; when neither gives the config path or the state directory (and the
+config has no `stateDir`), that is a config error (exit 78 from the command line).
 
 The same methods run from a shell: `ediabasd ecus [FILTER]`, `ediabasd describe ECU [JOB]
 [--filter X] [--no-comments]`, `ediabasd job ECU JOB [--args A] [--results R] [--timeout N]`,
@@ -1011,10 +1089,11 @@ them, the Zig one since plan 5, task 15.
 JSON and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`, and exits 0. A latch
 file it cannot remove (a directory at that path, a read-only state directory) prints the latch,
 then `ediabasd: cannot remove <path>: <why>` on stderr, and exits 1; the latch stays. It needs
-neither the cable nor libkline. The config only has to load (a config error exits 78); it does
-not choose the latch file. The state directory comes from `XDG_STATE_HOME` (an absolute path),
-else an absolute `HOME` (`~/.local/state/bimmer-bridge`); with neither it is a config error
-(78), never a directory relative to the current one. So it must be run with those as the server's child
+neither the cable nor libkline. The config only has to load (a config error exits 78), and it
+chooses the latch file when it has `stateDir`. The state directory is `stateDir` from the config,
+else `XDG_STATE_HOME` (an absolute path), else an absolute `HOME`
+(`~/.local/state/bimmer-bridge`); with none of them it is a config error (78), never a directory
+relative to the current one. Without `stateDir` it must be run with those as the server's child
 has them (the Mac server passes its own `XDG_STATE_HOME` and `HOME` to the child). The Mac's
 `bridge_health` prints the command with the server's `ediabasd` and `--config`, not its
 environment. A run that looks at another directory prints `not latched (<path>)` and the latch

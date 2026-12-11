@@ -9,7 +9,7 @@ public interface ILiveCable : IDisposable
     EdInterfaceBase Interface { get; }
 
     /// libkline's reason for the first failure since the cable was made or ClearReason last
-    /// ran (GateRefused once latched, whatever ran since).
+    /// ran (once latched, what latched it, GateRefused or NotRecorded, whatever ran since).
     KlineReason Reason { get; }
 
     /// Forgets the first failure before the next job, so Reason is that job's own; a latch stays.
@@ -24,6 +24,16 @@ public interface ILiveCable : IDisposable
 
     /// Makes a send or receive blocked on the cable return now.
     void Cancel();
+
+    /// Every frame libkline logged as handed to the cable, for every session closed so far, in
+    /// order (KlineTransport.Sent).
+    IReadOnlyList<KlineSentFrame> Sent { get; }
+
+    /// False when Sent does not hold every frame (KlineTransport.SentComplete).
+    bool SentComplete { get; }
+
+    /// How many sessions were opened on the cable (KlineTransport.Opens).
+    int Opens { get; }
 }
 
 /// KlineInterface on the cable (or on a replayed recording, for tests and the coverage runner).
@@ -55,6 +65,12 @@ public sealed class LiveCable : ILiveCable
     }
 
     public void Cancel() => _iface.Transport.Cancel();
+
+    public IReadOnlyList<KlineSentFrame> Sent => _iface.Transport.Sent;
+
+    public bool SentComplete => _iface.Transport.SentComplete;
+
+    public int Opens => _iface.Transport.Opens;
 
     // The interface itself is disposed with its EdiabasNet (EdInterfaceClass), which also
     // closes the transport; this only makes sure the port is closed.

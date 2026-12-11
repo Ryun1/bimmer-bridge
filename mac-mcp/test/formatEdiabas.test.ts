@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { parseMeaning, type Meaning } from "../src/valueMeanings.js";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { describe, expect, it } from "vitest";
-import { DescribeJobSchema, EcusSchema, HealthSchema, JobResultSchema, LogReadSchema } from "../src/agentClient.js";
+import { HealthSchema, LogReadSchema } from "../src/agentClient.js";
+import { DescribeJobSchema, EcusSchema, JobResultSchema } from "../src/apiTypes.js";
 import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead } from "../src/format.js";
 import {
   formatDescribeJob,
@@ -24,7 +25,7 @@ import {
   jobStatusText,
   vehicleBatch,
 } from "../src/formatEdiabas.js";
-import { faultSets, jobResult, phase2Health } from "./stubAgent.js";
+import { faultSets, jobResult, phase2Health } from "./stubEngine.js";
 import { STATUS_NOTE } from "../src/faultStatus.js";
 
 const result = (sets: Record<string, unknown>[], o: Record<string, unknown> = {}) =>

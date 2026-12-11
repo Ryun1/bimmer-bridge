@@ -24,9 +24,10 @@ import {
   type FileTable,
   type JobResult,
   type JobsResponse,
-} from "./agentClient.js";
+} from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
-import { BridgeError, configError, ediabasBusy, engineBadResponse, engineError, engineRequestLost, engineUnavailable } from "./errors.js";
+import type { MacLatchEvent } from "./macLatch.js";
+import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, sentRecordUnusable } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -72,8 +73,12 @@ export const NativeHealthSchema = z.object({
    * state folder with a latch kept in memory, no trace or record folder configured.
    */
   stateDir: z.string().nullable().optional(),
+  /** Where stateDir comes from: the config's stateDir, or XDG_STATE_HOME/HOME; null with no state folder. */
+  stateDirFrom: z.enum(["config", "environment"]).nullable().optional(),
   traceDir: z.string().nullable().optional(),
   recordDir: z.string().nullable().optional(),
+  /** 1 when every job and jobs answer carries `sent`, what the engine sent (docs/api.md); absent from an engine before it. */
+  sentLog: z.number().int().optional(),
 });
 export type NativeHealth = z.infer<typeof NativeHealthSchema>;
 
@@ -106,12 +111,46 @@ export interface NativeClientOptions {
   spawn?: SpawnFn | undefined;
   /** What engine_unavailable tells the user to check; default the job engine's settings (ediabasdPath). */
   unavailableHint?: string | undefined;
-  /** How long one request may take before the child is killed; default 75 s, as the VM client's. */
+  /** How long one request may take before the child is killed; default NATIVE_REQUEST_TIMEOUT_MS (90 s), the engine's worst case and a margin. */
   requestTimeoutMs?: number | undefined;
   /** How long a request may wait for the ones before it before it is ediabas_busy; default 120 s, as the VM client's. */
   queueWaitMs?: number | undefined;
   /** A config error (config.ts backendError): no child is ever started, and every request fails with config_error and this text. */
   configError?: string | undefined;
+  /**
+   * The job engine's: called when this Mac must latch the bridge (macLatch.ts): a job or jobs
+   * answered frame_refused, a job or jobs request lost to the child (the timeout's kill, an exit
+   * or a signal), or the child exiting with code 3 (stuck) at any time.
+   */
+  onLatch?: ((e: MacLatchEvent) => void) | undefined;
+  /** With onLatch: the sentence ediabas_request_lost ends with once this Mac has latched for it (engineRequestLost). */
+  latchedHint?: (() => string) | undefined;
+  /**
+   * With onLatch: this Mac's own latch that no engine reads (held in memory, or written where the
+   * engine no longer looks), as the frame_refused text, else null. Checked just before a job or
+   * jobs request is written, so a call that passed the server's preflight before the latch was set
+   * still sends nothing.
+   */
+  latched?: (() => string | null) | undefined;
+  /**
+   * Asked before every start of a child, a restart included (enginePin.ts): a message refuses the
+   * start with engine_unavailable and that message, and nothing is spawned; null lets it start.
+   */
+  verifyBinary?: (() => string | null) | undefined;
+  /**
+   * The Mac's own check of what the engine says it sent (sentCheck.ts), asked for every job or
+   * jobs answer, ok or not, before it becomes the call's result or error: an error it returns is
+   * thrown in place of either. `sent` is the answer's top-level record (undefined when absent);
+   * `ecu`/`job` are the job request's names, null for jobs; `target` names the request for a log.
+   */
+  checkSent?:
+    | ((a: { method: "job" | "jobs"; target: string; ecu: string | null; job: string | null; ok: boolean; result: unknown; sent: unknown }) => BridgeError | null)
+    | undefined;
+  /**
+   * With checkSent: the sentence that says the bridge has stopped and how it is cleared
+   * (macLatch.ts bridgeStoppedSentence), for the error of a check that throws.
+   */
+  checkStopped?: (() => string) | undefined;
   log: (m: string) => void;
 }
 
@@ -120,12 +159,35 @@ const ANSWER = z.object({
   ok: z.boolean(),
   result: z.unknown().optional(),
   error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }).nullable().optional(),
+  sent: z.unknown().optional(),
 });
 type Answer = z.infer<typeof ANSWER>;
 
 const STDERR_KEEP = 2048;
 /** How long an exited child's stderr may take to close before the request is failed without it. */
 const STDERR_CLOSE_WAIT_MS = 250;
+
+/**
+ * The Zig engine's worst case for one request (ediabasd/src): a budget of at most
+ * `max_job_timeout_limit` seconds for the whole request (config.zig), then `break_grace_ms` for a
+ * job broken off at its limit (service/service.zig), then `ende_grace_ms` for the SGBD's ENDE, run
+ * once at the request's end (service/engine_runner.zig). test/engineTimeout.test.ts reads the three
+ * from the engine's source. The .NET engine has the same limit and grace, and no bound on ENDE.
+ */
+export const ENGINE_MAX_JOB_SECONDS = 60;
+export const ENGINE_BREAK_GRACE_MS = 10_000;
+export const ENGINE_ENDE_GRACE_MS = 10_000;
+/** What lies outside the engine's budget: reading the line, its latch and gate checks, the answer and the audit line. */
+export const NATIVE_TIMEOUT_MARGIN_MS = 10_000;
+/**
+ * How long the Mac waits for one answer before it kills the child (SIGKILL; a request that runs a
+ * job is then ediabas_request_lost): 90 s, so every answer the engine can give arrives, a stuck
+ * one's included (it answers, then exits 3). The stdio protocol has no cancel: the Mac cannot ask
+ * for a break, only kill. Longer than the VM client's 75 s, whose agent has no ENDE grace.
+ */
+export const NATIVE_REQUEST_TIMEOUT_MS = ENGINE_MAX_JOB_SECONDS * 1000 + ENGINE_BREAK_GRACE_MS + ENGINE_ENDE_GRACE_MS + NATIVE_TIMEOUT_MARGIN_MS;
+/** How long a request may wait behind the ones before it before it is ediabas_busy, as the VM client's: longer than one whole request. */
+export const NATIVE_QUEUE_WAIT_MS = 120_000;
 
 interface Child {
   proc: ChildProcess;
@@ -135,6 +197,13 @@ interface Child {
   gone: Promise<string>;
   /** The tail of what the child has written on stderr since the request in flight was sent. */
   stderr: string;
+  /**
+   * The job or jobs request in flight, else the last one this child answered: an engine whose job
+   * went stuck answers it, then exits 3. Null before any.
+   */
+  lastJob: { ecu: string | null; job: string | null } | null;
+  /** The job or jobs request written and not yet answered; null otherwise. A kill while it is set loses it (latched). */
+  inFlight: { ecu: string | null; job: string | null } | null;
 }
 
 export class NativeClient implements EdiabasBackend {
@@ -151,8 +220,8 @@ export class NativeClient implements EdiabasBackend {
   constructor(opts: NativeClientOptions) {
     this.opts = opts;
     this.spawnFn = opts.spawn ?? ((c, a, o) => nodeSpawn(c, a, o));
-    this.requestTimeoutMs = opts.requestTimeoutMs ?? 75_000;
-    this.queueWaitMs = opts.queueWaitMs ?? 120_000;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? NATIVE_REQUEST_TIMEOUT_MS;
+    this.queueWaitMs = opts.queueWaitMs ?? NATIVE_QUEUE_WAIT_MS;
   }
 
   health(): Promise<NativeHealth> {
@@ -200,10 +269,10 @@ export class NativeClient implements EdiabasBackend {
   async runJobs(items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
     const params = timeoutSeconds === undefined ? { items: items.map(defined) } : { items: items.map(defined), timeoutSeconds };
     const r = await this.request("jobs", params, JobsResponseSchema, true);
-    if (r.items.length !== items.length) throw engineBadResponse("jobs");
+    if (r.items.length !== items.length) throw engineAnswerUnreadable("jobs");
     return {
       ...r,
-      items: r.items.map((it) => (it.error ? { ...it, error: { ...it.error, text: engineError(it.error.code, it.error.message, it.error.details, true).message } } : it)),
+      items: r.items.map((it) => (it.error ? { ...it, error: { ...it.error, text: engineItemErrorText(it.error.code, it.error.message, it.error.details) } } : it)),
     };
   }
 
@@ -211,7 +280,40 @@ export class NativeClient implements EdiabasBackend {
   close(): void {
     const c = this.child;
     this.child = null;
-    if (c) c.proc.kill("SIGKILL");
+    if (c) {
+      // A job in flight is lost to this kill (the server shutting down, as when Claude quits). The
+      // latch is written now, synchronously: the process may exit before the child's exit is seen.
+      this.latchLost(c);
+      c.proc.kill("SIGKILL");
+    }
+  }
+
+  /**
+   * checkSent, which must never let an answer through unjudged: a check that throws is a record
+   * this Mac cannot use, so it latches (mac, no_record) and fails the request as such. A latch
+   * that throws too still fails the request; the next one then rests on the engine's own latch.
+   */
+  private checkSentOrLatch(a: Parameters<NonNullable<NativeClientOptions["checkSent"]>>[0]): BridgeError | null {
+    try {
+      return this.opts.checkSent?.(a) ?? null;
+    } catch (err) {
+      const detail = cleanText(err instanceof Error ? err.message : String(err), 200) || "no detail";
+      this.opts.log(`ediabasd: the Mac's check of what it sent threw (${detail}); latching`);
+      try {
+        this.opts.onLatch?.({ what: "mac", reason: "no_record", ecu: a.ecu, job: a.job });
+      } catch (latchErr) {
+        this.opts.log(`ediabasd: the latch after that failed too (${cleanText(latchErr instanceof Error ? latchErr.message : String(latchErr), 200)})`);
+      }
+      return sentRecordUnusable(`the record cannot be read: the check failed: ${detail}`, this.opts.checkStopped?.() ?? "The bridge has stopped.");
+    }
+  }
+
+  /** The job or jobs request in flight on `child`, if any, is lost: latched once (request_lost). */
+  private latchLost(child: Child): void {
+    const lost = child.inFlight;
+    if (lost === null || this.opts.onLatch === undefined) return;
+    child.inFlight = null;
+    this.opts.onLatch({ what: "mac", reason: "request_lost", ...lost });
   }
 
   /**
@@ -253,29 +355,55 @@ export class NativeClient implements EdiabasBackend {
     try {
       // What the child said for an earlier request is not why this one fails.
       child.stderr = "";
+      if (runsJob) {
+        const held = this.opts.latched?.() ?? null;
+        if (held !== null) throw new BridgeError("frame_refused", held);
+        child.lastJob = child.inFlight = jobNames(method, params);
+      }
       child.proc.stdin?.write(`${JSON.stringify({ id, method, params })}\n`);
       const outcome = await Promise.race([answered, child.gone, timedOut]);
+      if (typeof outcome === "object") child.inFlight = null;
       if (outcome === "timeout" || typeof outcome === "string") {
         const why = outcome === "timeout" ? `no answer within ${Math.round(this.requestTimeoutMs / 1000)} s` : outcome;
         this.opts.log(`ediabasd ${what} failed: ${why}${child.stderr ? `; stderr: ${child.stderr.slice(-300)}` : ""}`);
         this.drop(child);
-        if (runsJob) throw engineRequestLost();
+        if (runsJob) {
+          // What reached the car is unknown: latched, as the engine's own refusal would be.
+          // close() may have latched it already, as it killed the child.
+          if (this.opts.onLatch === undefined) throw engineRequestLost();
+          this.latchLost(child);
+          throw engineRequestLost(this.opts.latchedHint?.());
+        }
         // A child that exited before answering (a config error exits 78) said why on stderr.
         throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint, outcome === "timeout" ? undefined : lastLine(child.stderr));
       }
+      if (runsJob && this.opts.checkSent !== undefined) {
+        // First, so a finding (the more specific latch) is what is kept, and replaces the answer.
+        const names = jobNames(method, params);
+        const target = method === "job" ? describeTarget(params) : "jobs";
+        const finding = this.checkSentOrLatch({ method: method === "job" ? "job" : "jobs", target, ...names, ok: outcome.ok, result: outcome.result, sent: outcome.sent });
+        if (finding !== null) {
+          this.opts.log(`ediabasd ${what}: the Mac's check of what it sent failed the request (${finding.code})`);
+          throw finding;
+        }
+      }
       if (!outcome.ok) {
         const err = outcome.error;
+        if (runsJob && err?.code === "frame_refused") this.opts.onLatch?.({ what: "mac", reason: "frame_refused", ...jobNames(method, params) });
         throw engineError(err?.code, err?.message, err?.details, method === "job" || method === "jobs");
       }
       const parsed = schema.safeParse(outcome.result);
       if (!parsed.success) {
         this.opts.log(`ediabasd ${what} failed: response does not match the contract`);
-        throw engineBadResponse(what);
+        // An answer to a job means the job ran: its result is lost, and it must not be asked again.
+        throw runsJob ? engineAnswerUnreadable(what) : engineBadResponse(what);
       }
       return parsed.data;
     } finally {
       clearTimeout(timer);
       child.waiting.delete(id);
+      // Whatever ended this request, nothing of it is in flight any more.
+      child.inFlight = null;
     }
   }
 
@@ -283,6 +411,8 @@ export class NativeClient implements EdiabasBackend {
   private ensureChild(): Promise<Child> {
     if (this.opts.configError !== undefined) return Promise.reject(configError(this.opts.configError));
     if (this.child) return Promise.resolve(this.child);
+    const refused = this.opts.verifyBinary?.() ?? null;
+    if (refused !== null) return Promise.reject(enginePinMismatch(refused));
     const binary = this.opts.binary;
     const args = ["serve", ...(this.opts.configPath ? ["--config", this.opts.configPath] : [])];
     let proc: ChildProcess;
@@ -293,7 +423,7 @@ export class NativeClient implements EdiabasBackend {
     }
 
     let markGone!: (why: string) => void;
-    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "" };
+    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "", lastJob: null, inFlight: null };
 
     createInterface({ input: proc.stdout! }).on("line", (line) => {
       let parsed: unknown;
@@ -318,6 +448,8 @@ export class NativeClient implements EdiabasBackend {
     });
     proc.on("exit", (code, signal) => {
       if (this.child === child) this.child = null;
+      // Exit 3: a job went stuck (the engine answers it, then exits); before the request's own end.
+      if (code === 3) this.opts.onLatch?.({ what: "mac", reason: "stuck_exit", ecu: child.lastJob?.ecu ?? null, job: child.lastJob?.job ?? null });
       const why = signal ? `ediabasd was stopped (${signal})` : `ediabasd exited with code ${code}`;
       // "exit" can come before the last of stderr has been read: wait for the stream to close,
       // briefly, so that what the child said last is in child.stderr.
@@ -369,6 +501,12 @@ function defined<T extends object>(o: T): T {
 function lastLine(text: string): string | undefined {
   const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
   return lines[lines.length - 1];
+}
+
+/** A job request's ECU and job names, for a latch; null for a jobs batch (S2). */
+function jobNames(method: string, params: unknown): { ecu: string | null; job: string | null } {
+  const p = (method === "job" ? params : {}) as { ecu?: unknown; job?: unknown };
+  return { ecu: typeof p.ecu === "string" ? p.ecu : null, job: typeof p.job === "string" ? p.job : null };
 }
 
 function describeTarget(params: unknown): string {

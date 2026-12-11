@@ -62,7 +62,10 @@ substring there, not a regular expression. Traces and recordings hold the VIN: a
 with a note saying so, and that text stays in the conversation. Call `bridge_health` first and read it
 before any other tool: any `WARNING` line in it means no read until the user has dealt with it.
 `[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
-and stop. `ediabas_describe` on native always reads the file offline: `table` and
+and stop. On native `[telegram_not_allowed]` and `[telegram_check_unavailable]` after a job come
+from this Mac's own check of what the engine says it sent: the call's result is not shown and the
+bridge is latched the same way (cleared by the owner's `ediabasd unlatch` in a terminal, not by a
+VM restart), so tell the user exactly what the message says and stop. `ediabas_describe` on native always reads the file offline: `table` and
 `fromFile: false` are for the VM backend only, and `namesOnly` works on any job list. The
 file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
 through the engine, and `ediabas_find_jobs` searches arguments and results there too (an engine
@@ -295,6 +298,8 @@ where the message is not enough. The ones that need judgement here:
 - **`[ediabas_error]`** — EDIABAS's own code and text. Report them as returned, with the ECU;
   do not guess what they mean on this car beyond what the message says.
 - **`[ediabas_request_lost]`** — the job may have run. Do not repeat it unless the user asks.
+  On native it also latches the bridge (the message ends "This Mac has latched the bridge"):
+  every job is refused until the user clears it; tell them, and do not run the command yourself.
 - **`[ediabas_busy]`** — another EDIABAS call was still running; this one was not sent. Wait
   for the other answer, then ask again once.
 Never retry in a loop: call `vm_health` once more after the user says they have fixed something.

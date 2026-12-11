@@ -44,6 +44,10 @@ const usage_text =
 /// Cli.Run calls its host factory.
 pub const CableFn = *const fn (io: std.Io, gpa: Allocator, arena: Allocator, cfg: config.Config, err: *std.Io.Writer) anyerror!?cable_mod.Cable;
 
+/// Judges the loaded config's state folder for a dev build, before `unlatch` or anything else
+/// touches it: the message to refuse with (a config error, exit 78), or null.
+pub const StateCheckFn = *const fn (io: std.Io, arena: Allocator, cfg: config.Config, env: config.Env) anyerror!?[]const u8;
+
 /// What a binary's command line runs with (Cli.Run's devKeys, makeHost and auditOriginPrefix).
 /// The installed binary gives its cable function only: no extra config key, its own audit
 /// origins.
@@ -55,6 +59,9 @@ pub const Setup = struct {
     /// Put before each audit line's origin (`zig-stdio`, `zig-cli`), so that a dev build's lines
     /// cannot be read as the installed engine's (preflight P5-F1).
     origin_prefix: []const u8 = "",
+    /// Looks at the state folder the config resolved to, right after the config loads and before
+    /// any command (`unlatch` included) touches it. null: no look (the installed binary).
+    state_check: ?StateCheckFn = null,
 };
 
 const Flags = struct {
@@ -153,6 +160,13 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
         },
     };
 
+    // A dev build's look at the state folder, before `unlatch` or the cable touches anything.
+    if (setup.state_check) |check| if (try check(io, arena, cfg, env)) |message| {
+        try err.print("ediabasd: {s}\n", .{message});
+        try err.flush();
+        return exit_config_error;
+    };
+
     if (std.mem.eql(u8, method, "unlatch")) return unlatch(io, arena, try cfg.latchPath(arena), out, err);
 
     // The binary's cable, made from the config (Cli.Run's makeHost).
@@ -193,7 +207,7 @@ pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.O
         break :blk text.written();
     } else null;
     const r = try front.handle(arena, method, params, raw);
-    const body: Value = switch (r) {
+    var body: Value = switch (r.body) {
         .ok => |v| v,
         .failure => |f| blk: {
             var o: std.json.ObjectMap = .empty;
@@ -201,12 +215,18 @@ pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.O
             break :blk .{ .object = o };
         },
     };
+    // A job's answer says what it sent (S5): `sent` after the result's keys or `error`.
+    if (r.sent) |sent| switch (body) {
+        .object => |*o| try o.put(arena, "sent", sent),
+        // Every job answer is an object; one that is not would hide `sent`.
+        else => return error.AnswerNotAnObject,
+    };
     try printIndented(arena, out, body);
     if (front.stuck()) {
         front.latchIfRefused();
         return stdio.exit_stuck;
     }
-    return if (r == .ok) exit_ok else exit_error_response;
+    return if (r.body == .ok) exit_ok else exit_error_response;
 }
 
 /// Preflight P5-F4: a job that does not stop may still run on its worker; nothing it can reach
@@ -283,6 +303,7 @@ test "Setup: given only its cable function, no dev keys and the installed origin
     const s: Setup = .{ .cable = noCable };
     try testing.expectEqual(0, s.dev_keys.len);
     try testing.expectEqualStrings("", s.origin_prefix);
+    try testing.expectEqual(null, s.state_check);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqualStrings("zig-cli", try origin(arena.allocator(), s, "cli"));

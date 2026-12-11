@@ -157,11 +157,12 @@ pub const Service = struct {
             return .{ .failure = try needsCar(arena, upper) };
         const upper_variant = try std.ascii.allocUpperString(arena, variant);
         const prg = switch (try self.read(arena, variant, upper_variant, .not_found)) {
-            .ok => |b| b orelse return .{ .failure = try ecuNotFound(arena, upper_variant) },
+            .ok => |b| b orelse return .{ .failure = try variantNotOpened(arena) },
             .failure => |f| return .{ .failure = f },
         };
-        // The variant must be an SGBD; a group named as a group's variant is not one.
-        if (!std.mem.eql(u8, prg.type, "prg")) return .{ .failure = try ecuNotFound(arena, upper_variant) };
+        // The variant must be an SGBD: upstream opens <variant>.prg and never resolves a .grp
+        // of that name as a group again.
+        if (!std.mem.eql(u8, prg.type, "prg")) return .{ .failure = try variantNotOpened(arena) };
         return parseFile(arena, upper, upper_variant, prg);
     }
 
@@ -354,10 +355,10 @@ pub const Service = struct {
 pub const FolderUnreadable = enum { not_found, unreadable };
 
 /// The bytes of `name`.prg, else `name`.grp, in the Ecu folder `ecu_path`; null when neither is
-/// there. A file too large or unreadable, or two that differ only by letter case, is
-/// sgbd_unreadable, named `shown`; a folder that cannot be listed is as `folder` says. The
-/// describe service's reading, shared with the job service's run-time screen
-/// (service/job_screen.zig), so both read a file by one rule.
+/// there. A file too large or unreadable, two that differ only by letter case, or a .prg whose
+/// header says it is a group (README D71) is sgbd_unreadable, named `shown`; a folder that
+/// cannot be listed is as `folder` says. The describe service's reading, shared with the job
+/// service's run-time screen (service/job_screen.zig), so both read a file by one rule.
 pub fn readSgbd(io: std.Io, arena: Allocator, ecu_path: []const u8, name: []const u8, shown: []const u8, folder: FolderUnreadable) !Outcome(?ecu_folder.SgbdBytes) {
     return readSgbdLinks(io, arena, ecu_path, name, shown, folder, .follow);
 }
@@ -369,6 +370,7 @@ pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, name: [
         error.OutOfMemory => return error.OutOfMemory,
         error.TooLarge => return .{ .failure = try unreadable(arena, shown, std.fmt.comptimePrint("the file is larger than {d} bytes", .{sgbd.max_file_bytes})) },
         error.Unreadable => return .{ .failure = try unreadable(arena, shown, "the file could not be read") },
+        error.GroupAsPrg => return .{ .failure = try unreadable(arena, shown, "its header says it is a group file, but it is named .prg; rename it to .grp") },
         error.Ambiguous => return .{ .failure = try unreadable(arena, shown, "two files in the Ecu folder have this name in different letter case") },
         error.FolderUnreadable => return .{ .failure = switch (folder) {
             .not_found => try ecuNotFound(arena, shown),
@@ -446,6 +448,17 @@ fn jobNotFound(arena: Allocator, ecu: []const u8, job: []const u8) Allocator.Err
         try std.fmt.allocPrint(arena, "{s} has no job {s}.", .{ ecu, job }),
         &.{ .{ "ecu", str(ecu) }, .{ "job", str(job) } },
     );
+}
+
+/// What the .NET engine answers when a group's cached variant has no .prg in the Ecu folder
+/// (none at all, or only a .grp of that name): upstream never resolves a group's variant again,
+/// it opens <variant>.prg (EdiabasNet.cs:5378) and the job fails, and NativeEdiabasApi.Run
+/// answers SYS-0000 (EDIABAS_SYS_0000, 90, with GetErrorDescription's text, as
+/// interp/errors.zig holds them; this file does not reach the interpreter, ruling R-nointerp).
+/// The reference's describe and screen read through those offline jobs; the group itself is in
+/// the folder, so ecu_not_found would name a file the caller never asked for.
+pub fn variantNotOpened(arena: Allocator) Allocator.Error!Failure {
+    return error_map.failure(arena, .{ .code = 90, .text = "SYS-0000: INTERNAL ERROR" });
 }
 
 /// What the .NET engine answers for a group file whose variant it has not cached: its error
@@ -919,11 +932,20 @@ test "describe: a group file is described through the variant cache, else needs 
     try expectInt(9006, needs.details, "errorCode");
     try expectString("G is a group file and its variant is not known yet (needs the car)", needs.details, "errorText");
 
-    // Cached, but the variant's .prg is not there.
+    // Cached, but the variant's .prg is not there: the reference's offline job on the variant
+    // fails SYS-0000 (dev/golden/job-cases.json, "group: a cached variant with no file,
+    // describe"). Only a .grp of the variant's name is no .prg either: upstream never resolves
+    // a group's variant again ("... exists only as a .grp, describe").
     try f.cache("G", &sha256Hex(group), "V");
-    const missing = try failed(try s.describe(f.a(), "G", null, null, true, &audit));
-    try expectFailure("ecu_not_found", "There is no V.prg or V.grp in the Ecu folder.", missing);
-    try expectString("V", missing.details, "ecu");
+    for ([_]?[]const u8{ null, "INFO" }) |job| {
+        const missing = try failed(try s.describe(f.a(), "G", job, null, true, &audit));
+        try expectFailure("ediabas_error", "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", missing);
+        try expectInt(90, missing.details, "errorCode");
+        try expectString("SYS-0000: INTERNAL ERROR", missing.details, "errorText");
+    }
+    try f.file("V.grp", "a group named as the variant");
+    try expectFailure("ediabas_error", "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try failed(try s.describe(f.a(), "G", null, null, true, &audit)));
+    try f.tmp.dir.deleteFile(testing.io, "ecu/V.grp");
 
     try f.file("V.prg", sample(f.a()));
     const r = try ok(try s.describe(f.a(), "G", null, null, true, &audit));

@@ -213,6 +213,8 @@ async function nativeSide(args: RunArgs): Promise<{ side: RunSide; close: () => 
   if (!existsSync(args.ediabasd)) throw new Error(`${args.ediabasd} not found; build engine/ediabasd-net (Release) first`);
   // One engine process per run: the one the check sees is the one every job goes to.
   const guard = oneEngineProcess((c, a, o) => nodeSpawn(c, a, o));
+  // No checkSent: this dev script does not run the Mac's second check of the frames sent (PR C,
+  // mac-mcp/src/sentCheck.ts); only the MCP server does. The engine's own gate still applies.
   const client = new NativeClient({
     binary: args.ediabasd,
     configPath: args.ediabasdConfig,

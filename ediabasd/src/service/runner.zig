@@ -29,6 +29,35 @@ pub const Call = struct { ecu: []const u8, job: ?[]const u8, args: []const u8 = 
 /// or a group's stored variant), or `at_car`: the ECU is a group whose variant is not known yet.
 pub const File = union(enum) { file: []const u8, at_car };
 
+/// A job the runner did not run because the job policy refuses it for the variant a group
+/// resolved to (README D70): the rule, and the variant as the car named it.
+pub const Refused = struct { rule: []const u8, ecu: []const u8 };
+
+/// One frame the request handed to the cable, as libkline logged it before writing it (S5): the
+/// concept in force (null: none), the whole frame, and whether it was written whole.
+pub const Frame = struct {
+    concept: ?u32,
+    bytes: []const u8,
+    status: Status,
+
+    pub const Status = enum { sent, failed, cancelled };
+};
+
+/// What a request sent (S5, README D73). `live`: a cable session was opened during it.
+/// `complete`: false when the frames cannot all be listed (the request went stuck, whose worker
+/// still owns its session; or more than 4096 frames). `frames`: every frame of every session of
+/// the request, in order.
+pub const SentRecord = struct {
+    live: bool,
+    complete: bool,
+    frames: []const Frame = &.{},
+
+    /// A request that opened no session: nothing was sent.
+    pub const none: SentRecord = .{ .live = false, .complete = true };
+    /// A request that went stuck: what it sent cannot be read.
+    pub const stuck: SentRecord = .{ .live = true, .complete = false };
+};
+
 pub const Runner = struct {
     ctx: *anyopaque,
     vtable: *const VTable,
@@ -50,8 +79,16 @@ pub const Runner = struct {
         /// The finished job's result sets, set 0 first; null when they cannot be read
         /// (apiResultSets is false). The runner's until its next call.
         sets: *const fn (ctx: *anyopaque) ?[]const results.Set,
-        /// apiEnd.
-        end: *const fn (ctx: *anyopaque) void,
+        /// Set when the job ended failed because the policy refuses it for the group's
+        /// variant (README D70); valid as `failure` is. The runner's until its next call.
+        refused: *const fn (ctx: *anyopaque) ?Refused,
+        /// apiEnd. Not null when a frame-gate refusal had latched the cable by the request's end,
+        /// in ENDE or in any earlier job of the request: the service then fails the whole request
+        /// as frame_refused (README D69). The text is the runner's until its next call.
+        end: *const fn (ctx: *anyopaque) ?error_map.EngineError,
+        /// What the request sent, read after `end` (or, for a request that went stuck, in its
+        /// place). The frames are the runner's until its next `begin`.
+        sent: *const fn (ctx: *anyopaque) SentRecord,
     };
 
     pub fn begin(self: Runner) void {
@@ -82,7 +119,15 @@ pub const Runner = struct {
         return self.vtable.sets(self.ctx);
     }
 
-    pub fn end(self: Runner) void {
-        self.vtable.end(self.ctx);
+    pub fn refused(self: Runner) ?Refused {
+        return self.vtable.refused(self.ctx);
+    }
+
+    pub fn end(self: Runner) ?error_map.EngineError {
+        return self.vtable.end(self.ctx);
+    }
+
+    pub fn sent(self: Runner) SentRecord {
+        return self.vtable.sent(self.ctx);
     }
 };

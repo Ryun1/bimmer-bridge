@@ -3,7 +3,8 @@
 #   1. pull (unless --no-pull);
 #   2. the native engine: kline/, then ediabasd/, each `zig build -Doptimize=ReleaseSafe`, which runs
 #      its tests first and installs nothing if one fails (skipped with --no-engine: a VM-only setup
-#      needs no Zig);
+#      needs no Zig); then pins the ediabasd it built in engine-pin.json at the repo root (git-ignored:
+#      its real path, SHA-256 and commit), which the Mac server checks before each engine start;
 #   3. the Mac server: install, typecheck, test, build mac-mcp/dist (skipped with --engine-only).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
@@ -54,6 +55,42 @@ if [ "$engine" = 1 ]; then
   (cd "$repo/ediabasd" && zig build -Doptimize=ReleaseSafe)
   echo
   echo "Built: $repo/ediabasd/zig-out/bin/ediabasd"
+
+  # The pin (docs/install.md): the Mac server starts this binary only while it hashes as written
+  # here, and refuses it when there is no pin. A failed build stopped the script above.
+  bin="$repo/ediabasd/zig-out/bin/ediabasd"
+  if [ ! -f "$bin" ]; then
+    echo "update-mac.sh: the ediabasd build left no $bin; nothing was pinned." >&2
+    exit 1
+  fi
+  real="$(cd "$(dirname "$bin")" && pwd -P)/ediabasd"
+  # shasum on macOS; sha256sum where there is no shasum (a Linux runner).
+  if command -v shasum >/dev/null 2>&1; then
+    sha="$(shasum -a 256 "$bin" | cut -d' ' -f1)"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha="$(sha256sum "$bin" | cut -d' ' -f1)"
+  else
+    echo "update-mac.sh: neither shasum nor sha256sum was found, so the engine cannot be pinned." >&2
+    exit 1
+  fi
+  if commit="$(git -C "$repo" rev-parse HEAD 2>/dev/null)"; then
+    if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then commit="$commit-dirty"; fi
+  else
+    commit=unknown
+  fi
+  json_string() {
+    local s="${1//\\/\\\\}"
+    printf '"%s"' "${s//\"/\\\"}"
+  }
+  pin="$repo/engine-pin.json"
+  tmp_pin="$pin.tmp.$$"
+  (
+    umask 077
+    printf '{\n  "version": 1,\n  "engines": [\n    { "path": %s, "sha256": %s, "commit": %s, "pinnedAt": %s }\n  ]\n}\n' \
+      "$(json_string "$real")" "$(json_string "$sha")" "$(json_string "$commit")" "$(json_string "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" > "$tmp_pin"
+  )
+  mv -f "$tmp_pin" "$pin"
+  echo "Pinned: $real (sha256 ${sha:0:12})"
 fi
 
 if [ "$server" = 1 ]; then

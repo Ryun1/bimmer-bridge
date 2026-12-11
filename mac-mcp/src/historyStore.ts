@@ -2,7 +2,7 @@ import type { Meaning } from "./valueMeanings.js";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import type { OdometerOffsets } from "./mileage.js";
 import type { ResultSet } from "./formatCommon.js";
 

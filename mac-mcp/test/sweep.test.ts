@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError } from "../src/errors.js";
 import { isNoAnswer, sweepCall, VOLTAGE_EVERY, type SweepDeps, type SweepOptions } from "../src/sweep.js";
 import type { SweepState } from "../src/sweepState.js";

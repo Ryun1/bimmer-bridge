@@ -23,6 +23,7 @@ const error_map = @import("error_map.zig");
 const request = @import("request.zig");
 const cable_mod = @import("cable.zig");
 const latch = @import("../latch.zig");
+const policy = @import("../policy.zig");
 const variants = @import("../variants.zig");
 const ecu_folder = @import("../ecu_folder.zig");
 const engine = @import("../interp/engine.zig");
@@ -47,6 +48,9 @@ pub const Options = struct {
     ecu_path: []const u8,
     cable: cable_mod.Cable,
     latch: *latch.Latch,
+    /// The job policy, for the check of a group's variant (README D70). The front points it at
+    /// its own policy before each request (the Front moves once init returns).
+    policy: *const policy.Policy,
     variants_path: []const u8,
     /// NativeEdiabasApi's traceDir: each live job's instruction lines go to `<trace_dir>/ifh.trc`.
     trace_dir: ?[]const u8 = null,
@@ -107,6 +111,10 @@ const Outcome = struct {
     code: u32 = 0,
     text: []const u8 = "",
     sets: ?[]const results.Set = null,
+    /// Not run: the policy refuses the job for the group's variant (README D70). The rule
+    /// (static) and the variant as the car named it (in the job's memory).
+    refused_rule: ?[]const u8 = null,
+    refused_ecu: ?[]const u8 = null,
 };
 
 /// What `start` hands the worker.
@@ -141,6 +149,12 @@ pub const EngineRunner = struct {
     shared: machine.SharedMemory,
     /// AbortJobFunc and the clock's slices: set by `cancel`, cleared by `start` and before ENDE.
     abort: std.atomic.Value(bool) = .init(false),
+    /// Set by endRequest: what latched the cable by the request's end (`end`'s answer), null
+    /// when nothing did.
+    end_refused: ?live.Reason = null,
+    /// What this request sent (S5): set by `begin` (nothing) and by the request's end (the
+    /// Live's frames, copied into `request_arena`). `sent` answers it.
+    sent_record: runner_mod.SentRecord = .none,
     offline_box: ?*Box = null,
     /// The request's live engine and its Live. Set and cleared on the request thread, each time
     /// under `box_lock`, which `cancel` also holds while it reads the pointer and cancels the
@@ -206,7 +220,9 @@ pub const EngineRunner = struct {
         .cancel = cancelFn,
         .failure = failure,
         .sets = sets,
+        .refused = refused,
         .end = end,
+        .sent = sent,
     };
 
     /// KlineTransport.LastOpenLatency: the last live session's open, kept after its request
@@ -266,6 +282,7 @@ pub const EngineRunner = struct {
         self.live_ecu = null;
         self.live_job = null;
         _ = self.request_arena.reset(.retain_capacity);
+        self.sent_record = .none;
         if (self.offline_box) |old| {
             if (!servesFolder(&old.e, self.options.ecu_path)) {
                 // The new engine first, so the shared memory is not emptied by the old one's
@@ -349,8 +366,29 @@ pub const EngineRunner = struct {
         return self.outcome.sets;
     }
 
-    fn end(ctx: *anyopaque) void {
-        of(ctx).endRequest();
+    fn refused(ctx: *anyopaque) ?runner_mod.Refused {
+        const self = of(ctx);
+        if (!self.published.load(.acquire)) return null;
+        const rule = self.outcome.refused_rule orelse return null;
+        return .{ .rule = rule, .ecu = self.outcome.refused_ecu orelse "" };
+    }
+
+    fn end(ctx: *anyopaque) ?error_map.EngineError {
+        const self = of(ctx);
+        self.endRequest();
+        const reason = self.end_refused orelse return null;
+        return .{ .code = native.gate_refused, .text = switch (reason) {
+            .not_recorded => "(libkline: not_recorded)",
+            else => "(libkline: gate_refused)",
+        } };
+    }
+
+    /// What the request sent (S5). A request that went stuck (or whose job still runs): its
+    /// worker owns the session, so its frames cannot be read.
+    fn sent(ctx: *anyopaque) runner_mod.SentRecord {
+        const self = of(ctx);
+        if (self.is_stuck or !self.published.load(.acquire)) return .stuck;
+        return self.sent_record;
     }
 
     // ---- the request's end ------------------------------------------------------------------
@@ -359,10 +397,13 @@ pub const EngineRunner = struct {
     /// published worker is joined; then ENDE runs on a worker within the grace (preflight P5-F8:
     /// an ENDE that does not finish makes the request stuck, nothing closed); the cable's refusal
     /// is latched with job ENDE; the Live closes the session, from one place on every way out.
+    /// A cable latched by then is `end`'s answer (D69).
     fn endRequest(self: *EngineRunner) void {
+        self.end_refused = null;
         if (self.is_stuck) return;
         if (!self.published.load(.acquire)) {
             self.is_stuck = true;
+            self.sent_record = .stuck;
             return;
         }
         self.joinFinished();
@@ -377,13 +418,40 @@ pub const EngineRunner = struct {
         self.spawn(.{ .kind = .ende, .live_box = b, .ed = &b.e });
         if (!self.waitPublished(self.options.ende_grace_ms orelse std.math.maxInt(u64))) {
             self.is_stuck = true;
+            self.sent_record = .stuck;
             return;
         }
         self.joinFinished();
         self.latchFrom(&b.cable_live.?, self.live_ecu, "ENDE");
+        // The cable's reason is sticky once latched (Obd.lastReason), so this is any refusal of
+        // the request: ENDE's, or a job's that the job's own answer did not carry (a timeout).
+        const reason = b.cable_live.?.lastReason();
+        self.end_refused = if (live.latches(reason)) reason else null;
         if (b.cable_live.?.latency()) |l| self.last_latency = l;
+        // The session is handed back first, so its frames are in the Live's (S5).
+        b.cable_live.?.close();
+        self.sent_record = self.copySent(&b.cable_live.?);
         self.setLiveBox(null);
         self.destroyBox(b);
+    }
+
+    /// The Live's sent frames, copied into `request_arena` (the Live's own memory is freed with
+    /// its box). No memory for the copy: the record says it is incomplete.
+    fn copySent(self: *EngineRunner, l: *const live.Live) runner_mod.SentRecord {
+        const a = self.request_arena.allocator();
+        const from = l.sentFrames();
+        const incomplete: runner_mod.SentRecord = .{ .live = l.wasLive(), .complete = false };
+        const frames = a.alloc(runner_mod.Frame, from.len) catch return incomplete;
+        for (from, frames) |f, *d| d.* = .{
+            .concept = f.concept,
+            .bytes = a.dupe(u8, f.bytes) catch return incomplete,
+            .status = switch (f.status) {
+                .sent => .sent,
+                .failed => .failed,
+                .cancelled => .cancelled,
+            },
+        };
+        return .{ .live = l.wasLive(), .complete = l.sentComplete(), .frames = frames };
     }
 
     /// Whether the outcome is published within `ms` of real time (the engine's own time may be
@@ -502,8 +570,9 @@ pub const EngineRunner = struct {
 
     /// GroupFile and Sha256 (:319, :336): the .grp's SHA-256 when `ecu` names a group (a .grp and
     /// no .prg), else null. Judged as the interpreter's loader judges the folder (ruling P5-R25):
-    /// a symbolic link is not there. Unreadable: the folder or the .grp could not be read, or two
-    /// files differ only by case; the caller fails closed.
+    /// a symbolic link is not there. Unreadable: the folder or the .grp could not be read, two
+    /// files differ only by case, or the file is a .prg whose header says group (GroupAsPrg,
+    /// README D71); the caller fails closed.
     fn groupHash(self: *EngineRunner, a: Allocator, ecu: []const u8) error{ OutOfMemory, Unreadable }!?[]const u8 {
         const found = ecu_folder.readSgbdLinks(self.options.io, a, self.options.ecu_path, ecu, .missing) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -578,6 +647,8 @@ pub const EngineRunner = struct {
         }
         const live_e: ?*engine.Engine = if (p.live_box) |b| &b.e else null;
         var sgbd = p.variant orelse p.ecu;
+        // The group's variant this job opens: the cached one, or the one the car just named.
+        var variant = p.variant;
         if (p.kind == .resolve or (p.group_hash != null and p.variant == null and live_e != null and live_e != ed)) {
             // The group resolved at the car first (an underscore job, or the screen's own call).
             const l = live_e orelse return sysFailure();
@@ -588,6 +659,22 @@ pub const EngineRunner = struct {
             // or the answer is failed.
             self.putScreened(p.ecu, sgbd) catch return sysFailure();
             if (p.kind == .resolve) return .{};
+            variant = sgbd;
+        }
+
+        if (variant) |v| {
+            // README D70: the policy's ECU rules for the variant, before anything of it runs.
+            if (try self.refusedFor(a, v, p.job)) |o| return o;
+            // A group's variant is the name IDENTIFIKATION gave, and upstream never resolves
+            // that name again: it opens <variant>.prg (EdiabasNet.cs:5378), and the job fails with
+            // SYS-0000 when there is none, as NativeEdiabasApi.Run answers it. Resolving a .grp
+            // of that name would run the group's identification offline. The answer is SYS-0000
+            // whatever an earlier job left in the engine's last error.
+            const there = ecu_folder.prgExists(self.options.io, self.options.ecu_path, v) catch |e| switch (e) {
+                error.Canceled => return self.failedOn(ed, .cancelled),
+                error.FolderUnreadable, error.Ambiguous => return sysFailure(),
+            };
+            if (!there) return sysFailure();
         }
 
         try ed.setArgs(.{ .binary = p.args });
@@ -610,10 +697,21 @@ pub const EngineRunner = struct {
             self.putScreened(p.ecu, r) catch return sysFailure();
             return .{ .state = .failed, .code = native.variant_changed, .text = try std.fmt.allocPrint(a, variant_changed_fmt, .{ p.ecu, r, p.screened.?, r }) };
         }
+        if (resolved) |v| {
+            // README D70: the variant the car just named, before the job runs.
+            if (try self.refusedFor(a, v, p.job)) |o| return o;
+        }
         return switch (try ed.executeJob(p.job)) {
             .ok => |s| .{ .sets = s },
             .failure => |f| self.failedOn(ed, f),
         };
+    }
+
+    /// README D70: the outcome of a job the policy refuses for the group's variant `v` (as the
+    /// car or the cache named it), or null when it may run.
+    fn refusedFor(self: *EngineRunner, a: Allocator, v: []const u8, job: []const u8) Allocator.Error!?Outcome {
+        const rule = try self.options.policy.ecuRule(a, v, job) orelse return null;
+        return .{ .state = .failed, .refused_rule = rule, .refused_ecu = v };
     }
 
     /// Run's catch (:394): Break while cancelled; else the error the engine names, the raised
@@ -639,26 +737,38 @@ pub const EngineRunner = struct {
 
     /// LatchIfRefused(cable, ecu, job): the cable's refusal, if it refused.
     fn latchFrom(self: *EngineRunner, l: *live.Live, ecu: ?[]const u8, job: ?[]const u8) void {
-        if (l.lastReason() != .gate_refused) return;
-        self.latchRefusal(l.refusal(), ecu, job);
+        const reason = l.lastReason();
+        if (!live.latches(reason)) return;
+        self.latchRefusal(reason, l.refusal(), ecu, job);
     }
 
-    fn latchRefusal(self: *EngineRunner, info: ?live.RefusalInfo, ecu: ?[]const u8, job: ?[]const u8) void {
+    /// The latch for what latched the cable: a gate refusal from its info (an unknown send
+    /// when there is none); a send libkline could not log or record (README D73) as a send
+    /// refused for `not_recorded`, with no frame.
+    fn latchRefusal(self: *EngineRunner, reason: live.Reason, info: ?live.RefusalInfo, ecu: ?[]const u8, job: ?[]const u8) void {
         var scratch = std.heap.ArenaAllocator.init(self.options.gpa);
         defer scratch.deinit();
         var frame: [64]u8 = undefined;
         const r = if (info) |i| toRefusal(i, &frame) else null;
         const now = std.Io.Clock.real.now(self.options.io).toSeconds();
+        const word = if (reason == .not_recorded) "not_recorded" else "unknown";
         // No memory for the text: the refusal with no names and no time still latches.
-        const entry = latch.fromRefusal(scratch.allocator(), r, ecu, job, now) catch latch.Info{ .at = "", .what = "send", .reason = "unknown", .frame = "" };
+        var entry = latch.fromRefusal(scratch.allocator(), r, ecu, job, now) catch latch.Info{ .at = "", .what = "send", .reason = word, .frame = "" };
+        if (reason == .not_recorded) {
+            entry.what = "send";
+            entry.reason = word;
+            entry.concept = null;
+            entry.frame = "";
+            entry.frameLength = 0;
+        }
         self.options.latch.set(entry);
     }
 
     /// The Live's onRefused (KlineTransport.OnRefused): latch at the refusal itself, so a kill
     /// before the job ends still leaves the file. On the worker, inside the interface call.
-    fn onRefused(ctx: *anyopaque, info: ?live.RefusalInfo) void {
+    fn onRefused(ctx: *anyopaque, reason: live.Reason, info: ?live.RefusalInfo) void {
         const self = of(ctx);
-        self.latchRefusal(info, self.live_ecu, self.live_job);
+        self.latchRefusal(reason, info, self.live_ecu, self.live_job);
     }
 
     // ---- engines ----------------------------------------------------------------------------
@@ -797,11 +907,16 @@ pub fn engineError(arena: Allocator, last: errors.Code, f: engine.Failure) Alloc
 /// MapCableReason (:442).
 fn mapCableReason(arena: Allocator, o: Outcome, reason: live.Reason) Allocator.Error!Outcome {
     var m = o;
-    if (reason == .gate_refused) {
+    // A send libkline could not log or record wrote nothing and latched the link: answered as a
+    // gate refusal is (README D73), with its own word.
+    if (live.latches(reason)) {
         m.state = .failed;
         m.broke = false;
         m.code = native.gate_refused;
         m.text = try withReason(arena, o.text, reason);
+        // The cable refused a frame (the group's resolution): that is the answer, not D70's.
+        m.refused_rule = null;
+        m.refused_ecu = null;
         return m;
     }
     if (o.state != .failed or o.broke) return m;
@@ -935,6 +1050,8 @@ fn str(comptime s: []const u8) best_asm.Arg {
 }
 
 const fast_block = [_]u32{ 0x010F, 115200, 1200, 20, 10, 2, 5000 };
+/// The sweep's K1 block: BMW-FAST at 1,152,000 baud.
+const k1_block = [_]u32{ 0x010F, 1_152_000, 1200, 20, 10, 2, 5000 };
 const ident_frame = "\x82\x12\xF1\x1A\x80";
 const write_frame = "\x83\x12\xF1\x14\xFF\xFF";
 
@@ -1001,13 +1118,26 @@ fn testFiles(a: Allocator) []const struct { []const u8, []const u8 } {
         .job("ENDE", "", jobCode(a, &.{.{ "waitex", .{ .imm32 = 2 * sleep_slice_ms }, .none }}))
         .job("ENDLOS", "", jobCode(a, &.{ .{ "waitex", .{ .imm32 = sleep_slice_ms }, .none }, .{ "jump", .{ .imm32 = @bitCast(@as(i32, -6)) }, .none } }))
         .build();
+    // z.prg: its INITIALISIERUNG sets a BMW-FAST block at ten times BMW-FAST's rate (the sweep's
+    // K1), whose line the gate refuses. Not k.prg: the group tests write k.grp and ask for K.
+    var z: SgbdBuilder = .init(a);
+    const z_prg = z.info("ECU:Z\n")
+        .job("INITIALISIERUNG", "", jobCode(a, &.{
+            .{ "xconnect", .none, .none },
+            .{ "move", .{ .reg_s = reg.S1 }, longBlock(&k1_block) },
+            .{ "xsetpar", .{ .reg_s = reg.S1 }, .none },
+            .{ "ergi", str("DONE"), .{ .imm16 = 1 } },
+        }))
+        .job("ENDE", "", jobCode(a, &.{}))
+        .job("J", "", jobCode(a, &.{.{ "ergs", str("X"), str("x") }}))
+        .build();
     // g.grp names T; h.grp names nothing.
     var g: SgbdBuilder = .init(a);
     const g_grp = g.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }})).fileType(0).build();
     var h: SgbdBuilder = .init(a);
     const h_grp = h.job("INITIALISIERUNG", "", init_plain).job("IDENTIFIKATION", "", jobCode(a, &.{})).fileType(0).build();
     return a.dupe(struct { []const u8, []const u8 }, &.{
-        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
+        .{ "t.prg", t_prg }, .{ "q.prg", q_prg }, .{ "e.prg", e_prg }, .{ "u.prg", u_prg }, .{ "w.prg", w_prg }, .{ "z.prg", z_prg }, .{ "g.grp", g_grp }, .{ "h.grp", h_grp },
     }) catch @panic("out of memory");
 }
 
@@ -1058,9 +1188,12 @@ const Rig = struct {
     held: HeldClock = .{},
     latch: latch.Latch,
     cab: cable_rig.RecordedCable,
+    pol: policy.Policy,
     r: EngineRunner,
 
-    const Setup = struct { events: []const u8 = "[]", strict: bool = false, trace: bool = false, gpa: ?Allocator = null };
+    /// `policy_json`: the job policy the runner checks a group's variant against; null, the
+    /// built-in one (which names none of the test SGBDs).
+    const Setup = struct { events: []const u8 = "[]", strict: bool = false, trace: bool = false, gpa: ?Allocator = null, policy_json: ?[]const u8 = null };
 
     fn create(setup: Setup) !*Rig {
         const t = try testing.allocator.create(Rig);
@@ -1083,12 +1216,14 @@ const Rig = struct {
         t.held = .{};
         t.latch = .init(io, testing.allocator, t.latch_path, null);
         t.cab = .init(testing.allocator, io, recording, setup.strict);
+        t.pol = if (setup.policy_json) |j| try policy.parse(a, j) else try policy.embedded(a);
         t.r = .init(.{
             .io = io,
             .gpa = setup.gpa orelse testing.allocator,
             .ecu_path = t.ecu_path,
             .cable = t.cab.cable(),
             .latch = &t.latch,
+            .policy = &t.pol,
             .variants_path = t.variants_path,
             .trace_dir = if (setup.trace) t.trace_path else null,
             .clock = t.held.asClock(),
@@ -1166,7 +1301,7 @@ test "a job runs on the live engine: INITIALISIERUNG, the job, and ENDE at end; 
     try testing.expectEqual(1, t.cab.opens);
     try testing.expectEqual(0, t.cab.closes);
     try testing.expectEqual(6, t.cab.remaining());
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(null, t.cab.mismatch());
     try testing.expectEqual(0, t.cab.remaining());
     try testing.expectEqual(1, t.cab.opens);
@@ -1210,7 +1345,7 @@ test "latency: the last live session's open, kept after its request ended" {
     t.rr().begin();
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
     try testing.expectEqualStrings("16ms", t.r.latency().?);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqualStrings("16ms", t.r.latency().?);
 }
@@ -1226,7 +1361,7 @@ test "an underscore job runs on the offline engine, without INITIALISIERUNG, and
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqual(0, t.cab.opens);
     try testing.expectEqual(0, t.cab.holder_checks);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(0, t.cab.closes);
 }
 
@@ -1249,7 +1384,7 @@ test "the holder check runs once, before the request's first live job, and not w
     _ = t.run(.{ .ecu = "T", .job = "J" });
     _ = t.run(.{ .ecu = "T", .job = "J" });
     try testing.expectEqual(1, t.cab.holder_checks);
-    t.rr().end();
+    _ = t.rr().end();
     // Latched: the latch answers first.
     t.latch.set(.{ .at = "2026-12-06T00:00:00Z", .what = "send", .reason = "service", .frame = "" });
     t.rr().begin();
@@ -1304,6 +1439,7 @@ test "a refusal latches at the refusal: the file is there while the job is still
     _ = t.r.waitPublished(std.math.maxInt(u64));
     // Cancelled, but refused: 9005 all the same.
     try testing.expectEqual(native.gate_refused, t.rr().failure().code);
+    try testing.expectEqual(native.gate_refused, t.rr().end().?.code);
 }
 
 test "a refusal the SGBD's own error handling masks still fails the job with 9005" {
@@ -1317,18 +1453,44 @@ test "a refusal the SGBD's own error handling masks still fails the job with 900
     try testing.expect((try t.latched()) != null);
 }
 
-test "a refusal during ENDE latches with job ENDE, and the cable is closed" {
+test "a refusal during ENDE latches with job ENDE, closes the cable, and end answers 9005" {
     const t = try Rig.create(.{});
     defer t.destroy();
     t.rr().begin();
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "E", .job = "J" }));
     try testing.expectEqual(null, try t.latched());
-    t.rr().end();
+    const refused = t.rr().end().?;
+    try testing.expectEqual(native.gate_refused, refused.code);
+    try testing.expectEqualStrings("(libkline: gate_refused)", refused.text);
     const info = (try t.latched()).?;
     try testing.expectEqualStrings("E", info.ecu.?);
     try testing.expectEqualStrings("ENDE", info.job.?);
     try testing.expectEqualStrings("83 12 F1 14 FF FF 98", info.frame);
     try testing.expectEqual(1, t.cab.closes);
+}
+
+test "a line the declared concept does not use (the sweep's K1) fails the job with 9005 and latches a line, line_settings" {
+    // Through the link's setter (xsetpar, IFH-0041): libkline refuses the line before it reaches
+    // the recording, which holds only the concept.
+    const t = try Rig.create(.{ .events =
+        \\[{"op": "concept", "params": [271, 1152000, 1200, 20, 10, 2, 5000]}]
+    , .strict = true });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "Z", .job = "J" }));
+    try testing.expectEqual(native.gate_refused, t.rr().failure().code);
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqual(null, t.cab.mismatch());
+    try testing.expectEqual(0, t.cab.remaining());
+    const info = (try t.latched()).?;
+    try testing.expectEqualStrings("Z", info.ecu.?);
+    // The request's job, whose INITIALISIERUNG set the block.
+    try testing.expectEqualStrings("J", info.job.?);
+    try testing.expectEqualStrings("line", info.what);
+    try testing.expectEqualStrings("line_settings", info.reason);
+    try testing.expectEqualStrings("010F", info.concept.?);
+    try testing.expectEqualStrings("", info.frame);
+    _ = t.rr().end();
 }
 
 test "a refusal with no detail latches an unknown send" {
@@ -1337,7 +1499,7 @@ test "a refusal with no detail latches an unknown send" {
     defer t.destroy();
     t.r.live_ecu = "T";
     t.r.live_job = "J";
-    EngineRunner.onRefused(&t.r, null);
+    EngineRunner.onRefused(&t.r, .gate_refused, null);
     const info = (try t.latched()).?;
     try testing.expectEqualStrings("send", info.what);
     try testing.expectEqualStrings("unknown", info.reason);
@@ -1447,6 +1609,181 @@ test "group: screened against a cached variant the car contradicts: 9008 with th
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "G", .job = "J" }));
 }
 
+/// A loaded policy whose `deny.ecuJobs` and `allow.restrictedEcus` are the JSON objects given.
+fn d70Policy(comptime deny_ecu_jobs: []const u8, comptime restricted_ecus: []const u8) []const u8 {
+    return "{\"version\":1,\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"J\"],\"patterns\":[]," ++
+        "\"restrictedEcus\":" ++ restricted_ecus ++ "},\"deny\":{\"substrings\":[],\"tokens\":[],\"ecuJobs\":" ++ deny_ecu_jobs ++ "}," ++
+        "\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[]}}";
+}
+
+test "D70: a live job on a group is refused by deny.ecuJobs for the variant the car names, before it runs" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{\"T\":[\"J\",\"REFUSE\"]}", "{}") });
+    defer t.destroy();
+    try testing.expect(t.pol.loaded());
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "J" }));
+    const r = t.rr().refused().?;
+    try testing.expectEqualStrings("deny.ecuJob", r.rule);
+    // The variant as the car named it, as the variant_changed sentence names it.
+    try testing.expectEqualStrings("t", r.ecu);
+    try testing.expectEqual(null, t.rr().sets());
+    // REFUSE sends a frame the gate refuses, which latches the cable: refused before it runs,
+    // nothing is latched.
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "REFUSE" }));
+    try testing.expectEqualStrings("deny.ecuJob", t.rr().refused().?.rule);
+    // T asked for by its own name is the service's policy check, not the runner's: it runs, and
+    // the last job's refusal is gone.
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
+    try testing.expectEqual(null, t.rr().refused());
+    _ = t.rr().end();
+    try testing.expectEqual(null, try t.latched());
+}
+
+test "D70: a variant whose ECU rules let the job run runs it (denied for another ECU; on its restricted list)" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{\"U\":[\"J\",\"REFUSE\"]}", "{\"T\":[\"J\",\"REFUSE\"]}") });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "G", .job = "J" }));
+    try testing.expectEqual(null, t.rr().refused());
+    try testing.expectEqualStrings("x", t.rr().sets().?[1].get("X").?.value.text);
+    // The same REFUSE that D70 stops runs here, and latches.
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "REFUSE" }));
+    try testing.expectEqual(null, t.rr().refused());
+    _ = t.rr().end();
+    try testing.expect((try t.latched()) != null);
+}
+
+test "D70: an underscore job on a group is refused for its cached variant, before it runs" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{\"T\":[\"_JOBS\"]}", "{}") });
+    defer t.destroy();
+    variants.store(testing.io, t.arena.allocator(), t.variants_path, "G", try t.groupHash("G"), "t", null);
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "_JOBS" }));
+    try testing.expectEqualStrings("deny.ecuJob", t.rr().refused().?.rule);
+    try testing.expectEqualStrings("t", t.rr().refused().?.ecu);
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqual(0, t.cab.opens);
+}
+
+test "D70: a restricted variant runs only the jobs on its list" {
+    const t = try Rig.create(.{ .policy_json = d70Policy("{}", "{\"T\":[\"OTHER\"]}") });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = "J" }));
+    try testing.expectEqualStrings("ecu_restricted", t.rr().refused().?.rule);
+    try testing.expectEqualStrings("t", t.rr().refused().?.ecu);
+    try testing.expectEqual(null, t.rr().sets());
+}
+
+/// A group file in the rig's Ecu folder whose IDENTIFIKATION names `variant`.
+fn writeGroup(t: *Rig, name: []const u8, comptime variant: []const u8) !void {
+    const a = t.arena.allocator();
+    var g: SgbdBuilder = .init(a);
+    const bytes = g.job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }}))
+        .job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str(variant) }})).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fs.path.join(a, &.{ "ecu", name }), .data = bytes });
+}
+
+test "a .prg whose header says group is not screened as itself and not run as its variant" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    const g_bytes = try t.tmp.dir.readFileAlloc(testing.io, "ecu/g.grp", a, .unlimited);
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/g.prg", .data = g_bytes });
+    t.rr().begin();
+    // The screen is given G itself, whose read now fails closed (job_screen's test).
+    try testing.expectEqualStrings("G", (try t.rr().file(a, "G")).file);
+    // The group check cannot decide: nothing runs, and t.prg's J is never reached.
+    try t.expectFailed(.{ .ecu = "G", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(0, t.cab.opens);
+}
+
+test "a .prg whose header says group is refused as a group's variant: nothing of it runs, screened or not" {
+    // k.grp names V, and v.prg holds a group's bytes (type 0) whose INITIALISIERUNG opens the
+    // cable and whose J sends a frame the gate refuses (it would latch).
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    try writeGroup(t, "k.grp", "V");
+    var v: SgbdBuilder = .init(a);
+    const v_bytes = v.job("INITIALISIERUNG", "", jobCode(a, &(connect_ops ++ .{.{ "ergi", str("DONE"), best_asm.Arg{ .imm16 = 1 } }})))
+        .job("IDENTIFIKATION", "", jobCode(a, &.{.{ "ergs", str("VARIANTE"), str("T") }}))
+        .job("J", "", jobCode(a, &.{.{ "xsend", .{ .reg_s = reg.S2 }, .{ .imm_str = write_frame } }})).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/v.prg", .data = v_bytes });
+    // Unscreened (a job allowed by name, as allow.global's): no file() call first.
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "K", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    try testing.expectEqualStrings("v", (try variants.lookup(testing.io, a, t.variants_path, "K", try t.groupHash("K"))).?);
+    // Screened: the screen was given the remembered variant, and the car names the same one.
+    t.rr().begin();
+    try testing.expectEqualStrings("v", (try t.rr().file(a, "K")).file);
+    try t.expectFailed(.{ .ecu = "K", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    _ = t.rr().end();
+    // v.prg's INITIALISIERUNG never opened the cable, so its J sent nothing.
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
+}
+
+test "a .prg whose header says group is refused as a file an SGBD uses: nothing of it runs" {
+    // m.prg uses n, and n.prg holds a group's bytes (type 0) whose J opens the cable and sends
+    // a frame the gate refuses (it would latch). M is asked for by its own name, unscreened.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    var m: SgbdBuilder = .init(a);
+    const m_bytes = m.info("ECU:M\n").uses(&.{"N"}).job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }})).job("ENDE", "", jobCode(a, &.{})).build();
+    var n: SgbdBuilder = .init(a);
+    const n_bytes = n.job("J", "", jobCode(a, &(connect_ops ++ .{.{ "xsend", best_asm.Arg{ .reg_s = reg.S2 }, best_asm.Arg{ .imm_str = write_frame } }}))).fileType(0).build();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/m.prg", .data = m_bytes });
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/n.prg", .data = n_bytes });
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "M", .job = "J" }, @intFromEnum(sys_0000), errors.text(sys_0000));
+    try testing.expectEqual(null, t.rr().sets());
+    _ = t.rr().end();
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
+}
+
+test "group: a variant the car just named that exists only as a .grp fails SYS-0000; its identification is not run again" {
+    // k.grp names K2, which is only k2.grp, whose own identification would name T. Upstream
+    // opens k2.prg (EdiabasNet.cs:5378) and fails; it never resolves K2 as a group.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try writeGroup(t, "k.grp", "K2");
+    try writeGroup(t, "k2.grp", "T");
+    t.rr().begin();
+    try t.expectFailed(.{ .ecu = "K", .job = "_JOBS" }, 90, "SYS-0000: INTERNAL ERROR");
+    try testing.expectEqualStrings("k2", (try variants.lookup(testing.io, t.arena.allocator(), t.variants_path, "K", try t.groupHash("K"))).?);
+}
+
+test "group: a cached variant with no .prg is SYS-0000 whatever an earlier job left in the engine's last error" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    const a = t.arena.allocator();
+    try writeGroup(t, "k2.grp", "T");
+    t.rr().begin();
+    // SYS-0008 left in the offline engine.
+    try t.expectFailed(.{ .ecu = "T", .job = "_NOPE" }, 98, "SYS-0008: JOB NOT FOUND");
+    // Only a .grp, no file at all, and a name with a dot (upstream would open k2.grp.prg).
+    for ([_][]const u8{ "k2", "gone", "k2.grp" }) |v| {
+        variants.store(testing.io, a, t.variants_path, "G", try t.groupHash("G"), v, null);
+        try t.expectFailed(.{ .ecu = "G", .job = "_JOBS" }, 90, "SYS-0000: INTERNAL ERROR");
+    }
+    try testing.expectEqual(0, t.cab.opens);
+}
+
+test "group: a cached variant that is both a .prg and a .grp runs on the .prg" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try writeGroup(t, "t.grp", "G");
+    variants.store(testing.io, t.arena.allocator(), t.variants_path, "G", try t.groupHash("G"), "t", null);
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "G", .job = "_JOBS" }));
+    try testing.expectEqual(0, t.cab.opens);
+}
+
 test "group: IDENTIFIKATION that gives no variant fails with the reference's code and text" {
     // job-cases.json: 90, "SYS-0000: INTERNAL ERROR" (ResolveSgbdFile's exception, Run's catch).
     const t = try Rig.create(.{});
@@ -1495,10 +1832,35 @@ test "the ENDE after a cancelled job keeps its full waits: the cancel is not car
     _ = t.r.waitPublished(std.math.maxInt(u64));
     try testing.expectEqual(runner_mod.State.failed, t.rr().state());
     const before = t.held.slices.load(.acquire);
-    t.rr().end();
+    try testing.expectEqual(null, t.rr().end());
     try testing.expect(!t.r.stuck());
     // ENDE's waitex 100: two slices slept, none skipped.
     try testing.expectEqual(before + 2, t.held.slices.load(.acquire));
+}
+
+test "the ENDE after a cancelled job sends and is answered: neither the link's cancel nor libkline's is carried into it" {
+    // A cancelled send writes nothing (sweep 2026-12-09 F1); ENDE's start clears the cancel
+    // (host.zig beginJob's transmitCancel(false)), so ENDE's ident goes out. Strict: a send that
+    // did not go out leaves the recording's ident unused.
+    const t = try Rig.create(.{ .events = job_then_ende, .strict = true });
+    defer t.destroy();
+    t.held.block.store(true, .release);
+    t.rr().begin();
+    t.rr().start(.{ .ecu = "T", .job = "ENDLOS" });
+    t.held.sleeping.waitUncancelable(testing.io);
+    t.rr().cancel();
+    try testing.expectEqual(true, t.cab.sessionCancelled().?);
+    t.held.block.store(false, .release);
+    t.held.release.set(testing.io);
+    _ = t.r.waitPublished(std.math.maxInt(u64));
+    try testing.expectEqual(runner_mod.State.failed, t.rr().state());
+    // The job sent nothing: only INITIALISIERUNG's calls are used.
+    try testing.expectEqual(6, t.cab.remaining());
+    try testing.expectEqual(null, t.rr().end());
+    try testing.expectEqual(null, t.cab.mismatch());
+    try testing.expectEqual(0, t.cab.remaining());
+    try testing.expectEqual(1, t.cab.closes);
+    try testing.expect(!t.r.stuck());
 }
 
 /// Records, at each place `cancel` reads `live_box` and the request's end clears it, whether
@@ -1552,7 +1914,7 @@ test "a cancel and the request's end never meet on the live box: both hold the b
     t.held.release.set(testing.io);
     _ = t.r.waitPublished(std.math.maxInt(u64));
     try testing.expectEqual(@as(?bool, null), seen.clear_held);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(@as(?bool, true), seen.clear_held);
     // Cleared before it is freed: no box of this request was freed when it was cleared.
     try testing.expectEqual(@as(?u32, freed_before), seen.freed_at_clear);
@@ -1578,7 +1940,7 @@ test "a job in waitex 60000 is stopped by cancel within one slice and is not stu
     try testing.expectEqual(1, t.held.slices.load(.acquire));
     try testing.expectEqual(runner_mod.State.failed, t.rr().state());
     t.held.block.store(false, .release);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(!t.r.stuck());
 }
 
@@ -1621,7 +1983,7 @@ test "finished means joined: end waits for a worker that has published its outco
     t.r.joining.reset();
     const other = try std.Thread.spawn(.{}, JoinHooks.releaser, .{ &h, &t.r });
     t.r.test_hooks = null;
-    t.rr().end();
+    _ = t.rr().end();
     const released = h.release.isSet();
     // Whatever end did, let the releaser and the worker go before asserting.
     t.r.joining.set(testing.io);
@@ -1688,7 +2050,7 @@ test "an ENDE that does not finish within the grace makes the request stuck, and
     var h: HoldHooks = .{};
     t.r.test_hooks = h.hooks();
     t.r.options.ende_grace_ms = 0;
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(t.r.stuck());
     try testing.expectEqual(0, t.cab.closes);
     h.release.set(testing.io);
@@ -1750,7 +2112,7 @@ test "every way out of a request hands back what it opened: opens equal closes (
         t.rr().start(.{ .ecu = w[0], .job = w[1] });
         if (std.mem.eql(u8, w[1].?, "ENDLOS")) t.rr().cancel();
         _ = t.r.waitPublished(std.math.maxInt(u64));
-        t.rr().end();
+        _ = t.rr().end();
         try testing.expectEqual(t.cab.opens, t.cab.closes);
         try testing.expectEqual(1, t.cab.lives);
     }
@@ -1770,7 +2132,7 @@ test "a job whose thread cannot start answers SYS-0000 and runs nothing; the req
     try testing.expectEqual(null, t.rr().sets());
     // INITIALISIERUNG did not run: the cable was never opened.
     try testing.expectEqual(0, t.cab.opens);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(!t.r.stuck());
     try testing.expectEqual(null, t.r.live_box);
     try testing.expectEqual(t.cab.opens, t.cab.closes);
@@ -1784,7 +2146,7 @@ test "an ENDE whose thread cannot start is skipped: the request still ends, clos
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
     try testing.expectEqual(6, t.cab.remaining());
     t.r.spawn_fails = true;
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expect(!t.r.stuck());
     // ENDE's ident was not sent: it did not run, here or anywhere.
     try testing.expectEqual(6, t.cab.remaining());
@@ -1825,7 +2187,8 @@ test "toRefusal: every tag of libkline's refusal maps to the reference's word, t
         try testing.expectEqual(0xAB, got.frame[0]);
         try testing.expectEqual(3, got.frame_length);
     };
-    try testing.expectEqual(7, reason_tags.len);
+    // The rule's seven reasons and libkline's own line_settings.
+    try testing.expectEqual(8, reason_tags.len);
 }
 
 test "a symbolic link is not there to the screen nor to the group check: one decision for both (P5-R25)" {
@@ -1873,7 +2236,7 @@ test "a shaped response is unchanged after end ran ENDE and after a second item 
     const shaped = try shaping.shape(a, t.rr().sets().?);
     const before = try std.json.Stringify.valueAlloc(a, shaped.sets, .{});
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "ARGS", .args = "zz" }));
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqualStrings(before, try std.json.Stringify.valueAlloc(a, shaped.sets, .{}));
 }
 
@@ -1907,7 +2270,7 @@ test "a request that connects twice plays its one recording twice from the start
     // Two sessions, one Live: not ended at the hang-up, once at the request's end, after both
     // sessions are handed back (P5-R37).
     try testing.expectEqual(0, t.cab.ends);
-    t.rr().end();
+    _ = t.rr().end();
     try testing.expectEqual(2, t.cab.closes);
     try testing.expectEqual(1, t.cab.ends);
     try testing.expectEqual(2, t.cab.closes_at_end);
@@ -1924,7 +2287,7 @@ test "an allocation failing at any step of a whole request: opens equal closes a
         const t = try Rig.create(.{ .gpa = failing.allocator() });
         t.rr().begin();
         _ = t.run(.{ .ecu = "T", .job = "J" });
-        t.rr().end();
+        _ = t.rr().end();
         const opens = t.cab.opens;
         const closes = t.cab.closes;
         const stuck = t.r.stuck();
@@ -1962,4 +2325,139 @@ test "cancel with no job running does nothing, as Break returns unless the state
     t.rr().cancel();
     try testing.expect(!t.r.abort.load(.acquire));
     try testing.expectEqual(runner_mod.State.ready, t.rr().state());
+}
+
+// ---- what a request sent (S5, README D73) -------------------------------------------------
+
+const ident_hex = "82 12 F1 1A 80 1F";
+
+fn expectFrames(rec: runner_mod.SentRecord, want: []const []const u8) !void {
+    try testing.expectEqual(want.len, rec.frames.len);
+    var buf: [64]u8 = undefined;
+    for (want, rec.frames) |w, f| {
+        var at: usize = 0;
+        for (f.bytes, 0..) |b, i| {
+            const pair = std.fmt.bytesToHex([1]u8{b}, .upper);
+            buf[at] = pair[0];
+            buf[at + 1] = pair[1];
+            at += 2;
+            if (i + 1 < f.bytes.len) {
+                buf[at] = ' ';
+                at += 1;
+            }
+        }
+        try testing.expectEqualStrings(w, buf[0..at]);
+        try testing.expectEqual(@as(?u32, 0x010F), f.concept);
+        try testing.expectEqual(runner_mod.Frame.Status.sent, f.status);
+    }
+}
+
+test "sent: a two-job request lists both jobs' frames and ENDE's, in order, once the request ends" {
+    const t = try Rig.create(.{ .events = "[" ++ connect_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ "]", .strict = true });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.SentRecord.none, t.rr().sent());
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(null, t.rr().end());
+    try testing.expectEqual(null, t.cab.mismatch());
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and rec.complete);
+    try expectFrames(rec, &.{ ident_hex, ident_hex, ident_hex });
+}
+
+test "sent: a reconnect within a request keeps the first session's frames" {
+    // TWICE sends, hangs up (its session handed back), connects and sends again; ENDE sends on
+    // the second session (lenient: the recording has no answer for it, so the send fails).
+    const t = try Rig.create(.{ .events =
+        \\[{"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
+    });
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "TWICE" }));
+    _ = t.rr().end();
+    try testing.expectEqual(2, t.cab.opens);
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and rec.complete);
+    // The first session's one frame, then the second's: TWICE's and ENDE's.
+    try testing.expectEqual(3, rec.frames.len);
+    try expectFrames(.{ .live = true, .complete = true, .frames = rec.frames[0..2] }, &.{ ident_hex, ident_hex });
+    try testing.expectEqualSlices(u8, ident_frame ++ "\x1F", rec.frames[2].bytes);
+}
+
+test "sent: a request with no live job sent nothing; a stuck request is not complete" {
+    {
+        const t = try Rig.create(.{});
+        defer t.destroy();
+        t.rr().begin();
+        try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "_JOBS" }));
+        _ = t.rr().end();
+        try testing.expectEqual(runner_mod.SentRecord.none, t.rr().sent());
+    }
+    // ENDE does not finish within the grace (0; the worker is held): the request is stuck.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "J" }));
+    var h: HoldHooks = .{};
+    t.r.test_hooks = h.hooks();
+    t.r.options.ende_grace_ms = 0;
+    _ = t.rr().end();
+    try testing.expect(t.r.stuck());
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and !rec.complete);
+    try testing.expectEqual(0, rec.frames.len);
+    h.release.set(testing.io);
+    _ = t.r.waitPublished(std.math.maxInt(u64));
+    t.r.is_stuck = false;
+    t.r.test_hooks = null;
+    t.r.options.ende_grace_ms = null;
+}
+
+test "sent: each request opens its own sessions, so libkline's per-session cap never adds up across requests" {
+    // Every session may log 2 frames: a session kept across requests would refuse the third
+    // request's sends. Each request sends 2 (SEND's, ENDE's) and lists only its own.
+    const t = try Rig.create(.{ .events = "[" ++ connect_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ "]" });
+    defer t.destroy();
+    t.cab.max_frames = 2;
+    for (0..3) |i| {
+        t.rr().begin();
+        try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "SEND" }));
+        try testing.expectEqual(null, t.rr().end());
+        try expectFrames(t.rr().sent(), &.{ ident_hex, ident_hex });
+        try testing.expectEqual(i + 1, t.cab.opens);
+        try testing.expectEqual(i + 1, t.cab.closes);
+    }
+    try testing.expectEqual(null, try t.latched());
+}
+
+test "sent: a send libkline cannot log is not written, fails the job as frame_refused, latches, and nothing more is sent" {
+    // libkline's cap lowered to 0: the first send is refused with not_recorded (S4).
+    const t = try Rig.create(.{ .events = "[" ++ connect_events ++ ", " ++ ident_events ++ ", " ++ ident_events ++ "]" });
+    defer t.destroy();
+    t.cab.max_frames = 0;
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(native.gate_refused, t.rr().failure().code);
+    try testing.expect(std.mem.endsWith(u8, t.rr().failure().text, "(libkline: not_recorded)"));
+    const info = (try t.latched()).?;
+    try testing.expectEqualStrings("send", info.what);
+    try testing.expectEqualStrings("not_recorded", info.reason);
+    try testing.expectEqualStrings("T", info.ecu.?);
+    try testing.expectEqualStrings("SEND", info.job.?);
+    // ENDE's send is refused by the link's latch: libkline is not asked again.
+    const remaining = t.cab.remaining();
+    const ended = t.rr().end().?;
+    try testing.expectEqual(native.gate_refused, ended.code);
+    try testing.expectEqualStrings("(libkline: not_recorded)", ended.text);
+    try testing.expectEqual(remaining, t.cab.remaining());
+    const rec = t.rr().sent();
+    try testing.expect(rec.live and rec.complete);
+    try testing.expectEqual(0, rec.frames.len);
+    // The next request is refused at the latch, before any session is opened.
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "T", .job = "SEND" }));
+    try testing.expectEqual(1, t.cab.opens);
+    _ = t.rr().end();
+    try testing.expectEqual(runner_mod.SentRecord.none, t.rr().sent());
 }

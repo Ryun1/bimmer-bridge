@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import type { ResultSet } from "./formatCommon.js";
 
 /**

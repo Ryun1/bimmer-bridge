@@ -202,6 +202,29 @@ test "ediabasd job, latched: frame_refused, exit 1" {
     try testing.expect(std.mem.indexOf(u8, try std.Io.Dir.cwd().readFileAlloc(testing.io, c.latch_path, c.arena.allocator(), .unlimited), "STATUS_VERBOTEN") != null);
 }
 
+test "ediabasd job, latched in the config's stateDir: frame_refused, though the environment's state folder holds no latch" {
+    // PR #94's stateDir on the binary that opens the device: the latch the front and the device
+    // read is the config's (cfg.latchPath, as deviceCable makes the device's latch), not the
+    // environment's, which here is empty.
+    const c = try Cli.init();
+    defer c.deinit();
+    const a = c.arena.allocator();
+    try c.tmp.dir.createDirPath(testing.io, "own-state");
+    const own = try std.fs.path.join(a, &.{ c.root, "own-state" });
+    const own_latch = try std.fs.path.join(a, &.{ own, "latch.json" });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = own_latch, .data = "{\"at\":\"2026-12-01T12:00:00Z\",\"ecu\":\"FIX_JOB\",\"job\":\"STATUS_VERBOTEN\",\"what\":\"send\",\"reason\":\"service\",\"concept\":\"010F\",\"frame\":\"83 12 F1 14 FF FF 98\",\"frameLength\":7}" });
+    const text = try std.fmt.allocPrint(a, "{{\"ecuPath\": \"{s}/ecu\", \"port\": \"/dev/does-not-exist-ediabasd\", \"stateDir\": \"{s}\"}}", .{ c.root, own });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = c.config_path, .data = text });
+    const h = try c.run(&.{ "health", "--config", c.config_path });
+    const hv = try std.json.parseFromSliceLeaky(std.json.Value, a, h.stdout, .{});
+    try testing.expectEqualStrings(own_latch, hv.object.get("latchPath").?.string);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, c.latch_path, .{}));
+    const r = try c.run(&.{ "job", "NO_FILE", "IDENT", "--config", c.config_path });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, r.stdout, .{});
+    try testing.expectEqualStrings("frame_refused", v.object.get("error").?.object.get("code").?.string);
+}
+
 test "ediabasd job with one name is usage, exit 2" {
     // Cli.cs:108-121: before the config is read, so nothing is written.
     const c = try Cli.init();
@@ -229,7 +252,7 @@ test "ediabasd: a config that names a recording is still a config error" {
     defer c.deinit();
     const a = c.arena.allocator();
     const word = "re" ++ "play";
-    const keys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs";
+    const keys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs, stateDir";
     for ([_][]const u8{ word, word ++ "Strict" }) |key| {
         const value = if (std.mem.endsWith(u8, key, "Strict")) "true" else "\"/nowhere/r.jsonl\"";
         const text = try std.fmt.allocPrint(a, "{{\"ecuPath\": \"{s}/ecu\", \"port\": \"/dev/does-not-exist-ediabasd\", \"{s}\": {s}}}", .{ c.root, key, value });

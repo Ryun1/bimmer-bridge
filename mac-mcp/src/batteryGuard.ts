@@ -1,5 +1,5 @@
 /** A low-voltage warning for reads that carry the battery voltage (there is no charger at the car). */
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { cleanName } from "./formatCommon.js";
 
 /** Result fields that hold the battery voltage in volts. */

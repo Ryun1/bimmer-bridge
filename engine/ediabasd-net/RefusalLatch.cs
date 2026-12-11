@@ -8,7 +8,8 @@ namespace Ediabasd;
 /// <summary>
 /// What the frame gate refused first. <c>At</c> is UTC, ISO 8601 with seconds; <c>Ecu</c> and
 /// <c>Job</c> are the request's (<c>Job</c> is <c>ENDE</c> for a refusal found when the live
-/// instance closed); <c>What</c> is <c>send</c>, <c>concept</c> or <c>break</c>; <c>Concept</c>
+/// instance closed); <c>What</c> is <c>send</c>, <c>concept</c> or <c>break</c>, or <c>mac</c> or
+/// <c>mac_check</c> in a latch the Mac server wrote; <c>Concept</c>
 /// is four hex digits or null; <c>Frame</c> is the frame as it reached libkline, checksum included.
 /// </summary>
 public sealed record LatchInfo(string At, string? Ecu, string? Job, string What, string Reason, string? Concept, string Frame, int FrameLength)
@@ -27,15 +28,22 @@ public sealed record LatchInfo(string At, string? Ecu, string? Job, string What,
         r?.FrameHex ?? "",
         r?.FrameLength ?? 0);
 
-    /// The <c>frame_refused</c> answer every job gets while latched.
+    /// The <c>frame_refused</c> answer every job gets while latched. A latch the Mac server wrote
+    /// (<c>What</c> <c>mac</c> or <c>mac_check</c>, README D72) is worded as the Mac's.
     public ApiFailure Failure()
     {
         var at = At.Length > 0 ? " at " + At : "";
         var during = string.Join(" ", new[] { Ecu, Job }.Where(s => !string.IsNullOrEmpty(s)));
         during = during.Length > 0 ? " during " + during : "";
+        var cause = What switch
+        {
+            "mac" => $"the Mac server latched it ({Reason})",
+            "mac_check" => $"the Mac's own telegram check refused a frame the engine sent ({Reason})",
+            _ => $"the frame gate refused a {What} ({Reason})",
+        };
         return ApiFailure.Of(
             ApiErrors.FrameRefused,
-            $"The bridge stopped using the cable{at}: the frame gate refused a {What} ({Reason}){during}. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+            $"The bridge stopped using the cable{at}: {cause}{during}. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
             new FrameRefusalDetails(What, Reason, Concept, Frame, Latched: true));
     }
 }

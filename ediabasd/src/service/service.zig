@@ -95,6 +95,7 @@ const not_run = "not_run";
 const job_timeout = "job_timeout";
 const frame_refused = "frame_refused";
 const job_needs_review = "job_needs_review";
+const job_not_allowed = "job_not_allowed";
 
 /// EdiabasService.StuckReason and StuckMessage.
 const stuck_reason = "an earlier job did not stop after apiBreak; the agent must be restarted";
@@ -113,6 +114,10 @@ pub const Service = struct {
     /// EdiabasService._stuck: a job was still busy after its cancel and the grace. Nothing
     /// touches the runner again.
     is_stuck: bool = false,
+    /// What the last `runJob` or `runJobs` sent (S5, README D73), for the front to answer with:
+    /// the runner's record once the request began; nothing when it was refused before `begin`.
+    /// The frames are the runner's until its next `begin`.
+    last_sent: runner.SentRecord = .none,
 
     /// The constructor's clamps: the maximum at least 1, the default within 1 and the maximum.
     pub fn init(options: Options) Service {
@@ -139,19 +144,24 @@ pub const Service = struct {
     pub noinline fn runJob(self: *Service, arena: Allocator, body: request.JobBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
         audit.ecu = body.request.ecu;
         audit.job = body.request.job;
+        self.last_sent = .none;
         var session: Session = .init(self);
-        defer session.dispose();
+        errdefer self.last_sent = session.sent();
+        errdefer _ = session.dispose();
         const run = try self.runItem(&session, arena, body.request, self.effectiveTimeout(body.timeout_seconds));
         audit.ecu = run.ecu;
         audit.job = run.job;
         audit.rule = run.rule;
-        if (run.whole) |whole| return .{ .failure = whole };
-        return run.item;
+        const outcome: describe.Outcome(Value) = if (run.whole) |whole| .{ .failure = whole } else run.item;
+        const answer = try endWith(&session, arena, outcome);
+        self.last_sent = session.sent();
+        return answer;
     }
 
     /// RunJobs (:270): 1 to 20 items, run in one request; `{items, durationMs}`, or the
     /// failure of the whole request.
     pub fn runJobs(self: *Service, arena: Allocator, body: request.JobsBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
+        self.last_sent = .none;
         if (body.items.len < 1 or body.items.len > request.max_batch_items) {
             var details: std.json.ObjectMap = .empty;
             try details.put(arena, "parameter", .{ .string = "items" });
@@ -161,10 +171,19 @@ pub const Service = struct {
 
         const start = self.nowMs();
         var session: Session = .init(self);
-        defer session.dispose();
+        errdefer self.last_sent = session.sent();
+        errdefer _ = session.dispose();
+        const outcome = try self.runBatch(&session, arena, body, audit, start);
+        const answer = try endWith(&session, arena, outcome);
+        self.last_sent = session.sent();
+        return answer;
+    }
+
+    /// RunBatch (:759): the items in order, `{items, durationMs}`, or the failure of the whole
+    /// request; the session is ended by the caller.
+    fn runBatch(self: *Service, session: *Session, arena: Allocator, body: request.JobsBody, audit: *Audit, start: i64) Allocator.Error!describe.Outcome(Value) {
         const timeout = self.effectiveTimeout(body.timeout_seconds);
 
-        // RunBatch (:759).
         var items = std.json.Array.init(arena);
         try items.ensureTotalCapacity(body.items.len);
         var audits: std.ArrayList(ItemAudit) = .empty;
@@ -172,7 +191,7 @@ pub const Service = struct {
         defer audit.items = audits.items;
         for (body.items, 0..) |item, i| {
             const item_start = self.nowMs();
-            const run = try self.runItem(&session, arena, item, timeout);
+            const run = try self.runItem(session, arena, item, timeout);
             const code: ?[]const u8 = if (run.whole) |w| w.code else switch (run.item) {
                 .ok => null,
                 .failure => |f| f.code,
@@ -231,6 +250,9 @@ pub const Service = struct {
                 // Native engine: the cable layer refused a telegram this job tried to send. The
                 // whole request fails and nothing more is started, whatever the SGBD made of it.
                 if (std.mem.eql(u8, f.code, frame_refused)) return wholeRequest(run, f);
+                if (std.mem.eql(u8, f.code, job_not_allowed)) {
+                    if (self.options.runner.refused()) |r| return fail(run, f, try arena.dupe(u8, r.rule));
+                }
                 return fail(run, f, null);
             },
             .ok => |r| r orelse return fail(run, try self.unreadableResults(arena, ecu, job), null),
@@ -273,9 +295,12 @@ pub const Service = struct {
                 }
                 break :file switch (try runs.file(arena, ecu)) {
                     .file => |f| f,
-                    // Resolved, but no variant was stored: screen the group's own file, which
-                    // the screen never reads as an SGBD (sgbd_unreadable): it fails closed.
-                    .at_car => ecu,
+                    // Resolved, but no variant was stored: nothing names the SGBD the group
+                    // stands for, so the job fails closed, as an SGBD that cannot be read
+                    // (the reference always stores the variant it resolved). The read the
+                    // screen would make next passes the same policy and gate checks as the
+                    // resolution did, so this is where it would fail.
+                    .at_car => return try describe.unreadable(arena, ecu, "a group file is not an SGBD; the screen reads its variant"),
                 };
             },
         };
@@ -329,7 +354,10 @@ pub const Service = struct {
             self.options.clock.sleep(poll_interval_ms);
         }
 
-        if (state != .ready) return .{ .failure = try self.ediabasFailure(arena, ecu, job) };
+        if (state != .ready) {
+            if (runs.refused()) |r| return .{ .failure = try variantRefused(arena, ecu, job, r) };
+            return .{ .failure = try self.ediabasFailure(arena, ecu, job) };
+        }
         if (!read_results) return .{ .ok = null };
         const sets = runs.sets() orelse return .{ .ok = null };
         return .{ .ok = try shaping.shape(arena, sets) };
@@ -424,6 +452,8 @@ const Session = struct {
     /// When the request arrived, for its budget.
     start_ms: i64,
     init_called: bool = false,
+    /// `begin` was called for this request (kept after `dispose`).
+    began: bool = false,
     init_failure: ?Failure = null,
     /// A job of this request was still busy after its cancel and the grace.
     poisoned: bool = false,
@@ -451,6 +481,7 @@ const Session = struct {
         }
         self.service.options.runner.begin();
         self.init_called = true;
+        self.began = true;
         return null;
     }
 
@@ -462,12 +493,48 @@ const Session = struct {
         return s;
     }
 
-    /// Dispose (:1498): `end`, unless `begin` was never called or a job never stopped.
-    fn dispose(self: *Session) void {
-        if (!self.init_called or self.poisoned) return;
-        self.service.options.runner.end();
+    /// Dispose (:1498): `end`, unless `begin` was never called or a job never stopped. Its
+    /// refusal, when the cable was latched at the end (README D69). Once: a second call (the
+    /// errdefer, when the answer cannot be made after it) ends nothing.
+    fn dispose(self: *Session) ?error_map.EngineError {
+        if (!self.init_called or self.poisoned) return null;
+        self.init_called = false;
+        return self.service.options.runner.end();
+    }
+
+    /// What the request sent, once it ended (or went stuck): nothing when `begin` was never
+    /// called; not complete when a job never stopped (the request is poisoned, `end` was never
+    /// called, so the runner's record was never taken: a job that stops after the grace has
+    /// still written its frames on a session no one handed back); else the runner's record.
+    fn sent(self: *const Session) runner.SentRecord {
+        if (!self.began) return .none;
+        if (self.poisoned) return .stuck;
+        return self.service.options.runner.sent();
     }
 };
+
+/// The request's answer once its session is disposed: a cable the gate latched during the
+/// request, its ENDE included, fails the whole request as frame_refused, unless it already does
+/// (README D69). EdiabasService's InSession (EdiabasService.cs:1242-1270) does the same after
+/// Dispose with the VM's telegram check.
+fn endWith(session: *Session, arena: Allocator, outcome: describe.Outcome(Value)) Allocator.Error!describe.Outcome(Value) {
+    const refused = session.dispose() orelse return outcome;
+    switch (outcome) {
+        .failure => |f| if (std.mem.eql(u8, f.code, frame_refused)) return outcome,
+        .ok => {},
+    }
+    return .{ .failure = try error_map.failure(arena, refused) };
+}
+
+/// README D70: the engine did not run `job` because the policy refuses it for the variant the
+/// group `ecu` resolved to. The refusal names the variant, and says what `ecu` is on this car.
+fn variantRefused(arena: Allocator, ecu: []const u8, job: []const u8, r: runner.Refused) Allocator.Error!Failure {
+    const variant = try arena.dupe(u8, r.ecu);
+    const rule = try arena.dupe(u8, r.rule);
+    var f = try describe.refused(arena, variant, job, rule);
+    f.message = try std.fmt.allocPrint(arena, "{s} ({s} is {s} on this car.)", .{ f.message, ecu, variant });
+    return f;
+}
 
 fn fail(run: Service.ItemRun, f: Failure, rule: ?[]const u8) Service.ItemRun {
     var r = run;
@@ -1145,6 +1212,79 @@ test "once stuck, a further runJob or runJobs asks the runner for nothing" {
     try testing.expect(c.service.stuck());
 }
 
+test "a cable latched at the request's end fails the whole request as frame_refused, unless it already does (README D69)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const refused: error_map.EngineError = .{ .code = 9005, .text = "(libkline: gate_refused)" };
+    // A job answered ok: frame_refused, with 9005's details; end was called once.
+    {
+        var c = try Case.init(a, try caseNamed(a, "screen: passes"));
+        defer c.fixed.deinit();
+        c.scripted.end_refusal = refused;
+        const got = try runRequest(&c, a, try string(try field(c.given, "method")), try field(c.given, "request"));
+        const err = got.expect.object.get("response").?.object.get("error").?.object;
+        try testing.expectEqualStrings("frame_refused", err.get("code").?.string);
+        try testing.expectEqual(403, err.get("status").?.integer);
+        try testing.expectEqual(9005, err.get("details").?.object.get("errorCode").?.integer);
+        try testing.expectEqualStrings("(libkline: gate_refused)", err.get("details").?.object.get("errorText").?.string);
+        try testing.expectEqual(1, got.expect.object.get("ends").?.integer);
+    }
+    // A batch: the whole request fails; each item keeps its own code in the audit.
+    {
+        var c = try Case.init(a, try caseNamed(a, "batch: per-item verdicts in order, one begin and one end"));
+        defer c.fixed.deinit();
+        c.scripted.end_refusal = refused;
+        const got = try runRequest(&c, a, try string(try field(c.given, "method")), try field(c.given, "request"));
+        try testing.expectEqualStrings("frame_refused", got.expect.object.get("response").?.object.get("error").?.object.get("code").?.string);
+        const want_items = (try field(try field(c.expect, "audit"), "items")).array.items;
+        const got_items = got.expect.object.get("audit").?.object.get("items").?.array.items;
+        try testing.expectEqual(want_items.len, got_items.len);
+        for (want_items, got_items) |w, g| try shaping.expectSameJson(w.object.get("errorCode").?, g.object.get("errorCode").?);
+    }
+    // Already frame_refused (the job's own 9005), and never begun (refused by name): each is the
+    // case's answer, unchanged.
+    for ([_][]const u8{ "error: code 9005 fails a single job as frame_refused", "refusal: by name" }) |name| {
+        var c = try Case.init(a, try caseNamed(a, name));
+        defer c.fixed.deinit();
+        c.scripted.end_refusal = refused;
+        const got = try runRequest(&c, a, try string(try field(c.given, "method")), try field(c.given, "request"));
+        try expectSameExpect(c.name, c.expect, got.expect);
+    }
+}
+
+test "D70: a job the runner refused for its group's variant is job_not_allowed with the variant's sentence; a batch goes on" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+    defer fixed.deinit();
+    var b = try bare(a, &fixed, "{\"E2 IDENT\": {}}", "[\"E1\", \"E2\"]", 30, 60);
+    try b.scripted.refuse("E1 IDENT", .{ .rule = "deny.ecuJob", .ecu = "t" });
+
+    var audit: Audit = .{};
+    const f = (try b.service.runJob(a, .{ .request = .{ .ecu = "e1", .job = "ident" }, .timeout_seconds = null }, &audit)).failure;
+    try testing.expectEqualStrings("job_not_allowed", f.code);
+    try testing.expectEqualStrings("The job policy refuses this job (rule deny.ecuJob). (E1 is t on this car.)", f.message);
+    try testing.expectEqualStrings("t", f.details.object.get("ecu").?.string);
+    try testing.expectEqualStrings("IDENT", f.details.object.get("job").?.string);
+    try testing.expectEqualStrings("deny.ecuJob", f.details.object.get("rule").?.string);
+    try testing.expectEqualStrings("deny.ecuJob", audit.rule.?);
+    try testing.expectEqualStrings("E1", audit.ecu.?);
+
+    var batch_audit: Audit = .{};
+    const items = [_]request.JobRequest{ .{ .ecu = "E1", .job = "IDENT" }, .{ .ecu = "E2", .job = "IDENT" } };
+    const batch = (try b.service.runJobs(a, .{ .items = &items, .timeout_seconds = null }, &batch_audit)).ok;
+    const got = (try field(batch, "items")).array.items;
+    try testing.expectEqual(2, got.len);
+    try testing.expectEqualStrings("job_not_allowed", try string(try field(try failureOf(got[0]), "code")));
+    try testing.expectEqual(null, optField(got[1], "error"));
+    try testing.expectEqualStrings("deny.ecuJob", batch_audit.items[0].rule.?);
+    try testing.expectEqual(null, batch_audit.items[1].rule);
+    try testing.expectEqual(null, batch_audit.items[1].error_code);
+    try testing.expectEqualStrings("E2 IDENT", b.scripted.started.items[b.scripted.started.items.len - 1]);
+}
+
 test "a response's JSON has the reference's key order and null fields" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1309,4 +1449,31 @@ test "a group still at the car after its resolution is screened as the group's o
     try testing.expectEqual(1, scripted.begun);
     try testing.expectEqual(1, scripted.ended);
     try testing.expectEqual(0, scripted.ended_busy);
+}
+
+test "sent: a request poisoned by a job that did not stop answers not complete, whatever the runner's record says" {
+    // Task C2 review fix round 1: the runner's record is taken only at `end`, which a poisoned
+    // request never calls; a worker that publishes after the service's last busy read leaves
+    // the runner answering its `begin` record (nothing sent). The scripted runner is made to
+    // answer that, so only the poison can make the record.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+    defer fixed.deinit();
+    var b = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", "[\"E1\"]", 1, 60);
+    b.scripted.sent_override = .none;
+    var audit: Audit = .{};
+    _ = try b.service.runJob(a, .{ .request = .{ .ecu = "E1", .job = "IDENT" }, .timeout_seconds = 1 }, &audit);
+    try testing.expect(b.service.stuck());
+    try testing.expectEqual(0, b.scripted.ended);
+    try testing.expectEqual(runner.SentRecord.stuck, b.service.last_sent);
+
+    var c = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", "[\"E1\"]", 1, 60);
+    c.scripted.sent_override = .none;
+    var batch_audit: Audit = .{};
+    const items = [_]request.JobRequest{.{ .ecu = "E1", .job = "IDENT" }};
+    _ = try c.service.runJobs(a, .{ .items = &items, .timeout_seconds = 1 }, &batch_audit);
+    try testing.expect(c.service.stuck());
+    try testing.expectEqual(runner.SentRecord.stuck, c.service.last_sent);
 }
