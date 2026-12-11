@@ -1,12 +1,21 @@
 # bimmer-bridge
 
-A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS. The car is
-reached through a Windows VM in UTM on a Mac, where BMW Standard Tools (INPA, Tool32, NCS
-Expert, WinKFP) and EDIABAS talk to the car over a K+DCAN cable. A small agent in the VM
-(`vm-agent/`, C#) runs allowlisted read-only EDIABAS jobs; a local MCP server on the Mac
-(`mac-mcp/`, TypeScript) offers twenty-one tools on the VM backend (nineteen on native) to Claude Code and the Claude desktop app; skills in
-`skills/` teach Claude how to run a diagnostic session. On the native backend a second, small
-MCP server (`vm-watch/`, TypeScript) offers the five `vm_*` tools that only watch the VM.
+A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS's SGBD files. A
+local MCP server on the Mac (`mac-mcp/`, TypeScript) offers the tools to Claude Code and the
+Claude desktop app; skills in `skills/` teach Claude how to run a diagnostic session. The server
+has two backends:
+
+- **native** (the default): the project's own engine, `ediabasd` (`ediabasd/`, Zig), runs as a
+  child process of the Mac server, reads the SGBD files in a folder on the Mac and talks to the
+  car over a K+DCAN cable plugged into the Mac. Nineteen tools: the sixteen `ediabas_*` tools,
+  `bridge_health`, `bridge_logs_list` and `bridge_logs_read`.
+- **vm**: a Windows VM in UTM, where BMW Standard Tools (INPA, Tool32, NCS Expert, WinKFP) and
+  EDIABAS talk to the car over the cable. A small agent in the VM (`vm-agent/`, C#) runs
+  allowlisted read-only EDIABAS jobs. Twenty-one tools: the sixteen `ediabas_*` tools and five
+  `vm_*` tools.
+
+On the native backend a second, small MCP server (`vm-watch/`, TypeScript) offers the five
+`vm_*` tools that only watch the VM, for a VM kept beside the bridge.
 
 > [!WARNING]
 > **Disclaimer: use at your own risk.** This is a personal project, provided as is, with no
@@ -23,9 +32,11 @@ MCP server (`vm-watch/`, TypeScript) offers the five `vm_*` tools that only watc
 ```mermaid
 flowchart LR
   Claude["Claude"] -- "MCP, stdio" --> MCP["MCP server<br/>mac-mcp/, on the Mac"]
-  MCP -- "HTTP + token<br/>UTM shared network" --> Agent["agent<br/>vm-agent/, in the Windows VM"]
+  MCP -- "native (default)<br/>JSON lines, stdio" --> Engine["ediabasd<br/>ediabasd/, on the Mac<br/>+ frame gate, kline/"]
+  Engine -- "K+DCAN cable<br/>on the Mac" --> Car["BMW"]
+  MCP -- "vm<br/>HTTP + token<br/>UTM shared network" --> Agent["agent<br/>vm-agent/, in the Windows VM"]
   Agent --> Ediabas["EDIABAS<br/>+ write gate, gate/"]
-  Ediabas -- "K+DCAN cable" --> Car["BMW"]
+  Ediabas -- "K+DCAN cable<br/>passed to the VM" --> Car
 ```
 
 How the pieces fit, with the request path and trust boundaries drawn out:
@@ -34,20 +45,28 @@ How the pieces fit, with the request path and trust boundaries drawn out:
 ## What it does and does not do
 
 It reads fault memory and runs allowlisted read-only jobs (identification, `STATUS_` reads) on
-up to 20 ECUs in one call, describes an SGBD's jobs, reports ignition and voltages, lists and
-screenshots the VM's windows, and reads EDIABAS and NCS Expert trace files.
+up to 20 ECUs in one call, describes an SGBD's jobs, and reports ignition and voltages. On the
+native backend it reads the engine's own audit log, traces and cable recordings on the Mac. On
+the VM backend it lists and screenshots the VM's windows and reads EDIABAS and NCS Expert trace
+files in the VM; on native, `vm-watch/` offers those.
 
 It has no endpoint, tool, flag or setting that could click or type in the VM, clear faults, code,
-flash, run activations or adaptations, send raw telegrams, change the EDIABAS configuration, or
-use the cable while a BMW tool is open in the VM. Anything that writes to the car is done by the
-owner, by hand, in INPA or NCS Expert. How each limit is enforced: [docs/safety.md](docs/safety.md).
+flash, run activations or adaptations, send raw telegrams, change the EDIABAS or engine
+configuration, or use the cable while another program holds it (a BMW tool open in the VM, or
+another process on the Mac). On both backends a gate judges every telegram against one rule
+before it is sent: `XGate32.dll` in the VM, `libkline`'s frame gate natively. Anything that
+writes to the car is done by the owner, by hand, in INPA or NCS Expert. How each limit is
+enforced: [docs/safety.md](docs/safety.md).
 
 No BMW software, SGBD files or headers are stored in this repo.
 
 ## Which cars
 
-Any BMW that EDIABAS and the SGBD files installed in the VM support: in practice the E-series
-over a K+DCAN cable, and possibly F-series cars over ENET or an ICOM. Nothing in the code is
+On the VM backend, any BMW that EDIABAS and the SGBD files installed in the VM support: in
+practice the E-series over a K+DCAN cable, and possibly F-series cars over ENET or an ICOM. On
+the native backend, an FTDI FT232R K+DCAN cable (USB 0403:6001) only, and only SGBDs whose
+concept is BMW-FAST, KWP2000\* or D-CAN: the frame gate refuses DS2 and KWP2000 BMW
+([safety.md](docs/safety.md#native-engine)). Nothing in the code is
 chassis-specific; Claude finds a car's modules and jobs with `ediabas_list_ecus` and
 `ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL`) are refused
 since 0.9.1 (the gate latches on them; [policy/README.md](policy/README.md)): Claude reads
@@ -56,19 +75,32 @@ each module instead.
 **Tested:** one 2005 E61 550i, K+DCAN USB cable, EDIABAS 7.3.0, Windows 11 on ARM in UTM on an
 Apple Silicon Mac. One session at the car (2026-11-23, 0.6.2, ignition on): fault reads,
 identification, vehicle status and the `E60` whole-car reads
-([results](docs/history/changes.md#phase-6-at-the-car-2026-11-23)). ENET, ICOM and F-series cars
-are untested.
+([results](docs/history/changes.md#phase-6-at-the-car-2026-11-23)). The native engine on the
+same car, the cable on the Mac (2026-12-11, trip E): two `IDENT` reads, 20 module reads and one
+fault read through the MCP server, run from a script ([results](docs/native/m3-results.md#60-result)).
+ENET, ICOM and F-series cars are untested.
 
 ## Quick start
 
-On a Mac with [UTM](https://mac.getutm.app/) and a Windows VM in which BMW Standard Tools
+**Native (the default).** On a Mac with the K+DCAN cable and your car's SGBD files in a folder.
+Full steps: [development.md](docs/development.md#the-native-backend).
+
+1. `brew install node zig` (Zig 0.16.0), then `dev/update-mac.sh`: it builds the engine and the
+   Mac server, and pins the engine it built.
+2. Give the engine a config, `~/.config/bimmer-bridge/config.json`, with at least `"ecuPath"`
+   (the SGBD folder) and `"stateDir"` (an absolute folder for the latch and audit log), and check
+   it with `ediabasd/zig-out/bin/ediabasd health`.
+3. Plug the cable into the Mac. If a VM in UTM has it, untick it in UTM's USB menu.
+4. Register the MCP server and install the skills, as in steps 4 and 5 of the VM list below.
+5. In a new Claude session, ask "is the bridge up?": Claude calls `bridge_health`.
+
+**VM.** On a Mac with [UTM](https://mac.getutm.app/) and a Windows VM in which BMW Standard Tools
 already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-from-scratch).
 
 1. `brew install node dotnet@10`, then `(cd mac-mcp && npm ci)` and `./release.sh` (or
    [use a GitHub release's agent zip](docs/install.md#2-build-and-test)).
-2. `cp config.local.example.json config.local.json`, set `"backend": "vm"` (the native engine
-   is the default backend; these steps set up the VM) and, if the VM is not named `Windows` in
-   UTM, `vmName`.
+2. `cp config.local.example.json config.local.json`, set `"backend": "vm"` (without it the
+   server starts the native engine) and, if the VM is not named `Windows` in UTM, `vmName`.
 3. Start the VM and log in. On the Mac run `python3 dev/serve.py --accept-token` and paste the
    **Install** line it prints into **Windows PowerShell** run as administrator in the VM.
 4. Register the MCP server from the repo root:
