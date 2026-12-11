@@ -11,7 +11,9 @@
  *
  * Recording (kline/src/recording.zig): JSON lines `{"t_us","op",…}`; a `send` starts an
  * exchange, the K-line echoes it back (the first bytes received after it), and what follows up
- * to the next send is the reply.
+ * to the next send is the reply. A device recording's `recv` may carry diagnostics (`reads`,
+ * `reads_dropped`, `outq_start`, `inq_end`, `outq_end`; recording.zig, "Diagnostics"): they are
+ * never part of a call, and `firstExchange` reads them.
  *
  * Recordings against recordings (parseSessions, compareSessions): every event but open and close
  * is a cable call, written as text without its time, so two engines doing the same thing on the
@@ -113,6 +115,19 @@ interface RecEvent {
   hex?: string;
   reason?: string;
   latency?: string;
+  /** Diagnostics (device recordings from 2026-12-11): each read()'s [t_us, bytes]. */
+  reads?: unknown;
+  outq_start?: unknown;
+  inq_end?: unknown;
+  outq_end?: unknown;
+}
+
+/** What the diagnostics say about a recording's first exchange (its first send). */
+export interface FirstExchange {
+  /** From the send to the first read() that returned bytes, in µs; null when no recv after it has `reads` with an entry. */
+  readUs: number | null;
+  /** The queue counts its first receive recorded, as text (`unsent 6 at start; unread 0, unsent 0 at end`, `?` for a query that failed); null when it has none. */
+  queues: string | null;
 }
 
 function fromHex(hex: string): number[] {
@@ -130,7 +145,7 @@ function startsWith(a: number[], prefix: number[]): boolean {
  * receive that got some bytes), empty receives (a failed receive that got none, such as an echo
  * that never came; recorded since 2026-12-04) and refusals.
  */
-export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency: string | null; shortReads: number; emptyReceives: number; refused: number } {
+export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency: string | null; shortReads: number; emptyReceives: number; refused: number; first: FirstExchange } {
   const events: RecEvent[] = [];
   jsonl.split("\n").forEach((line, i) => {
     if (!line.trim()) return;
@@ -200,7 +215,35 @@ export function parseRecording(jsonl: string): { exchanges: Exchange[]; latency:
     }
   }
   flush();
-  return { exchanges, latency, shortReads, emptyReceives, refused };
+  return { exchanges, latency, shortReads, emptyReceives, refused, first: firstExchange(events) };
+}
+
+const count = (v: unknown) => (typeof v === "number" ? String(v) : "?");
+
+/** The first send's first read() with bytes, and its first receive's queue counts (recording.zig, "Diagnostics"). */
+function firstExchange(events: RecEvent[]): FirstExchange {
+  const at = events.findIndex((e) => e.op === "send");
+  const none: FirstExchange = { readUs: null, queues: null };
+  if (at < 0) return none;
+  const sendT = events[at]!.t_us;
+  const recvs: RecEvent[] = [];
+  for (const e of events.slice(at + 1)) {
+    if (e.op === "send" || e.op === "open" || e.op === "close") break;
+    if (e.op === "recv") recvs.push(e);
+  }
+  let readUs: number | null = null;
+  for (const r of recvs) {
+    const first = Array.isArray(r.reads) ? r.reads[0] : undefined;
+    if (Array.isArray(first) && typeof first[0] === "number") {
+      readUs = first[0] - sendT;
+      break;
+    }
+  }
+  const r = recvs[0];
+  const parts: string[] = [];
+  if (r && "outq_start" in r) parts.push(`unsent ${count(r.outq_start)} at start`);
+  if (r && ("inq_end" in r || "outq_end" in r)) parts.push(`unread ${count(r.inq_end)}, unsent ${count(r.outq_end)} at end`);
+  return { readUs, queues: parts.length ? parts.join("; ") : null };
 }
 
 /**
@@ -338,7 +381,7 @@ export interface RecSession {
   closed: boolean;
 }
 
-/** The fields each op's text is written from; any other field (but op, t_us, start_us) is added as JSON. */
+/** The fields each op's text is written from; any other field (but op, t_us, start_us, and a recv's diagnostics) is added as JSON. */
 const CALL_FIELDS: Record<string, string[]> = {
   concept: ["params"],
   line: ["baud", "bits", "parity"],
@@ -353,6 +396,8 @@ const CALL_FIELDS: Record<string, string[]> = {
 };
 /** Never part of a call's text: when it happened. */
 const TIME_FIELDS = new Set(["op", "t_us", "start_us"]);
+/** Never part of a recv's text: the recorder's diagnostics of how its bytes reached the host (recording.zig, "Diagnostics"). */
+const RECV_DIAGNOSTICS = new Set(["reads", "reads_dropped", "outq_start", "inq_end", "outq_end"]);
 
 /** A field as text: `?` when the event lacks it. */
 function field(v: unknown): string {
@@ -414,7 +459,7 @@ function call(e: Record<string, unknown> & { op: string; t_us: number }): RecCal
     default:
       text = e.op;
   }
-  const extra = otherFields(e, known);
+  const extra = otherFields(e, e.op === "recv" ? [...known, ...RECV_DIAGNOSTICS] : known);
   if (Object.keys(extra).length > 0) text += ` ${JSON.stringify(extra)}`;
   return { text, data, tUs: e.t_us };
 }

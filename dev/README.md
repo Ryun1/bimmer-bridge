@@ -171,7 +171,9 @@ node dev/telegrams.ts recordings NET-RUN/*.jsonl --with ZIG-RUN/*.jsonl --reques
 A session starts at each `open` and ends at its `close`; every event in between is a call. A
 call is compared as text without its time (`t_us`, `start_us`): `concept` and its parameters,
 `line` with baud, bits and parity, `dtr`/`rts`/`break` on or off, `interbyte` and its ms,
-`purge`, `send` and its bytes, `recv` with the length it asked for and its two timeouts, `dsr`,
+`purge`, `send` and its bytes, `recv` with the length it asked for and its two timeouts (not the
+recorder's diagnostics `reads`, `reads_dropped`, `outq_start`, `inq_end` and `outq_end`, which
+say how the bytes reached the host and differ from run to run; `kline/src/recording.zig`), `dsr`,
 `refused` with all its fields, and an op this tool does not know with all its fields (so a newer
 recorder is compared, not skipped). The `open` event is not a call, and its fields are not
 compared: `path` names the device (it differs between two machines or cables doing the same
@@ -205,8 +207,13 @@ recordings that cannot match receive for receive: one made before 2026-12-04 has
 timeouts in its receives and no receive for one that got nothing, and one made before libkline's
 recording format 2 (P1) has no DSR reads.
 
-`timing`'s last column, `gap ms min/median/max`, is the time from the last receive before a send
-to that send, in the same session (`-` when no send follows a receive). The send's time is written
+`timing`'s tenth column, `gap ms min/median/max`, is the time from the last receive before a send
+to that send, in the same session (`-` when no send follows a receive). The last two read the
+recorder's diagnostics (device recordings from 2026-12-11; `-` in older ones and in recordings of a
+replay): `first read ms`, from the file's first send to the first `read()` that returned bytes
+after it, which is when a late first echo actually reached the engine; and `first receive's
+queues`, what that send's first receive recorded: the tty's unsent bytes at its start and, when
+it ran out of time, its unread and unsent bytes at the end (`?` for a query the driver refused). The send's time is written
 after its write returns, so with an inter-byte delay the gap includes the paced write of the whole
 telegram. Since trip E, `timing` reads each file's sessions as `recordings` does, and a file it
 cannot read that way is an error on stderr and exit 1 (the other files' rows still print), where
