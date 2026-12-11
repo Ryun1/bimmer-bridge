@@ -36,7 +36,7 @@ The Mac server starts `ediabasd` as its child process; the cable is plugged into
 **not** ticked for the VM in UTM. There is no agent, no `XGate32.dll` and no VM to restart, and
 the bridge has no `vm_*` tools: `bridge_health` is the first call of every session, in
 `vm_health`'s place. The engine's setup: [development.md](development.md#the-native-backend).
-Car sessions run in Claude Desktop, whose MCP config is its own file
+If the session runs in Claude Desktop, its MCP config is its own file
 ([install.md step 4](install.md#4-register-the-mcp-server)).
 
 ### Native: before going to the car

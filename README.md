@@ -20,7 +20,7 @@ On the native backend a second, small MCP server (`vm-watch/`, TypeScript) offer
 > [!WARNING]
 > **Disclaimer: use at your own risk.** This is a personal project, provided as is, with no
 > warranty of any kind. It talks to a real car's control units through software and a cable
-> that are not made for it, and it has been tested on one car, in one session at the car. Its
+> that are not made for it, and it has been tested on one car only. Its
 > read-only limits reduce the risk but cannot remove it: a fault in the code, the cable,
 > EDIABAS, an SGBD file or the car could still leave a module, the battery or the car in a bad
 > state. You are responsible for your car, for what you run on it and for checking any result
