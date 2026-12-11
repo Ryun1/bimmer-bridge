@@ -23,6 +23,10 @@
  * compared.
  * --requests drops receives and DSR reads from both sides first: what is left is what the engine
  * did to the line and what it sent.
+ * Recording formats: in a session pair where exactly one side's open has v 3 or more (format 3
+ * writes the concept in force on every send), a send is compared by its bytes alone, its
+ * concept left out on both sides, and one line after the counts says so with each side's formats.
+ * Between two format 3 sessions the concept is part of the send; between older ones nothing changes.
  *   node dev/telegrams.ts timing ~/m2/b/*.jsonl
  *
  * timing's tenth column is the gap from the last receive before a send to that send. The last two
@@ -47,7 +51,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { startScript } from "./entry-mode.ts";
-import { bestStart, compareExchanges, compareSessions, gapStats, startCandidates, hex, parseIfhTrace, parseRecording, parseSessions, recordingLines, splitSessions, timing, type Exchange, type RecSession, type Stats } from "./telegrams-lib.ts";
+import { bestStart, compareExchanges, compareSessions, formatCrossings, gapStats, startCandidates, hex, parseIfhTrace, parseRecording, parseSessions, recordingLines, splitSessions, timing, type Exchange, type RecSession, type Stats } from "./telegrams-lib.ts";
 
 const USAGE = "usage: telegrams.ts compare IFH.trc RECORDING.jsonl… [--at N] | telegrams.ts recordings A.jsonl… --with B.jsonl… [--requests] [--labels a,b] | telegrams.ts timing RECORDING.jsonl… | telegrams.ts split RECORDING.jsonl… --out DIR";
 
@@ -181,6 +185,16 @@ function recordings(aPaths: string[], bPaths: string[], requestsOnly: boolean, [
 
   const count = (label: string, s: RecSession[]) => `${label}: ${plural(s.length, "session", "sessions")}, ${plural(s.reduce((n, x) => n + x.calls.length, 0), "call", "calls")}`;
   console.log(`${count(la, a)}; ${count(lb, b)}.`);
+  const cross = formatCrossings(a, b);
+  if (cross.crossed > 0) {
+    const formats = (side: RecSession[]) => {
+      const vs = [...new Set(side.map((x) => x.version))].sort((x, y) => x - y);
+      return vs.length === 1 ? `format ${vs[0]}` : `formats ${vs.slice(0, -1).join(", ")} and ${vs.at(-1)}`;
+    };
+    const which = `Recording formats differ (${la}: ${formats(a)}, ${lb}: ${formats(b)})`;
+    const what = "each send is compared by its bytes alone, without the concept recorded since format 3.";
+    console.log(cross.crossed === cross.pairs ? `${which}: ${what}` : `${which} in ${cross.crossed} of ${cross.pairs} session pairs: in those, ${what}`);
+  }
   const r = compareSessions(a, b, { requestsOnly });
   if (r.same) {
     console.log(requestsOnly ? `All ${r.callsCompared} line changes and sends are the same; receives and what they returned were not compared.` : `All ${r.callsCompared} calls are the same, and so is everything they returned.`);

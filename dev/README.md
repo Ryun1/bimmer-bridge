@@ -207,6 +207,24 @@ recordings that cannot match receive for receive: one made before 2026-12-04 has
 timeouts in its receives and no receive for one that got nothing, and one made before libkline's
 recording format 2 (P1) has no DSR reads.
 
+Recording formats (trip F, P1). Since format 3 (PR #95) every `send` carries `concept`, the
+protocol concept in force (null or absent when none was declared). Each session's format is its
+own `open`'s `v` (1 when absent; a `v` that is not a whole number from 1 is an error naming the
+line), and the rule is decided per session pair, so a file whose sessions differ in format is
+handled session by session. In a pair where exactly one side is format 3 or later, a `send` is
+compared by its bytes alone: its `concept` is left out of its text on both sides, and only that
+field of only that op (a `send`'s other fields, a `refused`'s `concept` and every other call are
+compared as always). One line after the counts says so, naming each side's formats:
+
+```
+Recording formats differ (zig-e: format 2, zig-f: format 3): each send is compared by its bytes alone, without the concept recorded since format 3.
+```
+
+When only some pairs cross, it ends `… (a: formats 2 and 3, b: format 3) in 1 of 2 session pairs:
+in those, each send is compared …`. A send whose bytes differ is still a difference, shown without
+its concept. Between two format 3 sessions the concept is part of the send (`send … {"concept":271}`),
+so a concept difference is a difference; between two older ones nothing changes and no line is printed.
+
 `timing`'s tenth column, `gap ms min/median/max`, is the time from the last receive before a send
 to that send, in the same session (`-` when no send follows a receive). The last two read the
 recorder's diagnostics (device recordings from 2026-12-11; `-` in older ones and in recordings of a
@@ -267,14 +285,23 @@ audit lines and `variants.json` in the owner's state folder, where its latch is,
 share one latch. Only the Mac server's own data, history and audit log are the trip's.
 
 The trip's call is kept in `dev/m2/session-e-mcp.json` (`{ "tool": …, "args": { … } }`): a script
-passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. On a replay build (the
+passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. Trip F's status step is kept
+the same way in `dev/m2/session-f-status.json` (`ediabas_vehicle_status`, no arguments); with no
+`voltageSources` configured it sends exactly `UTILITY STATUS_ZUENDUNG`, `UTILITY STATUS_UBATT`,
+`TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15` (`mac-mcp/src/faults.ts`,
+`runVehicleSplit`), session C's first four, as a test pins. On a replay build (the
 rehearsals) add `--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
 be given more than once.
 
 `--must-pass` (the trip passes it): an EDIABAS tool answers an item that did not read, such as a
 fault read of a module that gave no answer, inside an answer that is not an error result, as an
 indented `<label>: error: [code] …` line (or `<label>: error: <text>` for a request that failed
-whole) or `<label>: no result returned` (`mac-mcp/src/formatEdiabas.ts`, `itemSection`). With
+whole) or `<label>: no result returned` (`mac-mcp/src/formatEdiabas.ts`, `itemSection`).
+`ediabas_vehicle_status` writes each reading as such a line without the indent (`Cable KL30 (…):
+error: [code] …`; `formatVehicle`), so for that tool the line counts at the start of a line too
+(trip F, open point 8: before, a failed reading passed `--must-pass`); for every other tool only
+the indented line counts, as before. A voltage source listed in `expectedSilent` that does not
+answer reads `not answering, as expected` and is not a failure. With
 `--must-pass` any such line, or an answer with no text, makes the exit **4**: the result is printed
 and filed as always, and a line on stderr says the call was made and which item failed (ruling
 P6-R10). Without the flag

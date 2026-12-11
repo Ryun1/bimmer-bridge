@@ -627,9 +627,10 @@ describe("job lists", () => {
   // nativeTools.test.ts does) with those args unchanged, over an in-memory transport. The fake
   // engine records every backend call and answers FS_LESEN with one synthetic fault, so a
   // `details` would reach FS_LESEN_DETAIL. Its data folder is a temp folder the test removes.
-  const mcpStep = () => JSON.parse(readFileSync(new URL("../m2/session-e-mcp.json", import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
-  async function callMcpStep(): Promise<{ jobs: JobRequest[]; other: string[]; healths: number; isError: boolean }> {
-    const step = mcpStep();
+  // Trip F's status step (P1) is called the same way from dev/m2/session-f-status.json.
+  const mcpStep = (file = "session-e-mcp.json") => JSON.parse(readFileSync(new URL(`../m2/${file}`, import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
+  async function callMcpStep(file?: string): Promise<{ jobs: JobRequest[]; other: string[]; healths: number; isError: boolean; text: string }> {
+    const step = mcpStep(file);
     const jobs: JobRequest[] = [];
     const other: string[] = [];
     let healths = 0;
@@ -685,9 +686,10 @@ describe("job lists", () => {
       const client = new Client({ name: "trip-e-test", version: "0.0.0" });
       await server.connect(serverT);
       await client.connect(clientT);
-      const r = (await client.callTool({ name: step.tool, arguments: step.args })) as { isError?: boolean };
+      const r = (await client.callTool({ name: step.tool, arguments: step.args })) as { isError?: boolean; content?: { type: string; text?: string }[] };
       await client.close();
-      return { jobs, other, healths, isError: r.isError === true };
+      const text = (r.content ?? []).map((c) => c.text ?? "").join("\n");
+      return { jobs, other, healths, isError: r.isError === true, text };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -707,6 +709,29 @@ describe("job lists", () => {
     // What reaches no ECU: the engine's health once, and the pre-flight's read of the SGBD file.
     expect(r.healths).toBe(1);
     expect(r.other).toEqual(["describeFileJob NVE_65 FS_LESEN"]);
+  });
+
+  // Trip F, P1 (ruling P6-F18's form): the status step's file, and what it makes the server send.
+  // buildServer gets no voltageSources, as the trip's config has none.
+  it("the status step (session-f-status.json: { tool, args }) is ediabas_vehicle_status with no arguments", () => {
+    expect(mcpStep("session-f-status.json")).toEqual({ tool: "ediabas_vehicle_status", args: {} });
+  });
+
+  it("the status step, called on the registered tool with no voltageSources, sends exactly the four cable readings, session C's first four", async () => {
+    const r = await callMcpStep("session-f-status.json");
+    expect(r.isError).toBe(false);
+    const four = [
+      { ecu: "UTILITY", job: "STATUS_ZUENDUNG" },
+      { ecu: "UTILITY", job: "STATUS_UBATT" },
+      { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" },
+      { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
+    ];
+    expect(r.jobs).toEqual(four);
+    expect(readJobList(readFileSync(new URL("../m2/session-c.json", import.meta.url), "utf8")).slice(0, 4)).toEqual(four);
+    // What reaches no ECU: the engine's health once, and the pre-flight's read of each job in its SGBD file.
+    expect(r.healths).toBe(1);
+    expect(r.other).toEqual(four.map((j) => `describeFileJob ${j.ecu} ${j.job}`));
+    expect(r.text).toContain("Voltage sources: none configured");
   });
 
   it("gateRefusedIn finds a refused read whatever the case", () => {

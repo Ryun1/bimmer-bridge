@@ -11,7 +11,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobResult } from "../../mac-mcp/src/apiTypes.ts";
 import { formatBridgeHealth } from "../../mac-mcp/src/format.ts";
-import { formatFaultReport, type FaultReport } from "../../mac-mcp/src/formatEdiabas.ts";
+import { formatFaultReport, formatVehicle, type FaultReport } from "../../mac-mcp/src/formatEdiabas.ts";
 import type { NativeHealth } from "../../mac-mcp/src/nativeClient.ts";
 import { CALL_TIMEOUT_MS, CallFailedError, callOnce, failedItems, serverParams } from "../mcp-call-lib.ts";
 import { main, parseArgs } from "../mcp-call.ts";
@@ -63,6 +63,21 @@ const NO_ANSWER: FaultReport["faults"] = {
   result: null,
   error: { code: "ediabas_error", message: "EDIABAS job failed", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } },
 };
+// ediabas_vehicle_status's answer as the server writes it (formatVehicle): one reading per line,
+// not indented. `items` in the order it reads them; synthetic values.
+type VehicleItem = Parameters<typeof formatVehicle>[0]["items"][number];
+const reading = (ecu: string, job: string, sets: Record<string, unknown>[]): VehicleItem => ({
+  ok: true,
+  error: null,
+  result: { ecu, job, variant: ecu, jobStatus: "OKAY", systemResults: null, sets, durationMs: 1 } as JobResult,
+});
+const FOUR_READ: VehicleItem[] = [
+  reading("UTILITY", "STATUS_ZUENDUNG", [{ STAT_ZUENDUNG: 1 }]),
+  reading("UTILITY", "STATUS_UBATT", [{ STAT_UBATT: 1 }]),
+  reading("TMODE", "LESE_SPANNUNG_KL30", [{ SPANNUNG_KL30: "00000000" }]),
+  reading("TMODE", "LESE_SPANNUNG_KL15", [{ SPANNUNG_KL15: "00000000" }]),
+];
+const vehicleText = (items: VehicleItem[], sources: { ecu: string; job: string }[] = [], silent: { ecu: string; reason: string }[] = []) => formatVehicle({ items }, sources, silent);
 
 interface StubOpts {
   health: string;
@@ -90,7 +105,7 @@ async function stub(o: StubOpts) {
   const calls: unknown[] = [];
   let health = 0;
   const server = new Server({ name: "stub", version: "0.0.0" }, { capabilities: { tools: {} } });
-  const tools = [...(o.noHealth ? [] : ["bridge_health"]), "ediabas_read_faults"];
+  const tools = [...(o.noHealth ? [] : ["bridge_health"]), "ediabas_read_faults", "ediabas_vehicle_status"];
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: tools.map((name) => ({ name, inputSchema: { type: "object" as const } })),
   }));
@@ -360,6 +375,42 @@ describe("failedItems: the server's lines for an item that did not read", () => 
   });
 });
 
+// Trip F, open point 8: ediabas_vehicle_status writes each reading as a line that is not indented
+// (mac-mcp/src/formatEdiabas.ts, formatVehicle), so the indented pattern alone passed a failed one.
+describe("failedItems: ediabas_vehicle_status's readings", () => {
+  const failedKl30 = () => vehicleText([FOUR_READ[0]!, FOUR_READ[1]!, NO_ANSWER as VehicleItem, FOUR_READ[3]!]);
+
+  it("finds a failed reading of ediabas_vehicle_status, which is not indented", () => {
+    const text = failedKl30();
+    const line = text.split("\n").find((l) => l.includes(": error: "))!;
+    expect(line).toMatch(/^Cable KL30 \(TMODE LESE_SPANNUNG_KL30; [^)]*\): error: \[ediabas_error\] /);
+    expect(failedItems(text, "ediabas_vehicle_status")).toEqual([line]);
+    // A request that failed whole stands in for every reading.
+    const whole = vehicleText(FOUR_READ.map(() => ({ ok: false, result: null, error: { code: "ediabas_busy", message: "busy", text: "the engine is busy" } }) as VehicleItem));
+    expect(failedItems(whole, "ediabas_vehicle_status")).toHaveLength(4);
+  });
+
+  it("finds nothing in a status that read, nor in a source that is silent as expected", () => {
+    expect(failedItems(vehicleText(FOUR_READ), "ediabas_vehicle_status")).toEqual([]);
+    const source = { ecu: "KOMB60", job: "STATUS_KLEMMENSPANNUNG" };
+    const silent = vehicleText([FOUR_READ[0]!, FOUR_READ[1]!, NO_ANSWER as VehicleItem, FOUR_READ[2]!, FOUR_READ[3]!], [source], [{ ecu: "KOMB60", reason: "synthetic" }]);
+    expect(silent).toMatch(/^Voltage \(KOMB60 STATUS_KLEMMENSPANNUNG\): not answering, as expected/m);
+    expect(failedItems(silent, "ediabas_vehicle_status")).toEqual([]);
+    // The same source failing when it is not expected to be silent is a failed reading.
+    const failed = vehicleText([FOUR_READ[0]!, FOUR_READ[1]!, NO_ANSWER as VehicleItem, FOUR_READ[2]!, FOUR_READ[3]!], [source]);
+    expect(failedItems(failed, "ediabas_vehicle_status")).toEqual([failed.split("\n").find((l) => l.startsWith("Voltage (KOMB60"))]);
+  });
+
+  it("for every other tool only the indented lines count, as before", () => {
+    const text = failedKl30();
+    expect(failedItems(text)).toEqual([]);
+    expect(failedItems(text, "ediabas_read_faults")).toEqual([]);
+    const faults = faultText(NO_ANSWER);
+    expect(failedItems(faults, "ediabas_read_faults")).toEqual(failedItems(faults));
+    expect(failedItems(faults, "ediabas_read_faults")).toHaveLength(1);
+  });
+});
+
 // Ruling P6-F5: the server gets the caller's environment, not the SDK's default six variables.
 describe("serverParams", () => {
   it("passes the caller's whole environment and starts this checkout's built server with this Node", () => {
@@ -432,8 +483,9 @@ describe("parseArgs", () => {
   });
 
   // Task 4's file (ruling P6-F18) is what the trip's script passes: .tool to --tool, .args as compact JSON.
-  it("accepts the trip's call from dev/m2/session-e-mcp.json unchanged", async () => {
-    const file = JSON.parse(readFileSync(new URL("../m2/session-e-mcp.json", import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
+  // Trip F's status step (P1) is passed the same way from dev/m2/session-f-status.json.
+  it.each(["session-e-mcp.json", "session-f-status.json"])("accepts the trip's call from dev/m2/%s unchanged", async (name) => {
+    const file = JSON.parse(readFileSync(new URL(`../m2/${name}`, import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
     const a = parseArgs(["--engine", "ediabasd-zig", "--tool", file.tool, "--args", JSON.stringify(file.args), "--out", "o.txt"]);
     expect(a).toEqual({ engine: "ediabasd-zig", tool: file.tool, args: file.args, out: "o.txt", allowWarnings: [], mustPass: false });
   });
@@ -648,6 +700,19 @@ describe("main", () => {
       const t = await stub({ health: ENGINE, toolText });
       expect((await runMain(["--engine", "ediabasd-zig", "--tool", "ediabas_read_faults", "--args", "{}", "--out", join(dir, `f${i}.txt`)], t)).code).toBe(0);
     }
+  });
+
+  // Trip F, open point 8.
+  it("--must-pass: ediabas_vehicle_status with a failed reading is exit 4; one that read is exit 0; without the flag exit 0", async () => {
+    const toolText = vehicleText([FOUR_READ[0]!, NO_ANSWER as VehicleItem, FOUR_READ[2]!, FOUR_READ[3]!]);
+    const s = await stub({ health: ENGINE, toolText });
+    expect(await runMain(["--engine", "ediabasd-zig", "--must-pass", "--tool", "ediabas_vehicle_status", "--args", "{}", "--out", join(dir, "s.txt")], s)).toEqual({ code: 4, connects: 1, closes: 1 });
+    expect(stderr.join("\n")).toMatch(/the call was made and an item failed \(--must-pass\): Cable supply \(UTILITY STATUS_UBATT; [^)]*\): error: /);
+    expect(s.calls).toHaveLength(1);
+    const good = await stub({ health: ENGINE, toolText: vehicleText(FOUR_READ) });
+    expect((await runMain(["--engine", "ediabasd-zig", "--must-pass", "--tool", "ediabas_vehicle_status", "--args", "{}", "--out", join(dir, "g.txt")], good)).code).toBe(0);
+    const t = await stub({ health: ENGINE, toolText });
+    expect((await runMain(["--engine", "ediabasd-zig", "--tool", "ediabas_vehicle_status", "--args", "{}", "--out", join(dir, "n.txt")], t)).code).toBe(0);
   });
 
   it("--must-pass: an error result is still exit 1", async () => {
