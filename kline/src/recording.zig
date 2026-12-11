@@ -185,9 +185,7 @@ pub const Writer = struct {
     start_ns: u64,
     failed: bool = false,
 
-    /// `noinline`: a needle of the dev build's symbol test (ediabasd/src/dev/replay_main.zig),
-    /// found by name, ReleaseSafe included.
-    pub noinline fn create(dir: []const u8) error{Io}!Writer {
+    pub fn create(dir: []const u8) error{Io}!Writer {
         var ts: std.c.timespec = undefined;
         if (std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts) != 0) return error.Io;
         const es = std.time.epoch.EpochSeconds{ .secs = @intCast(ts.sec) };

@@ -4,7 +4,7 @@
 //!     ediabasd ecus [FILTER]
 //!     ediabasd describe ECU [JOB] [--filter X] [--no-comments]
 //!     ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]
-//!     ediabasd job ECU JOB [--args A] [--results R] [--timeout N]   (only with a cable)
+//!     ediabasd job ECU JOB [--args A] [--results R] [--timeout N]
 //!     ediabasd health
 //!     ediabasd unlatch                                 clears a frame-gate refusal
 //!       --config PATH on any command (default $XDG_CONFIG_HOME/bimmer-bridge/config.json)
@@ -12,12 +12,10 @@
 //! Prints the response JSON indented. Exit 0 ok, 1 error response, 2 usage, 3 the request left
 //! a job that does not stop, 78 config error.
 //!
-//! What a binary runs here is its `Setup`: the installed `ediabasd` (src/main.zig) gives the
-//! default one, with no cable function, so its `job` is a usage error naming the .NET engine
-//! and its front answers `job` and `jobs` no_interpreter (D1). A dev build gives the extra
-//! config keys it reads and the function that makes its cable from the config; this file
-//! makes no cable itself and names nothing of how one is made (the structure tests in
-//! src/root.zig hold that).
+//! What a binary runs here is its `Setup`: the function that makes its cable from the config
+//! (the installed `ediabasd`'s, src/main.zig, makes the device, service/device.zig), and for a
+//! dev build the extra config keys it reads and its audit origins. This file makes no cable
+//! itself and names nothing of how one is made (the structure tests in src/root.zig hold that).
 
 const std = @import("std");
 const config = @import("config.zig");
@@ -35,12 +33,8 @@ pub const exit_error_response = 1;
 pub const exit_usage = 2;
 pub const exit_config_error = 78;
 
+/// Cli.UsageText.
 const usage_text =
-    "usage: ediabasd serve | ecus [FILTER] | describe ECU [JOB] [--filter X] [--no-comments] |\n" ++
-    "       describe-file ECU [JOB] [--table T] [--filter X] [--code] | health | unlatch   [--config PATH]";
-
-/// Cli.UsageText, for a binary that runs jobs.
-const usage_text_job =
     "usage: ediabasd serve | ecus [FILTER] | describe ECU [JOB] [--filter X] [--no-comments] |\n" ++
     "       describe-file ECU [JOB] [--table T] [--filter X] [--code] |\n" ++
     "       job ECU JOB [--args A] [--results R] [--timeout N] | health | unlatch   [--config PATH]";
@@ -55,13 +49,13 @@ pub const CableFn = *const fn (io: std.Io, gpa: Allocator, arena: Allocator, cfg
 pub const StateCheckFn = *const fn (io: std.Io, arena: Allocator, cfg: config.Config, env: config.Env) anyerror!?[]const u8;
 
 /// What a binary's command line runs with (Cli.Run's devKeys, makeHost and auditOriginPrefix).
-/// The default is the installed binary's: no extra config key, no cable, its own audit origins.
+/// The installed binary gives its cable function only: no extra config key, its own audit
+/// origins.
 pub const Setup = struct {
     /// Config keys only this build reads (config.loadWith); any other is an unknown key.
     dev_keys: []const []const u8 = &.{},
     /// Makes the cable job and jobs run on; a null result is a config error it has already printed.
-    /// null: this binary runs no job (the installed binary, until task 15).
-    cable: ?CableFn = null,
+    cable: CableFn,
     /// Put before each audit line's origin (`zig-stdio`, `zig-cli`), so that a dev build's lines
     /// cannot be read as the installed engine's (preflight P5-F1).
     origin_prefix: []const u8 = "",
@@ -85,7 +79,6 @@ const Flags = struct {
 /// A request that leaves a job that does not stop ends the process here with exit 3, freeing
 /// nothing (preflight P5-F4).
 pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u8, env: config.Env, in: *std.Io.Reader, out: *std.Io.Writer, err: *std.Io.Writer, setup: Setup) !u8 {
-    const text = if (setup.cable != null) usage_text_job else usage_text;
     var positional: std.ArrayList([]const u8) = .empty;
     var flags: Flags = .{};
     var i: usize = 0;
@@ -96,7 +89,7 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
         } else if (std.mem.eql(u8, a, "--code")) {
             flags.code = true;
         } else if (isValueOption(a)) {
-            if (i + 1 >= args.len) return usage(err, text, "{s} needs a value", .{a});
+            if (i + 1 >= args.len) return usage(err, usage_text, "{s} needs a value", .{a});
             i += 1;
             const v = args[i];
             if (std.mem.eql(u8, a, "--config")) flags.config = v;
@@ -106,33 +99,33 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
             if (std.mem.eql(u8, a, "--results")) flags.results = v;
             if (std.mem.eql(u8, a, "--timeout")) flags.timeout = v;
         } else if (std.mem.startsWith(u8, a, "--")) {
-            return usage(err, text, "unknown option {s}", .{a});
+            return usage(err, usage_text, "unknown option {s}", .{a});
         } else {
             try positional.append(arena, a);
         }
     }
-    if (positional.items.len == 0) return usage(err, text, "no command", .{});
+    if (positional.items.len == 0) return usage(err, usage_text, "no command", .{});
 
     const command = positional.items[0];
     const rest = positional.items[1..];
     var method: []const u8 = undefined;
     var p: std.json.ObjectMap = .empty;
     if (std.mem.eql(u8, command, "serve")) {
-        if (rest.len != 0) return usage(err, text, "serve takes no arguments", .{});
+        if (rest.len != 0) return usage(err, usage_text, "serve takes no arguments", .{});
         method = "serve";
     } else if (std.mem.eql(u8, command, "ecus")) {
-        if (rest.len > 1) return usage(err, text, "ecus takes at most a filter", .{});
+        if (rest.len > 1) return usage(err, usage_text, "ecus takes at most a filter", .{});
         method = "ecus";
         if (rest.len == 1) try p.put(arena, "filter", .{ .string = rest[0] });
     } else if (std.mem.eql(u8, command, "describe")) {
-        if (rest.len < 1 or rest.len > 2) return usage(err, text, "describe needs ECU and optionally JOB", .{});
+        if (rest.len < 1 or rest.len > 2) return usage(err, usage_text, "describe needs ECU and optionally JOB", .{});
         method = "describe";
         try p.put(arena, "ecu", .{ .string = rest[0] });
         if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
         if (flags.filter) |f| try p.put(arena, "filter", .{ .string = f });
         if (flags.no_comments) try p.put(arena, "comments", .{ .bool = false });
     } else if (std.mem.eql(u8, command, "describe-file")) {
-        if (rest.len < 1 or rest.len > 2) return usage(err, text, "describe-file needs ECU and optionally JOB", .{});
+        if (rest.len < 1 or rest.len > 2) return usage(err, usage_text, "describe-file needs ECU and optionally JOB", .{});
         method = "describeFile";
         try p.put(arena, "ecu", .{ .string = rest[0] });
         if (rest.len == 2) try p.put(arena, "job", .{ .string = rest[1] });
@@ -140,24 +133,22 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
         if (flags.filter) |f| try p.put(arena, "filter", .{ .string = f });
         if (flags.code) try p.put(arena, "code", .{ .bool = true });
     } else if (std.mem.eql(u8, command, "job")) {
-        // D1: a binary given no cable function runs no job.
-        if (setup.cable == null) return usage(err, text, "this engine (ediabasd-zig) runs no job; use the .NET engine's ediabasd for job", .{});
         // Cli.cs:108-121, in its order.
-        if (rest.len != 2) return usage(err, text, "job needs ECU and JOB", .{});
+        if (rest.len != 2) return usage(err, usage_text, "job needs ECU and JOB", .{});
         method = "job";
         try p.put(arena, "ecu", .{ .string = rest[0] });
         try p.put(arena, "job", .{ .string = rest[1] });
         if (flags.args) |v| try p.put(arena, "args", .{ .string = v });
         if (flags.results) |v| try p.put(arena, "results", .{ .string = v });
         if (flags.timeout) |t| {
-            const seconds = wholeSeconds(t) orelse return usage(err, text, "--timeout needs a whole number of seconds", .{});
+            const seconds = wholeSeconds(t) orelse return usage(err, usage_text, "--timeout needs a whole number of seconds", .{});
             try p.put(arena, "timeoutSeconds", .{ .integer = seconds });
         }
     } else if (std.mem.eql(u8, command, "health") or std.mem.eql(u8, command, "unlatch")) {
-        if (rest.len != 0) return usage(err, text, "{s} takes no arguments", .{command});
+        if (rest.len != 0) return usage(err, usage_text, "{s} takes no arguments", .{command});
         method = command;
     } else {
-        return usage(err, text, "unknown command {s}", .{command});
+        return usage(err, usage_text, "unknown command {s}", .{command});
     }
 
     const cfg = switch (try config.loadWith(io, arena, flags.config, env, setup.dev_keys)) {
@@ -178,8 +169,8 @@ pub fn run(io: std.Io, gpa: Allocator, arena: Allocator, args: []const []const u
 
     if (std.mem.eql(u8, method, "unlatch")) return unlatch(io, arena, try cfg.latchPath(arena), out, err);
 
-    // The binary's cable, made from the config (Cli.Run's makeHost): none for the installed one.
-    const cable = if (setup.cable) |make| (try make(io, gpa, arena, cfg, err)) orelse return exit_config_error else null;
+    // The binary's cable, made from the config (Cli.Run's makeHost).
+    const cable = (try setup.cable(io, gpa, arena, cfg, err)) orelse return exit_config_error;
 
     if (std.mem.eql(u8, method, "serve")) {
         var front = try Front.init(io, gpa, cfg, env, try origin(arena, setup, "stdio"), .{ .cable = cable });
@@ -299,12 +290,17 @@ fn unlatch(io: std.Io, arena: Allocator, path: []const u8, out: *std.Io.Writer, 
 
 const testing = std.testing;
 const scripted_runner = @import("testing/scripted_runner.zig");
+const cable_rig = @import("testing/cable_rig.zig");
 
-test "Setup: the default has no cable function, no dev keys and the installed origins" {
-    // What src/main.zig passes (`.{}`; the structure test holds it to that spelling): by default,
-    // nothing that can make a cable.
-    const s: Setup = .{};
-    try testing.expectEqual(null, s.cable);
+fn noCable(io: std.Io, gpa: Allocator, arena: Allocator, cfg: config.Config, err: *std.Io.Writer) anyerror!?cable_mod.Cable {
+    _ = .{ io, gpa, arena, cfg, err };
+    return null;
+}
+
+test "Setup: given only its cable function, no dev keys and the installed origins" {
+    // What src/main.zig passes (`.{ .cable = deviceCable }`; the structure test holds it to that
+    // spelling): the cable function has no default, so every binary names its own.
+    const s: Setup = .{ .cable = noCable };
     try testing.expectEqual(0, s.dev_keys.len);
     try testing.expectEqualStrings("", s.origin_prefix);
     try testing.expectEqual(null, s.state_check);
@@ -343,7 +339,8 @@ test "answer: a request that leaves a job that does not stop is printed, the lat
     fixed.* = .{ .gpa = a, .local = scripted_runner.clock.localAt(0, 0) };
     const sc = try a.create(scripted_runner.Scripted);
     sc.* = try .init(a, try std.json.parseFromSliceLeaky(Value, a, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", .{ .parse_numbers = false }), try std.json.parseFromSliceLeaky(Value, a, "[\"E1\"]", .{}), fixed);
-    var front = try Front.init(testing.io, a, cfg, env, "zig-cli", .{ .runner = sc.runner(), .source = sc.sources(), .clock = fixed.clock() });
+    var never: cable_rig.NeverCable = .{};
+    var front = try Front.init(testing.io, a, cfg, env, "zig-cli", .{ .cable = never.cable(), .runner = sc.runner(), .source = sc.sources(), .clock = fixed.clock() });
     var log: std.Io.Writer.Allocating = .init(a);
     front.logTo(&log.writer);
     defer front.deinit();

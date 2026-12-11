@@ -316,7 +316,7 @@ const Fixture = struct {
     log: std.Io.Writer.Allocating,
 
     fn init() !*Fixture {
-        return initWith(.{}, testing.allocator);
+        return initWith(.{ .cable = unused_cable.cable() }, testing.allocator);
     }
 
     /// A front given `options`, allocating with `gpa` (a stuck front frees nothing, so a stuck
@@ -425,7 +425,7 @@ test "the id is echoed exactly as written" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     _ = try run(testing.allocator, &f.front, &in, &out.writer);
-    try testing.expect(std.mem.startsWith(u8, out.written(), "{\"id\":12345678901234567890.50,\"ok\":false,\"error\":{\"code\":\"ediabas_unavailable\","));
+    try testing.expect(std.mem.startsWith(u8, out.written(), "{\"id\":12345678901234567890.50,\"ok\":false,\"error\":{\"code\":\"bad_request\","));
 }
 
 test "a line that is not a request is bad_request and the next line is still answered" {
@@ -578,6 +578,9 @@ test "a response line holding a string that is not UTF-8 is still all strings" {
 }
 
 const cable_rig = @import("testing/cable_rig.zig");
+
+/// The cable of the fixtures whose requests reach no cable (every front is given one).
+var unused_cable: cable_rig.NeverCable = .{};
 const scripted_runner = @import("testing/scripted_runner.zig");
 
 /// This engine's answer to a line D63 refuses (ill-formed UTF-8) and to one D60 refuses (over
@@ -698,7 +701,7 @@ fn stuckFixture(arena: *std.heap.ArenaAllocator) !struct { f: *Fixture, scripted
     const sc = try a.create(scripted_runner.Scripted);
     sc.* = try .init(a, try std.json.parseFromSliceLeaky(Value, a, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", .{ .parse_numbers = false }), try std.json.parseFromSliceLeaky(Value, a, "[\"E1\"]", .{}), fixed);
     // The front frees nothing once stuck: its allocations go to the arena.
-    const f = try Fixture.initWith(.{ .runner = sc.runner(), .source = sc.sources(), .clock = fixed.clock() }, a);
+    const f = try Fixture.initWith(.{ .cable = unused_cable.cable(), .runner = sc.runner(), .source = sc.sources(), .clock = fixed.clock() }, a);
     return .{ .f = f, .scripted = sc };
 }
 

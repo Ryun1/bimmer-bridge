@@ -5,18 +5,16 @@ The native engine in Zig: `ediabasd-zig`, a port of the .NET engine in `engine/e
 ([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)). It lists the Ecu folder, describes
 SGBD files (their jobs, arguments, results, tables and verdicts under the job policy) and reports
 its health; its job service ([below](#the-job-service)) answers `job` and `jobs` as the .NET
-engine does, on a cable it is given.
+engine does.
 
-The installed binary runs no job. Since plan 5, task 10 it links the job service, the
-interpreter core ([below](#the-interpreter-core)) and the link ([below](#the-link)), but its
-front is given no cable, so `job` and `jobs` answer `no_interpreter` before their params are
-read (D1, and [the barrier](#what-keeps-the-installed-binary-from-the-cable)). The job service
-runs in the tests and in the dev build on a recording, `ediabasd-replay`
-([below](#the-dev-build-on-a-recording-ediabasd-replay)). The device opener that would give the
-installed binary a cable, `src/service/device.zig`, is plan 5's task 15 and is not yet built.
-The installed binary never opens the cable, sets a line, sends anything or writes a latch. `health` asks the cable
-layer (`kline`) only for the cable's state, its holders and the frame gate's identity, none of
-which opens the device. `unlatch` removes a latch the .NET engine wrote.
+Since plan 5, task 15 the installed binary runs jobs on the cable. Its front is given the
+device's cable (`src/service/device.zig`), which opens the device only when no latch is held,
+the frame gate is this engine's own, a port is configured or exactly one cable is found, and no
+other process holds the cable ([below](#what-keeps-the-installed-binary-from-the-cable)). The
+same job service runs in the tests and in the dev build on a recording, `ediabasd-replay`
+([below](#the-dev-build-on-a-recording-ediabasd-replay)). `health` asks the cable layer
+(`kline`) only for the cable's state, its holders and the frame gate's identity, none of which
+opens the device. `unlatch` removes a latch either engine wrote.
 
 ## Build and test
 
@@ -27,6 +25,7 @@ cd ediabasd
 zig build test -Drequire_test_ecu=true   # every test; the CLI tests run the built executable
 zig build        # runs the tests first, installs only if they pass: zig-out/bin/ediabasd
 zig build check-linux   # from a Mac: compile (not run) the tests for x86_64 and aarch64 Linux
+zig build replay # every test, then zig-out/dev/ediabasd-replay: the dev build on a recording
 ```
 
 `check-linux` compiles the tests reached from `src/root.zig` (the engine's Linux branches:
@@ -54,10 +53,10 @@ ReleaseFast and ReleaseSmall are refused by `build.zig` (they remove the bounds 
 checks of the frame gate and of every parser of file and cable bytes); `zig build run` runs the
 tests first, as an install does. The symbol checks (below) find functions by name in the symbol table,
 and ReleaseSafe inlines a function into its caller and drops its name: every function they look
-for, a needle (libkline's device and recording opens, its recording loader and writer, the
-recording opener under `testing/`, the dev build's cable maker) or a canary, is declared
-`noinline`, and "every function the symbol checks look for is noinline" (`src/root.zig`) holds
-the needles' to it. Every libkline open of a device goes through `Port.open`, the one open of
+for, a needle (libkline's device and recording opens, its recording loader, the recording
+opener under `testing/`, the dev build's cable maker) or a canary (the device opener's open
+among them), is declared `noinline`, and "every function the symbol checks look for is
+noinline" (`src/root.zig`) holds the needles' and the device opener's to it. Every libkline open of a device goes through `Port.open`, the one open of
 the device path and `noinline`, so a binary that links any device open holds its name. The
 needles that name a test helper or dev tool by its module (`scripted_runner`, `link_cases`, …)
 name no `noinline` function, and a helper inlined whole would leave none of its names. The
@@ -152,15 +151,15 @@ ediabasd serve                                   JSON lines on stdin/stdout
 ediabasd ecus [FILTER]
 ediabasd describe ECU [JOB] [--filter X] [--no-comments]
 ediabasd describe-file ECU [JOB] [--table T] [--filter X] [--code]
+ediabasd job ECU JOB [--args A] [--results R] [--timeout N]
 ediabasd health
 ediabasd unlatch                                 prints the latch and removes it
   --config PATH on any command (default $XDG_CONFIG_HOME/bimmer-bridge/config.json)
 ```
 
 Each prints the response as indented JSON. Exit 0 ok, 1 error response, 2 usage, 78 config
-error. The replay build `ediabasd-replay` adds `ediabasd-replay job ECU JOB [--args A] [--results
-R] [--timeout N]`, and exits 3 when a request left a job that does not stop (`serve` too); the
-installed binary has no `job` (D1). The config, the audit log and the state folder are the .NET engine's. Both engines append
+error, and 3 when a request left a job that does not stop (`serve` too). The replay build
+`ediabasd-replay` has the same commands, on a recording. The config, the audit log and the state folder are the .NET engine's. Both engines append
 to the same audit log; this one writes `zig-stdio` (serve) or `zig-cli` (a command) as a line's
 origin where the .NET engine writes `stdio` or `cli`, so the two can be told apart.
 
@@ -183,7 +182,7 @@ comment names what it ports.
 | `service/engine_runner.zig` | the `Runner` on the interpreter: an offline and a live engine, group variants, one worker thread per job, the cable's reason, the latch's writes | `NativeEdiabasApi.cs` |
 | `src/latch.zig`, `src/variants.zig` | `latch.json` and `variants.json`, as the .NET engine reads and writes them (`src/state_files.zig`) | `RefusalLatch.cs`, `VariantCache.cs` |
 | `src/front.zig`, `src/stdio.zig`, `src/cli.zig` | `job` and `jobs` dispatched (the latch, the gate's identity, then the service); the stuck exit 3; the command line, with a `Setup` that says which cable a binary has | `Front.cs`, `StdioServer.cs`, `Cli.cs` |
-| `service/device.zig` | the device opener, behind the latch, the gate's identity and the holder check | task 15, not yet built |
+| `service/device.zig` | the device opener, behind the latch, the gate's identity and the holder check; the port (`port`, else the one cable found); the holders' sentences | `EdiabasdHost.ResolvePort`, `CableBusy`, `MakeLiveCable` |
 
 The golden files they are held to are the .NET engine's answers
 ([dev/golden/README.md](../dev/golden/README.md)): `request-cases.json` and `stdio-cases.json`
@@ -214,11 +213,11 @@ The 71 that reach outside the machine run through the job host: results (`result
 config properties (`props.zig`), tables (`tables.zig`), the clock (`clock.zig`), user files
 (`files.zig`) and the interface table (`iface.zig`) with its offline and capture
 implementations; the live one is the link's ([below](#the-link)).
-The installed `ediabasd` links it (the front builds the job service) but runs none of it: its
-front is given no cable, so `job` and `jobs` answer `no_interpreter` (D1;
+The installed `ediabasd` runs it for `job` and `jobs` (since plan 5, task 15;
 [the barrier](#what-keeps-the-installed-binary-from-the-cable)). Nothing under `src/interp/` or
-`src/dev/` imports the cable layer: only `src/link/` and `src/testing/replay.zig` name libkline's
-session (and `health.zig` asks it for the cable's state). A structure test in `src/root.zig`
+`src/dev/` imports the cable layer: only `src/link/`, `src/testing/replay.zig` and
+`src/service/device.zig` name libkline's session (and `health.zig` asks it for the cable's
+state). A structure test in `src/root.zig`
 (ruling R-nointerp) holds who may import the interpreter, by reading the source text: a file
 outside `src/interp/`, `src/dev/`, `src/testing/` and `root.zig` itself names no `interp/` import
 path, `.interp` declaration or `"interp"` string; no `dev/` import, `.dev` declaration or `"dev"`
@@ -244,7 +243,7 @@ kept. The tests that hold this are in
 [m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
 
 It is reached from tests, from the job service's files under `src/service/` (which the front
-builds; the installed binary is given no cable, so it runs no job: D1), and from the dev runner
+builds, on the device's cable in the installed binary), and from the dev runner
 `ediabasd-run` (`src/dev/run_main.zig`),
 which `zig build` does not build: `zig build runner` runs every test and installs
 `zig-out/dev/ediabasd-run`. The default install waits for the `core-tests` step, every test but
@@ -287,47 +286,61 @@ it is cancelled as it is taken. As the binding's `_handleLock` does, one lock in
 (`handle_lock`) is held by every step that takes, drops or frees the session and by both cancels,
 and by none across a send or a receive.
 
-The link never opens a session: it is handed an `Opener`. Every opener that exists opens a
-libkline recording (`src/testing/replay.zig`'s, and `src/testing/cable_rig.zig`'s over it), so
-the link is only ever given a replay. It is reached from tests, from the dev runner
-(`ediabasd-run run --interface replay`, `follow --interface replay`, `gate-screen`) and from the
-job service's engine runner and its cable (`src/service/engine_runner.zig`, `cable.zig`), which
-the front builds when it is given a cable; the installed binary links them and is given none.
-The structure tests in `src/root.zig` hold that (plan 4 narrowed the D1 test to it): only
-`src/link/` and `src/testing/replay.zig` name the parts of libkline that open the cable, and
-they name only a stated list of its names, with no reflection; no source file names libkline's
-device open; the replay open is named only in `src/testing/replay.zig`. The device opener and
-the holder lookup at the car are task 15's. Results:
+The link never opens a session: it is handed an `Opener`. The device's is
+`src/service/device.zig`'s, in the installed binary; every other opener opens a libkline
+recording (`src/testing/replay.zig`'s, and `src/testing/cable_rig.zig`'s over it). It is reached
+from tests, from the dev runner (`ediabasd-run run --interface replay`, `follow --interface
+replay`, `gate-screen`) and from the job service's engine runner and its cable
+(`src/service/engine_runner.zig`, `cable.zig`), which the front builds on the cable it is given.
+The structure tests in `src/root.zig` hold that: only `src/link/`, `src/testing/replay.zig` and
+`src/service/device.zig` name the parts of libkline that open the cable, and they name only a
+stated list of its names, with no reflection; libkline's device open is named once, in
+`src/service/device.zig`, as `open_device`, and `open_device` is named only there and in
+`main.zig` (no test names it); the replay open is named only in `src/testing/replay.zig`. Results:
 [m3-results.md, part 5](../docs/native/m3-results.md#part-5-the-bmw-fast-link).
 
 ## What keeps the installed binary from the cable
 
-Since plan 5, task 10 the installed `ediabasd` links the job service, the engine runner, the
-interpreter, the link and libkline's session methods. It is given no cable, and holds no way
-the checks below know of to make one. Since task 11 its `main.zig` is the command line of
-`src/cli.zig` with the default setup (no cable function, no extra config key); the dev build
-on a recording (`src/dev/replay_main.zig`, below) is the same command line with another setup.
-Six checks hold that, each seeing what the others cannot:
+Since plan 5, task 15 the installed `ediabasd` runs jobs on the device, so this section says
+what keeps it to one way of opening it. Its `main.zig` is the command line of `src/cli.zig`
+with the setup `.{ .cable = deviceCable }`: `deviceCable` makes a `latch.Latch` over the state
+folder's `latch.json` and a `device.Device` with the gate's identity, `device.holders` and
+`device.open_device`, and gives the front `Device.cable()`. `Device`'s opener
+(`src/service/device.zig`) checks, in this order, and calls the device function only when each
+passes: the latch (a held latch, or one that cannot be read, is `gate_refused`), the frame
+gate's identity (not this engine's own: `gate_refused`), the port (`port`, else the one cable
+libkline finds; none, or more than one, is `no_device`) and the holders (another process, or a
+lookup that fails, is `locked`, which the front answers as `cable_in_use`). The front checks the
+latch and the gate's identity too, before the service (task 12); the opener's checks are the
+second lock, at the open. The dev build on a recording (`src/dev/replay_main.zig`, below) is
+the same command line with another setup. These checks hold that:
 
+- "libkline's device open is named once, in src/service/device.zig, as open_device", "open_device
+  is named in device.zig and main.zig only: no test, and nothing under dev/ or testing/, can
+  reach the device" and "Device.init is the only function in device.zig that takes an
+  OpenDeviceFn, and it also takes a latch, a gate identity and a holder check" (`src/root.zig`)
+  read the source: one line binds `kline.Session.openDevice`, no test names `open_device` (each
+  is given a function that records its arguments), and the opener calls `self.open_fn` once,
+  after `latch.current`, `gate.matches`, the port and `self.holders_fn`, each with its mutations.
 - "main.zig names nothing of link, interp, dev or testing" (`src/root.zig`) reads `main.zig`:
   it imports no file, and no module but `std`, `ediabasd` (bound to that name, and that name to
-  nothing else) and `cli_options`; of the engine module it names only `cli` and `config`, and
-  `cli` only to call
-  `ediabasd.cli.run(`, whose every call passes the setup `.{}`; it uses no builtin but
-  `@import`, `@as` and `@intCast` (so no `@field`, `@call`, `@FieldType`, `@typeInfo`,
-  `@offsetOf`, `@ptrFromInt`, `@intFromPtr`, `@ptrCast` or `@bitCast`); it names no `jobs`,
-  `Options`, `Cable`, `opener`, `meta`, `Front`, `Setup`, `CableFn`, `cable`, `dev_keys` or
-  `origin_prefix`, and sets no front option or setup field by name. Fifty-seven mutations, each
-  with the reason it must be caught for, are in the test. It reads text: a spelling it does not
-  know is the next test's.
+  nothing else) and `cli_options`; of the engine module it names only `cli`, `config`,
+  `device`, `latch` and `health`, `cli` only to call `ediabasd.cli.run(` with the setup
+  `.{ .cable = deviceCable }`, and of `device` only `Cable`, `Device`, `holders` and
+  `open_device`, the last two only as `Device.init`'s last two arguments; it makes the device in
+  the one way the test knows; it uses no builtin but `@import`, `@as` and `@intCast`; it names
+  no `jobs`, `Options`, `opener`, `meta`, `Front`, `Setup`, `CableFn`, `dev_keys`,
+  `origin_prefix` or a `Device`'s fields, and sets no front option, setup field or `Device`
+  field by name. Its mutations, each with the reason it must be caught for, are in the test.
+  It reads text: a spelling it does not know is the next test's.
 - "cli.zig makes no cable and hands the front only the one its setup's function makes"
   (`src/root.zig`) reads `cli.zig` outside its tests: it imports only the front's files and
   `service/cable.zig` (for the `Cable` type), uses no builtin but `@import`, `@errorName` and
   `@as` (so no `@This`, reflection or pointer cast), makes its one cable in one declaration
   from `setup.cable` and hands it to both `Front.init` calls as `.{ .cable = cable }`, declares
   `cable` as a field only inside `Setup`, and names `Front` (but as `*Front` and in
-  `Front.init`), `cable_mod`, `options` and `setup.cable` nowhere else. Thirty-eight mutations,
-  each with its reason. It holds which value reaches the front by the names it reads; it does
+  `Front.init`), `cable_mod`, `options` and `setup.cable` nowhere else. Its mutations each give
+  their reason. It holds which value reaches the front by the names it reads; it does
   not follow values, so it trusts that `cable` in the two calls is the one declaration's (Zig
   refuses a second declaration of that name in scope, and a parameter of that name is refused).
 - "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach interp and link only
@@ -339,8 +352,8 @@ Six checks hold that, each seeing what the others cannot:
   `cli.zig`), gives `@field` or `@FieldType` a name that is not one string literal (but three
   known lines, each bound to its file and its whole text), uses `@typeInfo` (but config.zig's
   one known line), names the front's or the cable's fields in `@FieldType`, or, in a file that
-  names `Front`, unwraps a type (`std.meta`, `@TypeOf`). Forty mutations of the walk, each with
-  its reason. What is test code is read two ways. The import walks use a narrow heuristic
+  names `Front`, unwraps a type (`std.meta`, `@TypeOf`). The walk's mutations each give their
+  reason. What is test code is read two ways. The import walks use a narrow heuristic
   (`testOnly`): a test block, or a top-level declaration nothing outside the tests names, where
   a name counts bare or as a member of `self`, `Self`, `@This()`, a name bound by exactly
   `const X = @This();`, an inline `@import` of the file's own path, or a decl-literal call. The
@@ -357,26 +370,28 @@ Six checks hold that, each seeing what the others cannot:
   symbol check below and the black-box tests of the binary.
 - The front's test-only options (`runner`, `source`, `clock`, `gate`, `engine_clock`) are `void`
   outside a test build (`src/front.zig`, `TestOnly`): the compiler, not a scan, keeps the
-  installed binary from overriding the gate or the runner. Only `cable` is a field there.
-- "serve: job and jobs answer no_interpreter, and nothing is left in the state folder" and
-  "ediabasd job is still a usage error naming the .NET engine" (`src/main.zig`) run the
-  compiled binary: `job` and `jobs` answer `no_interpreter` in `serve`, `ediabasd job` is a
-  usage error whatever its options, and no latch, variant file or data folder is written; a
-  config that holds the dev build's keys is a config error (an unknown key). They see what the
-  binary does, not what it could do with another input.
-- "the installed executable holds no opener of the cable or of a recording, and no test helper
-  or dev tool" (`src/main.zig`) reads the compiled binary's symbols: no libkline session or
-  port open, no recording loader or writer, no `Opener` implementation (`.openFn`), no test
-  helper, no dev tool, and nothing of the dev build on a recording. Of its needles, only those
-  for the dev build, the recording opener and libkline's recording open, loader and writer are
-  shown to match a real symbol, each found in the dev build's own binary by its test (a test in
-  `src/root.zig` holds the two lists together). The needles for a device open (libkline's
-  session and port opens, `.openFn`) are found by no binary of this repo; they were shown to
-  match only by a build that linked their thing once (task 10, fix round 1), and `job` +
-  `_cases` never, which only the build.zig roots test keeps out. It cannot
-  see a raw OS open of a device node written by hand. In ReleaseSafe its device and recording
-  needles see what they see in Debug, as the functions they name are `noinline`; its needles
-  for test helpers and dev tools by module name do not have that guarantee (above, "Build").
+  installed binary from overriding the gate or the runner. Only `cable` is a field there, and it
+  has no default. `Device`'s port finder is test-only the same way.
+- "ediabasd job NO_FILE IDENT: ecu_not_found, exit 1", "ediabasd job with a job the policy
+  refuses: job_not_allowed, exit 1, and nothing in the state folder but audit.log", "ediabasd
+  job, latched: frame_refused, exit 1" and "ediabasd job with one name is usage, exit 2"
+  (`src/main.zig`) run the compiled binary on a config whose `port` does not exist, each
+  refused before the cable is opened; a config that holds the dev build's keys is a config
+  error (an unknown key). They see what the binary does, not what it could do with another
+  input. No test runs a job that reaches the device.
+- "the installed executable holds the device opener and no opener of a recording, and no test
+  helper or dev tool" (`src/main.zig`) reads the compiled binary's symbols: it must hold
+  `device.Device.openFn` and libkline's `Session.openDevice`, and every `.openFn` it holds must
+  be the device's; it holds no recording open or loader, no port open of its own, no test
+  helper, no dev tool and nothing of the dev build on a recording. Of its needles, those for
+  the dev build, the recording opener and libkline's recording open and loader are shown to
+  match a real symbol, each found in the dev build's own binary by its test (a test in
+  `src/root.zig` holds the two lists together). libkline's recording writer is no needle since
+  task 15: the device open links it, for `recordDir`. It cannot see a raw OS open of a device
+  node written by hand. In ReleaseSafe it sees what it sees in Debug for the device opener,
+  libkline's device open and its recording needles, as the functions they name are `noinline`
+  (libkline's C entry point is an `export`, which keeps its name); its needles for test helpers
+  and dev tools by module name do not have that guarantee (above, "Build").
 
 The dev build itself is held by "dev/replay_main.zig and dev/replay_cable.zig name nothing
 under service/ but cable.zig" (`src/root.zig`, ten mutations): it imports nothing of libkline
@@ -395,14 +410,13 @@ build on the fixtures and `dev/golden/job-cases.json`'s recordings.
 
 ## How it differs from the .NET engine
 
-- D1: it runs no job. `job` and `jobs` answer `ediabas_unavailable` with `details.reason`
-  `no_interpreter`; `ediabasd job` is a usage error naming the .NET engine (`ediabasd-replay job` runs
-  one). The front runs them
-  on the job service when it is given a cable (`src/front.zig`, `Options`; the tests and
-  `src/testing/job_cases.zig` give one over recordings); `main.zig` gives none, which the
-  structure test "main.zig names nothing of link, interp, dev or testing" holds, and the
-  binary holds no opener of a device or a recording (the symbol check in `src/main.zig`).
-  `serve` exits 3 after answering a request whose job did not stop (StdioServer's exit).
+- D1 is gone (plan 5, task 15): `job` and `jobs` run on the device, as the .NET engine's do.
+  `serve` exits 3 after answering a request whose job did not stop (StdioServer's exit). The
+  port is the config's `port`, else the one cable libkline finds; when it finds none or
+  several, both engines write ResolvePort's warning to stderr and the job answers `no_device`.
+  The .NET engine writes it each time it resolves the port (twice a request); this one once, at
+  the open. A device open also refuses a `latencyMs` other than 1 or 16 (`unsupported`), as
+  libkline does, beside the config's own check.
 - D4: the job policy's patterns must be in the subset `src/pattern.zig` reads; any other
   pattern makes the policy unavailable, and every verdict is then `policy_unavailable`.
 - D5: policy text outside Windows-1252 is refused, and a `reviewedJobs` entry holding such a
@@ -810,8 +824,8 @@ The job service (plan 5) adds these:
   rejected: the line limit would be counted in UTF-16 units, so a line of up to about 196 KB of
   UTF-8 would be read whole. Kept wrongly: a caller that sends a long non-ASCII line gets a
   line-level refusal where the reference reads it.
-- D61 (proposed for the owner, P5-R14, P5-R41, P5-R44; the job service is not yet reachable,
-  D1): the run-time screen refuses, whatever the agent config approves, a job whose description
+- D61 (proposed for the owner, P5-R14, P5-R41, P5-R44; the job service is reachable since
+  plan 5, task 15): the run-time screen refuses, whatever the agent config approves, a job whose description
   the info section lets two readers read differently. `src/sgbd.zig` reads a job's description
   and argument rows as the VM agent's `SgbdFile.cs` does, and `describe` shows that reading. The
   reference's run-time screen reads them through EdiabasLib's `_JOBCOMMENTS` and `_ARGUMENTS`
