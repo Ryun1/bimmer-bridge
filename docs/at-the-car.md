@@ -24,6 +24,120 @@ Claude Desktop link drop of three minutes on mobile data); responses recorded as
 `ediabas_jobs`, the car-session line, voltage sources, pinned approvals and the 90 s idle
 time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-car-2026-11-23).
 
+Two backends, two checklists. On the native backend (the default) the engine, `ediabasd`, runs
+on the Mac and the cable is plugged into the Mac: follow [On the native backend](#on-the-native-backend),
+which names the items of the VM checklist that hold on native too. On the VM backend
+(`"backend": "vm"` in `config.local.json`) follow the four sections from
+[Before going to the car](#before-going-to-the-car) on.
+
+## On the native backend
+
+The Mac server starts `ediabasd` as its child process; the cable is plugged into the Mac and is
+**not** ticked for the VM in UTM. There is no agent, no `XGate32.dll` and no VM to restart, and
+the bridge has no `vm_*` tools: `bridge_health` is the first call of every session, in
+`vm_health`'s place. The engine's setup: [development.md](development.md#the-native-backend).
+If the session runs in Claude Desktop, its MCP config is its own file
+([install.md step 4](install.md#4-register-the-mcp-server)).
+
+### Native: before going to the car
+
+- [ ] `dev/update-mac.sh` has run on the commit for the session: it builds the engine and the Mac
+      server and pins the engine it built (`Pinned: <path> (sha256 …)`). Then quit Claude Desktop
+      with Cmd+Q and open it again; a server that was not restarted after an update shows
+      `WARNING: this Mac server is running …, but the server files on disk are …: quit Claude completely (Cmd+Q) and open it again.`
+      Deploy nothing between this check and the session.
+- [ ] With the cable on the Mac, ask Claude "is the bridge up?". `bridge_health` must show:
+  - `Engine: ediabasd-zig <version>, libkline …`, the version the same as the `Mac server` line's
+    (otherwise `WARNING: the engine is … but this Mac server is …`);
+  - `Engine pin: matches (commit …, pinned …)`, with the commit you meant to install. A
+    `WARNING: engine pin: the next start of the engine is refused: …` means the binary changed
+    after it was pinned (another `zig build` in `ediabasd/`): run `dev/update-mac.sh` again and
+    restart Claude;
+  - `Ecu folder:` the folder with the car's SGBD files;
+  - `cable: free (<port>, …)`;
+  - `Frame gate: rule v2, list <12 hex digits>; Mac list <the same 12 hex digits>.`;
+  - `Job policy: engine version N (sha256 …); Mac version N (sha256 …).`, the same on both sides;
+  - **no `WARNING` line at all.** If it answers an error instead (`[config_error]`,
+    `[engine_unavailable]`), the message says the fix.
+- [ ] No latch from an earlier session. A latch shows as `WARNING: LATCHED at …: the frame gate
+      refused a … Every job is refused until the owner runs "<command>" in a terminal.`
+      Find it here, not at the car: note what was refused, then run that command (the server's own
+      `ediabasd` and `--config`) in a terminal. It prints `ediabasd: removed <path>`; `ediabasd:
+      not latched (<path>)` means it looked at another state directory than the engine's
+      ([development.md](development.md#the-native-backend)).
+- [ ] Nothing else holds the cable or can reach it. Any process of the owner's user (a shell, or
+      a Claude Code session with a shell tool) goes around every native rule
+      ([safety.md](safety.md#native-engine), rule 1): close every Claude Code session on this repo
+      and any terminal running `ediabasd` or a `kline` command, so only Claude Desktop uses the
+      cable. `bridge_health` names each other program that has it open
+      (`WARNING: <name> (pid <n>) has the cable open. Close it before a session.`) and says
+      `cable: locked (…)` when another session holds it.
+- [ ] Warm the pre-flight cache at the desk, after any `dev/update-mac.sh` (a new engine version
+      empties it): `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm` from the repo
+      root. On native it asks the engine on this Mac to read SGBD files and opens no cable; the VM
+      need not run.
+- [ ] From the VM checklist below, these hold on native too: the steady internet link, and the
+      Mac's per-call log (`~/Library/Logs/ediabas-bridge/audit.log`). The recording server
+      (`dev/record-server.ts`) and the replay fixtures record the agent's exchanges, so they are
+      for the VM backend; on native the engine records the cable itself when its config has
+      `recordDir`. `sshd`, `ediabasIdleReleaseSeconds`, `XGate.log` and the desk rehearsal with the
+      cable in the VM are the VM's.
+
+### Native: at the car, ignition still off
+
+- [ ] A battery charger or support unit on the car, as for the VM.
+- [ ] Plug the K+DCAN cable into the Mac and the car. **Do not tick it for the VM in UTM's USB
+      menu**; if the VM runs and has it, untick it. `bridge_health` says, when the Mac does not
+      have it: `cable: absent …: the K+DCAN cable is not on this Mac. If the Windows VM has it,
+      untick it in UTM's USB menu so the Mac gets it back; otherwise plug it in. Every read fails
+      with [cable_not_found] until then.`
+- [ ] Keep the Mac awake for the whole session: on power, lid open, and the Claude app open (the
+      Mac server holds `caffeinate -i` while a car session is open, which stops idle sleep but not
+      sleep when the lid is closed).
+- [ ] Ask Claude "is the bridge up?": `bridge_health` must show `cable: free` and no `WARNING`
+      line.
+- [ ] Look up names now, without the ignition: `ediabas_list_ecus` with a `filter`, then
+      `ediabas_describe`. On native the engine reads the SGBD file on this Mac, and
+      `fromFile: false` sends nothing either (it is how a group file is described), so describing
+      is safe with the ignition off.
+- [ ] For a whole-car sweep: there is no `fa.trc` in the VM to read, so the vehicle order comes
+      from the copy `vehicleOrder.file` names in `config.local.json` (copy it again after any
+      coding); `expectedModules` and `battery.sweepStopBelowVolts` set as for the VM.
+- [ ] Agree the plan: which ECUs and jobs, in how many calls, and a rough time.
+
+### Native: ignition on
+
+- [ ] Run the reads as in the VM's [Ignition on](#ignition-on): `ediabas_vehicle_status` first,
+      no whole-car read, batched reads naming only modules known to answer, the car-session line,
+      the sweep and the census, the battery guard, `ediabas_watch`, `ediabas_changes` and
+      `ediabas_session_report`, and the rules for `job_needs_review` and `job_would_latch`. On
+      native a `job_needs_review` approval goes into `reviewedJobs` in `ediabasd`'s config on this
+      Mac, which the engine re-reads before every request. The VM's notes on the agent (its 60 s
+      per request, restarting it or Windows) do not apply.
+- [ ] If a call is refused with `frame_refused`, stop: switch the ignition off at once; the
+      session is over. The frame gate refused a telegram, and every later job is refused until the
+      owner runs `ediabasd unlatch` (the command `bridge_health` prints) in a terminal: do that at
+      the desk afterwards, not at the car, and never let Claude do it. Note the `WARNING: LATCHED`
+      line (what was refused, the reason, ECU, job and frame). Whether that telegram should ever
+      be allowed is a reviewed policy change ([api.md](api.md#telegram-rule)), never decided at
+      the car.
+- [ ] `telegram_not_allowed` or `telegram_check_unavailable` after a job is this Mac's own check of
+      what the engine says it sent: the call's result is not shown and the bridge is latched the
+      same way. Ignition off, note the message, and clear it at the desk as above.
+- [ ] **Ignition off.** Note the total ignition-on time. Unplug the cable from the car's OBD port,
+      then take the charger off.
+
+### Native: afterwards
+
+- [ ] `bridge_health` at the desk: no `WARNING: LATCHED` line. If there is one, decide on what it
+      refused before running the unlatch command it prints.
+- [ ] `bridge_logs_list` and `bridge_logs_read` read the engine's own files on the Mac: its
+      `audit.log`, the traces in `traceDir` and the cable recordings in `recordDir`. Traces and
+      recordings hold the VIN. `ediabas_fault_history`, `ediabas_module_check`,
+      `ediabas_fault_text`, `ediabas_find_jobs` and `ediabas_trend` send nothing to the car and can
+      be run at the desk.
+- [ ] Fill the skill reference entries that waited for the car from what the session returned.
+
 ## Before going to the car
 
 - [ ] `./release.sh` passes and the VM runs the current agent. `vm_health` shows the Mac
