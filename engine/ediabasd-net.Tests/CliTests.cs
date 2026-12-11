@@ -211,7 +211,7 @@ public sealed class CliTests : IDisposable
             var (exit, output, err) = Run(command, "--config", Config(", \"replay\": " + JsonSerializer.Serialize(recording)));
             Assert.Equal(78, exit);
             Assert.Equal("", output);
-            Assert.Equal("ediabasd: config: unknown key \"replay\" (keys: ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs)"
+            Assert.Equal("ediabasd: config: unknown key \"replay\" (keys: ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs, stateDir)"
                          + Environment.NewLine, err);
         }
 

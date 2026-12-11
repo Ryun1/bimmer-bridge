@@ -24,7 +24,11 @@ export interface Exchange {
   error: string | null;
   /** Recording only: the send's time (µs since open). */
   tUs?: number;
-  /** Recording only: from the send to the end of its echo. */
+  /**
+   * Recording only: from the send to the end of its echo. Not comparable across recording
+   * formats: from format 3 libkline stamps `send` before the write, so this includes the paced
+   * write itself (inter-byte time times the frame's length); format 2 stamped it after the write.
+   */
   echoUs?: number;
   /** Recording only: from the end of the echo to the first reply byte. */
   replyUs?: number;

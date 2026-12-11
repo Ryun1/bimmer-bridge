@@ -26,9 +26,12 @@ pub const Config = struct {
     latency_ms: u32,
     /// Where this config was read from (not a key).
     config_path: []const u8,
-    /// `$XDG_STATE_HOME/bimmer-bridge`, else `$HOME/.local/state/bimmer-bridge`, each only
-    /// from an absolute path (not a key).
+    /// The `stateDir` key as written (an absolute path, nothing appended); absent, null or
+    /// blank: `$XDG_STATE_HOME/bimmer-bridge`, else `$HOME/.local/state/bimmer-bridge`, each
+    /// only from an absolute path.
     state_dir: []const u8,
+    /// Where `state_dir` came from: the config's `stateDir`, or the environment (not a key).
+    state_dir_from: StateDirFrom = .environment,
     /// The extra keys a dev build asked `loadWith` for that the file holds, as written (not
     /// validated: the dev build checks them). Empty for the installed engine, which asks for none.
     dev_values: []const DevKey = &.{},
@@ -49,12 +52,14 @@ pub const Config = struct {
     }
 };
 
+pub const StateDirFrom = enum { config, environment };
+
 pub const Loaded = union(enum) { ok: Config, errors: []const []const u8 };
 
 /// A key only a dev build reads, and its value as the file gives it (NativeConfig.Dev).
 pub const DevKey = struct { name: []const u8, value: std.json.Value };
 
-const keys = [_][]const u8{ "ecuPath", "port", "jobTimeoutSeconds", "maxJobTimeoutSeconds", "reviewedJobs", "traceDir", "recordDir", "latencyMs" };
+const keys = [_][]const u8{ "ecuPath", "port", "jobTimeoutSeconds", "maxJobTimeoutSeconds", "reviewedJobs", "traceDir", "recordDir", "latencyMs", "stateDir" };
 const key_list = blk: {
     var s: []const u8 = keys[0];
     for (keys[1..]) |k| s = s ++ ", " ++ k;
@@ -94,6 +99,7 @@ const Raw = struct {
     traceDir: ?[]const u8 = null,
     recordDir: ?[]const u8 = null,
     latencyMs: ?i32 = null,
+    stateDir: ?[]const u8 = null,
 };
 
 /// Reads and validates the config at `path` (default `defaultPath`). Never fails for I/O or
@@ -138,7 +144,8 @@ pub fn loadWith(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env, dev_k
         return .{ .errors = try arena.dupe([]const u8, &.{type_error}) };
     }
 
-    const state_dir: []const u8 = if (xdgDir(arena, env.xdg_state_home, env.home, ".local/state")) |d|
+    const own_state_dir = nonBlank(raw.stateDir);
+    const state_dir: []const u8 = if (own_state_dir) |d| d else if (xdgDir(arena, env.xdg_state_home, env.home, ".local/state")) |d|
         try std.fs.path.join(arena, &.{ d, app_dir })
     else |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -160,6 +167,9 @@ pub fn loadWith(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env, dev_k
     } else if (!isFolder(io, ecu_path)) {
         try errors.append(arena, try std.fmt.allocPrint(arena, "ecuPath: {s} is not a folder", .{ecu_path}));
     }
+    if (own_state_dir) |d| if (!std.fs.path.isAbsolutePosix(d)) {
+        try errors.append(arena, try std.fmt.allocPrint(arena, "stateDir: must be an absolute path (got {s})", .{d}));
+    };
     if (max_job_timeout < 1 or max_job_timeout > max_job_timeout_limit) {
         try errors.append(arena, try std.fmt.allocPrint(arena, "maxJobTimeoutSeconds: must be 1 to {d} (got {d})", .{ max_job_timeout_limit, max_job_timeout }));
     }
@@ -187,6 +197,7 @@ pub fn loadWith(io: std.Io, arena: Allocator, path: ?[]const u8, env: Env, dev_k
         .latency_ms = @intCast(latency),
         .config_path = file,
         .state_dir = state_dir,
+        .state_dir_from = if (own_state_dir != null) .config else .environment,
         .dev_values = dev.items,
         .dev_keys = dev_keys,
     } };
@@ -447,7 +458,7 @@ fn isFolder(io: std.Io, path: []const u8) bool {
 
 const testing = std.testing;
 
-const all_keys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs";
+const all_keys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs, stateDir";
 
 /// A fresh HOME under .zig-cache/tmp.
 const Home = struct {
@@ -635,6 +646,51 @@ test "a HOME that is not an absolute path is no HOME" {
     const st = try std.fs.path.join(a, &.{ h.path, "st" });
     const cfg = try expectOk(try load(testing.io, a, path, .{ .home = "rel", .xdg_state_home = st }));
     try testing.expectEqualStrings(try std.fs.path.join(a, &.{ st, "bimmer-bridge" }), cfg.state_dir);
+}
+
+test "stateDir: used as written, over XDG_STATE_HOME and HOME, and needed by neither" {
+    const h = try Home.init();
+    defer h.deinit();
+    const a = h.a();
+    const own = try std.fs.path.join(a, &.{ h.path, "own" });
+    try h.config(try std.fmt.allocPrint(a, ", \"stateDir\": {f}", .{std.json.fmt(own, .{})}));
+    const path = try std.fs.path.join(a, &.{ h.path, ".config/bimmer-bridge/config.json" });
+    const st = try std.fs.path.join(a, &.{ h.path, "st" });
+    const c = try expectOk(try load(testing.io, a, path, .{ .home = h.path, .xdg_state_home = st }));
+    try testing.expectEqualStrings(own, c.state_dir);
+    try testing.expectEqual(.config, c.state_dir_from);
+    try testing.expectEqualStrings(try std.fs.path.join(a, &.{ own, "latch.json" }), try c.latchPath(a));
+    // No HOME and no XDG folder: the config's folder is enough.
+    const none = try expectOk(try load(testing.io, a, path, .{}));
+    try testing.expectEqualStrings(own, none.state_dir);
+    try testing.expectEqual(.config, none.state_dir_from);
+    // Absent, null or blank: the environment's, as before.
+    for ([_][]const u8{ "", ", \"stateDir\": null", ", \"stateDir\": \" \"" }) |extra| {
+        try h.config(extra);
+        const env = try expectOk(try load(testing.io, a, path, .{ .home = h.path, .xdg_state_home = st }));
+        try testing.expectEqualStrings(try std.fs.path.join(a, &.{ st, "bimmer-bridge" }), env.state_dir);
+        try testing.expectEqual(.environment, env.state_dir_from);
+    }
+    // And with neither, the old error stands.
+    try expectErrors(&.{"config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path"}, try load(testing.io, a, path, .{}));
+}
+
+test "stateDir: a path that is not absolute is an error, after ecuPath's" {
+    const h = try Home.init();
+    defer h.deinit();
+    try h.config(", \"stateDir\": \"state\"");
+    try expectErrors(&.{"stateDir: must be an absolute path (got state)"}, try h.load());
+    try h.config(", \"stateDir\": \"~/s\"");
+    try expectErrors(&.{"stateDir: must be an absolute path (got ~/s)"}, try h.load());
+    // Not the environment's error too, even with no HOME.
+    const path = try std.fs.path.join(h.a(), &.{ h.path, ".config/bimmer-bridge/config.json" });
+    try expectErrors(&.{"stateDir: must be an absolute path (got ~/s)"}, try load(testing.io, h.a(), path, .{}));
+    _ = try h.write(".config/bimmer-bridge/config.json", "{\"stateDir\": \"state\", \"maxJobTimeoutSeconds\": 61}");
+    try expectErrors(&.{
+        "ecuPath: required (the folder holding your .prg and .grp files)",
+        "stateDir: must be an absolute path (got state)",
+        "maxJobTimeoutSeconds: must be 1 to 60 (got 61)",
+    }, try h.load());
 }
 
 test "each check gives the reference's text" {

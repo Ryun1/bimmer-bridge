@@ -95,6 +95,23 @@ pub const Policy = struct {
         // 7.
         return verdict(false, "default_deny", false, e, j);
     }
+
+    /// The rule that refuses `job` on `ecu` by ECU alone (deny.ecuJobs, then a restricted
+    /// ECU's own list), or null: the check a group's variant gets once it is known (README
+    /// D70), after `evaluate` passed the requested name. No shape rule (a variant may hold
+    /// '-'); both names are upper-cased with ASCII rules. The rule text is static.
+    pub fn ecuRule(self: *const Policy, arena: std.mem.Allocator, ecu: []const u8, job: []const u8) std.mem.Allocator.Error!?[]const u8 {
+        if (!self.loaded()) return rule_unavailable;
+        const e = try std.ascii.allocUpperString(arena, ecu);
+        const j = try std.ascii.allocUpperString(arena, job);
+        if (self.deny_ecu_jobs.get(e)) |denied| {
+            if (contains(denied, j)) return "deny.ecuJob";
+        }
+        if (self.restricted.get(e)) |only| {
+            if (!contains(only, j)) return "ecu_restricted";
+        }
+        return null;
+    }
 };
 
 fn refuse(rule: []const u8) Verdict {
@@ -674,4 +691,26 @@ test "D4 and revision length messages" {
     try testing.expectEqualStrings("policy.json: allow.patterns entry '^(A|B)$' is outside the pattern subset this engine reads", p.load_error.?);
     const q = try parse(a, try variant(a, "{\"version\":1,", "{\"version\":1,\"revision\":\"" ++ "x" ** 301 ++ "\","));
     try testing.expectEqualStrings("policy.json: revision must be 1 to 300 characters", q.load_error.?);
+}
+
+test "ecuRule judges a group's variant by deny.ecuJobs and the restricted ECUs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try parse(a, try variant(a, "\"ecuJobs\":{}", "\"ecuJobs\":{\"T\":[\"J\"],\"D-65\":[\"J\"]}"));
+    try testing.expect(p.loaded());
+    // A denied pair, in any case.
+    try testing.expectEqualStrings("deny.ecuJob", (try p.ecuRule(a, "T", "J")).?);
+    try testing.expectEqualStrings("deny.ecuJob", (try p.ecuRule(a, "t", "j")).?);
+    // A name with '-' (a variant may hold one) and lower case.
+    try testing.expectEqualStrings("deny.ecuJob", (try p.ecuRule(a, "d-65", "j")).?);
+    try testing.expectEqual(@as(?[]const u8, null), try p.ecuRule(a, "T", "OTHER"));
+    // A restricted ECU: a job on its list passes, any other is refused.
+    try testing.expectEqual(@as(?[]const u8, null), try p.ecuRule(a, "tmode", "info"));
+    try testing.expectEqualStrings("ecu_restricted", (try p.ecuRule(a, "TMODE", "IDENT")).?);
+    // An ECU in neither list.
+    try testing.expectEqual(@as(?[]const u8, null), try p.ecuRule(a, "NVE_65", "J"));
+    // An unloaded policy.
+    const q: Policy = .{};
+    try testing.expectEqualStrings(rule_unavailable, (try q.ecuRule(a, "NVE_65", "IDENT")).?);
 }

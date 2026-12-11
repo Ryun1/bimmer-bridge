@@ -6,7 +6,7 @@ namespace Ediabasd;
 
 /// <summary>
 /// JSON lines on stdin/stdout: request <c>{"id", "method", "params"}</c>, response
-/// <c>{"id", "ok", "result" | "error"}</c>. One request at a time, never resent. A line that is
+/// <c>{"id", "ok", "result" | "error"}</c>, and for job and jobs <c>"sent"</c> last (S5). One request at a time, never resent. A line that is
 /// not a request gets a <c>bad_request</c> with <c>"id": null</c> and the server carries on.
 /// After a request whose job did not stop (the host is stuck) the response is written and Run
 /// returns 3: the process exits and the MCP server starts a fresh one for the next request (a
@@ -98,6 +98,11 @@ public sealed class StdioServer(Front front, EdiabasdHost host)
         else
         {
             obj["error"] = JsonSerializer.SerializeToNode(r.Error, ApiJson.Options);
+        }
+
+        if (r.Sent is { } sent)
+        {
+            obj["sent"] = JsonSerializer.SerializeToNode(sent, ApiJson.Options);
         }
 
         output.Write(obj.ToJsonString(ApiJson.Options));

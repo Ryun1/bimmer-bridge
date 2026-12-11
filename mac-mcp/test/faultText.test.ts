@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EcuList, FileTable } from "../src/agentClient.js";
+import type { EcuList, FileTable } from "../src/apiTypes.js";
 import { BridgeError, agentError } from "../src/errors.js";
 import { lookupFaultTexts, ortNumber, parseCode } from "../src/faultText.js";
 

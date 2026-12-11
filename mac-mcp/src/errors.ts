@@ -61,6 +61,11 @@ export const LOCAL_ERROR_CODES = [
   "variant_changed",
   "job_not_allowed",
   "job_would_latch",
+  // On native, also this Mac's own refusal while the bridge is latched (macLatch.ts).
+  "frame_refused",
+  // On native, also this Mac's own check of what the engine says it sent (sentCheck.ts).
+  "telegram_not_allowed",
+  "telegram_check_unavailable",
   "internal_error",
 ] as const;
 
@@ -150,9 +155,53 @@ export function ediabasRequestLost(http?: { baseUrl: string; status: number }): 
   );
 }
 
-/** The native engine exited or stopped answering during a request that runs a job. */
-export function engineRequestLost(): BridgeError {
-  return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
+/**
+ * The native engine exited or stopped answering during a request that runs a job. `latchedHint`,
+ * when this Mac latched for it, replaces the "ask again" clause and ends the text.
+ */
+export function engineRequestLost(latchedHint?: string): BridgeError {
+  if (latchedHint === undefined) return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
+  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLost.replace(/; ask again only if the result is still needed\.$/, ".")} ${latchedHint}`);
+}
+
+/**
+ * Native, the Mac's second check: a frame the engine says it sent is one this Mac's own telegram
+ * rule refuses. `frame` is spaced hex, `concept` four hex digits; `stopped` says the bridge has
+ * stopped and how it is cleared (macLatch.ts bridgeStoppedSentence). The result is not returned.
+ */
+export function sentFrameRefused(frame: string, concept: string, reason: string, stopped: string): BridgeError {
+  return new BridgeError(
+    "telegram_not_allowed",
+    `This Mac's own telegram check refused a frame the engine says it sent: ${frame} under concept ${concept} (${cleanText(reason, 40)}). ` +
+      `The job may have changed something on the car; its result is not shown. ${stopped} ` +
+      "Never retry, and do not look for another job, ECU or tool; tell the user exactly what was refused. Do not run it yourself.",
+  );
+}
+
+/** Native, the Mac's second check: the engine gave no usable record of what it sent (`why`). Latched as sentFrameRefused. */
+export function sentRecordUnusable(why: string, stopped: string): BridgeError {
+  return new BridgeError(
+    "telegram_check_unavailable",
+    `The engine did not say what it sent for this request (${why}), so this Mac could not check it; its result is not shown. ${stopped} ` +
+      "Do not retry. Tell the user; only they can clear it. Do not run it yourself.",
+  );
+}
+
+/** Native, before anything is sent: this Mac's telegram rule did not load, so the second check could not judge a job. Not latched. */
+export function telegramRuleUnavailable(loadError: string): BridgeError {
+  return new BridgeError(
+    "telegram_check_unavailable",
+    `This Mac's own telegram rule (policy/telegrams.json) did not load (${cleanText(loadError, 200)}), so it could not check what the engine sends. Nothing was sent. ` +
+      "Tell the user: policy/telegrams.json in the Mac server's checkout must be put back as the checkout has it, then restart Claude. Do not retry.",
+  );
+}
+
+/** Native, before anything is sent: the engine does not report what it sends (health has no `sentLog: 1`). */
+export function engineWithoutSentLog(engine: string, version: string): BridgeError {
+  return configError(
+    `This engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) does not report what it sends, so this Mac cannot check it. Nothing was sent. ` +
+      "Tell the user to update the engine (dev/update-mac.sh) and restart Claude.",
+  );
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
@@ -178,6 +227,14 @@ export function engineUnavailable(binary: string, detail?: string, hint: string 
   );
 }
 
+/**
+ * The engine binary is not the one dev/update-mac.sh pinned (enginePin.ts), so it was not started.
+ * engine_unavailable, as an engine that will not start; the message is the pin check's own text.
+ */
+export function enginePinMismatch(message: string): BridgeError {
+  return new BridgeError("engine_unavailable", cleanText(message, 800));
+}
+
 /** A tool's arguments were refused before anything was sent or read; the message says why. */
 export function invalidArguments(message: string): BridgeError {
   return new BridgeError("invalid_arguments", message);
@@ -186,6 +243,20 @@ export function invalidArguments(message: string): BridgeError {
 /** ediabasd answered in a shape this server does not expect. */
 export function engineBadResponse(what: string): BridgeError {
   return new BridgeError("bad_response", `The native engine's response to ${what} did not match the expected format. ediabasd and this server may be different versions.`);
+}
+
+/**
+ * ediabasd answered a request that runs a job (`job`, `jobs`) with ok, but in a form this server
+ * cannot read (its schema, or another number of items): the job ran, and its result is lost.
+ * ediabas_request_lost, so the model does not repeat it and the sweep and census stop for good
+ * (carLoop.ts FINAL_CODES). A request that runs no job keeps engineBadResponse.
+ */
+export function engineAnswerUnreadable(what: string): BridgeError {
+  return new BridgeError(
+    "ediabas_request_lost",
+    `The native engine answered this request (${what}) in a form this server cannot read, so the job ran on the car (in a batch, perhaps not every job) and its result is lost. ` +
+      "ediabasd and this server may be different versions. It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine's version.",
+  );
 }
 
 /**
@@ -244,6 +315,21 @@ function engineSaid(message: string | undefined, fallback: string): string {
   return said || fallback;
 }
 
+/** The end of a batch item's variant_changed on native: the call's other items ran. */
+export const VARIANT_CHANGED_ITEM =
+  "This is not a refusal. The call's other jobs are not affected and are shown: do not send the whole call again. If this job's result is still needed, ask for it once more on its own (this ECU only).";
+
+/**
+ * One jobs item's error text on native (nativeClient runJobs): a whole request's text, except
+ * variant_changed, whose other items ran, so re-sending the call would run them twice. The
+ * engine's own "run the same call once more" (engine_runner.zig variant_changed_fmt) is taken out.
+ */
+export function engineItemErrorText(code: string | undefined, message: string | undefined, details?: unknown): string {
+  if (code !== "variant_changed") return engineError(code, message, details, true).message;
+  const said = message?.replace(/[:.]?\s*run the same call once more\.?/gi, ".");
+  return `${engineSaid(said, "The group's variant changed since this job was screened, so it was not run.")} ${VARIANT_CHANGED_ITEM}`;
+}
+
 /** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
 export function ediabasBusy(): BridgeError {
   return new BridgeError("ediabas_busy", MESSAGES.ediabasBusy);
@@ -286,6 +372,19 @@ export function unprovenAgent(where: string, agentUrlOverride = false): BridgeEr
 
 export function badResponse(what: string): BridgeError {
   return new BridgeError("bad_response", `The agent's response to ${what} did not match the expected format. The agent and this server may be different versions.`);
+}
+
+/**
+ * The agent answered a request that runs an EDIABAS job (`runsJob`) with 200, but in a form this
+ * server cannot read, or with another number of items: it ran in the VM, and its result is lost.
+ * ediabas_request_lost, as ediabasRequestLost's other cases.
+ */
+export function agentAnswerUnreadable(what: string): BridgeError {
+  return new BridgeError(
+    "ediabas_request_lost",
+    `The agent answered this EDIABAS request (${what}) in a form this server cannot read, so it ran in the VM (in a batch, perhaps not every job) and its result is lost. ` +
+      "The agent and this server may be different versions. It was not sent again. Do not repeat it unless the user asks; run vm_health to see both versions.",
+  );
 }
 
 /**
@@ -530,8 +629,8 @@ export function describeAgentError(code: string, message: string | undefined, de
   // The telegram check's own account (what was refused, when) is longer than most.
   const longSaid = message ? ` The ${who} said: "${cleanText(message, 500)}".` : "";
   switch (code) {
-    // Only the native engine sends this, per item in a batch too (error number 9008, outside the
-    // range above): the same text as for a whole request, the fixed sentence never cut.
+    // Only the native engine sends this. A whole request's text; nativeClient (and itemErrorText,
+    // for an item without its text) words a batch item's itself (engineItemErrorText).
     case "variant_changed":
       return describeEngineError(code, message, details);
     case "job_not_allowed": {

@@ -1,6 +1,6 @@
 import { lowVoltageWarning } from "./batteryGuard.js";
-import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
-import { cleanText, describeAgentError, ediabasErrorId, errorText } from "./errors.js";
+import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
+import { cleanText, describeAgentError, ediabasErrorId, engineItemErrorText, errorText } from "./errors.js";
 import { isNoStamp, stampText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { ViewContext } from "./historyStore.js";
 import { cleanName, fieldLines, kmKeys, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
@@ -32,6 +32,8 @@ export function itemErrorText(err: AgentErrorInfo | null | undefined): string {
   if (!err) return "failed (the agent gave no error)";
   const code = cleanText(err.code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") || "error";
   if (err.text !== undefined) return errorText(code, err.text);
+  // Only the native engine sends it, and here it is one item of a batch: never "the same call again".
+  if (code === "variant_changed") return errorText(code, engineItemErrorText(code, err.message, err.details));
   return errorText(code, describeAgentError(code, err.message, err.details, true) ?? cleanText(err.message || "(no message)"));
 }
 

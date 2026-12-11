@@ -34,6 +34,9 @@
 //! ends while a job was still busy (never right: a job is ended only once it stopped);
 //! `calls`, every call of the runner; `makes`, how often its source maker was asked. All of it
 //! lives in the arena it is given, which outlives the service's requests.
+//!
+//! `refuse` scripts a job as one the engine runner refused for its group's variant (README
+//! D70): `refused` then answers it.
 
 const std = @import("std");
 /// The clock module this runner runs on (its callers build the `clock.Fixed` it is given).
@@ -68,6 +71,8 @@ const Job = struct {
     err: ?error_map.EngineError = null,
     /// Ends ready, but its result sets cannot be read; the engine's error is then this.
     unreadable: ?error_map.EngineError = null,
+    /// Ends failed, not run: the policy refuses it for the group's variant (README D70).
+    refused: ?seam.Refused = null,
     sets: []const results.Set = &.{},
 };
 
@@ -100,6 +105,9 @@ pub const Scripted = struct {
     /// False: a resolution stores no variant, and `file` keeps answering `at_car`.
     stores_variant: bool = true,
     current: ?Running = null,
+    /// For the service's sent tests: what `sent` answers whatever the job's state (null: as
+    /// below).
+    sent_override: ?seam.SentRecord = null,
 
     started: std.ArrayList([]const u8) = .empty,
     started_with: std.ArrayList(Args) = .empty,
@@ -107,6 +115,8 @@ pub const Scripted = struct {
     ended_busy: u32 = 0,
     begun: u32 = 0,
     ended: u32 = 0,
+    /// `end`'s answer: a test sets it to stand for a cable latched at the request's end.
+    end_refusal: ?error_map.EngineError = null,
     calls: u32 = 0,
     makes: u32 = 0,
 
@@ -191,7 +201,9 @@ pub const Scripted = struct {
         .cancel = cancel,
         .failure = failure,
         .sets = sets,
+        .refused = refused,
         .end = end,
+        .sent = sent,
     };
 
     fn of(ctx: *anyopaque) *Scripted {
@@ -204,13 +216,23 @@ pub const Scripted = struct {
         self.begun += 1;
     }
 
-    fn end(ctx: *anyopaque) void {
+    fn end(ctx: *anyopaque) ?error_map.EngineError {
         const self = of(ctx);
         self.calls += 1;
         self.ended += 1;
         if (self.current) |r| {
             if (stateAt(r, self.fixed.mono_ms) == .busy) self.ended_busy += 1;
         }
+        return self.end_refusal;
+    }
+
+    /// No cable: nothing is sent, unless a job is still busy (a stuck request), whose record
+    /// cannot be read. Not counted in `calls`: it is a read of the answer, not an EDIABAS call.
+    fn sent(ctx: *anyopaque) seam.SentRecord {
+        const self = of(ctx);
+        if (self.sent_override) |r| return r;
+        if (self.current) |r| if (stateAt(r, self.fixed.mono_ms) == .busy) return .stuck;
+        return .none;
     }
 
     /// A group not resolved yet is at the car; anything else is screened against its own name.
@@ -289,6 +311,20 @@ pub const Scripted = struct {
         const r = self.current orelse return null;
         if (r.job.unreadable != null) return null;
         return r.job.sets;
+    }
+
+    fn refused(ctx: *anyopaque) ?seam.Refused {
+        const self = of(ctx);
+        self.calls += 1;
+        const r = self.current orelse return null;
+        return r.job.refused;
+    }
+
+    /// Scripts `key` (`ECU JOB`) as a job the engine runner refused for its group's variant:
+    /// it ends failed at once, with no error code (as the engine runner answers it), and
+    /// `refused` answers `r`. Not a script key: the golden file's scripts are the reference's.
+    pub fn refuse(self: *Scripted, key: []const u8, r: seam.Refused) Allocator.Error!void {
+        try self.jobs.put(self.arena, key, .{ .err = .{ .code = 0, .text = "" }, .refused = r });
     }
 
     fn make(ctx: *anyopaque, _: Allocator) Allocator.Error!job_screen.Source {

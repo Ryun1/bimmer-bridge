@@ -152,6 +152,70 @@ public sealed class NativeConfigTests : IDisposable
     }
 
     [Fact]
+    public void StateDir_IsUsedAsWritten_OverXdgAndHome_AndNeedsNeither()
+    {
+        var own = Path.Combine(_home, "own");
+        var path = WriteConfig(Json(", \"stateDir\": " + System.Text.Json.JsonSerializer.Serialize(own)));
+        var state = Path.Combine(_home, "st");
+        var (c, errors) = NativeConfig.Load(path, Env(xdgState: state));
+        Assert.Empty(errors);
+        Assert.Equal(own, c!.StateDir);
+        Assert.Equal("config", c.StateDirFrom);
+        Assert.Equal(Path.Combine(own, "latch.json"), c.LatchPath);
+
+        // No HOME and no XDG folder: the config's folder is enough.
+        var (none, noneErrors) = NativeConfig.Load(path, new Dictionary<string, string?>());
+        Assert.Empty(noneErrors);
+        Assert.Equal(own, none!.StateDir);
+        Assert.Equal("config", none.StateDirFrom);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(", \"stateDir\": null")]
+    [InlineData(", \"stateDir\": \" \"")]
+    public void StateDir_AbsentNullOrBlank_IsTheEnvironments(string extra)
+    {
+        var path = WriteConfig(Json(extra));
+        var state = Path.Combine(_home, "st");
+        var (c, errors) = NativeConfig.Load(path, Env(xdgState: state));
+        Assert.Empty(errors);
+        Assert.Equal(Path.Combine(state, NativeConfig.AppDir), c!.StateDir);
+        Assert.Equal("environment", c.StateDirFrom);
+
+        // And with neither HOME nor XDG, the old error stands.
+        var (none, noneErrors) = NativeConfig.Load(path, new Dictionary<string, string?>());
+        Assert.Null(none);
+        Assert.Equal(["config: no state folder: HOME is not set or not an absolute path, and XDG_STATE_HOME is not an absolute path"], noneErrors);
+    }
+
+    [Theory]
+    [InlineData("state")]
+    [InlineData("~/s")]
+    public void StateDir_NotAbsolute_IsAnError(string value)
+    {
+        var path = WriteConfig(Json(", \"stateDir\": \"" + value + "\""));
+        var (c, errors) = NativeConfig.Load(path, Env());
+        Assert.Null(c);
+        Assert.Equal([$"stateDir: must be an absolute path (got {value})"], errors);
+        // Not the environment's error too, even with no HOME.
+        var (_, noHome) = NativeConfig.Load(path, new Dictionary<string, string?>());
+        Assert.Equal([$"stateDir: must be an absolute path (got {value})"], noHome);
+    }
+
+    [Fact]
+    public void StateDir_Error_ComesAfterEcuPaths()
+    {
+        var path = WriteConfig("{\"stateDir\": \"state\", \"maxJobTimeoutSeconds\": 61}");
+        var (_, errors) = NativeConfig.Load(path, Env());
+        Assert.Equal([
+            "ecuPath: required (the folder holding your .prg and .grp files)",
+            "stateDir: must be an absolute path (got state)",
+            "maxJobTimeoutSeconds: must be 1 to 60 (got 61)",
+        ], errors);
+    }
+
+    [Fact]
     public void ExplicitPath_Wins()
     {
         var path = WriteConfig(Json(), Path.Combine(_home, "elsewhere"));
@@ -208,7 +272,7 @@ public sealed class NativeConfigTests : IDisposable
         Assert.Contains("config: key \"reviewedJobs\" is given twice", errors);
     }
 
-    const string InstalledKeys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs";
+    const string InstalledKeys = "ecuPath, port, jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs, traceDir, recordDir, latencyMs, stateDir";
 
     [Fact]
     public void A_dev_key_is_an_unknown_key_unless_it_is_asked_for()

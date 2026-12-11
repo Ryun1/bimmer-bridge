@@ -1,4 +1,4 @@
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { isNoAnswer, runModules, SWEEP_WORDS, type CarLoopPreflight, type ModuleRunResult, type Request } from "./carLoop.js";
 import { cleanText, errorText } from "./errors.js";
 import { faultStatus } from "./faultStatus.js";

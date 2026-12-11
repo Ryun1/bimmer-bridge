@@ -1,0 +1,50 @@
+{
+  "comment": "Written by hand (S2 of docs/superpowers/plans/2026-12-09-native-sweep-hardening.md): the latch file the Mac server writes at the engine's latchPath. cases[].text is latch.json as mac-mcp/src/macLatch.ts writes cases[].given (JSON.stringify(given, null, 2), no trailing newline), and cases[].message is the frame_refused message both engines give while it holds. Read by mac-mcp/test/macLatch.test.ts, ediabasd/src/latch.zig and engine/ediabasd-net.Tests/RefusalLatchTests.cs; none of them writes it.",
+  "cases": [
+    {
+      "name": "mac: stuck_exit, during a job",
+      "given": {
+        "at": "2026-12-09T10:00:00Z",
+        "ecu": "NVE_65",
+        "job": "STATUS_LESEN",
+        "what": "mac",
+        "reason": "stuck_exit",
+        "concept": null,
+        "frame": "",
+        "frameLength": 0
+      },
+      "text": "{\n  \"at\": \"2026-12-09T10:00:00Z\",\n  \"ecu\": \"NVE_65\",\n  \"job\": \"STATUS_LESEN\",\n  \"what\": \"mac\",\n  \"reason\": \"stuck_exit\",\n  \"concept\": null,\n  \"frame\": \"\",\n  \"frameLength\": 0\n}",
+      "message": "The bridge stopped using the cable at 2026-12-09T10:00:00Z: the Mac server latched it (stuck_exit) during NVE_65 STATUS_LESEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal."
+    },
+    {
+      "name": "mac: request_lost, during jobs (no ecu or job)",
+      "given": {
+        "at": "2026-12-09T10:00:01Z",
+        "ecu": null,
+        "job": null,
+        "what": "mac",
+        "reason": "request_lost",
+        "concept": null,
+        "frame": "",
+        "frameLength": 0
+      },
+      "text": "{\n  \"at\": \"2026-12-09T10:00:01Z\",\n  \"ecu\": null,\n  \"job\": null,\n  \"what\": \"mac\",\n  \"reason\": \"request_lost\",\n  \"concept\": null,\n  \"frame\": \"\",\n  \"frameLength\": 0\n}",
+      "message": "The bridge stopped using the cable at 2026-12-09T10:00:01Z: the Mac server latched it (request_lost). Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal."
+    },
+    {
+      "name": "mac_check: service, a refused frame",
+      "given": {
+        "at": "2026-12-09T10:00:02Z",
+        "ecu": "NVE_65",
+        "job": "FS_LESEN",
+        "what": "mac_check",
+        "reason": "service",
+        "concept": "010F",
+        "frame": "83 12 F1 14 FF FF 98",
+        "frameLength": 7
+      },
+      "text": "{\n  \"at\": \"2026-12-09T10:00:02Z\",\n  \"ecu\": \"NVE_65\",\n  \"job\": \"FS_LESEN\",\n  \"what\": \"mac_check\",\n  \"reason\": \"service\",\n  \"concept\": \"010F\",\n  \"frame\": \"83 12 F1 14 FF FF 98\",\n  \"frameLength\": 7\n}",
+      "message": "The bridge stopped using the cable at 2026-12-09T10:00:02Z: the Mac's own telegram check refused a frame the engine sent (service) during NVE_65 FS_LESEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal."
+    }
+  ]
+}

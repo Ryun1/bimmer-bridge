@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { formatJobResult } from "../src/formatEdiabas.js";
 import { addressNames, BLOCK3_CAPACITY, formatHistoryResult, isHistoryResult, parseBlock, wrapLines } from "../src/formatHistory.js";
 import { allNew, BLOCK3_JOB, block3Sets, earlierRead } from "./kgmBlock3Fixture.js";

@@ -8,12 +8,47 @@ using EdiabasLib.Native;
 namespace Ediabasd;
 
 /// One request's answer: a result body (as docs/api.md defines it for the matching endpoint)
-/// or an error.
-public sealed record FrontResponse(bool Ok, object? Result, ErrorDetail? Error)
+/// or an error, and for <c>job</c> and <c>jobs</c> (every answer, the front's own refusals
+/// included) what the request sent (S5, ediabasd/README.md D73); null for every other method.
+public sealed record FrontResponse(bool Ok, object? Result, ErrorDetail? Error, SentRecord? Sent = null)
 {
     public static FrontResponse Success(object result) => new(true, result, null);
 
     public static FrontResponse Failure(ApiFailure f) => new(false, null, f.Error);
+}
+
+/// What a job or jobs request handed to the cable (S5): Live, a cable session was opened during
+/// it; Complete, false when the frames cannot all be listed (a job that did not stop still owns
+/// its session, Frames is then empty; or more than 4096 frames); Frames, every frame libkline
+/// logged for every session of the request, in order, ENDE's included.
+public sealed record SentRecord(bool Live, bool Complete, IReadOnlyList<SentFrame> Frames)
+{
+    /// The most frames listed for one request.
+    public const int MaxFrames = KlineTransport.MaxSentFrames;
+
+    /// A request that opened no session: nothing was sent.
+    public static SentRecord None { get; } = new(false, true, []);
+
+    /// A request whose frames cannot be read: it went stuck, or it reached the job service and
+    /// did not come back from it.
+    public static SentRecord Unknown { get; } = new(true, false, []);
+
+    /// libkline's frames as the wire gives them.
+    public static SentRecord Of(bool live, bool complete, IEnumerable<KlineSentFrame> frames) =>
+        new(live, complete, frames.Select(SentFrame.Of).ToList());
+}
+
+/// One frame of <see cref="SentRecord"/>: the concept in force (null if none), the whole frame as
+/// spaced upper-case hex, and sent, failed or cancelled.
+public sealed record SentFrame(uint? Concept, string Hex, string Status)
+{
+    public static SentFrame Of(KlineSentFrame f) =>
+        new(f.Concept, string.Join(" ", f.Bytes.Select(b => b.ToString("X2"))), f.Status switch
+        {
+            KlineSentStatus.Sent => "sent",
+            KlineSentStatus.Failed => "failed",
+            _ => "cancelled",
+        });
 }
 
 /// State: absent, free, locked, several, unsupported or unknown. Latency: what the last live
@@ -32,10 +67,13 @@ public sealed record GateHealth(int? RuleVersion, string? List, bool Matches);
 /// list); null when the last re-read was good or the config is never re-read.
 /// LatchPath: the latch file this process reads and writes; null for a latch kept in memory.
 /// StateDir: the configured state folder LatchPath is in (the audit log's too), as the config
-/// holds it (not normalised, so the Zig engine gives the same string), null with no latch file. TraceDir and
+/// holds it (not normalised, so the Zig engine gives the same string), null with no latch file.
+/// StateDirFrom: <c>"config"</c> when the config's <c>stateDir</c> gave StateDir, else
+/// <c>"environment"</c>; null where StateDir is. TraceDir and
 /// RecordDir: the config's <c>traceDir</c> and <c>recordDir</c> as written, null when not set
-/// (whether the folder exists is not checked here).
-public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals, string? ApprovalsProblem, string? LatchPath, string? StateDir, string? TraceDir, string? RecordDir);
+/// (whether the folder exists is not checked here). SentLog: 1, every job and jobs answer
+/// carries <c>sent</c> (S5).
+public sealed record NativeHealth(string Engine, string Version, string Kline, string EcuPath, CableHealth Cable, int? PolicyVersion, string? PolicySha256, LatchInfo? Latch, GateHealth Gate, ApprovalCounts Approvals, string? ApprovalsProblem, string? LatchPath, string? StateDir, string? StateDirFrom, string? TraceDir, string? RecordDir, int SentLog);
 
 /// <summary>
 /// Dispatches the stdio and CLI methods to EdiabasService: <c>ecus</c>, <c>describe</c>,
@@ -54,10 +92,16 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
     static readonly string[] DescribeKeys = ["ecu", "job", "filter", "comments"];
     static readonly string[] DescribeFileKeys = ["ecu", "job", "table", "filter", "code", "detail"];
 
+    // What the request being handled sent (job and jobs): nothing until it reaches the job
+    // service, unknown while the service runs, then the API's record.
+    SentRecord _sent = SentRecord.None;
+
     public FrontResponse Handle(string? method, JsonElement? parameters)
     {
         var sw = Stopwatch.StartNew();
         var a = new RequestAudit();
+        var sends = method is "job" or "jobs";
+        _sent = SentRecord.None;
         FrontResponse r;
         try
         {
@@ -79,7 +123,19 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
             audit.Write(DateTimeOffset.UtcNow, $"{name}[{item.Index}]", status, item.ErrorCode, item.DurationMs, item.Ecu, item.Job, item.Rule);
         }
 
-        return r;
+        return sends ? r with { Sent = _sent } : r;
+    }
+
+    /// Runs the job service: until it returns, what was sent is unknown (an exception out of
+    /// it answers internal_error with that); then the API's record of the request.
+    FrontResponse RunService<T>(Func<Outcome<T>> run)
+        where T : class
+    {
+        host.Api.ForgetSent();
+        _sent = SentRecord.Unknown;
+        var outcome = run();
+        _sent = host.Api.LastSent;
+        return Answer(outcome);
     }
 
     FrontResponse Dispatch(string? method, JsonElement? p, RequestAudit a)
@@ -162,7 +218,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
                 if (!parsed.Ok) return FrontResponse.Failure(parsed.Failure!);
                 a.Ecu = parsed.Value!.Request.Ecu;
                 a.Job = parsed.Value.Request.Job;
-                return Answer(host.Service.RunJob(parsed.Value.Request, parsed.Value.TimeoutSeconds, a, ct));
+                return RunService(() => host.Service.RunJob(parsed.Value.Request, parsed.Value.TimeoutSeconds, a, ct));
             }
 
             case "jobs":
@@ -172,7 +228,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
                 host.Api.Mode = RequestMode.Live;
                 var parsed = RequestParsing.ParseJobs(Body(p));
                 if (!parsed.Ok) return FrontResponse.Failure(parsed.Failure!);
-                return Answer(host.Service.RunJobs(parsed.Value!.Items, parsed.Value.TimeoutSeconds, a, ct));
+                return RunService(() => host.Service.RunJobs(parsed.Value!.Items, parsed.Value.TimeoutSeconds, a, ct));
             }
 
             case "health":
@@ -222,7 +278,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
         var gate = new GateHealth((int?)ruleVersion, list, host.GateProblem == null);
         var latchPath = (host.Latch as RefusalLatch)?.FilePath;
         return new NativeHealth("ediabasd-net", Version, kline, host.Config.EcuPath, cable, host.Policy.Version, host.Policy.Sha256, host.Latch.Current, gate, host.Approvals.Current.Counts,
-            host.ApprovalsProblem, latchPath, latchPath == null ? null : host.Config.StateDir, host.Config.TraceDir, host.Config.RecordDir);
+            host.ApprovalsProblem, latchPath, latchPath == null ? null : host.Config.StateDir, latchPath == null ? null : host.Config.StateDirFrom, host.Config.TraceDir, host.Config.RecordDir, SentLog: 1);
     }
 
     bool _holdersWarned;

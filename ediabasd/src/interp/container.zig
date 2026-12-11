@@ -156,7 +156,7 @@ pub const DirLoader = struct {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.NotSgbd,
             error.Ambiguous => error.Ambiguous,
-            error.Unreadable, error.FolderUnreadable => error.FileNotFound,
+            error.Unreadable, error.GroupAsPrg, error.FolderUnreadable => error.FileNotFound,
             error.Canceled => error.Canceled,
         };
         return data orelse error.FileNotFound;

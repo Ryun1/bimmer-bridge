@@ -1020,6 +1020,8 @@ test "publicOpensNotNoinline finds a public open declared without noinline, what
 const link_kline_names = [_][]const u8{
     "Session",          "session.Reason",    "session.RefusalInfo", "session.Re" ++ "playOptions",
     "session.reasonOf", "port.LineSettings", "port.Parity",
+    // PR C, task C2: the sent log's frame type (S4), whose frames the link copies out.
+            "session.SentFrame",
 };
 
 /// The members of libkline's session the same files may use: what the link's brief consumes.
@@ -1032,6 +1034,8 @@ const link_session_members = [_][]const u8{
     // Plan 5 task 9: Live.latency (KlineTransport.LastOpenLatency) reads the label a device open
     // leaves on its session.
     "latencyLabel",
+    // PR C, task C2: Obd.disconnect copies the session's sent log (S4) before handing it back.
+    "sentFrames",
 };
 
 /// The builtins that name a declaration or a field by a string, or give the type of a value:
@@ -2699,13 +2703,37 @@ fn spanText(a: std.mem.Allocator, text: []const u8, toks: []const std.zig.Token,
     return out.items;
 }
 
+/// Where the tokens `seq` (each a token's text) first occur in a row in `toks`, or null.
+fn tokenRun(text: []const u8, toks: []const std.zig.Token, seq: []const []const u8) ?usize {
+    if (toks.len < seq.len) return null;
+    next: for (0..toks.len - seq.len + 1) |i| {
+        for (seq, 0..) |s, j| if (!std.mem.eql(u8, tokenText(text, toks[i + j]), s)) continue :next;
+        return i;
+    }
+    return null;
+}
+
+/// The guard both build files hold (sweep M16): `if (optimize == .ReleaseFast or optimize ==
+/// .ReleaseSmall) @panic(`, as tokens.
+const optimize_guard = [_][]const u8{ "if", "(", "optimize", "==", ".", "ReleaseFast", "or", "optimize", "==", ".", "ReleaseSmall", ")", "@panic", "(" };
+
+/// Whether a build file refuses ReleaseFast and ReleaseSmall before it makes its first module
+/// with `addModule` (sweep M16): those modes take the bounds and overflow checks out of the frame
+/// gate and of every parser of file and cable bytes.
+fn optimizeGuarded(text: []const u8, toks: []const std.zig.Token) bool {
+    const guard = tokenRun(text, toks, &optimize_guard) orelse return false;
+    const first_module = tokenRun(text, toks, &.{ ".", "addModule", "(" }) orelse toks.len;
+    return guard < first_module;
+}
+
 /// What build.zig does that could build or install an ediabasd its tests did not read, or null
 /// (final review C1, I1): a method outside `build_calls`; an `addInstallArtifact` but three:
 /// `exe` to the default place, bound to `install_exe`, and `runner` and the dev build's
 /// executable (`dev_build_exe`) to zig-out/dev; a `cli_options.addOptionPath("exe_path",
 /// X.getEmittedBin())` (the executable the CLI's tests and the symbol check run) whose X is not
 /// the installed one, or not exactly one; no `install_exe.step.dependOn(core_tests)`; a
-/// `dependency` on any package but "kline".
+/// `dependency` on any package but "kline"; no optimize guard before the first `addModule`
+/// (sweep M16); no `run_cmd.step.dependOn(core_tests)` (sweep M15).
 fn buildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const toks = try tokensOf(a, text);
     var installs: usize = 0;
@@ -2760,6 +2788,9 @@ fn buildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const exe = installed orelse return "installs no executable to the default place";
     if (exe_paths != 1 or tested == null or !std.mem.eql(u8, tested.?, exe)) return "tests an executable other than the one it installs";
     if (!gated) return "installs ediabasd without waiting for its tests";
+    if (!optimizeGuarded(text, toks)) return "builds an optimize mode without bounds checks";
+    if (tokenRun(text, toks, &.{ "run_cmd", ".", "step", ".", "dependOn", "(", "core_tests", ")" }) == null)
+        return "runs ediabasd without waiting for its tests";
     return null;
 }
 
@@ -2774,7 +2805,8 @@ const kline_frameworks = [_][]const u8{ "IOKit", "CoreFoundation" };
 
 /// What kline/build.zig does that links into libkline code no Zig source holds, or null: a C
 /// source, an object, an assembly file, a library or a library path, or a framework other than
-/// the two it links.
+/// the two it links. Also, as in build.zig: no optimize guard before the first `addModule`
+/// (sweep M16), and no `run_cmd.step.dependOn(test_step)` (its CLI opens devices too).
 fn klineBuildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const toks = try tokensOf(a, text);
     var frameworks: usize = 0;
@@ -2791,6 +2823,9 @@ fn klineBuildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
         frameworks += 1;
     }
     if (frameworks != kline_frameworks.len) return "links code no Zig source holds into libkline";
+    if (!optimizeGuarded(text, toks)) return "builds an optimize mode without bounds checks";
+    if (tokenRun(text, toks, &.{ "run_cmd", ".", "step", ".", "dependOn", "(", "test_step", ")" }) == null)
+        return "runs kline without waiting for its tests";
     return null;
 }
 
@@ -2799,7 +2834,7 @@ fn readKlineBuild(a: std.mem.Allocator) ![:0]const u8 {
     return std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, a, .unlimited, .of(u8), 0);
 }
 
-test "build.zig calls only the known build methods, installs ediabasd only after its tests and tests the one it installs; kline/build.zig links no C, object or library" {
+test "build.zig calls only the known build methods, installs and runs ediabasd only after its tests, tests the one it installs and refuses ReleaseFast and ReleaseSmall; kline/build.zig links no C, object or library, runs kline after its tests and refuses them too" {
     // Final review C1, I1: build.zig was read only for its source paths, so a C source (whose
     // constructor runs before main), a second executable installed beside the one the CLI's
     // tests and the symbol check run, a dev build in zig-out/bin, or an install no longer gated
@@ -2824,6 +2859,7 @@ test "build.zig calls only the known build methods, installs ediabasd only after
     const gate = "install_exe.step.dependOn(core_tests);";
     const runner_install = "b.addInstallArtifact(runner, .{ .dest_dir = .{ .override = .{ .custom = \"dev\" } } })";
     const attach = "telegram.attach(mod);";
+    const guard = "if (optimize == .ReleaseFast or optimize == .ReleaseSmall) @panic(\"this build is Debug or ReleaseSafe only (-Doptimize=ReleaseSafe for the car)\");";
     for ([_]Mutation{
         .{ .from = install, .to = install ++ " exe.root_module.addCSourceFile(.{ .file = b.path(\"shim.c\") });", .why = "calls a build method the allow-list lacks" },
         .{ .from = install, .to = install ++ " exe.root_module.linkSystemLibrary(\"usb\", .{});", .why = "calls a build method the allow-list lacks" },
@@ -2836,6 +2872,11 @@ test "build.zig calls only the known build methods, installs ediabasd only after
         .{ .from = install, .to = install ++ " _ = b.dependency(\"usb\", .{});", .why = "depends on a package other than kline" },
         .{ .kline = true, .from = attach, .to = attach ++ " mod.addCSourceFile(.{ .file = b.path(\"shim.c\") });", .why = "links code no Zig source holds into libkline" },
         .{ .kline = true, .from = attach, .to = attach ++ " mod.linkFramework(\"Other\", .{});", .why = "links code no Zig source holds into libkline" },
+        .{ .from = guard, .to = "", .why = "builds an optimize mode without bounds checks" },
+        .{ .from = " or optimize == .ReleaseSmall)", .to = ")", .why = "builds an optimize mode without bounds checks" },
+        .{ .from = "run_cmd.step.dependOn(core_tests);", .to = "", .why = "runs ediabasd without waiting for its tests" },
+        .{ .kline = true, .from = guard, .to = "", .why = "builds an optimize mode without bounds checks" },
+        .{ .kline = true, .from = "run_cmd.step.dependOn(test_step);", .to = "", .why = "runs kline without waiting for its tests" },
     }) |m| {
         const original: []const u8 = if (m.kline) kline_build else build.text;
         const at = std.mem.indexOf(u8, original, m.from) orelse {

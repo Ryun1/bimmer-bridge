@@ -65,6 +65,16 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     /// thread open in the window between that and the thread's return.
     internal Action? AfterJobForTests;
     List<Dictionary<string, EdiabasNet.ResultData>>? _results;
+
+    // What this request sent (S5): every closed cable's frames, gathered by DisposeLive; Init
+    // starts the request, End ends it. A request whose End never finished (its job did not
+    // stop) has no record that can be read.
+    readonly List<KlineSentFrame> _requestSent = [];
+    bool _requestLive;
+    bool _requestComplete = true;
+    bool _sentBegun;
+    bool _sentEnded;
+    SentRecord _lastSent = SentRecord.None;
     int _errorCode;
     string _errorText = "";
 
@@ -118,16 +128,44 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         EnsureIdle();
         DisposeLive();
         _screened.Clear();
+        _requestSent.Clear();
+        _requestLive = false;
+        _requestComplete = true;
+        _lastSent = SentRecord.None;
+        _sentBegun = true;
+        _sentEnded = false;
         return true;
     }
 
     /// Ends a request: the live instance and its port are closed (a refusal while the SGBD's
-    /// ENDE ran is latched).
+    /// ENDE ran is latched), and what the request sent is kept for <see cref="LastSent"/>.
     public void End()
     {
         EnsureIdle();
-        DisposeLive();
+        try
+        {
+            DisposeLive();
+        }
+        finally
+        {
+            _lastSent = SentRecord.Of(_requestLive, _requestComplete, _requestSent);
+            _sentEnded = true;
+        }
     }
+
+    /// Forgets the last request's record, before the next request reaches the job service:
+    /// a request the service refuses before Init sent nothing.
+    public void ForgetSent()
+    {
+        _sentBegun = false;
+        _sentEnded = false;
+        _lastSent = SentRecord.None;
+    }
+
+    /// What the request sent (S5): nothing when Init was not called since ForgetSent; not
+    /// complete when its End never finished (a job that did not stop still owns the session);
+    /// else every frame of every session of the request, ENDE's included.
+    public SentRecord LastSent => !_sentBegun ? SentRecord.None : !_sentEnded ? SentRecord.Unknown : _lastSent;
 
     public void Dispose()
     {
@@ -171,10 +209,49 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 }
                 finally
                 {
-                    _cable.Dispose();
-                    _cable = null;
+                    // The cable's frames are kept whatever its Dispose does; a Dispose that
+                    // throws may have left a session's frames uncopied, so the record is then
+                    // not complete (fail closed, as a stuck request).
+                    var disposed = false;
+                    try
+                    {
+                        _cable.Dispose();
+                        disposed = true;
+                    }
+                    finally
+                    {
+                        if (!disposed) _requestComplete = false;
+                        KeepSent(_cable);
+                        _cable = null;
+                    }
                 }
             }
+        }
+    }
+
+    /// The closed cable's frames, added to the request's (at most SentRecord.MaxFrames). Never
+    /// throws: frames that cannot be read make the record not complete.
+    void KeepSent(ILiveCable cable)
+    {
+        try
+        {
+            _requestLive |= cable.Opens > 0;
+            if (!cable.SentComplete) _requestComplete = false;
+            foreach (var frame in cable.Sent)
+            {
+                if (_requestSent.Count >= SentRecord.MaxFrames)
+                {
+                    _requestComplete = false;
+                    break;
+                }
+
+                _requestSent.Add(frame);
+            }
+        }
+        catch (Exception)
+        {
+            _requestLive = true;
+            _requestComplete = false;
         }
     }
 
@@ -190,7 +267,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
     void LatchIfRefused(ILiveCable cable, string? ecu, string? job)
     {
-        if (cable.Reason == KlineReason.GateRefused)
+        if (KlineTransport.Latches(cable.Reason))
         {
             _latch.Set(LatchInfo.From(cable.Refusal, ecu, job));
         }
@@ -332,6 +409,29 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         return Directory.EnumerateFiles(_ecuPath, name + ".grp", opts).FirstOrDefault();
     }
 
+    /// Whether name.prg is in the Ecu folder (letter case ignored, as GroupFile and the
+    /// folder's own lookup ignore it): what upstream opens for a group's variant.
+    bool PrgExists(string name)
+    {
+        if (string.IsNullOrEmpty(name) || !Directory.Exists(_ecuPath))
+        {
+            return false;
+        }
+
+        if (File.Exists(Path.Combine(_ecuPath, name + ".prg")))
+        {
+            return true;
+        }
+
+        if (name.IndexOfAny(['/', '\\', '*', '?']) >= 0)
+        {
+            return false;
+        }
+
+        var opts = new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, RecurseSubdirectories = false };
+        return Directory.EnumerateFiles(_ecuPath, name + ".prg", opts).Any();
+    }
+
     static string Sha256(string file) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant();
 
@@ -344,6 +444,8 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         try
         {
             var sgbd = variant ?? ecu;
+            // The group's variant this job opens: the cached one, or the one the car just named.
+            var groupVariant = variant;
             if (groupHash != null && variant == null && live != null && !ReferenceEquals(live, ed))
             {
                 // Offline job on a group in a live request: resolve it at the car first.
@@ -351,41 +453,58 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
                 EdiabasFactory.Activate(live);
                 live.ResolveSgbdFile(ecu);
                 sgbd = StoreVariant(ecu, groupHash, live);
+                groupVariant = sgbd;
                 _screened[ecu] = sgbd;
                 current = ed;
             }
 
-            EdiabasFactory.Activate(ed);
-            ed.ArgBinary = Win1252.GetBytes(parameters ?? "");
-            ed.ArgBinaryStd = null;
-            ed.ResultsRequests = results ?? "";
-            ed.ResolveSgbdFile(sgbd);
-            string? resolved = null;
-            if (groupHash != null && ReferenceEquals(ed, live))
+            if (groupVariant != null && !PrgExists(groupVariant))
             {
-                resolved = StoreVariant(ecu, groupHash, ed);
-            }
-
-            if (screened != null && resolved != null && !string.Equals(screened, resolved, StringComparison.OrdinalIgnoreCase))
-            {
-                // The job's description was checked against another variant: it is not run.
-                // The group is now the car's variant for the rest of this request too, so a later
-                // live job on it is not refused against the stale one.
-                _screened[ecu] = resolved;
+                // A group's variant is the name IDENTIFIKATION gave, and upstream never resolves
+                // that name again: it opens <variant>.prg (EdiabasNet.cs:5378), and the job fails
+                // with SYS-0000 when there is none (ExecuteJobPrivate's "Open SGBD failed",
+                // :5642). Resolving it would read a .grp of that name as a group and run its
+                // identification offline. Set here, so no earlier job's ErrorCodeLast is answered.
                 state = ApiState.Error;
-                SetError(NativeErrorCodes.VariantChanged,
-                    $"{ecu} is {resolved} on this car, but its job was checked against {screened} (remembered from an earlier session). The job was not run. {resolved} is remembered now: run the same call once more.");
+                SetError((int)EdiabasNet.ErrorCodes.EDIABAS_SYS_0000, EdiabasNet.GetErrorDescription(EdiabasNet.ErrorCodes.EDIABAS_SYS_0000));
             }
             else
             {
-                if (job.StartsWith('_'))
+                EdiabasFactory.Activate(ed);
+                ed.ArgBinary = Win1252.GetBytes(parameters ?? "");
+                ed.ArgBinaryStd = null;
+                ed.ResultsRequests = results ?? "";
+                // A group's variant is opened as <variant>.prg: with the extension given,
+                // ResolveSgbdFile takes the name whole (GetFileNameWithoutExtension strips only
+                // .prg) and finds that .prg, as upstream's open does.
+                ed.ResolveSgbdFile(groupVariant != null ? groupVariant + ".prg" : sgbd);
+                string? resolved = null;
+                if (groupHash != null && ReferenceEquals(ed, live))
                 {
-                    // _JOBCOMMENTS, _ARGUMENTS, _RESULTS: find descriptions written in any case.
-                    JobDescriptions.IgnoreCase(ed);
+                    resolved = StoreVariant(ecu, groupHash, ed);
                 }
 
-                ed.ExecuteJob(job);
-                _results = ed.ResultSets;
+                if (screened != null && resolved != null && !string.Equals(screened, resolved, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The job's description was checked against another variant: it is not run.
+                    // The group is now the car's variant for the rest of this request too, so a later
+                    // live job on it is not refused against the stale one.
+                    _screened[ecu] = resolved;
+                    state = ApiState.Error;
+                    SetError(NativeErrorCodes.VariantChanged,
+                        $"{ecu} is {resolved} on this car, but its job was checked against {screened} (remembered from an earlier session). The job was not run. {resolved} is remembered now: run the same call once more.");
+                }
+                else
+                {
+                    if (job.StartsWith('_'))
+                    {
+                        // _JOBCOMMENTS, _ARGUMENTS, _RESULTS: find descriptions written in any case.
+                        JobDescriptions.IgnoreCase(ed);
+                    }
+
+                    ed.ExecuteJob(job);
+                    _results = ed.ResultSets;
+                }
             }
         }
         catch (Exception ex)
@@ -441,7 +560,9 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
     /// on a K+DCAN cable usually means the switch is not on K-line.
     internal static (int State, int Code, string Text) MapCableReason(int state, int code, string text, KlineReason reason)
     {
-        if (reason == KlineReason.GateRefused)
+        // A send libkline could not log or record wrote nothing and latched the cable: answered
+        // as a gate refusal is, with its own word (ediabasd/README.md D73).
+        if (KlineTransport.Latches(reason))
         {
             return (ApiState.Error, NativeErrorCodes.GateRefused, WithReason(text, reason));
         }
@@ -480,6 +601,7 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
         KlineReason.NoDevice => "no_device",
         KlineReason.NotFtdi => "not_ftdi",
         KlineReason.GateRefused => "gate_refused",
+        KlineReason.NotRecorded => "not_recorded",
         KlineReason.ReplayMismatch => "replay_mismatch",
         _ => r.ToString().ToLowerInvariant(),
     };

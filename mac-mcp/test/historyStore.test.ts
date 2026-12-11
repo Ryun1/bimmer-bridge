@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BatchItem, JobResult } from "../src/agentClient.js";
+import type { BatchItem, JobResult } from "../src/apiTypes.js";
 import { runJobBatch } from "../src/faults.js";
 import * as formatEdiabas from "../src/formatEdiabas.js";
 import { comparesWithLastRead, HistoryStore, historyKey, isHistoryJobName } from "../src/historyStore.js";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { storedTime } from "../src/formatCommon.js";
 import { formatJobResult } from "../src/formatEdiabas.js";
 import { isRingBufferResult } from "../src/formatRingBuffer.js";
