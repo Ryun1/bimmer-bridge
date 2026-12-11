@@ -41,7 +41,8 @@ public static class EdiabasErrorMap
         [NativeErrorCodes.NeedsCar] = (ApiErrors.NeedsCar,
                 "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it."),
         [NativeErrorCodes.EchoMismatch] = (ApiErrors.EdiabasError,
-                "No valid answer on the K-line (IFH-0003). Check the cable switch is on K-line and the ignition is on."),
+                "No valid echo of the request came back from the cable in time (IFH-0003). Check the cable switch is on K-line, the ignition is on and the cable is seated at both ends; " +
+                "the first read after the cable is plugged in can fail this way with everything in order. The request was sent: tell the user, and do not repeat it unless the user asks."),
         [NativeErrorCodes.VariantChanged] = (ApiErrors.VariantChanged,
                 "The group file resolved to another variant than the one its job was checked against; the job was not run."),
     };
