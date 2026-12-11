@@ -296,7 +296,12 @@ be given more than once.
 `--must-pass` (the trip passes it): an EDIABAS tool answers an item that did not read, such as a
 fault read of a module that gave no answer, inside an answer that is not an error result, as an
 indented `<label>: error: [code] …` line (or `<label>: error: <text>` for a request that failed
-whole) or `<label>: no result returned` (`mac-mcp/src/formatEdiabas.ts`, `itemSection`). With
+whole) or `<label>: no result returned` (`mac-mcp/src/formatEdiabas.ts`, `itemSection`).
+`ediabas_vehicle_status` writes each reading as such a line without the indent (`Cable KL30 (…):
+error: [code] …`; `formatVehicle`), so for that tool the line counts at the start of a line too
+(trip F, open point 8: before, a failed reading passed `--must-pass`); for every other tool only
+the indented line counts, as before. A voltage source listed in `expectedSilent` that does not
+answer reads `not answering, as expected` and is not a failure. With
 `--must-pass` any such line, or an answer with no text, makes the exit **4**: the result is printed
 and filed as always, and a line on stderr says the call was made and which item failed (ruling
 P6-R10). Without the flag
