@@ -96,7 +96,7 @@ export function gateMatches(gate: NativeHealth["gate"], macTelegramsSha256: stri
  * The variables the child inherits from this process, when set. Nothing else is passed on, so a
  * DYLD_INSERT_LIBRARIES, LD_PRELOAD, KLINE_LIB or EDIABAS_AGENT_TOKEN here never reaches the engine.
  */
-export const CHILD_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "DOTNET_ROOT"] as const;
+export const CHILD_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions & { env: NodeJS.ProcessEnv }) => ChildProcess;
 
@@ -105,12 +105,13 @@ export interface NativeClientOptions {
   binary: string;
   /** Passed as `--config`; absent means ediabasd's own XDG default. */
   configPath?: string | undefined;
-  /** Added to the child's environment after CHILD_ENV_KEYS (DOTNET_ROOT, for one). */
+  /**
+   * Added to the child's environment after CHILD_ENV_KEYS. The MCP server passes none;
+   * dev/car-compare.ts passes DOTNET_ROOT to run the .NET reference engine.
+   */
   env?: Record<string, string> | undefined;
   /** For tests. */
   spawn?: SpawnFn | undefined;
-  /** What engine_unavailable tells the user to check; default the job engine's settings (ediabasdPath). */
-  unavailableHint?: string | undefined;
   /** How long one request may take before the child is killed; default NATIVE_REQUEST_TIMEOUT_MS (90 s), the engine's worst case and a margin. */
   requestTimeoutMs?: number | undefined;
   /** How long a request may wait for the ones before it before it is ediabas_busy; default 120 s, as the VM client's. */
@@ -375,7 +376,7 @@ export class NativeClient implements EdiabasBackend {
           throw engineRequestLost(this.opts.latchedHint?.());
         }
         // A child that exited before answering (a config error exits 78) said why on stderr.
-        throw engineUnavailable(this.opts.binary, why, this.opts.unavailableHint, outcome === "timeout" ? undefined : lastLine(child.stderr));
+        throw engineUnavailable(this.opts.binary, why, outcome === "timeout" ? undefined : lastLine(child.stderr));
       }
       if (runsJob && this.opts.checkSent !== undefined) {
         // First, so a finding (the more specific latch) is what is kept, and replaces the answer.
@@ -419,7 +420,7 @@ export class NativeClient implements EdiabasBackend {
     try {
       proc = this.spawnFn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: childEnv(this.opts.env) });
     } catch (e) {
-      return Promise.reject(engineUnavailable(binary, e instanceof Error ? e.message : String(e), this.opts.unavailableHint));
+      return Promise.reject(engineUnavailable(binary, e instanceof Error ? e.message : String(e)));
     }
 
     let markGone!: (why: string) => void;
@@ -471,7 +472,7 @@ export class NativeClient implements EdiabasBackend {
       proc.once("error", (e) => {
         markGone(`ediabasd failed: ${e.message}`);
         if (this.child === child) this.child = null;
-        reject(engineUnavailable(binary, e.message, this.opts.unavailableHint));
+        reject(engineUnavailable(binary, e.message));
       });
     });
   }

@@ -306,36 +306,34 @@ flowchart LR
   level says, and folder permissions do not constrain it ([history/phase-results.md](history/phase-results.md)).
   The limits above are in the agent's code, not in Windows permissions.
 
-## Planned: the native engine (not on `main`)
-
-> [!NOTE]
-> This section describes work on the `native/zig-2-front` branch (worktree
-> `.worktrees/native-engine`), not what `main` ships. Nothing in it is installed by the steps in
-> [install.md](install.md). Its design and milestone results live on that branch
-> (`docs/superpowers/specs/2026-11-22-native-engine-design.md`, `docs/native/m0-results.md` to
-> `m3-results.md`).
+## The native engine
 
 The native engine drops the VM: the MCP server talks to the K+DCAN cable from the Mac itself,
-with EdiabasLib in place of BMW's EDIABAS and a Zig cable layer in place of the VM's interface
-handler. Native is the default backend (2026-12-04, after M2); `backend` (`EDIABAS_BACKEND` or
-`config.local.json`) chooses `vm` or `native`, and a set `EDIABAS_AGENT_URL` with no backend means `vm`.
+with its own SGBD interpreter (the Zig `ediabasd`) in place of BMW's EDIABAS and a Zig cable layer
+in place of the VM's interface handler. Native is the default backend (2026-12-04, after M2);
+`backend` (`EDIABAS_BACKEND` or `config.local.json`) chooses `vm` or `native`, and a set
+`EDIABAS_AGENT_URL` with no backend means `vm`. The design and milestone results are in
+`docs/superpowers/specs/2026-11-22-native-engine-design.md` and `docs/native/`.
 
 ```mermaid
 flowchart LR
   subgraph Mac["Mac (backend: native)"]
     Claude["Claude"] --> MCP["MCP server<br/>same tools, same job policy"]
-    MCP -- "job, jobs<br/>JSON lines over stdio" --> Net["ediabasd (.NET)<br/>engine/ediabasd-net<br/>EdiabasLib interpreter"]
-    MCP -. "ecus, describe (optional,<br/>describeEnginePath)" .-> Zig["ediabasd (Zig)<br/>ediabasd/: reads SGBD files,<br/>runs no job"]
-    Net --> KL["libkline (Zig)<br/>kline/: cable layer + frame gate"]
+    MCP -- "JSON lines over stdio" --> Zig["ediabasd (Zig)<br/>ediabasd/: interpreter, BMW-FAST"]
+    Zig --> KL["libkline (Zig module)<br/>kline/: cable layer + frame gate"]
     State[("~/.local/state/bimmer-bridge<br/>audit.log, latch.json, variants.json")]
-    Net -. writes .-> State
-    Zig -. appends audit .-> State
+    Zig -. writes .-> State
     Ecu[("Ecu folder<br/>SGBD files")]
-    Net -. reads .-> Ecu
     Zig -. reads .-> Ecu
   end
   KL -- "FTDI FT232R over USB<br/>(cable detached from the VM)" --> Cable["K+DCAN cable"] --> Car["BMW"]
 ```
+
+The Mac server starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built by
+`dev/update-mac.sh`), which links `kline/` as a Zig module. The .NET engine
+(`engine/ediabasd-net`, EdiabasLib's interpreter over the same libkline) is the reference: it
+answers the same stdio protocol, and `dev/reference-engine.sh` starts it when the owner's
+`ediabasdPath` (or `EDIABASD_PATH`, which wins) names that script ([development.md](development.md#the-native-backend)).
 
 What carries over and what changes:
 
@@ -350,6 +348,3 @@ What carries over and what changes:
   restart).
 - **No network, no token.** The engine is a child process of the MCP server; the `/hello` proof,
   the agent token, the firewall and the bind address have no counterpart.
-- **Two engines, one route each.** With `describeEnginePath` set, the Mac sends `ecus` and
-  `describe` to the Zig `ediabasd` and `job`/`jobs` to the .NET one; neither proxies for the
-  other.

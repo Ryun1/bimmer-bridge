@@ -26,7 +26,7 @@ to the VM: [install.md](install.md#updating).
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub agent, policy (every shared case), VM lookup, token, formatting (km to miles), audit |
 | deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
 | watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client). Not run by CI or `release.sh` yet: run it by hand, or let the pre-push hook run it |
-| dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | replay agent, scrubber, and a session of the real MCP server answering tool calls from the replay agent, all on synthetic recordings in temporary folders; and a check that every committed fixture needs no scrubbing |
+| dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | replay agent, scrubber, and a session of the real MCP server answering tool calls from the replay agent, all on synthetic recordings in temporary folders; and a check that every committed fixture needs no scrubbing; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `dev/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
 | telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
@@ -150,48 +150,62 @@ need Node 24+ (they run through type stripping).
 
 ## The native backend
 
-Native is the default backend. To use the native engine (`ediabasd`) from Claude, with the cable on
-the Mac (unticked in UTM's USB menu):
+Native is the default backend, and the engine it starts is the Zig `ediabasd`
+(`ediabasd/zig-out/bin/ediabasd`). To use it from Claude, with the cable on the Mac (unticked in
+UTM's USB menu):
 
-1. Build it: `DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net`,
-   and `cd mac-mcp && npm run build`.
+1. Build it: `dev/update-mac.sh` (it builds `kline/`, then `ediabasd/`, each with
+   `zig build -Doptimize=ReleaseSafe`, then the Mac server, and pins the engine it built; it
+   needs Zig 0.16.0).
 2. Give `ediabasd` a config (`~/.config/bimmer-bridge/config.json`, at least `"ecuPath"` and
    `"stateDir"`, an absolute folder for the latch and audit log, such as
    `"/Users/<you>/.local/state/bimmer-bridge"`, the folder used before the key existed; see
    [api.md](api.md#ediabasd-stdio-native-engine)), and check it with `ediabasd health`
    (`stateDirFrom` is `config`). Without `stateDir` every tool that sends jobs answers
-   `config_error` naming the line to add (add it, then restart Claude).
-3. In `config.local.json`: `"dotnetRoot": "/opt/homebrew/opt/dotnet@10/libexec"`
-   (`ediabasd` exits at once without it), plus `ediabasdPath` / `ediabasdConfig` if they are not
-   the defaults. For the VM instead, `"backend": "vm"` (or `EDIABAS_BACKEND=vm` in the MCP server's
-   environment); a server with `EDIABAS_AGENT_URL` set uses the VM unless a backend is named.
-4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools.
+   `config_error` naming the line to add (add it, then restart Claude). The Zig engine reads the
+   config as strict JSON (decision D6): a comment or a trailing comma stops it. It then exits 78
+   at start, with the reason in `engine_unavailable`, or, while running, keeps its previous
+   `reviewedJobs` and says why in `bridge_health`.
+3. In `config.local.json`: `ediabasdPath` / `ediabasdConfig` if they are not the defaults. For the
+   VM instead, `"backend": "vm"` (or `EDIABAS_BACKEND=vm` in the MCP server's environment); a
+   server with `EDIABAS_AGENT_URL` set uses the VM unless a backend is named. Keys left from the .NET
+   engine are a start-up warning each until removed ([tools.md](tools.md), "Retired settings").
+4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools. It shows
+   `Engine: ediabasd-zig {version}`, an `Engine pin:` line, and a `WARNING` when that version is
+   not the Mac server's.
 
 **Upgrading a setup from before `stateDir`.** An engine built before the key refuses it as an
 unknown key and exits 78 at start, so every `ediabas_*` tool and `bridge_health` answer
 `engine_unavailable` (`config: unknown key "stateDir"` on stderr). Such an engine reports no
 `stateDirFrom`, and the Mac's `config_error` then says it is older than the key. Do it in this order:
 
-1. Rebuild every engine that reads that config: the .NET engine (the `dotnet build -c Release
-   engine/ediabasd-net` of step 1; `dev/update-mac.sh` does not build it) and the Zig engine
-   through `dev/update-mac.sh` (which also pins it).
+1. Rebuild every engine that reads that config: the Zig engine through `dev/update-mac.sh` (which
+   also pins it), and the .NET reference engine if you keep it (the `dotnet build -c Release
+   engine/ediabasd-net` below; `dev/update-mac.sh` does not build it).
 2. Add `"stateDir"` to the config.
 3. Restart Claude.
 
 Any other build that reads the same config (a held branch or trip worktree built before the key)
 stops on it the same way until it is rebuilt.
 
-To have the Zig engine answer `ediabas_list_ecus` and `ediabas_describe` (jobs stay on the .NET
-engine), build it with `(cd ediabasd && zig build)` and add
-`"describeEnginePath": "<repo>/ediabasd/zig-out/bin/ediabasd"` to `config.local.json` (or set
-`EDIABASD_DESCRIBE_PATH`), then restart Claude. `bridge_health` shows a `Describe engine:` line;
-both engines read the same `ediabasdConfig` and must carry this checkout's `policy/policy.json`.
-The Zig engine reads that config as strict JSON (decision D6): a comment or a trailing comma stops
-it while the .NET engine carries on. It then exits 78 at start, with the reason in
-`engine_unavailable`, or, while running, keeps its previous `reviewedJobs`. `bridge_health` warns
-when the describe engine's approved jobs are not the job engine's or it could not re-read them,
-and `ediabas_describe` and `ediabas_list_ecus` then start with a `WARNING` line: the review states
-they show may not be what a run applies. Keep `ediabasdConfig` strict JSON.
+The pre-flight cache is stamped with the engine's name and version, so it empties after a change of
+engine (or a new version): refill it with `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm`
+([dev/README.md](../dev/README.md)), which on native asks the engine to read SGBD files and opens no
+cable.
+
+**Going back to the .NET engine.** The .NET engine (`engine/ediabasd-net`) is kept as the reference.
+Build it with the command `dev/reference-engine.sh` prints when it is not built
+(`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release <repo>/engine/ediabasd-net`),
+set `"ediabasdPath": "<repo>/dev/reference-engine.sh"` in `config.local.json` (an
+`EDIABASD_PATH` in Claude Desktop's environment for the server overrides the file's
+`ediabasdPath`, so leave it unset or point it there too; the script sets
+`DOTNET_ROOT` itself; the Mac server passes the engine none), and restart Claude (Cmd+Q).
+`bridge_health` then shows `Engine: ediabasd-net 0.1.0`, `Engine pin: not pinned` (only the
+checkout's Zig build is pinned), and the line `Note: the engine is
+ediabasd-net, not the default ediabasd-zig: ediabasdPath in config.local.json (or EDIABASD_PATH)
+names it.` Both engines read the same `ediabasdConfig`, state directory and latch, so a latch set
+under one holds under the other. Removing the key and restarting goes forward to the Zig engine
+again. Warm the pre-flight cache after each switch.
 
 A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a terminal. The server
 always starts the engine with `--config` (`ediabasdConfig`, else the engines' default), and that

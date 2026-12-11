@@ -5,6 +5,19 @@ scrubber and their tests. What each file is and how to run it:
 [docs/development.md](../docs/development.md#the-dev-folder). The deploy server's contract:
 [docs/deploy.md](../docs/deploy.md). Recorded fixtures: [fixtures/README.md](fixtures/README.md).
 
+- `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the Mac
+  server: `dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
+  ([docs/install.md](../docs/install.md#updating-the-mac-side)).
+- `reference-engine.sh` is a value for `ediabasdPath` (or `EDIABASD_PATH`, which wins): it starts
+  the .NET reference engine (`engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set (from
+  Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine
+  ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
+  prints the build command.
+- `preflight-check.ts` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm`)
+  serves both backends, as the config's `backend` says: on native it asks the engine at
+  `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and opens no cable, and
+  its cache stamp is the engine's name and version, as the MCP server's is.
+
 ## Car comparison (`car-compare.ts`, M2)
 
 `run` sends a job list (`dev/m2/session-b.json`, `session-c.json`) through one side, each job
@@ -557,7 +570,8 @@ DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/
 ```
 
 The `dotnet build dev/ediabasd-replay -c Release` line also rebuilds
-`engine/ediabasd-net/bin/Release/net10.0/ediabasd`, the installed engine's default path, from
+`engine/ediabasd-net/bin/Release/net10.0/ediabasd`, the reference engine that
+`dev/reference-engine.sh` starts, from
 whatever branch the checkout holds: run it in a worktree of its own, never in the shared main
 checkout.
 

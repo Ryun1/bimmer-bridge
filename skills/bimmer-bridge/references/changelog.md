@@ -4,6 +4,16 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
+- **Engine switch-over** (after 0.14.0; native backend only): the Mac server starts the Zig
+  `ediabasd` in place of the .NET engine. The user runs `dev/update-mac.sh` (Zig 0.16.0), removes
+  `dotnetRoot` and `describeEnginePath` from `config.local.json` and unsets `EDIABASD_DESCRIBE_PATH`
+  (each is now a warning), removes an `ediabasdPath` / `EDIABASD_PATH` that names the .NET build
+  (`engine/ediabasd-net/bin/Release/net10.0/ediabasd`: without `DOTNET_ROOT`, which the server no
+  longer passes, it gives `engine_unavailable`; `dev/reference-engine.sh` there keeps .NET), makes
+  the `ediabasdConfig` file strict JSON (a comment or trailing comma makes the Zig engine exit 78,
+  and `engine_unavailable` carries its message) and restarts Claude; `bridge_health` shows `Engine: ediabasd-zig`, a `Note:` line when another
+  engine is chosen, and a `WARNING` when the engine's version is not the Mac server's.
+  `ediabas_describe` on native shows what each job sends and reads tables.
 - **0.14.0** (update the Mac server **and the agent**: the agent's code is unchanged, but it
   embeds policy version 7, so the Update line in the VM is needed or `vm_health` warns that the
   policy versions differ). Policy 7 refuses the CAS jobs that would latch the gate (`$31`, `$30`:

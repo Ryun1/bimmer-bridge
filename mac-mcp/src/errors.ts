@@ -111,20 +111,7 @@ export function enginePolicyMismatch(engine: string, engineSha256: string, macSh
   return new BridgeError(
     "policy_mismatch",
     `The engine's (${cleanText(engine, 40)}) job policy (sha256 ${cleanText(engineSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
-      "They must carry the same policy/policy.json: rebuild ediabasd from this checkout and restart Claude (Cmd+Q).",
-  );
-}
-
-/**
- * Native with describeEnginePath: the describe engine's job policy file differs from this Mac's,
- * or it did not load one (null). `engine` is the name it reports (ediabasd-zig). Nothing was sent.
- */
-export function describePolicyMismatch(engine: string, engineSha256: string | null, macSha256: string): BridgeError {
-  const theirs = engineSha256 ? `sha256 ${cleanText(engineSha256.slice(0, 12), 40)}` : "not loaded";
-  return new BridgeError(
-    "policy_mismatch",
-    `The describe engine's (${cleanText(engine, 40)}) job policy (${theirs}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
-      "Rebuild the Zig ediabasd from this checkout, or remove describeEnginePath from config.local.json (and EDIABASD_DESCRIBE_PATH), and restart Claude.",
+      "They must carry the same policy/policy.json: run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q).",
   );
 }
 
@@ -136,7 +123,7 @@ export function gateMismatch(engineList: string | null, macList: string | null):
   return new BridgeError(
     "gate_mismatch",
     `The engine's frame gate (list ${engineList ? cleanText(engineList, 40) : "not reported"}) is not built from this Mac's policy/telegrams.json ` +
-      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild ediabasd from this checkout and restart Claude. Do not retry.`,
+      `(list ${macList ?? "unreadable"}). Nothing was sent. Run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude. Do not retry.`,
   );
 }
 
@@ -205,24 +192,21 @@ export function engineWithoutSentLog(engine: string, version: string): BridgeErr
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
-export const ENGINE_UNAVAILABLE_HINT = "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built;";
-
-/** The same, for the describe engine (describeEnginePath, the Zig ediabasd). */
-export const DESCRIBE_ENGINE_UNAVAILABLE_HINT =
-  "Check describeEnginePath in config.local.json (or EDIABASD_DESCRIBE_PATH) and that the Zig ediabasd is built (cd ediabasd && zig build), or remove the key;";
+export const ENGINE_UNAVAILABLE_HINT =
+  "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh;";
 
 /**
- * The native engine could not be started, or failed a request that cannot reach the car. `hint`
- * says which settings to check; it ends in ";" and is followed by "run bridge_health". `stderrLine`
- * is the child's last line on stderr when it exited before answering (a config error says what
- * was wrong there); without one the text is as it always was.
+ * The native engine could not be started, or failed a request that cannot reach the car; the
+ * text says which settings to check (ENGINE_UNAVAILABLE_HINT). `stderrLine` is the child's last
+ * line on stderr when it exited before answering (a config error says what was wrong there);
+ * without one the text is as it always was.
  */
-export function engineUnavailable(binary: string, detail?: string, hint: string = ENGINE_UNAVAILABLE_HINT, stderrLine?: string): BridgeError {
+export function engineUnavailable(binary: string, detail?: string, stderrLine?: string): BridgeError {
   const said = stderrLine ? cleanText(stderrLine, 300) : "";
   return new BridgeError(
     "engine_unavailable",
     `The native engine (ediabasd at ${cleanText(binary, 200)}) is not available${detail ? `: ${cleanText(detail, 300)}` : ""}${said ? ` (its last line on stderr: ${said})` : ""}. ` +
-      `Nothing reached the car. ${hint} ` +
+      `Nothing reached the car. ${ENGINE_UNAVAILABLE_HINT} ` +
       "run bridge_health. Do not retry in a loop.",
   );
 }
@@ -266,13 +250,19 @@ export function engineAnswerUnreadable(what: string): BridgeError {
 export function engineError(code: string | undefined, message: string | undefined, details?: unknown, run = false): BridgeError {
   const safeCode = (code ? cleanText(code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") : "") || "engine_error";
   const known = describeAgentError(safeCode, message, details, run, "native");
+  // The engine's details, as sent, as agentError keeps the agent's (a group file's reason, for one).
+  const e = new BridgeError(safeCode, known ?? `The native engine reported an error: ${safeCode} — ${message ? cleanText(message) : "(no message)"}.`);
+  e.details = details;
   if (known) {
-    const e = new BridgeError(safeCode, known);
     const rule = detailString(details, "rule");
     if (rule) e.rule = cleanText(rule, 80);
-    return e;
   }
-  return new BridgeError(safeCode, `The native engine reported an error: ${safeCode} — ${message ? cleanText(message) : "(no message)"}.`);
+  return e;
+}
+
+/** A file read's refusal of a group file (.grp): the car decides which SGBD it stands for, so it has no file of its own. */
+export function isGroupFile(e: unknown): boolean {
+  return e instanceof BridgeError && e.code === "sgbd_unreadable" && detailString(e.details, "reason") === "group_file";
 }
 
 /** The reserved EDIABAS error numbers the native engine gives for libkline's reasons (NativeErrorCodes). */
@@ -303,7 +293,7 @@ function describeEngineError(code: string, message: string | undefined, details:
       return `${engineSaid(message, "The group's variant changed since it was screened, so the job was not run.")} This is not a refusal: run the same call once more.`;
     case "telegram_check_unavailable":
       // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
-      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild ediabasd; nothing can be read until then.`;
+      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); nothing can be read until then.`;
     default:
       return null;
   }
@@ -692,6 +682,13 @@ export function describeAgentError(code: string, message: string | undefined, de
       const ecu = detailString(details, "ecu");
       const reason = detailString(details, "reason");
       if (reason === "group_file") {
+        // On native only `table` on a group file reaches this: ediabas_describe answers a group through the engine's describe.
+        if (native) {
+          return (
+            `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it has no tables of its own. ` +
+            "Read the table from the SGBD itself (ediabas_describe on the group names the variant, once a job has run on it at the car). Nothing was sent."
+          );
+        }
         return (
           `${ecu ? cleanText(ecu, 80) : "That name"} is a group file: the car decides which SGBD it stands for, so it cannot be read from the file. ` +
           "Describe the SGBD itself (find it with ediabas_list_ecus), or pass fromFile: false to describe it through EDIABAS, at the car with the module answering. Nothing was sent."
@@ -743,10 +740,10 @@ export function describeAgentError(code: string, message: string | undefined, de
     case "ediabas_unavailable": {
       const reason = detailString(details, "reason");
       if (native && reason === "no_interpreter") {
-        // The Zig engine answers job and jobs so (docs/api.md, D1): ediabasdPath names it.
+        // A Zig engine built before it had the interpreter answers job and jobs so (docs/api.md, D1).
         return (
-          "The engine that answered runs no jobs (no_interpreter): it is the Zig ediabasd, which only reads SGBD files. Nothing was sent. " +
-          "ediabasdPath in config.local.json (or EDIABASD_PATH) must name the .NET ediabasd; the Zig one belongs in describeEnginePath. Tell the user; do not retry."
+          "The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. " +
+          "The user runs dev/update-mac.sh and restarts Claude (Cmd+Q). Tell the user; do not retry."
         );
       }
       if (native) {

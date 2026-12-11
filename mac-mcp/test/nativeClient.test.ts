@@ -274,7 +274,7 @@ describe("NativeClient", () => {
     const e = await rejection(c.health());
     expect(e.message).toBe(
       "The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78. Nothing reached the car. " +
-        "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; run bridge_health. Do not retry in a loop.",
+        "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh; run bridge_health. Do not retry in a loop.",
     );
   });
 
@@ -285,7 +285,7 @@ describe("NativeClient", () => {
     expect(e.code).toBe("engine_unavailable");
     expect(e.message).toBe(
       `The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78 (its last line on stderr: ${said} [2J). Nothing reached the car. ` +
-        "Check ediabasdPath and dotnetRoot in config.local.json (or EDIABASD_PATH), and that ediabasd is built; run bridge_health. Do not retry in a loop.",
+        "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh; run bridge_health. Do not retry in a loop.",
     );
   });
 
@@ -305,12 +305,13 @@ describe("NativeClient", () => {
     expect(e.message).toContain("is not available: ediabasd exited with code 3. Nothing reached the car.");
   });
 
-  it("a missing binary is engine_unavailable with the path in the message", async () => {
+  it("a missing binary is engine_unavailable with the path in the message, how to build it and how to go back", async () => {
     const c = new NativeClient({ binary: join(dir, "no-such-ediabasd"), log: () => {} });
     clients.push(c);
     const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
     expect(e.code).toBe("engine_unavailable");
     expect(e.message).toContain(join(dir, "no-such-ediabasd"));
+    expect(e.message).toMatch(/Run dev\/update-mac\.sh \(it builds ediabasd\).*dev\/reference-engine\.sh/);
   });
 
   it("a binary verifyBinary refuses is engine_unavailable with its message, and nothing is spawned", async () => {
@@ -353,10 +354,11 @@ describe("NativeClient", () => {
     expect(e.code).toBe("engine_unavailable");
   });
 
-  it("env is passed to the child", async () => {
-    const c = client([{ answer: { ok: true, result: ecus } }], { env: { DOTNET_ROOT: "/opt/dotnet-test" } });
-    await c.listEcus();
-    expect(readLog()[0]!.dotnetRoot).toBe("/opt/dotnet-test");
+  it("DOTNET_ROOT in the server's environment does not reach the child", async () => {
+    vi.stubEnv("DOTNET_ROOT", "/from/process");
+    expect(CHILD_ENV_KEYS).not.toContain("DOTNET_ROOT");
+    await client([{ answer: { ok: true, result: ecus } }]).listEcus();
+    expect(readLog()[0]!.dotnetRoot).toBeNull();
   });
 
   it("health parses the engine's health", async () => {
@@ -585,15 +587,14 @@ describe("NativeClient child environment", () => {
   });
 
   it("opts.env is added to the child's environment, over a listed variable of the same name", async () => {
-    vi.stubEnv("DOTNET_ROOT", "/from/process");
     vi.stubEnv("PATH", "/usr/bin:/bin");
-    const { client: c, children } = memoryClient({ env: { DOTNET_ROOT: "/opt/dotnet-test" } });
+    const { client: c, children } = memoryClient({ env: { DOTNET_ROOT: "/opt/dotnet-test", PATH: "/opt/bin" } });
     const answered = c.listEcus();
     await vi.waitFor(() => expect(children[0]?.written()).toHaveLength(1));
     children[0]!.answer(idOf(children[0]!.written()[0]!), ecus);
     await answered;
     expect(children[0]!.env.DOTNET_ROOT).toBe("/opt/dotnet-test");
-    expect(children[0]!.env.PATH).toBe("/usr/bin:/bin");
+    expect(children[0]!.env.PATH).toBe("/opt/bin");
   });
 });
 

@@ -788,7 +788,8 @@ EdiabasLib and the cable layer `libkline` instead of `api32.dll` in a VM; `ediab
 Zig module. Both are called `ediabasd`, take the same command line and config, and share the
 state directory. Where they differ is under "The Zig engine" below. Neither has a listener: the
 MCP server starts the `ediabasd` its `ediabasdPath` names, as `ediabasd serve`, as a child
-process and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
+process (by default the Zig engine, `ediabasd/zig-out/bin/ediabasd`; `engine/ediabasd-net` is the
+reference, which `dev/reference-engine.sh` starts when `ediabasdPath`, or `EDIABASD_PATH`, which wins, names that script) and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
 resent. Log lines go to stderr.
 
 Request, one per line: `{"id": <any JSON value>, "method": "<name>", "params": {…}}`.
@@ -976,8 +977,12 @@ proposed and Ryan's to confirm):
   job with `cable_in_use`, its message naming it (`screen (pid 4242) has the cable open; close
   it first.`), and a lookup that fails refuses the job too. With no single cable to resolve
   there is nothing to check, and opening fails with its own reason.
-- **`describe` runs no live job.** On the native backend the Mac's `ediabas_describe` always
-  reads the SGBD this way; `fromFile` is ignored and `table` is refused (VM backend only).
+- **`describe` runs no live job.** On the native backend the Mac's `ediabas_describe` reads the
+  SGBD file with `describeFile` by default, as the VM agent's `/ediabas/describe-file`: with
+  what each job's code sends, the file's tables, and `table`'s rows. `fromFile: false` asks
+  `describe` instead, which is how a group file is described (through the cached variant), and a
+  group file asked for by the default path (`sgbd_unreadable`, reason `group_file`) falls back to
+  `describe` by itself. Neither sends anything.
 
 **Errors only the native engine gives** (the reason comes from `libkline`):
 

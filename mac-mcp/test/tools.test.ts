@@ -246,9 +246,9 @@ describe("ediabas_list_ecus", () => {
 });
 
 describe("ediabas_describe", () => {
-  // On native ediabas_describe asks the engine's describe, which reads the SGBD file offline
-  // (server.ts:692, :728); the VM's describe-file with code=true is not asked.
-  it("ediabas_find_jobs does not ask for job code; ediabas_describe asks the engine's describe", async () => {
+  // On native ediabas_describe reads the SGBD file through the engine by default (describe-file
+  // with code=true, as on the VM); ediabas_find_jobs asks for detail, not code.
+  it("ediabas_find_jobs does not ask for job code; ediabas_describe reads the file with code", async () => {
     const { call } = await connect();
     await call("ediabas_find_jobs", { ecus: ["N62_TUE"], terms: ["FBD"] });
     const find = toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file"));
@@ -256,7 +256,7 @@ describe("ediabas_describe", () => {
     for (const q of find) expect(q.path).not.toContain("code=");
     expect(find[0]!.path).toContain("detail=true");
     await call("ediabas_describe", { ecu: "N62_TUE" });
-    expect(toolRequests().at(-1)!.path).toBe("/ediabas/describe?ecu=N62_TUE");
+    expect(toolRequests().at(-1)!.path).toBe("/ediabas/describe-file?ecu=N62_TUE&code=true");
   });
 
   it("lists jobs with whether each is runnable, combining the agent's and the Mac's verdicts", async () => {
@@ -329,82 +329,108 @@ describe("ediabas_describe", () => {
     ["ediabas_unavailable", 503, { reason: "api32.dll missing" }, /^\[ediabas_unavailable\] The native engine \(ediabasd\) could not start EDIABAS \(api32\.dll missing\)\. Run bridge_health/],
     // errors.ts:216: the cable is this Mac's; the EDIABAS error number is not shown.
     ["cable_not_found", 502, { errorCode: 28, errorText: "IFH-0018: INITIALIZATION ERROR" }, /^\[cable_not_found\] No K\+DCAN cable is attached to this Mac\..*Do not retry until the user says it is connected\./],
-    // errors.ts:235: the engine's own message, then rebuild ediabasd.
-    ["telegram_check_unavailable", 503, { reason: "gate_mismatch" }, /^\[telegram_check_unavailable\] x Tell the user to rebuild ediabasd; nothing can be read until then\./],
+    // errors.ts: the engine's own message, then run dev/update-mac.sh.
+    ["telegram_check_unavailable", 503, { reason: "gate_mismatch" }, /^\[telegram_check_unavailable\] x Tell the user to run dev\/update-mac\.sh \(it rebuilds ediabasd\) and restart Claude \(Cmd\+Q\); nothing can be read until then\./],
   ] as const)("maps the engine's %s", async (code, status, details, msg) => {
     override("GET /ediabas/describe", () => agentErr(status, code, "x", details));
     const { call } = await connect();
-    const r = await call("ediabas_describe", { ecu: "NOPE" });
+    const r = await call("ediabas_describe", { ecu: "NOPE", fromFile: false });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(msg);
   });
 });
 
-// The VM's "ediabas_describe fromFile" tests (vmTools.test.ts), ported. On native the engine's
-// describe reads the SGBD file offline whatever fromFile says, and there are no tables
-// (server.ts:692, :720, :728): the list is formatDescribeList's, with no source line, no File
-// line, no sends analysis and no table list.
+// The VM's "ediabas_describe fromFile" tests (vmTools.test.ts), ported. On native the engine reads
+// the SGBD file by default, as the agent does on the VM: the source line says the engine on this
+// Mac read it, and nothing names the VM. fromFile: false asks the engine's own describe, which is
+// how a group file is described.
 describe("ediabas_describe fromFile on the engine", () => {
-  it("fromFile: true asks the engine's describe, once, and no describe-file", async () => {
+  const SOURCE = "(read from the SGBD file N62_TUE.prg by the engine on this Mac; nothing was sent to the car)";
+
+  it("fromFile: true reads the file through the engine: sends lines and the tables, and no word of the VM", async () => {
     const { call } = await connect();
     const r = await call("ediabas_describe", { ecu: "N62_TUE", fromFile: true });
     expect(r.isError).toBeFalsy();
-    expect(r.text.split("\n")[0]).toBe("N62_TUE: 4 jobs, 2 runnable through the bridge.");
-    expect(r.text).toContain("STEUERN_X [not allowed (Mac policy rule deny.substring:STEUER)]");
-    expect(toolRequests().map((q) => q.path)).toEqual(["/ediabas/describe?ecu=N62_TUE"]);
+    const lines = r.text.split("\n");
+    expect(lines[0]).toBe("N62_TUE: 2 jobs, 1 runnable through the bridge.");
+    expect(lines[1]).toBe(SOURCE);
+    expect(r.text).toContain("STEUERN_BATTERIETAUSCH_REGISTRIEREN [not allowed (Mac policy rule deny.substring:STEUER)]");
+    expect(r.text).toContain("Tables (read one with table): FORTTEXTE, FUMWELTTEXTE");
+    expect(r.text).not.toMatch(/\bVM\b/);
+    expect(toolRequests().map((q) => q.path)).toEqual(["/ediabas/describe-file?ecu=N62_TUE&code=true"]);
   });
 
-  it("describes one job through the engine's describe", async () => {
+  it("describes one job from the file through the engine", async () => {
     const { call } = await connect();
     const r = await call("ediabas_describe", { ecu: "N62_TUE", job: "FS_LESEN_DETAIL", fromFile: true });
     expect(r.isError).toBeFalsy();
-    expect(r.text.split("\n")[1]).toBe("Description: Fehlerspeicher lesen");
-    expect(toolRequests({ jobFileReads: true }).map((q) => q.path)).toEqual(["/ediabas/describe?ecu=N62_TUE&job=FS_LESEN_DETAIL"]);
+    const lines = r.text.split("\n");
+    expect(lines[1]).toBe(SOURCE);
+    expect(lines[2]).toMatch(/^Description: /);
+    expect(r.text).toContain("F_CODE (int) — gewaehlter Fehlercode");
+    const reads = toolRequests({ jobFileReads: true }).map((q) => q.path);
+    expect(reads.every((p) => p.startsWith("/ediabas/describe-file?"))).toBe(true);
+    expect(reads.some((p) => p.includes("job=FS_LESEN_DETAIL") && p.includes("code=true"))).toBe(true);
   });
 
-  // server.ts:720: the native refusal comes before the VM's (:723), for every table call.
-  it.each([[{ fromFile: true }], [{ fromFile: false }], [{ job: "IDENT" }]])("refuses table on the engine (%o); nothing is asked", async (extra) => {
+  it("reads a table through the engine, filtered", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "N62_TUE", fromFile: true, table: "FORTTEXTE", filter: "2DED" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n")[0]).toBe('N62_TUE table FORTTEXTE: 1 row of 316 matching "2DED".');
+    expect(r.text).not.toMatch(/\bVM\b/);
+    expect(toolRequests().map((q) => q.path)).toEqual(["/ediabas/describe-file?ecu=N62_TUE&table=FORTTEXTE&filter=2DED"]);
+  });
+
+  it.each([[{ fromFile: false }], [{ job: "IDENT" }]])("refuses table with %o, without naming the VM; nothing is asked", async (extra) => {
     const { call } = await connect();
     const r = await call("ediabas_describe", { ecu: "N62_TUE", table: "FORTTEXTE", ...extra });
     expect(r.isError).toBe(true);
-    expect(r.text).toBe("[invalid_arguments] `table` reads the SGBD file through the VM agent; it needs the VM backend. Nothing was asked of the engine.");
+    expect(r.text).toBe("[invalid_arguments] `table` reads the SGBD file: it needs fromFile (the default) and no `job`. Nothing was sent.");
     expect(agent.requests).toHaveLength(0);
   });
 
-  // errors.ts:601 and :723, with "engine" for "agent" (errors.ts:528).
+  // errors.ts's sgbd_unreadable and bad_request, with "engine" for "agent".
   it.each([
     ["sgbd_unreadable", 422, "x", { ecu: "X", reason: "not an EDIABAS object file" }, /^\[sgbd_unreadable\] The engine could not read X's SGBD file \(not an EDIABAS object file\)\. Nothing was sent/],
     ["bad_request", 400, "Unknown query parameter 'x'.", { parameter: "x" }, /^\[bad_request\] The engine rejected the request as malformed \(parameter x\)/],
   ] as const)("maps the engine's %s", async (code, status, message, details, msg) => {
-    override("GET /ediabas/describe", () => agentErr(status, code, message, details));
+    override("GET /ediabas/describe-file", () => agentErr(status, code, message, details));
     const { call } = await connect();
     const r = await call("ediabas_describe", { ecu: "X" });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(msg);
   });
 
-  // A backend difference: errors.ts:597's advice for a group file (pass fromFile: false to describe
-  // it through EDIABAS) is the VM's; on native fromFile changes nothing (server.ts:728). Kept failing
-  // until the native text drops it.
-  it.fails("a group file's error on the engine does not send the user to fromFile: false", async () => {
-    override("GET /ediabas/describe", () => agentErr(422, "sgbd_unreadable", "x", { ecu: "D_MOTOR", reason: "group_file" }));
+  // A group file has no file of its own: the engine's describe answers it through the variant the
+  // car last resolved it to, and the user is not sent to fromFile: false.
+  it("a group file on the default path is described through the engine's describe, and says so", async () => {
+    override("GET /ediabas/describe-file", () => agentErr(422, "sgbd_unreadable", "x", { ecu: "D_MOTOR", reason: "group_file" }));
     const { call } = await connect();
     const r = await call("ediabas_describe", { ecu: "D_MOTOR" });
-    expect(r.text).toMatch(/^\[sgbd_unreadable\] D_MOTOR is a group file/);
+    expect(r.isError).toBeFalsy();
+    expect(r.text.split("\n")[1]).toBe("(a group file: described through the variant the car last resolved it to; no sends lines)");
     expect(r.text).not.toContain("fromFile: false");
+    expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/ediabas/describe-file", "/ediabas/describe"]);
   });
 
-  it("fromFile is ignored: with or without it, the engine's describe is asked", async () => {
+  it("is the default: no fromFile reads the file, fromFile: false asks the engine's describe", async () => {
     const { call } = await connect();
     await call("ediabas_describe", { ecu: "N62_TUE" });
     await call("ediabas_describe", { ecu: "NVE_65", fromFile: false });
-    expect(toolRequests().map((q) => q.path)).toEqual(["/ediabas/describe?ecu=N62_TUE", "/ediabas/describe?ecu=NVE_65"]);
+    expect(toolRequests().map((q) => q.path)).toEqual(["/ediabas/describe-file?ecu=N62_TUE&code=true", "/ediabas/describe?ecu=NVE_65"]);
   });
 
-  // server.ts:747: on native namesOnly is honoured (comments=false), where the VM's file read ignores it.
-  it("namesOnly asks the engine for names only and says the list is not screened", async () => {
+  it("namesOnly without fromFile: false reads the file and says namesOnly was ignored", async () => {
     const { call } = await connect();
     const r = await call("ediabas_describe", { ecu: "NVE_65", namesOnly: true });
+    expect(r.text.split("\n")[1]).toBe("(namesOnly applies only with fromFile: false)");
+    expect(toolRequests().map((q) => q.path.split("?")[0])).toEqual(["/ediabas/describe-file"]);
+  });
+
+  it("namesOnly with fromFile: false asks the engine for names only and says the list is not screened", async () => {
+    const { call } = await connect();
+    const r = await call("ediabas_describe", { ecu: "NVE_65", namesOnly: true, fromFile: false });
     expect(r.text.split("\n")[1]).toBe("(names only: not screened, verdicts by name)");
     expect(toolRequests().map((q) => q.path)).toEqual(["/ediabas/describe?ecu=NVE_65&comments=false"]);
   });
@@ -651,7 +677,7 @@ describe("approval changes", () => {
     const { call, auditLines } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-zig\) job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. Nothing was sent\. They must carry the same policy\/policy\.json: rebuild ediabasd from this checkout and restart Claude \(Cmd\+Q\)\./);
+    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-zig\) job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. Nothing was sent\. They must carry the same policy\/policy\.json: run dev\/update-mac\.sh \(it rebuilds ediabasd\) and restart Claude \(Cmd\+Q\)\./);
     for (const [tool, args] of [
       ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
@@ -670,7 +696,7 @@ describe("approval changes", () => {
     const { call } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.text).toMatch(/^\[policy_mismatch\]/);
-    expect(r.text).toContain("rebuild ediabasd from this checkout and restart Claude (Cmd+Q)");
+    expect(r.text).toContain("run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q)");
     expect(r.text).not.toContain("older side");
     expect(r.text).not.toContain("Update line");
   });
@@ -1724,11 +1750,9 @@ describe("ediabas_read_faults details", () => {
 describe("expectedSilent modules", () => {
   const silent = [{ ecu: "PGS_65_2", reason: "fuse F36 pulled for the drain test" }];
 
-  // A backend difference, not a wording one: the engine's error reaches ediabas_job without its
-  // details (errors.ts:199 builds the BridgeError from the text alone), so isNoAnswerError
-  // (formatEdiabas.ts:49) cannot see resultsUnread and finds IFH-0009 in the text: a job whose
-  // results were lost on a listed module prints "as expected". Kept failing until that is fixed.
-  it.fails("ediabas_job keeps the error when the engine says the results were not read", async () => {
+  // The engine's error keeps its details (engineError), so isNoAnswerError sees resultsUnread: a
+  // job whose results were lost on a listed module is an error, not "as expected".
+  it("ediabas_job keeps the error when the engine says the results were not read", async () => {
     override("POST /ediabas/job", () => agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT", resultsUnread: true }));
     const { call } = await connect({ expectedSilent: silent });
     const r = await call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });

@@ -60,9 +60,12 @@ time all ran. Details: [history/changes.md](history/changes.md#phase-6-at-the-ca
       expect no fallback at the car from a module that answers.
       Deploy nothing between this rehearsal and the session (no Update, no new `XGate32.dll`, no
       config change other than the idle time below): the session should run what was rehearsed.
-- [ ] Warm the pre-flight cache at the desk, after any Update (a new agent version drops the
-      cache), with the VM running (a BMW tool may be open; the cable and the car are not needed):
-      `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm` from the repo root. It
+- [ ] Warm the pre-flight cache at the desk, after any Update (a new agent or engine version
+      drops the cache), with the VM running on the VM backend (a BMW tool may be open; the cable
+      and the car are not needed):
+      `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm` from the repo root. The
+      command serves both backends, as the config's `backend` says: on native it asks the engine
+      on this Mac (`ediabasdPath`) and opens no cable, so the VM need not run. It
       reads only SGBD files (no EDIABAS, nothing sent to a car) for the modules of the skill's
       `ecu-map.md` × `FS_LESEN`, `IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL` and `IDENT`, and
       saves the verdicts in `<data dir>/preflight-cache.json`, so the car pays nothing for them.

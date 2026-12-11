@@ -536,11 +536,18 @@ class BindAndClients(unittest.TestCase):
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
         self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, config_ts)
 
+    def test_retired_keys_match_the_mcp_server(self):
+        config_ts = (Path(__file__).resolve().parent.parent / "mac-mcp" / "src" / "config.ts"
+                     ).read_text(encoding="utf-8")
+        block = re.search(r"export const RETIRED_KEYS[^=]*= \{(.*?)\};", config_ts, re.S).group(1)
+        self.assertEqual(tuple(re.findall(r"^\s*(\w+):", block, re.M)), serve.RETIRED_KEYS)
+
     def test_native_backend_keys_are_known_and_left_to_the_mcp_server(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "config.local.json"
             path.write_text(json.dumps({"vmName": "Win11", "backend": "native", "ediabasdPath": "/x/ediabasd",
-                                        "ediabasdConfig": "~/c.json", "dotnetRoot": 5}),
+                                        "ediabasdConfig": "~/c.json", "dotnetRoot": 5,
+                                        "describeEnginePath": "/zig/ediabasd"}),
                             encoding="utf-8")
             self.assertEqual(serve.read_local_config(path), ({"vmName": "Win11"}, []))
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { compareVersions, diskVersion, olderSide } from "../src/versions.js";
 
@@ -45,5 +46,8 @@ describe("diskVersion", () => {
   });
   it("reads the real package.json by default", () => {
     expect(diskVersion()).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+  it("equals the repo's VERSION, which the Zig engine embeds (bridge_health warns when they differ)", () => {
+    expect(readFileSync(new URL("../../VERSION", import.meta.url), "utf8").trim()).toBe(diskVersion());
   });
 });

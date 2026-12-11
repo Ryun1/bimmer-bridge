@@ -63,12 +63,15 @@ LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.json"
 # Keys config.local.json may set (keys starting with "_" are comments). agentPort and
 # the keys after them (the native backend's included) are for the MCP server; serve.py accepts
 # them without using them (it serves the VM only).
-NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig", "dotnetRoot", "describeEnginePath")
+NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig")
 LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources", "odometerOffsets", "battery",
               "expectedSilent", "pinNotes", "capturesDir", "expectedModules", "preflight",
               "preflightExceptions", "trend", "moduleLabels", "optionChecks") + NATIVE_KEYS + (
               "vehicleOrder",)
 MCP_ONLY_KEYS = LOCAL_KEYS[3:]
+# Keys an older config.local.json may still hold (config.ts RETIRED_KEYS): skipped without a
+# warning, as the MCP server gives one.
+RETIRED_KEYS = ("dotnetRoot", "describeEnginePath")
 UTM_DOCUMENTS = Path.home() / "Library" / "Containers" / "com.utmapp.UTM" / "Data" / "Documents"
 
 
@@ -230,7 +233,7 @@ def read_local_config(path):
         return {}, ["%s must hold one JSON object; it is ignored." % path]
     out, warnings = {}, []
     for key, value in data.items():
-        if key.startswith("_"):
+        if key.startswith("_") or key in RETIRED_KEYS:
             continue
         if key not in LOCAL_KEYS:
             warnings.append('%s: unknown key "%s" is ignored (known keys: %s).'

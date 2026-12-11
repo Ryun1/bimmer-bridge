@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REPLAY_WARNING, describeApprovalsWarning, formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
+import { REPLAY_WARNING, formatBridgeHealth, formatDuration, formatHealth, formatWindows } from "../src/format.js";
 import { HealthSchema, WindowsSchema } from "../src/agentClient.js";
 import type { NativeHealth } from "../src/nativeClient.js";
 import { healthBody, windowsBody } from "./fixtures.js";
@@ -342,8 +342,8 @@ describe("formatBridgeHealth", () => {
   const tsha = "AbCdEf0123456789".repeat(4);
   const tlist = tsha.slice(0, 12).toLowerCase();
   const base: NativeHealth = {
-    engine: "ediabasd-net",
-    version: "0.1.0",
+    engine: "ediabasd-zig",
+    version: "0.7.1",
     kline: "0.1.0",
     ecuPath: "/Users/test/ediabas-ecu/Ecu",
     cable: { state: "free", port: "/dev/cu.usbserial-X", latency: "1ms", holders: [] },
@@ -355,11 +355,11 @@ describe("formatBridgeHealth", () => {
   };
   const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: "83 57 F1 2E 01 02", frameLength: 6 };
   const GATE_WARNING =
-    "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild ediabasd from this checkout.";
+    "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd).";
 
   it("bridge_health puts the owner's pin note beside a pinned entry, as vm_health does", () => {
     const h = { ...base, approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:STATUS_X@b8ae0dd9d242"], hash: "h1" } };
-    const text = formatBridgeHealth(h, 5, mac, sha, tsha, undefined, null, undefined, { "NVE_65:STATUS_X": "night vision supply\u0007" });
+    const text = formatBridgeHealth(h, 5, mac, sha, tsha, undefined, null, { "NVE_65:STATUS_X": "night vision supply\u0007" });
     expect(text).toContain("  NVE_65:STATUS_X@b8ae0dd9d242 — night vision supply");
     expect(formatBridgeHealth(h, 5, mac, sha, tsha).split("\n")).toContain("  NVE_65:STATUS_X@b8ae0dd9d242");
   });
@@ -379,93 +379,41 @@ describe("formatBridgeHealth", () => {
     expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toMatch(/Policy revision/);
   });
 
-  describe("the describe engine", () => {
-    const zig: NativeHealth = { ...base, engine: "ediabasd-zig", version: "0.2.0" };
-    const lineAfterEngine = (text: string) => {
-      const lines = text.split("\n");
-      return lines[lines.findIndex((l) => l.startsWith("Engine: ediabasd-net")) + 1];
-    };
+  it("the default engine at the Mac server's version adds no line", () => {
+    const text = formatBridgeHealth(base, 5, mac, sha, tsha);
+    expect(text).not.toMatch(/^Note:/m);
+    expect(text).not.toContain("WARNING: the engine is");
+  });
 
-    it("has no line without a describe engine", () => {
-      expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toContain("Describe engine");
-    });
+  it("another engine is a Note under the Engine line, not a WARNING", () => {
+    const lines = formatBridgeHealth({ ...base, engine: "ediabasd-net", version: "0.1.0" }, 5, mac, sha, tsha).split("\n");
+    const i = lines.findIndex((l) => l.startsWith("Engine: ediabasd-net 0.1.0"));
+    expect(lines[i + 1]).toBe("Note: the engine is ediabasd-net, not the default ediabasd-zig: ediabasdPath in config.local.json (or EDIABASD_PATH) names it.");
+    expect(lines.join("\n")).not.toContain("WARNING: the engine is");
+  });
 
-    it("shows its name, version and policy version after the engine's own line", () => {
-      expect(lineAfterEngine(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: zig }))).toBe("Describe engine: ediabasd-zig 0.2.0, policy v5");
-    });
+  it("a Zig engine of another version is a WARNING before the policy line", () => {
+    const lines = formatBridgeHealth({ ...base, version: "0.7.0" }, 5, mac, sha, tsha).split("\n");
+    const i = lines.findIndex((l) => l.startsWith("Job policy:"));
+    expect(lines[i - 1]).toBe("WARNING: the engine is 0.7.0 but this Mac server is 0.7.1: run dev/update-mac.sh, then quit Claude completely (Cmd+Q) and open it again.");
+  });
 
-    it("says its policy is not loaded when it reports no policy version", () => {
-      const text = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: { ...zig, policyVersion: null, policySha256: null } });
-      expect(lineAfterEngine(text)).toBe("Describe engine: ediabasd-zig 0.2.0, policy not loaded");
-    });
+  it("an engine name with control characters or great length cannot forge or push out a line", () => {
+    const text = formatBridgeHealth({ ...base, engine: "x\nWARNING: LATCHED" + "y".repeat(500) }, 5, mac, sha, tsha);
+    expect(text.split("\n").filter((l) => l.startsWith("WARNING: LATCHED"))).toEqual([]);
+    expect(text.split("\n")[2]).toMatch(/^Note: the engine is x WARNING: LATCHEDy+…, not the default ediabasd-zig/);
+    expect(text.split("\n")[2]!.length).toBeLessThan(350);
+  });
 
-    it("says why it is not available, cleaned and cut", () => {
-      const text = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { unavailable: "ediabasd exited with code 1\u001b[2J" });
-      expect(lineAfterEngine(text)).toBe("Describe engine: not available (ediabasd exited with code 1 [2J)");
-      const long = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { unavailable: "x".repeat(10_000) });
-      expect(lineAfterEngine(long)!.length).toBeLessThanOrEqual(400);
-    });
+  it("bridge_health has no describe-engine line", () => {
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toMatch(/[Dd]escribe engine/);
+  });
 
-    it("warns, naming the describe engine, when its policy is not the Mac's or did not load", () => {
-      for (const policySha256 of ["0".repeat(64), null]) {
-        const text = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: { ...zig, policySha256 } });
-        const warnings = text.split("\n").filter((l) => l.includes("[policy_mismatch]"));
-        expect(warnings).toHaveLength(1);
-        expect(warnings[0]).toMatch(/^WARNING: the describe engine's \(ediabasd-zig\) policy file is not the same file as this Mac's/);
-      }
-      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: zig })).not.toContain("[policy_mismatch]");
-      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { unavailable: "gone" })).not.toContain("[policy_mismatch]");
-    });
-
-    const APPROVALS_DIFFER =
-      "WARNING: the describe engine's (ediabasd-zig) approved jobs are not the job engine's, so a review state ediabas_describe shows may not be what a run applies. " +
-      "Both engines re-read reviewedJobs from ediabasd's config for every request, so this can pass in a moment; if it stays, the describe engine reads config.json as strict JSON " +
-      "(a comment or trailing comma stops it while the job engine carries on).";
-
-    it("warns, naming the describe engine, when its approved jobs are not the job engine's", () => {
-      const other = { ...zig, approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:IDENT@b8ae0dd9d242"], hash: "h1" } };
-      const text = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: other });
-      expect(text.split("\n").filter((l) => l.includes("approved jobs are not"))).toEqual([APPROVALS_DIFFER]);
-      // The same list, or a describe engine that reports none, says nothing.
-      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: zig })).not.toContain("approved jobs are not");
-      const { approvals: _a, ...noApprovals } = zig;
-      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: noApprovals })).not.toContain("approved jobs are not");
-      expect(formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { unavailable: "gone" })).not.toContain("approved jobs are not");
-    });
-
-    it("carries the describe engine's approvalsProblem, cleaned and cut, naming it", () => {
-      const problem = "/cfg/config.json: config: invalid JSON: a trailing comma\u001b[2J";
-      const text = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: { ...zig, approvalsProblem: problem } });
-      expect(text.split("\n").filter((l) => l.startsWith("WARNING: the describe engine (ediabasd-zig) could not re-read"))).toEqual([
-        "WARNING: the describe engine (ediabasd-zig) could not re-read its config (/cfg/config.json: config: invalid JSON: a trailing comma [2J). " +
-          "Its approved jobs are its last good list, so a review state ediabas_describe shows may not be what a run applies. " +
-          "It reads config.json as strict JSON: a comment or trailing comma stops it while the job engine carries on.",
-      ]);
-      // Not the job engine's warning: that one is about ediabasd's own re-read.
-      expect(text).not.toContain("WARNING: ediabasd could not re-read its config");
-      const long = formatBridgeHealth(base, 5, mac, sha, tsha, undefined, null, { health: { ...zig, approvalsProblem: "x".repeat(10_000) } });
-      const line = long.split("\n").find((l) => l.startsWith("WARNING: the describe engine (ediabasd-zig) could not re-read"))!;
-      expect(line).toContain(`(${"x".repeat(299)}…)`);
-    });
-
-    it("describeApprovalsWarning: one line for the describe tools, the problem before a differing list", () => {
-      const differ = { ...zig, approvals: { pinned: 0, ignored: 0, entries: [], hash: "h1" } };
-      expect(describeApprovalsWarning(base, zig)).toBeNull();
-      expect(describeApprovalsWarning(base, differ)).toBe(
-        "WARNING: the describe engine's approved-jobs list is not the job engine's, so the review states shown may not be what a run applies; see bridge_health.",
-      );
-      expect(describeApprovalsWarning(base, { ...differ, approvalsProblem: "bad\u0007file" })).toBe(
-        "WARNING: the describe engine could not re-read its approved-jobs list (bad file), so the review states shown may not be what a run applies; see bridge_health.",
-      );
-      expect(describeApprovalsWarning(base, { ...zig, approvalsProblem: "x".repeat(10_000) })).toContain(`(${"x".repeat(299)}…), so`);
-    });
-
-    it("keeps the job engine's own warning as it was when that engine's policy differs", () => {
-      const text = formatBridgeHealth({ ...base, policySha256: "0".repeat(64) }, 5, mac, sha, tsha, undefined, null, { health: zig });
-      expect(text.split("\n").filter((l) => l.includes("[policy_mismatch]"))).toEqual([
-        "WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild ediabasd from this checkout, or restart Claude.",
-      ]);
-    });
+  it("bridge_health keeps the job engine's own warning when that engine's policy differs", () => {
+    const text = formatBridgeHealth({ ...base, policySha256: "0".repeat(64) }, 5, mac, sha, tsha);
+    expect(text.split("\n").filter((l) => l.includes("[policy_mismatch]"))).toEqual([
+      "WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), or restart Claude.",
+    ]);
   });
 
   it("bridge_health shows the gate, and warns when its list is not the Mac's", () => {
