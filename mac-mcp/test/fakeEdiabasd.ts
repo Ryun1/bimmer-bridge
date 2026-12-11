@@ -6,6 +6,7 @@
  * shares the log, so a script can span a child that exits and the one started after it:
  *   { "answer": {...} }                 write {"id": <request id>, ...answer}
  *   { "delayMs": n, "answer": {...} }   the same, n ms later
+ *   { "answer": {...}, "exitAfter": n } write the answer, then exit with code n (a stuck job's engine exits 3)
  *   { "exit": n }                       exit with code n without answering
  *   { "hang": true }                    never answer
  *   { "raw": "text" }                   write this line as it is
@@ -20,6 +21,7 @@ interface Step {
   answer?: Record<string, unknown>;
   delayMs?: number;
   exit?: number;
+  exitAfter?: number;
   hang?: boolean;
   raw?: string;
   stderr?: string;
@@ -57,7 +59,8 @@ rl.on("line", (line) => {
   const write = () => {
     const out = step.raw ?? JSON.stringify({ id: request.id, ...step.answer });
     record({ kind: "ans", index });
-    process.stdout.write(`${out}\n`);
+    if (step.exitAfter === undefined) process.stdout.write(`${out}\n`);
+    else process.stdout.write(`${out}\n`, () => process.exit(step.exitAfter));
   };
   if (step.delayMs) setTimeout(write, step.delayMs);
   else write();

@@ -403,6 +403,7 @@ public sealed class FrontTests : IDisposable
     {
         var r = Call("health");
         var health = Assert.IsType<NativeHealth>(r.Result);
+        Assert.Equal(1, health.SentLog);
         Assert.Equal(2, health.Gate.RuleVersion);
         Assert.Equal(TelegramRule.Embedded.Sha256![..12], health.Gate.List);
         Assert.True(health.Gate.Matches);
@@ -422,6 +423,7 @@ public sealed class FrontTests : IDisposable
         var health = Assert.IsType<NativeHealth>(new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null).Result);
         Assert.Equal(Path.GetDirectoryName(health.LatchPath), health.StateDir);
         Assert.Equal(_state, health.StateDir);
+        Assert.Equal("environment", health.StateDirFrom);
         Assert.Equal(Path.Combine(_state, "trace"), health.TraceDir);
         Assert.Equal(Path.Combine(_state, "record"), health.RecordDir);
     }
@@ -436,10 +438,12 @@ public sealed class FrontTests : IDisposable
         var health = Assert.IsType<NativeHealth>(r.Result);
         Assert.Null(health.LatchPath);
         Assert.Null(health.StateDir);
+        Assert.Null(health.StateDirFrom);
         Assert.Equal(_state, health.TraceDir);
         Assert.Null(health.RecordDir);
         var b = Body(r);
         Assert.Equal(JsonValueKind.Null, b.GetProperty("stateDir").ValueKind);
+        Assert.Equal(JsonValueKind.Null, b.GetProperty("stateDirFrom").ValueKind);
         Assert.Equal(JsonValueKind.Null, b.GetProperty("recordDir").ValueKind);
     }
 
@@ -466,7 +470,7 @@ public sealed class FrontTests : IDisposable
             using var host = TestHost.Create(config!);
             var b = Body(new Front(host, new AuditLog(Path.Combine(root, "audit.log"))).Handle("health", null));
             Assert.Equal(keys, b.EnumerateObject().Select(p => p.Name).ToArray());
-            Assert.Equal(["latchPath", "stateDir", "traceDir", "recordDir"], c.GetProperty("expect").EnumerateObject().Select(p => p.Name).ToArray());
+            Assert.Equal(["latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir"], c.GetProperty("expect").EnumerateObject().Select(p => p.Name).ToArray());
             foreach (var want in c.GetProperty("expect").EnumerateObject())
             {
                 var got = b.GetProperty(want.Name);
@@ -478,7 +482,7 @@ public sealed class FrontTests : IDisposable
             }
         }
 
-        Assert.Equal(6, n);
+        Assert.Equal(10, n);
     }
 
     static string GoldenFile(string name)

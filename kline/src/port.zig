@@ -195,13 +195,18 @@ pub const Port = struct {
         if (linux.ioctl(self.fd, linux.TIOCSSERIAL, &ss) != 0) return unsupportedOrIo();
     }
 
-    /// Writes all of bytes, waiting for room when the driver's buffer is full.
-    pub fn write(self: *Port, bytes: []const u8) IoError!void {
+    /// Writes all of bytes, waiting for room when the driver's buffer is full. written says how
+    /// many of them write(2) accepted, also when it fails part-way (a send that failed is
+    /// recorded with it).
+    pub fn write(self: *Port, bytes: []const u8, written: *usize) IoError!void {
+        written.* = 0;
         var rest = bytes;
         while (rest.len > 0) {
             const n = std.c.write(self.fd, rest.ptr, rest.len);
             if (n > 0) {
-                rest = rest[@intCast(n)..];
+                const k: usize = @min(@as(usize, @intCast(n)), rest.len);
+                written.* += k;
+                rest = rest[k..];
                 continue;
             }
             if (n < 0) switch (libc.errno()) {
@@ -703,7 +708,9 @@ test "write reaches the other end" {
     defer pty.close();
     var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
     defer p.close();
-    try p.write("\x55");
+    var written: usize = 0;
+    try p.write("\x55", &written);
+    try std.testing.expectEqual(@as(usize, 1), written);
     var buf: [4]u8 = undefined;
     const n = try readMaster(&pty, &buf, 200);
     try std.testing.expectEqualSlices(u8, "\x55", buf[0..n]);

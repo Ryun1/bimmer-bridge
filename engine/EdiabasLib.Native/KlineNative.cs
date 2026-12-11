@@ -21,6 +21,7 @@ namespace EdiabasLib.Native
         Cancelled = 8,
         ReplayMismatch = 9,
         Unsupported = 10,
+        NotRecorded = 11,
     }
 
     internal static unsafe class KlineNative
@@ -81,6 +82,9 @@ namespace EdiabasLib.Native
         [DllImport(Lib)] public static extern uint kline_rule_version();
         [DllImport(Lib)] public static extern IntPtr kline_list_sha256_12();
         [DllImport(Lib)] public static extern int kline_cable_holders(string path, int* pids, UIntPtr cap);
+        /// libkline's sent log (kline.h): how many frames this handle logged, and frame i.
+        [DllImport(Lib)] public static extern UIntPtr kline_sent_count(IntPtr k);
+        [DllImport(Lib)] public static extern int kline_sent_frame(IntPtr k, UIntPtr i, byte* buf, UIntPtr cap, out UIntPtr len, out uint concept, out int hasConcept, out int status);
 
         public static string Version() => Marshal.PtrToStringUTF8(kline_version());
 

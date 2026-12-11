@@ -1,4 +1,4 @@
-import type { JobResult } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { mileageText, offsetFor } from "./mileage.js";
 import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import type { ViewContext } from "./historyStore.js";

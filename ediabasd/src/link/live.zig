@@ -37,8 +37,9 @@
 //! cancel never waits for one. The job's thread reads the pointer without it, since only that
 //! thread changes it. `cancel` (the engine runner's, service/engine_runner.zig) cancels the open
 //! session, so a send or a receive already waiting returns cancelled at once, and a session taken
-//! after it is cancelled as it is taken. A job's own std.Io cancel is looked at before each cable
-//! call, not during one: on its own it leaves a receive to wait out its SGBD-given timeout.
+//! after it is cancelled as it is taken. The link looks at that cancel, and a job's own std.Io
+//! cancel, before each cable call, each repeat and each slice of a wait; the session's cancel
+//! ends a receive already waiting.
 
 const std = @import("std");
 const kline = @import("kline");
@@ -64,6 +65,8 @@ pub const OpenResult = obd.OpenResult;
 pub const Reason = obd.Reason;
 pub const RefusalInfo = obd.RefusalInfo;
 pub const RefusedHook = obd.RefusedHook;
+pub const SentFrame = obd.SentFrame;
+pub const latches = obd.latches;
 
 /// InterfaceType, Obd:980.
 pub const interface_type = "OBD";
@@ -150,6 +153,23 @@ pub const Live = struct {
     /// after it is cancelled as it opens; the next job's transmit_cancel(false) ends it.
     pub fn cancel(self: *Live) void {
         self.link.cancelFromAnyThread();
+    }
+
+    /// The frames every session of this Live sent, in order, as libkline logged them (S5); an
+    /// open session's are in once it is handed back (`close`). Valid while the Live's arena is.
+    pub fn sentFrames(self: *const Live) []const obd.SentFrame {
+        return self.link.sentFrames();
+    }
+
+    /// Whether every frame sent is in `sentFrames` (false past `obd.max_sent_frames`, or when a
+    /// copy found no memory).
+    pub fn sentComplete(self: *const Live) bool {
+        return !self.link.sent_overflow;
+    }
+
+    /// Whether a cable session was opened on this Live.
+    pub fn wasLive(self: *const Live) bool {
+        return self.link.sessions_opened > 0;
     }
 
     /// KlineTransport.LastOpenLatency: "1ms", "16ms" or "unsupported" from the last open whose
@@ -1070,6 +1090,7 @@ test "close hands an opened session back once, and nothing when none was opened"
 /// What an onRefused hook saw: how many calls, the info of each, and on which thread.
 const RefusedSeen = struct {
     calls: u32 = 0,
+    reason: ?Reason = null,
     info: ?RefusalInfo = null,
     thread: ?std.Thread.Id = null,
 
@@ -1077,8 +1098,9 @@ const RefusedSeen = struct {
         return .{ .ctx = self, .f = f };
     }
 
-    fn f(ctx: *anyopaque, info: ?RefusalInfo) void {
+    fn f(ctx: *anyopaque, reason: Reason, info: ?RefusalInfo) void {
         const self: *RefusedSeen = @ptrCast(@alignCast(ctx));
+        self.reason = reason;
         self.calls += 1;
         self.info = info;
         self.thread = std.Thread.getCurrentId();
@@ -1118,12 +1140,10 @@ test "cancel from another thread ends a receive that is waiting; a session opene
     // by order: the cancel lands from another thread, joined, before the receive; libkline's own
     // tests hold that a device receive in progress returns cancelled (receiveCancellable).
     var b: Bench = undefined;
-    // Each cancelled transmit sends (a recording's send is not cancelled) and stops at the echo
-    // read, which libkline answers cancelled before it reads the recording.
+    // A cancelled transmit sends nothing: the link sees the pending cancel before the send
+    // (sweep 2026-12-09 F1), and libkline's send answers cancelled too.
     try b.initJson(
-        \\[{"op": "send", "hex": "8212F11A801F"},
-        \\ {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"},
-        \\ {"op": "send", "hex": "8212F11A801F"},
+        \\[{"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"},
         \\ {"op": "send", "hex": "8212F11A801F"}, {"op": "recv", "hex": "8212F11A801F"}, {"op": "recv", "hex": "82F1125A805F"}]
     , false);
     defer b.deinit();

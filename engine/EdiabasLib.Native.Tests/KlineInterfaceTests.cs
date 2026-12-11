@@ -71,13 +71,18 @@ public class KlineInterfaceTests : IDisposable
     public void TransmitData_NoConcept_Refused()
     {
         // A plain EdInterfaceObd bound to the transport never forwards the SGBD's concept, so
-        // libkline has none declared and refuses the send, whatever EdiabasLib was told.
+        // libkline has none declared: the setter's line is refused and latches (no_concept), and
+        // the send after it is refused too, whatever EdiabasLib was told.
         var transport = KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse));
         var iface = new EdInterfaceObd { ComPort = "replay" };
         transport.Bind(iface);
         using var ed = EdiabasFactory.Create(TestPaths.UpstreamTestEcu, iface, noInitForVJobs: true);
         Assert.True(iface.InterfaceConnect());
-        iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+        // EdiabasLib reports the refused line setting itself (IFH-0041).
+        try { iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone(); }
+        catch (EdiabasNet.EdiabasNetException) { }
+        Assert.Equal("line", transport.Refusal.What);
+        Assert.Equal("no_concept", transport.Refusal.Reason);
         var buf = new byte[Ident.Length + 1];
         Ident.CopyTo(buf, 0);
         bool ok;
@@ -264,6 +269,51 @@ public class KlineInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void SendPastTheSentLogsCap_IsNotRecorded_AndNothingIsSent()
+    {
+        // libkline logs at most 4096 frames a handle (kline.h, kline_send); the 4097th send is
+        // refused before the replay sees it.
+        // The transport latches on it as on a gate refusal (ediabasd/README.md D73): OnRefused
+        // once, LastReason not_recorded whatever follows, and nothing more reaches libkline.
+        var exchange = File.ReadAllText(_rec.BmwFastExchange(Ident, IdentResponse));
+        var transport = KlineTransport.Replay(_rec.Write(string.Concat(Enumerable.Repeat(exchange, 4097))));
+        var seen = new List<KlineRefusal>();
+        transport.OnRefused = seen.Add;
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            for (var i = 0; i < 4096; i++)
+                Assert.True(Transmit(iface, Ident, out _), $"send {i + 1}: {transport.LastReason}");
+            var remaining = transport.ReplayRemaining;
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(KlineReason.NotRecorded, transport.LastReason);
+            // Latched with its own word and no frame, as the Zig engine's latch says.
+            var latched = new KlineRefusal("send", "not_recorded", null, "", 0);
+            Assert.Equal(latched, transport.Refusal);
+            Assert.Equal([latched], seen);
+            Assert.Null(transport.ReplayMismatch);
+
+            // ClearReason keeps the latch; the next send and a reconnect reach nothing.
+            transport.ClearReason();
+            Assert.Equal(KlineReason.NotRecorded, transport.LastReason);
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(remaining, transport.ReplayRemaining);
+            Assert.True(iface.InterfaceDisconnect());
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
+            Assert.Equal(1, transport.Opens);
+            Assert.Equal(KlineReason.NotRecorded, transport.LastReason);
+            Assert.Single(seen);
+            // The refused send was not written, so the sent log holds the 4096 that were.
+            Assert.Equal(4096, transport.Sent.Count);
+        }
+    }
+
+    [Fact]
     public void Ds2Concept_IsRefusedWhenSet_AndNothingIsSent()
     {
         // The recording expects nothing: a send or a line change would be a replay mismatch.
@@ -434,18 +484,18 @@ public class KlineInterfaceTests : IDisposable
         using (ed)
         {
             Assert.True(iface.InterfaceConnect());
-            var parameters = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
-            parameters[1] = 9600;
-            try { iface.CommParameter = parameters; }
-            catch (EdiabasNet.EdiabasNetException) { }
-            Assert.False(Transmit(iface, Ident, out _));
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            // Another read than the recorded one: allowed by the gate, a mismatch in the replay.
+            Assert.False(Transmit(iface, [0x82, 0x12, 0xF1, 0x1A, 0x81], out _));
             Assert.True(iface.InterfaceDisconnect());
             var first = iface.Transport.ReplayMismatch;
-            Assert.Contains("recorded 271,115200", first);
+            Assert.Contains("(send)", first);
+            Assert.Contains("recorded 8212F11A80", first);
+            Assert.Equal(KlineReason.ReplayMismatch, iface.Transport.LastReason);
 
-            // A second session, with the recorded parameters this time, replays the recording
-            // from its first event and matches it all. (The transport would declare the kept
-            // 9600 concept at connect; clear it so the session starts as the recorded one did.)
+            // A second session replays the recording from its first event and matches it all.
+            // (The transport would declare the kept concept at connect, which the recording does
+            // not hold there; clear it so the session starts as the recorded one did.)
             iface.Transport.SetConcept(null);
             Assert.True(iface.InterfaceConnect());
             iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
@@ -523,6 +573,95 @@ public class KlineInterfaceTests : IDisposable
             iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
             Assert.True(Transmit(iface, Ident, out var response), "second exchange: " + iface.Transport.LastReason);
             Assert.Equal(Recordings.WithChecksum(Second), response.Take(Second.Length + 1).ToArray());
+        }
+    }
+
+    // ---- libkline's sent log, kept by the transport (S5) ------------------------------------
+
+    [Fact]
+    public void Sent_AfterDisconnect_IsTheRecordingsSends()
+    {
+        var transport = KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse));
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.Empty(transport.Sent);
+            Assert.Equal(0, transport.Opens);
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.True(Transmit(iface, Ident, out _), "TransmitData failed: " + transport.LastReason);
+            // An open session's frames are in once it is handed back.
+            Assert.Empty(transport.Sent);
+            Assert.True(iface.InterfaceDisconnect());
+            var frame = Assert.Single(transport.Sent);
+            // The recording's send: the telegram and the checksum EdiabasLib appended.
+            Assert.Equal(Recordings.WithChecksum(Ident), frame.Bytes);
+            Assert.Equal(0x010Fu, frame.Concept);
+            Assert.Equal(KlineSentStatus.Sent, frame.Status);
+            Assert.True(transport.SentComplete);
+            Assert.Equal(1, transport.Opens);
+            // Kept after close, and a second disconnect adds nothing.
+            Assert.True(iface.InterfaceDisconnect());
+            Assert.Single(transport.Sent);
+        }
+    }
+
+    [Fact]
+    public void Sent_KeepsEverySessionsFrames_InOrder_AcrossAReconnect()
+    {
+        var transport = KlineTransport.Replay(_rec.BmwFastExchange(Ident, IdentResponse));
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                Assert.True(iface.InterfaceConnect());
+                iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+                Assert.True(Transmit(iface, Ident, out _), $"session {i + 1}: {transport.LastReason}");
+                Assert.True(iface.InterfaceDisconnect());
+            }
+
+            Assert.Equal(2, transport.Opens);
+            Assert.Equal(2, transport.Sent.Count);
+            Assert.All(transport.Sent, f => Assert.Equal(Recordings.WithChecksum(Ident), f.Bytes));
+        }
+    }
+
+    [Fact]
+    public void Sent_ListsAFrameTheReplayMismatched_AsFailed_AndNotARefusedOne()
+    {
+        var transport = KlineTransport.Replay(_rec.Empty());
+        var (ed, iface) = Create(transport);
+        using (ed)
+        {
+            Assert.True(iface.InterfaceConnect());
+            iface.CommParameter = (uint[])EdInterfaceBase.CommParameterBmwFast.Clone();
+            Assert.False(Transmit(iface, Ident, out _));
+            Assert.Equal(KlineReason.ReplayMismatch, transport.LastReason);
+            // The gate refuses this one: never handed to the cable, so not listed.
+            Assert.False(Transmit(iface, ClearFaults, out _));
+            Assert.True(iface.InterfaceDisconnect());
+            var frame = Assert.Single(transport.Sent);
+            Assert.Equal(Recordings.WithChecksum(Ident), frame.Bytes);
+            Assert.Equal(KlineSentStatus.Failed, frame.Status);
+        }
+    }
+
+    [Fact]
+    public void Sent_IsEmpty_AndNothingOpened_WhenTheOpenFails()
+    {
+        // A device path that does not exist: the open fails, no session, nothing sent.
+        var transport = KlineTransport.Device("/dev/does-not-exist-kline-sent", null);
+        var (ed, iface) = Create(transport, "/dev/does-not-exist-kline-sent");
+        using (ed)
+        {
+            bool connected;
+            try { connected = iface.InterfaceConnect(); }
+            catch (EdiabasNet.EdiabasNetException) { connected = false; }
+            Assert.False(connected);
+            Assert.Equal(0, transport.Opens);
+            Assert.Empty(transport.Sent);
+            Assert.True(transport.SentComplete);
         }
     }
 }

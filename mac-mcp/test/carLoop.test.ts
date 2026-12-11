@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
-import { BridgeError } from "../src/errors.js";
+import type { JobResult } from "../src/apiTypes.js";
+import { BridgeError, agentAnswerUnreadable, engineAnswerUnreadable } from "../src/errors.js";
 import { createCarLoop, errorStop, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
@@ -127,6 +127,11 @@ describe("errorStop on the native backend's codes", () => {
   const req = { ecu: "KGM_60", job: "FS_LESEN" };
   it("frame_refused is a final stop: the engine has latched, so nothing more can run", () => {
     expect(errorStop(new BridgeError("frame_refused", "refused"), req)).toMatchObject({ final: true });
+  });
+  it("an answer the Mac could not read is a final stop: the job ran and its result is lost", () => {
+    for (const e of [engineAnswerUnreadable("job KGM_60 FS_LESEN"), agentAnswerUnreadable("POST /ediabas/job")]) {
+      expect(errorStop(e, req)).toMatchObject({ final: true });
+    }
   });
   for (const code of ["engine_unavailable", "gate_mismatch", "cable_unsupported", "cable_permission", "variant_changed"]) {
     it(`${code} stops without being final and leaves the module to do`, () => {

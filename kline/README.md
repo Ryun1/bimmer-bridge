@@ -20,6 +20,10 @@ zig build check-linux   # from a Mac: type-check the Linux tests, verifying ever
 zig build               # runs the tests first, installs only if they pass: zig-out/bin/kline, zig-out/lib/libkline.a and libkline.dylib (.so on Linux)
 ```
 
+Build Debug (the default) or ReleaseSafe: `build.zig` refuses ReleaseFast and ReleaseSmall, which
+remove the bounds and overflow checks of the frame gate and of the parsers of cable bytes, and
+`zig build run` runs the tests first, as an install does.
+
 ## Commands
 
 ### `kline list`
@@ -93,7 +97,7 @@ anything but a regular file with exactly one link (a hard link to someone else's
 ## C ABI (`include/kline.h`)
 
 One handle per open cable, or per replayed recording. Every call on a handle that returns an
-`int` returns a reason (`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`); `kline_last_error` gives the last
+`int` returns a reason (`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`, `KLINE_NOT_RECORDED`); `kline_last_error` gives the last
 failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`,
 `cable_in_use`, `cable_unsupported`, `cable_permission`, `frame_refused`).
 
@@ -106,12 +110,27 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
   concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
   `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is
-  refused too. The first refusal **latches** until `kline_close`: every later send, concept,
-  break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches nothing. Releasing a
-  break, reading DSR, purge, receive and cancel still work, and clearing the concept (count 0)
-  never clears the latch. `kline_refusal` says what was refused first: `what` (`send`,
-  `concept` or `break`), the rule's `reason`, the concept, and for a send the frame's whole
-  length and its first 64 bytes, as it was sent, checksum byte included.
+  refused too. A line setting must be the declared concept's own line: 115200 8N1 for BMW-FAST
+  and D-CAN, 9600 8E1 for KWP2000\* (`gate.allowed_lines`). Anything else, or a line before any
+  concept, is `KLINE_GATE_REFUSED` and latches, so a telegram the gate allowed cannot reach a
+  module at another rate or framing. The first refusal **latches** until `kline_close`: every
+  later send, concept, break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches
+  nothing. Releasing a break, reading DSR, purge, receive and cancel still work, and clearing
+  the concept (count 0) never clears the latch. `kline_refusal` says what was refused first:
+  `what` (`send`, `concept`, `break` or `line`), the `reason` (the rule's, or `line_settings`
+  for a line the concept does not use), the concept, and for a send the frame's whole length
+  and its first 64 bytes, as it was sent, checksum byte included.
+- **Sent log.** A send is logged before it is written. Every send the gate accepts goes into
+  the handle's sent log, with the concept in force, before any of its bytes reaches the port
+  (`Session.sentFrames`; C ABI `kline_sent_count` and `kline_sent_frame`), and with a record
+  directory it is recorded (`send`, with `"concept"`) before it is written too. A send that
+  cannot be logged (the log holds at most 4096 frames and 1 MiB a handle, or there is no
+  memory) or recorded (a record directory was given and its recording could not be created, or
+  has failed since) returns `KLINE_NOT_RECORDED` (11) and writes nothing. A write that fails or
+  is cancelled part-way stays in the log as `failed` or `cancelled` and is recorded as a
+  `sendfail` with how many bytes the port accepted. A frame the gate refuses, or one sent while
+  cancelled, is not in the log. On a replay the log holds the sends the replay matched, and a
+  mismatched one as `failed`.
 - **Gate identity.** `kline_rule_version()` is the telegram rule version the gate enforces (2),
   and `kline_list_sha256_12()` the first 12 lower-case hex digits of the SHA-256 of the
   `policy/telegrams.json` built in. `ediabasd` compares both with its own copy at start and
@@ -119,9 +138,10 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.
-- **Cancel.** `kline_cancel(k, 1)` makes a blocked send or receive return `KLINE_CANCELLED`
-  within about 10 ms, also while a paced send waits out a long inter-byte time;
-  `kline_cancel(k, 0)` clears it.
+- **Cancel.** `kline_cancel(k, 1)` makes a send or receive return `KLINE_CANCELLED`: a send
+  made while it is set writes nothing (the gate still judges it first, so a refused frame
+  latches), and a blocked receive or a paced send waiting out a long inter-byte time returns
+  within about 10 ms; `kline_cancel(k, 0)` clears it.
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
   16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when
@@ -144,21 +164,30 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
 - **Recorder.** With a record directory, every line setting, modem-line and break edge,
   concept, byte sent or received, purge and refusal goes to a JSON-lines file
   (`src/recording.zig` lists the events). Recordings can hold a VIN and other identifiers;
-  keep them local unless scrubbed.
+  keep them local unless scrubbed. Recording format 3 (the `open` event's `"v":3`): a device
+  session's `send` is written before its bytes are and carries the concept in force
+  (`"concept":271`, absent with none), and a send that fails or is cancelled part-way is
+  followed by `{"op":"sendfail","written":N,"reason":"io|cancelled|timeout"}`. Format 2 wrote
+  the `send` after the bytes and nothing for a send that failed. A record directory that
+  cannot be written does not stop a device open, but every send is then `KLINE_NOT_RECORDED`:
+  recording is optional, but one asked for is never skipped.
 - **Replay.** `kline_open_replay` opens a recording in place of the cable, leniently;
   `kline_open_replay_ex(path, flags, record_dir, &k)` can make it strict
   (`KLINE_REPLAY_STRICT`) and record it. Nothing ever falls back to a device. The rules:
   1. *Recording a replay.* With a `record_dir`, a replay session writes the same events a
-     device session writes, through the same code: an `open` event (`"path":"replay","v":2`),
-     then one event per call. So a recorded replay of any recording is a version-2 recording in
+     device session writes, through the same code: an `open` event (`"path":"replay","v":3`),
+     then one event per call (a `send` once the replay has matched it, with its concept). So a
+     recorded replay of any recording is a version-3 recording in
      which every receive has `want`, `timeout_ms` and `tel_end_ms`, and a failed receive has its
      `reason`. If the recording cannot be created there (`record_dir` is not a folder, say), the
-     replay does not open (`KLINE_IO`); a device open in the same case opens and records nothing.
+     replay does not open (`KLINE_IO`); a device open in the same case opens and refuses every
+     send (`KLINE_NOT_RECORDED`).
   2. *Lenient replay.* Each send must match the next recorded send, and receive returns the
      bytes recorded after it (a receive asking for more than is left is `KLINE_TIMEOUT`). A DSR
      read returns the `on` of the next unused `dsr` event, in order, and false when none is
      left. Anything else is accepted and does nothing.
-  3. *Strict replay.* A cursor walks the events; `open`, `close` and `refused` are skipped.
+  3. *Strict replay.* A cursor walks the events; `open`, `close`, `refused` and `sendfail` are
+     skipped. Recordings of format 1, 2 and 3 replay alike.
      Each call must be the next event, with the same values: `line` baud, bits and parity;
      `dtr`, `rts` and `break` on; an accepted `concept`'s params; `interbyte` ms; `purge`; an
      accepted `send`'s bytes; a `recv`'s want (the buffer length), `timeout_ms` and
@@ -182,8 +211,8 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
      replay.
   5. The gate runs before the replay in both modes: a refused send or concept uses no event
      (and, once latched, later sends are `KLINE_GATE_REFUSED`, not a mismatch).
-  6. `kline_replay_remaining`: strict, the events after the cursor other than `open`, `close`
-     and `refused`; lenient, the recorded sends not yet matched; 0 on a device.
+  6. `kline_replay_remaining`: strict, the events after the cursor other than `open`, `close`,
+     `refused` and `sendfail`; lenient, the recorded sends not yet matched; 0 on a device.
   7. *A replay is one session.* Every open of a recording starts at its first event. A
      recording file can hold more than one session: the recorder appends every session a
      process opens within the same second to one file, each beginning with an `open` event. A

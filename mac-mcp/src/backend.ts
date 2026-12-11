@@ -2,7 +2,7 @@
  * What the ediabas_* tools need from a backend: the VM agent (AgentClient) or the native engine
  * (NativeClient, `ediabasd serve` as a child process). Both speak docs/api.md's shapes.
  */
-import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./agentClient.js";
+import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
 
 export interface JobRequest {
   ecu: string;

@@ -62,8 +62,12 @@ substring there, not a regular expression. Traces and recordings hold the VIN: a
 with a note saying so, and that text stays in the conversation. Call `bridge_health` first and read it
 before any other tool: any `WARNING` line in it means no read until the user has dealt with it.
 `[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
-and stop. A `Note:` line in `bridge_health` naming another engine (the .NET reference engine,
-`ediabasd-net`) is information, not a warning: the user chose it in `config.local.json`.
+and stop. On native `[telegram_not_allowed]` and `[telegram_check_unavailable]` after a job come
+from this Mac's own check of what the engine says it sent: the call's result is not shown and the
+bridge is latched the same way (cleared by the owner's `ediabasd unlatch` in a terminal, not by a
+VM restart), so tell the user exactly what the message says and stop. A `Note:` line in
+`bridge_health` naming another engine (the .NET reference engine, `ediabasd-net`) is information,
+not a warning: the user chose it in `config.local.json`.
 `ediabas_describe` on native reads the file through the engine: it shows what each job sends
 and reads tables as on the VM. `fromFile: false` there sends nothing, shows no sends lines and is mainly for a group
 file, which the tool uses by itself. The
@@ -296,6 +300,8 @@ where the message is not enough. The ones that need judgement here:
 - **`[ediabas_error]`** — EDIABAS's own code and text. Report them as returned, with the ECU;
   do not guess what they mean on this car beyond what the message says.
 - **`[ediabas_request_lost]`** — the job may have run. Do not repeat it unless the user asks.
+  On native it also latches the bridge (the message ends "This Mac has latched the bridge"):
+  every job is refused until the user clears it; tell them, and do not run the command yourself.
 - **`[ediabas_busy]`** — another EDIABAS call was still running; this one was not sent. Wait
   for the other answer, then ask again once.
 Never retry in a loop: call `vm_health` once more after the user says they have fixed something.

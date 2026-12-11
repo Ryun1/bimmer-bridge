@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, voltageSourceErrors } from "../src/config.js";
+import { PINNED_ENGINE_PATH } from "../src/enginePin.js";
 import { PolicyGuard } from "../src/policy.js";
 
 describe("loadConfig", () => {
@@ -30,7 +31,7 @@ describe("loadConfig", () => {
       backend: "native",
       backendError: undefined,
       ediabasdPath: DEFAULT_EDIABASD_PATH,
-      ediabasdConfig: undefined,
+      ediabasdConfig: "/Users/test/.config/bimmer-bridge/config.json",
       preflight: "enforce",
       preflightExceptions: [],
       trendCodes: [],
@@ -70,12 +71,33 @@ describe("loadConfig", () => {
     expect(warnings).toHaveLength(1);
   });
 
+  describe("on native the engine's config is always named", () => {
+    it("with no ediabasdConfig it is the engines' default: an absolute XDG_CONFIG_HOME, else ~/.config", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "native" }, "/h").config.ediabasdConfig).toBe("/h/.config/bimmer-bridge/config.json");
+      expect(loadConfig({ EDIABAS_BACKEND: "native", XDG_CONFIG_HOME: "/xdg" }, "/h").config.ediabasdConfig).toBe("/xdg/bimmer-bridge/config.json");
+    });
+
+    it("a relative or blank XDG_CONFIG_HOME is ignored, as the engines ignore it", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "native", XDG_CONFIG_HOME: "conf" }, "/h").config.ediabasdConfig).toBe("/h/.config/bimmer-bridge/config.json");
+      expect(loadConfig({ EDIABAS_BACKEND: "native", XDG_CONFIG_HOME: "" }, "/h").config.ediabasdConfig).toBe("/h/.config/bimmer-bridge/config.json");
+    });
+
+    it("with neither an absolute XDG_CONFIG_HOME nor an absolute home there is none (the engine reports its own error)", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "native" }, "").config.ediabasdConfig).toBeUndefined();
+    });
+
+    it("the VM backend gets no default", () => {
+      expect(loadConfig({ EDIABAS_BACKEND: "vm" }, "/h").config.ediabasdConfig).toBeUndefined();
+    });
+  });
+
   it("EDIABASD_PATH sets the engine's path", () => {
     expect(loadConfig({ EDIABASD_PATH: "~/bin/ediabasd" }, "/h").config.ediabasdPath).toBe("/h/bin/ediabasd");
   });
 
-  it("the default engine is this checkout's Zig build", () => {
+  it("the default engine is this checkout's Zig build, the one the engine pin guards", () => {
     expect(DEFAULT_EDIABASD_PATH).toBe(join(import.meta.dirname, "..", "..", "ediabasd", "zig-out", "bin", "ediabasd"));
+    expect(DEFAULT_EDIABASD_PATH).toBe(PINNED_ENGINE_PATH);
     expect(loadConfig({}, "/h").config.ediabasdPath).toBe(DEFAULT_EDIABASD_PATH);
   });
 

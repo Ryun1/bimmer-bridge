@@ -2348,18 +2348,26 @@ pub fn fixEnde(arena: std.mem.Allocator) []u8 {
 }
 
 /// The group's IDENTIFIKATION: ReadECUIdentification, then VARIANTE from the answer's byte 4 (its
-/// last data byte in a six-byte answer, checksum last): 01 FIX_JOB, 02 FIX_JOB2, else none.
+/// last data byte in a six-byte answer, checksum last): 01 FIX_JOB, 02 FIX_JOB2, 03 FIX_GROUP
+/// (the group itself: a variant that exists only as a .grp), else none.
 ///   comp B0, #1 ; jnz not1 ; ergs "VARIANTE", "FIX_JOB" ; jump done
-///   not1: comp B0, #2 ; jnz done ; ergs "VARIANTE", "FIX_JOB2" ; done: eoj
+///   not1: comp B0, #2 ; jnz not2 ; ergs "VARIANTE", "FIX_JOB2" ; jump done
+///   not2: comp B0, #3 ; jnz done ; ergs "VARIANTE", "FIX_GROUP" ; done: eoj
 fn identifikation(arena: std.mem.Allocator) []const u8 {
+    var v3: Asm = .init(arena);
+    const third = v3.op("ergs", str("VARIANTE"), str("FIX_GROUP")).bytes();
+    var c3: Asm = .init(arena);
+    const check3 = c3.op("comp", .{ .reg_ab = reg.B0 }, .{ .imm8 = 3 }) // comp    B0, #3
+        .op("jnz", .{ .imm32 = @intCast(third.len) }, .none).bytes(); // jnz     done
     var v2: Asm = .init(arena);
-    const second = v2.op("ergs", str("VARIANTE"), str("FIX_JOB2")).bytes();
+    const second = v2.op("ergs", str("VARIANTE"), str("FIX_JOB2")) // ergs    "VARIANTE", "FIX_JOB2"
+        .op("jump", .{ .imm32 = @intCast(check3.len + third.len) }, .none).bytes(); // jump done
     var c2: Asm = .init(arena);
     const check2 = c2.op("comp", .{ .reg_ab = reg.B0 }, .{ .imm8 = 2 }) // comp    B0, #2
-        .op("jnz", .{ .imm32 = @intCast(second.len) }, .none).bytes(); // jnz     done
+        .op("jnz", .{ .imm32 = @intCast(second.len) }, .none).bytes(); // jnz     not2
     var v1: Asm = .init(arena);
     const first = v1.op("ergs", str("VARIANTE"), str("FIX_JOB")) // ergs    "VARIANTE", "FIX_JOB"
-        .op("jump", .{ .imm32 = @intCast(check2.len + second.len) }, .none).bytes(); // jump done
+        .op("jump", .{ .imm32 = @intCast(check2.len + second.len + check3.len + third.len) }, .none).bytes(); // jump done
 
     var a: Asm = .init(arena);
     setBmwFast(&a);
@@ -2368,10 +2376,10 @@ fn identifikation(arena: std.mem.Allocator) []const u8 {
         .op("comp", .{ .reg_ab = reg.B0 }, .{ .imm8 = 1 }) // comp    B0, #1
         .op("jnz", .{ .imm32 = @intCast(first.len) }, .none); // jnz     not1
     var e: Asm = .init(arena);
-    return std.mem.concat(arena, u8, &.{ a.bytes(), first, check2, second, end(&e) }) catch @panic("out of memory");
+    return std.mem.concat(arena, u8, &.{ a.bytes(), first, check2, second, check3, third, end(&e) }) catch @panic("out of memory");
 }
 
-/// fix_group.grp: a group file whose IDENTIFIKATION names FIX_JOB or FIX_JOB2. Its
+/// fix_group.grp: a group file whose IDENTIFIKATION names FIX_JOB, FIX_JOB2 or itself. Its
 /// INITIALISIERUNG (as upstream's cmd_ident.grp has one) is what EdiabasLib runs first: without
 /// it, resolving the group fails with SYS-0008.
 pub fn fixGroup(arena: std.mem.Allocator) []u8 {
@@ -3151,12 +3159,14 @@ fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path:
     defer lt.deinit();
     var fixed: ediabasd.interp.clock.Fixed = .{ .gpa = testing.allocator, .local = .{ .year = 2026, .month = 12, .day = 6, .hour = 12, .minute = 0, .second = 0, .ticks_ms = 0 } };
     defer fixed.deinit();
+    const pol = try ediabasd.policy.embedded(a);
     var r: ediabasd.service.engine_runner.EngineRunner = .init(.{
         .io = io,
         .gpa = testing.allocator,
         .ecu_path = ecu_path,
         .cable = cab.cable(),
         .latch = &lt,
+        .policy = &pol,
         .variants_path = try std.fs.path.join(a, &.{ root, "variants.json" }),
         .trace_dir = null,
         .clock = fixed.clock(),
@@ -3164,7 +3174,7 @@ fn sameDescriptions(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, ecu_path:
     });
     defer r.deinit();
     r.runner().begin();
-    defer r.runner().end();
+    defer _ = r.runner().end();
     var files: ediabasd.service.job_screen.Files = .init(a, io, ecu_path);
     const src = files.source();
 

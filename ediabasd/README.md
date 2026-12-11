@@ -54,8 +54,9 @@ list").
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
 -Drequire_test_ecu=true`, the build for the car and the release; CI builds and tests it too).
-ReleaseFast removes the bounds checks of a parser that reads files from the Ecu folder: it is
-not for anything shipped. The symbol checks (below) find functions by name in the symbol table,
+ReleaseFast and ReleaseSmall are refused by `build.zig` (they remove the bounds and overflow
+checks of the frame gate and of every parser of file and cable bytes); `zig build run` runs the
+tests first, as an install does. The symbol checks (below) find functions by name in the symbol table,
 and ReleaseSafe inlines a function into its caller and drops its name: every function they look
 for, a needle (libkline's device and recording opens, its recording loader and writer, the
 recording opener under `testing/`, the dev build's cable maker) or a canary, is declared
@@ -199,7 +200,8 @@ scripted runner, `src/testing/scripted_runner.zig`: `service.zig`, `shaping.zig`
 What `job` does differently from the .NET engine, besides the numbered differences below:
 `_ARGUMENTS`, `_RESULTS`, `_TABLES` and `_TABLE` as a client's job answer `SYS-0008` (D29);
 `traceDir` holds `ifh.trc` only (D67); the screen reads the SGBD file, not `_JOBCOMMENTS` (D61,
-D62); a group with no cached variant is resolved at the car before the screen, under the job's
+D62); a request whose cable a refusal latched, in `ENDE` or in a job that then timed out, is
+answered `frame_refused` (D69); a group with no cached variant is resolved at the car before the screen, under the job's
 timeout, and stored; the gate's identity is fixed when the engine is built; and the VM-only
 paths (queue wait, a client that has gone, the BMW-tool conflict check, a DLL that fails to
 load) are not ported. [docs/api.md](../docs/api.md#ediabasd-stdio-native-engine), "The Zig
@@ -566,7 +568,16 @@ interpreter reachable:
   nothing here ("ExecuteJobPrivate: Open SGBD failed"), where upstream opens the file it names. A
   NUL ends the text, as it ends upstream's string, so the rest never reaches the name. As upstream,
   the variant is never resolved again: a variant that names a group (itself included) fails at its
-  open, and nothing recurses.
+  open, and nothing recurses. An offline job on a group opens the group's variant the same way in
+  both engines, whether the variant comes from the variant cache (`variants.json`) or the car
+  named it in this request: `<variant>.prg`, the name whole (a dot in it stays: `x.grp` is
+  `x.grp.prg`) and found without letter case. With none (no file of that name, or only a
+  `.grp`), the job, the screen's reads and `describe` answer SYS-0000, set directly, so no
+  earlier job's error is answered instead (`NativeEdiabasApi.Run`,
+  `src/service/engine_runner.zig`, `src/service/job_screen.zig`, `src/describe.zig`;
+  `dev/golden/job-cases.json`'s four cases added after PR #82). Before that the .NET engine
+  resolved a variant name that was a `.grp` as a group again and ran its identification
+  offline. A variant with both a `.prg` and a `.grp` runs on the `.prg`.
 - D31 (ruling R-sgbdlink, proposed, to be confirmed by Ryan): the engine does not load an SGBD or
   group file whose entry in the Ecu folder is a symbolic link, wherever the link points: to a file
   of the folder, to a file outside it, to a folder, to a device such as `/dev/null`, or to nothing.
@@ -729,9 +740,11 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   at this layer no job timeout exists to end it. At the cap the transmit ends as upstream's loop
   ends after its last attempt: that attempt's answer, `IFH-0011` reported as `IFH-0010`. Upstream's
   wrap of `0xFFFFFFFF` repeats to no attempt at all (an empty answer, no error) is kept. A job's
-  cancel is also looked at before each repeat (ruling P4-F2), which changes nothing on the wire.
-  Held by the tests "retries: one transmit makes at most 256 attempts, whatever CommRepeats is; at
-  the cap it ends with the last attempt's answer" and "retries: at a silent module CommRepeats
+  cancel is also looked at before each repeat (ruling P4-F2): under the job service that is the
+  runner's break, which the link keeps until the next job starts (`cancel_pending`), since a
+  job's `std.Thread` gets no std.Io cancel (sweep 2026-12-09 F1); a cancelled transmit then stops
+  before its next send. Held by the tests "retries: one transmit makes at most 256 attempts,
+  whatever CommRepeats is; at the cap it ends with the last attempt's answer" and "retries: at a silent module CommRepeats
   0x7FFFFFFF or 300 makes exactly 256 attempts and ends with the timeout's error; 255 is not cut
   short" (and its KWP2000\* twin). The cost if rejected: a module that never answers is polled
   until the job's timeout, or for ever where there is none; an SGBD that asks for more than 255
@@ -840,10 +853,11 @@ The job service (plan 5) adds these:
   static reader does, so it can show "passed" for a job the run-time screen refuses; its review
   is advisory.
 - D62 (proposed, to be confirmed by Ryan): three answers of the screen's file reading
-  (`src/service/job_screen.zig` `Files`) are not the reference's. A group file given as the file
-  to read is `sgbd_unreadable` ("a group file is not an SGBD; the screen reads its variant"):
-  the reference's screen runs `_JOBCOMMENTS` on the SGBD the engine loaded, which for a group is
-  its variant, so it has no such answer; only a caller's mistake reaches this. A file that is
+  (`src/service/job_screen.zig` `Files`, and the job service around it) are not the reference's.
+  A group whose resolution at the car stored no variant fails closed as `sgbd_unreadable` ("a
+  group file is not an SGBD; the screen reads its variant") before the screen reads anything:
+  the reference always stores the variant it resolved, so it has no such answer. (A group's
+  cached variant that is itself a `.grp` is the reference's SYS-0000, D30.) A file that is
   gone between the folder check and the read is `ecu_not_found`, where the reference's
   `_JOBCOMMENTS` fails with the engine's own error for a missing object file. A file `sgbd.zig`'s
   structural checks reject (a job name outside `[A-Za-z0-9_]`, D46; a table it judges not a
@@ -896,7 +910,8 @@ The job service (plan 5) adds these:
   not finished by then leaves the request stuck, as a job that did not stop does (the answer,
   the refusal latch checked, exit 3). The reference runs `ENDE` (`DisposeLive`,
   `_live.Dispose()`) on the request thread with no bound, so an `ENDE` that loops or waits
-  blocks it for ever with the cable open, until the Mac kills the process at 75 s. A cancelled
+  blocks it for ever with the cable open, until the Mac kills the process at 90 s
+  (`NATIVE_REQUEST_TIMEOUT_MS`, `mac-mcp/src/nativeClient.ts`). A cancelled
   job's flag is cleared before `ENDE`, so `ENDE` keeps its full waits, as upstream's `Dispose`
   does. The cost if rejected: `ENDE` unbounded again, outside the grace and the stuck exit. Kept
   wrongly: an `ENDE` that needs more than 10 s is cut off, and the cable is closed by the exit.
@@ -919,3 +934,100 @@ The job service (plan 5) adds these:
   `ENDE` would run inline, unbounded, with the cable open. Kept wrongly: the Zig engine answers
   SYS-0000 where the reference answers `internal_error`, and closes the cable where the reference
   leaves it open.
+- D69 (proposed, to be confirmed by Ryan; sweep 2026-12-09 I-1, safety): a request at whose end
+  the cable is latched by a frame-gate refusal is answered `frame_refused` (403, `errorCode`
+  9005), whatever its jobs answered: a refusal in the request's `ENDE`, or in a job that then ran
+  out of time and stopped (`job_timeout` before); a refused job still busy after the break's grace
+  is answered `job_timeout` and the process exits stuck, latched (`end` is not called). The
+  runner's `end` reports it (`src/service/runner.zig`) and the service replaces the answer
+  (`src/service/service.zig`, `endWith`); for `jobs` the whole request fails, as the VM's
+  `InSession` fails it after a telegram check. The .NET engine answers such a request as its job ended, `ok` included (`NativeEdiabasApi.DisposeLive`), and latches
+  all the same. Held by the job case "refused: during ENDE" (named `ende_refused`) and the
+  service test "a cable latched at the request's end fails the whole request as frame_refused,
+  unless it already does (README D69)". The cost if rejected: a request whose ENDE tried to
+  write to the car reads as a success. Kept wrongly: results a job did read are dropped when a
+  later ENDE is refused.
+- D70 (proposed, to be confirmed by Ryan; sweep M4, safety): The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET engine and the VM judge the requested name only. The
+  engine runner checks the variant (`Policy.ecuRule`: `deny.ecuJobs`, then a restricted ECU's
+  own list; upper-cased, no shape rule) once it knows it: the cached variant an underscore job
+  runs on, or the variant the car names for a live job, after the `variant_changed` check. A
+  refused job is not run (`refused` in `src/service/runner.zig`), and the service answers it
+  `job_not_allowed` (403) with the variant in `details.ecu`, the rule in the audit, and the
+  message followed by "({ecu} is {variant} on this car.)"; in `jobs` the batch goes on. The
+  front points the runner at its policy before each request. Held by the tests named "D70" in
+  `src/service/engine_runner.zig` and `src/service/service.zig`, and "ecuRule" in
+  `src/policy.zig`. The cost if rejected: a job denied for an SGBD runs through any group not
+  listed beside it. Kept wrongly: a job allowed under the group's name is refused for its
+  variant.
+- D71 (proposed, to be confirmed by Ryan; sweep M5, safety): a `.prg` whose header gives file
+  type 0 (a group) is refused wherever it is asked for by name, resolved, opened as a group's
+  variant, or loaded as a file an SGBD uses (`sgbd_unreadable`; a job on it runs nothing). The
+  .NET engine decides by extension, as before. The folder reader
+  (`ecu_folder.readSgbdLinks`) answers `GroupAsPrg` for such a file of at least 0x14 bytes (a
+  shorter one keeps its treatment: the parser and the interpreter refuse it), so `describe`,
+  `describeFile` and the job screen answer "its header says it is a group file, but it is named
+  .prg; rename it to .grp"; the engine runner's group check cannot decide and answers SYS-0000;
+  the interpreter's `GetFileType` answers "Unable to read file" for a `.prg` of type 0, so no
+  path resolves a group through a `.prg` name; and the interpreter's open of `SgbdFileName`
+  answers the same when that `.prg`, or a `.prg` it uses, is of type 0, so a group whose
+  variant's `.prg` holds a group's bytes, or an SGBD whose used file does, runs nothing, whether
+  or not the job was screened (the engine runner answers SYS-0000). A used file shorter than
+  0x14 bytes is left out of the open, as before. Before, the engine runner and the screen took the
+  extension's word while the interpreter took the header's: a group's bytes under `X.prg` were
+  screened as `X` and run as the variant its `IDENTIFIKATION` picked, with no `variant_changed`
+  guard. Held by the tests named "a .prg whose header says group" (`engine_runner.zig`,
+  `job_screen.zig`, `interp/engine.zig`) and "readSgbdLinks: a .prg with file type 0 is
+  GroupAsPrg" (`ecu_folder.zig`). The cost if rejected: a job screened against one file runs
+  another's code. Kept wrongly: a `.prg` that upstream would run as a group is refused.
+- D72 (proposed, to be confirmed by Ryan; sweep item 6, safety): the Mac server latches the
+  cable itself by writing the engines' own `latch.json`, at the `latchPath` the engine last
+  reported in `health`, in the engines' format (`dev/golden/mac-latch.json`, hand-written), never
+  replacing a latch already there; it keeps the latch in memory only when it has no path or the
+  write fails (then it holds until the MCP server restarts). Its `what` is `mac` (`reason`
+  `frame_refused`, `stuck_exit`, `request_lost` or `no_record`) or `mac_check` (its own telegram
+  check's reason, with `concept`, `frame` and `frameLength` of the refused frame). Both engines
+  read it as any latch (every job refused, `health` shows it, `ediabasd unlatch` clears it) and
+  word it as the Mac's: "the Mac server latched it ({reason})" or "the Mac's own telegram check
+  refused a frame the engine sent ({reason})" in place of "the frame gate refused a {what}
+  ({reason})" (`failure` in `src/latch.zig`, `LatchInfo.Failure` in
+  `engine/ediabasd-net/RefusalLatch.cs`; the Mac's writer is `mac-mcp/src/macLatch.ts`). Held by
+  the three tests that read `mac-latch.json`. The cost if rejected: a refusal only the Mac saw
+  would last only as long as the Mac server, and a terminal run of the engine would use the cable.
+  Kept wrongly: the engines' latch file has a second writer, so a Mac bug could latch the bridge
+  until the owner runs `ediabasd unlatch`.
+- D73 (proposed, to be confirmed by Ryan; sweep item 4, safety): every `job` and `jobs` answer
+  carries `sent` (docs/api.md, "`ediabasd` stdio"), and `health` gives `"sentLog": 1`. It holds
+  every frame libkline logged as handed to the cable during the request (its in-memory sent
+  log, kline/src/session.zig), for every session of the request in order (a reconnect within a
+  job included), the screen's live resolution and `ENDE` included, each with its concept, its
+  spaced hex and whether it was written whole. `Obd.disconnect` (`src/link/obd.zig`) copies a
+  session's log before handing it back; the engine runner closes the request's Live at its end
+  and copies the frames into the request's memory (`EngineRunner.sent`, `SentRecord`); the job
+  service keeps the runner's record for the front (`Service.last_sent`). A request that went
+  stuck answers `complete: false` with no frames (its job still owns the session); a request
+  the front or the service refused before `begin`, or that ran no live job, answers
+  `live: false`. Each request opens its own sessions and closes them at its end, so libkline's
+  per-session caps (4096 frames, 1 MiB) never add up across requests; at most 4096 frames are
+  listed per request, past which `complete` is false. A send libkline could not log or record
+  (`not_recorded`, kline/README.md) wrote nothing: the link latches on it as on a gate
+  refusal (nothing more is sent through that Live, `lastReason` is `not_recorded`), the job and
+  the request answer `frame_refused` (errorCode 9005, "(libkline: not_recorded)"), and the latch
+  file says `what` `send`, `reason` `not_recorded`, with no frame. The Mac checks the frames
+  against its own telegram rule (PR C task 5). Held by the tests named "sent:" (`engine_runner.zig`,
+  `stdio.zig`), "stdio: a job on the replay cable" (`testing/job_cases.zig`) and "a send libkline
+  cannot log (not_recorded)" (`link/obd.zig`). The .NET reference gives the same `sent` (from
+  libkline's log through `kline_sent_count`/`kline_sent_frame`, `KlineTransport.Sent`,
+  `NativeEdiabasApi.LastSent`), so `stdio-cases.json` and `job-cases.json` hold it and both
+  engines are held to it whole, `health`'s `sentLog` included, as the replay build's `job` test
+  is; the replay build's `job` prints `sent` after the result's keys or `error`. The .NET
+  reference latches on `not_recorded` the same way (`KlineTransport.LastReason` is
+  `NotRecorded`, `Refusal` a send refused for `not_recorded` with no frame, nothing more reaches
+  libkline; `NativeEdiabasApi` answers 9005 "(libkline: not_recorded)" and latches it). No
+  golden case drives it: a replay whose `recordDir` cannot be written fails its open instead
+  (kline/src/session.zig, `openReplayOpts`), and the 4096-frame cap needs a job that sends 4097
+  frames, which no fixture does; each engine's own tests hold it (Zig: "sent: a send libkline
+  cannot log"; .NET: `SendPastTheSentLogsCap_IsNotRecorded_AndNothingIsSent`,
+  `ASendLibklineCannotRecord_FailsTheJobAsFrameRefused_LatchesItsOwnReason_AndNothingMoreIsSent`).
+  The cost if rejected: the Mac
+  cannot check what the engine sent, so a frame the engine's own gate wrongly let through goes
+  unseen. Kept wrongly: each answer grows by up to 4096 frames.

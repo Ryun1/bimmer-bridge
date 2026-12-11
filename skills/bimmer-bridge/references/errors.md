@@ -32,10 +32,26 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[engine_unavailable]`**: the engine on the Mac (`ediabasd`) did not start or stopped
   answering during a call that cannot reach the car. Nothing reached the car. Relay the message
   (it names the path): the user runs `dev/update-mac.sh` (it builds the engine), or checks
-  `ediabasdPath` in `config.local.json`.
+  `ediabasdPath` in `config.local.json`. When the message says the engine is not the build
+  `dev/update-mac.sh` pinned, or has no pin, nothing was started: the user runs
+  `dev/update-mac.sh` and restarts Claude.
 - **`[config_error]` from `bridge_health` and every `ediabas_*` tool on native**: an engine path
   (`ediabasdPath`, `ediabasdConfig`, or `EDIABASD_PATH`) is not absolute; the message names it. No engine was started and
   nothing reached the car. The user writes the full path (or one starting `~/`) and restarts Claude.
+- **`[config_error]` from a tool that sends jobs on native, saying the engine is older than the
+  stateDir key**: that engine would refuse the key, so adding it first would stop the engine.
+  Nothing was sent. Relay the message: the user rebuilds every engine that reads the config it
+  names, then adds the `"stateDir"` line and restarts Claude.
+- **`[config_error]` from a tool that sends jobs on native, saying the engine "does not report
+  what it sends"**: the engine was built before it returned the record of what it sent, so this
+  Mac cannot check it. Nothing was sent. Relay the message: the user updates the engine
+  (`dev/update-mac.sh`) and restarts Claude. Do not retry before that.
+- **`[config_error]` from a tool that sends jobs on native, naming the engine's state folder**:
+  the engine's state folder (where its latch is kept) comes from the environment, not from
+  `stateDir` in its config, so a terminal run could keep another latch for the same cable.
+  Nothing was sent. Relay the message: the user adds the `"stateDir": "…"` line it gives to the
+  config file it names and restarts Claude (the engine reads it when it starts), then tries again. The file tools and
+  `ediabas_list_ecus` / `ediabas_describe` still answer.
 - **Every error on native names the engine (`ediabasd`), the cable on this Mac and
   `bridge_health`.** The VM advice further down (ticking the cable for the VM in UTM, restarting
   Windows, `vm_health`) is for the VM backend only; on native relay the message as given.
@@ -61,9 +77,31 @@ never look for another tool, job or route (and never computer use on the VM wind
   stopped using the cable"): an earlier refusal latched it, and this call was refused for that.
   Do not retry; tell the user that only they can clear it, with the exact command
   `bridge_health` shows. Never run it or suggest a way round it.
+- **`[frame_refused]` "The bridge is latched since …"** (native): the Mac refused before sending
+  anything, as the bridge is latched: by the engine, or by this Mac itself after a refused frame,
+  an engine that exited stuck, or a job lost to the engine. Do not retry; tell the user that only
+  they can clear it (the message names the command, or says the latch holds until the MCP server
+  restarts when the Mac could not write it). The file tools (`ediabas_fault_text`,
+  `ediabas_find_jobs`, `ediabas_list_ecus`, `ediabas_describe`) still answer.
+- **`[telegram_not_allowed]` on native** ("This Mac's own telegram check refused a frame the
+  engine says it sent"): after the job ran, this Mac's own check found a frame its telegram rule
+  refuses. The job may have changed something on the car; its result is not shown (a whole
+  `ediabas_jobs` batch fails). The bridge is latched: every job is refused until the owner runs
+  the unlatch command the message names, in a terminal (no VM restart is involved). Tell the user
+  exactly what was refused (frame, concept, reason, as given). Never retry, never look for
+  another job, ECU or tool, and never run the command yourself.
+- **`[telegram_check_unavailable]` on native, "The engine did not say what it sent"**: the
+  engine's answer had no usable record of what it sent, so this Mac could not check it. Its
+  result is not shown and the bridge is latched as for `[telegram_not_allowed]` (a job that went
+  stuck ends this way too). Tell the user; only they can clear it. **"This Mac's own telegram
+  rule … did not load"**: nothing was sent and nothing is latched; the user puts back
+  `policy/telegrams.json` in the Mac server's checkout and restarts Claude.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
-  screened (the message names the group and both variants), so the job was not run. Run the same
-  call once more; if it comes back again, tell the user rather than looping.
+  screened (the message names the group and both variants), so the job was not run. For
+  `ediabas_job` (one job), run the same call once more. In a batch (`ediabas_jobs`,
+  `ediabas_read_faults`) it is one item's error and the other jobs ran: never send the whole call
+  again; ask for that one job on its own, once, if its result is still needed. If it comes back
+  again, tell the user rather than looping.
 
 ## Refusals
 
@@ -167,8 +205,12 @@ never look for another tool, job or route (and never computer use on the VM wind
   policy fault. Do not retry. Record it in the cookbook as "not supported on this module".
 - **`[ediabas_error]` "The job finished but its results could not be read".** The job ran.
   Report EDIABAS's code and text; do not run it again without asking the user.
-- **`[ediabas_request_lost]`.** Tell the user the job may have run. Call `vm_health`; repeat
-  the job only if the user asks.
+- **`[ediabas_request_lost]`.** Tell the user the job may have run. That includes an answer the
+  bridge could not read (the message then says the engine or the agent and this server may be
+  different versions): the job ran and its result is lost. Call `vm_health` (`bridge_health` on
+  native); repeat the job only if the user asks. On native, when the message ends "This Mac has
+  latched the bridge", every job is now refused until the user clears it: tell them, and stop
+  sending jobs; never run the unlatch command yourself.
 - **`[ediabas_error]` on a job run, with a hint about the job name.** A job the SGBD lacks
   also gives `ediabas_error`; the agent does not check. If the name may be wrong, check it with
   `ediabas_describe` (`[job_not_found]` comes from describe only); never try variations of the name.

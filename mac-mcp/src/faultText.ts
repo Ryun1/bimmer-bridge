@@ -4,7 +4,8 @@
  * Mac reads the .prg, nothing is sent to the car.
  */
 
-import type { AgentClient, FileTable } from "./agentClient.js";
+import type { AgentClient } from "./agentClient.js";
+import type { FileTable } from "./apiTypes.js";
 import { BridgeError, cleanText, errorText, isGroupFile, toBridgeError } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
 

@@ -37,10 +37,13 @@ public static class Cli
     /// (dev/ediabasd-replay) passes the extra config keys it accepts (devKeys, see
     /// <see cref="NativeConfig.Load"/>), its own host factory (makeHost; a
     /// <see cref="NativeConfigException"/> from it is a config error, exit 78) and a prefix
-    /// for its audit lines' origin, so they cannot be read as the installed engine's.
-    /// <c>unlatch</c> builds no host.
+    /// for its audit lines' origin, so they cannot be read as the installed engine's, and a look
+    /// at the state folder the config resolved to (checkState: the message to refuse with, a
+    /// config error, or null), made right after the config loads, before any command
+    /// (<c>unlatch</c> included) touches it. <c>unlatch</c> builds no host.
     public static int Run(string[] args, TextReader input, TextWriter output, TextWriter error, IReadOnlyDictionary<string, string?> env,
-        IReadOnlyList<string>? devKeys = null, Func<NativeConfig, EdiabasdHost>? makeHost = null, string auditOriginPrefix = "")
+        IReadOnlyList<string>? devKeys = null, Func<NativeConfig, EdiabasdHost>? makeHost = null, string auditOriginPrefix = "",
+        Func<NativeConfig, string?>? checkState = null)
     {
         var positional = new List<string>();
         var options = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -141,6 +144,12 @@ public static class Cli
             return ConfigError;
         }
 
+        if (checkState?.Invoke(config) is { } refusal)
+        {
+            error.WriteLine("ediabasd: " + refusal);
+            return ConfigError;
+        }
+
         if (method == "unlatch")
         {
             return Unlatch(new RefusalLatch(config.LatchPath), output, error);
@@ -167,9 +176,17 @@ public static class Cli
         var front = new Front(host, new AuditLog(config.AuditPath, auditOriginPrefix + "cli"));
         using var doc = JsonDocument.Parse(p.ToJsonString());
         var r = front.Handle(method, doc.RootElement);
-        output.WriteLine(r.Ok
-            ? JsonSerializer.Serialize(r.Result, r.Result?.GetType() ?? typeof(object), Pretty)
-            : JsonSerializer.Serialize(new ErrorBody(r.Error!), Pretty));
+        var body = r.Ok
+            ? JsonSerializer.SerializeToNode(r.Result, r.Result?.GetType() ?? typeof(object), Pretty)
+            : JsonSerializer.SerializeToNode(new ErrorBody(r.Error!), Pretty);
+        // A job's answer says what it sent (S5): sent after the result's keys or error.
+        if (r.Sent is { } sent)
+        {
+            if (body is not JsonObject o) throw new InvalidOperationException("a job's answer is not an object");
+            o["sent"] = JsonSerializer.SerializeToNode(sent, Pretty);
+        }
+
+        output.WriteLine(body!.ToJsonString(Pretty));
         output.Flush();
         if (host.Stuck)
         {

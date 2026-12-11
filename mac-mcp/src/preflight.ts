@@ -11,6 +11,7 @@ import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { analyseJob, type SentTelegram } from "./sgbdCode.js";
 import type { SnapshotStore } from "./snapshotStore.js";
 import { CONCEPT_BMW_FAST, type TelegramRule } from "./telegramRule.js";
+import { sgbdFileSha256 } from "./sgbdFile.js";
 
 export type Verdict = "clear" | "would_latch" | "not_checked";
 
@@ -33,6 +34,8 @@ export interface DescribedJob {
   code: string | null;
   variant: string;
   results: JobResultInfo[];
+  /** The SGBD file the job was read from, as describe-file names it (`NVE_65.prg`); absent from a stub. */
+  file?: string | undefined;
 }
 
 export interface PreflightDeps {
@@ -45,6 +48,12 @@ export interface PreflightDeps {
   cachePath: string | null;
   /** Agent version and telegrams.json hash: a cache saved under another stamp is dropped. */
   stamp: string;
+  /**
+   * Native: the SHA-256 of an SGBD file in the engine's Ecu folder, or null when this Mac cannot
+   * read it (sgbdFile.ts). A verdict is kept only with its file's hash, and stands only while the
+   * file still has it. Absent on the VM, whose files the Mac cannot see.
+   */
+  fingerprint?: ((file: string) => string | null) | undefined;
   log: (m: string) => void;
 }
 
@@ -181,9 +190,26 @@ function isVerdict(v: unknown): v is PreflightVerdict {
     typeof o.detail === "string" &&
     typeof o.variant === "string" &&
     Array.isArray(o.results) &&
-    o.results.every((r) => typeof r === "object" && r !== null && typeof (r as JobResultInfo).name === "string" && typeof (r as JobResultInfo).comment === "string")
+    o.results.every((r) => typeof r === "object" && r !== null && typeof (r as JobResultInfo).name === "string" && typeof (r as JobResultInfo).comment === "string") &&
+    optString(o.file) &&
+    optString(o.sha256) &&
+    optString(o.via)
   );
 }
+
+const optString = (x: unknown) => x === undefined || typeof x === "string";
+
+/**
+ * A verdict as cached: on native with the file it was judged from and that file's SHA-256, and,
+ * for a name read through its stored variant (a group), that variant (`via`).
+ */
+interface CacheEntry extends PreflightVerdict {
+  file?: string | undefined;
+  sha256?: string | undefined;
+  via?: string | undefined;
+}
+
+const verdictOf = (e: CacheEntry): PreflightVerdict => ({ verdict: e.verdict, detail: e.detail, variant: e.variant, results: e.results });
 
 const keyOf = (ecu: string, job: string) => `${ecu}:${job}`.toUpperCase();
 
@@ -197,7 +223,7 @@ const keyOf = (ecu: string, job: string) => `${ecu}:${job}`.toUpperCase();
  * the same stamp (this process's verdict wins for the same job), so neither drops the other's.
  */
 export class Preflight {
-  private readonly entries = new Map<string, PreflightVerdict>();
+  private readonly entries = new Map<string, CacheEntry>();
   private readonly misses = new Map<string, { variant: string | null; verdict: PreflightVerdict }>();
 
   private readonly deps: PreflightDeps;
@@ -210,14 +236,14 @@ export class Preflight {
   /** The verdict on one job, reading its code from the agent when it is not cached. Never throws. */
   async check(ecu: string, job: string): Promise<PreflightVerdict> {
     const key = keyOf(ecu, job);
-    const cached = this.entries.get(key);
+    const cached = this.current(key, ecu);
     if (cached) return cached;
     const stored = this.storedVariant(ecu);
     const miss = this.misses.get(key);
     if (miss && miss.variant === stored) return miss.verdict;
     // Warmed by another process since this one loaded the file.
     this.adopt(this.readFile(false));
-    const warmed = this.entries.get(key);
+    const warmed = this.current(key, ecu);
     if (warmed) return warmed;
 
     let threw = false;
@@ -227,8 +253,10 @@ export class Preflight {
       return r === "threw" ? null : r;
     };
     let described = await read(ecu);
+    let via: string | undefined;
     if ((described === null || described.code === null) && stored !== null && stored.toUpperCase() !== ecu.toUpperCase()) {
       described = await read(stored);
+      via = stored;
     }
     if (described === null || described.code === null) {
       const verdict: PreflightVerdict = {
@@ -243,16 +271,43 @@ export class Preflight {
     }
     const judged = judgeCode(this.deps.rule, Buffer.from(described.code, "base64"));
     const verdict: PreflightVerdict = { ...judged, variant: described.variant, results: described.results };
-    this.entries.set(key, verdict);
+    const entry: CacheEntry = via === undefined ? { ...verdict } : { ...verdict, via };
+    if (this.deps.fingerprint) {
+      // Native: kept only with the hash of the file it was judged from (a group's: its variant's .prg).
+      const sha256 = described.file === undefined ? null : this.deps.fingerprint(described.file);
+      if (sha256 === null) {
+        this.deps.log(`pre-flight: ${cleanText(described.file ?? "the SGBD file", 80)} could not be read on this Mac; the verdict on ${cleanText(ecu, 80)} ${cleanText(job, 80)} is not kept.`);
+        return verdict;
+      }
+      entry.file = described.file;
+      entry.sha256 = sha256;
+    }
+    this.entries.set(key, entry);
     this.misses.delete(key);
     this.save();
     return verdict;
   }
 
+  /**
+   * The cached verdict for `key` while it still stands, else undefined (and it is forgotten): an
+   * entry read through a stored variant (`via`) while that is still the name's stored variant; on
+   * native, while its file still hashes the same.
+   */
+  private current(key: string, ecu: string): PreflightVerdict | undefined {
+    const e = this.entries.get(key);
+    if (!e) return undefined;
+    const variantStands = e.via === undefined || this.storedVariant(ecu)?.toUpperCase() === e.via.toUpperCase();
+    const fp = this.deps.fingerprint;
+    const fileStands = !fp || (e.file !== undefined && e.sha256 !== undefined && fp(e.file) === e.sha256);
+    if (variantStands && fileStands) return verdictOf(e);
+    this.entries.delete(key);
+    return undefined;
+  }
+
   /** The cached verdict on one job, without reading anything; undefined when not cached. */
   peek(ecu: string, job: string): PreflightVerdict | undefined {
     const key = keyOf(ecu, job);
-    const cached = this.entries.get(key);
+    const cached = this.current(key, ecu);
     if (cached) return cached;
     const miss = this.misses.get(key);
     return miss && miss.variant === this.storedVariant(ecu) ? miss.verdict : undefined;
@@ -281,7 +336,7 @@ export class Preflight {
   }
 
   /** Entries of the file not already held in memory are taken; this process's own verdicts stay. */
-  private adopt(found: Map<string, PreflightVerdict>): void {
+  private adopt(found: Map<string, CacheEntry>): void {
     for (const [k, v] of found) if (!this.entries.has(k)) this.entries.set(k, v);
   }
 
@@ -289,8 +344,8 @@ export class Preflight {
    * The verdicts the cache file holds under this stamp; empty when there is no file, it cannot be
    * read or parsed, or it was saved under another stamp. `noisy` logs why (at load only).
    */
-  private readFile(noisy: boolean): Map<string, PreflightVerdict> {
-    const found = new Map<string, PreflightVerdict>();
+  private readFile(noisy: boolean): Map<string, CacheEntry> {
+    const found = new Map<string, CacheEntry>();
     const path = this.deps.cachePath;
     if (path === null) return found;
     const log = noisy ? this.deps.log : () => {};
@@ -319,7 +374,18 @@ export class Preflight {
       return found;
     }
     for (const [k, v] of Object.entries(f.entries as Record<string, unknown>)) {
-      if (isVerdict(v)) found.set(k.toUpperCase(), { verdict: v.verdict, detail: v.detail, variant: v.variant, results: v.results.map((r) => ({ name: r.name, comment: r.comment })) });
+      if (isVerdict(v)) {
+        const o = v as CacheEntry;
+        found.set(k.toUpperCase(), {
+          verdict: o.verdict,
+          detail: o.detail,
+          variant: o.variant,
+          results: o.results.map((r) => ({ name: r.name, comment: r.comment })),
+          ...(o.file === undefined ? {} : { file: o.file }),
+          ...(o.sha256 === undefined ? {} : { sha256: o.sha256 }),
+          ...(o.via === undefined ? {} : { via: o.via }),
+        });
+      }
     }
     return found;
   }
@@ -432,24 +498,34 @@ export async function preflightOrThrow(
 const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not_found", "ecu_not_found", "bad_request", "agent_outdated", "not_found"]);
 
 /**
+ * What the pre-flight cache is stamped with: the agent's version (on native the engine's name and
+ * version) and the Mac's telegrams.json hash; on native also the engine's Ecu folder,
+ * `sgbdFolder`, whose files the Mac then hashes for each verdict. Never the VM's ecuPath: the Mac
+ * cannot read the VM's files.
+ */
+export type StampHealth = { version?: string | undefined; telegramsSha256?: string | null | undefined; sgbdFolder?: string | undefined };
+
+/**
  * The Preflight the server and dev/preflight-check.ts both use: codes read through the agent's
  * describe-file, the stored variant from the snapshots, the cache at `<dataDir>/preflight-cache.json`
- * under the stamp of the agent version and telegrams.json hash from /health.
+ * under the stamp of the agent version and telegrams.json hash from /health (on native also the
+ * Ecu folder; each verdict then keeps its SGBD file's hash).
  */
 export function createPreflight(o: {
   client: Pick<AgentClient, "describeFileJob">;
   snapshots: Pick<SnapshotStore, "newestVariant"> | undefined;
   rule: TelegramRule;
   dataDir: string | undefined;
-  health: { version?: string | undefined; telegramsSha256?: string | null | undefined } | null;
+  health: StampHealth | null;
   log: (m: string) => void;
 }): { preflight: Preflight; stamp: string } {
   const stamp = preflightStamp(o.health);
+  const folder = o.health?.sgbdFolder;
   const preflight = new Preflight({
     describe: async (ecu, job) => {
       try {
         const d = await o.client.describeFileJob({ ecu, job });
-        return { code: d.code ?? null, variant: d.variant ?? d.ecu, results: d.results.map((r) => ({ name: r.name, comment: r.comment ?? "" })) };
+        return { code: d.code ?? null, variant: d.variant ?? d.ecu, results: d.results.map((r) => ({ name: r.name, comment: r.comment ?? "" })), file: d.file };
       } catch (e) {
         if (NO_CODE_ERRORS.has(toBridgeError(e).code)) return null;
         throw e;
@@ -460,18 +536,21 @@ export function createPreflight(o: {
     cachePath: o.dataDir === undefined ? null : join(o.dataDir, "preflight-cache.json"),
     stamp,
     log: o.log,
+    ...(folder === undefined ? {} : { fingerprint: (file: string) => sgbdFileSha256(folder, file) }),
   });
   return { preflight, stamp };
 }
 
 /**
- * The stamp's input on the native backend: the engine's name and version (so the .NET
- * reference engine and the Zig build keep separate caches) and the telegram rule this Mac holds.
+ * The stamp's input on the native backend: the engine's name and version (so the .NET reference
+ * engine and the Zig build keep separate caches), the telegram rule this Mac holds, and the
+ * engine's Ecu folder, whose SGBD files the Mac hashes for each verdict.
  */
-export function nativeHealthStamp(h: { engine: string; version: string }, telegramsSha256: string | null): { version: string; telegramsSha256: string | null } {
-  return { version: `${h.engine} ${h.version}`, telegramsSha256 };
+export function nativeHealthStamp(h: { engine: string; version: string; ecuPath?: string | undefined }, telegramsSha256: string | null): StampHealth {
+  return { version: `${h.engine} ${h.version}`, telegramsSha256, ...(h.ecuPath === undefined ? {} : { sgbdFolder: h.ecuPath }) };
 }
 
-export function preflightStamp(h: { version?: string | undefined; telegramsSha256?: string | null | undefined } | null): string {
-  return `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}`;
+export function preflightStamp(h: StampHealth | null): string {
+  const folder = h?.sgbdFolder === undefined ? "" : `; folder ${h.sgbdFolder}`;
+  return `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}${folder}`;
 }

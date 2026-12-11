@@ -22,7 +22,11 @@ otherwise.
 **Choosing the VM backend.** The native engine is the default backend; these steps set up the
 VM, so `config.local.json` must say `"backend": "vm"` (or the MCP server's environment
 `EDIABAS_BACKEND=vm`). Without it the server starts the native engine and there are no `vm_*`
-tools. The native engine's setup: [development.md](development.md#the-native-backend).
+tools. The native engine's setup: [development.md](development.md#the-native-backend); its
+config (`~/.config/bimmer-bridge/config.json`, or `ediabasdConfig`) needs `"stateDir"`, an
+absolute folder, or every tool that sends jobs answers `config_error`. On an existing setup,
+rebuild every engine before adding it: an engine older than the key refuses it
+([the upgrade order](development.md#the-native-backend)).
 
 **Pointing the bridge at your VM.** By default the bridge looks for the UTM VM named `Windows`
 and reads its MAC address from UTM's own config for that VM
@@ -357,6 +361,18 @@ shows the Mac server's version and warns, naming the older side, when it differs
 or when a stale server process is still running; on the native backend `bridge_health` shows the
 Mac server's and the engine's versions, with a `WARNING` when the Zig engine's differs (the .NET
 reference engine gets a `Note:` line instead).
+
+**The engine pin (native).** After it builds the Zig engine, `dev/update-mac.sh` pins it: it
+writes `engine-pin.json` at the repo root (git-ignored, mode 0600) with the real path of
+`ediabasd/zig-out/bin/ediabasd`, its SHA-256 and the commit it was built from (`-dirty` when the
+tree had changes), and prints `Pinned: <path> (sha256 <first 12 digits>)`. Before each start of
+the engine the Mac server checks the binary against it: a pinned binary that hashes differently,
+or the checkout's build with no pin for it, is refused with `engine_unavailable` and nothing
+starts. So any other `zig build` in `ediabasd/` (a test build, a branch you checked out) makes the
+bridge refuse until you run `dev/update-mac.sh` again and restart Claude. `--no-engine` leaves the
+pin as it is. An engine at any other path (the .NET reference through `dev/reference-engine.sh`, a
+replay or rehearsal build) is not pinned and runs; `bridge_health` shows `Engine pin: matches
+(commit …, pinned …)` or `Engine pin: not pinned (… is not the checkout's build)`.
 
 ### Optional keys in `config.local.json` (0.12.0 to 0.14.0)
 

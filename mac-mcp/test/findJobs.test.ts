@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DescribeFileList } from "../src/agentClient.js";
+import type { DescribeFileList } from "../src/apiTypes.js";
 import { BridgeError, agentError } from "../src/errors.js";
 import { findJobs } from "../src/findJobs.js";
 import type { Verdict } from "../src/policy.js";

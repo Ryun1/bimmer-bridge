@@ -157,6 +157,35 @@ export fn kline_last_error(k: ?*Session) c_int {
     return r(s.lastError());
 }
 
+/// The number of frames in the handle's sent log (Session.sentFrames); 0 for a null handle.
+export fn kline_sent_count(k: ?*const Session) usize {
+    const s = k orelse return 0;
+    return s.sentFrames().len;
+}
+
+/// Frame i of the sent log: its whole length to len, its first min(len, cap) bytes to buf, its
+/// concept (has_concept 0 when none was declared) and its status (0 sent, 1 failed, 2
+/// cancelled). KLINE_IO for a null handle or out pointer, an index out of range, or a null buf
+/// with cap above 0.
+export fn kline_sent_frame(k: ?*const Session, i: usize, buf: ?[*]u8, cap: usize, len: ?*usize, concept: ?*u32, has_concept: ?*c_int, status: ?*c_int) c_int {
+    const s = k orelse return io;
+    const l = len orelse return io;
+    const c = concept orelse return io;
+    const h = has_concept orelse return io;
+    const st = status orelse return io;
+    if (cap > 0 and buf == null) return io;
+    const frames = s.sentFrames();
+    if (i >= frames.len) return io;
+    const f = frames[i];
+    const n = @min(f.bytes.len, cap);
+    if (n > 0) @memcpy(buf.?[0..n], f.bytes[0..n]);
+    l.* = f.bytes.len;
+    c.* = f.concept orelse 0;
+    h.* = @intFromBool(f.concept != null);
+    st.* = @intFromEnum(f.status);
+    return 0;
+}
+
 /// kline_refusal_t in kline.h, field for field.
 pub const CRefusal = extern struct {
     concept: u32,
@@ -288,9 +317,10 @@ test "kline_open_replay_ex strict: a mismatch is reported through the C ABI" {
     const path = try std.fmt.bufPrintZ(&buf, "{s}/r.jsonl", .{tmp.path});
     const content =
         \\{"t_us":0,"op":"open","path":"/dev/x","v":2}
-        \\{"t_us":1,"op":"line","baud":115200,"bits":8,"parity":"none"}
-        \\{"t_us":2,"op":"purge"}
-        \\{"t_us":3,"op":"close"}
+        \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+        \\{"t_us":2,"op":"line","baud":9600,"bits":8,"parity":"none"}
+        \\{"t_us":3,"op":"purge"}
+        \\{"t_us":4,"op":"close"}
         \\
     ;
     const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(std.c.mode_t, 0o600));
@@ -302,9 +332,11 @@ test "kline_open_replay_ex strict: a mismatch is reported through the C ABI" {
     defer kline_close(k);
     var text: [16]u8 = @splat(0xAA);
     try std.testing.expectEqual(@as(usize, 0), kline_replay_mismatch(k, &text, text.len));
-    try std.testing.expectEqual(@as(usize, 2), kline_replay_remaining(k));
-    try std.testing.expectEqual(@as(c_int, 9), kline_set_line(k, 9600, 8, 0));
-    const want = "event 2 (line): recorded 115200 8 none, asked 9600 8 none";
+    try std.testing.expectEqual(@as(usize, 3), kline_replay_remaining(k));
+    const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(k, &params, params.len));
+    try std.testing.expectEqual(@as(c_int, 9), kline_set_line(k, 115200, 8, 0));
+    const want = "event 3 (line): recorded 9600 8 none, asked 115200 8 none";
     try std.testing.expectEqual(want.len, kline_replay_mismatch(k, &text, text.len));
     try std.testing.expectEqualStrings(want[0..15], text[0..15]);
     try std.testing.expectEqual(@as(u8, 0), text[15]);
@@ -398,6 +430,8 @@ test "bad parity value is unsupported" {
     defer lock.cleanup();
     const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
     defer kline_close(s);
+    const star = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &star, star.len));
     try std.testing.expectEqual(@as(c_int, 10), kline_set_line(s, 9600, 8, 7));
     try std.testing.expectEqual(@as(c_int, 0), kline_set_line(s, 9600, 8, 1));
 }
@@ -432,4 +466,116 @@ test "find cable with none present writes nothing" {
     const n = kline_find_cable(&buf, buf.len);
     try std.testing.expect(n >= 0);
     if (n != 1) try std.testing.expectEqual(@as(u8, 0), buf[0]);
+}
+
+test "kline_set_line: a line the concept does not use is gate_refused, and kline_refusal says line" {
+    var pty = try kline.testing.Pty.open();
+    defer pty.close();
+    var lock = try kline.testing.TmpDir.create();
+    defer lock.cleanup();
+    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    defer kline_close(s);
+    var out: CRefusal = undefined;
+    const star = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &star, star.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_line(s, 9600, 8, 1));
+    try std.testing.expectEqual(@as(c_int, 0), kline_refusal(s, &out));
+    // Scenario B of the sweep's K1: 7E1, which frames as 8N1 does.
+    try std.testing.expectEqual(@as(c_int, 5), kline_set_line(s, 9600, 7, 1));
+    try std.testing.expectEqual(@as(c_int, 1), kline_refusal(s, &out));
+    try std.testing.expectEqualStrings("line", std.mem.sliceTo(&out.what, 0));
+    try std.testing.expectEqualStrings("line_settings", std.mem.sliceTo(&out.reason, 0));
+    try std.testing.expect(out.has_concept != 0 and out.concept == 0x010D);
+    try std.testing.expectEqual(@as(usize, 0), out.frame_len);
+    try std.testing.expectEqual(@as(c_int, 5), kline_set_line(s, 9600, 8, 1));
+}
+
+test "kline_sent_count and kline_sent_frame over a pty: count, bytes, concept, status" {
+    var pty = try kline.testing.Pty.open();
+    defer pty.close();
+    var lock = try kline.testing.TmpDir.create();
+    defer lock.cleanup();
+    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    defer kline_close(s);
+    try std.testing.expectEqual(@as(usize, 0), kline_sent_count(s));
+    const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));
+    const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
+    try std.testing.expectEqual(@as(c_int, 0), kline_send(s, &ident, ident.len));
+    // A refused frame is not in the log.
+    const clear = [_]u8{ 0x83, 0x12, 0xF1, 0x14, 0xFF, 0xFF };
+    try std.testing.expectEqual(@as(c_int, 5), kline_send(s, &clear, clear.len));
+    try std.testing.expectEqual(@as(usize, 1), kline_sent_count(s));
+
+    var buf: [16]u8 = @splat(0xAA);
+    var len: usize = 0;
+    var concept: u32 = 0;
+    var has_concept: c_int = 0;
+    var status: c_int = -1;
+    try std.testing.expectEqual(@as(c_int, 0), kline_sent_frame(s, 0, &buf, buf.len, &len, &concept, &has_concept, &status));
+    try std.testing.expectEqual(ident.len, len);
+    try std.testing.expectEqualSlices(u8, &ident, buf[0..len]);
+    try std.testing.expectEqual(@as(u8, 0xAA), buf[len]);
+    try std.testing.expect(has_concept == 1 and concept == 0x010F);
+    try std.testing.expectEqual(@as(c_int, 0), status);
+
+    // A short cap copies cap bytes and reports the whole length.
+    var short: [4]u8 = @splat(0);
+    var short_len: usize = 0;
+    try std.testing.expectEqual(@as(c_int, 0), kline_sent_frame(s, 0, &short, 2, &short_len, &concept, &has_concept, &status));
+    try std.testing.expectEqual(ident.len, short_len);
+    try std.testing.expectEqualSlices(u8, ident[0..2], short[0..2]);
+    try std.testing.expectEqual(@as(u8, 0), short[2]);
+    try std.testing.expectEqual(@as(c_int, 0), kline_sent_frame(s, 0, null, 0, &short_len, &concept, &has_concept, &status));
+    try std.testing.expectEqual(ident.len, short_len);
+
+    // An index out of range, or a null out pointer, is KLINE_IO.
+    try std.testing.expectEqual(@as(c_int, 6), kline_sent_frame(s, 1, &buf, buf.len, &len, &concept, &has_concept, &status));
+    try std.testing.expectEqual(@as(c_int, 6), kline_sent_frame(s, 0, &buf, buf.len, null, &concept, &has_concept, &status));
+    try std.testing.expectEqual(@as(c_int, 6), kline_sent_frame(s, 0, &buf, buf.len, &len, null, &has_concept, &status));
+    try std.testing.expectEqual(@as(c_int, 6), kline_sent_frame(s, 0, &buf, buf.len, &len, &concept, null, &status));
+    try std.testing.expectEqual(@as(c_int, 6), kline_sent_frame(s, 0, &buf, buf.len, &len, &concept, &has_concept, null));
+    try std.testing.expectEqual(@as(c_int, 6), kline_sent_frame(s, 0, null, 4, &len, &concept, &has_concept, &status));
+    // A null handle: 0 frames, KLINE_IO.
+    try std.testing.expectEqual(@as(usize, 0), kline_sent_count(null));
+    try std.testing.expectEqual(@as(c_int, 6), kline_sent_frame(null, 0, &buf, buf.len, &len, &concept, &has_concept, &status));
+}
+
+test "kline_sent_frame: a failed send's status, and a frame sent with no concept has none" {
+    var pty = try kline.testing.Pty.open();
+    defer pty.close();
+    var lock = try kline.testing.TmpDir.create();
+    defer lock.cleanup();
+    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    defer kline_close(s);
+    const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));
+    _ = std.c.close(pty.master);
+    pty.master = -1;
+    const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
+    try std.testing.expectEqual(@as(c_int, 6), kline_send(s, &ident, ident.len));
+    var buf: [8]u8 = undefined;
+    var len: usize = 0;
+    var concept: u32 = 0;
+    var has_concept: c_int = 0;
+    var status: c_int = -1;
+    try std.testing.expectEqual(@as(c_int, 0), kline_sent_frame(s, 0, &buf, buf.len, &len, &concept, &has_concept, &status));
+    try std.testing.expectEqual(@as(c_int, 1), status);
+}
+
+test "a send on a handle whose record_dir cannot be written is KLINE_NOT_RECORDED" {
+    var pty = try kline.testing.Pty.open();
+    defer pty.close();
+    var lock = try kline.testing.TmpDir.create();
+    defer lock.cleanup();
+    var buf: [256]u8 = undefined;
+    const under = try std.fmt.bufPrint(&buf, "{s}/no-such-dir/rec", .{lock.path});
+    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, under, lock.path, false, 1);
+    defer kline_close(s);
+    const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));
+    const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
+    try std.testing.expectEqual(@as(c_int, 11), kline_send(s, &ident, ident.len));
+    try std.testing.expectEqual(@as(c_int, 11), kline_last_error(s));
+    try std.testing.expectEqual(@as(usize, 0), kline_sent_count(s));
 }

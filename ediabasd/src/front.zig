@@ -34,7 +34,12 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
 /// One request's answer: a result body (as docs/api.md gives it for the method) or an error.
-pub const Response = union(enum) { ok: Value, failure: describe.Failure };
+pub const Body = union(enum) { ok: Value, failure: describe.Failure };
+
+/// One request's answer, and for `job` and `jobs` (every answer, the front's own refusals
+/// included) what the request sent (S5, README D73): `{live, complete, frames}`. Null for every
+/// other method.
+pub const Response = struct { body: Body, sent: ?Value = null };
 
 /// RequestParsing.MaxFilterLength.
 pub const max_filter_len = 64;
@@ -174,6 +179,9 @@ pub const Front = struct {
                 .ecu_path = cfg.ecu_path,
                 .cable = c,
                 .latch = &jobs.latch,
+                // Set again before each request, as the service's: the Front is moved once
+                // init returns.
+                .policy = &self.policy,
                 .variants_path = self.variants_path,
                 .trace_dir = cfg.trace_dir,
                 .clock = engine_clock orelse jobs.system.clock(),
@@ -254,9 +262,13 @@ pub const Front = struct {
         const start = std.Io.Timestamp.now(self.io, .awake);
         var a: describe.Audit = .{};
         var items: []const service.ItemAudit = &.{};
-        const r: Response = blk: {
+        // Every job and jobs answer says what it sent: nothing, unless the request reaches the
+        // service (runJobs says what then).
+        const sends = if (method) |m| std.mem.eql(u8, m, "job") or std.mem.eql(u8, m, "jobs") else false;
+        var sent: runner_mod.SentRecord = .none;
+        const r: Body = blk: {
             self.refreshApprovals(arena) catch |e| break :blk self.internalError(method, e);
-            break :blk self.dispatch(arena, method, params, raw_params, &a, &items) catch |e| self.internalError(method, e);
+            break :blk self.dispatch(arena, method, params, raw_params, &a, &items, &sent) catch |e| self.internalError(method, e);
         };
         self.flushLogs();
 
@@ -276,16 +288,16 @@ pub const Front = struct {
             const item_line = try audit.formatLine(arena, now_ms, self.origin, item_name, status, item.error_code, item.duration_ms, item.ecu, item.job, item.rule);
             audit.append(self.io, self.audit_path, item_line);
         }
-        return r;
+        return .{ .body = r, .sent = if (sends) try sentValue(arena, sent) else null };
     }
 
-    fn internalError(self: *Front, method: ?[]const u8, e: anyerror) Response {
+    fn internalError(self: *Front, method: ?[]const u8, e: anyerror) Body {
         self.warn("{s}: {s}", .{ method orelse "", @errorName(e) });
         return .{ .failure = request.thrown };
     }
 
     /// `job` and `jobs` (Front.cs:156-176).
-    fn runJobs(self: *Front, arena: Allocator, method: []const u8, p: ?Value, raw: ?[]const u8, a: *describe.Audit, items: *[]const service.ItemAudit) !Response {
+    fn runJobs(self: *Front, arena: Allocator, method: []const u8, p: ?Value, raw: ?[]const u8, a: *describe.Audit, items: *[]const service.ItemAudit, sent: *runner_mod.SentRecord) !Body {
         const jobs = self.jobs;
         if (jobs.service == null) {
             return .{ .failure = .{ .code = "ediabas_unavailable", .message = no_job_message, .details = try object(arena, &.{.{ "reason", .{ .string = "no_interpreter" } }}) } };
@@ -301,15 +313,26 @@ pub const Front = struct {
         // Front.Body (:274): the params' own text; absent params are {}.
         const body: []const u8 = raw orelse if (p) |v| try std.json.Stringify.valueAlloc(arena, v, .{}) else "{}";
         svc.options.policy = &self.policy;
+        if (jobs.engine) |*e| e.options.policy = &self.policy;
         svc.options.approvals = &self.approvals;
         var sa: service.Audit = .{};
+        // Once the service is called it may reach the cable: until it says what was sent, the
+        // record is not complete (an error out of the service is answered internal_error).
+        const incomplete: runner_mod.SentRecord = .{ .live = true, .complete = false };
         const outcome = if (std.mem.eql(u8, method, "job")) switch (try request.parseJob(arena, body)) {
             .bad => |f| return self.parseRefusal(method, f),
-            .ok => |b| try svc.runJob(arena, b, &sa),
+            .ok => |b| blk: {
+                sent.* = incomplete;
+                break :blk try svc.runJob(arena, b, &sa);
+            },
         } else switch (try request.parseJobs(arena, body)) {
             .bad => |f| return self.parseRefusal(method, f),
-            .ok => |b| try svc.runJobs(arena, b, &sa),
+            .ok => |b| blk: {
+                sent.* = incomplete;
+                break :blk try svc.runJobs(arena, b, &sa);
+            },
         };
+        sent.* = svc.last_sent;
         a.ecu = sa.ecu;
         a.job = sa.job;
         a.rule = sa.rule;
@@ -320,12 +343,12 @@ pub const Front = struct {
     /// The parser's refusal; for `request.thrown` (a property name holding a lone surrogate,
     /// where the reference's parser throws) the front says so on stderr, as Front.Handle's
     /// catch does (ruling P5-R7).
-    fn parseRefusal(self: *Front, method: []const u8, f: describe.Failure) Response {
+    fn parseRefusal(self: *Front, method: []const u8, f: describe.Failure) Body {
         if (std.mem.eql(u8, f.code, request.thrown.code)) self.warn("{s}: a property name in params is not valid UTF-16 (a lone surrogate escape)", .{method});
         return .{ .failure = f };
     }
 
-    fn dispatch(self: *Front, arena: Allocator, method: ?[]const u8, p: ?Value, raw: ?[]const u8, a: *describe.Audit, items: *[]const service.ItemAudit) !Response {
+    fn dispatch(self: *Front, arena: Allocator, method: ?[]const u8, p: ?Value, raw: ?[]const u8, a: *describe.Audit, items: *[]const service.ItemAudit, sent: *runner_mod.SentRecord) !Body {
         const files: describe.Service = .{
             .io = self.io,
             .policy = &self.policy,
@@ -398,7 +421,7 @@ pub const Front = struct {
             return answer(try files.describeFile(arena, ecu, job, table, filter, code, detail, a));
         }
         if (std.mem.eql(u8, m, "job") or std.mem.eql(u8, m, "jobs")) {
-            return self.runJobs(arena, m, p, raw, a, items);
+            return self.runJobs(arena, m, p, raw, a, items, sent);
         }
         if (std.mem.eql(u8, m, "health")) {
             switch (try checkParams(arena, p, &no_keys)) {
@@ -473,7 +496,31 @@ pub const Front = struct {
     }
 };
 
-fn answer(o: describe.Outcome(Value)) Response {
+/// S5's `sent`: `{live, complete, frames: [{concept, hex, status}]}`, the hex spaced upper-case.
+pub fn sentValue(arena: Allocator, r: runner_mod.SentRecord) Allocator.Error!Value {
+    var frames = try std.json.Array.initCapacity(arena, r.frames.len);
+    for (r.frames) |f| {
+        const hex = try arena.alloc(u8, if (f.bytes.len == 0) 0 else f.bytes.len * 3 - 1);
+        for (f.bytes, 0..) |b, i| {
+            const pair = std.fmt.bytesToHex([1]u8{b}, .upper);
+            hex[i * 3] = pair[0];
+            hex[i * 3 + 1] = pair[1];
+            if (i + 1 < f.bytes.len) hex[i * 3 + 2] = ' ';
+        }
+        frames.appendAssumeCapacity(try object(arena, &.{
+            .{ "concept", if (f.concept) |c| Value{ .integer = c } else .null },
+            .{ "hex", .{ .string = hex } },
+            .{ "status", .{ .string = @tagName(f.status) } },
+        }));
+    }
+    return object(arena, &.{
+        .{ "live", .{ .bool = r.live } },
+        .{ "complete", .{ .bool = r.complete } },
+        .{ "frames", .{ .array = frames } },
+    });
+}
+
+fn answer(o: describe.Outcome(Value)) Body {
     return switch (o) {
         .ok => |v| .{ .ok = v },
         .failure => |f| .{ .failure = f },
@@ -481,11 +528,11 @@ fn answer(o: describe.Outcome(Value)) Response {
 }
 
 fn Checked(comptime T: type) type {
-    return union(enum) { ok: T, bad: Response };
+    return union(enum) { ok: T, bad: Body };
 }
 
 /// RequestParsing.Bad: `bad_request` naming the parameter.
-fn badRequest(arena: Allocator, parameter: []const u8, message: []const u8) Allocator.Error!Response {
+fn badRequest(arena: Allocator, parameter: []const u8, message: []const u8) Allocator.Error!Body {
     return .{ .failure = .{ .code = "bad_request", .message = message, .details = try object(arena, &.{.{ "parameter", .{ .string = parameter } }}) } };
 }
 
@@ -528,7 +575,7 @@ fn checkBool(arena: Allocator, o: ?std.json.ObjectMap, name: []const u8, message
 }
 
 /// RequestParsing.CheckFilter: at most 64 printable ASCII characters.
-fn checkFilter(arena: Allocator, filter: ?[]const u8) Allocator.Error!?Response {
+fn checkFilter(arena: Allocator, filter: ?[]const u8) Allocator.Error!?Body {
     const f = filter orelse return null;
     const fine = f.len <= max_filter_len and for (f) |c| {
         if (c < ' ' or c > '~') break false;
@@ -672,7 +719,7 @@ fn sample(a: Allocator) []u8 {
 }
 
 fn ok(r: Response) !Value {
-    return switch (r) {
+    return switch (r.body) {
         .ok => |v| v,
         .failure => |f| {
             std.debug.print("unexpected failure {s}: {s}\n", .{ f.code, f.message });
@@ -682,7 +729,7 @@ fn ok(r: Response) !Value {
 }
 
 fn failed(r: Response) !describe.Failure {
-    return switch (r) {
+    return switch (r.body) {
         .ok => error.UnexpectedSuccess,
         .failure => |f| f,
     };
@@ -835,10 +882,10 @@ test "latched: an allocation failing at any step of a job request runs no job (r
         };
         try testing.expectEqual(0, f.scripted.?.begun);
         if (!once.failed) break r;
-        const code = r.failure.code;
+        const code = r.body.failure.code;
         if (std.mem.eql(u8, code, "internal_error")) internal += 1 else try testing.expectEqualStrings("frame_refused", code);
     } else return error.TestUnexpectedResult;
-    try testing.expectEqualStrings("frame_refused", last.failure.code);
+    try testing.expectEqualStrings("frame_refused", last.body.failure.code);
     try testing.expect(internal > 0);
     try testing.expectEqual(0, f.scripted.?.begun);
 }

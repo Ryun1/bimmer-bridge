@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/agentClient.js";
+import type { JobResult } from "../src/apiTypes.js";
 import { formatKm } from "../src/formatCommon.js";
 import { runJobBatch } from "../src/faults.js";
 import type { PolicyGuard } from "../src/policy.js";

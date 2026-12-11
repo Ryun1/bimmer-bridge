@@ -9,7 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { JobResult } from "../../mac-mcp/src/agentClient.ts";
+import type { JobResult } from "../../mac-mcp/src/apiTypes.ts";
 import { formatBridgeHealth } from "../../mac-mcp/src/format.ts";
 import { formatFaultReport, type FaultReport } from "../../mac-mcp/src/formatEdiabas.ts";
 import type { NativeHealth } from "../../mac-mcp/src/nativeClient.ts";

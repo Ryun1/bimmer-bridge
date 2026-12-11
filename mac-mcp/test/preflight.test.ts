@@ -1,9 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Preflight, judgeCode, nativeHealthStamp, preflightStamp, wouldLatchError, type PreflightVerdict } from "../src/preflight.js";
 import { TelegramRule } from "../src/telegramRule.js";
+import type { DescribeFileJob } from "../src/apiTypes.js";
+import { createPreflight } from "../src/preflight.js";
 
 const rule = TelegramRule.load();
 
@@ -221,6 +223,93 @@ describe("Preflight", () => {
     expect(JSON.parse(readFileSync(cachePath, "utf8")).stamp).toBe("0.14.1 abc");
   });
 
+  describe("a verdict's SGBD file (native) and a group's variant", () => {
+    // What the Mac would hash for each file the engine names (a stand-in for sgbdFile.ts).
+    let hashes: Record<string, string>;
+    let jobCode: Record<string, number[]>;
+    const describeFile = async (ecu: string, job: string) => {
+      calls.push(`${ecu}:${job}`);
+      const c = jobCode[`${ecu}:${job}`.toUpperCase()];
+      return c === undefined ? null : { code: Buffer.from(c).toString("base64"), variant: ecu.toUpperCase(), results, file: `${ecu.toUpperCase()}.prg` };
+    };
+    const native = (over: Partial<ConstructorParameters<typeof Preflight>[0]> = {}) =>
+      make({ describe: describeFile, fingerprint: (file) => hashes[file] ?? null, ...over });
+    const saved = (key: string) => (JSON.parse(readFileSync(cachePath, "utf8")) as { entries: Record<string, unknown> }).entries[key];
+    beforeEach(() => {
+      hashes = { "CAS.prg": "aaa" };
+      jobCode = { "CAS:STATUS_X": [...send(READ_IDENT), ...filler] };
+    });
+
+    it("a verdict is used while its file hashes the same, and judged again once it does not", async () => {
+      expect((await native().check("CAS", "STATUS_X")).verdict).toBe("clear");
+      expect(saved("CAS:STATUS_X")).toMatchObject({ verdict: "clear", file: "CAS.prg", sha256: "aaa" });
+      const p = native();
+      expect(await p.check("CAS", "STATUS_X")).toEqual({ verdict: "clear", detail: expect.any(String), variant: "CAS", results });
+      expect(calls).toEqual(["CAS:STATUS_X"]);
+      // A newer CAS.prg whose STATUS_X sends $30 01 01.
+      hashes["CAS.prg"] = "bbb";
+      jobCode["CAS:STATUS_X"] = [...send(CAS_DIAGNOSE), ...filler];
+      expect(p.peek("CAS", "STATUS_X")).toBeUndefined();
+      expect((await p.check("CAS", "STATUS_X")).verdict).toBe("would_latch");
+      expect(calls).toEqual(["CAS:STATUS_X", "CAS:STATUS_X"]);
+      expect(saved("CAS:STATUS_X")).toMatchObject({ verdict: "would_latch", sha256: "bbb" });
+    });
+
+    it("a verdict whose file the Mac cannot hash is returned and not kept", async () => {
+      hashes = {};
+      const p = native();
+      expect((await p.check("CAS", "STATUS_X")).verdict).toBe("clear");
+      expect((await p.check("CAS", "STATUS_X")).verdict).toBe("clear");
+      expect(calls).toEqual(["CAS:STATUS_X", "CAS:STATUS_X"]);
+      expect(() => readFileSync(cachePath, "utf8")).toThrow();
+      expect(logs.join("\n")).toMatch(/CAS\.prg could not be read on this Mac/);
+    });
+
+    it("a group's verdict is keyed by its variant's file and by the variant", async () => {
+      let stored = "CAS";
+      const p = native({ storedVariant: (ecu) => (ecu.toUpperCase() === "D_CAS" ? stored : null) });
+      expect((await p.check("D_CAS", "STATUS_X")).verdict).toBe("clear");
+      expect(saved("D_CAS:STATUS_X")).toMatchObject({ variant: "CAS", file: "CAS.prg", sha256: "aaa", via: "CAS" });
+      await p.check("D_CAS", "STATUS_X");
+      expect(calls).toEqual(["D_CAS:STATUS_X", "CAS:STATUS_X"]);
+      // The car now answers as CAS2, whose STATUS_X sends $30 01 01.
+      stored = "CAS2";
+      hashes["CAS2.prg"] = "ccc";
+      jobCode["CAS2:STATUS_X"] = [...send(CAS_DIAGNOSE), ...filler];
+      expect((await p.check("D_CAS", "STATUS_X")).verdict).toBe("would_latch");
+      expect(calls.slice(2)).toEqual(["D_CAS:STATUS_X", "CAS2:STATUS_X"]);
+    });
+
+    it("without a fingerprint (the VM) a verdict carries no file and stands as before", async () => {
+      const p = make({ describe: describeFile });
+      await p.check("CAS", "STATUS_X");
+      expect(saved("CAS:STATUS_X")).not.toHaveProperty("sha256");
+      hashes["CAS.prg"] = "bbb";
+      await p.check("CAS", "STATUS_X");
+      expect(calls).toEqual(["CAS:STATUS_X"]);
+    });
+
+    it("an entry saved before file hashes loads: it stands on the VM, and on native is judged again", async () => {
+      const old = { verdict: "clear", detail: "saved by an older server", variant: "CAS", results: [] };
+      writeFileSync(cachePath, JSON.stringify({ stamp: "0.14.0 abc", entries: { "CAS:STATUS_X": old } }));
+      const vm = make({ describe: describeFile });
+      expect(vm.peek("CAS", "STATUS_X")?.detail).toBe("saved by an older server");
+      expect((await vm.check("CAS", "STATUS_X")).detail).toBe("saved by an older server");
+      expect(calls).toEqual([]);
+      const p = native();
+      expect(p.peek("CAS", "STATUS_X")).toBeUndefined();
+      expect((await p.check("CAS", "STATUS_X")).detail).not.toBe("saved by an older server");
+      expect(calls).toEqual(["CAS:STATUS_X"]);
+      expect(saved("CAS:STATUS_X")).toMatchObject({ file: "CAS.prg", sha256: "aaa" });
+    });
+
+    it("drops an entry whose file, sha256 or via is not a string", async () => {
+      const bad = { verdict: "clear", detail: "", variant: "CAS", results: [], via: 7 };
+      writeFileSync(cachePath, JSON.stringify({ stamp: "0.14.0 abc", entries: { "CAS:STATUS_X": bad } }));
+      expect(make().peek("CAS", "STATUS_X")).toBeUndefined();
+    });
+  });
+
   describe("another process writing the same cache (dev/preflight-check.ts warm)", () => {
     const entriesOf = () => (JSON.parse(readFileSync(cachePath, "utf8")) as { entries: Record<string, PreflightVerdict> }).entries;
 
@@ -289,6 +378,42 @@ describe("Preflight", () => {
     const p = make();
     expect(p.peek("CAS", "X")).toBeUndefined();
     expect(p.peek("CAS", "Y")?.verdict).toBe("clear");
+  });
+});
+
+describe("the native stamp and createPreflight on native", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "preflight-native-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("the stamp names the engine, its version, the telegram hash and the Ecu folder; the VM's is as before", () => {
+    const h = { engine: "ediabasd-zig", version: "0.15.0", ecuPath: "/Users/test/Ecu" };
+    expect(preflightStamp(nativeHealthStamp(h, "ab".repeat(32)))).toBe(`agent ediabasd-zig 0.15.0; telegrams ${"ab".repeat(32)}; folder /Users/test/Ecu`);
+    expect(preflightStamp(nativeHealthStamp({ ...h, ecuPath: "/Users/test/Ecu2" }, "ab".repeat(32)))).not.toBe(preflightStamp(nativeHealthStamp(h, "ab".repeat(32))));
+    expect(preflightStamp({ version: "0.14.0", telegramsSha256: "AB" })).toBe("agent 0.14.0; telegrams ab");
+  });
+
+  it("reads the file the engine named in the engine's folder, and asks again once it changes", async () => {
+    const ecu = join(dir, "Ecu");
+    mkdirSync(ecu);
+    writeFileSync(join(ecu, "CAS.prg"), "first");
+    let reads = 0;
+    const client = {
+      describeFileJob: async (q: { ecu: string; job: string }) => {
+        reads++;
+        return { ecu: q.ecu, job: q.job, variant: q.ecu, file: "CAS.prg", source: "file", results: [], code: Buffer.from([...send(READ_IDENT), ...filler]).toString("base64") } as unknown as DescribeFileJob;
+      },
+    };
+    const health = nativeHealthStamp({ engine: "ediabasd-zig", version: "0.15.0", ecuPath: ecu }, "ab".repeat(32));
+    const { preflight: p } = createPreflight({ client, snapshots: undefined, rule, dataDir: dir, health, log: () => {} });
+    await p.check("CAS", "STATUS_X");
+    await p.check("CAS", "STATUS_X");
+    expect(reads).toBe(1);
+    writeFileSync(join(ecu, "CAS.prg"), "second");
+    await p.check("CAS", "STATUS_X");
+    expect(reads).toBe(2);
   });
 });
 
