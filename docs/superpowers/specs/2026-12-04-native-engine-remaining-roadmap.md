@@ -415,7 +415,7 @@ means and for what they found.
 | 4 | P3 BMW-FAST and KWP2000\* link | [zig-bmw-fast-link](../plans/2026-12-05-zig-bmw-fast-link.md) | merged as PR #73 on 2026-12-06; see "Amendments from plan 4" below |
 | 5 | P4 job service and front | [zig-job-service](../plans/2026-12-05-zig-job-service.md) | tasks 1 to 13 merged as PR #76 on 2026-12-07; the installed binary is given no cable, so `job`/`jobs` still answer `no_interpreter`; task 14 (the owner's screen) not done, task 15 (the device opener) held until after the supervised trip (PROG-R1). See "Amendments from plan 5" below |
 | 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | task 18 steps 1 to 4 (`dev/mcp-desk.ts`) and task 19 (the documents) merged as PR #77 on 2026-12-07. The desk runs of tasks 16 to 18 are outside the repo (`~/m3/p5/`); the rows of task 16 step 7 and task 18 step 6 that differ from the plan as written are accepted as limits of the replay method, the two engines answering identically (Ryan, 2026-12-07). Task 20's write-up, which records them, is not yet done |
-| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; the rest waits on plan 5 and the desk gate. Not next: Ryan wants more desk work first (2026-12-07) |
+| 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; tasks 5 to 7 (the script, the rehearsals, the bare-cable desk run) on 2026-12-09. **At the car on 2026-12-11:** the first run stopped at its first step (the .NET voltage read, a late first echo); a second run, on Ryan's override of stop rule 6, ended `done` at all six steps and meets every row of the pass criteria the recordings can show. **Ryan, 2026-12-11: the second run stands, trip E passed.** Plan 5's task 15 (the device opener) and plan 7 are no longer held by the trip; each still merges on Ryan's word. See "Amendments from plan 6" below and [m3-results.md](../../native/m3-results.md#part-7-trip-e), sections 55 to 60 |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | written |
 | 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
 | 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
@@ -1198,6 +1198,65 @@ the plans are not rewritten.
 - **The desk gate:** the rows of task 16 step 7 and task 18 step 6 that differ from the plan as
   written are accepted as limits of the replay method; the two engines answer identically there.
   Task 20 writes the results up in `docs/native/m3-results.md` part 6.
+
+## Amendments from plan 6 (2026-12-11)
+
+From the [trip E plan](../plans/2026-12-05-trip-e.md) as built and run; the results are
+[m3-results.md](../../native/m3-results.md#part-7-trip-e), part 7. Where the P6 section above
+says otherwise, these hold.
+
+**What happened.** Trip E ran at the car on 2026-12-11 from the pinned commit `dd7684d` of the
+held branch `native/zig-9-device-opener`. The first run stopped at its first step: the .NET
+engine's voltage read answered IFH-0003, its echo late (the anomaly of trip BC, a second time;
+the module's answer was good). P6 says "A failure is diagnosed at the desk from the recording,
+never by retrying at the car", and the plan's stop rule 6 says the same. Ryan overrode it: a
+second run in a fresh folder, on the same pinned build, ended `done` at every step, and at the
+desk meets every row of the pass criteria that the recordings can show. The minutes of
+ignition were not measured (Ryan: under ten in all), and no charger was on the car. **P6's
+verdict was left to Ryan, and he gave it on 2026-12-11: the second run stands, trip E passed**
+(m3-results, section 60). P7, plan 5's task 15 and PR #93 are no longer held by the trip.
+
+### What plan 6 changed in the roadmap's P6, as it turned out
+
+- **A voltage read comes first:** as planned, and it is where the first run stopped. Second
+  run: 12262 mV, above the 11,800 mV floor.
+- **The Zig `IDENT` is judged at the car:** as planned. Both tripwires passed in under a second
+  each (11 calls a side, all the same), and the desk comparison agrees.
+- **Session C stops at the first read that fails where the .NET engine's did not:** as planned;
+  it did not stop (19 `ok`, `D_PGS FS_LESEN` IFH-0009 as on 2026-12-04).
+- **A desk run on the real cable before the trip:** done on 2026-12-09 (m3-results, section
+  54).
+- **The VM is shut down for the trip:** it was; `check` said so each time.
+- **The MCP read writes the Mac server's data to the trip's own folder:** as planned; the
+  owner's store was not touched, and `variants.json` in the owner's state folder is unchanged.
+- **The results are proved by replay, exactly:** done. The .NET replay build on the Zig run's
+  own recordings: 19 `match`, 1 `both_error` with the same code and message, all 316 calls the
+  same.
+- **`telegrams.ts` compares every cable call, and `timing` has the gap:** used as built. The gap
+  column also counts a send after an empty receive (m3-results, section 60, finding 5).
+- **`car-compare.ts` changed and `dev/mcp-call.ts` is new:** used as built, no change on the
+  day.
+- **This is a plan file; the results are part 7 of `m3-results.md`:** so.
+- **The script runs from its own worktree at a pinned commit:** so, `.worktrees/trip-e` at
+  `dd7684d`, 79 files hashed; the same pin for both runs.
+
+Not in the plan: the second run (the override), and four commands typed by Claude instead of
+Ryan, none of which starts a job (m3-results, section 60, findings 2 and 3).
+
+A1 to A7 as task 5 found them are in m3-results, section 50. Since then: part 6 is on `main`
+(PR #84), and Ryan called his read of it fine on 2026-12-11. A2 still holds only on the held
+branch.
+
+### Follow-ups
+
+- **The late first echo** (m3-results, section 60, finding 1): its cause, and what an engine
+  should do when a first exchange has no echo in time. The Zig engine has not met one at the
+  car.
+- **A trip script should mark a passed step, not a step that ran** (finding 4).
+- **`main` since the pin:** PRs #91, #92, #94 and #95 (the line allow-list, the Mac's own latch,
+  the engine's SHA-256 pin, the second check) have not been at the car.
+- **The next trip's list:** a charger on the car and the ignition times written down; neither
+  happened on 2026-12-11.
 
 ## Left to the builder
 
