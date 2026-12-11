@@ -18,7 +18,8 @@ full notes are the README's "What changed" section and `docs/history/changes.md`
   engine's config needs `stateDir` (`config_error` names the line). `fa.trc` reads are fixed on
   the VM backend, and `vehicleOrder.file` names a copy of it on the Mac (the only source on
   native). `vm_logs_read` and `bridge_logs_read` fence the file's text. Known, cause open: the
-  first read after the cable is moved has twice answered IFH-0003 with the next read normal.
+  first read after the cable is moved has twice answered IFH-0003 with the next read normal; the
+  error's advice now says so, and says to tell the user and not repeat the read unasked.
   Coming from the .NET engine of a checkout after 0.14.0: the Mac server starts the Zig
   `ediabasd` in place of the .NET engine. The user runs `dev/update-mac.sh` (Zig 0.16.0), removes
   `dotnetRoot` and `describeEnginePath` from `config.local.json` and unsets `EDIABASD_DESCRIBE_PATH`

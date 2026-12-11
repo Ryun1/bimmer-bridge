@@ -193,9 +193,15 @@ engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `e
   engine's, and a fault read through the MCP server
   ([m3-results.md, part 7](docs/native/m3-results.md#part-7-trip-e)). **Known, cause open:**
   twice (2026-12-04 and 2026-12-11) the first read after the cable was moved answered IFH-0003,
-  its echo late and the module's answer good; the read after it was normal. What was merged
-  after that trip's build (the line settings check, the Mac's latch, the pin, the Mac's second
-  check) has not yet been at the car.
+  its echo late and the module's answer good; the read after it was normal
+  ([the investigation](docs/spikes/2026-12-11-late-first-echo.md)). The error's advice now says
+  so: check the cable switch, the ignition and the cable's seating, the first read after the
+  cable is plugged in can fail this way with everything in order, and Claude tells you and does
+  not repeat the read unasked. Nothing about the engine's timing changed. A cable recording now
+  also notes when each read returned and the tty's queue counts, to find the cause the next
+  time it happens. What was merged after that trip's build (the line settings check, the Mac's
+  latch, the pin, the Mac's second check) has not yet been at the car; the next trip's plan is
+  [2026-12-11-trip-f.md](docs/superpowers/plans/2026-12-11-trip-f.md).
 - **Linux.** The engine builds and its suites run on Linux (XDG paths, `systemd-inhibit`, a
   udev rule for the cable); no cable has been run on a Linux machine yet.
 
