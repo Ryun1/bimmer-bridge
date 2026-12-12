@@ -3510,8 +3510,9 @@ engine (section 63); Ryan's read-through of its hash is still to come. Task 3 on
 R1 to R6 and the check of ruling TF-R5 on the pin, each as written (section 64). Plan 7's desk check
 on the evening of 2026-12-12: run with no stop (section 65), so G5 holds; G7 is open. Task 4's
 steps 1 to 9, the bare-cable desk run, on 2026-12-12 on the owner's go: every step as expected,
-after one stop at step 6 whose cause was the plan's text (section 66). Steps 10 (the Desktop
-rehearsal) and 11 (`pin`, `check`) are the owner's and still to come.
+after one stop at step 6 whose cause was the plan's text (section 66). Step 10, the Desktop
+rehearsal, and step 11's `setup` and `pin` on the evening of 2026-12-12: as expected; `check` has
+not yet passed at the desk (an unanswered question each time; section 66).
 
 A provisional pass of task 1's builds and of task 3's rehearsals ran on `c4366cb` (PR #99) before
 the pin existed; the plan's "Amended at task 3" says what it changed. Everything below is from
@@ -3856,6 +3857,24 @@ steps 8 and 9 including the session's own `health` checks: `health`, `describeFi
 unchanged (93 files, SHA-256). The script's SHA-256 unchanged (`1402c415…`), `~/m2/f` and the
 stop marker absent.
 
-**Still to come:** step 10, the Desktop rehearsal (the owner changes Desktop's entry and makes
-the two calls), and step 11, `pin` and `check` (the owner types both). Then G7, the owner's read
-of the plan, and his read of the script's hash.
+### Steps 10 and 11 (the evening of 2026-12-12)
+
+**Step 11 came first, and `pin` was not typed by the owner.** On his word ("run it") a Claude
+Code session ran `setup` and `pin` at 20:36; the plan has him type `pin` himself, after the
+Desktop rehearsal. Neither step sends anything or opens the device, and step 10 changes no
+pinned file. His read-through of the script had not been stated when the pin was made: the pin
+holds the hash he is to read (`1402c415…`), and a change after that read means a new trip folder
+and a new pin.
+
+| Step | Expected | Seen |
+|---|---|---|
+| `setup` | the trip folder and its configs | `~/m2/f` with one engine config per step, the MCP and Desktop folders, `vm-state.mjs`; `done` |
+| `pin` | `pinned <PIN>, N files` | `pinned c857bcf92f46fd7d381954dbbf005154f3535865, 85 files`; `done` |
+| `check` | every line `ready`, the questions answered, `done` | **Not passed at the desk yet.** Three runs, each a `NOT READY` that sends nothing and does not end the visit. 20:36, by the session: the pinned files verify, the reference run is a run of session C, the VM off, then `NOT READY: cable absent, not free` (the cable had been unplugged). 22:36, by the owner through the session's shell, the cable in again: both engines `ready` (cable `free`, gate v2 `5582f713aa89`, policy 8), then `NOT READY: no charger on the car` (that shell passes no keyboard input, so the question got no answer). 22:37, by the owner in Terminal: both engines `ready`, charger `y`, K-line `y`, then `NOT READY: no USB port typed`. No `check.ok` was written. `check` is run again at the car in any case: `ign-on` takes only a pass from the last 15 minutes |
+| 10. The Desktop rehearsal | `bridge_health` as in step 8; `ediabas_read_faults` `NVE_65` with the IFH-0003 error; the Mac's audit log holds exactly those two tool calls; Desktop quit | The owner pointed Desktop's `bimmer-bridge` entry at the trip worktree's server with the `~/m2/f-desk` folders (the earlier entry kept as a backup beside it) and opened Desktop, the cable in the Mac with its OBD end loose. Prompt 1: `Mac server 0.15.0 …; backend: native`, `Engine: ediabasd-zig 0.15.0, libkline 0.1.0`, `Engine pin: matches (commit c857bcf…, pinned 2026-12-12T13:27:05Z)`, `cable: free (…, latency not applied yet (no session since the engine started))`, the gate and policy lines as in step 8; no `WARNING`, no `Note:`. Prompt 2: `NVE_65`, `Fault memory: error: [ediabas_error] EDIABAS reported error 9007: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED. …`. The Mac's audit log: two lines, `bridge_health ok` and `ediabas_read_faults ok` with `ecu=NVE_65`, `job=FS_LESEN`. One recording, format 3: one `send` with `concept` 271, the echo read and the drain both empty, the diagnostics' fields on each (all 0). Desktop quit afterwards; no server of the trip worktree and no engine left running; `health`: cable `free`, `holders` `[]`, `latch` null; no stop marker |
+
+Whether Desktop was set to ask before each `bimmer-bridge` tool (open point 4) is not recorded.
+
+**Still to come:** `check` to `done` (the owner, with the cable in and the three answers typed);
+G7, the owner's read of the plan, and his read of the script's hash. Desktop's entry stays on the
+trip worktree until after the trip, its `f-desk` paths changed to `f` the day before.
