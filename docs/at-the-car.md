@@ -101,8 +101,9 @@ If the session runs in Claude Desktop, its MCP config is its own file
       `fromFile: false` sends nothing either (it is how a group file is described), so describing
       is safe with the ignition off.
 - [ ] For a whole-car sweep: there is no `fa.trc` in the VM to read, so the vehicle order comes
-      from the copy `vehicleOrder.file` names in `config.local.json` (copy it again after any
-      coding); `expectedModules` and `battery.sweepStopBelowVolts` set as for the VM.
+      from the car when `vehicleOrder.ecu` is set in `config.local.json` (the sweep's fresh run
+      reads it first, once, with the ignition on), else from the copy `vehicleOrder.file` names
+      (copy it again after any coding); `expectedModules` and `battery.sweepStopBelowVolts` set as for the VM.
 - [ ] Agree the plan: which ECUs and jobs, in how many calls, and a rough time.
 
 ### Native: ignition on

@@ -22,15 +22,15 @@ import { expectedList, type ExpectedModule } from "./faTrc.js";
 import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
-import { orderLine, readVehicleOrder } from "./vehicleOrder.js";
+import { captureOrder, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
-import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall, type SweepDeps } from "./sweep.js";
+import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
-import { SWEEP_WORDS, type LoopWords } from "./carLoop.js";
-import { decide, isResumable, SweepStore } from "./sweepState.js";
+import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
+import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
 import { REPLAY_NOTICE, enginePinLine, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { NativeClient, gateMatches, type NativeClientOptions, type NativeHealth, type SpawnFn } from "./nativeClient.js";
@@ -193,6 +193,11 @@ export interface ServerParts {
   optionChecks?: { code: string; label: string }[] | undefined;
   /** A copy of fa.trc on this Mac (config.local.json vehicleOrder.file), read when the VM gives no order; default none. */
   vehicleOrderFile?: string | undefined;
+  /**
+   * The module whose C_FA_LESEN read is decoded and kept in <dataDir>/vehicle-order.json
+   * (config.local.json vehicleOrder.ecu), compared upper-case; default none (nothing is captured).
+   */
+  vehicleOrderEcu?: string | undefined;
   /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
   dataDir?: string | undefined;
   /**
@@ -262,6 +267,9 @@ function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null
 function sessionStartText(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 }
+
+/** How a refusal that sent nothing ends; after the vehicle order read it is replaced (withOrderLines). */
+const NOTHING_SENT = "Nothing was sent.";
 
 const EMPTY_EXPECTED =
   'expectedModules in config.local.json lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.';
@@ -362,6 +370,9 @@ const NO_LOG_FOLDERS =
 
 const NO_LOG_FOLDER_SET = "The engine reports no state, trace or record folder (bridge_logs_list shows them as not reported), so there is no log file to read. Nothing was read.";
 
+/** Seconds the vehicle-order decoder may run (as SWEEP_JOB_TIMEOUT_SECONDS): a hung decoder must not hold a call for the engine's whole envelope. */
+const DECODER_TIMEOUT_SECONDS = 10;
+
 /** Builds the McpServer and registers the tools. No transport is attached. */
 export function buildServer(parts: ServerParts): McpServer {
   const native = parts.nativeHealth !== undefined;
@@ -384,6 +395,10 @@ export function buildServer(parts: ServerParts): McpServer {
     if (parts.snapshots && start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
   };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
+  // The vehicle order read from the car: a C_FA_LESEN read on vehicleOrder.ecu is decoded by BMW's
+  // offline FA job (captureAfter, below) and kept in <dataDir>/vehicle-order.json.
+  const vehicleOrderEcu = parts.vehicleOrderEcu?.toUpperCase();
+  const orderStore = parts.dataDir === undefined ? undefined : new VehicleOrderStore(join(parts.dataDir, "vehicle-order.json"), parts.log);
   const watch = new ApprovalWatch(native ? "in ediabasd's config on this Mac" : undefined);
   const macLatch = parts.macLatch ?? new MacLatch({ now: parts.now ?? Date.now, log: parts.log });
 
@@ -426,6 +441,53 @@ export function buildServer(parts: ServerParts): McpServer {
     } catch {
       return null;
     }
+  };
+  /**
+   * True when `req` reads the vehicle order on vehicleOrder.ecu: no argument (C_FA_LESEN takes
+   * none), and a results filter, if any, keeps both fields the capture reads.
+   */
+  const readsOrder = (req: JobRequest): boolean => {
+    if (vehicleOrderEcu === undefined || orderStore === undefined) return false;
+    if (req.ecu.toUpperCase() !== vehicleOrderEcu || req.job.toUpperCase() !== ORDER_JOB) return false;
+    if (req.args !== undefined && req.args.trim() !== "") return false;
+    if (req.results === undefined || req.results.trim() === "") return true;
+    const names = req.results.split(";").map((n) => n.trim().toUpperCase());
+    return names.includes("FAHRZEUGAUFTRAG") && names.includes("SPEICHER_STATUS");
+  };
+  /**
+   * After an ok read that `readsOrder`: decodes it and stores the order (captureOrder), and returns
+   * the line to add to the answer; null for any other read. The decoder goes through ediabas_job's
+   * guards (policy, a fresh health check, the pre-flight) and then the engine with a short timeout,
+   * but without onOk and onResult: FA is not a module in the car, so it opens no car session and is
+   * not kept as a read. A final-class failure of the decoder's run (FINAL_CODES) fails the call
+   * with that error (PE-R32); every other failure is the "not stored" line.
+   */
+  const captureAfter = async (req: JobRequest, read: JobResult): Promise<string | null> => {
+    let c;
+    try {
+      c = await captureParts(req, read);
+    } catch (e) {
+      const err = toBridgeError(e);
+      const t = new BridgeError(err.code, `The vehicle order decoder (${DECODER.ecu} ${DECODER.job}), run after the ${cleanText(req.ecu, 64)} ${ORDER_JOB} read, failed: ${cleanText(err.message, 300)}`);
+      t.details = err.details;
+      t.rule = err.rule;
+      throw t;
+    }
+    return c === null ? null : [...c.warnings, c.line].join("\n\n");
+  };
+  /** captureAfter's pre-flight warnings and its line, apart; throws the decoder run's final-class error (captureOrder). */
+  const captureParts = async (req: JobRequest, read: JobResult): Promise<{ warnings: string[]; line: string } | null> => {
+    // readsOrder checked both already; repeated here only so the compiler narrows them for captureOrder.
+    if (!readsOrder(req) || vehicleOrderEcu === undefined || orderStore === undefined) return null;
+    const warnings: string[] = [];
+    const run = async (dec: { ecu: string; job: string; args: string; results: string }): Promise<JobResult> => {
+      policy.check(dec);
+      await preflight({ sendsJobs: true });
+      warnings.push(...(await checkJobs([dec])));
+      return ediabas.runJob({ ...dec, timeoutSeconds: DECODER_TIMEOUT_SECONDS });
+    };
+    const line = await captureOrder({ run, store: orderStore, now: parts.now ?? Date.now }, vehicleOrderEcu, read);
+    return { warnings, line };
   };
   const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu), cachedOnly);
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
@@ -1013,7 +1075,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "Run one read-only EDIABAS job on an ECU and return its result sets as text (or the raw JSON with raw: true). " +
         "Only jobs the job policy allows run; anything that could write, clear, activate or code is refused, and a refusal " +
         "is final. Find names and arguments with ediabas_describe first. `args` and `results` are EDIABAS's " +
-        "semicolon-separated strings.",
+        "semicolon-separated strings. With raw: true, warnings and notes can precede or follow the JSON.",
       inputSchema: {
         ecu: Name.describe("SGBD or group name."),
         job: Name.describe("Job name, from ediabas_describe."),
@@ -1047,7 +1109,9 @@ export function buildServer(parts: ServerParts): McpServer {
           const warning = lowVoltageWarning([r], warnBelowVolts);
           const meanings = a.raw ? undefined : await meaningsOf(a.ecu, a.job);
           const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets, meanings).text;
-          return withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
+          const order = await captureAfter(req, r);
+          const out = withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
+          return order === null ? out : `${out}\n\n${order}`;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -1081,6 +1145,9 @@ export function buildServer(parts: ServerParts): McpServer {
           policy.check(req);
           if (isHistoryJobName(a.job)) {
             throw invalidArguments(`${a.ecu} ${a.job} is a stored-history job: it changes only between car sessions, so it is not watched. Read it once with ediabas_job. Nothing was sent.`);
+          }
+          if (car.isOfflineDecoder(a.ecu)) {
+            throw invalidArguments(`${a.ecu} is BMW's vehicle-order decoder, run on this Mac's engine, not a module in the car, so it is not watched. Nothing was sent.`);
           }
           if (!car.isCarEcu(a.ecu)) throw invalidArguments(`${a.ecu} reads the diagnostic interface (the cable), not a module in the car, so it is not watched. Nothing was sent.`);
           ctx.notice = (await preflight({ sendsJobs: true })).notice;
@@ -1122,7 +1189,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "Run 1-20 read-only EDIABAS jobs in one request, each `{ecu, job, args?, results?}` as for ediabas_job, and " +
         "show one block per job in the order given, a failed job as its [code] line, under a header saying how many ran. " +
         "Every job is checked against the job policy first: if one is refused, nothing is sent. Find names and arguments " +
-        "with ediabas_describe first. Read-only.",
+        "with ediabas_describe first. With raw: true, warnings and notes can precede or follow the JSON. Read-only.",
       inputSchema: {
         jobs: z
           .array(
@@ -1147,7 +1214,11 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          const r = await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds });
+          // Once per call: the last C_FA_LESEN on vehicleOrder.ecu that came back with a result.
+          const last = r.items.findLastIndex((it, i) => it.ok && it.result && readsOrder(items[i]!));
+          const order = last < 0 ? null : await captureAfter(items[last]!, r.items[last]!.result!);
+          return order === null ? r.text : `${r.text}\n\n${order}`;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -1193,12 +1264,20 @@ export function buildServer(parts: ServerParts): McpServer {
   /** The stored sessions with these starts; one that cannot be read is left out. */
   const loadSessions = (starts: string[]): SessionSnapshot[] => (parts.snapshots ? starts.flatMap((st) => parts.snapshots!.load(st) ?? []) : []);
 
+  /** The refusal of a run that stopped for good (not done) until restart: true. */
+  const finalRefusal = (w: LoopWords, stored: SweepState): BridgeError => {
+    const stop = stored.stopped!;
+    return invalidArguments(
+      `The last ${w.noun} stopped for good at ${storedTime(stop.at)}: ${cleanText(stop.reason, 400)}; call ${w.tool} with restart: true once the cause is dealt with. Nothing was sent.`,
+    );
+  };
+
   /**
-   * What a sweep or census call does before it sends: the config checks, the expected list
-   * (the vehicle order + expectedModules) and the resume-or-start decision on `<dataDir>/<w.noun>.json`.
-   * Throws (nothing sent) as the tool's refusals.
+   * The first part of a sweep or census call, before the health check: the config checks, the
+   * stored run, and the refusal of a run that stopped for good. Throws (nothing sent) as the
+   * tool's refusals. Every configuration refusal is here, so none comes after the order read.
    */
-  const startRun = async (w: LoopWords, restart: boolean) => {
+  const prepareRun = (w: LoopWords, restart: boolean) => {
     policy.require();
     const dataDir = parts.dataDir;
     if (dataDir === undefined) {
@@ -1210,11 +1289,97 @@ export function buildServer(parts: ServerParts): McpServer {
     }
     const cfg = parts.expectedModules;
     if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(EMPTY_EXPECTED);
-
     const store = new SweepStore(join(dataDir, `${w.noun}.json`), parts.log);
     const now = (parts.now ?? Date.now)();
-    const fa = await readVehicleOrder({ vm: client, file: parts.vehicleOrderFile });
     const stored = store.load();
+    if (isFinalStop(stored, restart)) throw finalRefusal(w, stored!);
+    return { cfg, store, stored, now, restart, stopBelowVolts, dataDir };
+  };
+  type PreparedRun = ReturnType<typeof prepareRun>;
+  /** What the order read step gives: its lines, whether C_FA_LESEN went out, and the loop's stop when it was skipped by the limits. */
+  type OrderFirst = { notes: string[]; sent: boolean; stop?: Stop };
+
+  /**
+   * The vehicle order read of a fresh run, after the health check (latch, policy hash, gate):
+   * only when vehicleOrder.ecu is set, the run is not resumed and a car session is open (with none,
+   * nothing is sent and the module loop refuses). One C_FA_LESEN through the job policy, the
+   * pre-flight and the car loop's runJob (a car read: it extends the session and is kept in it),
+   * then the offline decode (captureParts). Returns the notes and whether the read was sent.
+   * Like the module loop's jobs, it is not sent when it would take the car session past its limit
+   * or the call past its budget (a note; the loop then stops for the same reason).
+   * A failure whose code ends a run for good (FINAL_CODES: a latch, a lost or timed-out job, the
+   * cable in use) marks the run stopped for good, as the first voltage read does, and throws:
+   * nothing more is sent, and the next call is refused until restart: true. Any other failure,
+   * and a would-latch verdict (nothing sent), is one "Vehicle order not refreshed" note and the
+   * run goes on with the order readVehicleOrder then gives.
+   */
+  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number }): Promise<OrderFirst> => {
+    const none = { notes: [], sent: false };
+    if (vehicleOrderEcu === undefined || orderStore === undefined) return none;
+    const sessionStart = car.startedAt();
+    if (isResumable(p.stored, p.now, p.restart) || sessionStart === null) return none;
+    const req = { ecu: vehicleOrderEcu, job: ORDER_JOB };
+    const name = `${cleanText(req.ecu, 64)} ${req.job}`;
+    // PE-R31: an order read from this module in this car session (ediabas_job, or an earlier call) is not read again.
+    const held = orderStore.load();
+    const readAt = held === null ? NaN : Date.parse(held.readAt);
+    if (held !== null && held.ecu === vehicleOrderEcu && readAt >= sessionStart) {
+      return { notes: [`Vehicle order already read from the car in this car session (${name}, ${storedTime(held.readAt)}): not read again.`], sent: false };
+    }
+    const notRefreshed = (why: string) => ({ notes: [`Vehicle order not refreshed: ${why}`], sent: false });
+    const verdict = policy.evaluate(req);
+    if (!verdict.allowed) return notRefreshed(`${errorText("job_not_allowed", `${name} is not allowed by the job policy (rule ${cleanText(verdict.rule, 80)})`)}.`);
+    const deps = runDeps(p.store, p.stopBelowVolts);
+    const v = await deps.preflight(req);
+    if (v.verdict === "would_latch") return notRefreshed(`${errorText("job_would_latch", `not sent: ${name} ${cleanText(v.detail, 300)}`)}.`);
+    // A car job of this run: held to the module loop's own check (car-session limit, budget) before it is sent.
+    const limit = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS }).check();
+    // PE-R30: the call ends here, before a run is made or saved, so the next call is still fresh and reads the order first.
+    if (limit !== null) return { notes: [`Vehicle order not read from the car: ${limit.reason}.`], sent: false, stop: limit };
+    const notes = v.warning ? [v.warning] : [];
+    /**
+     * PE-R28 (the read) and PE-R32 (its decoder): as after a final failure of the first voltage
+     * read, the run is stopped for good and the next call is refused until restart: true.
+     */
+    const finalStop = (err: BridgeError, stopWhat: string, failed: string): BridgeError => {
+      if (!p.store.save(stoppedBeforeStart(p.stored, deps.now(), `${errorText(err.code, cleanText(err.message, 300))} (${stopWhat})`))) {
+        parts.log(`warning: the ${w.noun}'s final stop after the vehicle order read could not be saved to ${join(p.dataDir, `${w.noun}.json`)}; the next call may send the order read again.`);
+      }
+      const t = new BridgeError(err.code, `The ${w.noun} did not start: ${failed} failed: ${cleanText(err.message, 300)} Nothing else was sent.`);
+      t.details = err.details;
+      t.rule = err.rule;
+      return t;
+    };
+    let read: JobResult;
+    try {
+      read = await deps.runJob(req);
+    } catch (e) {
+      const err = toBridgeError(e);
+      if (FINAL_CODES.has(err.code)) throw finalStop(err, `the vehicle order read, ${name}`, `the vehicle order read (${name})`);
+      return { notes: [...notes, `Vehicle order not refreshed: ${errorText(err.code, cleanText(err.message, 300))} (${name}).`], sent: true };
+    }
+    const decoder = `${DECODER.ecu} ${DECODER.job}`;
+    let c;
+    try {
+      c = await captureParts(req, read);
+    } catch (e) {
+      // captureOrder throws only a final-class failure of the decoder's run.
+      throw finalStop(toBridgeError(e), `the vehicle order decoder, ${decoder}`, `the vehicle order decoder (${decoder}), run after the vehicle order read (${name}),`);
+    }
+    if (c === null) return { notes, sent: true };
+    const line = c.line.startsWith(NOT_STORED) ? `Vehicle order not refreshed: ${c.line.slice(NOT_STORED.length)}` : c.line;
+    return { notes: [...notes, ...c.warnings, line], sent: true };
+  };
+
+  /**
+   * The last part of a sweep or census start, after the order read: the expected list (the
+   * vehicle order + expectedModules) and the resume-or-start decision on `<dataDir>/<w.noun>.json`.
+   * Its refusals send nothing more and end "Nothing was sent."; withOrderLines (in beginRun) says
+   * so when the order read went out before them.
+   */
+  const startRun = async (w: LoopWords, p: PreparedRun) => {
+    const { cfg, store, stored, now, restart } = p;
+    const fa = await readVehicleOrder({ vm: client, store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
     const notes: string[] = [];
     let list: ExpectedModule[] | null;
     if ("order" in fa) list = expectedList(fa.order, cfg);
@@ -1225,21 +1390,55 @@ export function buildServer(parts: ServerParts): McpServer {
     }
     if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
 
-    const d = decide(stored, list, now, restart);
+    const d = decide(stored, list, now, restart, "order" in fa ? fa.source : null);
     if (d.kind === "differs") {
       const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
-      throw invalidArguments(`The expected module list changed since this ${w.noun} started (${changes}). Call with restart: true to start over. Nothing was sent.`);
+      throw invalidArguments(`The expected module list changed since this ${w.noun} started (${changes}). Call with restart: true to start over. ${NOTHING_SENT}`);
     }
-    if (d.kind === "final") {
-      const stop = d.state.stopped!;
-      throw invalidArguments(
-        `The last ${w.noun} stopped for good at ${storedTime(stop.at)}: ${cleanText(stop.reason, 400)}; call ${w.tool} with restart: true once the cause is dealt with. Nothing was sent.`,
-      );
-    }
-    if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`));
+    // Unreachable (prepareRun refused a final stop); kept because without it a final decision's state would reach the loop.
+    if (d.kind === "final") throw finalRefusal(w, d.state);
+    if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`).replace("since the sweep started", `since the ${w.noun} started`));
     // A fresh start names the order's source (a copied fa.trc can be stale); a missing order was named above.
     if (d.kind === "new" && "order" in fa) notes.push(orderLine(fa, fa.order.options.filter((o) => cfg.byOption[o]).length));
-    return { cfg, fa, store, notes, state: d.state, stopBelowVolts, dataDir };
+    return { fa, notes, state: d.state };
+  };
+
+  /**
+   * A sweep or census call up to its first module job, in this order: the config checks and the
+   * final-stop refusal (prepareRun; nothing sent), the health check (latch, policy hash, gate;
+   * nothing sent), the vehicle order read of a fresh run (readOrderFirst), then the expected list
+   * and the resume-or-start decision (startRun). The module loop then checks the car session and
+   * reads the battery voltage before its first module.
+   */
+  const beginRun = async (w: LoopWords, restart: boolean, ctx: CallContext, budget: { budgetSeconds: number; startedAt: number }) => {
+    const p = prepareRun(w, restart);
+    ctx.notice = (await preflight({ sendsJobs: true })).notice;
+    const order = await readOrderFirst(w, p, budget);
+    // PE-R30: the read was skipped by the loop's own limits; the call ends with the loop's stop text and saves nothing.
+    if (order.stop !== undefined) return { kind: "stopped" as const, text: [...order.notes, `Stopped: ${order.stop.reason} — ${order.stop.advice}`].join("\n") };
+    try {
+      const r = await startRun(w, p);
+      return { kind: "run" as const, ...p, fa: r.fa, state: r.state, notes: [...order.notes, ...r.notes], order };
+    } catch (e) {
+      throw withOrderLines(e, order);
+    }
+  };
+
+  /**
+   * A refusal after the order read step: when the read went out, a "Nothing was sent." becomes
+   * "Only the vehicle order read (…) was sent.", and the order's lines (stored, not refreshed,
+   * already read) follow the error, so the answer says what happened.
+   */
+  const withOrderLines = (e: unknown, order: OrderFirst): BridgeError => {
+    const err = toBridgeError(e);
+    if (!order.sent && order.notes.length === 0) return err;
+    let message = err.message;
+    if (order.sent && message.endsWith(NOTHING_SENT)) message = `${message.slice(0, -NOTHING_SENT.length)}Only the vehicle order read (${cleanText(vehicleOrderEcu ?? "", 64)} ${ORDER_JOB}) was sent.`;
+    if (order.notes.length > 0) message = `${message}\n\n${order.notes.join("\n")}`;
+    const t = new BridgeError(err.code, message);
+    t.details = err.details;
+    t.rule = err.rule;
+    return t;
   };
 
   /** The car loop's dependencies for a sweep or census call: every job through the policy, the pre-flight and the session. */
@@ -1291,7 +1490,8 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Sweep every expected module's fault memory",
       description:
-        "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, or the copy vehicleOrder.file names), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "Reads the fault memory (FS_LESEN) of each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, the order last read from the car, or the copy vehicleOrder.file names), one module at a time, never the whole-car job; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "When vehicleOrder.ecu is set, a fresh run first reads the vehicle order from that module (C_FA_LESEN, in the car session, through the same checks) and decodes it on this Mac; a failure of that read is a note and the run goes on, but a latch or another final failure ends the call. " +
         "It stops at the time budget (budgetSeconds, default 25, counted from the start of the call), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
         "Call it again to continue where it stopped; a final stop needs restart: true once its cause is dealt with. " +
         "Prints one line per module and, when every module is done, the expected-module check. " +
@@ -1311,13 +1511,16 @@ export function buildServer(parts: ServerParts): McpServer {
           // The budget runs from here, so the vehicle order read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("sweep", async () => {
-            const { cfg, fa, store, notes, state, stopBelowVolts } = await startRun(SWEEP_WORDS, a.restart === true);
-            ctx.notice = (await preflight({ sendsJobs: true })).notice;
+            const begun = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            if (begun.kind === "stopped") return begun.text;
+            const { cfg, fa, store, notes, state, stopBelowVolts, order } = begun;
             const res = await sweepCall(runDeps(store, stopBelowVolts), state, {
               details: a.details === true,
               includeInfoMemory: a.includeInfoMemory === true,
               budgetSeconds: a.budgetSeconds ?? 25,
               startedAt,
+            }).catch((e: unknown) => {
+              throw withOrderLines(e, order);
             });
             const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
@@ -1337,7 +1540,8 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "Ask each expected module for its ident",
       description:
-        "Runs IDENT, and nothing else, on each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, or the copy vehicleOrder.file names), one module at a time, to see which answer; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "Runs IDENT on each module in config expectedModules (with the vehicle order's option codes: NCS Expert's fa.trc, the order last read from the car, or the copy vehicleOrder.file names), one module at a time, to see which answer; run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "When vehicleOrder.ecu is set, a fresh run first reads the vehicle order from that module (C_FA_LESEN, in the car session, through the same checks) and decodes it on this Mac; a failure of that read is a note and the run goes on, but a latch or another final failure ends the call. " +
         "Same stops as ediabas_sweep (time budget, 10 min of car session, low battery, latch or refusal); call it again to continue, and a final stop needs restart: true. " +
         "When done: a table of each module's ID_* fields (part, hardware, software, date, supplier), with moduleLabels from config beside them, then what changed since the previous census. " +
         "A module that does not answer is listed as no answer, not as missing. Read-only.",
@@ -1353,9 +1557,12 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("census", async () => {
-            const { store, notes, state, stopBelowVolts, dataDir } = await startRun(CENSUS_WORDS, a.restart === true);
-            ctx.notice = (await preflight({ sendsJobs: true })).notice;
-            const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            const begun = await beginRun(CENSUS_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            if (begun.kind === "stopped") return begun.text;
+            const { store, notes, state, stopBelowVolts, dataDir, order } = begun;
+            const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
+              throw withOrderLines(e, order);
+            });
             const out = [...notes, ...res.lines];
             if (res.finished) {
               const finishedAt = res.state.stopped!.at;
@@ -1469,8 +1676,8 @@ export function buildServer(parts: ServerParts): McpServer {
         "expected and answering, expected but silent, expected but not read, answering but not expected, and option codes with no entry. " +
         "By default it checks the sweep (all its car sessions) while it is not finished or its newest session is the newest stored, else the newest car session; `session` picks one (its start as ediabas_changes lists it). The first line says what was checked. " +
         (native
-          ? "On the native backend the vehicle order comes from the copied fa.trc that vehicleOrder.file in config.local.json names; without it only \"always\" modules are expected. Reads that file and the Mac's own session files: no car and nothing sent. Read-only."
-          : "Reads fa.trc through the agent (or, without it, the copy vehicleOrder.file names) and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only."),
+          ? "On the native backend the vehicle order is the one last read from the car (C_FA_LESEN on the module vehicleOrder.ecu names, by ediabas_job or at the start of a fresh sweep or census), else the copied fa.trc that vehicleOrder.file in config.local.json names; without either only \"always\" modules are expected. Reads the stored order, that file and the Mac's own session files: no car and nothing sent. Read-only."
+          : "Reads fa.trc through the agent, else the order last read from the car (when vehicleOrder.ecu is set), else the copy vehicleOrder.file names, and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only."),
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the sweep while it is not finished or still the newest read, else the newest session)."),
       },
@@ -1508,7 +1715,7 @@ export function buildServer(parts: ServerParts): McpServer {
           } else if (given !== undefined) {
             throw invalidArguments("This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no session to check.");
           }
-          const fa = await readVehicleOrder({ vm: client, file: parts.vehicleOrderFile });
+          const fa = await readVehicleOrder({ vm: client, store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
           return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks })}`;
         },
         { job: "(module check)" },
@@ -1577,6 +1784,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     moduleLabels: config.moduleLabels,
     optionChecks: config.optionChecks,
     vehicleOrderFile: config.vehicleOrder?.file,
+    vehicleOrderEcu: config.vehicleOrder?.ecu,
     preflight: { mode: config.preflight, exceptions: config.preflightExceptions },
     telegramsSha256,
     keepAwake: deps.keepAwake,

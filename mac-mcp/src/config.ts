@@ -81,6 +81,8 @@ export interface OptionCheck {
 export interface VehicleOrderSettings {
   /** A copy of NCS Expert's fa.trc on this Mac, absolute after ~/ expansion. */
   file?: string;
+  /** The module whose C_FA_LESEN read is decoded and kept (e.g. CAS), upper-case; no default. */
+  ecu?: string;
 }
 
 /** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
@@ -434,7 +436,7 @@ function readOptionChecks(path: string, value: unknown, warnings: string[]): Opt
   return out;
 }
 
-const VEHICLE_ORDER_KEYS = ["file"] as const;
+const VEHICLE_ORDER_KEYS = ["file", "ecu"] as const;
 
 function readVehicleOrderSettings(path: string, value: unknown, warnings: string[]): VehicleOrderSettings | undefined {
   if (!isPlainObject(value)) {
@@ -448,13 +450,22 @@ function readVehicleOrderSettings(path: string, value: unknown, warnings: string
       continue;
     }
     const text = typeof v === "string" ? v.trim() : "";
+    if (key === "ecu") {
+      // The job policy's name pattern; config cannot load the policy, so it is written out here.
+      if (!/^[A-Za-z0-9_]{1,64}$/.test(text)) {
+        warnings.push(`${path}: vehicleOrder.ecu must be an SGBD name of 1 to 64 letters, digits or _, e.g. "CAS"; it is ignored.`);
+        continue;
+      }
+      out.ecu = text.toUpperCase();
+      continue;
+    }
     if (!isAbsoluteOrHome(text)) {
       warnings.push(`${path}: vehicleOrder.file must be an absolute path or start with ~/; it is ignored.`);
       continue;
     }
     out.file = text;
   }
-  return out.file === undefined ? undefined : out;
+  return out.file === undefined && out.ecu === undefined ? undefined : out;
 }
 
 function readPreflightExceptions(path: string, value: unknown, warnings: string[]): PreflightException[] {
@@ -862,7 +873,12 @@ export function loadConfig(
       moduleLabels: local.moduleLabels ?? {},
       optionChecks: local.optionChecks ?? [],
       vehicleOrder:
-        local.vehicleOrder?.file === undefined ? undefined : { file: expandHome(local.vehicleOrder.file, home) },
+        local.vehicleOrder === undefined
+          ? undefined
+          : {
+              ...(local.vehicleOrder.file === undefined ? {} : { file: expandHome(local.vehicleOrder.file, home) }),
+              ...(local.vehicleOrder.ecu === undefined ? {} : { ecu: local.vehicleOrder.ecu }),
+            },
     },
     warnings,
   };

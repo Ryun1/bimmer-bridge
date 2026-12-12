@@ -47,11 +47,11 @@ is a decision, not an obstacle. Report it.
 | `ediabas_find_jobs` | keyword search over the job names, descriptions, arguments and results of 1–10 SGBDs, from the files: no car, nothing sent. The SGBD's words are mostly German, so search in German (see below); it shows the policy verdict of each hit |
 | `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the Mac's own snapshots; nothing is sent |
 | `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
-| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. "a sweep call is still running" means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with |
-| `ediabas_census` | `IDENT` of every module in the expected list, one module at a time, on the sweep's loop and rules (budget, 10 min, low battery, final stops need `restart: true`); call `ediabas_vehicle_status` first, then repeat until done. When done: part number, HW, SW and date per module, then what changed since the previous census. Run it once after the clear-down, not every session. A sweep and a census never run at once |
+| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. "a sweep call is still running" means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with. With `vehicleOrder.ecu` set, the first job of a fresh run is the vehicle order read from that module (`Vehicle order stored: …` or `Vehicle order not refreshed: …`) |
+| `ediabas_census` | `IDENT` of every module in the expected list (after the vehicle order read of a fresh run, as the sweep), one module at a time, on the sweep's loop and rules (budget, 10 min, low battery, final stops need `restart: true`); call `ediabas_vehicle_status` first, then repeat until done. When done: part number, HW, SW and date per module, then what changed since the previous census. Run it once after the clear-down, not every session. A sweep and a census never run at once |
 | `ediabas_trend` | one row per stored read, oldest first: dash miles, `Q SOC (Ah)`, `SOC fit`, sleep cycles, IBS volts, new KGM wake-up rows, the owner's watched codes (`trend.codes`), plus hand-kept rows marked `hand:` from `trend-seed.json`. For "is the fix holding?" in one call. Nothing is sent |
 | `ediabas_fault_history` | one fault code's (or one module's) timeline across the stored car sessions and the hand-kept seed: in memory with frequency and dash miles, or not in memory at that read; a session where the module was not read is no row. Nothing is sent to the car |
-| `ediabas_module_check` | the owner's expected modules against the ones that answered, with the vehicle order's option codes (`fa.trc` in the VM, or the copy `vehicleOrder.file` names on the Mac): missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
+| `ediabas_module_check` | the owner's expected modules against the ones that answered, with the vehicle order's option codes (`fa.trc` in the VM, the order last read from the car when `vehicleOrder.ecu` is set, or the copy `vehicleOrder.file` names on the Mac): missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
 | `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
 **Native backend.** If the session offers `bridge_health`, the bridge runs
@@ -79,9 +79,25 @@ file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read t
 through the engine, and `ediabas_find_jobs` searches arguments and results there too (an engine
 from before that says `results not searched`: the user runs `dev/update-mac.sh` and
 restarts Claude with Cmd+Q).
-`ediabas_module_check` has no `fa.trc` in the VM, so the vehicle order comes from the copy `vehicleOrder.file`
-names in `config.local.json`; its line says it is a copy, which does not change when the car is recoded.
-Without it only `always` modules are expected.
+`ediabas_module_check` has no `fa.trc` in the VM, so the vehicle order comes from the order last read from
+the car when `vehicleOrder.ecu` is set in `config.local.json` (`Vehicle order read from the car (CAS C_FA_LESEN) <time>`),
+else from the copy `vehicleOrder.file` names (its line says it is a copy, which does not change when the car is
+recoded). Without either only `always` modules are expected. With `vehicleOrder.ecu` set and no order read yet,
+read it once with the ignition on (`ediabas_job` on that module, `C_FA_LESEN`, in the same session as other
+reads) or start a sweep or census, whose fresh run reads it first. A `Vehicle order not stored: …` or
+`Vehicle order not refreshed: …` line is told to the user as it is: do not retry the read or the decoder
+(`FA` `FA_STREAM2STRUCT` runs on the Mac's engine, never call it yourself), and the earlier order, if any, is kept.
+A decoder failure that latches or ends a run for good (`frame_refused`, `ediabas_request_lost`, `job_timeout`,
+`cable_in_use`, …) is not such a line: the call fails with that error (`The vehicle order decoder (FA
+FA_STREAM2STRUCT) … failed: …`; in a sweep or census `The sweep did not start: …`), and is handled as any
+error with that code (a latch ends the session; tell the user).
+`Vehicle order not read from the car: <reason>.` (the car session at 10 min, or the call's time budget)
+comes only with the `Stopped:` line that follows it: the call sent nothing, started no run and gives no
+vehicle order line. Tell the user both lines as they are; do not send the order read yourself with
+`ediabas_job`, and for the run follow the `Stopped:` line's advice (`call ediabas_sweep again` after the
+time budget, which then reads the order first; ignition off after the car session limit). `Vehicle order
+already read from the car in this car session (…): not read again.` means the order read earlier in
+this session is used.
 
 **Where the `vm_*` tools come from.** On the VM backend the bridge offers them. On the native
 backend the bridge has none, and a second server, `bimmer-vm-watch` (`vm-watch/` in the repo),
@@ -206,9 +222,11 @@ beside an ident is the owner's sticker number, a different numbering scheme: nev
 
 **The vehicle order (`optionChecks` in `ediabas_module_check`).** `in the vehicle order` /
 `not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA,
-or from the copy of it that `vehicleOrder.file` names (the line then says `copied fa.trc`). A copy
-does not change when the car is recoded, so after a recode it can be stale: say so, and ask the
-owner to copy `fa.trc` again.
+from the order last read from the car (with `vehicleOrder.ecu`; the line says `read from the car` and
+when: the module's stream as EDIABAS returns it, decoded by BMW's own job), or from the copy of `fa.trc`
+that `vehicleOrder.file` names (the line then says `copied fa.trc`). A copy does not change when the
+car is recoded, so after a recode it can be stale: say so, and ask the owner to copy `fa.trc` again
+(or, with `vehicleOrder.ecu`, read the order from the car again).
 "Not in the vehicle order" means **not ordered**, not "not fitted": a part fitted later, or by
 a dealer, is not in it. The bridge never maps an option code to a meaning; the label is the
 owner's. On the E61 `$322` is Comfort Access; no code in `fa.trc` was found for the load cover

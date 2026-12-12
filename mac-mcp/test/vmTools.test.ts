@@ -184,9 +184,9 @@ describe("vm_health", () => {
     const r = await call("vm_health");
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain("Agent features: ediabas, capture, logs");
-    expect(r.text).toMatch(/Job policy: agent version 7; Mac version 7 \(sha256 [0-9a-f]{12}\)\./);
+    expect(r.text).toMatch(/Job policy: agent version 8; Mac version 8 \(sha256 [0-9a-f]{12}\)\./);
     expect(r.text).not.toMatch(/WARNING: the agent's job policy/);
-    expect(r.text).toMatch(/Job policy: .*\nPolicy revision: 2026-12-03 \(0\.14\.0\): /);
+    expect(r.text).toMatch(/Job policy: .*\nPolicy revision: 2026-12-12: /);
   });
 
   it("starts with this server's version from package.json and its start time", async () => {
@@ -202,7 +202,7 @@ describe("vm_health", () => {
     override("GET /health", () => ({ status: 200, body: healthBody({ policyVersion: 2, capabilities: ["ediabas"] }) }));
     const { call } = await connect();
     const r = await call("vm_health");
-    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 2\) differs from this Mac's \(version 7\)/);
+    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 2\) differs from this Mac's \(version 8\)/);
     expect(r.text).toMatch(/Update line/);
   });
 
@@ -210,7 +210,7 @@ describe("vm_health", () => {
     override("GET /health", () => ({ status: 200, body: healthBody({ policyVersion: 1, capabilities: ["ediabas"] }) }));
     const { call } = await connect();
     const r = await call("vm_health");
-    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 1\) differs from this Mac's \(version 7\)/);
+    expect(r.text).toMatch(/WARNING: the agent's job policy \(version 1\) differs from this Mac's \(version 8\)/);
     expect(r.text).toMatch(/Update line/);
   });
 
@@ -1162,7 +1162,8 @@ describe("ediabas_sweep", () => {
   it("refuses a changed list with invalid_arguments until restart: true", async () => {
     car();
     await mkdir(dataDir(), { recursive: true });
-    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false } };
+    // PE-R23: the stored sweep's order came from the same source (the VM's fa.trc), so its list is compared.
+    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false }, orderSource: "vm" };
     await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(stored));
     const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
@@ -1201,7 +1202,7 @@ describe("ediabas_sweep without fa.trc", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(/^No vehicle order \(fa\.trc in the VM could not be read \(file_not_found: [^\n]*\); vehicleOrder\.file is not set\): only "always" modules are expected\. Load the car in NCS Expert, then read again/);
+    expect(r.text).toMatch(/^No vehicle order \(fa\.trc in the VM could not be read \(file_not_found: [^\n]*\); vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\): only "always" modules are expected\. Load the car in NCS Expert, then read again/);
     expect(fsLesen()).toEqual(["CAS"]);
     expect(r.text).toContain("Swept 1 of 1 (0 left).");
   });

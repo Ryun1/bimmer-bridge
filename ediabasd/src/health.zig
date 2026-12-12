@@ -438,7 +438,7 @@ test "health: the policy's version and the SHA-256 of policy/policy.json" {
     const f = try Fixture.init();
     defer f.deinit();
     const h = try f.report(null);
-    try testing.expectEqual(@as(i64, 7), (try get(h, "policyVersion")).integer);
+    try testing.expectEqual(@as(i64, 8), (try get(h, "policyVersion")).integer);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(@embedFile("policy_json"), &digest, .{});
     const want = std.fmt.bytesToHex(digest, .lower);

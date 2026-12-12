@@ -20,6 +20,13 @@ pub const Verdict = struct { allowed: bool, rule: []const u8, screen: bool, ecu:
 
 const Lists = std.StringArrayHashMapUnmanaged([]const []const u8);
 
+/// One allow.byteArgs entry: `job` on `ecu` (both upper-case, on that restricted ECU's list) may
+/// take `args` of up to `max` code points, each a Windows-1252 byte from 0x01 to 0xFF.
+pub const ByteArg = struct { ecu: []const u8, job: []const u8, max: usize };
+
+/// The longest byte argument allow.byteArgs may give.
+const byte_args_max = 1024;
+
 pub const Policy = struct {
     load_error: ?[]const u8 = null,
     version: ?u32 = null,
@@ -37,6 +44,7 @@ pub const Policy = struct {
     deny_substrings: []const []const u8 = &.{},
     deny_tokens: []const []const u8 = &.{},
     deny_ecu_jobs: Lists = .empty,
+    byte_args: []const ByteArg = &.{},
 
     /// Loaded: no load error, and the rules set (a default-constructed Policy has neither).
     pub fn loaded(self: *const Policy) bool {
@@ -54,12 +62,16 @@ pub const Policy = struct {
         if (!name_pattern.matches(ecu_name)) return refuse("shape.ecu");
         const job_name = job orelse return refuse("shape.job");
         if (!name_pattern.matches(job_name)) return refuse("shape.job");
-        if (args) |s| if (!printableAscii(s, self.max_arg_length)) return refuse("shape.args");
-        if (results) |s| if (!printableAscii(s, self.max_arg_length)) return refuse("shape.results");
 
-        // 2. Upper-case.
+        // 2. Upper-case, here already: allow.byteArgs is looked up by the exact upper-cased
+        // (ECU, job) pair, and applies to `args` only.
         const e = try std.ascii.allocUpperString(arena, ecu_name);
         const j = try std.ascii.allocUpperString(arena, job_name);
+        if (args) |s| {
+            const ok = if (self.byteArgMax(e, j)) |max| win1252Bytes(s, max) else printableAscii(s, self.max_arg_length);
+            if (!ok) return refuse("shape.args");
+        }
+        if (results) |s| if (!printableAscii(s, self.max_arg_length)) return refuse("shape.results");
 
         // 3. Deny: substrings, then whole _-separated tokens, then deny.ecuJobs.
         for (self.deny_substrings) |s| {
@@ -94,6 +106,14 @@ pub const Policy = struct {
 
         // 7.
         return verdict(false, "default_deny", false, e, j);
+    }
+
+    /// The most code points allow.byteArgs gives `j` on `e` (both upper-case), else null.
+    fn byteArgMax(self: *const Policy, e: []const u8, j: []const u8) ?usize {
+        for (self.byte_args) |b| {
+            if (std.mem.eql(u8, b.ecu, e) and std.mem.eql(u8, b.job, j)) return b.max;
+        }
+        return null;
     }
 
     /// The rule that refuses `job` on `ecu` by ECU alone (deny.ecuJobs, then a restricted
@@ -135,6 +155,20 @@ fn printableAscii(s: []const u8, max_len: usize) bool {
     if (s.len > max_len) return false;
     for (s) |c| {
         if (c < 0x20 or c > 0x7E) return false;
+    }
+    return true;
+}
+
+/// Valid UTF-8 of at most `max_len` code points, each one Windows-1252 byte from 0x01 to 0xFF
+/// (U+0080 is not one: byte 0x80 decodes to U+20AC). The reference counts UTF-16 units, the
+/// same number for every code point this accepts.
+fn win1252Bytes(s: []const u8, max_len: usize) bool {
+    const view = std.unicode.Utf8View.init(s) catch return false;
+    var it = view.iterator();
+    var n: usize = 0;
+    while (it.nextCodepoint()) |cp| {
+        n += 1;
+        if (n > max_len or cp == 0 or win1252.encode(cp) == null) return false;
     }
     return true;
 }
@@ -220,6 +254,20 @@ const Revision = struct {
     }
 };
 
+/// allow.byteArgs as written: `{ ECU: { JOB: length } }`.
+const ByteArgsMap = std.json.ArrayHashMap(std.json.ArrayHashMap(Number));
+
+/// The optional allow.byteArgs: absent unless the key is there, and then it must be an object
+/// (null is refused, as the reference refuses it).
+const ByteArgsRaw = struct {
+    map: ?ByteArgsMap = null,
+
+    pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !ByteArgsRaw {
+        if (try source.peekNextTokenType() != .object_begin) return error.UnexpectedToken;
+        return .{ .map = try std.json.innerParse(ByteArgsMap, arena, source, options) };
+    }
+};
+
 /// Map keys come from std.json as string tokens only, so they need no wrapper.
 const Raw = struct {
     version: Number,
@@ -230,6 +278,7 @@ const Raw = struct {
         globalExact: TextList,
         patterns: TextList,
         restrictedEcus: std.json.ArrayHashMap(TextList),
+        byteArgs: ByteArgsRaw = .{},
     },
     deny: struct {
         substrings: TextList,
@@ -355,6 +404,7 @@ fn build(c: *Check, raw: Raw) BuildError!Policy {
     }
 
     const restricted = try listsByEcu(c, raw.allow.restrictedEcus.map, "allow.restrictedEcus");
+    const byte_args = try byteArgs(c, raw.allow.byteArgs.map, restricted);
     const deny_substrings = try upperArray(c, raw.deny.substrings.items, "deny.substrings");
     const deny_tokens = try upperArray(c, raw.deny.tokens.items, "deny.tokens");
     const deny_ecu_jobs = try listsByEcu(c, raw.deny.ecuJobs.map, "deny.ecuJobs");
@@ -385,7 +435,34 @@ fn build(c: *Check, raw: Raw) BuildError!Policy {
         .deny_substrings = deny_substrings,
         .deny_tokens = deny_tokens,
         .deny_ecu_jobs = deny_ecu_jobs,
+        .byte_args = byte_args,
     };
+}
+
+/// allow.byteArgs: every ECU a key of allow.restrictedEcus with at least one job, every job on
+/// that ECU's list, every name upper-case, every length a plain integer from 1 to 1024.
+fn byteArgs(c: *Check, raw: ?ByteArgsMap, restricted: Lists) BuildError![]const ByteArg {
+    const outer = raw orelse return &.{};
+    var list: std.ArrayList(ByteArg) = .empty;
+    var it = outer.map.iterator();
+    while (it.next()) |kv| {
+        const ecu = kv.key_ptr.*;
+        try requireUpper(c, ecu, "allow.byteArgs key");
+        const allowed = restricted.get(ecu) orelse return c.fail("allow.byteArgs names '{s}', which is not a key of allow.restrictedEcus", .{ecu});
+        const jobs = kv.value_ptr.map;
+        if (jobs.count() == 0) return c.fail("allow.byteArgs.{s} must name at least one job", .{ecu});
+        const job_where = try std.fmt.allocPrint(c.arena, "allow.byteArgs.{s} key", .{ecu});
+        var jt = jobs.iterator();
+        while (jt.next()) |jv| {
+            const job = jv.key_ptr.*;
+            try requireUpper(c, job, job_where);
+            if (!contains(allowed, job)) return c.fail("allow.byteArgs.{s} names '{s}', which is not in allow.restrictedEcus.{s}", .{ ecu, job, ecu });
+            const max = jv.value_ptr.int() orelse 0;
+            if (max < 1 or max > byte_args_max) return c.fail("allow.byteArgs.{s}.{s} must be an integer from 1 to {d}", .{ ecu, job, byte_args_max });
+            try list.append(c.arena, .{ .ecu = ecu, .job = job, .max = @intCast(max) });
+        }
+    }
+    return list.toOwnedSlice(c.arena);
 }
 
 fn compile(c: *Check, text: []const u8, where: []const u8) BuildError!pattern.Pattern {
@@ -489,7 +566,7 @@ test "every case in policy/policy-cases.json" {
         note: ?[]const u8 = null,
     };
     const file = try std.json.parseFromSliceLeaky(struct { comment: []const u8, cases: []const Case }, a, @embedFile("policy_cases"), .{});
-    try testing.expectEqual(@as(usize, 373), file.cases.len);
+    try testing.expectEqual(@as(usize, 386), file.cases.len);
     const p = try embedded(a);
     try testing.expect(p.loaded());
     var failed: usize = 0;
@@ -511,7 +588,7 @@ test "every case in policy/policy-parse-cases.json" {
     const a = arena.allocator();
     const Case = struct { name: []const u8, valid: bool, text: []const u8 };
     const file = try std.json.parseFromSliceLeaky(struct { comment: []const u8, cases: []const Case }, a, @embedFile("policy_parse_cases"), .{});
-    try testing.expectEqual(@as(usize, 89), file.cases.len);
+    try testing.expectEqual(@as(usize, 114), file.cases.len);
     var failed: usize = 0;
     for (file.cases) |c| {
         const p = try parse(a, c.text);
@@ -528,8 +605,8 @@ test "the built-in policy" {
     defer arena.deinit();
     const p = try embedded(arena.allocator());
     try testing.expect(p.loaded());
-    try testing.expectEqual(@as(?u32, 7), p.version);
-    try testing.expect(std.mem.startsWith(u8, p.revision.?, "2026-12-03"));
+    try testing.expectEqual(@as(?u32, 8), p.version);
+    try testing.expect(std.mem.startsWith(u8, p.revision.?, "2026-12-12: "));
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(@embedFile("policy_json"), &digest, .{});
     try testing.expectEqualStrings(&std.fmt.bytesToHex(digest, .lower), &p.sha256.?);
@@ -713,4 +790,81 @@ test "ecuRule judges a group's variant by deny.ecuJobs and the restricted ECUs" 
     // An unloaded policy.
     const q: Policy = .{};
     try testing.expectEqualStrings(rule_unavailable, (try q.ecuRule(a, "NVE_65", "IDENT")).?);
+}
+
+test "allow.byteArgs: the decoder takes up to 400 characters, counted by code point" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try embedded(a);
+    try testing.expectEqualStrings("allow.ecu", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "A" ** 400, null)).rule);
+    // 400 code points, 800 bytes of UTF-8.
+    try testing.expectEqualStrings("allow.ecu", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "\u{ff}" ** 400, null)).rule);
+    try testing.expectEqualStrings("allow.ecu", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "", null)).rule);
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "A" ** 401, null)).rule);
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "\u{ff}" ** 401, null)).rule);
+}
+
+test "allow.byteArgs: invalid UTF-8 is shape.args" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try embedded(a);
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "1;\xff", null)).rule);
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "1;\xc3", null)).rule);
+    // An encoded surrogate (U+D800) is not valid UTF-8.
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "\xed\xa0\x80", null)).rule);
+}
+
+test "allow.byteArgs: the characters are exactly what Windows-1252 decodes bytes 0x01-0xFF to" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try embedded(a);
+    // win1252.zig's table is tied to policy/win1252-cases.json by its own test.
+    var decoded = [_]bool{false} ** 0x10000;
+    for (1..256) |b| decoded[win1252.decodeByte(@intCast(b))] = true;
+    var count: usize = 0;
+    for (decoded) |d| count += @intFromBool(d);
+    try testing.expectEqual(@as(usize, 255), count);
+    var wrong: usize = 0;
+    var cp: u21 = 0;
+    while (cp <= 0xFFFF) : (cp += 1) {
+        if (cp >= 0xD800 and cp <= 0xDFFF) continue; // not encodable as UTF-8
+        var buf: [4]u8 = undefined;
+        const n = try std.unicode.utf8Encode(cp, &buf);
+        const v = try p.evaluate(a, "FA", "FA_STREAM2STRUCT", buf[0..n], null);
+        if (v.allowed != decoded[cp]) {
+            wrong += 1;
+            std.debug.print("U+{X:0>4}: allowed {}\n", .{ cp, v.allowed });
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", "\u{1F600}", null)).rule);
+}
+
+test "allow.byteArgs: no other job, and no result filter, takes bytes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try embedded(a);
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "FA", "INFO", "A" ** 201, null)).rule);
+    try testing.expectEqualStrings("shape.results", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", null, "A" ** 201)).rule);
+    try testing.expectEqualStrings("shape.results", (try p.evaluate(a, "FA", "FA_STREAM2STRUCT", null, "\u{e4}")).rule);
+    try testing.expectEqualStrings("shape.args", (try p.evaluate(a, "CAS", "C_FA_LESEN", "\u{20ac}", null)).rule);
+}
+
+test "allow.byteArgs naming a job outside its ECU's restricted list does not load" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ok = try parse(a, try variant(a, "\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}}", "\"restrictedEcus\":{\"TMODE\":[\"INFO\"]},\"byteArgs\":{\"TMODE\":{\"INFO\":4}}}"));
+    try testing.expect(ok.loaded());
+    try testing.expectEqualStrings("allow.ecu", (try ok.evaluate(a, "TMODE", "INFO", "\u{ff}", null)).rule);
+    const p = try parse(a, try variant(a, "\"restrictedEcus\":{\"TMODE\":[\"INFO\"]}}", "\"restrictedEcus\":{\"TMODE\":[\"INFO\"]},\"byteArgs\":{\"TMODE\":{\"FA_STREAM_FOR_ECU\":4}}}"));
+    try testing.expect(!p.loaded());
+    try testing.expect(std.mem.indexOf(u8, p.load_error.?, "FA_STREAM_FOR_ECU") != null);
+    // A file without allow.byteArgs (version 7 and before) gives no job bytes.
+    const q = try parse(a, minimal);
+    try testing.expectEqualStrings("shape.args", (try q.evaluate(a, "TMODE", "INFO", "\u{ff}", null)).rule);
 }

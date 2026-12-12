@@ -45,8 +45,10 @@ interface Setup {
   trendCodes?: { ecu: string; code: string; info?: boolean; label: string }[];
   moduleLabels?: Record<string, string>;
   optionChecks?: { code: string; label: string }[];
-  /** config.local.json vehicleOrder.file: on native, the only source of the vehicle order. */
+  /** config.local.json vehicleOrder.file: on native, the copied fa.trc (after the order read from the car). */
   vehicleOrderFile?: string;
+  /** config.local.json vehicleOrder.ecu: the module the vehicle order is read from (C_FA_LESEN). */
+  vehicleOrderEcu?: string;
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -56,7 +58,7 @@ async function connect(s: Setup = {}) {
   // The native backend, the default, on the stub engine: no agent URL, no token.
   const env = { EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks, vehicleOrder: s.vehicleOrderFile ? { file: s.vehicleOrderFile } : loaded.vehicleOrder };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks, vehicleOrder: s.vehicleOrderFile || s.vehicleOrderEcu ? { ...(s.vehicleOrderFile ? { file: s.vehicleOrderFile } : {}), ...(s.vehicleOrderEcu ? { ecu: s.vehicleOrderEcu } : {}) } : loaded.vehicleOrder };
   const logs: string[] = [];
   const execFile = vi.fn<ExecFileFn>(async (file) => {
     throw new Error(`unexpected command ${file}`);
@@ -1957,6 +1959,36 @@ describe("ediabas_watch", () => {
   });
 });
 
+/** Made up (no real car's order): a "stream" is any text with characters above 0x7F; the decoded text is in the decoder's field order. */
+const ORDER_STREAM = "A\u0081b\u00ff";
+const ORDER_DECODED = "E99_#0101*ZZ11%0B00&AAAA$1AA$2BB";
+/** Answers for a car whose CAS holds ORDER_STREAM and the offline decoder FA: `read` overrides C_FA_LESEN's answer, `decode` the decoder's, `onJob` runs on every job. */
+function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; onJob?: (b: { ecu: string; job: string }) => void; describeFile?: Responder } = {}): void {
+  agent.setResponders({
+    "POST /ediabas/job": (r) => {
+      const b = r.body as { ecu: string; job: string };
+      o.onJob?.(b);
+      if (b.job === "C_FA_LESEN") return o.read?.() ?? { status: 200, body: jobResult(b.ecu, b.job, [{ FAHRZEUGAUFTRAG: ORDER_STREAM, SPEICHER_STATUS: "BELEGT", JOB_STATUS: "OKAY" }]) };
+      if (b.ecu === "FA") return o.decode?.() ?? { status: 200, body: jobResult("FA", b.job, [{ JOB_STATUS: "OKAY", STANDARD_FA: ORDER_DECODED }]) };
+      if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+    },
+    ...(o.describeFile ? { "GET /ediabas/describe-file": o.describeFile } : {}),
+  });
+}
+/** A describe-file answer whose code for `ecu:job` sends $31 30 (the telegram gate refuses it); every other job reads. */
+const latchingFile =
+  (latching: string): Responder =>
+  (r) => {
+    const ecu = (r.query.get("ecu") ?? "").toUpperCase();
+    const job = (r.query.get("job") ?? "").toUpperCase();
+    const code = `${ecu}:${job}` === latching ? sendingCode([0x84, 0x12, 0xf1, 0x31, 0x30, 0x00, 0x10]) : sendingCode([0x83, 0x12, 0xf1, 0x22, 0xf1, 0x90]);
+    const body = { ecu, variant: ecu, file: `${ecu}.prg`, source: "file", job, comment: "Synthetic", descriptionHash: null, verdict: { allowed: true, rule: "allow.global", review: "not_required" }, arguments: [], results: [], code, durationMs: 4 };
+    return { status: 200, body };
+  };
+/** An order stored by an earlier read from the car (made up). */
+const EARLIER_ORDER = { version: 1, ecu: "CAS", readAt: "2026-11-30T08:00:00.000Z", order: { chassis: "E98", options: ["1AA"], eWords: [], hWords: [], unparsed: [] } };
+
 describe("ediabas_sweep", () => {
   const dataDir = () => join(dir, "data");
   const withDir = () => ({ EDIABAS_DATA_DIR: dataDir() });
@@ -2132,7 +2164,8 @@ describe("ediabas_sweep", () => {
   it("refuses a changed list with invalid_arguments until restart: true", async () => {
     car();
     await mkdir(dataDir(), { recursive: true });
-    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false } };
+    // PE-R23: the stored sweep's order came from the same source (the copied fa.trc), so its list is compared.
+    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false }, orderSource: "file" };
     await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(stored));
     const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
@@ -2142,6 +2175,397 @@ describe("ediabas_sweep", () => {
     expect(jobPosts()).toHaveLength(1);
     const again = await call("ediabas_sweep", { restart: true });
     expect(again.text).toContain("Swept 2 of 2 (0 left).");
+  });
+
+  // PE-R23: a resumed sweep whose order now comes from another source keeps its own list and says so.
+  it("a resumed sweep whose order now comes from another source keeps its own list and names both", async () => {
+    car();
+    await mkdir(dataDir(), { recursive: true });
+    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false }, orderSource: "file" };
+    await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(stored));
+    await writeFile(join(dataDir(), "vehicle-order.json"), JSON.stringify({ ...EARLIER_ORDER, order: { ...EARLIER_ORDER.order, options: ["672"] } }));
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderEcu: "CAS" });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("the vehicle order's source changed since the sweep started (then: the copied fa.trc; now: the order read from the car); the sweep's own list is used");
+    // Resumed: no order read, and only the stored list's module.
+    expect(jobPosts().slice(1).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
+    expect(r.text).toContain("Swept 1 of 1 (0 left).");
+  });
+
+  describe("a fresh sweep reads the vehicle order from the car first (vehicleOrder.ecu)", () => {
+    const orderModules: ExpectedModules = { always: ["CAS"], byOption: { "1AA": ["CDC_E65"] } };
+    const posts = () => jobPosts().map((p) => `${p.ecu} ${p.job}`);
+    const sweepList = async () => (JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { list: { ecu: string }[] }).list.map((m) => m.ecu);
+    const storeEarlier = async () => {
+      await mkdir(dataDir(), { recursive: true });
+      await writeFile(join(dataDir(), "vehicle-order.json"), JSON.stringify(EARLIER_ORDER));
+    };
+
+    it("a fresh sweep reads the vehicle order first and expects its option modules", async () => {
+      orderCar();
+      const { call, logs } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(jobPosts().slice(1).map((p) => `${p.ecu} ${p.job} ${p.timeoutSeconds}`)).toEqual([
+        "CAS C_FA_LESEN 10",
+        "FA FA_STREAM2STRUCT 10",
+        "N62_TUE STATUS_IBS_MESSWERTE 10",
+        "CAS FS_LESEN 10",
+        "CDC_E65 FS_LESEN 10",
+      ]);
+      expect((jobPosts()[2] as { args?: string }).args).toBe(`1;${ORDER_STREAM}`);
+      expect(await sweepList()).toEqual(["CAS", "CDC_E65"]);
+      expect(JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")).orderSource).toBe("car");
+      expect(r.text).toMatch(/^Vehicle order stored: E99, type ZZ11, 2 option codes\.\nVehicle order read from the car \(CAS C_FA_LESEN\) [^\n]*: E99, type ZZ11, 2 option codes \(1 mapped\)\./);
+      expect(r.text).toContain("Swept 2 of 2 (0 left).");
+      expect(r.text).toContain("Expected and answering (2): CAS (always), CDC_E65 ($1AA)");
+      // The order read is a car read: kept in the session; the decoder is not.
+      const files = await readdir(join(dataDir(), "sessions"));
+      const snap = JSON.parse(await readFile(join(dataDir(), "sessions", files[0]!), "utf8")) as { reads: Record<string, unknown> };
+      expect(Object.keys(snap.reads).sort()).toEqual(["CAS:C_FA_LESEN", "CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
+      // PE-R19: nothing the sweep prints or logs carries the stream.
+      expect(r.text).not.toContain(ORDER_STREAM);
+      expect(logs.join("\n")).not.toContain(ORDER_STREAM);
+    });
+
+    it("a resumed sweep does not read it again", async () => {
+      let t = NOW;
+      // Each job takes 6 s: the first call (budget 30) reads the order, the voltage and CAS, then stops.
+      orderCar({ onJob: () => void (t += 6000) });
+      const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const first = await call("ediabas_sweep", { budgetSeconds: 30 });
+      expect(first.isError).toBeFalsy();
+      expect(first.text).toContain("Stopped: time budget");
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
+      const before = jobPosts().length;
+      const second = await call("ediabas_sweep", { budgetSeconds: 30 });
+      expect(second.isError).toBeFalsy();
+      expect(posts().slice(before)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CDC_E65 FS_LESEN"]);
+      expect(second.text).toContain("Swept 2 of 2 (0 left).");
+      expect(second.text).not.toContain("Vehicle order stored");
+      expect(posts().filter((p) => p === "CAS C_FA_LESEN")).toHaveLength(1);
+    });
+
+    it("a failed order read is a note, and the sweep goes on with the stored order", async () => {
+      orderCar({ read: () => agentErr(502, "ediabas_error", "synthetic failure") });
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not refreshed: \[ediabas_error\] [^\n]*\(CAS C_FA_LESEN\)\.\n/);
+      expect(r.text).toContain("Vehicle order read from the car (CAS C_FA_LESEN) ");
+      expect(r.text).toContain(": E98, 1 option codes (1 mapped).");
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+      expect(await sweepList()).toEqual(["CAS", "CDC_E65"]);
+    });
+
+    it("an order read that holds no order is a note; nothing is decoded and the earlier order is kept", async () => {
+      orderCar({ read: () => ({ status: 200, body: jobResult("CAS", "C_FA_LESEN", [{ SPEICHER_STATUS: "UNBELEGT", JOB_STATUS: "OKAY" }]) }) });
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not refreshed: CAS holds no vehicle order \(SPEICHER_STATUS UNBELEGT\)\. The earlier one is kept\.\n/);
+      expect(posts()).not.toContain("FA FA_STREAM2STRUCT");
+      expect(await sweepList()).toEqual(["CAS", "CDC_E65"]);
+    });
+
+    it("an order read the job policy refuses is a note; nothing is sent for it", async () => {
+      orderCar();
+      // E60 is a restricted ECU: C_FA_LESEN is not one of its jobs.
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "E60" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not refreshed: \[job_not_allowed\] E60 C_FA_LESEN is not allowed by the job policy \(rule [^)]+\)\.\n/);
+      expect(posts().slice(1)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
+    });
+
+    it("a would-latch order read sends nothing and is a note; the sweep goes on", async () => {
+      orderCar({ describeFile: latchingFile("CAS:C_FA_LESEN") });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not refreshed: \[job_would_latch\] not sent: CAS C_FA_LESEN sends \$31 30 [^\n]*[^.]\.\n/);
+      expect(posts().slice(1)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
+    });
+
+    it.each([
+      ["frame_refused", agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false })],
+      ["cable_in_use", agentErr(409, "cable_in_use", "INPA holds the cable.")],
+      ["ediabas_request_lost", agentErr(502, "ediabas_request_lost", "synthetic loss")],
+    ])("a latch or final failure (%s) on the order read stops the sweep: an error, nothing more sent", async (code, reply) => {
+      orderCar({ read: () => reply });
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBe(true);
+      expect(r.text.startsWith(`[${code}] `)).toBe(true);
+      expect(r.text).toContain("The sweep did not start: the vehicle order read (CAS C_FA_LESEN) failed");
+      expect(r.text).not.toContain("Vehicle order not refreshed");
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN"]);
+      // PE-R28: the run is stopped for good, as after a final failure of the first voltage read.
+      const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { stopped: { final: boolean; reason: string } };
+      expect(state.stopped.final).toBe(true);
+      expect(state.stopped.reason).toMatch(new RegExp(`^\\[${code}\\] .*\\(the vehicle order read, CAS C_FA_LESEN\\)$`));
+    });
+
+    // PE-R28: a final failure of the order read stops the run for good: a plain call sends nothing; restart: true reads again.
+    it.each([
+      ["job_timeout", "job_timeout", agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 })],
+      // An engine answer the Mac cannot read as a result (the engine itself still runs): the Mac is not latched.
+      ["ediabas_request_lost answered by a running engine (Mac not latched)", "ediabas_request_lost", agentErr(502, "ediabas_request_lost", "synthetic loss")],
+    ])("after a final failure (%s) of the order read, a plain call sends nothing and is refused as final", async (_name, code, reply) => {
+      let fail = true;
+      orderCar({ read: () => (fail ? reply : null) });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const first = await call("ediabas_sweep");
+      expect(first.isError).toBe(true);
+      expect(first.text.startsWith(`[${code}] The sweep did not start: the vehicle order read (CAS C_FA_LESEN) failed`)).toBe(true);
+      const before = agent.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs").length;
+      const second = await call("ediabas_sweep");
+      expect(second.isError).toBe(true);
+      expect(second.text).toMatch(new RegExp(`^\\[invalid_arguments\\] The last sweep stopped for good at .*?: \\[${code}\\] .*\\(the vehicle order read, CAS C_FA_LESEN\\); call ediabas_sweep with restart: true once the cause is dealt with\\. Nothing was sent\\.`, "s"));
+      expect(agent.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs")).toHaveLength(before);
+      fail = false;
+      const third = await call("ediabas_sweep", { restart: true });
+      expect(third.isError).toBeFalsy();
+      // The IDENT and the failed read, then the restarted run, which reads the order again.
+      expect(posts().slice(2)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+      expect(third.text).toContain("Swept 2 of 2 (0 left).");
+    });
+
+    // Minor 5: the real path of a lost order read: the engine child exits after reading it, so the Mac latches.
+    it("an engine that exits on the order read: the call is ediabas_request_lost, the run final, and restart: true is refused by the latch", async () => {
+      orderCar();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      agent.failNext("exit");
+      const first = await call("ediabas_sweep");
+      expect(first.isError).toBe(true);
+      expect(first.text.startsWith("[ediabas_request_lost] The sweep did not start: the vehicle order read (CAS C_FA_LESEN) failed")).toBe(true);
+      const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { stopped: { final: boolean } };
+      expect(state.stopped.final).toBe(true);
+      const sent = () => agent.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs").length;
+      const before = sent();
+      const second = await call("ediabas_sweep");
+      expect(second.text).toMatch(/^\[invalid_arguments\] The last sweep stopped for good/);
+      const third = await call("ediabas_sweep", { restart: true });
+      expect(third.isError).toBe(true);
+      expect(third.text).toMatch(/^\[frame_refused\]/);
+      expect(sent()).toBe(before);
+    });
+
+    // PE-R32 SAFETY: a final-class failure of the decoder (a job that sends nothing) ends the call as the read's does.
+    it("an ediabas_request_lost from the decoder stops the sweep for good: an error, and a plain call sends nothing", async () => {
+      let fail = true;
+      orderCar({ decode: () => (fail ? agentErr(502, "ediabas_request_lost", "synthetic loss") : null) });
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const first = await call("ediabas_sweep");
+      expect(first.isError).toBe(true);
+      expect(first.text.startsWith("[ediabas_request_lost] The sweep did not start: the vehicle order decoder (FA FA_STREAM2STRUCT), run after the vehicle order read (CAS C_FA_LESEN), failed")).toBe(true);
+      expect(first.text).not.toContain("Vehicle order not refreshed");
+      expect(first.text).not.toContain(ORDER_STREAM);
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+      const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { stopped: { final: boolean; reason: string } };
+      expect(state.stopped.final).toBe(true);
+      expect(state.stopped.reason).toMatch(/^\[ediabas_request_lost\] .*\(the vehicle order decoder, FA FA_STREAM2STRUCT\)$/);
+      // Nothing is stored: the earlier order is kept.
+      expect(JSON.parse(await readFile(join(dataDir(), "vehicle-order.json"), "utf8"))).toEqual(EARLIER_ORDER);
+      const before = posts().length;
+      const second = await call("ediabas_sweep");
+      expect(second.isError).toBe(true);
+      expect(second.text).toMatch(/^\[invalid_arguments\] The last sweep stopped for good at .*?: \[ediabas_request_lost\] .*\(the vehicle order decoder, FA FA_STREAM2STRUCT\); call ediabas_sweep with restart: true once the cause is dealt with\. Nothing was sent\./s);
+      expect(posts()).toHaveLength(before);
+      fail = false;
+      const third = await call("ediabas_sweep", { restart: true });
+      expect(third.isError).toBeFalsy();
+      expect(posts().slice(before)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+    });
+
+    it("a decoder failure that is not final is still the note, and the sweep goes on", async () => {
+      orderCar({ decode: () => agentErr(502, "ediabas_error", "synthetic decoder failure") });
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not refreshed: the decoder FA FA_STREAM2STRUCT did not run \(\[ediabas_error\] [^\n]*\)\. The earlier one is kept\.\n/);
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+      expect(r.text).toContain("Swept 2 of 2 (0 left).");
+    });
+
+    // PE-R29: the order read is held to the run's session limit and budget, as the module loop's jobs are.
+    it("a car session at its limit: the order read is not sent, and the sweep stops as it does today", async () => {
+      let t = NOW;
+      orderCar();
+      const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      // Reads 4 min apart keep the session open; at 9 min 55 s a 10 s job would take it past 10 min.
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      t += 4 * 60_000;
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      t += 4 * 60_000;
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      t += 115_000;
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(posts()).toEqual(["NVE_65 IDENT", "NVE_65 IDENT", "NVE_65 IDENT"]);
+      expect(r.text).toMatch(/^Vehicle order not read from the car: car session at 10 min\.\n/);
+      expect(r.text).toContain("Stopped: car session at 10 min");
+      // PE-R30: the call ends before the run is made: no state, so the next call is a fresh run.
+      await expect(readFile(join(dataDir(), "sweep.json"), "utf8")).rejects.toThrow();
+    });
+
+    it("a call whose budget is spent before the order read sends nothing", async () => {
+      let t = NOW;
+      let slowHealth = false;
+      orderCar();
+      agent.beforeAnswer((q) => {
+        if (slowHealth && q.path === "/health") t += 20_000;
+      });
+      const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      slowHealth = true;
+      const r = await call("ediabas_sweep", { budgetSeconds: 25 });
+      expect(r.isError).toBeFalsy();
+      expect(posts()).toEqual(["NVE_65 IDENT"]);
+      expect(r.text).toMatch(/^Vehicle order not read from the car: time budget\.\nStopped: time budget — call ediabas_sweep again\./);
+      // PE-R30: no state is saved, so the next call is still a fresh run, and it reads the order first.
+      await expect(readFile(join(dataDir(), "sweep.json"), "utf8")).rejects.toThrow();
+      slowHealth = false;
+      const again = await call("ediabas_sweep", { budgetSeconds: 25 });
+      expect(again.isError).toBeFalsy();
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+      expect(again.text).toContain("Swept 2 of 2 (0 left).");
+    });
+
+    // Minor 1a/1b: a first-gate refusal after the order read went out says so, and keeps the order lines.
+    it("a first voltage gate that refuses after the order read says only the order read was sent, and keeps its lines", async () => {
+      orderCar({ describeFile: latchingFile("N62_TUE:STATUS_IBS_MESSWERTE") });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^\[job_would_latch\] The sweep did not start: the battery voltage read \(N62_TUE STATUS_IBS_MESSWERTE\) would latch the telegram gate: [^\n]*\. Only the vehicle order read \(CAS C_FA_LESEN\) was sent\./);
+      expect(r.text).not.toContain("Nothing was sent.");
+      expect(r.text).toContain("Vehicle order stored: E99, type ZZ11, 2 option codes.");
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+      // PE-R31: the next call in the same session uses the order read in it: no second C_FA_LESEN.
+      const again = await call("ediabas_sweep");
+      expect(again.isError).toBe(true);
+      expect(again.text).toMatch(/^\[job_would_latch\] The sweep did not start: [^\n]*\. Nothing was sent\./);
+      expect(again.text).toContain("Vehicle order already read from the car in this car session");
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+    });
+
+    // PE-R31: no repeat of the order read within one car session.
+    it("an ediabas_job order read, then a fresh sweep in the same session: no second C_FA_LESEN", async () => {
+      orderCar();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      const read = await call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+      expect(read.text).toContain("Vehicle order stored: E99, type ZZ11, 2 option codes.");
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(posts()).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+      expect(r.text).toMatch(/^Vehicle order already read from the car in this car session \(CAS C_FA_LESEN, [^)]*\): not read again\.\nVehicle order read from the car \(CAS C_FA_LESEN\) /);
+      expect(await sweepList()).toEqual(["CAS", "CDC_E65"]);
+    });
+
+    it("an order stored before this car session is read again", async () => {
+      orderCar();
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(posts().slice(1, 3)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+      expect(r.text).toMatch(/^Vehicle order stored: E99, type ZZ11, 2 option codes\./);
+    });
+
+    // Minor 6: a final stop that cannot be saved is logged (path only, no stream, no arguments).
+    it("a final stop after the order read that cannot be saved is logged", async () => {
+      orderCar({ read: () => agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) });
+      // sweep.json is a folder: it cannot be read (no stored run) or written.
+      await mkdir(join(dataDir(), "sweep.json"), { recursive: true });
+      const { call, logs } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.text.startsWith("[job_timeout] The sweep did not start")).toBe(true);
+      expect(logs).toContain(`warning: the sweep's final stop after the vehicle order read could not be saved to ${join(dataDir(), "sweep.json")}; the next call may send the order read again.`);
+      expect(logs.join("\n")).not.toContain(ORDER_STREAM);
+    });
+
+    // Pins readOrderFirst's car.startedAt() guard: without it the loop's check() would skip the read
+    // with "Vehicle order not read from the car: no car session …" and end the call (PE-R30), not
+    // reach the module loop's refusal below. Both guards send nothing (defence in depth).
+    it("no car session: no C_FA_LESEN sent (the car-session guard)", async () => {
+      orderCar();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^\[invalid_arguments\] The sweep starts only during a car session/);
+      expect(r.text).not.toContain("Vehicle order");
+      expect(jobPosts()).toHaveLength(0);
+    });
+
+    it("a configuration refusal comes before the order read: nothing is sent", async () => {
+      orderCar();
+      const { call } = await connect({ now: () => NOW, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.text).toMatch(/^\[config_error\] battery\.sweepStopBelowVolts/);
+      expect(posts()).toEqual(["NVE_65 IDENT"]);
+    });
+
+    it("a final stop is refused before the order read: nothing is sent", async () => {
+      orderCar();
+      await mkdir(dataDir(), { recursive: true });
+      const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: new Date(NOW - 60_000).toISOString(), reason: "[job_timeout] timed out (CAS FS_LESEN)", final: true } };
+      await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(stored));
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.text).toMatch(/^\[invalid_arguments\] The last sweep stopped for good at .*Nothing was sent\./s);
+      expect(posts()).toEqual(["NVE_65 IDENT"]);
+    });
+
+    it("a latched bridge refuses before the order read: nothing is sent", async () => {
+      orderCar();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      await mkdir(join(dir, "state"), { recursive: true });
+      await writeFile(join(dir, "state", "latch.json"), JSON.stringify({ at: "2026-12-02T09:59:00Z", ecu: "CAS", job: "X", what: "gate", reason: "frame_refused", concept: null, frame: "", frameLength: 0 }));
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^\[frame_refused\]/);
+      // Refused by the health check before the read, not by the read itself (which would also be frame_refused).
+      expect(r.text).not.toContain("did not start: the vehicle order read");
+      await expect(readFile(join(dataDir(), "sweep.json"), "utf8")).rejects.toThrow();
+      expect(posts()).toEqual(["NVE_65 IDENT"]);
+    });
+
+    it("without vehicleOrder.ecu a sweep sends no C_FA_LESEN", async () => {
+      orderCar();
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(posts().slice(1)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
+      // PE-R24: the stored order is not used without the key either.
+      expect(r.text).toMatch(/^No vehicle order \(there is no VM to read fa\.trc from; vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\)/);
+    });
   });
 });
 
@@ -2182,7 +2606,7 @@ describe("ediabas_sweep without fa.trc", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(/^No vehicle order \(there is no VM to read fa\.trc from; vehicleOrder\.file is not set\): only "always" modules are expected\. Set vehicleOrder\.file in config\.local\.json to a copy of fa\.trc\./);
+    expect(r.text).toMatch(/^No vehicle order \(there is no VM to read fa\.trc from; vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\): only "always" modules are expected\. Set vehicleOrder\.file in config\.local\.json to a copy of fa\.trc\./);
     expect(fsLesen()).toEqual(["CAS"]);
     expect(r.text).toContain("Swept 1 of 1 (0 left).");
   });
@@ -2219,6 +2643,112 @@ describe("ediabas_census", () => {
       },
     });
   };
+
+  describe("a fresh census reads the vehicle order from the car first (vehicleOrder.ecu)", () => {
+    const orderModules: ExpectedModules = { always: ["CAS"], byOption: { "1AA": ["CDC_E65"] } };
+    const posts = () => jobPosts().map((p) => `${p.ecu} ${p.job}`);
+
+    it("a fresh census reads the order first and asks its option modules", async () => {
+      orderCar();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_census");
+      expect(r.isError).toBeFalsy();
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS IDENT", "CDC_E65 IDENT"]);
+      expect(r.text).toMatch(/^Vehicle order stored: E99, type ZZ11, 2 option codes\.\nVehicle order read from the car \(CAS C_FA_LESEN\)/);
+      expect(r.text).toContain("Census: 2 of 2 (0 left).");
+      const state = JSON.parse(await readFile(join(dataDir(), "census.json"), "utf8")) as { orderSource: string };
+      expect(state.orderSource).toBe("car");
+      // Finished, so the next plain call is a fresh census; PE-R31: the order read in this session is used, not read again.
+      const again = await call("ediabas_census");
+      expect(again.text).toMatch(/^Vehicle order already read from the car in this car session \(CAS C_FA_LESEN, /);
+      expect(posts().filter((p) => p === "CAS C_FA_LESEN")).toHaveLength(1);
+    });
+
+    it("no car session: no C_FA_LESEN sent", async () => {
+      orderCar();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      const r = await call("ediabas_census");
+      expect(r.text).toMatch(/^\[invalid_arguments\] The census starts only during a car session/);
+      expect(jobPosts()).toHaveLength(0);
+    });
+
+    it("a latch on the order read stops the census: an error, nothing more sent", async () => {
+      orderCar({ read: () => agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false }) });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_census");
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/^\[frame_refused\] /);
+      expect(r.text).toContain("The census did not start: the vehicle order read (CAS C_FA_LESEN) failed");
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN"]);
+    });
+
+    // PE-R30, the census twin.
+    it("a census whose budget is spent before the order read saves nothing; the next call reads the order first", async () => {
+      let t = NOW;
+      let slowHealth = false;
+      orderCar();
+      agent.beforeAnswer((q) => {
+        if (slowHealth && q.path === "/health") t += 20_000;
+      });
+      const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      slowHealth = true;
+      const r = await call("ediabas_census", { budgetSeconds: 25 });
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not read from the car: time budget\.\nStopped: time budget — call ediabas_census again\./);
+      expect(posts()).toEqual(["NVE_65 IDENT"]);
+      await expect(readFile(join(dataDir(), "census.json"), "utf8")).rejects.toThrow();
+      slowHealth = false;
+      const again = await call("ediabas_census", { budgetSeconds: 25 });
+      expect(again.isError).toBeFalsy();
+      expect(posts().slice(1, 3)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+    });
+
+    // PE-R28, the census twin.
+    it("after a job_timeout on the order read, a plain call sends nothing and is refused as final; restart: true reads it again", async () => {
+      let fail = true;
+      orderCar({ read: () => (fail ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : null) });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const first = await call("ediabas_census");
+      expect(first.isError).toBe(true);
+      expect(first.text.startsWith("[job_timeout] The census did not start: the vehicle order read (CAS C_FA_LESEN) failed")).toBe(true);
+      const before = posts().length;
+      const second = await call("ediabas_census");
+      expect(second.text).toMatch(/^\[invalid_arguments\] The last census stopped for good at .*?: \[job_timeout\] .*\(the vehicle order read, CAS C_FA_LESEN\); call ediabas_census with restart: true once the cause is dealt with\. Nothing was sent\./s);
+      expect(posts()).toHaveLength(before);
+      fail = false;
+      const third = await call("ediabas_census", { restart: true });
+      expect(third.isError).toBeFalsy();
+      expect(posts().slice(before)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS IDENT", "CDC_E65 IDENT"]);
+    });
+
+    // PE-R32, the census twin.
+    it("a frame_refused from the decoder stops the census: an error, the run final, nothing more sent", async () => {
+      orderCar({ decode: () => agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false }) });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_census");
+      expect(r.isError).toBe(true);
+      expect(r.text.startsWith("[frame_refused] The census did not start: the vehicle order decoder (FA FA_STREAM2STRUCT), run after the vehicle order read (CAS C_FA_LESEN), failed")).toBe(true);
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+      const state = JSON.parse(await readFile(join(dataDir(), "census.json"), "utf8")) as { stopped: { final: boolean } };
+      expect(state.stopped.final).toBe(true);
+    });
+
+    it("a failed order read is a note, and the census goes on", async () => {
+      orderCar({ read: () => agentErr(502, "ediabas_error", "synthetic failure") });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_census");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not refreshed: \[ediabas_error\] /);
+      expect(r.text).toContain("No vehicle order (there is no VM to read fa.trc from; no vehicle order read from the car yet; vehicleOrder.file is not set)");
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "N62_TUE STATUS_IBS_MESSWERTE", "CAS IDENT"]);
+    });
+  });
 
   it("sends nothing while the car sleeps (no car session)", async () => {
     car();

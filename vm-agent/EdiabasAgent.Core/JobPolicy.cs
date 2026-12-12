@@ -25,17 +25,30 @@ public sealed class JobPolicy
     // Every key the agent understands. Anything else (a new kind of deny rule, say) makes the
     // policy invalid rather than silently ignored.
     private static readonly string[] TopKeys = ["version", "revision", "namePattern", "maxArgLength", "allow", "deny", "descriptionScreen"];
-    private static readonly string[] AllowKeys = ["globalExact", "patterns", "restrictedEcus"];
+    private static readonly string[] AllowKeys = ["globalExact", "patterns", "restrictedEcus", "byteArgs"];
     private static readonly string[] DenyKeys = ["substrings", "tokens", "ecuJobs"];
     private static readonly string[] ScreenKeys = ["terms", "ignore"];
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>The longest byte argument <c>allow.byteArgs</c> may give.</summary>
+    private const int ByteArgsMax = 1024;
+
+    /// <summary>Windows-1252's characters for bytes 0x80-0x9F, U+0081, U+008D, U+008F, U+0090
+    /// and U+009D standing for its five unassigned bytes. The same 32 characters as the Mac's
+    /// <c>CP1252_HIGH</c>; tested against policy/win1252-cases.json.</summary>
+    private const string Cp1252High =
+        "\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F" +
+        "\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178";
 
     private readonly Regex? _namePattern;
     private readonly int _maxArgLength;
     private readonly HashSet<string> _globalExact = new(StringComparer.Ordinal);
     private readonly List<Regex> _patterns = [];
     private readonly Dictionary<string, HashSet<string>> _restricted = new(StringComparer.Ordinal);
+
+    // allow.byteArgs: upper-case ECU, then job, to the most characters of a byte argument.
+    private readonly Dictionary<string, Dictionary<string, int>> _byteArgs = new(StringComparer.Ordinal);
     private readonly List<string> _denySubstrings = [];
     private readonly List<string> _denyTokens = [];
     private readonly Dictionary<string, HashSet<string>> _denyEcuJobs = new(StringComparer.Ordinal);
@@ -178,7 +191,7 @@ public sealed class JobPolicy
             policy.Revision = revision;
         }
 
-        var allow = Obj(top["allow"], "allow", AllowKeys);
+        var allow = Obj(top["allow"], "allow", AllowKeys, "byteArgs");
         foreach (var s in UpperArray(allow["globalExact"], "allow.globalExact"))
         {
             policy._globalExact.Add(s);
@@ -209,6 +222,12 @@ public sealed class JobPolicy
             {
                 throw new PolicyFormatException($"allow.restrictedEcus has an empty or duplicate key '{ecu.Name}'");
             }
+        }
+
+        // allow.byteArgs (version 8, optional): only a restricted ECU's own jobs may take a byte argument.
+        if (allow.TryGetValue("byteArgs", out var byteArgsEl))
+        {
+            ReadByteArgs(policy, byteArgsEl);
         }
 
         var deny = Obj(top["deny"], "deny", DenyKeys);
@@ -258,6 +277,61 @@ public sealed class JobPolicy
         return policy;
     }
 
+    /// <summary><c>allow.byteArgs</c>: every ECU a key of <c>allow.restrictedEcus</c> with at
+    /// least one job, every job on that ECU's list, every name upper-case, every length an
+    /// integer from 1 to 1024.</summary>
+    private static void ReadByteArgs(JobPolicy policy, JsonElement el)
+    {
+        if (el.ValueKind != JsonValueKind.Object)
+        {
+            throw new PolicyFormatException("allow.byteArgs must be an object");
+        }
+
+        foreach (var ecu in el.EnumerateObject())
+        {
+            RequireUpper(ecu.Name, "allow.byteArgs key");
+            if (!policy._restricted.TryGetValue(ecu.Name, out var allowed))
+            {
+                throw new PolicyFormatException($"allow.byteArgs names '{ecu.Name}', which is not a key of allow.restrictedEcus");
+            }
+
+            if (ecu.Value.ValueKind != JsonValueKind.Object)
+            {
+                throw new PolicyFormatException($"allow.byteArgs.{ecu.Name} must be an object");
+            }
+
+            var jobs = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!policy._byteArgs.TryAdd(ecu.Name, jobs))
+            {
+                throw new PolicyFormatException($"allow.byteArgs has a duplicate key '{ecu.Name}'");
+            }
+
+            foreach (var job in ecu.Value.EnumerateObject())
+            {
+                RequireUpper(job.Name, $"allow.byteArgs.{ecu.Name} key");
+                if (!allowed.Contains(job.Name))
+                {
+                    throw new PolicyFormatException($"allow.byteArgs.{ecu.Name} names '{job.Name}', which is not in allow.restrictedEcus.{ecu.Name}");
+                }
+
+                if (job.Value.ValueKind != JsonValueKind.Number || !job.Value.TryGetInt32(out var max) || max < 1 || max > ByteArgsMax)
+                {
+                    throw new PolicyFormatException($"allow.byteArgs.{ecu.Name}.{job.Name} must be an integer from 1 to {ByteArgsMax}");
+                }
+
+                if (!jobs.TryAdd(job.Name, max))
+                {
+                    throw new PolicyFormatException($"allow.byteArgs.{ecu.Name} has a duplicate key '{job.Name}'");
+                }
+            }
+
+            if (jobs.Count == 0)
+            {
+                throw new PolicyFormatException($"allow.byteArgs.{ecu.Name} must name at least one job");
+            }
+        }
+    }
+
     /// <summary>
     /// Evaluates one ECU/job (docs/api.md "Job policy"). <paramref name="args"/> and
     /// <paramref name="results"/> are null when absent.
@@ -280,9 +354,16 @@ public sealed class JobPolicy
             return Refuse("shape.job");
         }
 
-        if (args is not null && !PrintableAscii(args, _maxArgLength))
+        // allow.byteArgs: the exact (ECU, job) pair, upper-cased (both are ASCII by now), for args only.
+        if (args is not null)
         {
-            return Refuse("shape.args");
+            var ok = _byteArgs.TryGetValue(ecu!.ToUpperInvariant(), out var jobs) && jobs.TryGetValue(job!.ToUpperInvariant(), out var byteMax)
+                ? Win1252Bytes(args, byteMax)
+                : PrintableAscii(args, _maxArgLength);
+            if (!ok)
+            {
+                return Refuse("shape.args");
+            }
         }
 
         if (results is not null && !PrintableAscii(results, _maxArgLength))
@@ -379,6 +460,27 @@ public sealed class JobPolicy
         foreach (var c in value)
         {
             if (c < ' ' || c > '~')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>At most <paramref name="maxLength"/> characters, each one Windows-1252 byte from
+    /// 0x01 to 0xFF: U+0001-U+007F, U+00A0-U+00FF and <see cref="Cp1252High"/> (U+0080 is not
+    /// one: byte 0x80 decodes to U+20AC). Each is one UTF-16 unit; a surrogate is none of them.</summary>
+    private static bool Win1252Bytes(string value, int maxLength)
+    {
+        if (value.Length > maxLength)
+        {
+            return false;
+        }
+
+        foreach (var c in value)
+        {
+            if (!((c >= '\u0001' && c <= '\u007F') || (c >= '\u00A0' && c <= '\u00FF') || Cp1252High.Contains(c)))
             {
                 return false;
             }
