@@ -687,6 +687,29 @@ claude mcp add --scope user bimmer-vm-watch -- /opt/homebrew/bin/node "$PWD/vm-w
 
 **Gate: Ryan has said yes to job policy version 8 (design, decision 1) and to the cap (decision 2).** Without it, stop after part D. Needs part A. *Gate met 2026-12-07: yes to both, the cap 400 characters. Part E is built after plan 7 lands.*
 
+**Amended as built (2026-12-12).** Tasks 14 to 16 are built on branch `native/p8e-order-from-car`; tasks 17 and 18 are open. What differs from the text below, or was decided while building (rulings PE-R1 to PE-R34):
+- Task 14:
+  - the key is `allow.byteArgs` under `allow` (PE-R1), and a file with a `byteArgs` entry of the wrong shape is invalid (PE-R4, PE-R6);
+  - the policy's revision text carries no release number (PE-R5);
+  - `FA` becoming a restricted ECU removes the global jobs that used to run on `FA`;
+  - step 7 on the native backend means `dev/update-mac.sh` and a Claude restart; the VM agent's release and update are for the VM backend only.
+- Task 15:
+  - `vehicleOrder.ecu` is checked against the name pattern and kept upper-case;
+  - `FA` is not a car module (PE-R16): the decoder opens no car session and leaves no snapshot, and `ediabas_watch` refuses it;
+  - a read with a results filter is captured only when the filter keeps `FAHRZEUGAUFTRAG` and `SPEICHER_STATUS` (PE-R18), and a read with an argument is not captured;
+  - the capture line follows the raw JSON (PE-R25);
+  - the stored order is a source only while `ecu` is set (PE-R24);
+  - more "not stored" reasons than the plan lists (no `SPEICHER_STATUS`, a read status other than `OKAY` (PE-R15), a decoder answer with no `JOB_STATUS`, a store that cannot be written, an internal error).
+- Task 16:
+  - the start order is: the config checks (prepareRun), the health check, the order read, then startRun; the order read comes before the battery-voltage gate;
+  - a final-class failure (FINAL_CODES) of the order read stops the run for good (PE-R28), and so does one of its decoder's run (PE-R32): an error, never a note; in `ediabas_job` and `ediabas_jobs` such a decoder failure is the call's error;
+  - the read is held to the loop's session-limit and budget check, and a call that skips it saves no run (PE-R29, PE-R30);
+  - one read per car session (PE-R31): this narrows the spec's "first job of a fresh run" to once per car session; a later fresh run in the same session uses the stored order;
+  - the run's state keeps `orderSource`, and a source change resumes with the run's own list (PE-R23);
+  - the wording is "Vehicle order not refreshed / not read from the car / already read".
+- PE-R10 (no engine routing change) holds, but on the Zig engine `FA_STREAM2STRUCT` runs on the live path, not the offline one (only `_` jobs are offline there): the latch and cable-holder checks apply to it.
+- Not built, for later: one "guarded car send" shared by the module loop and the order read, and a cross-check of the stored order against the copied `fa.trc` (PE-R34).
+
 ### Task 14: job policy version 8
 
 `policy/README.md`'s procedure for a shape change applies: `docs/api.md` "Job policy" first, then the file, the cases and all three parsers in one commit, then a release and an agent update.
@@ -725,7 +748,7 @@ claude mcp add --scope user bimmer-vm-watch -- /opt/homebrew/bin/node "$PWD/vm-w
 - [ ] **Step 4: Run, see them pass.** All suites: the policy hash is in several fixtures.
 - [ ] **Step 5: Docs.** `policy/README.md`: the new key. `docs/safety.md`: one plain sentence (one offline decoder job may take a byte argument; it sends nothing; the gate judges it like any job if it ever did). `README.md:81`: policy version 8.
 - [ ] **Step 6: Commit**, one commit: `git commit -m "Job policy 8: FA is a restricted ECU that allows the vehicle-order decoder FA_STREAM2STRUCT, with a byte argument of up to 400 characters"`
-- [ ] **Step 7: Release and deploy both sides** as `policy/README.md` says, before task 18. Until the agent in the VM has version 8, the VM backend answers `[policy_mismatch]`.
+- [ ] **Step 7: Release and deploy both sides** as `policy/README.md` says, before task 18. Until the agent in the VM has version 8, the VM backend answers `[policy_mismatch]`. *(As built: on the native backend this means `dev/update-mac.sh` and a Claude restart; the VM agent's update is for the VM backend only.)*
 
 ### Task 15: decode and store
 
@@ -848,16 +871,27 @@ it("without vehicleOrder.ecu a sweep sends no C_FA_LESEN", async () => {});
 
 The owner's files are used and stay outside the repository. This repeats, through `ediabasd` itself, what the design records from `dev/coverage`.
 
-- [ ] **Step 1: The pre-flight's verdicts.** With `dev/preflight-check.ts` (usage in `dev/README.md`), for `CAS C_FA_LESEN` and `FA FA_STREAM2STRUCT` on `~/ediabas-ecu/Ecu`. Expected: the first sends only service `22`; the second sends nothing; no warning for either. Any other verdict stops part E: report it, do not add a `preflightExceptions` entry.
-- [ ] **Step 2: The decoder on the .NET engine, cable unplugged.** A scratch script outside the repo takes `FAHRZEUGAUFTRAG` from the trip C answer in `~/m2/c-native.jsonl` and runs `ediabasd job FA FA_STREAM2STRUCT` with `1;<stream>` (`engine/ediabasd-net/Cli.cs:103`), or sends the one `job` request to `ediabasd serve` on stdin. Expected: `JOB_STATUS` `OKAY` with no cable present, which shows the job opens none; `ediabasd health` afterwards shows no latch.
-- [ ] **Step 3: Code for code.** The `$` options of `STANDARD_FA` equal the options of the owner's copied `fa.trc` (part A's `vehicleOrder.file`), as sets, with none missing and none extra. Put only the two counts and "equal" in the pull request.
-- [ ] **Step 4 (waits for plan 5):** the same two steps on the Zig `ediabasd` once it runs jobs. Until this passes, plan 7 must not make the Zig engine the default with `vehicleOrder.ecu` set. Tell plan 5's builder: `job`'s `args` are encoded Windows-1252, one byte a character, as `engine/ediabasd-net/NativeEdiabasApi.cs:347` does.
+- [x] **Step 1: The pre-flight's verdicts.** With `dev/preflight-check.ts` (usage in `dev/README.md`), for `CAS C_FA_LESEN` and `FA FA_STREAM2STRUCT` on `~/ediabas-ecu/Ecu`. Expected: the first sends only service `22`; the second sends nothing; no warning for either. Any other verdict stops part E: report it, do not add a `preflightExceptions` entry.
+- [x] **Step 2: The decoder on the .NET engine, cable unplugged.** A scratch script outside the repo takes `FAHRZEUGAUFTRAG` from the trip C answer in `~/m2/c-native.jsonl` and runs `ediabasd job FA FA_STREAM2STRUCT` with `1;<stream>` (`engine/ediabasd-net/Cli.cs:103`), or sends the one `job` request to `ediabasd serve` on stdin. Expected: `JOB_STATUS` `OKAY` with no cable present, which shows the job opens none; `ediabasd health` afterwards shows no latch.
+- [x] **Step 3: Code for code.** The `$` options of `STANDARD_FA` equal the options of the owner's copied `fa.trc` (part A's `vehicleOrder.file`), as sets, with none missing and none extra. Put only the two counts and "equal" in the pull request.
+- [x] **Step 4 (waits for plan 5):** ~~the same two steps on the Zig `ediabasd` once it runs jobs. Until this passes, plan 7 must not make the Zig engine the default with `vehicleOrder.ecu` set.~~ Tell plan 5's builder: `job`'s `args` are encoded Windows-1252, one byte a character, as `engine/ediabasd-net/NativeEdiabasApi.cs:347` does.
+  *Amended 2026-12-12:* plan 7 landed first, so the Zig engine (the default) is the primary desk check: steps 1 to 3 run on it first, and `vehicleOrder.ecu` is not set until they pass. On the Zig engine the decoder runs on the live path (latch and cable-holder checks apply), so step 2's answer must be `JOB_STATUS` `OKAY`, not `no_device`, an `ediabas_error` for a missing opcode, or `locked`, and `bridge_health` afterwards shows no latch.
+- [x] **Step 5 (added 2026-12-12):** `FAHRZEUGAUFTRAG` in the trip C answer is at most 398 characters (`1;` and the stream within the policy's 400), or the policy refuses the decoder's argument.
+
+**Run 2026-12-12** on commit 6d07eb9 (pull request #107), cable unplugged (`cable.state` `absent` before and after every job), no VM, the engines' state and data folders their own: the Zig `ediabasd` (ReleaseSafe, policy 8) first, `ediabasd-net` as the reference. The counts are in the pull request, not here.
+
+- Step 1: `FA FA_STREAM2STRUCT` is `clear`: no send. `CAS C_FA_LESEN` sends only service `22` (two sends, both read whole) with no warning; its verdict is `not_checked`, not `clear`, because the last byte of its second send (the block number) is set only when the job runs. `not_checked` neither refuses nor warns ([safety.md](../../safety.md)), and the gate judged the real frames at the car on trips C and E. Held as met: the step expects the service and no warning, and names no verdict word. No `preflightExceptions` entry was added.
+- Step 2 and step 4: on the Zig engine the decoder answers `JOB_STATUS` `OKAY` with no cable, its `sent` record is not live and holds no frame, no recording is written, and the latch is null afterwards. The .NET reference answers the same, with a `STANDARD_FA` equal character for character.
+- Step 3: the options of `STANDARD_FA` equal the copied `fa.trc`'s as sets, none missing and none extra; chassis and type key equal; both pass the acceptance rule.
+- Step 5: within 398 characters, every character in the policy's byte set, `SPEICHER_STATUS` `BELEGT`.
+- Also run: the built Mac server on the Zig replay build with a recording of `CAS C_FA_LESEN` and `vehicleOrder.ecu` set. The answer ends with `Vehicle order stored: …`; `vehicle-order.json` is mode 0600, holds no part of the stream, and its options equal step 3's.
+- Seen on the way: both engines return every result of the decoder, whatever `results` names (the Mac reads `STANDARD_FA` by name). With `traceDir` set in the engine's config, one decode writes an interpreter trace of 64 MiB (Zig) or 120 MiB (.NET).
 
 ### Task 18: one read at the car (the owner, in a normal session)
 
 - [ ] **Step 1:** `vehicleOrder.ecu` set to the module that holds the order; ignition on; `ediabas_vehicle_status` first, as always.
 - [ ] **Step 2:** `ediabas_job` on that module, `C_FA_LESEN`. Expected: the answer ends with `Vehicle order stored: …`.
-- [ ] **Step 3:** `ediabas_module_check`. Expected: the first line names the car as the source; the expected list has the same modules as with the copied file; `bridge_health` shows no latch.
+- [ ] **Step 3:** `ediabas_module_check`. Expected: the vehicle order line (the second line, after `Checked: …`; it is printed only when the config has `expectedModules` or `optionChecks`) names the car as the source, `read from the car (CAS C_FA_LESEN)`; the expected list has the same modules as with the copied file; `bridge_health` shows no latch.
 - [ ] **Step 4:** Write the result in `docs/native/m3-results.md` under a heading "Vehicle order from the car": the date, the backend, stored or not, the two counts. No option code, no VIN.
 
 ### Task 19: the roadmap
