@@ -5,7 +5,8 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import type { AgentClient } from "./agentClient.js";
 import type { JobResult } from "./apiTypes.js";
-import { cleanText, toBridgeError } from "./errors.js";
+import { FINAL_CODES } from "./carLoop.js";
+import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { parseFaTrc, type VehicleOrder } from "./faTrc.js";
 import { storedTime } from "./formatCommon.js";
 
@@ -311,7 +312,9 @@ export function streamOf(r: JobResult): { stream: string } | { problem: string }
 
 /**
  * Decodes `read` with one offline job and stores the order. `run` is the server's guarded job call
- * (policy, health check, pre-flight, engine). Never throws. Returns the line to add to the answer.
+ * (policy, health check, pre-flight, engine). Returns the line to add to the answer. It throws only
+ * the decoder run's own error when its code ends a run for good (FINAL_CODES: a latch, a lost or
+ * timed-out job, the cable in use): from a job that sends nothing that is never a note (PE-R32).
  * Nothing is stored unless the read says BELEGT, the decoder says OKAY and the decoded order is
  * whole (a chassis, at least one option code, no text left unplaced). No line is built from the
  * stream, the decoder's argument or its answer.
@@ -333,6 +336,7 @@ export async function captureOrder(
       decoded = await d.run({ ecu: DECODER.ecu, job: DECODER.job, args: `1;${s.stream}`, results: DECODER.results });
     } catch (e) {
       const err = toBridgeError(e);
+      if (FINAL_CODES.has(err.code)) throw new FinalDecoderFailure(err);
       return notStored(`${decoder} did not run ([${cleanText(err.code, 40)}] ${cleanText(err.message, 200)})`);
     }
     // The decoder must say OKAY: a missing status is not taken as one.
@@ -344,7 +348,16 @@ export async function captureOrder(
     if (!d.store.save({ version: 1, ecu, readAt: new Date(d.now()).toISOString(), order })) return notStored("it could not be written to this Mac's store");
     const type = order.typeKey ? `, type ${order.typeKey}` : "";
     return `Vehicle order stored: ${cleanText(order.chassis, 40)}${type}, ${order.options.length} option codes.`;
-  } catch {
+  } catch (e) {
+    if (e instanceof FinalDecoderFailure) throw e.error;
     return notStored("an internal error stopped it");
+  }
+}
+
+/** Carries the decoder's final-class error past captureOrder's catch-all. */
+class FinalDecoderFailure {
+  readonly error: BridgeError;
+  constructor(error: BridgeError) {
+    this.error = error;
   }
 }

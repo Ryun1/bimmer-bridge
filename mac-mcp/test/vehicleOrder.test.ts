@@ -256,6 +256,13 @@ describe("the vehicle order read from the car", () => {
     expect(line.length).toBeLessThan(300);
   });
 
+  // PE-R32 SAFETY: a final-class failure of the decoder's run is thrown, never turned into the line.
+  it.each(["frame_refused", "ediabas_request_lost", "job_timeout"])("a %s from the decoder's run is thrown, and nothing is stored", async (code) => {
+    const err = new BridgeError(code, "synthetic");
+    await expect(captureOrder({ run: async () => { throw err; }, store, now: () => T }, "CAS", READ)).rejects.toBe(err);
+    expect(store.load()).toBeNull();
+  });
+
   it("the decoder's answer is never quoted, nor the read's other fields", async () => {
     const odd = `${STREAM}??`;
     const line = await captureOrder({ run: async () => job([{ JOB_STATUS: "OKAY", STANDARD_FA: `E99_$1AA ${odd}` }], "FA"), store, now: () => T }, "CAS", READ);

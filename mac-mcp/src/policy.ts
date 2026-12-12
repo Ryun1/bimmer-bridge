@@ -347,7 +347,8 @@ export function policyUnavailable(reason: string): BridgeError {
 const RULE_MEANING: Record<string, string> = {
   "shape.ecu": "the ECU name has characters or a length the bridge does not accept",
   "shape.job": "the job name has characters or a length the bridge does not accept",
-  "shape.args": "the arguments are too long or contain characters other than printable ASCII",
+  "shape.args":
+    "the arguments are too long or have a character the bridge does not accept: for a job listed in allow.byteArgs, up to that many characters, each a Windows-1252 byte 0x01-0xFF; for every other job, printable ASCII up to maxArgLength",
   "shape.results": "the result filter is too long or contains characters other than printable ASCII",
   ecu_restricted: "this ECU only allows a fixed list of jobs",
   default_deny: "the job is not on the read-only allow list",

@@ -2904,6 +2904,15 @@
    "screen": false
   },
   {
+   "ecu": "fa",
+   "job": "Fa_Stream2Struct",
+   "args": "1;\u00ff",
+   "allowed": true,
+   "rule": "allow.ecu",
+   "screen": false,
+   "note": "names upper-cased with a byte argument outside ASCII"
+  },
+  {
    "ecu": "FA",
    "job": "FA_STREAM2STRUCT",
    "args": "1;\u0000",

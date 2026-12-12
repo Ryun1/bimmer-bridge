@@ -22,7 +22,7 @@ import { expectedList, type ExpectedModule } from "./faTrc.js";
 import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
-import { captureOrder, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
+import { captureOrder, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
@@ -442,10 +442,14 @@ export function buildServer(parts: ServerParts): McpServer {
       return null;
     }
   };
-  /** True when `req` reads the vehicle order on vehicleOrder.ecu and a results filter, if any, keeps both fields the capture reads. */
+  /**
+   * True when `req` reads the vehicle order on vehicleOrder.ecu: no argument (C_FA_LESEN takes
+   * none), and a results filter, if any, keeps both fields the capture reads.
+   */
   const readsOrder = (req: JobRequest): boolean => {
     if (vehicleOrderEcu === undefined || orderStore === undefined) return false;
     if (req.ecu.toUpperCase() !== vehicleOrderEcu || req.job.toUpperCase() !== ORDER_JOB) return false;
+    if (req.args !== undefined && req.args.trim() !== "") return false;
     if (req.results === undefined || req.results.trim() === "") return true;
     const names = req.results.split(";").map((n) => n.trim().toUpperCase());
     return names.includes("FAHRZEUGAUFTRAG") && names.includes("SPEICHER_STATUS");
@@ -455,14 +459,25 @@ export function buildServer(parts: ServerParts): McpServer {
    * the line to add to the answer; null for any other read. The decoder goes through ediabas_job's
    * guards (policy, a fresh health check, the pre-flight) and then the engine with a short timeout,
    * but without onOk and onResult: FA is not a module in the car, so it opens no car session and is
-   * not kept as a read. Never throws.
+   * not kept as a read. A final-class failure of the decoder's run (FINAL_CODES) fails the call
+   * with that error (PE-R32); every other failure is the "not stored" line.
    */
   const captureAfter = async (req: JobRequest, read: JobResult): Promise<string | null> => {
-    const c = await captureParts(req, read);
+    let c;
+    try {
+      c = await captureParts(req, read);
+    } catch (e) {
+      const err = toBridgeError(e);
+      const t = new BridgeError(err.code, `The vehicle order decoder (${DECODER.ecu} ${DECODER.job}), run after the ${cleanText(req.ecu, 64)} ${ORDER_JOB} read, failed: ${cleanText(err.message, 300)}`);
+      t.details = err.details;
+      t.rule = err.rule;
+      throw t;
+    }
     return c === null ? null : [...c.warnings, c.line].join("\n\n");
   };
-  /** captureAfter's pre-flight warnings and its line, apart. */
+  /** captureAfter's pre-flight warnings and its line, apart; throws the decoder run's final-class error (captureOrder). */
   const captureParts = async (req: JobRequest, read: JobResult): Promise<{ warnings: string[]; line: string } | null> => {
+    // readsOrder checked both already; repeated here only so the compiler narrows them for captureOrder.
     if (!readsOrder(req) || vehicleOrderEcu === undefined || orderStore === undefined) return null;
     const warnings: string[] = [];
     const run = async (dec: { ecu: string; job: string; args: string; results: string }): Promise<JobResult> => {
@@ -1322,24 +1337,35 @@ export function buildServer(parts: ServerParts): McpServer {
     // PE-R30: the call ends here, before a run is made or saved, so the next call is still fresh and reads the order first.
     if (limit !== null) return { notes: [`Vehicle order not read from the car: ${limit.reason}.`], sent: false, stop: limit };
     const notes = v.warning ? [v.warning] : [];
+    /**
+     * PE-R28 (the read) and PE-R32 (its decoder): as after a final failure of the first voltage
+     * read, the run is stopped for good and the next call is refused until restart: true.
+     */
+    const finalStop = (err: BridgeError, stopWhat: string, failed: string): BridgeError => {
+      if (!p.store.save(stoppedBeforeStart(p.stored, deps.now(), `${errorText(err.code, cleanText(err.message, 300))} (${stopWhat})`))) {
+        parts.log(`warning: the ${w.noun}'s final stop after the vehicle order read could not be saved to ${join(p.dataDir, `${w.noun}.json`)}; the next call may send the order read again.`);
+      }
+      const t = new BridgeError(err.code, `The ${w.noun} did not start: ${failed} failed: ${cleanText(err.message, 300)} Nothing else was sent.`);
+      t.details = err.details;
+      t.rule = err.rule;
+      return t;
+    };
     let read: JobResult;
     try {
       read = await deps.runJob(req);
     } catch (e) {
       const err = toBridgeError(e);
-      if (FINAL_CODES.has(err.code)) {
-        // As after a final failure of the first voltage read: the run is stopped for good, and the next call is refused until restart: true.
-        if (!p.store.save(stoppedBeforeStart(p.stored, deps.now(), `${errorText(err.code, cleanText(err.message, 300))} (the vehicle order read, ${name})`))) {
-          parts.log(`warning: the ${w.noun}'s final stop after the vehicle order read could not be saved to ${join(p.dataDir, `${w.noun}.json`)}; the next call may send the order read again.`);
-        }
-        const t = new BridgeError(err.code, `The ${w.noun} did not start: the vehicle order read (${name}) failed: ${cleanText(err.message, 300)} Nothing else was sent.`);
-        t.details = err.details;
-        t.rule = err.rule;
-        throw t;
-      }
+      if (FINAL_CODES.has(err.code)) throw finalStop(err, `the vehicle order read, ${name}`, `the vehicle order read (${name})`);
       return { notes: [...notes, `Vehicle order not refreshed: ${errorText(err.code, cleanText(err.message, 300))} (${name}).`], sent: true };
     }
-    const c = await captureParts(req, read);
+    const decoder = `${DECODER.ecu} ${DECODER.job}`;
+    let c;
+    try {
+      c = await captureParts(req, read);
+    } catch (e) {
+      // captureOrder throws only a final-class failure of the decoder's run.
+      throw finalStop(toBridgeError(e), `the vehicle order decoder, ${decoder}`, `the vehicle order decoder (${decoder}), run after the vehicle order read (${name}),`);
+    }
     if (c === null) return { notes, sent: true };
     const line = c.line.startsWith(NOT_STORED) ? `Vehicle order not refreshed: ${c.line.slice(NOT_STORED.length)}` : c.line;
     return { notes: [...notes, ...c.warnings, line], sent: true };
@@ -1348,9 +1374,10 @@ export function buildServer(parts: ServerParts): McpServer {
   /**
    * The last part of a sweep or census start, after the order read: the expected list (the
    * vehicle order + expectedModules) and the resume-or-start decision on `<dataDir>/<w.noun>.json`.
-   * Its refusals send nothing more; `sent` says whether the order read went out before them.
+   * Its refusals send nothing more and end "Nothing was sent."; withOrderLines (in beginRun) says
+   * so when the order read went out before them.
    */
-  const startRun = async (w: LoopWords, p: PreparedRun, sent: boolean) => {
+  const startRun = async (w: LoopWords, p: PreparedRun) => {
     const { cfg, store, stored, now, restart } = p;
     const fa = await readVehicleOrder({ vm: client, store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
     const notes: string[] = [];
@@ -1361,15 +1388,14 @@ export function buildServer(parts: ServerParts): McpServer {
       list = expectedList(null, cfg);
       notes.push(orderLine(fa, 0));
     }
-    const nothingMore = sent ? `Only the vehicle order read (${cleanText(vehicleOrderEcu ?? "", 64)} ${ORDER_JOB}) was sent.` : "Nothing was sent.";
-    if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED.replace("Nothing was sent.", nothingMore));
+    if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
 
     const d = decide(stored, list, now, restart, "order" in fa ? fa.source : null);
     if (d.kind === "differs") {
       const changes = [d.added.length ? `added: ${d.added.join(", ")}` : null, d.removed.length ? `removed: ${d.removed.join(", ")}` : null].filter((x) => x !== null).join("; ");
-      throw invalidArguments(`The expected module list changed since this ${w.noun} started (${changes}). Call with restart: true to start over. ${nothingMore}`);
+      throw invalidArguments(`The expected module list changed since this ${w.noun} started (${changes}). Call with restart: true to start over. ${NOTHING_SENT}`);
     }
-    // Refused in prepareRun already; kept so a final stop can never run.
+    // Unreachable (prepareRun refused a final stop); kept because without it a final decision's state would reach the loop.
     if (d.kind === "final") throw finalRefusal(w, d.state);
     if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`).replace("since the sweep started", `since the ${w.noun} started`));
     // A fresh start names the order's source (a copied fa.trc can be stale); a missing order was named above.
@@ -1391,7 +1417,7 @@ export function buildServer(parts: ServerParts): McpServer {
     // PE-R30: the read was skipped by the loop's own limits; the call ends with the loop's stop text and saves nothing.
     if (order.stop !== undefined) return { kind: "stopped" as const, text: [...order.notes, `Stopped: ${order.stop.reason} — ${order.stop.advice}`].join("\n") };
     try {
-      const r = await startRun(w, p, order.sent);
+      const r = await startRun(w, p);
       return { kind: "run" as const, ...p, fa: r.fa, state: r.state, notes: [...order.notes, ...r.notes], order };
     } catch (e) {
       throw withOrderLines(e, order);

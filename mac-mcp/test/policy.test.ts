@@ -296,6 +296,14 @@ describe("policy v7 and deny reasons", () => {
 });
 
 describe("policy version 8: allow.byteArgs (the vehicle-order decoder's byte argument)", () => {
+  // The refusal text must be true for the decoder's byte argument too (it is shown in the "not stored" line).
+  it("shape.args names both argument rules in one sentence", () => {
+    const e = jobNotAllowed("FA", "FA_STREAM2STRUCT", "shape.args");
+    expect(e.message).toContain(
+      "(rule shape.args: the arguments are too long or have a character the bridge does not accept: for a job listed in allow.byteArgs, up to that many characters, each a Windows-1252 byte 0x01-0xFF; for every other job, printable ASCII up to maxArgLength).",
+    );
+  });
+
   const W1252_PATH = fileURLToPath(new URL("../../policy/win1252-cases.json", import.meta.url));
   const bytes = (JSON.parse(readFileSync(W1252_PATH, "utf8")) as { bytes: { byte: string; cp: string }[] }).bytes;
   /** The characters .NET decodes Windows-1252 bytes 0x01-0xFF to. */

@@ -1962,14 +1962,14 @@ describe("ediabas_watch", () => {
 /** Made up (no real car's order): a "stream" is any text with characters above 0x7F; the decoded text is in the decoder's field order. */
 const ORDER_STREAM = "A\u0081b\u00ff";
 const ORDER_DECODED = "E99_#0101*ZZ11%0B00&AAAA$1AA$2BB";
-/** Answers for a car whose CAS holds ORDER_STREAM and the offline decoder FA: `read` overrides C_FA_LESEN's answer, `onJob` runs on every job. */
-function orderCar(o: { read?: () => Reply | null; onJob?: (b: { ecu: string; job: string }) => void; describeFile?: Responder } = {}): void {
+/** Answers for a car whose CAS holds ORDER_STREAM and the offline decoder FA: `read` overrides C_FA_LESEN's answer, `decode` the decoder's, `onJob` runs on every job. */
+function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; onJob?: (b: { ecu: string; job: string }) => void; describeFile?: Responder } = {}): void {
   agent.setResponders({
     "POST /ediabas/job": (r) => {
       const b = r.body as { ecu: string; job: string };
       o.onJob?.(b);
       if (b.job === "C_FA_LESEN") return o.read?.() ?? { status: 200, body: jobResult(b.ecu, b.job, [{ FAHRZEUGAUFTRAG: ORDER_STREAM, SPEICHER_STATUS: "BELEGT", JOB_STATUS: "OKAY" }]) };
-      if (b.ecu === "FA") return { status: 200, body: jobResult("FA", b.job, [{ JOB_STATUS: "OKAY", STANDARD_FA: ORDER_DECODED }]) };
+      if (b.ecu === "FA") return o.decode?.() ?? { status: 200, body: jobResult("FA", b.job, [{ JOB_STATUS: "OKAY", STANDARD_FA: ORDER_DECODED }]) };
       if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
       return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
     },
@@ -2365,6 +2365,47 @@ describe("ediabas_sweep", () => {
       expect(sent()).toBe(before);
     });
 
+    // PE-R32 SAFETY: a final-class failure of the decoder (a job that sends nothing) ends the call as the read's does.
+    it("an ediabas_request_lost from the decoder stops the sweep for good: an error, and a plain call sends nothing", async () => {
+      let fail = true;
+      orderCar({ decode: () => (fail ? agentErr(502, "ediabas_request_lost", "synthetic loss") : null) });
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const first = await call("ediabas_sweep");
+      expect(first.isError).toBe(true);
+      expect(first.text.startsWith("[ediabas_request_lost] The sweep did not start: the vehicle order decoder (FA FA_STREAM2STRUCT), run after the vehicle order read (CAS C_FA_LESEN), failed")).toBe(true);
+      expect(first.text).not.toContain("Vehicle order not refreshed");
+      expect(first.text).not.toContain(ORDER_STREAM);
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+      const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { stopped: { final: boolean; reason: string } };
+      expect(state.stopped.final).toBe(true);
+      expect(state.stopped.reason).toMatch(/^\[ediabas_request_lost\] .*\(the vehicle order decoder, FA FA_STREAM2STRUCT\)$/);
+      // Nothing is stored: the earlier order is kept.
+      expect(JSON.parse(await readFile(join(dataDir(), "vehicle-order.json"), "utf8"))).toEqual(EARLIER_ORDER);
+      const before = posts().length;
+      const second = await call("ediabas_sweep");
+      expect(second.isError).toBe(true);
+      expect(second.text).toMatch(/^\[invalid_arguments\] The last sweep stopped for good at .*?: \[ediabas_request_lost\] .*\(the vehicle order decoder, FA FA_STREAM2STRUCT\); call ediabas_sweep with restart: true once the cause is dealt with\. Nothing was sent\./s);
+      expect(posts()).toHaveLength(before);
+      fail = false;
+      const third = await call("ediabas_sweep", { restart: true });
+      expect(third.isError).toBeFalsy();
+      expect(posts().slice(before)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+    });
+
+    it("a decoder failure that is not final is still the note, and the sweep goes on", async () => {
+      orderCar({ decode: () => agentErr(502, "ediabas_error", "synthetic decoder failure") });
+      await storeEarlier();
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(r.text).toMatch(/^Vehicle order not refreshed: the decoder FA FA_STREAM2STRUCT did not run \(\[ediabas_error\] [^\n]*\)\. The earlier one is kept\.\n/);
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+      expect(r.text).toContain("Swept 2 of 2 (0 left).");
+    });
+
     // PE-R29: the order read is held to the run's session limit and budget, as the module loop's jobs are.
     it("a car session at its limit: the order read is not sent, and the sweep stops as it does today", async () => {
       let t = NOW;
@@ -2682,6 +2723,19 @@ describe("ediabas_census", () => {
       const third = await call("ediabas_census", { restart: true });
       expect(third.isError).toBeFalsy();
       expect(posts().slice(before)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS IDENT", "CDC_E65 IDENT"]);
+    });
+
+    // PE-R32, the census twin.
+    it("a frame_refused from the decoder stops the census: an error, the run final, nothing more sent", async () => {
+      orderCar({ decode: () => agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false }) });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const r = await call("ediabas_census");
+      expect(r.isError).toBe(true);
+      expect(r.text.startsWith("[frame_refused] The census did not start: the vehicle order decoder (FA FA_STREAM2STRUCT), run after the vehicle order read (CAS C_FA_LESEN), failed")).toBe(true);
+      expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+      const state = JSON.parse(await readFile(join(dataDir(), "census.json"), "utf8")) as { stopped: { final: boolean } };
+      expect(state.stopped.final).toBe(true);
     });
 
     it("a failed order read is a note, and the census goes on", async () => {

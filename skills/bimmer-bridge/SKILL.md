@@ -87,11 +87,17 @@ read it once with the ignition on (`ediabas_job` on that module, `C_FA_LESEN`, i
 reads) or start a sweep or census, whose fresh run reads it first. A `Vehicle order not stored: …` or
 `Vehicle order not refreshed: …` line is told to the user as it is: do not retry the read or the decoder
 (`FA` `FA_STREAM2STRUCT` runs on the Mac's engine, never call it yourself), and the earlier order, if any, is kept.
+A decoder failure that latches or ends a run for good (`frame_refused`, `ediabas_request_lost`, `job_timeout`,
+`cable_in_use`, …) is not such a line: the call fails with that error (`The vehicle order decoder (FA
+FA_STREAM2STRUCT) … failed: …`; in a sweep or census `The sweep did not start: …`), and is handled as any
+error with that code (a latch ends the session; tell the user).
 `Vehicle order not read from the car: <reason>.` (the car session at 10 min, or the call's time budget)
-ends that call with its `Stopped:` line and starts no run: tell the user as it is, and which order the
-next run would use (the line after it, or none); do not retry it yourself. A new call in a car session
-with time left (or after ignition off and on again) reads it first. `Vehicle order already read from
-the car in this car session (…): not read again.` means the order read earlier in this session is used.
+comes only with the `Stopped:` line that follows it: the call sent nothing, started no run and gives no
+vehicle order line. Tell the user both lines as they are; do not send the order read yourself with
+`ediabas_job`, and for the run follow the `Stopped:` line's advice (`call ediabas_sweep again` after the
+time budget, which then reads the order first; ignition off after the car session limit). `Vehicle order
+already read from the car in this car session (…): not read again.` means the order read earlier in
+this session is used.
 
 **Where the `vm_*` tools come from.** On the VM backend the bridge offers them. On the native
 backend the bridge has none, and a second server, `bimmer-vm-watch` (`vm-watch/` in the repo),

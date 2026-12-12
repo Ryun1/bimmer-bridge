@@ -1154,14 +1154,43 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     expect(Object.keys(t.snapshots.load(sessions[0]!.start)!.reads)).toEqual(["CAS:C_FA_LESEN"]);
   });
 
-  it("a latch from the read stops the decoder: nothing more is sent, and the answer says why", async () => {
+  // PE-R32: a latch found before the decoder is a final-class failure of its run: the call is an error, not a note.
+  it("a latch from the read stops the decoder: nothing more is sent, and the call fails with the latch", async () => {
     const latched = { at: "2026-12-10T09:30:00Z", ecu: "CAS", job: "C_FA_LESEN", what: "gate", reason: "frame_refused" };
     const t = await setup({}, (n) => nativeHealth(n === 1 ? {} : { latch: latched }));
     const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
     expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
-    expect(r.text).toMatch(/Vehicle order not stored: the decoder FA FA_STREAM2STRUCT did not run \(\[frame_refused\] The bridge is latched since/);
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[frame_refused\] The vehicle order decoder \(FA FA_STREAM2STRUCT\), run after the CAS C_FA_LESEN read, failed: The bridge is latched since/);
+    expect(r.text).not.toContain("Vehicle order not stored");
     expect(existsSync(t.orderFile)).toBe(false);
-    expect(orderPart(r.text)).not.toContain(STREAM);
+    expect(r.text).not.toContain(STREAM);
+  });
+
+  // PE-R32 SAFETY: a final-class failure of the decoder (a job that sends nothing) is the loudest signal: an error, never a note.
+  it("a frame_refused from the decoder fails the call; nothing is stored and the earlier order is kept", async () => {
+    const t = await setup();
+    const earlier = { version: 1, ecu: "CAS", readAt: "2026-11-30T08:00:00.000Z", order: { chassis: "E98", options: ["1AA"], eWords: [], hWords: [], unparsed: [] } };
+    writeFileSync(t.orderFile, JSON.stringify(earlier));
+    const answer = t.backend.jobAnswer!;
+    t.backend.jobAnswer = (body) => {
+      if (body.ecu.toUpperCase() === "FA") throw new BridgeError("frame_refused", "synthetic gate refusal.");
+      return answer(body);
+    };
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[frame_refused\] The vehicle order decoder \(FA FA_STREAM2STRUCT\), run after the CAS C_FA_LESEN read, failed: synthetic gate refusal\./);
+    expect(r.text).not.toContain("Vehicle order not stored");
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+    expect(JSON.parse(readFileSync(t.orderFile, "utf8"))).toEqual(earlier);
+    expect(r.text).not.toContain(STREAM);
+    expect(t.logs.join("\n")).not.toContain(STREAM);
+    // The same in ediabas_jobs.
+    t.backend.answer = (items) => ({ items: items.map((i) => ({ ok: true, result: jobResult(i.ecu, i.job, READ_SETS(STREAM)) as JobResult })) });
+    const j = await t.call("ediabas_jobs", { jobs: [{ ecu: "CAS", job: "C_FA_LESEN" }] });
+    expect(j.isError).toBe(true);
+    expect(j.text).toMatch(/^\[frame_refused\] The vehicle order decoder \(FA FA_STREAM2STRUCT\)/);
+    expect(JSON.parse(readFileSync(t.orderFile, "utf8"))).toEqual(earlier);
   });
 
   it("a policy that does not allow the decoder refuses it before anything is sent", async () => {
@@ -1176,6 +1205,18 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
     expect(r.text).toContain("Vehicle order not stored: the decoder FA FA_STREAM2STRUCT did not run ([job_not_allowed] Refused by the job policy: FA FA_STREAM2STRUCT");
     expect(t.healthCalls()).toBe(1);
+  });
+
+  // Final review Minor 8: C_FA_LESEN takes no argument; a read with one is not the read the capture describes.
+  it("a C_FA_LESEN read with args on vehicleOrder.ecu is not captured", async () => {
+    const t = await setup();
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", args: "X" });
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
+    expect(r.text).not.toContain("Vehicle order");
+    expect(existsSync(t.orderFile)).toBe(false);
+    // Blank args are no argument: captured.
+    const blank = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", args: " " });
+    expect(blank.text).toContain("Vehicle order stored: E99, type ZZ11, 2 option codes.");
   });
 
   it("the same job on another module is not captured", async () => {

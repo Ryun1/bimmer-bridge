@@ -566,7 +566,7 @@ test "every case in policy/policy-cases.json" {
         note: ?[]const u8 = null,
     };
     const file = try std.json.parseFromSliceLeaky(struct { comment: []const u8, cases: []const Case }, a, @embedFile("policy_cases"), .{});
-    try testing.expectEqual(@as(usize, 385), file.cases.len);
+    try testing.expectEqual(@as(usize, 386), file.cases.len);
     const p = try embedded(a);
     try testing.expect(p.loaded());
     var failed: usize = 0;
