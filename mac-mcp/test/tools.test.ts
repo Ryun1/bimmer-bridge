@@ -2312,7 +2312,71 @@ describe("ediabas_sweep", () => {
       expect(r.text).toContain("The sweep did not start: the vehicle order read (CAS C_FA_LESEN) failed");
       expect(r.text).not.toContain("Vehicle order not refreshed");
       expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN"]);
-      await expect(readFile(join(dataDir(), "sweep.json"), "utf8")).rejects.toThrow();
+      // PE-R28: the run is stopped for good, as after a final failure of the first voltage read.
+      const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { stopped: { final: boolean; reason: string } };
+      expect(state.stopped.final).toBe(true);
+      expect(state.stopped.reason).toMatch(new RegExp(`^\\[${code}\\] .*\\(the vehicle order read, CAS C_FA_LESEN\\)$`));
+    });
+
+    // PE-R28: a final failure of the order read stops the run for good: a plain call sends nothing; restart: true reads again.
+    it.each([
+      ["job_timeout", agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 })],
+      ["ediabas_request_lost", agentErr(502, "ediabas_request_lost", "synthetic loss")],
+    ])("after a final failure (%s) of the order read, a plain call sends nothing and is refused as final", async (code, reply) => {
+      let fail = true;
+      orderCar({ read: () => (fail ? reply : null) });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const first = await call("ediabas_sweep");
+      expect(first.isError).toBe(true);
+      expect(first.text.startsWith(`[${code}] The sweep did not start: the vehicle order read (CAS C_FA_LESEN) failed`)).toBe(true);
+      const before = agent.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs").length;
+      const second = await call("ediabas_sweep");
+      expect(second.isError).toBe(true);
+      expect(second.text).toMatch(new RegExp(`^\\[invalid_arguments\\] The last sweep stopped for good at .*?: \\[${code}\\] .*\\(the vehicle order read, CAS C_FA_LESEN\\); call ediabas_sweep with restart: true once the cause is dealt with\\. Nothing was sent\\.`, "s"));
+      expect(agent.requests.filter((q) => q.path === "/ediabas/job" || q.path === "/ediabas/jobs")).toHaveLength(before);
+      fail = false;
+      const third = await call("ediabas_sweep", { restart: true });
+      expect(third.isError).toBeFalsy();
+      // The IDENT and the failed read, then the restarted run, which reads the order again.
+      expect(posts().slice(2)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN"]);
+      expect(third.text).toContain("Swept 2 of 2 (0 left).");
+    });
+
+    // PE-R29: the order read is held to the run's session limit and budget, as the module loop's jobs are.
+    it("a car session at its limit: the order read is not sent, and the sweep stops as it does today", async () => {
+      let t = NOW;
+      orderCar();
+      const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      // Reads 4 min apart keep the session open; at 9 min 55 s a 10 s job would take it past 10 min.
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      t += 4 * 60_000;
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      t += 4 * 60_000;
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      t += 115_000;
+      const r = await call("ediabas_sweep");
+      expect(r.isError).toBeFalsy();
+      expect(posts()).toEqual(["NVE_65 IDENT", "NVE_65 IDENT", "NVE_65 IDENT"]);
+      expect(r.text).toMatch(/^Vehicle order not read from the car: car session at 10 min\.\n/);
+      expect(r.text).toContain("Stopped: car session at 10 min");
+    });
+
+    it("a call whose budget is spent before the order read sends nothing", async () => {
+      let t = NOW;
+      let slowHealth = false;
+      orderCar();
+      agent.beforeAnswer((q) => {
+        if (slowHealth && q.path === "/health") t += 20_000;
+      });
+      const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      slowHealth = true;
+      const r = await call("ediabas_sweep", { budgetSeconds: 25 });
+      expect(r.isError).toBeFalsy();
+      expect(posts()).toEqual(["NVE_65 IDENT"]);
+      expect(r.text).toMatch(/^Vehicle order not read from the car: time budget\.\n/);
+      expect(r.text).toContain("Stopped: time budget");
     });
 
     it("no car session: no C_FA_LESEN sent", async () => {
@@ -2483,6 +2547,25 @@ describe("ediabas_census", () => {
       expect(r.text).toMatch(/^\[frame_refused\] /);
       expect(r.text).toContain("The census did not start: the vehicle order read (CAS C_FA_LESEN) failed");
       expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN"]);
+    });
+
+    // PE-R28, the census twin.
+    it("after a job_timeout on the order read, a plain call sends nothing and is refused as final; restart: true reads it again", async () => {
+      let fail = true;
+      orderCar({ read: () => (fail ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : null) });
+      const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: orderModules, vehicleOrderEcu: "CAS" });
+      await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+      const first = await call("ediabas_census");
+      expect(first.isError).toBe(true);
+      expect(first.text.startsWith("[job_timeout] The census did not start: the vehicle order read (CAS C_FA_LESEN) failed")).toBe(true);
+      const before = posts().length;
+      const second = await call("ediabas_census");
+      expect(second.text).toMatch(/^\[invalid_arguments\] The last census stopped for good at .*?: \[job_timeout\] .*\(the vehicle order read, CAS C_FA_LESEN\); call ediabas_census with restart: true once the cause is dealt with\. Nothing was sent\./s);
+      expect(posts()).toHaveLength(before);
+      fail = false;
+      const third = await call("ediabas_census", { restart: true });
+      expect(third.isError).toBeFalsy();
+      expect(posts().slice(before)).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS IDENT", "CDC_E65 IDENT"]);
     });
 
     it("a failed order read is a note, and the census goes on", async () => {

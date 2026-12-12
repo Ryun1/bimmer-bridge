@@ -27,10 +27,10 @@ import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } 
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
-import { SWEEP_JOB_TIMEOUT_SECONDS, sweepCall, type SweepDeps } from "./sweep.js";
+import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
-import { FINAL_CODES, SWEEP_WORDS, type LoopWords } from "./carLoop.js";
-import { decide, isFinalStop, isResumable, SweepStore, type SweepState } from "./sweepState.js";
+import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords } from "./carLoop.js";
+import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
 import { REPLAY_NOTICE, enginePinLine, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
 import { NativeClient, gateMatches, type NativeClientOptions, type NativeHealth, type SpawnFn } from "./nativeClient.js";
@@ -1285,12 +1285,15 @@ export function buildServer(parts: ServerParts): McpServer {
    * nothing is sent and the module loop refuses). One C_FA_LESEN through the job policy, the
    * pre-flight and the car loop's runJob (a car read: it extends the session and is kept in it),
    * then the offline decode (captureParts). Returns the notes and whether the read was sent.
+   * Like the module loop's jobs, it is not sent when it would take the car session past its limit
+   * or the call past its budget (a note; the loop then stops for the same reason).
    * A failure whose code ends a run for good (FINAL_CODES: a latch, a lost or timed-out job, the
-   * cable in use) throws, and nothing more is sent; any other failure, and a would-latch verdict
-   * (nothing sent), is one "Vehicle order not refreshed" note and the run goes on with the order
-   * readVehicleOrder then gives.
+   * cable in use) marks the run stopped for good, as the first voltage read does, and throws:
+   * nothing more is sent, and the next call is refused until restart: true. Any other failure,
+   * and a would-latch verdict (nothing sent), is one "Vehicle order not refreshed" note and the
+   * run goes on with the order readVehicleOrder then gives.
    */
-  const readOrderFirst = async (w: LoopWords, p: PreparedRun): Promise<{ notes: string[]; sent: boolean }> => {
+  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number }): Promise<{ notes: string[]; sent: boolean }> => {
     const none = { notes: [], sent: false };
     if (vehicleOrderEcu === undefined || orderStore === undefined) return none;
     if (isResumable(p.stored, p.now, p.restart) || car.startedAt() === null) return none;
@@ -1302,6 +1305,9 @@ export function buildServer(parts: ServerParts): McpServer {
     const deps = runDeps(p.store, p.stopBelowVolts);
     const v = await deps.preflight(req);
     if (v.verdict === "would_latch") return notRefreshed(`${errorText("job_would_latch", `not sent: ${name} ${cleanText(v.detail, 300)}`)}.`);
+    // A car job of this run: held to the module loop's own check (car-session limit, budget) before it is sent.
+    const limit = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS }).check();
+    if (limit !== null) return { notes: [`Vehicle order not read from the car: ${limit.reason}.`], sent: false };
     const notes = v.warning ? [v.warning] : [];
     let read: JobResult;
     try {
@@ -1309,6 +1315,8 @@ export function buildServer(parts: ServerParts): McpServer {
     } catch (e) {
       const err = toBridgeError(e);
       if (FINAL_CODES.has(err.code)) {
+        // As after a final failure of the first voltage read: the run is stopped for good, and the next call is refused until restart: true.
+        p.store.save(stoppedBeforeStart(p.stored, deps.now(), `${errorText(err.code, cleanText(err.message, 300))} (the vehicle order read, ${name})`));
         const t = new BridgeError(err.code, `The ${w.noun} did not start: the vehicle order read (${name}) failed: ${cleanText(err.message, 300)} Nothing else was sent.`);
         t.details = err.details;
         t.rule = err.rule;
@@ -1361,10 +1369,10 @@ export function buildServer(parts: ServerParts): McpServer {
    * and the resume-or-start decision (startRun). The module loop then checks the car session and
    * reads the battery voltage before its first module.
    */
-  const beginRun = async (w: LoopWords, restart: boolean, ctx: CallContext) => {
+  const beginRun = async (w: LoopWords, restart: boolean, ctx: CallContext, budget: { budgetSeconds: number; startedAt: number }) => {
     const p = prepareRun(w, restart);
     ctx.notice = (await preflight({ sendsJobs: true })).notice;
-    const order = await readOrderFirst(w, p);
+    const order = await readOrderFirst(w, p, budget);
     const r = await startRun(w, p, order.sent);
     return { ...p, fa: r.fa, state: r.state, notes: [...order.notes, ...r.notes] };
   };
@@ -1439,7 +1447,7 @@ export function buildServer(parts: ServerParts): McpServer {
           // The budget runs from here, so the vehicle order read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("sweep", async () => {
-            const { cfg, fa, store, notes, state, stopBelowVolts } = await beginRun(SWEEP_WORDS, a.restart === true, ctx);
+            const { cfg, fa, store, notes, state, stopBelowVolts } = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             const res = await sweepCall(runDeps(store, stopBelowVolts), state, {
               details: a.details === true,
               includeInfoMemory: a.includeInfoMemory === true,
@@ -1481,7 +1489,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("census", async () => {
-            const { store, notes, state, stopBelowVolts, dataDir } = await beginRun(CENSUS_WORDS, a.restart === true, ctx);
+            const { store, notes, state, stopBelowVolts, dataDir } = await beginRun(CENSUS_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             const out = [...notes, ...res.lines];
             if (res.finished) {

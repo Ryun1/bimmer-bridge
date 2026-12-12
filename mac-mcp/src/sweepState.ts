@@ -151,8 +151,22 @@ export function decide(stored: SweepState | null, list: ExpectedModule[] | null,
     return { kind: "resume", state: stored };
   }
   if (list === null) throw new Error("decide: no list to start a sweep with");
-  const previousSilent = Object.entries(stored?.done ?? {})
+  return { kind: "new", state: { startedAt: new Date(now).toISOString(), list, sessions: [], done: {}, previousSilent: silentIn(stored), orderSource: source } };
+}
+
+/** The ECUs that were silent in `stored`: they go last in the run that replaces it. */
+function silentIn(stored: SweepState | null): string[] {
+  return Object.entries(stored?.done ?? {})
     .filter(([, d]) => d.outcome === "silent")
     .map(([ecu]) => ecu);
-  return { kind: "new", state: { startedAt: new Date(now).toISOString(), list, sessions: [], done: {}, previousSilent, orderSource: source } };
+}
+
+/**
+ * A fresh run that stopped for good before its list was made (a final-class failure of the
+ * vehicle order read that comes first): no module, no session, and `stopped` final with `reason`,
+ * so the next call is refused until restart: true, as after its first voltage read.
+ */
+export function stoppedBeforeStart(stored: SweepState | null, now: number, reason: string): SweepState {
+  const at = new Date(now).toISOString();
+  return { startedAt: at, list: [], sessions: [], done: {}, previousSilent: silentIn(stored), orderSource: null, stopped: { at, reason, final: true } };
 }
