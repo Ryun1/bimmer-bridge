@@ -2182,7 +2182,7 @@ describe("ediabas_sweep without fa.trc", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(/^No vehicle order \(there is no VM to read fa\.trc from; vehicleOrder\.file is not set\): only "always" modules are expected\. Set vehicleOrder\.file in config\.local\.json to a copy of fa\.trc\./);
+    expect(r.text).toMatch(/^No vehicle order \(there is no VM to read fa\.trc from; vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\): only "always" modules are expected\. Set vehicleOrder\.file in config\.local\.json to a copy of fa\.trc\./);
     expect(fsLesen()).toEqual(["CAS"]);
     expect(r.text).toContain("Swept 1 of 1 (0 left).");
   });

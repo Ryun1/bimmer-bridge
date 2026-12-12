@@ -1201,7 +1201,7 @@ describe("ediabas_sweep without fa.trc", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(/^No vehicle order \(fa\.trc in the VM could not be read \(file_not_found: [^\n]*\); vehicleOrder\.file is not set\): only "always" modules are expected\. Load the car in NCS Expert, then read again/);
+    expect(r.text).toMatch(/^No vehicle order \(fa\.trc in the VM could not be read \(file_not_found: [^\n]*\); vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\): only "always" modules are expected\. Load the car in NCS Expert, then read again/);
     expect(fsLesen()).toEqual(["CAS"]);
     expect(r.text).toContain("Swept 1 of 1 (0 left).");
   });

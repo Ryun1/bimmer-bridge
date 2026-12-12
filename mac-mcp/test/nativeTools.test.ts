@@ -17,6 +17,8 @@ import { BridgeError, describeAgentError, engineError } from "../src/errors.js";
 import { loadConfig } from "../src/config.js";
 import { itemErrorText } from "../src/formatEdiabas.js";
 import { REPLAY_NOTICE, REPLAY_WARNING } from "../src/format.js";
+import { SnapshotStore } from "../src/snapshotStore.js";
+import { VehicleOrderStore } from "../src/vehicleOrder.js";
 import type { KeepAwake } from "../src/keepAwake.js";
 import type { EnginePinCheck } from "../src/enginePin.js";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
@@ -64,6 +66,10 @@ class StubBackend implements EdiabasBackend {
   }
   readonly batches: JobRequest[][] = [];
   readonly jobs: string[] = [];
+  /** Each runJob request whole, as it was sent. */
+  readonly jobBodies: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }[] = [];
+  /** When set, answers runJob (after recording it). */
+  jobAnswer: ((body: { ecu: string; job: string }) => JobResult) | null = null;
   readonly describes: { ecu: string; job?: string }[] = [];
   ecuLists = 0;
   answer: (items: JobRequest[], call: number) => JobsResponse = (items) => ({
@@ -129,8 +135,10 @@ class StubBackend implements EdiabasBackend {
     if (this.fileError) throw this.fileError;
     return { ecu: q.ecu, file: `${q.ecu}.prg`, source: "file", table: q.table, columns: [], rowCount: 0, matched: 0, rows: [], truncated: false };
   }
-  async runJob(body: { ecu: string; job: string }) {
+  async runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }) {
     this.jobs.push(`${body.ecu} ${body.job}`);
+    this.jobBodies.push({ ...body });
+    if (this.jobAnswer) return this.jobAnswer(body);
     return jobResult(body.ecu, body.job, [{ STAT_WERT: 1 }]) as JobResult;
   }
   async runJobs(items: JobRequest[]) {
@@ -1054,7 +1062,207 @@ describe("ediabas_module_check on native", () => {
   it("without vehicleOrder.file, says to set it", async () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), expectedModules: { always: ["DME"], byOption: {} } });
     const r = await call("ediabas_module_check");
-    expect(r.text).toContain('No vehicle order (there is no VM to read fa.trc from; vehicleOrder.file is not set): only "always" modules are expected. Set vehicleOrder.file in config.local.json to a copy of fa.trc.');
+    expect(r.text).toContain('No vehicle order (there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set): only "always" modules are expected. Set vehicleOrder.file in config.local.json to a copy of fa.trc.');
+  });
+});
+
+describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () => {
+  // Made up: a stream is any text with characters above 0x7F; the decoded text is in the decoder's field order.
+  const STREAM = "A\u0081b\u00ff";
+  const STREAM2 = "B\u0082c\u00fe";
+  const DECODED = "E99_#0101*ZZ11%0B00&AAAA$1AA$2BB";
+  const READ_SETS = (stream: string) => [{ FAHRZEUGAUFTRAG: stream, SPEICHER_STATUS: "BELEGT", JOB_STATUS: "OKAY" }];
+
+  function orderBackend(): StubBackend {
+    const b = new StubBackend();
+    b.jobAnswer = (body) => {
+      if (body.ecu.toUpperCase() === "FA") return jobResult("FA", body.job, [{ JOB_STATUS: "OKAY", STANDARD_FA: DECODED }]) as JobResult;
+      if (body.job.toUpperCase() === "C_FA_LESEN") return jobResult(body.ecu, body.job, READ_SETS(STREAM)) as JobResult;
+      return jobResult(body.ecu, body.job, [{ STAT_WERT: 1 }]) as JobResult;
+    };
+    return b;
+  }
+
+  async function setup(o: Partial<ServerParts> = {}, health: (n: number) => NativeHealth = () => nativeHealth()) {
+    const dataDir = mkdtempSync(join(tmpdir(), "native-order-store-"));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    const backend = orderBackend();
+    const logs: string[] = [];
+    let healthCalls = 0;
+    const snapshots = new SnapshotStore(join(dataDir, "sessions"));
+    const c = await connect({
+      ediabas: backend,
+      nativeHealth: async () => health(++healthCalls),
+      dataDir,
+      vehicleOrderEcu: "CAS",
+      snapshots,
+      log: (m) => logs.push(m),
+      expectedModules: { always: ["DME"], byOption: { "1AA": ["XYZ"] } },
+      ...o,
+    });
+    const orderFile = join(dataDir, "vehicle-order.json");
+    return { ...c, backend, dataDir, logs, snapshots, orderFile, healthCalls: () => healthCalls };
+  }
+
+  /** The text from the vehicle-order line on: what this task adds to the answer. */
+  const orderPart = (text: string) => text.slice(Math.max(0, text.indexOf("Vehicle order ")));
+
+  it("ediabas_job CAS C_FA_LESEN is decoded and stored, and the answer says so", async () => {
+    const t = await setup();
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Vehicle order stored: E99, type ZZ11, 2 option codes.");
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+    expect(new VehicleOrderStore(t.orderFile, () => {}).load()).toMatchObject({ version: 1, ecu: "CAS", order: { chassis: "E99", options: ["1AA", "2BB"] } });
+    expect(readFileSync(t.orderFile, "utf8")).not.toContain(STREAM);
+    // PE-R19: nothing this task adds to the answer, and no log line, carries the stream.
+    expect(orderPart(r.text)).not.toContain(STREAM);
+    expect(orderPart(r.text)).not.toContain("1;");
+    expect(t.logs.join("\n")).not.toContain(STREAM);
+  });
+
+  // PE-R14: policy, a fresh health check, the pre-flight, then the engine with 10 s; no car session, snapshot or history for FA.
+  it("the decoder runs through the guards with a 10 s timeout, and is neither a car read nor a snapshot", async () => {
+    let touches = 0;
+    const keepAwake = { touch: () => void touches++, stop: () => {} } as unknown as KeepAwake;
+    const t = await setup({ keepAwake });
+    const r = await t.call("ediabas_job", { ecu: "cas", job: "c_fa_lesen" });
+    expect(r.text).toContain("Vehicle order stored: E99, type ZZ11, 2 option codes.");
+    expect(t.backend.jobBodies[1]).toEqual({ ecu: "FA", job: "FA_STREAM2STRUCT", args: `1;${STREAM}`, results: "JOB_STATUS;STANDARD_FA", timeoutSeconds: 10 });
+    expect(t.healthCalls()).toBe(2);
+    expect(t.backend.fileReads).toContain("FA FA_STREAM2STRUCT");
+    expect(touches).toBe(1);
+    const sessions = t.snapshots.sessions();
+    expect(sessions).toHaveLength(1);
+    expect(Object.keys(t.snapshots.load(sessions[0]!.start)!.reads)).toEqual(["CAS:C_FA_LESEN"]);
+  });
+
+  it("a latch from the read stops the decoder: nothing more is sent, and the answer says why", async () => {
+    const latched = { at: "2026-12-10T09:30:00Z", ecu: "CAS", job: "C_FA_LESEN", what: "gate", reason: "frame_refused" };
+    const t = await setup({}, (n) => nativeHealth(n === 1 ? {} : { latch: latched }));
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
+    expect(r.text).toMatch(/Vehicle order not stored: the decoder FA FA_STREAM2STRUCT did not run \(\[frame_refused\] The bridge is latched since/);
+    expect(existsSync(t.orderFile)).toBe(false);
+    expect(orderPart(r.text)).not.toContain(STREAM);
+  });
+
+  it("a policy that does not allow the decoder refuses it before anything is sent", async () => {
+    const real = JSON.parse(readFileSync(join(import.meta.dirname, "..", "..", "policy", "policy.json"), "utf8")) as { allow: { restrictedEcus: Record<string, string[]>; byteArgs?: unknown } };
+    delete real.allow.restrictedEcus.FA;
+    delete real.allow.byteArgs;
+    const bytes = JSON.stringify(real);
+    const p7 = PolicyGuard.load(undefined, () => bytes);
+    expect(p7.error).toBeNull();
+    const t = await setup({ policy: p7 }, () => nativeHealth({ policySha256: p7.sha256 }));
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
+    expect(r.text).toContain("Vehicle order not stored: the decoder FA FA_STREAM2STRUCT did not run ([job_not_allowed] Refused by the job policy: FA FA_STREAM2STRUCT");
+    expect(t.healthCalls()).toBe(1);
+  });
+
+  it("the same job on another module is not captured", async () => {
+    const t = await setup();
+    const r = await t.call("ediabas_job", { ecu: "LM_60", job: "C_FA_LESEN" });
+    expect(t.backend.jobs).toEqual(["LM_60 C_FA_LESEN"]);
+    expect(r.text).not.toContain("Vehicle order");
+  });
+
+  it("ediabas_module_check then names the car as the source and sends nothing more", async () => {
+    const t = await setup();
+    await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    const r = await t.call("ediabas_module_check");
+    expect(r.text).toContain("read from the car (CAS C_FA_LESEN)");
+    expect(r.text).toContain("XYZ ($1AA)");
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+  });
+
+  it("without any order yet, ediabas_module_check says to read it from the car", async () => {
+    const t = await setup();
+    const r = await t.call("ediabas_module_check");
+    expect(r.text).toContain(
+      'No vehicle order (there is no VM to read fa.trc from; no vehicle order read from the car yet; vehicleOrder.file is not set): only "always" modules are expected. Read it from the car: ediabas_job CAS C_FA_LESEN with the ignition on, or set vehicleOrder.file in config.local.json to a copy of fa.trc.');
+  });
+
+  it("without vehicleOrder.ecu nothing is captured", async () => {
+    const t = await setup({ vehicleOrderEcu: undefined });
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
+    expect(r.text).not.toContain("Vehicle order");
+    expect(existsSync(t.orderFile)).toBe(false);
+  });
+
+  it("without a data folder nothing is captured", async () => {
+    const t = await setup({ dataDir: undefined });
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
+    expect(r.text).not.toContain("Vehicle order");
+  });
+
+  // PE-R18: a read filtered with results is captured only when it keeps both fields.
+  it("a read filtered with results is captured only when it keeps FAHRZEUGAUFTRAG and SPEICHER_STATUS", async () => {
+    const t = await setup();
+    const r1 = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", results: "JOB_STATUS" });
+    expect(r1.text).not.toContain("Vehicle order");
+    const r2 = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", results: "FAHRZEUGAUFTRAG" });
+    expect(r2.text).not.toContain("Vehicle order");
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN", "CAS C_FA_LESEN"]);
+    const r3 = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", results: " speicher_status ; fahrzeugauftrag " });
+    expect(r3.text).toContain("Vehicle order stored: E99, type ZZ11, 2 option codes.");
+    expect(t.backend.jobs.at(-1)).toBe("FA FA_STREAM2STRUCT");
+  });
+
+  // PE-R13: once per call, from the last C_FA_LESEN item on vehicleOrder.ecu that came back ok.
+  it("ediabas_jobs decodes the last ok C_FA_LESEN item on vehicleOrder.ecu once", async () => {
+    const t = await setup();
+    t.backend.answer = (items) => ({
+      items: items.map((i, n) => {
+        if (i.job !== "C_FA_LESEN") return { ok: true, result: jobResult(i.ecu, i.job, [{ STAT_WERT: 1 }]) as JobResult };
+        if (n === 3) return { ok: false, error: { code: "ediabas_error", message: "IFH-0009: no response" } };
+        return { ok: true, result: jobResult(i.ecu, i.job, READ_SETS(n === 0 ? STREAM2 : STREAM)) as JobResult };
+      }),
+    });
+    const r = await t.call("ediabas_jobs", {
+      jobs: [{ ecu: "CAS", job: "C_FA_LESEN" }, { ecu: "DME", job: "IDENT" }, { ecu: "cas", job: "C_FA_LESEN" }, { ecu: "CAS", job: "C_FA_LESEN" }, { ecu: "LM_60", job: "C_FA_LESEN" }],
+    });
+    expect(r.isError).toBeFalsy();
+    expect(t.backend.jobs).toEqual(["FA FA_STREAM2STRUCT"]);
+    expect(t.backend.jobBodies[0]).toMatchObject({ args: `1;${STREAM}` });
+    expect(r.text.split("Vehicle order stored: E99, type ZZ11, 2 option codes.")).toHaveLength(2);
+    expect(t.logs.join("\n")).not.toContain(STREAM);
+  });
+
+  it("ediabas_jobs with no ok C_FA_LESEN on vehicleOrder.ecu captures nothing", async () => {
+    const t = await setup();
+    const r = await t.call("ediabas_jobs", { jobs: [{ ecu: "LM_60", job: "C_FA_LESEN" }, { ecu: "CAS", job: "C_FA_LESEN", results: "JOB_STATUS" }] });
+    expect(t.backend.jobs).toEqual([]);
+    expect(r.text).not.toContain("Vehicle order");
+  });
+
+  // PE-R16 SAFETY: a direct call on FA is not a read from the car: no session, no keep-awake, no snapshot; never watched.
+  it("ediabas_job FA FA_STREAM2STRUCT with args leaves no snapshot and no car session", async () => {
+    let touches = 0;
+    const keepAwake = { touch: () => void touches++, stop: () => {} } as unknown as KeepAwake;
+    const t = await setup({ keepAwake });
+    const r = await t.call("ediabas_job", { ecu: "FA", job: "FA_STREAM2STRUCT", args: `1;${STREAM}` });
+    expect(r.isError).toBeFalsy();
+    expect(t.backend.jobs).toEqual(["FA FA_STREAM2STRUCT"]);
+    expect(r.text).not.toContain("Car session:");
+    expect(touches).toBe(0);
+    expect(t.snapshots.sessions()).toEqual([]);
+    expect(existsSync(join(t.dataDir, "sessions"))).toBe(false);
+    const j = await t.call("ediabas_jobs", { jobs: [{ ecu: "fa", job: "FA_STREAM2STRUCT", args: `1;${STREAM}` }] });
+    expect(j.text).not.toContain("Car session:");
+    expect(t.snapshots.sessions()).toEqual([]);
+    expect(touches).toBe(0);
+  });
+
+  it("ediabas_watch refuses FA, as it refuses TMODE", async () => {
+    const t = await setup();
+    const r = await t.call("ediabas_watch", { ecu: "FA", job: "FA_STREAM2STRUCT", args: `1;${STREAM}`, durationSeconds: 1 });
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe("[invalid_arguments] FA is BMW's vehicle-order decoder, run on this Mac's engine, not a module in the car, so it is not watched. Nothing was sent.");
+    expect(t.backend.jobs).toEqual([]);
   });
 });
 
@@ -1847,6 +2055,17 @@ describe("createAppServer", () => {
       expect(names).toContain("vm_health");
       const r = await a.call("ediabas_list_ecus");
       expect(r.text).toMatch(/^\[config_error\] EDIABAS_BACKEND is "wine"/);
+    } finally {
+      a.close();
+    }
+  });
+
+  it("vehicleOrder.ecu in config.local.json reaches the server, upper-cased", async () => {
+    const a = await app({ EDIABAS_BACKEND: "native" }, { vehicleOrder: { ecu: "cas" }, expectedModules: { always: ["DME"], byOption: {} } }, [{ answer: { ok: true, result: nativeHealth() } }]);
+    try {
+      const r = await a.call("ediabas_module_check");
+      expect(r.text).toContain("no vehicle order read from the car yet");
+      expect(r.text).toContain("Read it from the car: ediabas_job CAS C_FA_LESEN with the ignition on");
     } finally {
       a.close();
     }

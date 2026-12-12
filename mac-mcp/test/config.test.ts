@@ -203,7 +203,20 @@ describe("config.local.json", () => {
     write({ vehicleOrder: { file: "/car/fa.trc", vin: "x" } });
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(config.vehicleOrder).toEqual({ file: "/car/fa.trc" });
-    expect(warnings).toEqual([`${path}: vehicleOrder.vin is not a known key; it is ignored (known: file).`]);
+    expect(warnings).toEqual([`${path}: vehicleOrder.vin is not a known key; it is ignored (known: file, ecu).`]);
+  });
+  it("vehicleOrder.ecu: kept upper-case, alone or beside file", () => {
+    write({ vehicleOrder: { ecu: " cas " } });
+    expect(loadConfig({}, "/h", path)).toMatchObject({ config: { vehicleOrder: { ecu: "CAS" } }, warnings: [] });
+    expect(loadConfig({}, "/h", path).config.vehicleOrder).toEqual({ ecu: "CAS" });
+    write({ vehicleOrder: { file: "~/car/fa.trc", ecu: "CAS" } });
+    expect(loadConfig({}, "/h", path).config.vehicleOrder).toEqual({ file: "/h/car/fa.trc", ecu: "CAS" });
+  });
+  it.each([["CAS C_FA_LESEN"], [""], ["../CAS"], [5], ["A".repeat(65)]])("vehicleOrder.ecu %j is ignored with a warning", (ecu) => {
+    write({ vehicleOrder: { file: "/car/fa.trc", ecu } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.vehicleOrder).toEqual({ file: "/car/fa.trc" });
+    expect(warnings).toEqual([`${path}: vehicleOrder.ecu must be an SGBD name of 1 to 64 letters, digits or _, e.g. "CAS"; it is ignored.`]);
   });
   it("vehicleOrder that is not an object is ignored with a warning", () => {
     write({ vehicleOrder: "~/car/fa.trc" });

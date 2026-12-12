@@ -22,7 +22,7 @@ import { expectedList, type ExpectedModule } from "./faTrc.js";
 import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
-import { orderLine, readVehicleOrder } from "./vehicleOrder.js";
+import { captureOrder, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
@@ -193,6 +193,11 @@ export interface ServerParts {
   optionChecks?: { code: string; label: string }[] | undefined;
   /** A copy of fa.trc on this Mac (config.local.json vehicleOrder.file), read when the VM gives no order; default none. */
   vehicleOrderFile?: string | undefined;
+  /**
+   * The module whose C_FA_LESEN read is decoded and kept in <dataDir>/vehicle-order.json
+   * (config.local.json vehicleOrder.ecu), compared upper-case; default none (nothing is captured).
+   */
+  vehicleOrderEcu?: string | undefined;
   /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
   dataDir?: string | undefined;
   /**
@@ -362,6 +367,9 @@ const NO_LOG_FOLDERS =
 
 const NO_LOG_FOLDER_SET = "The engine reports no state, trace or record folder (bridge_logs_list shows them as not reported), so there is no log file to read. Nothing was read.";
 
+/** Seconds the vehicle-order decoder may run (as SWEEP_JOB_TIMEOUT_SECONDS): a hung decoder must not hold a call for the engine's whole envelope. */
+const DECODER_TIMEOUT_SECONDS = 10;
+
 /** Builds the McpServer and registers the tools. No transport is attached. */
 export function buildServer(parts: ServerParts): McpServer {
   const native = parts.nativeHealth !== undefined;
@@ -384,6 +392,10 @@ export function buildServer(parts: ServerParts): McpServer {
     if (parts.snapshots && start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
   };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
+  // The vehicle order read from the car: a C_FA_LESEN read on vehicleOrder.ecu is decoded by BMW's
+  // offline FA job (captureAfter, below) and kept in <dataDir>/vehicle-order.json.
+  const vehicleOrderEcu = parts.vehicleOrderEcu?.toUpperCase();
+  const orderStore = parts.dataDir === undefined ? undefined : new VehicleOrderStore(join(parts.dataDir, "vehicle-order.json"), parts.log);
   const watch = new ApprovalWatch(native ? "in ediabasd's config on this Mac" : undefined);
   const macLatch = parts.macLatch ?? new MacLatch({ now: parts.now ?? Date.now, log: parts.log });
 
@@ -426,6 +438,33 @@ export function buildServer(parts: ServerParts): McpServer {
     } catch {
       return null;
     }
+  };
+  /** True when `req` reads the vehicle order on vehicleOrder.ecu and a results filter, if any, keeps both fields the capture reads. */
+  const readsOrder = (req: JobRequest): boolean => {
+    if (vehicleOrderEcu === undefined || orderStore === undefined) return false;
+    if (req.ecu.toUpperCase() !== vehicleOrderEcu || req.job.toUpperCase() !== ORDER_JOB) return false;
+    if (req.results === undefined || req.results.trim() === "") return true;
+    const names = req.results.split(";").map((n) => n.trim().toUpperCase());
+    return names.includes("FAHRZEUGAUFTRAG") && names.includes("SPEICHER_STATUS");
+  };
+  /**
+   * After an ok read that `readsOrder`: decodes it and stores the order (captureOrder), and returns
+   * the line to add to the answer; null for any other read. The decoder goes through ediabas_job's
+   * guards (policy, a fresh health check, the pre-flight) and then the engine with a short timeout,
+   * but without onOk and onResult: FA is not a module in the car, so it opens no car session and is
+   * not kept as a read. Never throws.
+   */
+  const captureAfter = async (req: JobRequest, read: JobResult): Promise<string | null> => {
+    if (!readsOrder(req) || vehicleOrderEcu === undefined || orderStore === undefined) return null;
+    const warnings: string[] = [];
+    const run = async (dec: { ecu: string; job: string; args: string; results: string }): Promise<JobResult> => {
+      policy.check(dec);
+      await preflight({ sendsJobs: true });
+      warnings.push(...(await checkJobs([dec])));
+      return ediabas.runJob({ ...dec, timeoutSeconds: DECODER_TIMEOUT_SECONDS });
+    };
+    const line = await captureOrder({ run, store: orderStore, now: parts.now ?? Date.now }, vehicleOrderEcu, read);
+    return [...warnings, line].join("\n\n");
   };
   const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu), cachedOnly);
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
@@ -1047,7 +1086,9 @@ export function buildServer(parts: ServerParts): McpServer {
           const warning = lowVoltageWarning([r], warnBelowVolts);
           const meanings = a.raw ? undefined : await meaningsOf(a.ecu, a.job);
           const text = historyView(history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets, meanings).text;
-          return withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
+          const order = await captureAfter(req, r);
+          const out = withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
+          return order === null ? out : `${out}\n\n${order}`;
         },
         { ecu: a.ecu, job: a.job },
       ),
@@ -1081,6 +1122,9 @@ export function buildServer(parts: ServerParts): McpServer {
           policy.check(req);
           if (isHistoryJobName(a.job)) {
             throw invalidArguments(`${a.ecu} ${a.job} is a stored-history job: it changes only between car sessions, so it is not watched. Read it once with ediabas_job. Nothing was sent.`);
+          }
+          if (car.isOfflineDecoder(a.ecu)) {
+            throw invalidArguments(`${a.ecu} is BMW's vehicle-order decoder, run on this Mac's engine, not a module in the car, so it is not watched. Nothing was sent.`);
           }
           if (!car.isCarEcu(a.ecu)) throw invalidArguments(`${a.ecu} reads the diagnostic interface (the cable), not a module in the car, so it is not watched. Nothing was sent.`);
           ctx.notice = (await preflight({ sendsJobs: true })).notice;
@@ -1147,7 +1191,11 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          return (await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds })).text;
+          const r = await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds });
+          // Once per call: the last C_FA_LESEN on vehicleOrder.ecu that came back with a result.
+          const last = r.items.findLastIndex((it, i) => it.ok && it.result && readsOrder(items[i]!));
+          const order = last < 0 ? null : await captureAfter(items[last]!, r.items[last]!.result!);
+          return order === null ? r.text : `${r.text}\n\n${order}`;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
       ),
@@ -1213,7 +1261,7 @@ export function buildServer(parts: ServerParts): McpServer {
 
     const store = new SweepStore(join(dataDir, `${w.noun}.json`), parts.log);
     const now = (parts.now ?? Date.now)();
-    const fa = await readVehicleOrder({ vm: client, file: parts.vehicleOrderFile });
+    const fa = await readVehicleOrder({ vm: client, store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
     const stored = store.load();
     const notes: string[] = [];
     let list: ExpectedModule[] | null;
@@ -1469,7 +1517,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "expected and answering, expected but silent, expected but not read, answering but not expected, and option codes with no entry. " +
         "By default it checks the sweep (all its car sessions) while it is not finished or its newest session is the newest stored, else the newest car session; `session` picks one (its start as ediabas_changes lists it). The first line says what was checked. " +
         (native
-          ? "On the native backend the vehicle order comes from the copied fa.trc that vehicleOrder.file in config.local.json names; without it only \"always\" modules are expected. Reads that file and the Mac's own session files: no car and nothing sent. Read-only."
+          ? "On the native backend the vehicle order is the one last read from the car (ediabas_job on the module vehicleOrder.ecu names, C_FA_LESEN), else the copied fa.trc that vehicleOrder.file in config.local.json names; without either only \"always\" modules are expected. Reads the stored order, that file and the Mac's own session files: no car and nothing sent. Read-only."
           : "Reads fa.trc through the agent (or, without it, the copy vehicleOrder.file names) and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only."),
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the sweep while it is not finished or still the newest read, else the newest session)."),
@@ -1508,7 +1556,7 @@ export function buildServer(parts: ServerParts): McpServer {
           } else if (given !== undefined) {
             throw invalidArguments("This server stores no car sessions (EDIABAS_AGENT_URL is set without EDIABAS_DATA_DIR), so there is no session to check.");
           }
-          const fa = await readVehicleOrder({ vm: client, file: parts.vehicleOrderFile });
+          const fa = await readVehicleOrder({ vm: client, store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
           return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks })}`;
         },
         { job: "(module check)" },
@@ -1577,6 +1625,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     moduleLabels: config.moduleLabels,
     optionChecks: config.optionChecks,
     vehicleOrderFile: config.vehicleOrder?.file,
+    vehicleOrderEcu: config.vehicleOrder?.ecu,
     preflight: { mode: config.preflight, exceptions: config.preflightExceptions },
     telegramsSha256,
     keepAwake: deps.keepAwake,

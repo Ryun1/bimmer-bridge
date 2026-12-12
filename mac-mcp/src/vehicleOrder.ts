@@ -1,5 +1,10 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { dirname } from "node:path";
+import { z } from "zod";
 import type { AgentClient } from "./agentClient.js";
+import type { JobResult } from "./apiTypes.js";
 import { cleanText, toBridgeError } from "./errors.js";
 import { parseFaTrc, type VehicleOrder } from "./faTrc.js";
 import { storedTime } from "./formatCommon.js";
@@ -13,8 +18,14 @@ const READ_BYTES = 4096;
 /** Where an order came from: NCS Expert's fa.trc in the VM, a read from the car, or a copied fa.trc on this Mac. */
 export type OrderSource = "vm" | "car" | "file";
 
-/** `from`: the file's path (file) or the module (car); absent for vm. */
-export type FaRead = { order: VehicleOrder; source: OrderSource; at: string | null; from?: string } | { missing: string };
+/**
+ * `from`: the file's path (file) or the module (car); absent for vm. When there is no order:
+ * `vmTried` says whether a VM was asked (only then is there an NCS Expert step to suggest), and
+ * `ecu` is vehicleOrder.ecu when it is set (the order can then be read from the car).
+ */
+export type FaRead =
+  | { order: VehicleOrder; source: OrderSource; at: string | null; from?: string }
+  | { missing: string; vmTried: boolean; ecu?: string };
 
 type FoundOrder = Extract<FaRead, { order: VehicleOrder }>;
 
@@ -29,13 +40,17 @@ export interface FileHead {
 export interface OrderSources {
   /** The VM backend's agent. Plan 11 removes this member and the code that reads it. */
   vm?: Pick<AgentClient, "readLog"> | undefined;
+  /** The order last read from the car (the data folder's vehicle-order.json); default none. */
+  store?: VehicleOrderStore | undefined;
+  /** Config.vehicleOrder.ecu: the module an order is read from; it only changes the reason and the advice. */
+  ecu?: string | undefined;
   /** Config.vehicleOrder.file */
   file?: string | undefined;
   /** For tests; the default reads at most 4096 bytes, the file's mtime and its size. */
   readFile?: ((path: string) => Promise<FileHead>) | undefined;
 }
 
-/** The reason when there is no VM: its text starts every missing reason on the native backend. */
+/** The reason when there is no VM. */
 const NO_VM = "there is no VM to read fa.trc from";
 
 /** NCS Expert runs on Windows: its fa.trc is Windows-1252 text. */
@@ -100,7 +115,16 @@ async function fromFile(path: string, read: NonNullable<OrderSources["readFile"]
   }
 }
 
-/** The first source that gives an order: vm, then (task 15) the store, then file. Never throws. */
+/** The order last read from the car, or why there is none. */
+function fromStore(s: OrderSources): FoundOrder | string {
+  const stored = s.store?.load() ?? null;
+  if (stored !== null) return { order: stored.order, source: "car", at: stored.readAt, from: stored.ecu };
+  if (s.ecu === undefined) return "vehicleOrder.ecu is not set";
+  if (s.store === undefined) return "no data folder (EDIABAS_DATA_DIR) to keep an order read from the car";
+  return "no vehicle order read from the car yet";
+}
+
+/** The first source that gives an order: vm, then the store (the order last read from the car), then file. Never throws. */
 export async function readVehicleOrder(s: OrderSources): Promise<FaRead> {
   const reasons: string[] = [];
   if (s.vm) {
@@ -110,6 +134,9 @@ export async function readVehicleOrder(s: OrderSources): Promise<FaRead> {
   } else {
     reasons.push(NO_VM);
   }
+  const stored = fromStore(s);
+  if (typeof stored !== "string") return stored;
+  reasons.push(stored);
   if (s.file !== undefined) {
     const r = await fromFile(s.file, s.readFile ?? readHead);
     if (typeof r !== "string") return r;
@@ -117,7 +144,7 @@ export async function readVehicleOrder(s: OrderSources): Promise<FaRead> {
   } else {
     reasons.push("vehicleOrder.file is not set");
   }
-  return { missing: reasons.join("; ") };
+  return { missing: reasons.join("; "), vmTried: s.vm !== undefined, ...(s.ecu === undefined ? {} : { ecu: s.ecu }) };
 }
 
 /** "<time>" or "at an unknown time". */
@@ -125,9 +152,9 @@ function when(at: string | null): string {
   return at ? storedTime(at) : "at an unknown time";
 }
 
-/** The module and job a car read came from, as task 15 stores it: "CAS C_FA_LESEN". */
+/** The module and job a car read came from, as the store keeps it: "CAS C_FA_LESEN". */
 function carJob(r: FoundOrder): string {
-  return `${r.from ?? "unknown module"} C_FA_LESEN`;
+  return `${r.from ?? "unknown module"} ${ORDER_JOB}`;
 }
 
 /** For an option line: "fa.trc, written …" | "read from the car (CAS C_FA_LESEN) …" | "copied fa.trc, written …". */
@@ -142,11 +169,13 @@ export function orderWhere(r: FoundOrder): string {
 /** One line saying where the expectation comes from; `mapped` is how many options map to modules. */
 export function orderLine(r: FaRead, mapped: number): string {
   if ("missing" in r) {
-    // Without a VM there is no NCS Expert step to suggest.
-    const todo = r.missing.startsWith(NO_VM)
-      ? "Set vehicleOrder.file in config.local.json to a copy of fa.trc."
-      : "Load the car in NCS Expert, then read again, or set vehicleOrder.file in config.local.json to a copy of fa.trc.";
-    return `No vehicle order (${r.missing}): only "always" modules are expected. ${todo}`;
+    // Without a VM there is no NCS Expert step to suggest; without vehicleOrder.ecu no car read.
+    const steps = [
+      ...(r.vmTried ? ["Load the car in NCS Expert, then read again"] : []),
+      ...(r.ecu !== undefined ? [`read it from the car: ediabas_job ${cleanText(r.ecu, 64)} ${ORDER_JOB} with the ignition on`] : []),
+      "set vehicleOrder.file in config.local.json to a copy of fa.trc.",
+    ].join(", or ");
+    return `No vehicle order (${r.missing}): only "always" modules are expected. ${steps.charAt(0).toUpperCase()}${steps.slice(1)}`;
   }
   const { order } = r;
   const type = order.typeKey ? `, type ${order.typeKey}` : "";
@@ -156,5 +185,159 @@ export function orderLine(r: FaRead, mapped: number): string {
     case "car": return `Vehicle order read from the car (${carJob(r)}) ${when(r.at)}: ${summary}`;
     case "file":
       return `Vehicle order from the copied fa.trc (${r.from ?? "vehicleOrder.file"}), written ${when(r.at)}: ${summary} It is a copy: it does not change when the car is recoded.`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The vehicle order read from the car: CAS C_FA_LESEN gives the order as the car stores it (a
+// packed stream), BMW's offline FA FA_STREAM2STRUCT decodes it, and this Mac keeps the decoded
+// order. The stream is the car's own record: it is never stored, logged or shown here.
+// ---------------------------------------------------------------------------
+
+/** The job that reads the vehicle order from the module vehicleOrder.ecu names. */
+export const ORDER_JOB = "C_FA_LESEN";
+
+/** BMW's offline decoder: one job on this Mac's engine, nothing sent to the car (job policy 8). */
+export const DECODER = { ecu: "FA", job: "FA_STREAM2STRUCT", results: "JOB_STATUS;STANDARD_FA" } as const;
+
+/** What `<dataDir>/vehicle-order.json` holds: the decoded order only, never the stream. */
+export interface StoredOrder {
+  version: 1;
+  /** vehicleOrder.ecu when it was read. */
+  ecu: string;
+  /** When it was read (ISO). */
+  readAt: string;
+  order: VehicleOrder;
+}
+
+const OrderSchema = z.strictObject({
+  chassis: z.string(),
+  timeCriterion: z.string().optional(),
+  paint: z.string().optional(),
+  upholstery: z.string().optional(),
+  typeKey: z.string().optional(),
+  options: z.array(z.string()),
+  eWords: z.array(z.string()),
+  hWords: z.array(z.string()),
+  unparsed: z.array(z.string()),
+});
+
+const StoredOrderSchema = z.strictObject({ version: z.literal(1), ecu: z.string(), readAt: z.string(), order: OrderSchema });
+
+/** <dataDir>/vehicle-order.json, mode 0600, written whole. load() gives null for no file, a file it cannot read, or another version. */
+export class VehicleOrderStore {
+  private readonly path: string;
+  private readonly log: (m: string) => void;
+
+  constructor(path: string, log: (m: string) => void) {
+    this.path = path;
+    this.log = log;
+  }
+
+  /** The stored order, or null. Never throws; a file that is there but not a whole stored order is logged (by path only). */
+  load(): StoredOrder | null {
+    let text: string;
+    try {
+      text = readFileSync(this.path, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException | null)?.code !== "ENOENT") this.log(`warning: ${this.path} could not be read; no vehicle order from the car is used.`);
+      return null;
+    }
+    try {
+      const parsed = StoredOrderSchema.safeParse(JSON.parse(text));
+      if (parsed.success && notWhole(parsed.data.order) === null) return parsed.data as StoredOrder;
+    } catch {
+      // not JSON: as not a stored order
+    }
+    this.log(`warning: ${this.path} is not a stored vehicle order; no vehicle order from the car is used.`);
+    return null;
+  }
+
+  /** Writes the order (temp file 0600, then rename, so a reader sees the old file or the new one); true when written. */
+  save(o: StoredOrder): boolean {
+    const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      const dir = dirname(this.path);
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const stored: StoredOrder = { version: 1, ecu: o.ecu, readAt: o.readAt, order: o.order };
+      writeFileSync(tmp, JSON.stringify(stored, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, this.path);
+      return true;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | null)?.code;
+      this.log(`warning: could not save the vehicle order to ${this.path} (${typeof code === "string" ? code : "write failed"}); the earlier one, if any, is kept.`);
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // nothing more to do
+      }
+      return false;
+    }
+  }
+}
+
+/** The first set's value of `field`, among the sets that have it; undefined when none has it. */
+function fieldOf(r: JobResult, field: string): unknown {
+  const set = r.sets.find((st) => Object.hasOwn(st, field));
+  return set === undefined ? undefined : set[field];
+}
+
+/** A job status other than OKAY (JOB_STATUS in the sets, or the engine's job status), cleaned; null when neither is. */
+function otherStatus(r: JobResult): string | null {
+  for (const status of [fieldOf(r, "JOB_STATUS"), r.jobStatus]) {
+    if (status !== undefined && status !== null && status !== "OKAY") return cleanText(String(status), 40) || "an empty JOB_STATUS";
+  }
+  return null;
+}
+
+/** The stream of a C_FA_LESEN answer, or why there is none. */
+export function streamOf(r: JobResult): { stream: string } | { problem: string } {
+  const status = otherStatus(r);
+  if (status !== null) return { problem: `the read answered ${status}` };
+  const held = fieldOf(r, "SPEICHER_STATUS");
+  if (held === undefined) return { problem: "the answer has no SPEICHER_STATUS" };
+  if (held !== "BELEGT") return { problem: `${cleanText(r.ecu, 64)} holds no vehicle order (SPEICHER_STATUS ${cleanText(String(held), 40)})` };
+  const stream = fieldOf(r, "FAHRZEUGAUFTRAG");
+  if (typeof stream !== "string" || stream === "") return { problem: "the answer has no FAHRZEUGAUFTRAG" };
+  return { stream };
+}
+
+/**
+ * Decodes `read` with one offline job and stores the order. `run` is the server's guarded job call
+ * (policy, health check, pre-flight, engine). Never throws. Returns the line to add to the answer.
+ * Nothing is stored unless the read says BELEGT, the decoder says OKAY and the decoded order is
+ * whole (a chassis, at least one option code, no text left unplaced). No line is built from the
+ * stream, the decoder's argument or its answer.
+ */
+export async function captureOrder(
+  d: { run: (req: { ecu: string; job: string; args: string; results: string }) => Promise<JobResult>; store: VehicleOrderStore; now: () => number },
+  ecu: string,
+  read: JobResult,
+): Promise<string> {
+  const decoder = `the decoder ${DECODER.ecu} ${DECODER.job}`;
+  let earlier = false;
+  const notStored = (why: string) => `Vehicle order not stored: ${why}.${earlier ? " The earlier one is kept." : ""}`;
+  try {
+    earlier = d.store.load() !== null;
+    const s = streamOf(read);
+    if ("problem" in s) return notStored(s.problem);
+    let decoded: JobResult;
+    try {
+      decoded = await d.run({ ecu: DECODER.ecu, job: DECODER.job, args: `1;${s.stream}`, results: DECODER.results });
+    } catch (e) {
+      const err = toBridgeError(e);
+      return notStored(`${decoder} did not run ([${cleanText(err.code, 40)}] ${cleanText(err.message, 200)})`);
+    }
+    // The decoder must say OKAY: a missing status is not taken as one.
+    const status = otherStatus(decoded) ?? (fieldOf(decoded, "JOB_STATUS") === "OKAY" || decoded.jobStatus === "OKAY" ? null : "no JOB_STATUS");
+    if (status !== null) return notStored(`${decoder} answered ${status}`);
+    const text = fieldOf(decoded, "STANDARD_FA");
+    const order = typeof text === "string" ? parseFaTrc(text) : null;
+    if (order === null || notWhole(order) !== null) return notStored("the decoder's answer was not understood");
+    if (!d.store.save({ version: 1, ecu, readAt: new Date(d.now()).toISOString(), order })) return notStored("it could not be written to this Mac's store");
+    const type = order.typeKey ? `, type ${order.typeKey}` : "";
+    return `Vehicle order stored: ${cleanText(order.chassis, 40)}${type}, ${order.options.length} option codes.`;
+  } catch {
+    return notStored("an internal error stopped it");
   }
 }
