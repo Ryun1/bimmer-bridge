@@ -25,8 +25,9 @@ the desk gate (2026-12-07 to 2026-12-09).
 Sections 50 to 60, [part 7](#part-7-trip-e), are trip E, the Zig engine at the car (2026-12-09
 to 2026-12-11).
 Sections 61 on, [part 8](#part-8-trip-f), are trip F, the hardened default build and the late
-first echo at the car (from 2026-12-12). Section 65, the last of them, is plan 7's desk check of
-the switch-over (2026-12-12), which is trip F's gate G5.
+first echo at the car (from 2026-12-12). Section 65 is plan 7's desk check of the switch-over
+(2026-12-12), which is trip F's gate G5; section 66, the last of them, is trip F's bare-cable
+desk run on the pin (2026-12-12).
 
 ---
 
@@ -3507,7 +3508,10 @@ with them open; task 4, the first open of the real device, does not start until 
 holds. Task 2 on 2026-12-12: the script written, reviewed in two rounds and checked without an
 engine (section 63); Ryan's read-through of its hash is still to come. Task 3 on 2026-12-12:
 R1 to R6 and the check of ruling TF-R5 on the pin, each as written (section 64). Plan 7's desk check
-on the evening of 2026-12-12: run with no stop (section 65), so G5 holds; G7 is open.
+on the evening of 2026-12-12: run with no stop (section 65), so G5 holds; G7 is open. Task 4's
+steps 1 to 9, the bare-cable desk run, on 2026-12-12 on the owner's go: every step as expected,
+after one stop at step 6 whose cause was the plan's text (section 66). Steps 10 (the Desktop
+rehearsal) and 11 (`pin`, `check`) are the owner's and still to come.
 
 A provisional pass of task 1's builds and of task 3's rehearsals ran on `c4366cb` (PR #99) before
 the pin existed; the plan's "Amended at task 3" says what it changed. Everything below is from
@@ -3532,7 +3536,7 @@ server".
 |---|---|
 | G1: the five decisions recorded | **Holds.** Decisions 1, 2, 4 and 5 as decided on 2026-12-11; decision 3 answered by Ryan on 2026-12-12 (the pin is `origin/main` after plan 8's part E), written into the plan by `2e95c91`; decision 5 is answer (a), `LATE_CONTINUES=yes` |
 | G2: P1 merged | **Holds.** PR #104 `MERGED`, merge commit `4138684`, an ancestor of the pin |
-| G3: the recorder diagnostics in the pin; no section 6 option B, C or D | **Holds at the desk.** PR #103 (`3543e20`) is an ancestor of the pin. Since `496e576` the only commits touching `kline/src` are #103's two (`b3f7095`: the port can note each `read()` of a receive and ask the tty's queue counts; `10ffc51`: a recorded device receive notes them), which keep every wait and deadline as they were; none touches `ediabasd/src/interp`, `ediabasd/src/link`, the .NET engine or `third_party`. In `ediabasd/src` only the policy (#107), the `health` test's policy version (#107) and the IFH-0003 text (#105, `error_map.zig`) changed. So no longer first wait (B), no repeat after IFH-0003 (C), no settle step (D). The IFH-0003 message PR #105 (`1aa1c3c`) **is in** the pin. The fields themselves are first seen at task 4, step 7, on the bare cable (the plan's "Amended at task 3": a replay records none) |
+| G3: the recorder diagnostics in the pin; no section 6 option B, C or D | **Holds at the desk.** PR #103 (`3543e20`) is an ancestor of the pin. Since `496e576` the only commits touching `kline/src` are #103's two (`b3f7095`: the port can note each `read()` of a receive and ask the tty's queue counts; `10ffc51`: a recorded device receive notes them), which keep every wait and deadline as they were; none touches `ediabasd/src/interp`, `ediabasd/src/link`, the .NET engine or `third_party`. In `ediabasd/src` only the policy (#107), the `health` test's policy version (#107) and the IFH-0003 text (#105, `error_map.zig`) changed. So no longer first wait (B), no repeat after IFH-0003 (C), no settle step (D). The IFH-0003 message PR #105 (`1aa1c3c`) **is in** the pin. The fields themselves are first seen at task 4, step 7, on the bare cable (the plan's "Amended at task 3": a replay records none); **seen there on 2026-12-12, on both engines' device recordings** ([section 66](#66-the-bare-cable-desk-run-task-4-steps-1-to-9)) |
 | G4: the pin | **Holds.** `git merge-base --is-ancestor` with the pin: `496e576` (PR #83, and so #91 to #95, #98, #93), #104, #103, #105, #99, #100, #101 and #107: each yes. CI: the run above, all six jobs `success` |
 | G5: plan 7, task 8, done and written up | **Open.** No "The switch-over at the desk" section in this file on the pin; the desk check is Ryan's |
 | G6: trip E's outputs on the Mac, unchanged | **Holds.** `~/m2/e/zig-c.jsonl` 20 lines, `~/m2/e/rec/zig-c/` 10 recordings, `~/m2/e-run1/rec/net-volts/` 1 recording, `~/m2/c-native.jsonl` 20 lines, `~/m2/vm-state.mjs` there; SHA-256 and times unchanged since task 3's provisional pass |
@@ -3770,3 +3774,88 @@ Surprises:
 - **Claude Desktop cannot be restarted from a Claude Code session here.** That session's shell is
   not in the desktop login session, so a quit request does not reach the app. Step 4 is the
   owner's hand, as the plan says.
+
+## 66. The bare-cable desk run (task 4, steps 1 to 9)
+
+The pinned build's first opens of the real device. Run on 2026-12-12 on the pin `c857bcf`
+(section 61), in the trip worktree, which was not rebuilt or pulled: `git status --porcelain`
+empty before and after, and the Zig binary's SHA-256 (`82a214738aab…`) equal to the worktree's
+`engine-pin.json` before and after. The K+DCAN cable was in the Mac with its OBD end loose
+(connected to nothing: no 12 V on pin 16, so no echo and no module), Claude Desktop was quit and
+no `ediabasd` was running. The owner gave the go for steps 1 to 7 and, after the stop below, for
+steps 8 and 9; a Claude Code session ran them. Each command ran once; nothing was retried. The
+outputs are under `~/m2/f-desk`. The owner's read of the plan (G7) and of the script (task 2,
+step 3) had not been stated yet; step 11 (`pin`, `check`) and the trip wait for both.
+
+`setup` writes only `~/m2/f` in car mode (its folder is fixed there; rehearsal mode writes replay
+configs and its own state folder), so the desk configs were written by hand in its form:
+`{"ecuPath":…,"recordDir":"~/m2/f-desk/rec/<name>","latencyMs":1,"stateDir":…}`, with `stateDir`
+the owner's state folder, except step 2's (`~/m2/f-desk/latched/bimmer-bridge`), step 4's
+(`~/m2/f-desk/ro/bimmer-bridge`) and step 9's (no `stateDir`). Steps 2, 3, 4 and 9 each had a
+`rec` folder of their own, so "no recording" is seen on its own.
+
+| Step | Expected | Seen |
+|---|---|---|
+| 1. `health`, both | `free`, `holders` `[]`, `latch` null, `gate.matches` true with the same list, `stateDirFrom` `config`, `sentLog` 1 | both: `free` on the same FTDI port, `holders` `[]`, `latch` null, gate v2 `5582f713aa89` `matches` true, policy 8 with the same SHA-256, `stateDirFrom` `config`, `stateDir` the owner's state folder, `sentLog` 1; `ediabasd-net 0.1.0`, `ediabasd-zig 0.15.0` |
+| 2. An unreadable latch file (`stateDir` `~/m2/f-desk/latched/bimmer-bridge`) | `frame_refused`, `latched: true`, no recording | `frame_refused`, `reason` `latch_file_unreadable`, `latched: true`, the message naming `ediabasd unlatch`; `sent.frames` empty; exit 1; no recording. The engine's audit line went to the latched folder |
+| 3. `screen` holds the port | `cable_in_use` naming `screen`; no recording | `cable_in_use`, `EDIABAS error 9002: screen (pid …) has the cable open; close it first.`; exit 1; no recording. After `screen -S … -X quit`, `health`: `free`, `holders` `[]`, `latch` null |
+| 4. A latch folder that cannot be written (`chmod 500`) | `frame_refused` (the opener answers `gate_refused`), `ediabasd: the latch folder of … cannot be written; the cable is not opened`, no recording, nothing in `ro` | `frame_refused`, `9005: IFH-0018: INITIALIZATION ERROR (libkline: gate_refused)`; stderr `ediabasd: the latch folder of ~/m2/f-desk/ro/bimmer-bridge/latch.json cannot be written; the cable is not opened`, then two more lines: `ediabasd: warning: cannot write the refusal latch … (create: EACCES); this process stays latched until it exits` and `ediabasd: cannot write the audit log …: AccessDenied`; exit 1; no recording; `ro` empty, then `chmod 700` and removed |
+| 5. `dev/m2/session-d-warm.json`, each engine | both `IDENT: [ediabas_error]` with the same 9007 IFH-0003 message; `recordings` all calls the same, the send's concept included | .NET: `UTILITY STATUS_UBATT: ok (437 ms)`, `NVE_65 IDENT: [ediabas_error] (636 ms)`; Zig: `ok (488 ms)`, `[ediabas_error] (737 ms)`; `STAT_UBATT` 0 on both (the cable's own reading with no 12 V, as in section 54). The same message on both: `9007: IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED. The exchange with the cable failed: no valid echo …` (PR #105's text). `compare --exact`: `UTILITY STATUS_UBATT: match`, `NVE_65 IDENT: both_error`, no `  code:` or `  message:` line, `match 1, both_error 1`, exit 1 (P6-F2). `recordings`: `net: 2 sessions, 11 calls; zig: 2 sessions, 11 calls.`, `All 11 calls are the same, and so is everything they returned.`, exit 0 |
+| 6. `classify` on `rec/zig` and `zig.jsonl`, as first written | `not a late first echo: the drain held no bytes` | `not a late first echo: the run file holds 2 lines, not 1` (echo read: want 6, 120 ms, 0 bytes, `timeout`; drain: want 2048, 120 ms, 0 bytes, `timeout`). **Not as written: the run stopped here** (below) |
+| 6, amended: `classify` on the `IDENT` session alone | `not a late first echo: the drain held no bytes`, both engines | Zig and .NET: `not a late first echo: the drain held no bytes`. Both: 1 file, 1 open, 1 close, format 3, 1 send of 6 bytes, 0 refused, 0 sendfail, the error `ediabas_error` naming IFH-0003; echo read want 6, 120 ms, 0 bytes, `timeout`; drain want 2048, 120 ms, 0 bytes, `timeout` |
+| 7. Line counts and format over `~/m2/f-desk/rec/` | `"v":3`, `send` with `concept` 271, `line 115200 8 none`, no `refused`, no `sendfail`, the recorder diagnostics' fields on the echo read and the drain | Zig 1 file, .NET 2 files, 2 sessions each, every `open` `"v":3`; one send per engine, 6 bytes, `concept` 271; one `line`, `115200 8 none`, per engine and no other; `refused` 0, `sendfail` 0; the diagnostics' fields on both engines (below) |
+| 8. `mcp-faults`, the car's command, `EDIABASD_PATH` unset, without `--must-pass` | exit 0; no `WARNING`, no `Note:`; `Engine: ediabasd-zig 0.15.0`; `Engine pin: matches (commit c857bcf…`; `NVE_65`'s IFH-0003 error in its place; no `telegram_not_allowed` or `telegram_check_unavailable`; no latch afterwards | exit 0; `Engine: ediabasd-zig 0.15.0, libkline 0.1.0`; `Engine pin: matches (commit c857bcf92f46…, pinned 2026-12-12T13:27:05Z)`; `cable: free (/dev/cu.usbserial-…, …)`; gate v2 `5582f713aa89` on engine and Mac; policy 8 on both with the same SHA-256; no `WARNING`, no `Note:`; `NVE_65` `Fault memory: error: [ediabas_error] … 9007: IFH-0003 …`; neither second-check code. The Mac's audit: `bridge_health ok`, `ediabas_read_faults ok ecu=NVE_65 job=FS_LESEN`. Its recording: format 3, `concept` 271, `line 115200 8 none`, one send of 8 bytes with `concept` 271, the echo read and the drain both 0 bytes on `timeout` with the diagnostics' fields, all 0. Afterwards `free`, `holders` `[]`, `latch` null, no engine or server process left |
+| 8. `mcp-status`, the same way | four readings, no error, the record with no frame not refused; no latch | exit 0; the same `bridge_health` lines. Four readings, no line with `: error:`: `Ignition (UTILITY STATUS_ZUENDUNG): job status ERROR_UBATT`; `Cable supply (UTILITY STATUS_UBATT …): job status OKAY; STAT_UBATT=0`; `Cable KL30 (TMODE LESE_SPANNUNG_KL30 …): … SPANNUNG=00000000`; `Cable KL15 …: … SPANNUNG=00000000`. Nothing refused. The Mac's audit: `ediabas_vehicle_status ok` for the four jobs. Its recording: format 3, four `dsr` events and no `concept`, `line` or `send` (the record with no frame, which the Mac's second check accepted). Afterwards no latch |
+| 9. A config without `stateDir` (#94, B2) | `[config_error]` naming `stateDir`, nothing sent, no recording | `## bridge_health` as in step 8 (the engine was started for its health only); `## ediabas_read_faults`: `[config_error] The engine's state folder (…) comes from the environment, not from its config, so a run from a terminal with other settings would keep another latch for the same cable. Nothing was sent. Tell the user to add "stateDir": … and restart Claude …`; mcp-call exit 1; no recording; the Mac's audit `ediabas_read_faults config_error`; the engine's audit shows `health` lines only for that server |
+
+**The stop at step 6, and ruling TF-R7.** On step 5's outputs the classifier printed `not a late
+first echo: the run file holds 2 lines, not 1`, not the plan's `… the drain held no bytes`. The
+run stopped there, as the plan requires of any line not as written: steps 7 to 9 were not run.
+The cause is the plan's text, not the pin or the script. Step 5's job list has two jobs
+(`UTILITY STATUS_UBATT`, then `NVE_65 IDENT`), so its run file has two lines and its recording two
+sessions, and the classifier takes a one-job step: its first check (one run line) fails before it
+reaches the drain, and its one-session check would fail next. The verdict was the right one (a
+bare-cable failure is not taken for a late echo); the expected reason cannot come from those
+files. Ruling TF-R7: a stop whose cause is the plan's text moves neither the pin nor the script, so
+there is no code PR and no new pin; the plan is amended ("Amended at task 4") and the device is
+opened again only on the owner's word. Step 6 was then run on the `IDENT` session alone: the Zig
+recording's second session (its `open` to its `close`, byte for byte) cut into a copy, the .NET
+engine's `IDENT` file as written (it writes one file per session), each with its one `IDENT` run
+line. Both gave `not a late first echo: the drain held no bytes`. Step 7 was file work, on the
+recordings already written. Steps 8 and 9 were run afterwards, on the owner's word.
+
+**The recorder diagnostics on a real device (G3).** The first device recordings with PR #103's
+fields. The same fields in the same places on both engines (one libkline):
+
+| | Zig | .NET |
+|---|---|---|
+| send, after the session's `open` | 19.9 ms | 34.1 ms |
+| echo read (want 6, 120 ms) | began 0.04 ms after the send, lasted 120.1 ms, 0 bytes, `timeout`; `reads` `[]`, `outq_start` 0, `inq_end` 0, `outq_end` 0 | began 0.72 ms after the send, lasted 120.2 ms, 0 bytes, `timeout`; `reads` `[]`, `outq_start` 0, `inq_end` 0, `outq_end` 0 |
+| drain (want 2048, 120 ms) | began 120.2 ms after the send, lasted 121.1 ms, 0 bytes, `timeout`; `reads` `[]`, `inq_end` 0, `outq_end` 0 | began 121.0 ms after the send, lasted 121.2 ms, 0 bytes, `timeout`; `reads` `[]`, `inq_end` 0, `outq_end` 0 |
+
+`outq_start` is on the first receive after a send only, as `kline/README.md` documents; no
+`reads_dropped` (nothing to drop); no query answered `null` (the FTDI driver answered `TIOCOUTQ`
+and `FIONREAD`). `mcp-faults`'s recording in step 8 carries the same, all 0. G3 holds on a
+device. `dev/telegrams.ts timing` on each engine's `IDENT` recording: both rows `1ms`, 0 echoes,
+0 replies, 0 short reads, 2 empty receives, 0 refused, gap `-`, first read ms `-`, first
+receive's queues `unsent 0 at start; unread 0, unsent 0 at end`. This is a dead line's baseline
+for the late-first-echo question: the send left the tty at once, nothing arrived, nothing stayed
+queued. At the car, unsent bytes above 0 would point at the Mac's transmit path, unread bytes at
+the end of an empty echo read at its receive path or `poll` (the spike's section 4).
+
+**`ERROR_UBATT` in step 8's `mcp-status`.** It is the ignition job's own answer, not a bridge
+error: `UTILITY STATUS_ZUENDUNG` returns `JOB_STATUS` `"OKAY"` or `"ERROR_UBATT"`
+([job cookbook](../../skills/bimmer-bridge/references/job-cookbook.md)), the second when the
+adapter has no 12 V. The reading has no `: error:`, which is what the script's `mcp-status` step
+tests. The cable-only voltages (`STAT_UBATT`, KL30, KL15) read zero.
+
+**Afterwards.** The owner's state folder: the audit log grew (10 lines over steps 1 to 5, 23 over
+steps 8 and 9 including the session's own `health` checks: `health`, `describeFile`, `jobs` and
+`jobs[n]` lines, and step 3's `cable_in_use`); `variants.json` unchanged; no latch file and no
+`.latch-*.tmp`. `~/Library/Application Support/ediabas-bridge` unchanged. Trip E's outputs
+unchanged (93 files, SHA-256). The script's SHA-256 unchanged (`1402c415…`), `~/m2/f` and the
+stop marker absent.
+
+**Still to come:** step 10, the Desktop rehearsal (the owner changes Desktop's entry and makes
+the two calls), and step 11, `pin` and `check` (the owner types both). Then G7, the owner's read
+of the plan, and his read of the script's hash.
