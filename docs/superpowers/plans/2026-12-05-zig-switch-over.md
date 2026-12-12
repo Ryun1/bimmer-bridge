@@ -786,21 +786,23 @@ Run once the pull request is merged. Every step reads files only. The session th
 **Files:**
 - Modify: `docs/native/m3-results.md` (a new last section, "The switch-over at the desk")
 
-- [ ] **Step 1: Build.** In Terminal: `dev/update-mac.sh`. Expected: both `Built:` lines.
-- [ ] **Step 2: The engine reads the owner's config.** `ediabasd/zig-out/bin/ediabasd health` (add `--config PATH` if `config.local.json` has `ediabasdConfig`). Expected: `"engine": "ediabasd-zig"`, `"version"` equal to `VERSION`, `gate.matches` true, `latch` null. Exit 78 means the config is not strict JSON or names a key the engine refuses: fix the file as the message says (D6), and record what was wrong.
-- [ ] **Step 3: The owner's `config.local.json`.** Ryan removes `dotnetRoot` and `describeEnginePath` if present (the repo's file, and the copy in `.worktrees/native-engine/` that the `~/m2` scripts use; an agent does not edit either). `backend` stays as it is.
-- [ ] **Step 4: Restart.** Quit Claude Desktop (Cmd+Q) and reopen. The Desktop's MCP config is separate from `claude mcp`'s; both must start `node <repo>/mac-mcp/dist/index.js`.
-- [ ] **Step 5: `bridge_health`.** Expected: `Engine: ediabasd-zig {VERSION}, libkline …`, no `Note:` line, no `WARNING` line (the cable may be `absent`: that line says so and is expected at the desk without it).
-- [ ] **Step 6: Describe.** `ediabas_describe` `NVE_65`: the source line names the engine on this Mac, each job has a sends line, and the tables are listed. `ediabas_describe` `NVE_65` `table: FORTTEXTE`: rows. `ediabas_describe` of one group name from `ediabas_list_ecus`: the group line, or `[needs_car]`.
-- [ ] **Step 7: The pre-flight, under the new engine.** `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression`, then `… warm`. Expected: regression exits 0 with no `would_latch` (the same verdicts the .NET engine's file reads gave); warm fills the cache. A `would_latch` on a job that has run is a stop: report it, do not add an exception.
-- [ ] **Step 8: The way back, tried once.** Build the reference engine with the command `dev/reference-engine.sh health` prints (or confirm it is built), set `"ediabasdPath": "<repo>/dev/reference-engine.sh"`, Cmd+Q, `bridge_health`: `Engine: ediabasd-net 0.1.0` and the `Note:` line, nothing else new. Remove the key, Cmd+Q, `bridge_health` again: back to step 5's answer.
-- [ ] **Step 9: The skill.** Ryan uploads `skills/dist/bimmer-bridge.skill` to Claude Desktop.
-- [ ] **Step 10: Write it up and commit.** In `docs/native/m3-results.md`, the section's table: date; `VERSION`; `ediabasd health` (engine, version, gate); config changes made; `bridge_health` lines; describe checks; regression counts and any `would_latch`; the rollback round trip; surprises.
+- [x] **Step 1: Build.** In Terminal: `dev/update-mac.sh`. Expected: both `Built:` lines.
+- [x] **Step 2: The engine reads the owner's config.** `ediabasd/zig-out/bin/ediabasd health` (add `--config PATH` if `config.local.json` has `ediabasdConfig`). Expected: `"engine": "ediabasd-zig"`, `"version"` equal to `VERSION`, `gate.matches` true, `latch` null. Exit 78 means the config is not strict JSON or names a key the engine refuses: fix the file as the message says (D6), and record what was wrong.
+- [x] **Step 3: The owner's `config.local.json`.** Ryan removes `dotnetRoot` and `describeEnginePath` if present (the repo's file, and the copy in `.worktrees/native-engine/` that the `~/m2` scripts use; an agent does not edit either). `backend` stays as it is.
+- [x] **Step 4: Restart.** Quit Claude Desktop (Cmd+Q) and reopen. The Desktop's MCP config is separate from `claude mcp`'s; both must start `node <repo>/mac-mcp/dist/index.js`.
+- [x] **Step 5: `bridge_health`.** Expected: `Engine: ediabasd-zig {VERSION}, libkline …`, no `Note:` line, no `WARNING` line (the cable may be `absent`: that line says so and is expected at the desk without it).
+- [x] **Step 6: Describe.** `ediabas_describe` `NVE_65`: the source line names the engine on this Mac, each job has a sends line, and the tables are listed. `ediabas_describe` `NVE_65` `table: FORTTEXTE`: rows. `ediabas_describe` of one group name from `ediabas_list_ecus`: the group line, or `[needs_car]`.
+- [x] **Step 7: The pre-flight, under the new engine.** `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression`, then `… warm`. Expected: regression exits 0 with no `would_latch` (the same verdicts the .NET engine's file reads gave); warm fills the cache. A `would_latch` on a job that has run is a stop: report it, do not add an exception.
+- [x] **Step 8: The way back, tried once.** Build the reference engine with the command `dev/reference-engine.sh health` prints (or confirm it is built), set `"ediabasdPath": "<repo>/dev/reference-engine.sh"`, Cmd+Q, `bridge_health`: `Engine: ediabasd-net 0.1.0` and the `Note:` line, nothing else new. Remove the key, Cmd+Q, `bridge_health` again: back to step 5's answer.
+- [x] **Step 9: The skill.** Ryan uploads `skills/dist/bimmer-bridge.skill` to Claude Desktop.
+- [x] **Step 10: Write it up and commit.** In `docs/native/m3-results.md`, the section's table: date; `VERSION`; `ediabasd health` (engine, version, gate); config changes made; `bridge_health` lines; describe checks; regression counts and any `would_latch`; the rollback round trip; surprises.
 
 ```bash
 git add docs/native/m3-results.md
 git commit -m "M3 results: the switch-over at the desk"
 ```
+
+**Run 2026-12-12** on `c857bcf`; no stop. The record is [section 65 of `m3-results.md`](../../native/m3-results.md#65-the-switch-over-at-the-desk-plan-7-task-8). Step 8's `bridge_health` on the reference engine also shows `Engine pin: not pinned (…)`, the engine pin of PR #94, which this plan predates. Step 9 needs `skills/install.sh` first: `dev/update-mac.sh` does not build `skills/dist/`.
 
 ---
 

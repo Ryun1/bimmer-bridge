@@ -25,7 +25,8 @@ the desk gate (2026-12-07 to 2026-12-09).
 Sections 50 to 60, [part 7](#part-7-trip-e), are trip E, the Zig engine at the car (2026-12-09
 to 2026-12-11).
 Sections 61 on, [part 8](#part-8-trip-f), are trip F, the hardened default build and the late
-first echo at the car (from 2026-12-12).
+first echo at the car (from 2026-12-12). Section 65, the last of them, is plan 7's desk check of
+the switch-over (2026-12-12), which is trip F's gate G5.
 
 ---
 
@@ -3505,7 +3506,8 @@ gates hold, and G5 and G7, both the owner's, are open (section 61). The desk pre
 with them open; task 4, the first open of the real device, does not start until every gate
 holds. Task 2 on 2026-12-12: the script written, reviewed in two rounds and checked without an
 engine (section 63); Ryan's read-through of its hash is still to come. Task 3 on 2026-12-12:
-R1 to R6 and the check of ruling TF-R5 on the pin, each as written (section 64).
+R1 to R6 and the check of ruling TF-R5 on the pin, each as written (section 64). Plan 7's desk check
+on the evening of 2026-12-12: run with no stop (section 65), so G5 holds; G7 is open.
 
 A provisional pass of task 1's builds and of task 3's rehearsals ran on `c4366cb` (PR #99) before
 the pin existed; the plan's "Amended at task 3" says what it changed. Everything below is from
@@ -3540,6 +3542,9 @@ The plan says a gate that does not hold stops it there. G5 and G7 are the owner'
 hold yet; the desk work that opens no device goes on (task 2's script, task 3's rehearsals on
 replay), and **task 4, the first open of the real device, does not start until every gate
 holds**.
+
+G5 has held since the evening of 2026-12-12: the desk check was run and is written up in
+[section 65](#65-the-switch-over-at-the-desk-plan-7-task-8). G7 is still open.
 
 ## 62. The trip worktree, its builds and the suites
 
@@ -3724,3 +3729,44 @@ Trip E's outputs were the same after the rehearsals as before them (G6): `~/m2/e
 20 lines, `~/m2/e/rec/zig-c/` 10 recordings, `~/m2/e-run1/rec/net-volts/` 1 recording,
 `~/m2/c-native.jsonl` 20 lines, `~/m2/vm-state.mjs`, each with its SHA-256 and time unchanged.
 `~/m2/f`, `~/m2/f-desk` and `~/m2/trip-f.stopped` do not exist.
+
+## 65. The switch-over at the desk (plan 7, task 8)
+
+Plan 7's last task: the owner's desk check of the one-engine build, with no cable and no car.
+Run on 2026-12-12 on `c857bcf` (trip F's pin), after PR #107 had put job policy version 8 on
+`main`. Every step read files only. Nothing was sent: no `ediabas_job`, `ediabas_jobs`,
+`ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_sweep`, `ediabas_census` or
+`ediabas_watch` was called. Ryan made the config edits, restarted Claude Desktop each time and
+made the Desktop calls; a Claude Code session ran the Terminal steps 1, 2 and 7 on his word.
+
+| Step | Expected | Seen |
+|---|---|---|
+| 1. `dev/update-mac.sh` | both `Built:` lines | Fast-forward to `c857bcf`; `Built: …/ediabasd/zig-out/bin/ediabasd`, `Pinned: …` (SHA-256 `9d4fd4a792ea…`); the Mac server's suite 2664 of 2664; `Built: …/mac-mcp/dist/index.js`; exit 0 |
+| 2. `ediabasd health` (no `--config`: `config.local.json` has no `ediabasdConfig`) | `ediabasd-zig`, `version` equal to `VERSION`, `gate.matches` true, `latch` null | `"engine": "ediabasd-zig"`, `"version": "0.15.0"` (`VERSION` is 0.15.0), `policyVersion` 8, gate rule 2, list `5582f713aa89`, `matches` true, `latch` null, cable `absent`; exit 0. The config needed no fix |
+| 3. `config.local.json` | `dotnetRoot` and `describeEnginePath` removed where present; `backend` as it is | The repo's file had neither key (it holds `battery`, `expectedModules`, `optionChecks`, `voltageSources`, and no `backend`: native is the default). The copy in `.worktrees/native-engine/` had `dotnetRoot`; Ryan removed it. It keeps `ediabasdConfig` and `voltageSources` |
+| 4. Restart | Desktop starts `node <repo>/mac-mcp/dist/index.js` | Ryan quit and reopened Claude Desktop; its bridge servers were new processes on the rebuilt `dist` |
+| 5. `bridge_health` | `Engine: ediabasd-zig {VERSION}, libkline …`; no `Note:`; no `WARNING`; the cable may be absent | `Mac server 0.15.0 …; backend: native`, `Engine: ediabasd-zig 0.15.0, libkline 0.1.0`, `Engine pin: matches (commit c857bcf…, pinned 2026-12-12T13:18:58Z)`, `cable: absent: …`, `Frame gate: rule v2, list 5582f713aa89; Mac list 5582f713aa89.`, `Job policy: engine version 8 (sha256 5248f2d593ea); Mac version 8 (sha256 5248f2d593ea).`, `Approved jobs: 0 pinned, 0 ignored.` No `Note:` line and no `WARNING` line |
+| 6. Describe | the source line names the engine on this Mac; a sends line for each job; the tables; rows for `FORTTEXTE`; a group gives its line or `[needs_car]` | `ediabas_describe` `NVE_65`: `59 jobs, 21 runnable through the bridge`, `(read from the SGBD file NVE_65.prg by the engine on this Mac; nothing was sent to the car)`, the analyser's note, and under each job a `sends …` line; the write jobs are `not allowed` by the Mac's policy and their sends lines are marked `!`. `table: FORTTEXTE`: `26 rows`, the same source line, the columns and the rows. A group name from `ediabas_list_ecus` (1604 files: groups and SGBDs): `[needs_car] This is a group file: which variant it means is found only by asking the car. …`. The answer pasted for the first call ended inside the job list, so the list of tables at its end is not recorded here |
+| 7. The pre-flight under the Zig engine | `regression` exits 0 with no `would_latch`; `warm` fills the cache | `regression`: exit 0; the jobs seen `OKAY`: 20, clear 11, not checked 9, would latch 0; audit-only: 73, clear 23, not checked 49, would latch 1, `CAS STATUS_WAKEUP_HISTORY`, the job [safety.md](../safety.md) already names (sent on 2026-11-23, before the gate existed). `warm`: exit 0; 215 jobs, clear 28, not checked 187, would latch 0. `latch` null afterwards |
+| 8. The way back, once | on `dev/reference-engine.sh`: `Engine: ediabasd-net 0.1.0` and the `Note:` line, nothing else new; with the key removed: step 5's answer again | The reference engine was built again (`dotnet build -c Release engine/ediabasd-net`: succeeded) and its `health` gave `ediabasd-net` 0.1.0, policy 8 with the same SHA-256, gate `matches` true, `latch` null. With `ediabasdPath` set and Desktop restarted: `Engine: ediabasd-net 0.1.0, libkline 0.1.0`, `Note: the engine is ediabasd-net, not the default ediabasd-zig: ediabasdPath in config.local.json (or EDIABASD_PATH) names it.`, `Engine pin: not pinned (…/dev/reference-engine.sh is not the checkout's build)`, and the cable, gate and policy lines as in step 5. With the key removed and Desktop restarted: step 5's answer, line for line apart from the start time |
+| 9. The skill | `skills/dist/bimmer-bridge.skill` uploaded to Claude Desktop | The file in `skills/dist/` was from 2026-12-04; `skills/install.sh` built it again from `6bb550a` (the skill text of PR #107), and Ryan uploaded it on claude.ai as a new version |
+
+**No stop.** No step gave a `would_latch` on a job that has run, no config key was refused and
+no `WARNING` line appeared.
+
+Surprises:
+
+- **The pre-flight's counts are not those of 2026-12-03.** [safety.md](../safety.md) records 19
+  proven jobs (10 clear, 9 not checked) and 72 audit-only jobs with the same one `would_latch`;
+  today there is one more job in each group, and one more `clear`. The data folder has grown
+  since. The verdicts were not compared job for job with the .NET engine's file reads on the
+  same day, so "the same verdicts" is shown by the counts and the single known `would_latch`
+  only.
+- **The pin line on the reference engine.** `Engine pin: not pinned (…)` is new since the plan was
+  written (the engine pin, PR #94); it is the expected line for an engine that is not the
+  checkout's build.
+- **The skill file was stale.** `dev/update-mac.sh` does not build `skills/dist/`;
+  `skills/install.sh` does.
+- **Claude Desktop cannot be restarted from a Claude Code session here.** That session's shell is
+  not in the desktop login session, so a quit request does not reach the app. Step 4 is the
+  owner's hand, as the plan says.
