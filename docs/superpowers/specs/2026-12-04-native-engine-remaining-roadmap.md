@@ -417,7 +417,7 @@ means and for what they found.
 | 5 | P5 desk gate | [zig-desk-gate](../plans/2026-12-05-zig-desk-gate.md) (tasks 16 to 20 of plan 5) | task 18 steps 1 to 4 (`dev/mcp-desk.ts`) and task 19 (the documents) merged as PR #77 on 2026-12-07. The desk runs of tasks 16 to 18 are outside the repo (`~/m3/p5/`); the rows of task 16 step 7 and task 18 step 6 that differ from the plan as written are accepted as limits of the replay method, the two engines answering identically (Ryan, 2026-12-07). Task 20's write-up, which records them, is not yet done |
 | 6 | P6 trip E | [trip-e](../plans/2026-12-05-trip-e.md); its results go into `docs/native/m3-results.md` | tasks 1 to 4 (desk tools) merged as PR #74 on 2026-12-06; tasks 5 to 7 (the script, the rehearsals, the bare-cable desk run) on 2026-12-09. **At the car on 2026-12-11:** the first run stopped at its first step (the .NET voltage read, a late first echo); a second run, on Ryan's override of stop rule 6, ended `done` at all six steps and meets every row of the pass criteria the recordings can show. **Ryan, 2026-12-11: the second run stands, trip E passed.** Plan 5's task 15 (the device opener) and plan 7 are no longer held by the trip; each still merges on Ryan's word. See "Amendments from plan 6" below and [m3-results.md](../../native/m3-results.md#part-7-trip-e), sections 55 to 60 |
 | 7 | P7 switch-over | [zig-switch-over](../plans/2026-12-05-zig-switch-over.md) | built: task 5 merged as PR #80; tasks 1 to 4, 6 and 7 merged as PR #83 on 2026-12-11, after trip E passed (Ryan's verdict, 2026-12-11) and the device opener merged (PR #98). The Zig `ediabasd` is the one engine and the default. Task 8 is the owner's desk check after the merge. See "Amendments from plan 7" below |
-| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; it is built after plan 7 lands. See "Amendments from plan 8" below |
+| 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; its tasks 14 to 16 are built on branch `native/p8e-order-from-car` (pull request pending), with job policy version 8; task 17 (the owner's desk check) and task 18 (one read at the car) are open. See "Amendments from plan 8" below |
 | 9 | P9 Linux, ending with trip F | [linux](../plans/2026-12-05-linux.md) | part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05; its bench (tasks 4 and 5, the cable on a Linux machine) is Ryan's and has not run; trip F waits on P7. R1 to R4 ruled on 2026-12-07: the machine is a Debian aarch64 VM in UTM on the Apple Silicon Mac. See "Amendments from plan 9" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
 | 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written; task 9 (the mutation and fuzz pass) merged as PR #78 on 2026-12-07, ahead of the plan; the outward steps are Claude's, each on Ryan's word (decision 6, 2026-12-07) |
@@ -767,16 +767,17 @@ What failed on Linux, and why (tasks 1 and 8):
 
 Found while writing and building parts A to D of the [native replacements plan](../plans/2026-12-05-native-replacements.md)
 (its "What this plan changes in the roadmap's P8"; its task 19). Where the P8 section above says
-otherwise, these hold. Parts A to D are merged (PRs #66 A, #69 C, #70 B, #71 D); part E is not
-started. On 2026-12-07 Ryan answered the [design](2026-12-05-native-replacements-design.md)'s
-decisions 1 and 2 (yes to job policy version 8, yes to the 400-character cap); part E is built
-after plan 7 lands. Decisions 3 (unmasked traces: yes, as built) and 4 (`vm-watch/` stays in this
+otherwise, these hold. Parts A to D are merged (PRs #66 A, #69 C, #70 B, #71 D); part E's tasks
+14 to 16 are built (2026-12-12, below). On 2026-12-07 Ryan answered the [design](2026-12-05-native-replacements-design.md)'s
+decisions 1 and 2 (yes to job policy version 8, yes to the 400-character cap); part E was built
+after plan 7 landed. Decisions 3 (unmasked traces: yes, as built) and 4 (`vm-watch/` stays in this
 repo, outside the release inputs) were answered the same day, so the design is approved.
 
 - **The vehicle order from the car needs job policy version 8.** `CAS` `C_FA_LESEN` is allowed,
   but its answer is a packed stream; BMW's decoder, the offline job `FA` `FA_STREAM2STRUCT`, is
   refused by job policy 7. The telegram rule is not involved. Ryan said yes to version 8 on
-  2026-12-07; until part E is built (after plan 7) the policy is still version 7.
+  2026-12-07; part E's branch carries version 8 (2026-12-12), and main keeps version 7 until it
+  is merged.
 - **The copied `fa.trc` is the first step, not only the fallback** (part A, PR #66). The key
   `vehicleOrder.file` in `config.local.json` names a copy on the Mac; it gives the native backend
   option modules now, and every answer that uses the order says where it came from
@@ -791,6 +792,27 @@ repo, outside the release inputs) were answered the same day, so the design is a
 - **The watch server is its own package with its own copies**, `vm-watch/` (part D, PR #71): the
   five `vm_*` tools, six `GET` paths and no EDIABAS path ([vm-watch/README.md](../../../vm-watch/README.md),
   [safety.md](../../safety.md#native-engine)). The agent in the VM was not changed.
+
+### Part E as built (2026-12-12)
+
+Tasks 14 to 16 on branch `native/p8e-order-from-car` (pull request pending); tasks 17 and 18
+are open. Where the plan's part E says otherwise, these hold (its "Amended as built" list has
+the detail):
+
+- Job policy 8: the key is `allow.byteArgs`; `FA` is a restricted ECU, so the global jobs no
+  longer run on it.
+- `vehicleOrder.ecu` (checked, upper-case) turns the capture on; the stored order is a source
+  only while it is set. `FA` is never a car module: no car session, no snapshot, not watched.
+- A fresh sweep or census reads the order first, after the health check and before the
+  battery-voltage gate, once per car session (a narrowing of the spec's "first job of a fresh
+  run"), held to the loop's session limit and budget.
+- A final-class failure of the read or of its decoder stops the run for good; in `ediabas_job`
+  and `ediabas_jobs` a final-class decoder failure is the call's error, not a note.
+- On the Zig engine `FA_STREAM2STRUCT` runs on the live path, so the latch and cable-holder
+  checks apply. Plan 7 landed first: the Zig engine is the primary desk check (task 17), and
+  `vehicleOrder.ecu` is not set until it passes.
+- Not built, for later: one shared "guarded car send" for the loop and the order read, and a
+  cross-check of the stored order against the copied `fa.trc`.
 
 ## Amendments from plan 3 (2026-12-06)
 
@@ -1223,7 +1245,7 @@ the same day. Task 8 (the owner's desk check) follows the merge.
 ### Follow-ups for plans 8, 9 and 11
 
 - Plan 8: part E (the vehicle order from the car, job policy version 8), built after this plan
-  lands. `describeFile`'s `detail` (PR #69) and the `fa.trc` wording (PR #66) are already done.
+  landed (tasks 14 to 16, 2026-12-12, "Part E as built" above). `describeFile`'s `detail` (PR #69) and the `fa.trc` wording (PR #66) are already done.
   `ediabas_find_jobs`'s `results not searched` text was moved to `dev/update-mac.sh` here (task 7).
 - Plan 11: `dev/serve.py`'s `NATIVE_KEYS` and `RETIRED_KEYS`, the `backend` key, `release.sh`
   (it still knows only the VM agent), and whether `dev/update-mac.sh` survives the Homebrew tap.
@@ -1246,7 +1268,7 @@ the plans are not rewritten.
   is a separate later session, not part of trip E.
 - **Plan 8, part E: yes** to job policy version 8 (`FA` `FA_STREAM2STRUCT` allowed, design
   decision 1) and **yes** to the 400-character byte-argument cap (decision 2). Part E is built
-  after plan 7 lands. Decision 3: **yes**, traces and recordings unmasked with the notice, as built
+  after plan 7 lands (as it was: tasks 14 to 16 on 2026-12-12). Decision 3: **yes**, traces and recordings unmasked with the notice, as built
   in #70. Decision 4: `vm-watch/` stays **in this repo**, outside the release inputs. With all four
   answered, the design is approved.
 - **Plan 9:** R1 is a minimal Debian aarch64 VM in UTM on the Apple Silicon Mac, the cable passed
