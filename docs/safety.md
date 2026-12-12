@@ -198,7 +198,11 @@ The Mac checks it before sending anything; the agent checks it again before runn
 In order, the first step that decides wins:
 
 1. **Shape.** Names must be 1 to 64 letters, digits or `_`; arguments and result filters must
-   be printable ASCII, at most 200 characters. Anything else is refused.
+   be printable ASCII, at most 200 characters. Anything else is refused. One job is the
+   exception, for its arguments only: `FA` `FA_STREAM2STRUCT` (policy version 8), BMW's
+   offline decoder of a vehicle-order stream, may take a byte argument (any Windows-1252
+   byte but zero, at most 400 characters); it sends nothing to the car, and the gate judges
+   it like any job if it ever did.
 2. Names are upper-cased.
 3. **Deny.** A job whose name contains a write-like substring (`SCHREIB`, `LOESCH`, `STEUER`,
    `CODIER`, `FLASH`, ...) or has a write-like word between underscores (`START`, `STOP`,
@@ -213,6 +217,7 @@ In order, the first step that decides wins:
 4. **Restricted ECUs.** `TMODE` and `UTILITY` contain dangerous jobs beside their reads, so
    only the jobs listed for them by name may run. The chassis SGBDs `E60`, `E65`, `E70`,
    `E89X`, `F01` and `R56` are restricted the same way: only `INFO` and the `_` info jobs.
+   So is `FA` (version 8), with `FA_STREAM2STRUCT` beside them.
    Their whole-car reads `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` were allowed until
    0.9.1: after the functional request EDIABAS sends an empty telegram to collect the next
    reply, which the gate refuses as malformed and latches on (at the car, 2026-11-29). Each

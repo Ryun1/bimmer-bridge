@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CP1252_HIGH } from "../src/formatCommon.js";
 import { DEFAULT_POLICY_PATH, DEFAULT_DENY_REASONS_PATH, loadDenyReasons, jobNotAllowed, DEFAULT_TELEGRAMS_PATH, PolicyGuard, evaluate, fileSha256, findDuplicateKey, findNonIntegerLiteral, parsePolicy } from "../src/policy.js";
 import { BridgeError } from "../src/errors.js";
 
@@ -92,6 +93,12 @@ describe("findNonIntegerLiteral (JSON.parse reads 3.0 as 3; the agent refuses it
     ['{"x":[{"version":3.0}],"version":3}', null],
     ['{"x":"\\"version\\":3.0","version":3}', null],
     ['{"version":"3.0"}', null],
+    ['{"allow":{"byteArgs":{"FA":{"FA_STREAM2STRUCT":400}}}}', null],
+    ['{"allow":{"byteArgs":{"FA":{"FA_STREAM2STRUCT":400.0}}}}', "allow.byteArgs.FA.FA_STREAM2STRUCT"],
+    ['{"allow":{"restrictedEcus":{},"byteArgs":{"FA":{"INFO":1,"FA_STREAM2STRUCT":4e2}}}}', "allow.byteArgs.FA.FA_STREAM2STRUCT"],
+    ['{"allow":{"byteArgs":{"FA":{"\\u0046A_X":4E+2}}}}', "allow.byteArgs.FA.FA_X"],
+    ['{"allow":{"restrictedEcus":{"FA":{"X":4e2}}}}', null],
+    ['{"byteArgs":{"FA":{"X":4e2}}}', null],
   ] as const)("%s → %s", (text, key) => {
     JSON.parse(text); // the cases are valid JSON
     expect(findNonIntegerLiteral(text)).toBe(key);
@@ -119,12 +126,12 @@ describe("policy loading", () => {
     expect(DEFAULT_POLICY_PATH).toBe(REPO_POLICY);
     const g = PolicyGuard.load();
     expect(g.error).toBeNull();
-    expect(g.version).toBe(7);
-    expect(g.revision).toMatch(/^2026-12-03 \(0\.14\.0\): /);
+    expect(g.version).toBe(8);
+    expect(g.revision).toMatch(/^2026-12-12: /);
   });
 
   it("reads descriptionScreen.ignore (the agent runs the screen; the Mac only validates it)", () => {
-    expect(policy.version).toBe(7);
+    expect(policy.version).toBe(8);
     expect(policy.screenIgnore).toEqual(["beschreibung", "umsetzer"]);
   });
 
@@ -285,5 +292,68 @@ describe("policy v7 and deny reasons", () => {
     const e = jobNotAllowed("CAS", "STATUS_ISN", "deny.ecuJob", "returns keys");
     expect(e.message).toContain("(rule deny.ecuJob: returns keys).");
     expect(() => g.check({ ecu: "CAS", job: "STATUS_ISN" })).toThrow(/\(rule deny\.ecuJob: returns immobiliser/);
+  });
+});
+
+describe("policy version 8: allow.byteArgs (the vehicle-order decoder's byte argument)", () => {
+  const W1252_PATH = fileURLToPath(new URL("../../policy/win1252-cases.json", import.meta.url));
+  const bytes = (JSON.parse(readFileSync(W1252_PATH, "utf8")) as { bytes: { byte: string; cp: string }[] }).bytes;
+  /** The characters .NET decodes Windows-1252 bytes 0x01-0xFF to. */
+  const decoded = new Set(bytes.filter((b) => b.byte !== "00").map((b) => parseInt(b.cp, 16)));
+  const decoder = (args: string) => evaluate(policy, { ecu: "FA", job: "FA_STREAM2STRUCT", args });
+
+  it("makes FA a restricted ECU whose decoder takes up to 400 characters", () => {
+    expect([...policy.restrictedEcus.get("FA")!]).toEqual(["INFO", "_JOBS", "_JOBCOMMENTS", "_ARGUMENTS", "_RESULTS", "_VERSIONINFO", "_TABLES", "_TABLE", "FA_STREAM2STRUCT"]);
+    expect([...policy.byteArgs]).toEqual([["FA", new Map([["FA_STREAM2STRUCT", 400]])]]);
+  });
+
+  it("allows 400 characters and refuses 401 (shape.args)", () => {
+    expect(decoder("A".repeat(400))).toEqual({ allowed: true, rule: "allow.ecu", screen: false });
+    expect(decoder("\u00ff".repeat(400))).toEqual({ allowed: true, rule: "allow.ecu", screen: false });
+    expect(decoder("A".repeat(401))).toEqual({ allowed: false, rule: "shape.args", screen: false });
+    expect(decoder("")).toEqual({ allowed: true, rule: "allow.ecu", screen: false });
+  });
+
+  it("CP1252_HIGH is what policy/win1252-cases.json decodes bytes 0x80-0x9F to", () => {
+    const high = bytes.filter((b) => parseInt(b.byte, 16) >= 0x80 && parseInt(b.byte, 16) <= 0x9f).map((b) => String.fromCharCode(parseInt(b.cp, 16)));
+    expect(high.join("")).toBe(CP1252_HIGH);
+  });
+
+  it("accepts exactly the 255 characters Windows-1252 decodes its non-zero bytes to", () => {
+    expect(decoded.size).toBe(255);
+    const wrong: string[] = [];
+    for (let u = 0; u <= 0xffff; u++) {
+      if (decoder(String.fromCharCode(u)).allowed !== decoded.has(u)) wrong.push(u.toString(16));
+    }
+    expect(wrong).toEqual([]);
+    expect(decoder("\u{1F600}").rule).toBe("shape.args");
+  });
+
+  it("gives no other job, and no result filter, a byte argument", () => {
+    expect(evaluate(policy, { ecu: "FA", job: "INFO", args: "A".repeat(201) }).rule).toBe("shape.args");
+    expect(evaluate(policy, { ecu: "FA", job: "FA_STREAM2STRUCT", results: "A".repeat(201) }).rule).toBe("shape.results");
+    expect(evaluate(policy, { ecu: "FA", job: "FA_STREAM2STRUCT", results: "\u00e4" }).rule).toBe("shape.results");
+    expect(evaluate(policy, { ecu: "CAS", job: "C_FA_LESEN", args: "\u20ac" }).rule).toBe("shape.args");
+    expect(evaluate(policy, { ecu: "E60", job: "FA_STREAM2STRUCT", args: "1" }).rule).toBe("ecu_restricted");
+  });
+
+  it("refuses a file whose byteArgs names a job outside its ECU's restricted list, naming the job", () => {
+    const j = JSON.parse(policyText);
+    j.allow.byteArgs.FA.FA_STREAM_FOR_ECU = 400;
+    expect(() => parsePolicy(JSON.stringify(j))).toThrow(/FA_STREAM_FOR_ECU/);
+    const g = PolicyGuard.load("/x/policy.json", () => JSON.stringify(j));
+    expect(g.version).toBeNull();
+    expect(g.error).toMatch(/FA_STREAM_FOR_ECU/);
+  });
+
+  it("still loads a version 7 file (no byteArgs): no job takes a byte argument", () => {
+    const j = JSON.parse(policyText);
+    delete j.allow.byteArgs;
+    j.version = 7;
+    const p = parsePolicy(JSON.stringify(j));
+    expect(p.version).toBe(7);
+    expect(p.byteArgs.size).toBe(0);
+    expect(evaluate(p, { ecu: "FA", job: "FA_STREAM2STRUCT", args: "1;A" }).allowed).toBe(true);
+    expect(evaluate(p, { ecu: "FA", job: "FA_STREAM2STRUCT", args: "\u00ff" }).rule).toBe("shape.args");
   });
 });

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { BridgeError, cleanText } from "./errors.js";
+import { CP1252_HIGH } from "./formatCommon.js";
 
 /**
  * The EDIABAS job policy (policy/policy.json), evaluated exactly as docs/api.md "Job policy"
@@ -79,6 +80,17 @@ const LowerNames = z
   .array(z.string().min(1).refine((s) => s === s.toLowerCase(), "must be lower-case"))
   .refine((a) => new Set(a).size === a.length, "must not list an entry twice");
 
+/**
+ * allow.byteArgs (version 8): `{ ECU: { JOB: length } }`, upper-case names, each ECU with at
+ * least one job, each length 1 to 1024. That every pair is on its ECU's restrictedEcus list is
+ * checked in parsePolicy.
+ */
+const BYTE_ARGS_MAX = 1024;
+const ByteArgs = z.record(
+  UpperName,
+  z.record(UpperName, z.number().int().min(1).max(BYTE_ARGS_MAX)).refine((jobs) => Object.keys(jobs).length > 0, "must name at least one job"),
+);
+
 const PolicySchema = z.strictObject({
   version: z.number().int().min(1).max(INT32_MAX),
   /** What the last changes to the file were (1 to 300 characters); vm_health prints it. */
@@ -89,6 +101,7 @@ const PolicySchema = z.strictObject({
     globalExact: UpperNames,
     patterns: Patterns,
     restrictedEcus: z.record(UpperName, UpperNames),
+    byteArgs: ByteArgs.optional(),
   }),
   deny: z.strictObject({ substrings: UpperNames, tokens: UpperNames, ecuJobs: z.record(UpperName, UpperNames) }),
   descriptionScreen: z.strictObject({ terms: Names.min(1), ignore: LowerNames }),
@@ -131,40 +144,48 @@ export function findDuplicateKey(text: string): string | null {
   return null;
 }
 
-/** Keys whose value must be written as an integer literal: `JSON.parse` reads `3.0` and `3e0`
- * as 3, the agent refuses them. */
+/** Top-level keys whose value must be written as an integer literal: `JSON.parse` reads `3.0`
+ * and `3e0` as 3, the agent refuses them. So must every length under `allow.byteArgs`. */
 const INTEGER_KEYS = new Set(["version", "maxArgLength"]);
 
+/** The key path of a number that must be an integer literal: `version`, `maxArgLength`, or `allow.byteArgs.<ECU>.<JOB>`. */
+function mustBeInteger(path: (string | null)[]): boolean {
+  if (path.length === 1) return INTEGER_KEYS.has(path[0]!);
+  return path.length === 4 && path[0] === "allow" && path[1] === "byteArgs" && path[2] !== null && path[3] !== null;
+}
+
 /**
- * The first top-level key in INTEGER_KEYS whose number is not written as a plain integer
- * (`-?digits`), else null. `text` must already be valid JSON.
+ * The first key (top-level, or `allow.byteArgs.<ECU>.<JOB>`) whose number must be and is not
+ * written as a plain integer (`-?digits`), else null. `text` must already be valid JSON.
  */
 export function findNonIntegerLiteral(text: string): string | null {
-  let depth = 0;
+  // One entry per open object (the key being read, once seen) or array (always null).
+  const stack: { object: boolean; key: string | null }[] = [];
   let expectKey = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '"') {
       let j = i + 1;
       while (text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
-      if (expectKey && depth === 1) {
-        const key = JSON.parse(text.slice(i, j + 1)) as string;
+      const top = stack[stack.length - 1];
+      if (expectKey && top?.object) {
+        top.key = JSON.parse(text.slice(i, j + 1)) as string;
         expectKey = false;
-        if (INTEGER_KEYS.has(key)) {
+        const path = stack.map((s) => s.key);
+        if (mustBeInteger(path)) {
           const m = /^\s*:\s*(-?[0-9][0-9.eE+-]*)/.exec(text.slice(j + 1));
-          if (m && !/^-?(0|[1-9][0-9]*)$/.test(m[1]!)) return key;
+          if (m && !/^-?(0|[1-9][0-9]*)$/.test(m[1]!)) return path.join(".");
         }
       }
       i = j;
     } else if (ch === "{" || ch === "[") {
-      depth++;
+      stack.push({ object: ch === "{", key: null });
       expectKey = ch === "{";
     } else if (ch === "}" || ch === "]") {
-      depth--;
+      stack.pop();
       expectKey = false;
     } else if (ch === ",") {
-      // Only objects are nested at depth 1 (the file is an object), and keys there follow a comma.
-      expectKey = depth === 1;
+      expectKey = stack[stack.length - 1]?.object === true;
     }
   }
   return null;
@@ -182,6 +203,11 @@ export interface Policy {
   globalExact: Set<string>;
   patterns: RegExp[];
   restrictedEcus: Map<string, Set<string>>;
+  /**
+   * allow.byteArgs: the restricted-ECU jobs whose `args` may hold any non-zero Windows-1252
+   * byte, by upper-case ECU, then job, to the most characters. Empty for a file without it.
+   */
+  byteArgs: Map<string, Map<string, number>>;
   denySubstrings: string[];
   denyTokens: string[];
   /** deny.ecuJobs: jobs refused on one ECU only (they send write services; dev/sgbd-sweep.ts). */
@@ -219,6 +245,16 @@ export function parsePolicy(text: string): Policy {
   const nonInteger = findNonIntegerLiteral(text);
   if (nonInteger !== null) throw new Error(`"${nonInteger}" must be written as a whole number`);
   const raw = PolicySchema.parse(json);
+  const restrictedEcus = new Map(Object.entries(raw.allow.restrictedEcus).map(([k, v]) => [k, new Set(v)]));
+  const byteArgs = new Map<string, Map<string, number>>();
+  for (const [ecu, jobs] of Object.entries(raw.allow.byteArgs ?? {})) {
+    const allowed = restrictedEcus.get(ecu);
+    if (!allowed) throw new Error(`allow.byteArgs names "${ecu}", which is not a key of allow.restrictedEcus`);
+    for (const job of Object.keys(jobs)) {
+      if (!allowed.has(job)) throw new Error(`allow.byteArgs.${ecu} names "${job}", which is not in allow.restrictedEcus.${ecu}`);
+    }
+    byteArgs.set(ecu, new Map(Object.entries(jobs)));
+  }
   const compile = (p: string) => new RegExp(p);
   return {
     version: raw.version,
@@ -227,7 +263,8 @@ export function parsePolicy(text: string): Policy {
     namePattern: compile(raw.namePattern),
     globalExact: new Set(raw.allow.globalExact),
     patterns: raw.allow.patterns.map(compile),
-    restrictedEcus: new Map(Object.entries(raw.allow.restrictedEcus).map(([k, v]) => [k, new Set(v)])),
+    restrictedEcus,
+    byteArgs,
     denySubstrings: raw.deny.substrings,
     denyTokens: raw.deny.tokens,
     denyEcuJobs: new Map(Object.entries(raw.deny.ecuJobs).map(([k, v]) => [k, new Set(v)])),
@@ -245,13 +282,29 @@ function printableAscii(s: string, max: number): boolean {
   return s.length <= max && /^[ -~]*$/.test(s);
 }
 
+/**
+ * At most `max` characters, each one Windows-1252 byte from 0x01 to 0xFF: U+0001-U+007F,
+ * U+00A0-U+00FF, and CP1252_HIGH (bytes 0x80-0x9F; it holds no U+0080). Every such character is
+ * one UTF-16 unit, so `length` counts characters; a surrogate is never one of them.
+ */
+export function win1252Bytes(s: string, max: number): boolean {
+  if (s.length > max) return false;
+  for (const ch of s) {
+    const c = ch.charCodeAt(0);
+    if (ch.length !== 1 || !((c >= 0x01 && c <= 0x7f) || (c >= 0xa0 && c <= 0xff) || CP1252_HIGH.includes(ch))) return false;
+  }
+  return true;
+}
+
 export function evaluate(policy: Policy, req: JobRequest): Verdict {
   const deny = (rule: string): Verdict => ({ allowed: false, rule, screen: false });
 
   // 1. Shape
   if (!fullMatch(policy.namePattern, req.ecu)) return deny("shape.ecu");
   if (!fullMatch(policy.namePattern, req.job)) return deny("shape.job");
-  if (req.args !== undefined && !printableAscii(req.args, policy.maxArgLength)) return deny("shape.args");
+  // allow.byteArgs: the exact (ECU, job) pair, upper-cased (both are ASCII by now), for `args` only.
+  const byteMax = policy.byteArgs.get(req.ecu.toUpperCase())?.get(req.job.toUpperCase());
+  if (req.args !== undefined && !(byteMax === undefined ? printableAscii(req.args, policy.maxArgLength) : win1252Bytes(req.args, byteMax))) return deny("shape.args");
   if (req.results !== undefined && !printableAscii(req.results, policy.maxArgLength)) return deny("shape.results");
 
   // 2. Upper-case (shape already limits names to what namePattern allows)

@@ -2885,6 +2885,110 @@
    "rule": "allow.pattern",
    "screen": true,
    "note": "unchanged by policy version 7"
+  },
+  {
+   "ecu": "FA",
+   "job": "FA_STREAM2STRUCT",
+   "args": "1;A\u0081\u00ff\u20ac",
+   "allowed": true,
+   "rule": "allow.ecu",
+   "screen": false,
+   "note": "the vehicle-order decoder: an offline job, byte argument"
+  },
+  {
+   "ecu": "fa",
+   "job": "fa_stream2struct",
+   "args": "1;A",
+   "allowed": true,
+   "rule": "allow.ecu",
+   "screen": false
+  },
+  {
+   "ecu": "FA",
+   "job": "FA_STREAM2STRUCT",
+   "args": "1;\u0000",
+   "allowed": false,
+   "rule": "shape.args",
+   "screen": false,
+   "note": "no zero byte"
+  },
+  {
+   "ecu": "FA",
+   "job": "FA_STREAM2STRUCT",
+   "args": "1;\u0100",
+   "allowed": false,
+   "rule": "shape.args",
+   "screen": false,
+   "note": "not a Windows-1252 character"
+  },
+  {
+   "ecu": "FA",
+   "job": "FA_STREAM2STRUCT",
+   "args": "1;\u0080",
+   "allowed": false,
+   "rule": "shape.args",
+   "screen": false,
+   "note": "U+0080 is not what byte 0x80 decodes to"
+  },
+  {
+   "ecu": "FA",
+   "job": "FA_STREAM_FOR_ECU",
+   "allowed": false,
+   "rule": "ecu_restricted",
+   "screen": false
+  },
+  {
+   "ecu": "FA",
+   "job": "INFO",
+   "args": "\u00ff",
+   "allowed": false,
+   "rule": "shape.args",
+   "screen": false,
+   "note": "byte arguments are for the one job"
+  },
+  {
+   "ecu": "CAS",
+   "job": "C_FA_LESEN",
+   "args": "\u00ff",
+   "allowed": false,
+   "rule": "shape.args",
+   "screen": false,
+   "note": "unchanged for every other ECU"
+  },
+  {
+   "ecu": "E60",
+   "job": "FA_STREAM2STRUCT",
+   "allowed": false,
+   "rule": "ecu_restricted",
+   "screen": false
+  },
+  {
+   "ecu": "FA",
+   "job": "FA_STREAM2STRUCT",
+   "args": "1;A",
+   "results": "\u00ff",
+   "allowed": false,
+   "rule": "shape.results",
+   "screen": false,
+   "note": "results stay printable ASCII for the decoder too"
+  },
+  {
+   "ecu": "FA",
+   "job": "FA_STREAM2STRUCT",
+   "args": "1;AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "allowed": false,
+   "rule": "shape.args",
+   "screen": false,
+   "note": "401 characters: over the 400 allow.byteArgs gives this job"
+  },
+  {
+   "ecu": "FA",
+   "job": "_JOBS",
+   "args": "\u00ff",
+   "allowed": false,
+   "rule": "shape.args",
+   "screen": false,
+   "note": "another job on the same ECU keeps printable ASCII"
   }
  ]
 }
