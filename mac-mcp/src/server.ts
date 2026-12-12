@@ -29,7 +29,7 @@ import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode }
 import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
-import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords } from "./carLoop.js";
+import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
 import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
 import { REPLAY_NOTICE, enginePinLine, formatBridgeHealth, formatCaptureCaption, formatHealth, formatLogList, formatLogRead, formatWindows } from "./format.js";
@@ -267,6 +267,9 @@ function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null
 function sessionStartText(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 }
+
+/** How a refusal that sent nothing ends; after the vehicle order read it is replaced (withOrderLines). */
+const NOTHING_SENT = "Nothing was sent.";
 
 const EMPTY_EXPECTED =
   'expectedModules in config.local.json lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.';
@@ -1278,6 +1281,8 @@ export function buildServer(parts: ServerParts): McpServer {
     return { cfg, store, stored, now, restart, stopBelowVolts, dataDir };
   };
   type PreparedRun = ReturnType<typeof prepareRun>;
+  /** What the order read step gives: its lines, whether C_FA_LESEN went out, and the loop's stop when it was skipped by the limits. */
+  type OrderFirst = { notes: string[]; sent: boolean; stop?: Stop };
 
   /**
    * The vehicle order read of a fresh run, after the health check (latch, policy hash, gate):
@@ -1293,12 +1298,19 @@ export function buildServer(parts: ServerParts): McpServer {
    * and a would-latch verdict (nothing sent), is one "Vehicle order not refreshed" note and the
    * run goes on with the order readVehicleOrder then gives.
    */
-  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number }): Promise<{ notes: string[]; sent: boolean }> => {
+  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number }): Promise<OrderFirst> => {
     const none = { notes: [], sent: false };
     if (vehicleOrderEcu === undefined || orderStore === undefined) return none;
-    if (isResumable(p.stored, p.now, p.restart) || car.startedAt() === null) return none;
+    const sessionStart = car.startedAt();
+    if (isResumable(p.stored, p.now, p.restart) || sessionStart === null) return none;
     const req = { ecu: vehicleOrderEcu, job: ORDER_JOB };
     const name = `${cleanText(req.ecu, 64)} ${req.job}`;
+    // PE-R31: an order read from this module in this car session (ediabas_job, or an earlier call) is not read again.
+    const held = orderStore.load();
+    const readAt = held === null ? NaN : Date.parse(held.readAt);
+    if (held !== null && held.ecu === vehicleOrderEcu && readAt >= sessionStart) {
+      return { notes: [`Vehicle order already read from the car in this car session (${name}, ${storedTime(held.readAt)}): not read again.`], sent: false };
+    }
     const notRefreshed = (why: string) => ({ notes: [`Vehicle order not refreshed: ${why}`], sent: false });
     const verdict = policy.evaluate(req);
     if (!verdict.allowed) return notRefreshed(`${errorText("job_not_allowed", `${name} is not allowed by the job policy (rule ${cleanText(verdict.rule, 80)})`)}.`);
@@ -1307,7 +1319,8 @@ export function buildServer(parts: ServerParts): McpServer {
     if (v.verdict === "would_latch") return notRefreshed(`${errorText("job_would_latch", `not sent: ${name} ${cleanText(v.detail, 300)}`)}.`);
     // A car job of this run: held to the module loop's own check (car-session limit, budget) before it is sent.
     const limit = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS }).check();
-    if (limit !== null) return { notes: [`Vehicle order not read from the car: ${limit.reason}.`], sent: false };
+    // PE-R30: the call ends here, before a run is made or saved, so the next call is still fresh and reads the order first.
+    if (limit !== null) return { notes: [`Vehicle order not read from the car: ${limit.reason}.`], sent: false, stop: limit };
     const notes = v.warning ? [v.warning] : [];
     let read: JobResult;
     try {
@@ -1316,7 +1329,9 @@ export function buildServer(parts: ServerParts): McpServer {
       const err = toBridgeError(e);
       if (FINAL_CODES.has(err.code)) {
         // As after a final failure of the first voltage read: the run is stopped for good, and the next call is refused until restart: true.
-        p.store.save(stoppedBeforeStart(p.stored, deps.now(), `${errorText(err.code, cleanText(err.message, 300))} (the vehicle order read, ${name})`));
+        if (!p.store.save(stoppedBeforeStart(p.stored, deps.now(), `${errorText(err.code, cleanText(err.message, 300))} (the vehicle order read, ${name})`))) {
+          parts.log(`warning: the ${w.noun}'s final stop after the vehicle order read could not be saved to ${join(p.dataDir, `${w.noun}.json`)}; the next call may send the order read again.`);
+        }
         const t = new BridgeError(err.code, `The ${w.noun} did not start: the vehicle order read (${name}) failed: ${cleanText(err.message, 300)} Nothing else was sent.`);
         t.details = err.details;
         t.rule = err.rule;
@@ -1373,8 +1388,31 @@ export function buildServer(parts: ServerParts): McpServer {
     const p = prepareRun(w, restart);
     ctx.notice = (await preflight({ sendsJobs: true })).notice;
     const order = await readOrderFirst(w, p, budget);
-    const r = await startRun(w, p, order.sent);
-    return { ...p, fa: r.fa, state: r.state, notes: [...order.notes, ...r.notes] };
+    // PE-R30: the read was skipped by the loop's own limits; the call ends with the loop's stop text and saves nothing.
+    if (order.stop !== undefined) return { kind: "stopped" as const, text: [...order.notes, `Stopped: ${order.stop.reason} — ${order.stop.advice}`].join("\n") };
+    try {
+      const r = await startRun(w, p, order.sent);
+      return { kind: "run" as const, ...p, fa: r.fa, state: r.state, notes: [...order.notes, ...r.notes], order };
+    } catch (e) {
+      throw withOrderLines(e, order);
+    }
+  };
+
+  /**
+   * A refusal after the order read step: when the read went out, a "Nothing was sent." becomes
+   * "Only the vehicle order read (…) was sent.", and the order's lines (stored, not refreshed,
+   * already read) follow the error, so the answer says what happened.
+   */
+  const withOrderLines = (e: unknown, order: OrderFirst): BridgeError => {
+    const err = toBridgeError(e);
+    if (!order.sent && order.notes.length === 0) return err;
+    let message = err.message;
+    if (order.sent && message.endsWith(NOTHING_SENT)) message = `${message.slice(0, -NOTHING_SENT.length)}Only the vehicle order read (${cleanText(vehicleOrderEcu ?? "", 64)} ${ORDER_JOB}) was sent.`;
+    if (order.notes.length > 0) message = `${message}\n\n${order.notes.join("\n")}`;
+    const t = new BridgeError(err.code, message);
+    t.details = err.details;
+    t.rule = err.rule;
+    return t;
   };
 
   /** The car loop's dependencies for a sweep or census call: every job through the policy, the pre-flight and the session. */
@@ -1447,12 +1485,16 @@ export function buildServer(parts: ServerParts): McpServer {
           // The budget runs from here, so the vehicle order read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("sweep", async () => {
-            const { cfg, fa, store, notes, state, stopBelowVolts } = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            const begun = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            if (begun.kind === "stopped") return begun.text;
+            const { cfg, fa, store, notes, state, stopBelowVolts, order } = begun;
             const res = await sweepCall(runDeps(store, stopBelowVolts), state, {
               details: a.details === true,
               includeInfoMemory: a.includeInfoMemory === true,
               budgetSeconds: a.budgetSeconds ?? 25,
               startedAt,
+            }).catch((e: unknown) => {
+              throw withOrderLines(e, order);
             });
             const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
@@ -1489,8 +1531,12 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const startedAt = (parts.now ?? Date.now)();
           return oneRun("census", async () => {
-            const { store, notes, state, stopBelowVolts, dataDir } = await beginRun(CENSUS_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
-            const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            const begun = await beginRun(CENSUS_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
+            if (begun.kind === "stopped") return begun.text;
+            const { store, notes, state, stopBelowVolts, dataDir, order } = begun;
+            const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
+              throw withOrderLines(e, order);
+            });
             const out = [...notes, ...res.lines];
             if (res.finished) {
               const finishedAt = res.state.stopped!.at;

@@ -87,6 +87,11 @@ read it once with the ignition on (`ediabas_job` on that module, `C_FA_LESEN`, i
 reads) or start a sweep or census, whose fresh run reads it first. A `Vehicle order not stored: …` or
 `Vehicle order not refreshed: …` line is told to the user as it is: do not retry the read or the decoder
 (`FA` `FA_STREAM2STRUCT` runs on the Mac's engine, never call it yourself), and the earlier order, if any, is kept.
+`Vehicle order not read from the car: <reason>.` (the car session at 10 min, or the call's time budget)
+ends that call with its `Stopped:` line and starts no run: tell the user as it is, and which order the
+next run would use (the line after it, or none); do not retry it yourself. A new call in a car session
+with time left (or after ignition off and on again) reads it first. `Vehicle order already read from
+the car in this car session (…): not read again.` means the order read earlier in this session is used.
 
 **Where the `vm_*` tools come from.** On the VM backend the bridge offers them. On the native
 backend the bridge has none, and a second server, `bimmer-vm-watch` (`vm-watch/` in the repo),
