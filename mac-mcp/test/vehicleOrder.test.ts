@@ -313,9 +313,13 @@ describe("the vehicle order read from the car", () => {
       expect(await readVehicleOrder({ store })).toEqual({
         missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: false });
     });
-    it("a stored order is used without vehicleOrder.ecu: it was read from the car", async () => {
+    // PE-R24: the stored order is a source only while vehicleOrder.ecu is set; unset, the file stays on disk unused.
+    it("without vehicleOrder.ecu a stored order is not used: the copied file, else no order", async () => {
       store.save(EARLIER);
-      expect(await readVehicleOrder({ store })).toMatchObject({ source: "car", from: "CAS" });
+      expect(await readVehicleOrder({ store, file: "/car/fa.trc", readFile: file(TEXT) })).toMatchObject({ source: "file", from: "/car/fa.trc" });
+      expect(await readVehicleOrder({ store })).toEqual({
+        missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: false });
+      expect(store.load()).toEqual(EARLIER);
     });
   });
 });

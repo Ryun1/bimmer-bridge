@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import type { ExpectedModule } from "./faTrc.js";
+import type { OrderSource } from "./vehicleOrder.js";
 
 /**
  * The whole-car sweep's state file and the decision to resume it or start a new one. Like the
@@ -21,12 +22,31 @@ export interface SweepState {
   stopped?: { at: string; reason: string; final: boolean };
   /** ECUs that were silent in the sweep this one replaced. */
   previousSilent: string[];
+  /** Where the vehicle order behind `list` came from at the start; null with none. A file from before this field reads as null. */
+  orderSource?: OrderSource | null;
 }
 
 /** A stopped, non-final sweep is resumed for this long after it started. */
 export const RESUME_WINDOW_MS = 12 * 3_600_000;
 
 const LIST_UNREADABLE_NOTE = "the vehicle order could not be read; the sweep's own list is used";
+
+const ORDER_SOURCES: readonly OrderSource[] = ["vm", "car", "file"];
+
+/** How a note names an order's source. */
+function sourceName(s: OrderSource | null): string {
+  switch (s) {
+    case "vm": return "NCS Expert's fa.trc in the VM";
+    case "car": return "the order read from the car";
+    case "file": return "the copied fa.trc";
+    case null: return "not recorded";
+  }
+}
+
+/** A resume whose order now comes from another source: its own list is kept (comparing lists from two sources would refuse it). */
+function sourceChangedNote(was: OrderSource | null, now: OrderSource | null): string {
+  return `the vehicle order's source changed since the sweep started (then: ${sourceName(was)}; now: ${sourceName(now)}); the sweep's own list is used`;
+}
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -71,7 +91,10 @@ export class SweepStore {
       return null;
     }
     const s = parsed as SweepState;
-    return { ...s, sessions: Array.isArray(s.sessions) ? s.sessions : [], previousSilent: Array.isArray(s.previousSilent) ? s.previousSilent : [] };
+    const out: SweepState = { ...s, sessions: Array.isArray(s.sessions) ? s.sessions : [], previousSilent: Array.isArray(s.previousSilent) ? s.previousSilent : [] };
+    // Any value other than a known source (or null) reads as null: the source is not known.
+    if (s.orderSource !== undefined && s.orderSource !== null && !ORDER_SOURCES.includes(s.orderSource)) out.orderSource = null;
+    return out;
   }
 
   /** Writes the state (temp file, then rename); true when written. */
@@ -102,16 +125,24 @@ export function isResumable(stored: SweepState | null, now: number, restart: boo
   return stored !== null && !restart && stored.stopped?.final !== true && now - Date.parse(stored.startedAt) < RESUME_WINDOW_MS;
 }
 
+/** True when `stored` stopped for good (not done) and only restart: true starts another. */
+export function isFinalStop(stored: SweepState | null, restart: boolean): boolean {
+  return stored !== null && !restart && stored.stopped?.final === true && stored.stopped.reason !== "done";
+}
+
 /**
  * Resume the stored sweep, start a new one, report that the expected list changed, or (a final
  * stop that is not "done", without restart) refuse to go on. `list` is null when the vehicle order
  * could not be read; a resumable sweep then keeps its own list, and with none `decide` throws (the caller
- * builds a list from the always-list first).
+ * builds a list from the always-list first). `source` is where the order behind `list` came from
+ * (null with none): a new sweep keeps it, and a resume compares lists only when it is the stored one.
  */
-export function decide(stored: SweepState | null, list: ExpectedModule[] | null, now: number, restart: boolean): Decision {
-  if (stored !== null && !restart && stored.stopped?.final === true && stored.stopped.reason !== "done") return { kind: "final", state: stored };
+export function decide(stored: SweepState | null, list: ExpectedModule[] | null, now: number, restart: boolean, source: OrderSource | null = null): Decision {
+  if (isFinalStop(stored, restart)) return { kind: "final", state: stored! };
   if (stored !== null && isResumable(stored, now, restart)) {
     if (list === null) return { kind: "resume", state: stored, note: LIST_UNREADABLE_NOTE };
+    const was = stored.orderSource ?? null;
+    if (was !== source) return { kind: "resume", state: stored, note: sourceChangedNote(was, source) };
     const have = new Set(stored.list.map((m) => m.ecu.toUpperCase()));
     const want = new Set(list.map((m) => m.ecu.toUpperCase()));
     const added = list.map((m) => m.ecu).filter((e) => !have.has(e.toUpperCase()));
@@ -123,5 +154,5 @@ export function decide(stored: SweepState | null, list: ExpectedModule[] | null,
   const previousSilent = Object.entries(stored?.done ?? {})
     .filter(([, d]) => d.outcome === "silent")
     .map(([ecu]) => ecu);
-  return { kind: "new", state: { startedAt: new Date(now).toISOString(), list, sessions: [], done: {}, previousSilent } };
+  return { kind: "new", state: { startedAt: new Date(now).toISOString(), list, sessions: [], done: {}, previousSilent, orderSource: source } };
 }

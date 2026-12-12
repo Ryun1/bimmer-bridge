@@ -40,9 +40,9 @@ export interface FileHead {
 export interface OrderSources {
   /** The VM backend's agent. Plan 11 removes this member and the code that reads it. */
   vm?: Pick<AgentClient, "readLog"> | undefined;
-  /** The order last read from the car (the data folder's vehicle-order.json); default none. */
+  /** The order last read from the car (the data folder's vehicle-order.json), used only with `ecu`; default none. */
   store?: VehicleOrderStore | undefined;
-  /** Config.vehicleOrder.ecu: the module an order is read from; it only changes the reason and the advice. */
+  /** Config.vehicleOrder.ecu: the module an order is read from; without it the store is not used. */
   ecu?: string | undefined;
   /** Config.vehicleOrder.file */
   file?: string | undefined;
@@ -115,12 +115,16 @@ async function fromFile(path: string, read: NonNullable<OrderSources["readFile"]
   }
 }
 
-/** The order last read from the car, or why there is none. */
+/**
+ * The order last read from the car, or why there is none. It is a source only while
+ * vehicleOrder.ecu is set: with the key removed (to go back to fa.trc, say after a recode) the
+ * stored file stays on disk and is not read.
+ */
 function fromStore(s: OrderSources): FoundOrder | string {
-  const stored = s.store?.load() ?? null;
-  if (stored !== null) return { order: stored.order, source: "car", at: stored.readAt, from: stored.ecu };
   if (s.ecu === undefined) return "vehicleOrder.ecu is not set";
   if (s.store === undefined) return "no data folder (EDIABAS_DATA_DIR) to keep an order read from the car";
+  const stored = s.store.load();
+  if (stored !== null) return { order: stored.order, source: "car", at: stored.readAt, from: stored.ecu };
   return "no vehicle order read from the car yet";
 }
 
@@ -196,6 +200,9 @@ export function orderLine(r: FaRead, mapped: number): string {
 
 /** The job that reads the vehicle order from the module vehicleOrder.ecu names. */
 export const ORDER_JOB = "C_FA_LESEN";
+
+/** How every captureOrder line that stores nothing begins. */
+export const NOT_STORED = "Vehicle order not stored: ";
 
 /** BMW's offline decoder: one job on this Mac's engine, nothing sent to the car (job policy 8). */
 export const DECODER = { ecu: "FA", job: "FA_STREAM2STRUCT", results: "JOB_STATUS;STANDARD_FA" } as const;
@@ -316,7 +323,7 @@ export async function captureOrder(
 ): Promise<string> {
   const decoder = `the decoder ${DECODER.ecu} ${DECODER.job}`;
   let earlier = false;
-  const notStored = (why: string) => `Vehicle order not stored: ${why}.${earlier ? " The earlier one is kept." : ""}`;
+  const notStored = (why: string) => `${NOT_STORED}${why}.${earlier ? " The earlier one is kept." : ""}`;
   try {
     earlier = d.store.load() !== null;
     const s = streamOf(read);

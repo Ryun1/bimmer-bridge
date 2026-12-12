@@ -1162,7 +1162,8 @@ describe("ediabas_sweep", () => {
   it("refuses a changed list with invalid_arguments until restart: true", async () => {
     car();
     await mkdir(dataDir(), { recursive: true });
-    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false } };
+    // PE-R23: the stored sweep's order came from the same source (the VM's fa.trc), so its list is compared.
+    const stored = { startedAt: new Date(NOW - 3_600_000).toISOString(), list: [{ ecu: "CAS", why: ["always"] }], sessions: [], done: {}, previousSilent: [], stopped: { at: "x", reason: "time budget", final: false }, orderSource: "vm" };
     await writeFile(join(dataDir(), "sweep.json"), JSON.stringify(stored));
     const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules });
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });

@@ -1059,6 +1059,23 @@ describe("ediabas_module_check on native", () => {
     }
   });
 
+  // PE-R26: the descriptions on both backends name the order read from the car.
+  it("the descriptions name the order read from the car on both backends", async () => {
+    const vm = new StubBackend("vm");
+    const { client: vmMcp } = await connect({ ediabas: vm, client: { ...stubVmClient(), ...bind(vm) } });
+    const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    const desc = async (c: Client, name: string) => (await c.listTools()).tools.find((t) => t.name === name)!.description ?? "";
+    expect(await desc(vmMcp, "ediabas_module_check")).toContain(
+      "Reads fa.trc through the agent, else the order last read from the car (when vehicleOrder.ecu is set), else the copy vehicleOrder.file names, and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only.",
+    );
+    expect(await desc(client, "ediabas_module_check")).toContain("the one last read from the car");
+    for (const c of [client, vmMcp]) {
+      for (const name of ["ediabas_sweep", "ediabas_census"]) {
+        expect(await desc(c, name)).toContain("When vehicleOrder.ecu is set, a fresh run first reads the vehicle order from that module (C_FA_LESEN, in the car session, through the same checks) and decodes it on this Mac");
+      }
+    }
+  });
+
   it("without vehicleOrder.file, says to set it", async () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), expectedModules: { always: ["DME"], byOption: {} } });
     const r = await call("ediabas_module_check");
@@ -1255,6 +1272,54 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     expect(j.text).not.toContain("Car session:");
     expect(t.snapshots.sessions()).toEqual([]);
     expect(touches).toBe(0);
+  });
+
+  // PE-R27: a pre-flight that says the decoder would latch the gate (enforce) sends nothing more.
+  it("a would-latch pre-flight verdict for the decoder sends no decoder job, and the line says why", async () => {
+    // BEST2 code as in "native preflight" above: move S0, "<83 12 F1 31 2A 01>", then xsend S1, S0. Synthetic.
+    const bytes = [0x83, 0x12, 0xf1, 0x31, 0x2a, 0x01];
+    const codeBytes = [0x00, 0x18, 0x1c, bytes.length, 0, ...bytes, 0x2a, 0x11, 0x1d, 0x1c, 0x1d, 0x00, 0x01, 0x10, 0x1d, 0x00];
+    const t = await setup();
+    const fileJob = t.backend.describeFileJob.bind(t.backend);
+    t.backend.describeFileJob = async (q: { ecu: string; job: string }) =>
+      q.ecu.toUpperCase() === "FA" ? ({ ...(await fileJob(q)), code: Buffer.from(codeBytes).toString("base64") } as DescribeFileJob) : fileJob(q);
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(r.isError).toBeFalsy();
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
+    expect(r.text).toMatch(/Vehicle order not stored: the decoder FA FA_STREAM2STRUCT did not run \(\[job_would_latch\] /);
+    expect(existsSync(t.orderFile)).toBe(false);
+    expect(orderPart(r.text)).not.toContain(STREAM);
+  });
+
+  // PE-R27: the read's own answer stays whole when the decoder fails.
+  it("after a failed decoder run the C_FA_LESEN answer is still in the text, and the call is not an error", async () => {
+    const t = await setup();
+    const answer = t.backend.jobAnswer!;
+    t.backend.jobAnswer = (body) => {
+      if (body.ecu.toUpperCase() === "FA") throw new BridgeError("ediabas_error", "synthetic decoder failure");
+      return answer(body);
+    };
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(r.isError).toBeFalsy();
+    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN", "FA FA_STREAM2STRUCT"]);
+    expect(r.text).toContain("SPEICHER_STATUS");
+    expect(r.text).toContain("BELEGT");
+    expect(r.text).toContain("Vehicle order not stored: the decoder FA FA_STREAM2STRUCT did not run ([ediabas_error] synthetic decoder failure).");
+    expect(r.text.indexOf("SPEICHER_STATUS")).toBeLessThan(r.text.indexOf("Vehicle order not stored"));
+  });
+
+  // PE-R25: with raw: true the capture line stays, after the JSON; the description says notes can follow it.
+  it("with raw: true the capture line follows the JSON, as the description says", async () => {
+    const t = await setup();
+    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", raw: true });
+    expect(r.isError).toBeFalsy();
+    const [json, ...rest] = r.text.split("\n\nVehicle order stored: ");
+    expect(rest).toHaveLength(1);
+    // The car-session line is always last (server.ts run()).
+    expect(rest[0]).toMatch(/^E99, type ZZ11, 2 option codes\.(\n\nCar session: [^\n]*)?$/);
+    expect(JSON.parse(json!)).toMatchObject({ ecu: "CAS", job: "C_FA_LESEN" });
+    const tools = (await t.client.listTools()).tools;
+    for (const name of ["ediabas_job", "ediabas_jobs"]) expect(tools.find((x) => x.name === name)!.description).toContain("With raw: true, warnings and notes can precede or follow the JSON.");
   });
 
   it("ediabas_watch refuses FA, as it refuses TMODE", async () => {
