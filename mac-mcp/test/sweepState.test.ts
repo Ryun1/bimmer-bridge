@@ -20,7 +20,7 @@ describe("decide", () => {
     const d = decide(null, [mod("DME")], NOW, false);
     expect(d.kind).toBe("new");
     if (d.kind !== "new") return;
-    expect(d.state).toEqual({ startedAt: new Date(NOW).toISOString(), list: [mod("DME")], sessions: [], done: {}, previousSilent: [] });
+    expect(d.state).toEqual({ startedAt: new Date(NOW).toISOString(), list: [mod("DME")], sessions: [], done: {}, previousSilent: [], orderSource: null });
   });
   it("resumes within 12 h with the same list", () => {
     const s = stored();
@@ -74,6 +74,40 @@ describe("decide", () => {
   it("throws when no list can be built", () => {
     expect(() => decide(null, null, NOW, false)).toThrow();
   });
+
+  // PE-R23: the order's source is kept at a fresh start; a resume compares lists only from the same source.
+  describe("the vehicle order's source", () => {
+    it("a new sweep records where its order came from", () => {
+      const d = decide(null, [mod("DME")], NOW, false, "car");
+      expect(d.kind === "new" && d.state.orderSource).toBe("car");
+      const r = decide(stored(), [mod("DME")], NOW, true, "file");
+      expect(r.kind === "new" && r.state.orderSource).toBe("file");
+    });
+    it("a resume from the same source still refuses a changed list", () => {
+      const s = stored({ list: [mod("DME"), mod("Y")], orderSource: "car" });
+      expect(decide(s, [mod("DME"), mod("X")], NOW, false, "car")).toEqual({ kind: "differs", added: ["X"], removed: ["Y"] });
+      expect(decide(s, [mod("DME"), mod("Y")], NOW, false, "car")).toEqual({ kind: "resume", state: s });
+    });
+    it("a resume from another source keeps the sweep's own list and names both sources", () => {
+      const s = stored({ list: [mod("DME"), mod("Y")], orderSource: "file" });
+      expect(decide(s, [mod("DME"), mod("X")], NOW, false, "car")).toEqual({
+        kind: "resume",
+        state: s,
+        note: "the vehicle order's source changed since the sweep started (then: the copied fa.trc; now: the order read from the car); the sweep's own list is used",
+      });
+      const vm = stored({ orderSource: "vm" });
+      expect(decide(vm, [mod("DME")], NOW, false, "file")).toMatchObject({ kind: "resume", note: "the vehicle order's source changed since the sweep started (then: NCS Expert's fa.trc in the VM; now: the copied fa.trc); the sweep's own list is used" });
+    });
+    it("a stored sweep with no source (an older file, or started without an order) reads as null", () => {
+      const s = stored({ list: [mod("DME"), mod("Y")] });
+      expect(decide(s, [mod("DME"), mod("X")], NOW, false, null)).toEqual({ kind: "differs", added: ["X"], removed: ["Y"] });
+      expect(decide(s, [mod("DME"), mod("X")], NOW, false, "car")).toEqual({
+        kind: "resume",
+        state: s,
+        note: "the vehicle order's source changed since the sweep started (then: not recorded; now: the order read from the car); the sweep's own list is used",
+      });
+    });
+  });
 });
 
 describe("SweepStore", () => {
@@ -86,6 +120,21 @@ describe("SweepStore", () => {
     expect(store.save(s)).toBe(true);
     expect(store.load()).toEqual(s);
     expect(readdirSync(dir)).toEqual(["sweep.json"]);
+  });
+  it("keeps a valid orderSource and reads any other value as null", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-"));
+    const path = join(dir, "sweep.json");
+    const store = new SweepStore(path);
+    for (const src of ["vm", "car", "file", null] as const) {
+      writeFileSync(path, JSON.stringify({ ...stored(), orderSource: src }));
+      expect(store.load()?.orderSource).toBe(src);
+    }
+    for (const bad of ["CAR", 1, {}]) {
+      writeFileSync(path, JSON.stringify({ ...stored(), orderSource: bad }));
+      expect(store.load()).toEqual({ ...stored(), orderSource: null });
+    }
+    writeFileSync(path, JSON.stringify(stored()));
+    expect(store.load()).toEqual(stored());
   });
   it("loads invalid or misshapen files as null", () => {
     const dir = mkdtempSync(join(tmpdir(), "sweep-"));

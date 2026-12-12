@@ -220,25 +220,40 @@ caught by the conflict check before EDIABAS is called.
   still reads that.
 
 ## Job policy
-`policy/policy.json` is the single source. The agent embeds it at build time; the Mac server
-reads the same file. Both evaluate it the same way and both run `policy/policy-cases.json`.
-Both also load it the same way: a file with an unknown or duplicate key, a `version` below 1, an
+`policy/policy.json` is the single source. The agent and the Zig engine embed it at build time;
+the Mac server reads the same file. The three parsers (`mac-mcp/src/policy.ts`,
+`vm-agent/EdiabasAgent.Core/JobPolicy.cs`, `ediabasd/src/policy.zig`) evaluate it the same way
+and all run `policy/policy-cases.json`. They also load it the same way: a file with an unknown or duplicate key, a `version` below 1, an
 empty name, no `descriptionScreen.terms`, or a missing or bad `descriptionScreen.ignore` (it must
 be a list of non-empty lower-case strings, none listed twice; it may be empty) is invalid. So is
 a file with no `deny.ecuJobs` object, or where an allow name, a deny substring or token, a
 restricted ECU key or one of its job names, or a `deny.ecuJobs` key or one of its job names, is
 not upper-case; an `allow.patterns` entry has a backslash or a non-ASCII character;
-`version` or `maxArgLength` is not written as a plain integer (`3.0` and `3e0` are refused); or
-any text has a lone surrogate. An optional `revision` (version 6) is a string of 1 to 300 characters that says what the last changes to the file were; it never affects a verdict. The Mac prints it in `vm_health` after the `Job policy:` line as `Policy revision: …`, from its own copy of the file (the hashes on that line show the agent's copy is the same file). Deny entries are compared as written. The agent then refuses every job
-(`job_not_allowed`, rule `policy_unavailable`) and the Mac every `ediabas_*` tool. Both run
-`policy/policy-parse-cases.json`, which lists policy texts each side must accept or refuse.
+`version`, `maxArgLength` or an `allow.byteArgs` length is not written as a plain integer
+(`3.0` and `3e0` are refused); or any text has a lone surrogate. `allow.byteArgs` (version 8)
+is optional, `{ "ECU": { "JOB": length } }`; a file without it means no job takes a byte
+argument, and `{}` means the same. The file is invalid if `allow.byteArgs` is not an object, an
+ECU in it is not a key of `allow.restrictedEcus` or has no jobs (`{}`), a job in it is not in
+that ECU's `allow.restrictedEcus` list, a name in it is not upper-case, or a length is not an
+integer from 1 to 1024. An optional `revision` (version 6) is a string of 1 to 300 characters that says what the last changes to the file were; it never affects a verdict. The Mac prints it in `vm_health` after the `Job policy:` line as `Policy revision: …`, from its own copy of the file (the hashes on that line show the agent's copy is the same file). Deny entries are compared as written. The agent then refuses every job
+(`job_not_allowed`, rule `policy_unavailable`) and the Mac every `ediabas_*` tool. All three
+run `policy/policy-parse-cases.json`, which lists policy texts each side must accept or refuse.
 
 Evaluation, in this order. The first rule that decides wins; `rule` is the string returned.
 
 1. **Shape.** `ecu` must fully match `namePattern`, else `shape.ecu`. `job` likewise, else
-   `shape.job`. `args` and `results`, when present, must be at most `maxArgLength` characters,
-   each in U+0020..U+007E, else `shape.args` / `shape.results`. "Fully match" means the whole
-   string: a trailing newline does not pass.
+   `shape.job`. "Fully match" means the whole string: a trailing newline does not pass.
+   For the ECU and job named in `allow.byteArgs` (looked up with both names upper-cased, as the
+   exact pair: never by the ECU alone), `args`, when present, may be up to that many
+   characters, each of which is one Windows-1252 byte from `0x01` to `0xFF`: U+0001 to U+007F,
+   U+00A0 to U+00FF, the 27 characters Windows-1252 puts at `0x80` to `0x9F` (`€` and so on),
+   and U+0081, U+008D, U+008F, U+0090 and U+009D for its five unassigned bytes; else
+   `shape.args`. (U+0080 is not one of them: byte `0x80` decodes to `€`.) For every other job
+   `args`, when present, must be at most `maxArgLength` characters, each in U+0020..U+007E,
+   else `shape.args`. `results`, when present, is held to that same printable-ASCII rule for
+   every job, the byte-argument job included, else `shape.results`. Lengths count characters
+   (every allowed character is one UTF-16 unit and one code point; the Zig engine, which gets
+   the text as UTF-8, refuses text that is not valid UTF-8 as `shape.args`).
 2. Upper-case `ecu` and `job` (invariant culture). Everything below uses the upper-cased names.
 3. **Deny.** For each entry of `deny.substrings`, in file order: if `job` contains it →
    `deny.substring:<entry>`. Then split `job` on `_`, dropping empty tokens; for each entry of
@@ -251,7 +266,12 @@ Evaluation, in this order. The first rule that decides wins; `rule` is the strin
    `screen: true`.
 7. Otherwise `default_deny`.
 
-The file is at `version` 7. Version 7 (0.14.0) changes no shape: it adds `deny.ecuJobs` entries
+The file is at `version` 8. Version 8 adds the optional `allow.byteArgs` and makes `FA` a
+restricted ECU: the `_` info jobs and `INFO`, plus `FA_STREAM2STRUCT`, BMW's offline decoder of
+a vehicle-order stream (`CAS` `C_FA_LESEN` reads the stream), which takes the stream as a byte
+argument of up to 400 characters (`"byteArgs": { "FA": { "FA_STREAM2STRUCT": 400 } }`). It
+sends nothing to the car; the frame gate judges it like any job if it ever did. Every other job
+keeps the printable-ASCII rule. Version 7 (0.14.0) changes no shape: it adds `deny.ecuJobs` entries
 for the CAS jobs that would latch the gate (`$31`, `$30`) or return key material, on every CAS
 name, and `NVE_65` `STATUS_PAIRING` ([safety.md](safety.md#policy-version-7-the-cas-jobs-refused-and-why-0140)).
 Version 6 adds the optional `revision`. The Mac also reads `policy/deny-reasons.json` (Mac only,

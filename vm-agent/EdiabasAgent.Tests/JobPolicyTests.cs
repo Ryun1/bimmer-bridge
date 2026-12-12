@@ -118,8 +118,8 @@ public class JobPolicyTests
     public void Embedded_Loads()
     {
         Assert.True(JobPolicy.Embedded.Loaded, JobPolicy.Embedded.LoadError);
-        Assert.Equal(7, JobPolicy.Embedded.Version);
-        Assert.StartsWith("2026-12-03 (0.14.0): ", JobPolicy.Embedded.Revision);
+        Assert.Equal(8, JobPolicy.Embedded.Version);
+        Assert.StartsWith("2026-12-12: ", JobPolicy.Embedded.Revision);
         Assert.Contains("lösch", JobPolicy.Embedded.ScreenTerms);
         Assert.Equal(["beschreibung", "umsetzer"], JobPolicy.Embedded.ScreenIgnore);
     }
@@ -191,8 +191,8 @@ public class JobPolicyTests
         Mutate(n => n["descriptionScreen"]!["ignore"] = new JsonArray("umsetzer", "umsetzer")),
         Mutate(n => n["descriptionScreen"]!["ignore"] = new JsonArray("umsetzer", "")),
         Mutate(n => n["descriptionScreen"]!["ignore"] = "umsetzer"),
-        Text().Replace("\"version\": 7,", "\"version\": 7, \"version\": 8,", StringComparison.Ordinal),
-        Text().Replace("\"version\": 7,", "// comment\n\"version\": 7,", StringComparison.Ordinal),
+        Text().Replace("\"version\": 8,", "\"version\": 8, \"version\": 9,", StringComparison.Ordinal),
+        Text().Replace("\"version\": 8,", "// comment\n\"version\": 8,", StringComparison.Ordinal),
     ];
 
     [Theory]
@@ -244,6 +244,79 @@ public class JobPolicyTests
     public void RepoPolicy_Parses()
     {
         Assert.True(JobPolicy.Parse(Text()).Loaded);
+    }
+
+    [Fact]
+    public void ByteArgs_DecoderTakesUpTo400Characters()
+    {
+        var p = JobPolicy.Embedded;
+        Assert.Equal("allow.ecu", p.Evaluate("FA", "FA_STREAM2STRUCT", new string('A', 400)).Rule);
+        Assert.Equal("allow.ecu", p.Evaluate("FA", "FA_STREAM2STRUCT", new string('\u00ff', 400)).Rule);
+        Assert.Equal("allow.ecu", p.Evaluate("FA", "FA_STREAM2STRUCT", "").Rule);
+        Assert.Equal("shape.args", p.Evaluate("FA", "FA_STREAM2STRUCT", new string('A', 401)).Rule);
+    }
+
+    /// <summary>The byte rule's characters are exactly what policy/win1252-cases.json (written
+    /// from .NET's Windows-1252) decodes bytes 0x01-0xFF to; the Mac and the Zig engine check
+    /// the same file.</summary>
+    [Fact]
+    public void ByteArgs_AcceptExactlyTheNonZeroWin1252Bytes()
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "win1252-cases.json")));
+        var decoded = new HashSet<int>();
+        foreach (var b in doc.RootElement.GetProperty("bytes").EnumerateArray())
+        {
+            if (b.GetProperty("byte").GetString() != "00")
+            {
+                decoded.Add(Convert.ToInt32(b.GetProperty("cp").GetString(), 16));
+            }
+        }
+
+        Assert.Equal(255, decoded.Count);
+        var wrong = new List<string>();
+        for (var u = 0; u <= 0xFFFF; u++)
+        {
+            var v = JobPolicy.Embedded.Evaluate("FA", "FA_STREAM2STRUCT", ((char)u).ToString());
+            if (v.Allowed != decoded.Contains(u))
+            {
+                wrong.Add(u.ToString("x4"));
+            }
+        }
+
+        Assert.Empty(wrong);
+        Assert.Equal("shape.args", JobPolicy.Embedded.Evaluate("FA", "FA_STREAM2STRUCT", "\U0001F600").Rule);
+    }
+
+    [Fact]
+    public void ByteArgs_NoOtherJobOrResultFilter()
+    {
+        var p = JobPolicy.Embedded;
+        Assert.Equal("shape.args", p.Evaluate("FA", "INFO", new string('A', 201)).Rule);
+        Assert.Equal("shape.results", p.Evaluate("FA", "FA_STREAM2STRUCT", null, new string('A', 201)).Rule);
+        Assert.Equal("shape.results", p.Evaluate("FA", "FA_STREAM2STRUCT", null, "\u00e4").Rule);
+        Assert.Equal("shape.args", p.Evaluate("CAS", "C_FA_LESEN", "\u20ac").Rule);
+    }
+
+    [Fact]
+    public void ByteArgs_JobOutsideTheRestrictedList_DoesNotLoad()
+    {
+        var policy = JobPolicy.Parse(Mutate(n => n["allow"]!["byteArgs"]!["FA"]!["FA_STREAM_FOR_ECU"] = 400));
+        Assert.False(policy.Loaded);
+        Assert.Contains("FA_STREAM_FOR_ECU", policy.LoadError);
+    }
+
+    [Fact]
+    public void Version7File_WithoutByteArgs_Loads()
+    {
+        var policy = JobPolicy.Parse(Mutate(n =>
+        {
+            n["version"] = 7;
+            n["allow"]!.AsObject().Remove("byteArgs");
+        }));
+        Assert.True(policy.Loaded, policy.LoadError);
+        Assert.Equal(7, policy.Version);
+        Assert.Equal("allow.ecu", policy.Evaluate("FA", "FA_STREAM2STRUCT", "1;A").Rule);
+        Assert.Equal("shape.args", policy.Evaluate("FA", "FA_STREAM2STRUCT", "\u00ff").Rule);
     }
 
     private static string Text() => File.ReadAllText(Path.Combine(PolicyDir(), "policy.json"));

@@ -1,6 +1,6 @@
 {
-  "version": 7,
-  "revision": "2026-12-03 (0.14.0): CAS jobs that would latch ($31, $30) and CAS key-material jobs refused; NVE_65 STATUS_PAIRING refused (sends 31 FA). 2026-11-30 (0.11.0): CAS STATUS_FBD_DATEN and STATUS_HS_DATEN refused.",
+  "version": 8,
+  "revision": "2026-12-12: FA restricted; its offline vehicle-order decoder FA_STREAM2STRUCT allowed with a Windows-1252 byte argument of up to 400 characters (allow.byteArgs). 2026-12-03 (0.14.0): CAS jobs that would latch ($31, $30) and CAS key-material jobs refused; NVE_65 STATUS_PAIRING refused (sends 31 FA).",
   "namePattern": "^[A-Za-z0-9_]{1,64}$",
   "maxArgLength": 200,
   "allow": {
@@ -83,6 +83,17 @@
         "_TABLES",
         "_TABLE"
       ],
+      "FA": [
+        "INFO",
+        "_JOBS",
+        "_JOBCOMMENTS",
+        "_ARGUMENTS",
+        "_RESULTS",
+        "_VERSIONINFO",
+        "_TABLES",
+        "_TABLE",
+        "FA_STREAM2STRUCT"
+      ],
       "R56": [
         "INFO",
         "_JOBS",
@@ -119,6 +130,11 @@
         "_TABLES",
         "_TABLE"
       ]
+    },
+    "byteArgs": {
+      "FA": {
+        "FA_STREAM2STRUCT": 400
+      }
     }
   },
   "deny": {

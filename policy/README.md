@@ -2,7 +2,7 @@
 
 | File | What |
 |---|---|
-| `policy.json` | the default-deny job policy, version 7 (adds the optional `revision` text that `vm_health` prints). The agent embeds it at build time; the Mac server reads it at start-up |
+| `policy.json` | the default-deny job policy, version 8 (adds the optional `allow.byteArgs`: the restricted ECU jobs that may take a Windows-1252 byte argument, and how long it may be; today only `FA` `FA_STREAM2STRUCT`, 400 characters). The agent and the Zig engine embed it at build time; the Mac server reads it at start-up |
 | `policy-cases.json` | ECU/job pairs with the expected verdict (`allowed`, `rule`, `screen`) |
 | `policy-parse-cases.json` | whole policy texts each parser must accept or refuse |
 | `telegrams.json` | the telegram rule, version 2: which bytes may be sent ([docs/api.md "Telegram rule"](../docs/api.md#telegram-rule)). The agent embeds it and checks every telegram in EDIABAS's interface trace with it; the Mac only compares its SHA-256 in `vm_health` |
@@ -10,17 +10,22 @@
 | `win1252-cases.json` | each Windows-1252 byte as .NET sees it: its character, invariant upper and lower case, and `char.IsLower`, `IsLetterOrDigit` and `IsWhiteSpace`. Written and checked by `vm-agent/EdiabasAgent.Tests/Win1252CasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` rewrites it); the Zig engine's table (`ediabasd/src/win1252.zig`) is checked against it |
 | `screen-cases.json` | the description screen, description hash and `reviewedJobs` approvals list, judged with `policy.json`: hand-written descriptions and entries, with what the agent gives for each (`passed` and `matched`, `hash`, the pinned and ignored counts, entries, their hash and each lookup's pinned hashes). Checked by `vm-agent/EdiabasAgent.Tests/ScreenCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` fills in the computed fields, keeping the inputs and notes) and `ediabasd/src/screen.zig` |
 
-Both test suites (`vm-agent/EdiabasAgent.Tests/JobPolicyTests.cs` and
-`mac-mcp/test/policy.test.ts`) run every case in both case files, so the C# and TypeScript
-sides cannot drift apart.
+The three parsers' tests (`vm-agent/EdiabasAgent.Tests/JobPolicyTests.cs`,
+`mac-mcp/test/policy.test.ts` and the tests in `ediabasd/src/policy.zig`; also
+`engine/ediabasd-net.Tests/PolicyCaseTests.cs`) run every case in both case files, so the C#,
+TypeScript and Zig sides cannot drift apart.
 
 Changing the policy:
 1. Change `policy.json` and add or change cases in the same commit. A policy change without a
    case change is a bug.
 2. If the file's shape or meaning changes, update [docs/api.md "Job policy"](../docs/api.md#job-policy)
-   first, raise `version`, and change both parsers.
+   first, raise `version`, and change all three parsers: `mac-mcp/src/policy.ts`,
+   `vm-agent/EdiabasAgent.Core/JobPolicy.cs` and `ediabasd/src/policy.zig`. Change `revision`
+   too, and the tests that pin the version and the revision's start.
 3. Run `./release.sh`, deploy with the Update line and restart Claude, so that both sides run the
-   same version (`vm_health` warns when they differ).
+   same version (`vm_health` warns when they differ). On the native backend the Zig engine
+   embeds the file and is pinned: run `dev/update-mac.sh` and restart Claude, or every
+   `ediabas_*` tool answers `[policy_mismatch]`.
 
 Jobs that look like reads but write: the name rules and the description screen trust the
 SGBD's job name and description. `dev/sgbd-sweep.ts` reads the SGBD files themselves and lists

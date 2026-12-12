@@ -112,7 +112,7 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.15.0, job policy version 7, telegram rule version 2, twenty-one MCP tools on the VM backend, nineteen on native. The first session
+Version 0.15.0, job policy version 8 (on main; released with the next version), telegram rule version 2, twenty-one MCP tools on the VM backend, nineteen on native. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 

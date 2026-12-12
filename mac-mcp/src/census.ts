@@ -8,10 +8,12 @@ import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, type SweepCallResult
 import type { SweepState } from "./sweepState.js";
 
 /**
- * The module census (spec 3.1, N12): asks each module on the expected list (fa.trc +
- * expectedModules, the sweep's list) for IDENT, nothing else, one module at a time. It runs on
- * the module loop it shares with the sweep (carLoop.ts `runModules`): the voltage gate before the first send, the pre-flight before
- * every send, the budget and car-session limits; state in census.json, as the sweep's. A module
+ * The module census (spec 3.1, N12): asks each module on the expected list (the vehicle order +
+ * expectedModules, the sweep's list) for IDENT, nothing else, one module at a time. Before it, a
+ * fresh census with vehicleOrder.ecu set reads the vehicle order from the car, as the sweep does
+ * (server.ts readOrderFirst). It runs on the module loop it shares with the sweep (carLoop.ts
+ * `runModules`): the voltage gate before the first module, the pre-flight before every send, the
+ * budget and car-session limits; state in census.json, as the sweep's. A module
  * that does not answer is "no answer": that is all the bus says, not that it is missing.
  */
 

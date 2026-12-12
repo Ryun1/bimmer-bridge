@@ -436,6 +436,12 @@ and not in the car. All runnable then; the two `E60` jobs are refused since 0.9.
 the texts come from each module's own `FS_LESEN` (through `ediabas_read_faults`). `IDENT_FUNKTIONAL`'s
 `SERIENNUMMER` and `C_FA_LESEN`'s `FAHRZEUGAUFTRAG` identify the car; the fixture scrubber
 replaces `SERIENNUMMER`, but check `FAHRZEUGAUFTRAG` by hand when reviewing fixtures.
+With `vehicleOrder.ecu` in `config.local.json` naming the module (`CAS` on the E61), a `C_FA_LESEN`
+read on it through `ediabas_job` or `ediabas_jobs` is decoded on the Mac by BMW's offline
+`FA` `FA_STREAM2STRUCT` and the decoded order kept for `ediabas_module_check`, the sweep and the
+census (`Vehicle order stored: …`, or why not); a fresh `ediabas_sweep` or `ediabas_census` sends
+this read first, once. The stream itself is never stored or shown by that line. Do not call the
+decoder yourself, and do not retry a `Vehicle order not stored` or `not refreshed` line.
 
 `D_MOTOR` (the engine group) could not be described at the desk: `ediabas_describe` with
 `job` `IDENT` gave `ediabas_error` 13 `IFH-0003: DATATRANSMISSION TO INTERFACE DISTURBED`

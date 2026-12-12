@@ -30,6 +30,17 @@ describe("CarSession", () => {
     expect(s.line()).toBeNull();
   });
 
+  // PE-R16: FA is BMW's vehicle-order decoder, run on this Mac's engine: not a module in the car.
+  it("ignores FA, the vehicle-order decoder, which is not a module in the car", () => {
+    const s = new CarSession(clock().now);
+    expect(s.isCarEcu("FA")).toBe(false);
+    expect(s.isCarEcu("fa")).toBe(false);
+    expect(s.isOfflineDecoder("Fa")).toBe(true);
+    expect(s.isOfflineDecoder("TMODE")).toBe(false);
+    s.record("fa");
+    expect(s.line()).toBeNull();
+  });
+
   it("ends after 5 minutes without a read from the car, and the next read starts a new one", () => {
     const c = clock();
     const s = new CarSession(c.now);

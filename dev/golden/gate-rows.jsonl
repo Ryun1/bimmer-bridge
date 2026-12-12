@@ -1,4 +1,4 @@
-{"policyVersion":7}
+{"policyVersion":8}
 {"sgbd":"fix_gate","job":"<init>","outcome":"nothing_sent","frame":null,"service":null,"refusal":null,"error":null}
 {"sgbd":"fix_gate","job":"IDENT","outcome":"let_through","frame":"8212F11A801F","service":"1A","refusal":null,"error":"EDIABAS_IFH_0003"}
 {"sgbd":"fix_gate","job":"STATUS_GESPERRT","outcome":"refused","frame":"8312F114FFFF98","service":"14","refusal":"service","error":"EDIABAS_IFH_0003"}

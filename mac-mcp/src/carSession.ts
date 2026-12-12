@@ -10,6 +10,12 @@ export const CAR_SESSION_GAP_MS = 5 * 60_000;
 /** These SGBDs talk to the diagnostic interface (the cable), not to a module in the car. */
 const INTERFACE_ECUS = new Set(["TMODE", "UTILITY"]);
 
+/**
+ * BMW's offline decoders, run on this Mac's engine: FA decodes a vehicle order read from the car.
+ * Not a module in the car: a run opens no car session and is not kept as a read from the car.
+ */
+const OFFLINE_DECODERS = new Set(["FA"]);
+
 function duration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const min = Math.floor(total / 60);
@@ -26,9 +32,15 @@ export class CarSession {
     this.now = now;
   }
 
-  /** True when `ecu` is a module in the car, not the interface. */
+  /** True when `ecu` is a module in the car, not the interface or an offline decoder. */
   isCarEcu(ecu: string): boolean {
-    return !INTERFACE_ECUS.has(ecu.toUpperCase());
+    const e = ecu.toUpperCase();
+    return !INTERFACE_ECUS.has(e) && !OFFLINE_DECODERS.has(e);
+  }
+
+  /** True when `ecu` is an offline decoder (FA), not a module in the car. */
+  isOfflineDecoder(ecu: string): boolean {
+    return OFFLINE_DECODERS.has(ecu.toUpperCase());
   }
 
   /** A successful read on `ecu`; starts a session unless one is running. */

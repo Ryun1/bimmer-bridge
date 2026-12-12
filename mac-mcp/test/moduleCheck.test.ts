@@ -87,7 +87,7 @@ describe("moduleCheck", () => {
   });
 
   it("uses the missing-order line and the always modules only", () => {
-    const out = check({ fa: { missing: "not_found" } });
+    const out = check({ fa: { missing: "not_found", vmTried: false } });
     expect(out).toContain("No vehicle order (not_found)");
     expect(out).toContain("DME (always)");
     expect(out).not.toContain("EGS");
@@ -103,7 +103,7 @@ describe("moduleCheck", () => {
       expect(out).toMatch(/^\$8SA LCPA load cover: not in the vehicle order \(fa\.trc, written .+\)$/m);
     });
     it("says not checked without a vehicle order, never present or absent", () => {
-      const out = check({ fa: { missing: "gone" }, optionChecks: oc });
+      const out = check({ fa: { missing: "gone", vmTried: false }, optionChecks: oc });
       expect(out).toContain("$322 Comfort Access: not checked (no vehicle order)");
       expect(out).toContain("$8SA LCPA load cover: not checked (no vehicle order)");
       expect(out).not.toContain("in the vehicle order");
@@ -118,7 +118,7 @@ describe("moduleCheck", () => {
       expect(text).toContain("$2BB Other: not in the vehicle order (copied fa.trc, written at an unknown time)");
     });
     it("with no order, option lines say not checked and name no file", () => {
-      expect(check({ fa: { missing: "x" }, optionChecks: [{ code: "1AA", label: "Made up" }] })).toContain("$1AA Made up: not checked (no vehicle order)");
+      expect(check({ fa: { missing: "x", vmTried: false }, optionChecks: [{ code: "1AA", label: "Made up" }] })).toContain("$1AA Made up: not checked (no vehicle order)");
     });
   });
 });
