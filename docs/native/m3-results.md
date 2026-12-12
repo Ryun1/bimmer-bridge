@@ -15,15 +15,17 @@ group file's `describe` is `needs_car` on both engines.
 Status: done (2026-12-01). `describeFile`: no difference. `describe`: one difference, in one
 file, one class (section 4), accepted as a documented difference (the ruling is in section 4).
 
-This file has seven parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
+This file has eight parts. Sections 1 to 5 are this comparison. Sections 6 to 10,
 [part 2](#part-2-the-parity-harness), are the parity harness (2026-12-05). Sections 11 to 19,
 [part 3](#part-3-the-interpreter-core), are the interpreter core (2026-12-05). Sections 20 to 28,
 [part 4](#part-4-jobs-and-the-outside), are the interpreter's jobs and the outside (2026-12-06).
 Sections 29 to 38, [part 5](#part-5-the-bmw-fast-link), are the BMW-FAST link (2026-12-06).
 Sections 39 to 49, [part 6](#part-6-the-job-service-and-the-desk-gate), are the job service and
 the desk gate (2026-12-07 to 2026-12-09).
-Sections 50 on, [part 7](#part-7-trip-e), are trip E, the Zig engine at the car (2026-12-09
+Sections 50 to 60, [part 7](#part-7-trip-e), are trip E, the Zig engine at the car (2026-12-09
 to 2026-12-11).
+Sections 61 on, [part 8](#part-8-trip-f), are trip F, the hardened default build and the late
+first echo at the car (from 2026-12-12).
 
 ---
 
@@ -3483,3 +3485,108 @@ Findings:
    hardening merged to `main` since (PRs #91, #92, #94, #95: libkline's line allow-list, the
    Mac's own latch, the engine's SHA-256 pin, the Mac's second check) have not been at the car
    on either engine.
+
+---
+
+# Part 8: Trip F
+
+Plan: [trip F](../superpowers/plans/2026-12-11-trip-f.md). Sections 61 and 62 are task 1: the
+gates, the pin, the trip worktree, its builds and the suites on it.
+
+**Nothing in sections 61 and 62 talks to a car or opens a device.** Task 1 checked the gates,
+moved the trip worktree to the pin, built it and ran the suites on it. No engine was started
+on a device and no `health` was asked; trip E's outputs under `~/m2` were counted and hashed,
+not read.
+
+Status: task 1 on 2026-12-12: every build and every suite green on the pin; five of the seven
+gates hold, and G5 and G7, both the owner's, are open (section 61). The desk preparation goes on
+with them open; task 4, the first open of the real device, does not start until every gate
+holds.
+
+A provisional pass of task 1's builds and of task 3's rehearsals ran on `c4366cb` (PR #99) before
+the pin existed; the plan's "Amended at task 3" says what it changed. Everything below is from
+the pin.
+
+## 61. Before: the gates and the pin
+
+**The pin is `c857bcf92f46fd7d381954dbbf005154f3535865`**: `origin/main` after `git fetch` on
+2026-12-12, the merge of PR #107 (plan 8, part E: job policy version 8, the vehicle order from
+the car), as decision 3 asks. `VERSION` and the Mac server: 0.15.0. Since trip E's pin
+(`trip-e-pin`, `dd7684d`), `git log --first-parent trip-e-pin..c857bcf` lists 24 merges: #84,
+#85, #86, #87, #88, #89, #90, #91, #92, #94, #95, #96, #97, #98, #93, #83, #100, #101, #102,
+#103, #104, #105, #99 and #107. Of those, the eight since plan 7 (`496e576`, PR #83) are the
+docs #100 and #101, the plan #102, the recorder diagnostics #103, P1 #104, the IFH-0003 message
+#105, the release #99 (0.15.0) and part E #107. CI on the pin: run
+[48978753755](https://github.com/Ryun1/bimmer-bridge/actions/runs/48978753755) (push), every
+job `success`: "Zig (kline, gate, ediabasd)", "Zig on Linux (kline, gate, ediabasd)", "Zig engine
+in ReleaseSafe", "Agent and native engine", "Parity harness", "MCP server, dev tools, deploy
+server".
+
+| Gate | Verdict |
+|---|---|
+| G1: the five decisions recorded | **Holds.** Decisions 1, 2, 4 and 5 as decided on 2026-12-11; decision 3 answered by Ryan on 2026-12-12 (the pin is `origin/main` after plan 8's part E), written into the plan by `2e95c91`; decision 5 is answer (a), `LATE_CONTINUES=yes` |
+| G2: P1 merged | **Holds.** PR #104 `MERGED`, merge commit `4138684`, an ancestor of the pin |
+| G3: the recorder diagnostics in the pin; no section 6 option B, C or D | **Holds at the desk.** PR #103 (`3543e20`) is an ancestor of the pin. Since `496e576` the only commits touching `kline/src` are #103's two (`b3f7095`: the port can note each `read()` of a receive and ask the tty's queue counts; `10ffc51`: a recorded device receive notes them), which keep every wait and deadline as they were; none touches `ediabasd/src/interp`, `ediabasd/src/link`, the .NET engine or `third_party`. In `ediabasd/src` only the policy (#107), the `health` test's policy version (#107) and the IFH-0003 text (#105, `error_map.zig`) changed. So no longer first wait (B), no repeat after IFH-0003 (C), no settle step (D). The IFH-0003 message PR #105 (`1aa1c3c`) **is in** the pin. The fields themselves are first seen at task 4, step 7, on the bare cable (the plan's "Amended at task 3": a replay records none) |
+| G4: the pin | **Holds.** `git merge-base --is-ancestor` with the pin: `496e576` (PR #83, and so #91 to #95, #98, #93), #104, #103, #105, #99, #100, #101 and #107: each yes. CI: the run above, all six jobs `success` |
+| G5: plan 7, task 8, done and written up | **Open.** No "The switch-over at the desk" section in this file on the pin; the desk check is Ryan's |
+| G6: trip E's outputs on the Mac, unchanged | **Holds.** `~/m2/e/zig-c.jsonl` 20 lines, `~/m2/e/rec/zig-c/` 10 recordings, `~/m2/e-run1/rec/net-volts/` 1 recording, `~/m2/c-native.jsonl` 20 lines, `~/m2/vm-state.mjs` there; SHA-256 and times unchanged since task 3's provisional pass |
+| G7: Ryan has read the plan and chosen the windows | **Open**, Ryan's |
+
+The plan says a gate that does not hold stops it there. G5 and G7 are the owner's and do not
+hold yet; the desk work that opens no device goes on (task 2's script, task 3's rehearsals on
+replay), and **task 4, the first open of the real device, does not start until every gate
+holds**.
+
+## 62. The trip worktree, its builds and the suites
+
+`.worktrees/trip-f`, made for the provisional pass, moved to the pin with
+`git checkout --detach c857bcf92f46fd7d381954dbbf005154f3535865` and
+`git submodule update --init third_party/ediabaslib` (`5e9efc532`). Zig 0.16.0, .NET SDK
+10.0.404, Node v24.16.0. Each command ran in the foreground, one at a time, through the load
+gate; every build except `dev/update-mac.sh` and every suite kept its Zig cache in temp space.
+The worktree has no `config.local.json`, and `git status --porcelain` is empty after the builds
+and after the suites.
+
+The builds (the plan's step 3):
+
+| Command | Result |
+|---|---|
+| `dev/update-mac.sh --no-pull` | exit 0; `kline` and `ediabasd` in ReleaseSafe (its tests first: one `failed command:` line under the passing `P5-R14 (e)` count lines, Zig 0.16's way of showing a passing test's stderr); `Pinned: …/trip-f/ediabasd/zig-out/bin/ediabasd (sha256 82a214738aab)`; `engine-pin.json` names commit `c857bcf92f46fd7d381954dbbf005154f3535865`, not `-dirty`; the Mac server's `npm ci`, typecheck, 57 test files, 2664 of 2664 tests, `mac-mcp/dist/index.js` |
+| `$D build -c Release engine/ediabasd-net` | 0 warnings, 0 errors |
+| `(cd ediabasd && zig build replay)` | exit 0; `27/27 steps succeeded; 1044/1055 tests passed (11 skipped)`; `zig-out/bin/ediabasd` untouched |
+| `$D build -c Release dev/ediabasd-replay` | 0 warnings, 0 errors |
+
+The suites (the plan's step 4: the trip E plan's suite lines, with the deploy server's and the
+public-tree check that CI runs):
+
+| Command | Result |
+|---|---|
+| `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | exit 0; 20 files, 552 of 552 tests |
+| `dev/check-no-bmw-files.sh`, `dev/check-public-tree.sh` | exit 0, exit 0 |
+| `(cd mac-mcp && npm run typecheck && npx vitest run)` | exit 0; 57 files, 2664 of 2664 tests |
+| `python3 -m unittest dev/test_serve.py` | 82 tests, OK |
+| `(cd kline && zig build test --summary all)` | exit 0; `9/9 steps succeeded; 164/167 tests passed (3 skipped)` |
+| `(cd gate && zig build test --summary all)` | exit 0; `6/6 steps succeeded; 47/47 tests passed` |
+| `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | exit 0; `25/25 steps succeeded; 1044/1055 tests passed (11 skipped)`; the same one `failed command:` line as above |
+| `$D test` of `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests`, `vm-agent/EdiabasAgent.Tests`, `dev/coverage.Tests`, `dev/census.Tests` | 55, 235, 2096, 135 and 89 passed; each exit 0; 0 failed, 0 skipped |
+
+The skipped tests are platform skips: kline's three (Linux-only and pty cases), and
+`ediabasd`'s 11, the case-sensitive-folder tests of section 40.
+
+SHA-256 of what was built at the pin, the same before and after the suites (task 4's `pin`
+records the files the trip runs, again, after the rehearsals):
+
+| File | SHA-256 |
+|---|---|
+| `engine/ediabasd-net/bin/Release/net10.0/ediabasd` (apphost) | `3db800b2c33f443548ff1699f08fef90cb8868baddeeb090ba40e5e5704f9134` |
+| `engine/ediabasd-net/bin/Release/net10.0/ediabasd.dll` | `c6a3b96741987ecb128c272c38c0e50a9a608cf4aa7266821add520d618918b7` |
+| `engine/ediabasd-net/bin/Release/net10.0/libkline.dylib` | `93a5510dd25829dda3f5cc7c7f93cee1479ae0c088bad935851094cb70716515` |
+| `ediabasd/zig-out/bin/ediabasd` (ReleaseSafe; the pinned binary) | `82a214738aab8cbad6098a7a5d4bcdba9cfcde9e866ea02b5798833e2166f3b3` |
+| `ediabasd/zig-out/dev/ediabasd-replay` | `9e8c00b1ad8b38c0e834a77bc24f7cc72564c31dec07e332ca706e55c9d57f86` |
+| `dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay` (apphost) | `f1a411ce136b442bc56ce83e9702869f8eeedb8596c48de61033a71ce9694fca` |
+| `dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay.dll` | `67fa603586ad2f87ed4c458e9cf0afc29a4b08a8bc9c015e1e18cbc5a0135d94` |
+| `mac-mcp/dist/index.js` | `6ec37d508133aa18e5413a0b5c882e2208657b6fd65938e59068dde44516cbf2` |
+
+`engine-pin.json` names the Zig binary above by that SHA-256. The two apphosts and
+`index.js` hash as at trip E's pin (section 51): an apphost holds none of the engine's code,
+and `index.js` is the server's entry point, unchanged since.
