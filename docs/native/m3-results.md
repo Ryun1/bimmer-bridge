@@ -3491,17 +3491,21 @@ Findings:
 # Part 8: Trip F
 
 Plan: [trip F](../superpowers/plans/2026-12-11-trip-f.md). Sections 61 and 62 are task 1: the
-gates, the pin, the trip worktree, its builds and the suites on it.
+gates, the pin, the trip worktree, its builds and the suites on it. Section 63 is task 2, the
+script `~/m2/trip-f.sh`, and section 64 is task 3, its rehearsals on replay.
 
-**Nothing in sections 61 and 62 talks to a car or opens a device.** Task 1 checked the gates,
+**Nothing in sections 61 to 64 talks to a car or opens a device.** Task 1 checked the gates,
 moved the trip worktree to the pin, built it and ran the suites on it. No engine was started
 on a device and no `health` was asked; trip E's outputs under `~/m2` were counted and hashed,
-not read.
+not read. Task 2's checks started no engine. Task 3's rehearsals ran only the two replay
+builds, on recordings, each in a state folder of its own.
 
 Status: task 1 on 2026-12-12: every build and every suite green on the pin; five of the seven
 gates hold, and G5 and G7, both the owner's, are open (section 61). The desk preparation goes on
 with them open; task 4, the first open of the real device, does not start until every gate
-holds.
+holds. Task 2 on 2026-12-12: the script written, reviewed in two rounds and checked without an
+engine (section 63); Ryan's read-through of its hash is still to come. Task 3 on 2026-12-12:
+R1 to R6 and the check of ruling TF-R5 on the pin, each as written (section 64).
 
 A provisional pass of task 1's builds and of task 3's rehearsals ran on `c4366cb` (PR #99) before
 the pin existed; the plan's "Amended at task 3" says what it changed. Everything below is from
@@ -3590,3 +3594,133 @@ records the files the trip runs, again, after the rehearsals):
 `engine-pin.json` names the Zig binary above by that SHA-256. The two apphosts and
 `index.js` hash as at trip E's pin (section 51): an apphost holds none of the engine's code,
 and `index.js` is the server's entry point, unchanged since.
+
+## 63. The script
+
+`~/m2/trip-f.sh`, mode 0755, zsh, 724 lines, SHA-256
+`1402c4152cddf936a84dab20fc5e2745511f59f40786a88bfc3f91715e54a5c9`. It is the plan's task 2
+text, adapted from `~/m2/trip-e.sh`: the steps of windows 1 and 2, the ignition clock
+(`ign-on`, `ign-off`, `ign-on-2`, `ign-off-2`, 600 s for both windows together), the
+late-first-echo classifier (also the desk form `trip-f.sh classify <rec folder> <run file>`,
+which writes nothing), and the rehearsal mode (`TRIP_F_MODE=rehearsal`, the replay builds,
+`TRIP_F_DIR`, the `SRC_*` sources). `PIN` names the pin of section 61, and `LATE_CONTINUES` is
+`yes` (decision 5, answer a). A stop leaves `stopped` in the trip's folder and, in car mode,
+`~/m2/trip-f.stopped`, after which `setup`, `pin` and `check` refuse on the day. Both markers
+are written only once `ign-on` has run (ruling TF-R5): before it no step can have sent
+anything.
+
+Step 2, the checks that start no engine, on this hash:
+
+| Command | Expected | Seen |
+|---|---|---|
+| `zsh -n ~/m2/trip-f.sh` | exit 0 | exit 0 |
+| `~/m2/trip-f.sh` | the usage block, exit 2 | the 53-line header comment, exit 2; `~/m2/f` not created |
+| `setup`, then `setup` again (rehearsal mode, a temp folder) | `done`, then `REFUSED` | `[setup] done`; `REFUSED: …/cfg exists; setup already ran`, exit 1 |
+| `zig-replug` before anything | `REFUSED: … zig-first …`, exit 1, no file under `rec/zig-replug` | `REFUSED: the replug has not run (replug.ok; it needs zig-first.ok or zig-first.late first). IGNITION OFF. …`, exit 1; `rec/zig-replug` empty; no `stopped` (no `ign-on` yet) |
+| `ign-on` without `check.ok` | `REFUSED` | `REFUSED: 'check' has not passed in the last 15 minutes (check.ok). This does not end the visit: …`, exit 1; no `ign-on.at` |
+
+The script was reviewed in two rounds after its first draft. The first round added the guard
+outside the trip's folder (`~/m2/trip-f.stopped`), matched engines by process name, let a stale
+`check.ok` or a `desktop-ready` NOT READY be fixed and run again, and made a mistyped step
+create nothing. The second set `PIN`, left `<step>.late` only when the visit goes
+on, and made a stop before `ign-on` leave no marker (TF-R5).
+
+- [ ] **Ryan has read `~/m2/trip-f.sh` through** (task 2, step 3) at SHA-256
+  `1402c4152cddf936a84dab20fc5e2745511f59f40786a88bfc3f91715e54a5c9`: still to come. A script
+  with another hash is read again (`pin` hashes it).
+
+## 64. Rehearsals on replay (task 3)
+
+Run on 2026-12-12, 13:44 to 13:53, one at a time from fresh folders `~/m2/f-rehearsal-R1` to
+`-R7`, with the script at the SHA-256 of section 63 (checked before and after) and the trip
+worktree at the pin, clean before and after. `NET_DEV` and `ZIG_DEV` are the two replay builds
+of section 62. Their SHA-256 were checked against that table before the first run and after
+the last. Before every run, every config `setup` wrote named `"replay"` and
+`"replayStrict":true`. Every engine's health said `cable replay`, and each run's state folder
+was its own (`<folder>/state/bimmer-bridge`). No installed engine ran a job, no device was
+opened, and no `ediabasd` process was left after any run.
+
+The sources are corpus e's, as in section 53, copied into one folder per step under
+`~/m2/f-rehearsal-src/`, with the two the plan's "Amended at task 3" changed:
+
+| Variable | Folder holds |
+|---|---|
+| `SRC_VOLTS` | `c-19.jsonl` (`KOMB60 STATUS_KLEMMENSPANNUNG`) |
+| `SRC_IDENT` | `d-first-01.jsonl` (`NVE_65 IDENT`) |
+| `SRC_C` | `c-01.jsonl` to `c-20.jsonl` |
+| `SRC_STATUS` | one recording: one `open`, the four `dsr` events of `c-01` to `c-04` in order, one `close` (`ediabas_vehicle_status` is one request, so one session) |
+| `SRC_FAULTS` | `c-05.jsonl` (`NVE_65 FS_LESEN`) |
+| `SRC_LATE` | a copy of `~/m2/e-run1/rec/net-volts/`'s one recording (trip E run 1, the late echo, format 2) |
+| `EMPTY` | trip E's two-line recording |
+| (R3) | `c-19.jsonl` cut after its `send`: its events up to the `send`, then its `close` |
+
+**R1, every step passes** (`~/m2/f-rehearsal-R1`): as written. Every step ended `done`, exit 0.
+
+| Step | Expected | Seen |
+|---|---|---|
+| `setup`, `check` | two `\| ready` lines naming `cable replay` | `ediabasd-net 0.1.0, cable replay …/src/volts, gate v2 5582f713aa89, policy 8, state …/f-rehearsal-R1/state/bimmer-bridge \| ready`, and the same for `ediabasd-zig 0.15.0`; before them `…/m2/e/zig-c.jsonl is a run of dev/m2/session-c.json` |
+| the `ready` fields | `stateDirFrom` `config`, `stateDir` the run's own, `sentLog` 1, `latch` null | both engines: `stateDirFrom` `config`, `stateDir` `…/f-rehearsal-R1/state/bimmer-bridge`, `sentLog` 1, `latch` null, `holders` `[]` |
+| `zig-first`, `zig-replug`, `zig-again` | `on time`, 12047 mV | each `on time (echo 0.0 ms)`, `battery: 12047 mV (the trip ends below 11800)`; `volts.ok` `12047 zig-first` |
+| `replug` | rehearsal mode | `(rehearsal: no cable is checked)`, 30 s and 60 s counted every 10 s, `done` |
+| `net-again` | `on time` | `on time (echo 0.7 ms)`, 12047 mV |
+| `net-ident`, `zig-ident` | the tripwire passes | `NVE_65 IDENT: match`, `match 1`, `IFH-0003: net 0, zig 0`, `All 11 calls are the same, and so is everything they returned.`, `IDENT TRIPWIRE: PASS (zig-ident)` |
+| `zig-c` | 20 lines, 19 `ok` and `D_PGS FS_LESEN: [ediabas_error]`; `All 210 line changes and sends are the same`; the `line` counts | as expected: `zig-e: 20 sessions, 316 calls; zig-f: 20 sessions, 315 calls.`, `Recording formats differ (zig-e: format 2, zig-f: format 3): …`, `All 210 line changes and sends are the same; receives and what they returned were not compared.`; `line 115200 8 none under 271: 20`, `line 9600 8 even under 269: 1`, `20 sessions, 20 of them format 3, refused 0, sendfail 0`, `line settings, refusals and format: as expected` |
+| `mcp-status` | four readings, no `: error:` | `Engine: ediabasd-zig 0.15.0`, `Engine pin: not pinned (…/ediabasd-replay is not the checkout's build)`, the one replay `WARNING`; four readings, each with its job status, none with `: error:`; `health: Engine pin: not pinned (…, no Note:; no reading with ": error:"`; `\| ready` |
+| `mcp-faults` | `NVE_65`'s table | `NVE_65` `Fault memory: no faults stored.` under `REPLAY BUILD: …`; `health: Engine pin: not pinned (…, no Note:`; `\| ready` |
+| `ign-off`, `after` | both engines, the timing table, the files | both `\| ready`, every recording `refused 0, sendfail 0`, no `.latch-*` file; markers `c.ok check.ok ident.ok ign-off.at ign-on.at mcp-faults.ok mcp-status.ok net-again.ok net-ident.ok replug.ok volts.ok zig-again.ok zig-first.ok zig-replug.ok`; 97 s of 600 |
+| the recorder's diagnostics | (amended) none on a replay; the tools accept them | the run's 10 recordings, all format 3, hold none of `reads`, `reads_dropped`, `outq_start`, `inq_end`, `outq_end`. On a temp copy of `zig-first`'s recording with made-up values added to each `recv`: `telegrams.ts recordings` against the original, `All 11 calls are the same, …`, exit 0; `timing` shows the queues (`unsent 0 at start; …`); `classify` prints them (`reads … 0.0 ms: 6; outq_start 0; inq_end null (the tty refused the query); outq_end 0`) and says `on time` |
+| the owner's state | nothing new under `~/.local/state/bimmer-bridge` or `~/Library/Application Support/ediabas-bridge` | names, sizes and times the same before R1 and after R7 |
+
+**R2, the late echo at `zig-first`** (`SRC_ZIG_FIRST=$SRC_LATE`): as written. The strict replay
+made the source's calls one for one (open point 3): `concept 271`, `line 115200 8 none`, `dtr`,
+`rts`, two `interbyte`, `purge`, `send`, a receive of 6 bytes in 120 ms that ended empty in a
+timeout, a receive of 2048 in 120 ms that ended with 14 bytes in a timeout, `close`.
+
+| Run | Expected | Seen |
+|---|---|---|
+| `LATE_CONTINUES=yes` (`-R2a`), `zig-first` | `STOPPED after job 1 of 1`, the four conditions, `LATE FIRST ECHO`, `zig-first.late`, `done`, exit 0 | `STOPPED after job 1 of 1: [ediabas_error] EDIABAS reported error 9007: IFH-0003: …`; `car-compare exit 4`; `format 3, 1 send(s) of 6 bytes, 0 refused, 0 sendfail`; the echo read `want 6, timeout_ms 120, … 0 bytes, reason timeout`; the next `want 2048, timeout_ms 120, … 14 bytes, reason timeout`; `the late bytes begin with the echo: yes`; `\| ready`; `LATE FIRST ECHO: the four conditions met`; `LATE FIRST ECHO, as planned (decision 5): no latch, nothing sent after the drain. Next: replug.`; `done`, exit 0; `zig-first.late`, no `zig-first.ok` |
+| the same, `replug` to `after` | as in R1 | as in R1, every step `done`, exit 0: three probes `on time`, `volts.ok` `12047 zig-replug`, `IDENT TRIPWIRE: PASS`, `zig-c` `All 210 …` and `as expected`, both MCP steps `done`; `after`'s markers as R1's but `zig-first.late` for `zig-first.ok` |
+| `classify` at the desk | | on the source: `not a late first echo: the recording is format 2, not 3`; on R2a's own (format 3) recording: `LATE FIRST ECHO by conditions 1 to 3 (…)` |
+| `LATE_CONTINUES=no` (`-R2b`, a copy of the script differing only there, removed afterwards) | `stop`, and `replug` refuses | the same lines up to `LATE FIRST ECHO: the four conditions met`, then `A late first echo (planned, decision 5: the trip ends here). IGNITION OFF. …`, exit 1; **no `zig-first.late`**; `stopped`. `replug`: `REFUSED: the trip was stopped (… zig-first). …`, exit 1, `rec/zig-replug` empty. `after`'s markers: `check.ok ign-off.at ign-on.at stopped` |
+
+**R3, a failure at `zig-first` that is not a late echo** (`-R3`, `SRC_ZIG_FIRST` the cut
+`c-19`): as written.
+
+| Expected | Seen |
+|---|---|
+| `not a late first echo: …`, `IGNITION OFF`, exit 1; no marker | `STOPPED after job 1 of 1: [ediabas_error] … IFH-0003: …`; `car-compare exit 4`; `format 3, 1 send(s) of 6 bytes, 0 refused, 0 sendfail`; `not a late first echo: no read after the send`; `The read failed (above), and it is not a planned late first echo. IGNITION OFF. …`; exit 1; no `.ok` or `.late`, `stopped` written; no latch |
+| `replug` and every later step `REFUSED`, nothing started | each of `replug` to `mcp-faults`: `REFUSED: the trip was stopped (… zig-first). IGNITION OFF. …`, exit 1; every `rec/` folder but `zig-first` empty |
+
+**R4, a late echo where none is planned** (`-R4`, `SRC_ZIG_AGAIN=$SRC_LATE`): as written.
+`zig-first`, `replug` and `zig-replug` passed as in R1. `zig-again`: `STOPPED after job 1 of 1:
+… IFH-0003: …`, the classifier's lines ending `conditions 1 to 3 of a late first echo: met; …`,
+then `The read failed (above), and it is not a planned late first echo. IGNITION OFF. …`,
+exit 1. `net-again`: `REFUSED: the trip was stopped (… zig-again). …`, exit 1,
+`rec/net-again` empty.
+
+**R5, session C fails at its first job** (`-R5`, `SRC_ZIG_C=$EMPTY`): as written. `zig-first`
+to `zig-ident` passed as in R1. `zig-c`: `UTILITY STATUS_ZUENDUNG: [ediabas_error]`, `STOPPED
+after job 1 of 20: [ediabas_error] … IFH-0019: DEVICE ACCESS ERROR …`, `This read failed where
+the reference did not. 19 jobs not sent. …`, `Session C stopped (above). IGNITION OFF. …`,
+exit 1; `zig-c.jsonl` 1 line, its recording `open` and `close` only, no `c.ok`, no latch.
+`mcp-status`: `REFUSED: the trip was stopped (… zig-c). …`, exit 1, `rec/mcp-status` empty.
+
+**R6, the budget** (`-R6`, a copy of the script with `LIMIT_S=60`, differing only there, never
+pinned, removed afterwards): as written. `ign-on`: `ignition: 0 s of 60 used`, `done`. 48 s
+later `zig-first`: `ignition: 48 s of 60 used`, `REFUSED: the ignition budget: 48 s used,
+zig-first needs 20 s, the limit is 60 s. IGNITION OFF. …`, exit 1; `rec/zig-first` empty.
+
+**TF-R5, a car step before `ign-on`** (`-R7`): as ruled. After `setup` and `check`,
+`zig-first` printed `REFUSED: the ignition is not on: 'ign-on' has not run. IGNITION OFF. …`,
+exit 1. It left no `stopped` in the folder, no `~/m2/trip-f.stopped`, no `zig-first.jsonl` and
+nothing in `rec/zig-first`. `ign-on` then gave `done`, and `zig-first` `on time (echo 0.1
+ms)`, `battery: 12047 mV …`, `done`, exit 0.
+
+At the car, a step typed after the key is turned but before `ign-on` is refused with nothing
+sent and leaves no marker, so that refusal does not end the visit; from `ign-on` on, every
+stop ends it (stop rule 6).
+
+Trip E's outputs were the same after the rehearsals as before them (G6): `~/m2/e/zig-c.jsonl`
+20 lines, `~/m2/e/rec/zig-c/` 10 recordings, `~/m2/e-run1/rec/net-volts/` 1 recording,
+`~/m2/c-native.jsonl` 20 lines, `~/m2/vm-state.mjs`, each with its SHA-256 and time unchanged.
+`~/m2/f`, `~/m2/f-desk` and `~/m2/trip-f.stopped` do not exist.
