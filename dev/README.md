@@ -1208,8 +1208,8 @@ recording did not cover what the engine did.
 Runs the three Zig suites (`kline`, `gate`, `ediabasd`, or the one named) on Linux in a Docker
 container, with the commands of [docs/development.md](../docs/development.md#test-suites). **It
 opens no device**: no USB device is passed into the container (Docker Desktop cannot), so it
-proves the code on Linux, not the cable. The cable on Linux is the bench of plan 9 (tasks 4 and
-5), which has not run yet.
+proves the code on Linux, not the cable. The cable on Linux was the bench of plan 9 (tasks 4 and
+5), which never ran: the rest of plan 9 was dropped on 2026-12-11.
 
 - Debian bookworm, `linux/arm64` by default; `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64. On
   an Apple Silicon Mac x86_64 runs under Rosetta, where kline's test build stops in Zig's

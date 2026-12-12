@@ -37,7 +37,8 @@ zig build replay # every test, then zig-out/dev/ediabasd-replay: the dev build o
 runner. The whole suite runs on Linux through `dev/linux-suite.sh` (in a Docker container, aarch64
 at the desk and x86_64 in CI; [dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)),
 where none of its tests may be skipped. That container run is the engine's only test on Linux so
-far: nothing has yet run it on a Linux machine with the cable plugged in (plan 9's bench, pending).
+far: nothing has run it on a Linux machine with the cable plugged in (plan 9's bench, dropped on
+2026-12-11 and not planned).
 
 Some tests read upstream's test SGBDs in place from the submodule
 (`third_party/ediabaslib/EdiabasLib/Test/Ecu`, or the folder `-Dtest_ecu_dir=` names). Without

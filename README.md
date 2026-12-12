@@ -203,7 +203,8 @@ engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `e
   latch, the pin, the Mac's second check) has not yet been at the car; the next trip's plan is
   [2026-12-11-trip-f.md](docs/superpowers/plans/2026-12-11-trip-f.md).
 - **Linux.** The engine builds and its suites run on Linux (XDG paths, `systemd-inhibit`, a
-  udev rule for the cable); no cable has been run on a Linux machine yet.
+  udev rule for the cable); no cable has been run on a Linux machine, and none is planned (the
+  Linux bench and trip were dropped on 2026-12-11).
 
 **Coming from the .NET engine** (a checkout of `main` between 0.14.0 and this release):
 the native backend now starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`) in place of
