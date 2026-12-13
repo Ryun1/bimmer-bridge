@@ -150,14 +150,14 @@ public static class StrictReplay
         return null;
     }
 
-    static readonly HashSet<string> Ops = ["open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr"];
+    static readonly HashSet<string> Ops = ["open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr", "sendfail"];
 
     /// The first event a strict replay left unused, as "event 7 (send)", numbered as libkline
     /// numbers a mismatch (kline/README.md, replay rules 4 and 6): the event's 1-based position
     /// among the file's events, where a line is trimmed of spaces, tabs and \r and a blank line is
     /// no event. remaining is the replay's ReplayRemaining, which counts the events after the
-    /// cursor other than open, close and refused; so the first unused is the remaining-th such
-    /// event from the end. Null when nothing is left, when the text holds fewer such events, or
+    /// cursor other than open, close, refused and sendfail (format 3: written, reason); so the
+    /// first unused is the remaining-th such event from the end. Null when nothing is left, when the text holds fewer such events, or
     /// when a line is not an event with a known op (libkline refuses that recording whole).
     public static string? FirstUnused(string recordingText, int remaining)
     {
@@ -184,7 +184,7 @@ public static class StrictReplay
             }
 
             if (op == null || !Ops.Contains(op)) return null;
-            if (op is not ("open" or "close" or "refused")) counted.Add((index, op));
+            if (op is not ("open" or "close" or "refused" or "sendfail")) counted.Add((index, op));
         }
 
         if (remaining > counted.Count) return null;

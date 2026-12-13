@@ -552,12 +552,13 @@ pub fn strictProblem(arena: Allocator, run_name: []const u8, was_opened: bool, m
 /// StrictReplay.FirstUnused (CoverageModel.cs): the first event a strict replay left unused, as
 /// "event 7 (send)", numbered as libkline numbers a mismatch: the event's 1-based position among
 /// the file's events (a line trimmed of spaces, tabs and \r; a blank line is no event).
-/// `remaining` counts the events after the cursor other than open, close and refused. Null when
+/// `remaining` counts the events after the cursor other than open, close, refused and sendfail
+/// (format 3; libkline's strict replay skips it). Null when
 /// nothing is left, when the text holds fewer such events, or when a line is not an event with a
 /// known op (libkline refuses that recording whole).
 pub fn firstUnused(arena: Allocator, text: []const u8, remaining: usize) !?[]const u8 {
     if (remaining == 0) return null;
-    const ops = [_][]const u8{ "open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr" };
+    const ops = [_][]const u8{ "open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr", "sendfail" };
     const Counted = struct { index: usize, op: []const u8 };
     var counted: std.ArrayList(Counted) = .empty;
     var index: usize = 0;
@@ -569,7 +570,10 @@ pub fn firstUnused(arena: Allocator, text: []const u8, remaining: usize) !?[]con
         for (ops) |known| {
             if (std.mem.eql(u8, known, op)) break;
         } else return null;
-        if (!std.mem.eql(u8, op, "open") and !std.mem.eql(u8, op, "close") and !std.mem.eql(u8, op, "refused")) try counted.append(arena, .{ .index = index, .op = op });
+        const skipped = for ([_][]const u8{ "open", "close", "refused", "sendfail" }) |s| {
+            if (std.mem.eql(u8, op, s)) break true;
+        } else false;
+        if (!skipped) try counted.append(arena, .{ .index = index, .op = op });
     }
     if (remaining > counted.items.len) return null;
     const c = counted.items[counted.items.len - remaining];
@@ -1367,4 +1371,14 @@ test "firstUnused: numbered among the file's events, open close and refused not 
     try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\n{\"op\":\"wiggle\"}\n", 1));
     try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\nnot json\n", 1));
     try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\n{\"op\":7}\n", 1));
+}
+
+test "firstUnused: a sendfail (format 3) is not counted, as libkline's strict replay skips it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const text = "{\"op\":\"open\",\"v\":3}\n{\"op\":\"send\",\"hex\":\"01\"}\n{\"op\":\"sendfail\",\"written\":0,\"reason\":\"io\"}\n{\"op\":\"recv\",\"hex\":\"\"}\n{\"op\":\"close\"}\n";
+    try std.testing.expectEqualStrings("event 4 (recv)", (try firstUnused(ar, text, 1)).?);
+    try std.testing.expectEqualStrings("event 2 (send)", (try firstUnused(ar, text, 2)).?);
+    try std.testing.expectEqual(null, try firstUnused(ar, text, 3));
 }

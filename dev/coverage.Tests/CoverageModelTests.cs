@@ -361,6 +361,23 @@ public class CoverageModelTests
     }
 
     [Fact]
+    public void First_unused_skips_a_sendfail_as_libkline_does()
+    {
+        // Format 3: a send the port took only part of is followed by sendfail (written, reason),
+        // which a strict replay skips as it skips refused (kline/README.md, replay rule 3). open (1),
+        // send (2), sendfail (3), recv (4), close (5).
+        const string recording =
+            "{\"t_us\":0,\"op\":\"open\",\"path\":\"replay\",\"v\":3}\n" +
+            "{\"t_us\":1,\"op\":\"send\",\"hex\":\"8212F11A80\",\"concept\":\"kwp2000\"}\n" +
+            "{\"t_us\":2,\"op\":\"sendfail\",\"written\":2,\"reason\":\"cancelled\"}\n" +
+            "{\"t_us\":3,\"op\":\"recv\",\"hex\":\"\",\"want\":1,\"timeout_ms\":50,\"tel_end_ms\":0,\"start_us\":3}\n" +
+            "{\"t_us\":4,\"op\":\"close\"}\n";
+        Assert.Equal("event 4 (recv)", StrictReplay.FirstUnused(recording, 1));
+        Assert.Equal("event 2 (send)", StrictReplay.FirstUnused(recording, 2));
+        Assert.Null(StrictReplay.FirstUnused(recording, 3));
+    }
+
+    [Fact]
     public void First_unused_of_a_recording_libkline_would_refuse_is_null()
     {
         // libkline refuses the whole file for a line that is not an event: no index to give.
