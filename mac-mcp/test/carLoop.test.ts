@@ -194,3 +194,14 @@ describe("errorStop on the native backend's codes", () => {
     });
   }
 });
+
+describe("the car loop when the client cancels the call (B20)", () => {
+  it("a cancel stops the loop before its next request, after the pre-flight; nothing is sent", async () => {
+    const ac = new AbortController();
+    const r = rig({ signal: ac.signal });
+    expect(await r.loop.send({ ecu: "M1", job: "FS_LESEN" })).toHaveProperty("result");
+    ac.abort();
+    expect(await r.loop.send({ ecu: "M2", job: "FS_LESEN" })).toEqual({ stop: { reason: "the client cancelled this call", final: false, advice: "call ediabas_sweep again.", label: "cancelled" } });
+    expect(r.events.filter((e) => e.startsWith("send"))).toEqual(["send M1:FS_LESEN"]);
+  });
+});

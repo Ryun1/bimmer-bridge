@@ -2426,7 +2426,8 @@ describe("the Mac's latch at shutdown and between preflight and send (B4 review)
         return agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false });
       },
     });
-    const [first, second] = await Promise.all([a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }), a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })]);
+    // Two tools: a second call of the same tool while one runs is refused before its preflight (B20).
+    const [first, second] = await Promise.all([a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }), a.call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] })]);
     chmodSync(state, 0o700);
     // Both preflights ran before the first job: the second passed its preflight with no latch.
     const order = a.engine.requests.map((q) => q.path.split("?")[0]);
@@ -2435,6 +2436,7 @@ describe("the Mac's latch at shutdown and between preflight and send (B4 review)
     expect(first.text).toMatch(/^\[frame_refused\]/);
     expect(second.text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: the engine's frame gate refused a telegram\. The Mac could not write the latch to /);
     expect(a.jobsSent()).toBe(1);
+    expect(a.engine.requests.filter((q) => q.path === "/ediabas/jobs")).toHaveLength(0);
   });
 });
 

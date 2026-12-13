@@ -176,6 +176,8 @@ export interface ServerParts {
 interface CallContext {
   /** The approvals watch's message: first in a result, after the text of an error. */
   notice: string | null;
+  /** The MCP client's cancel of this call (extra.signal); the car loops stop between requests once it is aborted. */
+  signal?: AbortSignal | undefined;
 }
 
 type ToolOutput = string | { text: string; image: { data: string; mimeType: string } };
@@ -210,6 +212,21 @@ const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
 const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep", "ediabas_census"]);
+
+/**
+ * The car tools that run one call at a time each: a second call of the same tool while one runs
+ * (Claude Desktop gave up waiting and called again) is refused before anything, a health request
+ * included, is sent. The sweep and the census have their own guard (oneRun), shared between them.
+ */
+const ONE_CALL_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
+
+/** The refusal of a second call of a car tool while one runs (ONE_CALL_TOOLS). */
+function toolBusy(tool: string): BridgeError {
+  return new BridgeError(
+    "ediabas_busy",
+    `Another ${tool} call is still running on this Mac; nothing was sent for this one. Wait for the other call's answer, then ask again once if the result is still needed.`,
+  );
+}
 
 /**
  * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
@@ -527,13 +544,18 @@ export function buildServer(parts: ServerParts): McpServer {
     return { notice: replay ? [REPLAY_NOTICE, approvals].filter((x) => x !== null).join("\n") : approvals };
   }
 
-  async function run(tool: string, body: (ctx: CallContext) => Promise<ToolOutput>, info?: AuditInfo): Promise<CallToolResult> {
+  /** The ONE_CALL_TOOLS with a call running now. */
+  const running = new Set<string>();
+
+  async function run(tool: string, body: (ctx: CallContext) => Promise<ToolOutput>, info?: AuditInfo, signal?: AbortSignal): Promise<CallToolResult> {
     const started = performance.now();
     let outcome = "ok";
     let rule: string | undefined;
     let result: CallToolResult;
     let footer: string | null = null;
-    const ctx: CallContext = { notice: null };
+    const ctx: CallContext = { notice: null, signal };
+    // This call holds its tool's place until it ends; a second one is refused (toolBusy).
+    const mine = ONE_CALL_TOOLS.has(tool) && !running.has(tool);
     // The car-session line is added after the cut, so it is always the last line. The approvals
     // notice goes first, except on an error: the model keys on an error's leading [code], so there
     // the notice follows the error text.
@@ -545,6 +567,8 @@ export function buildServer(parts: ServerParts): McpServer {
       return (isError ? [t, notice, footer] : [notice, t, footer]).filter((x) => x !== null).join("\n\n");
     };
     try {
+      if (ONE_CALL_TOOLS.has(tool) && !mine) throw toolBusy(tool);
+      if (mine) running.add(tool);
       const out = await body(ctx);
       if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       if (typeof out === "string") {
@@ -564,6 +588,8 @@ export function buildServer(parts: ServerParts): McpServer {
       if (err.code === "internal_error") parts.log(`${tool}: ${err.message}`);
       if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       result = { isError: true, content: [{ type: "text", text: fit(errorText(err.code, err.message), true) }] };
+    } finally {
+      if (mine) running.delete(tool);
     }
     try {
       await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, approvalsChanged: ctx.notice !== null && ctx.notice !== REPLAY_NOTICE });
@@ -1010,7 +1036,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Watch one EDIABAS status job", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_watch",
         async (ctx) => {
@@ -1039,6 +1065,7 @@ export function buildServer(parts: ServerParts): McpServer {
               },
               sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
               now: parts.now ?? Date.now,
+              cancelled: () => ctx.signal?.aborted === true,
               format: (r) => formatJobResult(r, meanings.size ? { offsets: odometerOffsets, meanings } : { offsets: odometerOffsets }),
             },
             { intervalSeconds: a.intervalSeconds ?? 2, durationSeconds: a.durationSeconds ?? 30 },
@@ -1051,6 +1078,7 @@ export function buildServer(parts: ServerParts): McpServer {
           return withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
         },
         { ecu: a.ecu, job: a.job },
+        extra.signal,
       ),
   );
 
@@ -1113,16 +1141,17 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Read fault memory", ...SENDS_JOBS },
     },
-    async (a) => {
+    async (a, extra) => {
       const includeInfo = a.includeInfoMemory === true;
       const jobs = includeInfo ? "FS_LESEN,IS_LESEN" : "FS_LESEN";
       return run(
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
-          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets, signal: ctx.signal }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
+        extra.signal,
       );
     },
   );
@@ -1184,7 +1213,7 @@ export function buildServer(parts: ServerParts): McpServer {
    * and a would-latch verdict (nothing sent), is one "Vehicle order not refreshed" note and the
    * run goes on with the order readVehicleOrder then gives.
    */
-  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number }): Promise<OrderFirst> => {
+  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number; signal: AbortSignal | undefined }): Promise<OrderFirst> => {
     const none = { notes: [], sent: false };
     if (vehicleOrderEcu === undefined) return none;
     const sessionStart = car.startedAt();
@@ -1200,7 +1229,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const notRefreshed = (why: string) => ({ notes: [`Vehicle order not refreshed: ${why}`], sent: false });
     const verdict = policy.evaluate(req);
     if (!verdict.allowed) return notRefreshed(`${errorText("job_not_allowed", `${name} is not allowed by the job policy (rule ${cleanText(verdict.rule, 80)})`)}.`);
-    const deps = runDeps(p.store, p.stopBelowVolts);
+    const deps = runDeps(p.store, p.stopBelowVolts, budget.signal);
     // A car job of this run: sent as the module loop sends (guardedCarSend: the pre-flight, then the
     // loop's own check of the car-session limit and budget, then the job).
     const loop = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS });
@@ -1283,7 +1312,7 @@ export function buildServer(parts: ServerParts): McpServer {
   const beginRun = async (w: LoopWords, restart: boolean, ctx: CallContext, budget: { budgetSeconds: number; startedAt: number }) => {
     const p = prepareRun(w, restart);
     ctx.notice = (await preflight({ sendsJobs: true })).notice;
-    const order = await readOrderFirst(w, p, budget);
+    const order = await readOrderFirst(w, p, { ...budget, signal: ctx.signal });
     // PE-R30: the read was skipped by the loop's own limits; the call ends with the loop's stop text and saves nothing.
     if (order.stop !== undefined) return { kind: "stopped" as const, text: [...order.notes, `Stopped: ${order.stop.reason} — ${order.stop.advice}`].join("\n") };
     try {
@@ -1312,7 +1341,7 @@ export function buildServer(parts: ServerParts): McpServer {
   };
 
   /** The car loop's dependencies for a sweep or census call: every job through the policy, the pre-flight and the session. */
-  const runDeps = (store: SweepStore, stopBelowVolts: number): SweepDeps => ({
+  const runDeps = (store: SweepStore, stopBelowVolts: number, signal: AbortSignal | undefined): SweepDeps => ({
     runJob: async (req) => {
       const r = await ediabas.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
       onOk(req.ecu);
@@ -1339,6 +1368,7 @@ export function buildServer(parts: ServerParts): McpServer {
     store,
     expectedSilent,
     stopBelowVolts,
+    signal,
   });
 
   /**
@@ -1374,7 +1404,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Sweep every expected module's fault memory", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_sweep",
         async (ctx) => {
@@ -1384,7 +1414,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const begun = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             if (begun.kind === "stopped") return begun.text;
             const { cfg, fa, store, notes, state, stopBelowVolts, order } = begun;
-            const res = await sweepCall(runDeps(store, stopBelowVolts), state, {
+            const res = await sweepCall(runDeps(store, stopBelowVolts, ctx.signal), state, {
               details: a.details === true,
               includeInfoMemory: a.includeInfoMemory === true,
               budgetSeconds: a.budgetSeconds ?? 25,
@@ -1402,6 +1432,7 @@ export function buildServer(parts: ServerParts): McpServer {
           });
         },
         { job: "(sweep)" },
+        extra.signal,
       ),
   );
 
@@ -1421,7 +1452,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Ask each expected module for its ident", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_census",
         async (ctx) => {
@@ -1430,7 +1461,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const begun = await beginRun(CENSUS_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             if (begun.kind === "stopped") return begun.text;
             const { store, notes, state, stopBelowVolts, dataDir, order } = begun;
-            const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
+            const res = await censusCall(runDeps(store, stopBelowVolts, ctx.signal), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
             const out = [...notes, ...res.lines];
@@ -1448,6 +1479,7 @@ export function buildServer(parts: ServerParts): McpServer {
           });
         },
         { job: "(census)" },
+        extra.signal,
       ),
   );
 

@@ -76,3 +76,32 @@ describe("an answer with another number of items than were sent", () => {
     await expect(runBatch({ client, policy }, items)).rejects.toMatchObject({ code: "ediabas_request_lost", message: engineAnswerUnreadable("jobs").message });
   });
 });
+
+describe("readFaults when the client cancels the call (B20)", () => {
+  it("stops between requests: the request in flight finishes, nothing after it is sent, and the answer says so", async () => {
+    const ac = new AbortController();
+    const b = backend(null);
+    const client = {
+      runJobs: async (items: JobRequest[]) => {
+        const r = await b.runJobs(items);
+        // The client cancels while the first request runs: it is answered, and kept.
+        ac.abort();
+        return r;
+      },
+    };
+    const text = await readFaults({ client, policy, signal: ac.signal }, ECUS, true, true);
+    expect(b.sent.map((r) => r.length)).toEqual([20]);
+    expect(text).toContain("M00");
+    expect(text).toContain("not read: the client cancelled this call before this request; it was not sent");
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
+  });
+
+  it("a cancel after the last fault request sends no detail request", async () => {
+    const ac = new AbortController();
+    const b = backend(null);
+    const client = { runJobs: async (items: JobRequest[]) => ((await b.runJobs(items)), b.sent.length === 2 && ac.abort(), { items: items.map((i) => ({ ok: true, result: read(i.ecu, i.job) })) }) };
+    const text = await readFaults({ client, policy, signal: ac.signal }, ECUS, true, true);
+    expect(b.sent.map((r) => r.length)).toEqual([20, 4]);
+    expect(text).toContain("Details not read: the client cancelled this call");
+  });
+});

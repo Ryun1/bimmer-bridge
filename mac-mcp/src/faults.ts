@@ -45,7 +45,15 @@ export interface BatchDeps {
   meanings?: ((ecu: string, job: string) => Promise<Map<string, Meaning>>) | undefined;
   /** Battery voltage under which a read carries a warning (config.local.json battery.warnBelowVolts); default none. */
   warnBelowVolts?: number | undefined;
+  /**
+   * The MCP client's cancel of this call (ediabas_read_faults): once aborted, no further request is
+   * sent; a request already written finishes and its answer is kept. Default none.
+   */
+  signal?: AbortSignal | undefined;
 }
+
+/** An item of ediabas_read_faults not sent because the client cancelled the call before its request. */
+const CANCELLED_ITEM = "not read: the client cancelled this call before this request; it was not sent.";
 
 export interface History {
   store: HistoryStore;
@@ -149,8 +157,16 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
 
   const results: ItemOutcome[] = [];
   let failure: BridgeError | null = null;
+  // The client's cancel is looked at between requests, never during one.
+  const cancelled = () => deps.signal?.aborted === true;
+  let stoppedByCancel = false;
   for (let start = 0; start < items.length; start += BATCH_MAX) {
     const chunk = items.slice(start, start + BATCH_MAX);
+    if (!failure && (stoppedByCancel || (start > 0 && cancelled()))) {
+      stoppedByCancel = true;
+      for (let i = 0; i < chunk.length; i++) results.push({ error: CANCELLED_ITEM });
+      continue;
+    }
     if (!failure) {
       try {
         results.push(...(await runChunk(deps, chunk)).items);
@@ -172,10 +188,13 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
 
   // A request of this call failed as a whole (the engine may have been replaced, the bridge may be
   // latched, the cable taken): nothing more is sent, as the sweep stops (carLoop.ts errorStop).
+  if (details && !failure && cancelled()) stoppedByCancel = true;
   const notSent = details && failure
     ? `Details not read: a request of this call failed as a whole ([${failure.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`
-    : null;
-  if (details && !failure) {
+    : details && stoppedByCancel
+      ? "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details."
+      : null;
+  if (details && !failure && !stoppedByCancel) {
     // The codes of every FS_LESEN (then IS_LESEN) that read OKAY, each once per ECU, in report order:
     // all fault details first, then the info details, under one cap.
     const kinds = [

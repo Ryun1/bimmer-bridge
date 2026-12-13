@@ -175,3 +175,25 @@ describe("isHistoryJobName", () => {
     expect(isHistoryJobName("STATUS_TASTE")).toBe(false);
   });
 });
+
+describe("watchJob when the client cancels the call (B20)", () => {
+  it("stops between runs: the run in flight finishes, no further run is sent", async () => {
+    const f = fakeTime();
+    let cancelled = false;
+    const w = await watchJob(
+      {
+        runOnce: f.timed((i) => {
+          if (i === 1) cancelled = true;
+          return result([{ STAT_TASTE: i, JOB_STATUS: "OKAY" }]);
+        }),
+        sleep: f.sleep,
+        now: f.now,
+        cancelled: () => cancelled,
+      },
+      { intervalSeconds: 2, durationSeconds: 12 },
+    );
+    expect(w.runs).toBe(2);
+    expect(w.stopped).toBe("Stopped at +00:04: the client cancelled this call; nothing more was sent.");
+    expect(w.lines.slice(-2)).toEqual(["Stopped at +00:04: the client cancelled this call; nothing more was sent.", "Ran 2 times in 4 s."]);
+  });
+});

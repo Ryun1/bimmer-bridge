@@ -3205,3 +3205,70 @@ describe("value meanings through the tools", () => {
   });
 });
 
+
+describe("one call per car tool at a time, and the client's cancel (B20)", () => {
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job").map((r) => JSON.parse(r.body) as { ecu: string; job: string });
+
+  it.each(["ediabas_job", "ediabas_watch"])("a second %s while one runs answers ediabas_busy and sends nothing; once it has finished the tool runs again", async (tool) => {
+    const { reached, release } = holdJob((b) => b.ecu === "NVE_65" && b.job === "IDENT");
+    const { call, auditLines } = await connect();
+    const args = tool === "ediabas_watch" ? { ecu: "NVE_65", job: "IDENT", durationSeconds: 1 } : { ecu: "NVE_65", job: "IDENT" };
+    const first = call(tool, args);
+    await reached;
+    const before = agent.requests.length;
+    const second = await call(tool, args);
+    expect(second.isError).toBe(true);
+    expect(second.text.split("\n\n")[0]).toBe(
+      `[ediabas_busy] Another ${tool} call is still running on this Mac; nothing was sent for this one. Wait for the other call's answer, then ask again once if the result is still needed.`,
+    );
+    // Not even a health request.
+    expect(agent.requests).toHaveLength(before);
+    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\t${tool}\\tediabas_busy\\t`));
+    release();
+    expect((await first).isError).toBeFalsy();
+    expect((await call(tool, args)).isError).toBeFalsy();
+  });
+
+  it("another car tool is not held up by the guard", async () => {
+    const { reached, release } = holdJob((b) => b.ecu === "NVE_65" && b.job === "IDENT");
+    const { call } = await connect();
+    const first = call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await reached;
+    const other = call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+    release();
+    expect((await first).isError).toBeFalsy();
+    expect((await other).isError).toBeFalsy();
+  });
+
+  it("a sweep the client cancels stops before its next request: the job in flight finishes and is kept, nothing more is sent", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    agent.setResponders({
+      "POST /ediabas/job": (r) => {
+        const b = r.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    const { reached, release } = holdJob((b) => b.ecu === "CAS" && b.job === "FS_LESEN");
+    const dataDir = join(dir, "data");
+    const { client, call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: dataDir }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const ac = new AbortController();
+    const cancelled = client.callTool({ name: "ediabas_sweep", arguments: {} }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    // The cancel notification reaches the server before the held job is answered.
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await cancelled).toBeInstanceOf(Error);
+    for (let i = 0; i < 200 && !(await auditLines()).at(-1)!.includes("\tediabas_sweep\t"); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toEqual(["NVE_65 IDENT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
+    const state = JSON.parse(await readFile(join(dataDir, "sweep.json"), "utf8")) as { done: Record<string, unknown>; stopped: { reason: string; final: boolean } };
+    expect(Object.keys(state.done)).toEqual(["CAS"]);
+    expect(state.stopped).toMatchObject({ reason: "the client cancelled this call", final: false });
+    // The next call resumes where it stopped.
+    const next = await call("ediabas_sweep");
+    expect(next.text).toContain("Swept 2 of 2 (0 left).");
+    expect(jobPosts().slice(3).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CDC_E65 FS_LESEN"]);
+  });
+});

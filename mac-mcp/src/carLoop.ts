@@ -36,6 +36,8 @@ export interface CarLoopDeps {
   now: () => number;
   sessionStartedAt: () => number | null;
   stopBelowVolts: number;
+  /** The MCP client's cancel of this call: once aborted, the loop sends nothing more (a request already written finishes). */
+  signal?: AbortSignal | undefined;
 }
 
 /** How the loop's messages name the run and its tool (default: the sweep). */
@@ -205,6 +207,8 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const reads: JobResult[] = [];
 
   const check = (): Stop | null => {
+    // Between requests only: a request already written to the engine is never broken off.
+    if (deps.signal?.aborted === true) return { reason: "the client cancelled this call", final: false, advice: callAgain(w), label: "cancelled" };
     const t = deps.now();
     const s = deps.sessionStartedAt();
     if (s === null) return { reason: "no car session (no read from the car in the last 5 min)", final: false, advice: `run ediabas_vehicle_status, then ${callAgain(w)}`, label: "no car session" };

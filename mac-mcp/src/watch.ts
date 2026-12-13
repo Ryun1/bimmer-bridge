@@ -22,6 +22,8 @@ export interface WatchDeps {
   now: () => number;
   /** The view of the first read; default formatJobResult. */
   format?: (r: JobResult) => string;
+  /** True once the MCP client has cancelled the call: no further run is started (one running finishes). Default never. */
+  cancelled?: () => boolean;
 }
 
 export interface WatchResult {
@@ -92,6 +94,12 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
     if (wait > 0) await deps.sleep(wait);
     const start = deps.now();
     if (start - t0 >= durationMs) break;
+    if (runs > 0 && deps.cancelled?.() === true) {
+      flush();
+      stopped = `Stopped at ${stamp(start - t0)}: the client cancelled this call; nothing more was sent.`;
+      lines.push(stopped);
+      break;
+    }
     runs++;
     next = start + intervalMs;
     let r: JobResult;
