@@ -218,6 +218,11 @@ never look for another tool, job or route (and never computer use on the VM wind
   native); repeat the job only if the user asks. On native, when the message ends "This Mac has
   latched the bridge", every job is now refused until the user clears it: tell them, and stop
   sending jobs; never run the unlatch command yourself.
+- **`[internal_error]` on a job run, "The native engine (ediabasd) failed while handling this
+  request"**: the engine failed inside the request, so the job may have run on the car; it was
+  not sent again. Tell the user, call `bridge_health` to see the engine and cable, and repeat the
+  job only if the user asks. Any other `[internal_error]` is a fault in the bridge itself: tell the
+  user; do not retry in a loop.
 - **`[ediabas_error]` on a job run, with a hint about the job name.** A job the SGBD lacks
   also gives `ediabas_error`; the agent does not check. If the name may be wrong, check it with
   `ediabas_describe` (`[job_not_found]` comes from describe only); never try variations of the name.

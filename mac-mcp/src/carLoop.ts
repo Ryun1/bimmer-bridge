@@ -92,7 +92,15 @@ export interface CarLoop {
   errorStop(e: BridgeError, req: Request): Stop | null;
 }
 
-/** After one of these, the sweep stops for good: it must be restarted once the cause is dealt with. */
+/**
+ * After one of these, the sweep stops for good: it must be restarted once the cause is dealt with.
+ * The engine's internal_error is left out on purpose: every job or jobs answer, an engine error
+ * included, passes this Mac's check of what the engine sent first (nativeClient.ts
+ * checkSentOrLatch), so an engine that failed mid-job without a whole record of what it sent
+ * becomes telegram_check_unavailable, final and latched. An internal_error that gets past it came
+ * with a whole record whose every frame this Mac's rule allows; its text tells Claude not to
+ * repeat the job unless the user asks.
+ */
 export const FINAL_CODES: ReadonlySet<string> = new Set([
   "telegram_not_allowed",
   "telegram_check_unavailable",
