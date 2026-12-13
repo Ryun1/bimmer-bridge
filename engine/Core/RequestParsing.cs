@@ -7,14 +7,8 @@ public sealed record JobBody(JobRequest Request, int? TimeoutSeconds);
 
 public sealed record JobsBody(IReadOnlyList<JobRequest> Items, int? TimeoutSeconds);
 
-/// <summary>Validated query parameters: each allowed key at most once, values as given.</summary>
-public sealed record QueryValues(IReadOnlyDictionary<string, string> Values)
-{
-    public string? Get(string key) => Values.TryGetValue(key, out var v) ? v : null;
-}
-
 /// <summary>
-/// Strict parsing of request bodies and query strings for the EDIABAS endpoints. Anything
+/// Strict parsing of request bodies for the EDIABAS endpoints. Anything
 /// unexpected is <c>bad_request</c>: invalid UTF-8, a byte-order mark, comments, trailing
 /// commas, duplicate or unknown properties, wrong types, more than 64 KB.
 /// </summary>
@@ -22,7 +16,6 @@ public static class RequestParsing
 {
     public const int MaxBodyBytes = 64 * 1024;
     public const int MaxFilterLength = 64;
-    public const int NonceLength = 32;
 
     private static readonly string[] JobKeys = ["ecu", "job", "args", "results", "timeoutSeconds"];
     private static readonly string[] JobsKeys = ["items", "timeoutSeconds"];
@@ -79,31 +72,6 @@ public static class RequestParsing
         }
     }
 
-    /// <summary>
-    /// Checks a query string given as key → every value supplied for it. Keys are
-    /// case-sensitive and each may appear once.
-    /// </summary>
-    public static Outcome<QueryValues> ParseQuery(IEnumerable<KeyValuePair<string, IReadOnlyList<string?>>> query, params string[] allowed)
-    {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (key, vals) in query)
-        {
-            if (Array.IndexOf(allowed, key) < 0)
-            {
-                return Bad(key, $"Unknown query parameter '{Printable(key)}'.");
-            }
-
-            if (vals.Count != 1 || vals[0] is null)
-            {
-                return Bad(key, $"Query parameter '{key}' must be given exactly once.");
-            }
-
-            values[key] = vals[0]!;
-        }
-
-        return new QueryValues(values);
-    }
-
     /// <summary><c>filter</c>: optional, at most 64 printable ASCII characters. Empty means none.</summary>
     public static ApiFailure? CheckFilter(string? filter)
     {
@@ -116,40 +84,6 @@ public static class RequestParsing
             ? null
             : Bad("filter", $"filter must be at most {MaxFilterLength} printable ASCII characters.");
     }
-
-    /// <summary><c>detail</c> of <c>describe-file</c>: <c>true</c> or <c>false</c> (absent is false), and
-    /// only for the job list, so not with <paramref name="job"/> or <paramref name="table"/>.</summary>
-    public static ApiFailure? ParseDetail(string? raw, string? job, string? table, out bool detail)
-    {
-        detail = false;
-        if (ParseBool(raw, absent: false) is not { } value)
-        {
-            return Bad("detail", "detail must be true or false.");
-        }
-
-        if (value && (job is not null || table is not null))
-        {
-            return Bad("detail", "detail applies to the job list, not one job or a table.");
-        }
-
-        detail = value;
-        return null;
-    }
-
-    /// <summary><c>nonce</c> for <c>GET /hello</c>: required, exactly 32 characters of <c>[0-9a-f]</c>.</summary>
-    public static ApiFailure? CheckNonce(string? nonce) =>
-        nonce is { Length: NonceLength } && nonce.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
-            ? null
-            : Bad("nonce", $"nonce is required and must be exactly {NonceLength} lowercase hex characters.");
-
-    /// <summary><c>true</c> or <c>false</c> exactly; absent gives <paramref name="absent"/>.</summary>
-    public static bool? ParseBool(string? value, bool absent) => value switch
-    {
-        null => absent,
-        "true" => true,
-        "false" => false,
-        _ => null,
-    };
 
     public static ApiFailure Bad(string parameter, string message) =>
         ApiFailure.Of(ApiErrors.BadRequest, message, new ParameterDetails(parameter));

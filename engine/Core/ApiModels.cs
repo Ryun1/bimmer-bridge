@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -11,48 +10,14 @@ public sealed record ErrorDetail(string Code, string Message, object? Details);
 
 public sealed record ErrorBody(ErrorDetail Error);
 
-public sealed record OsInfo(string Description, string OsArchitecture, string ProcessArchitecture);
-
 public sealed record ConflictingProcess(string Name, int Pid);
 
 /// <summary>How many distinct <c>reviewedJobs</c> entries are pinned to a description, and how many are ignored (unpinned or malformed: they approve nothing).</summary>
 public sealed record ApprovalCounts(int Pinned, int Ignored, IReadOnlyList<string> Entries, string Hash);
 
-public sealed record HealthResponse(
-    string Agent,
-    string Version,
-    string StartedAt,
-    long UptimeSeconds,
-    OsInfo Os,
-    string User,
-    bool Elevated,
-    int SessionId,
-    string BindAddress,
-    int Port,
-    string? Gateway,
-    IReadOnlyList<ConflictingProcess> ConflictingProcesses,
-    IReadOnlyList<string> Capabilities,
-    IReadOnlyList<string>? RemoteShells = null)
-{
-    public const string AgentName = "ediabas-bridge-agent";
-}
-
-/// <summary><c>GET /hello</c>: the agent's name and its proof of holding the token (decision D5).</summary>
-public sealed record HelloResponse(string Agent, string Proof);
-
-public sealed record Bounds(int X, int Y, int Width, int Height);
-
-public sealed record WindowInfo(string Handle, string Title, string? ProcessName, int Pid, Bounds Bounds, bool Minimized);
-
-public sealed record WindowsResponse(IReadOnlyList<WindowInfo> Windows);
-
 /// <summary>Error codes from docs/api.md and their HTTP status.</summary>
 public static class ApiErrors
 {
-    public const string Unauthorized = "unauthorized";
-    public const string Forbidden = "forbidden";
-    public const string NotFound = "not_found";
-    public const string MethodNotAllowed = "method_not_allowed";
     public const string InternalError = "internal_error";
 
     public const string BadRequest = "bad_request";
@@ -78,14 +43,6 @@ public static class ApiErrors
     public const string NeedsCar = "needs_car";
     public const string VariantChanged = "variant_changed";
 
-    public const string PathNotAllowed = "path_not_allowed";
-    public const string FileNotFound = "file_not_found";
-    public const string WindowNotFound = "window_not_found";
-    public const string WindowMinimized = "window_minimized";
-    public const string DesktopUnavailable = "desktop_unavailable";
-    public const string CaptureBusy = "capture_busy";
-    public const string CaptureFailed = "capture_failed";
-
     public static ErrorBody Create(string code, string message, object? details = null) =>
         new(new ErrorDetail(code, message, details));
 
@@ -93,30 +50,15 @@ public static class ApiErrors
     public static int Status(string code) => code switch
     {
         BadRequest => 400,
-        Unauthorized => 401,
-        Forbidden or JobNotAllowed or JobNeedsReview or PathNotAllowed or FrameRefused or TelegramNotAllowed => 403,
-        NotFound or EcuNotFound or JobNotFound or TableNotFound or FileNotFound or WindowNotFound => 404,
+        JobNotAllowed or JobNeedsReview or FrameRefused or TelegramNotAllowed => 403,
+        EcuNotFound or JobNotFound or TableNotFound => 404,
         SgbdUnreadable => 422,
-        MethodNotAllowed => 405,
-        CableInUse or WindowMinimized or NeedsCar or VariantChanged => 409,
+        CableInUse or NeedsCar or VariantChanged => 409,
         EdiabasError or CableNotFound or CableUnsupported or CablePermission => 502,
-        EdiabasUnavailable or NotRun or DesktopUnavailable or CaptureBusy or TelegramCheckUnavailable => 503,
-        CaptureFailed => 500,
+        EdiabasUnavailable or NotRun or TelegramCheckUnavailable => 503,
         JobTimeout => 504,
         _ => 500,
     };
-}
-
-/// <summary>Formatting rules shared by every response.</summary>
-public static class ApiFormat
-{
-    /// <summary>UTC, whole seconds, <c>Z</c> suffix: <c>2026-11-21T15:04:05Z</c>.</summary>
-    public static string Timestamp(DateTimeOffset t) =>
-        t.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-
-    /// <summary>HWND as <c>0x</c> plus 8 upper-case hex digits (low 32 bits; HWNDs are 32-bit significant).</summary>
-    public static string Handle(long hwnd) =>
-        "0x" + unchecked((uint)hwnd).ToString("X8", CultureInfo.InvariantCulture);
 }
 
 /// <summary>JSON settings for every response: camelCase, explicit nulls, compact.</summary>
