@@ -505,7 +505,8 @@ interpreter reachable:
   name) opens nothing, BIP-0006. The name is found without letter case, through the lookup the SGBD
   loader uses, so two names that differ only by case are BIP-0006 (D16). A link inside the folder
   that resolves outside it is BIP-0006 after it is opened (its real path is checked on the handle
-  read). A file above 32 MiB (`sgbd.max_file_bytes`) is BIP-0006: the file is read whole into
+  read). The open does not block (`O_NONBLOCK`), and what it opened must be a regular file: a FIFO
+  or a device swapped in after the lookup, or a link to one, is BIP-0006 (sweep M12). A file above 32 MiB (`sgbd.max_file_bytes`) is BIP-0006: the file is read whole into
   memory, where EdiabasLib maps it, so one job holds at most 5 handles times 32 MiB, 160 MiB of
   file bytes. EdiabasLib opens any path that exists, read-only; on Linux and
   the Mac it also takes a backslash as part of a name, so corpus a's `TEST_FILES`
@@ -784,10 +785,11 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   `sgbd_unreadable`, and `ediabasd-run gate-screen`, which reads a job's arguments through it,
   counts every job of the file as taking an argument and screens only its `INITIALISIERUNG`. The
   .NET engine reads such a file and runs or screens its other jobs. It fails closed: fewer jobs
-  described and screened, never more. No test pins it yet (plan 4's gate screen found it with a
-  fixture job it then removed), and none of the 49 SGBDs plan 4 screened on the owner's folder has
-  such a name. Nor does any of the folder's 1,604 files: the rule has been the installed reader's
-  since plan 1, and part 1 compared `describe` on every one of them with the .NET engine's and found
+  described and screened, never more. A test pins it on the screen (`fix_gate_d46.prg`, test only,
+  in `src/testing/fixtures.zig`), and `gate-screen` counts such files on stderr. None of the 49
+  SGBDs plan 4 screened on the owner's folder has such a name. Nor does any of the folder's 1,604
+  files: the rule has been the installed reader's since plan 1, and part 1 compared `describe` on
+  every one of them with the .NET engine's and found
   one difference, of another class (`docs/native/m3-results.md`, part 1). The cost if rejected: the
   reader accepts such a name, which changes `describe`'s answer for those files and needs its own
   tests.
@@ -1030,7 +1032,9 @@ The job service (plan 5) adds these:
   (`not_recorded`, kline/README.md) wrote nothing: the link latches on it as on a gate
   refusal (nothing more is sent through that Live, `lastReason` is `not_recorded`), the job and
   the request answer `frame_refused` (errorCode 9005, "(libkline: not_recorded)"), and the latch
-  file says `what` `send`, `reason` `not_recorded`, with no frame. The Mac checks the frames
+  file says `what` `send`, `reason` `not_recorded`, with no frame; both engines and the Mac word
+  that latch "the cable layer could not record a send, so it refused it (not_recorded)" in place
+  of "the frame gate refused a send (not_recorded)" (B25). The Mac checks the frames
   against its own telegram rule (PR C task 5). Held by the tests named "sent:" (`engine_runner.zig`,
   `stdio.zig`), "stdio: a job on the replay cable" (`testing/job_cases.zig`) and "a send libkline
   cannot log (not_recorded)" (`link/obd.zig`). The .NET reference gives the same `sent` (from

@@ -1,7 +1,8 @@
 // The telegram tool's parsing and comparison. Synthetic trace text in the format of the VM's
 // IFH.trc (docs/native/m0-results.md section 4; the VM's IFH.trc.m0run1), and synthetic
 // recordings in libkline's format (kline/src/recording.zig). No car data.
-import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -856,6 +857,68 @@ describe("telegrams.ts recordings and timing", () => {
     expect(log).toHaveLength(2);
     expect(err).toHaveLength(1);
     expect(err[0]).toMatch(new RegExp(`^telegrams: ${early}: recording line 1: `));
+  });
+});
+
+// m3-results section 37, final review C Minor 1: a path that is not a regular file (a folder, a
+// FIFO, a device) is refused, exit 2 with its path, before anything reads it: a FIFO read would
+// wait for a writer for ever.
+describe("telegrams.ts refuses a path that is not a regular file", () => {
+  let dir: string;
+  let err: string[];
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "telegrams-irregular-"));
+    err = [];
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation((m: string) => void err.push(m));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const good = () => {
+    const p = join(dir, "good.jsonl");
+    writeFileSync(p, rec(session()));
+    return p;
+  };
+  const folder = () => {
+    const p = join(dir, "folder.jsonl");
+    mkdirSync(p);
+    return p;
+  };
+  const fifo = () => {
+    const p = join(dir, "fifo.jsonl");
+    execFileSync("mkfifo", [p]);
+    return p;
+  };
+  const trace = () => {
+    const p = join(dir, "ifh.trc");
+    writeFileSync(p, "");
+    return p;
+  };
+  const refused = (p: string) => {
+    expect(err.join("\n")).toContain(`${p}: not a regular file`);
+  };
+
+  it.each([["a folder", folder], ["a FIFO", fifo]])("%s given to compare, recordings, timing or split is exit 2 with its path", (_, make) => {
+    const bad = make();
+    const ok = good();
+    expect(main(["compare", trace(), bad])).toBe(2);
+    refused(bad);
+    err.length = 0;
+    expect(main(["compare", bad, ok])).toBe(2);
+    refused(bad);
+    err.length = 0;
+    expect(main(["recordings", ok, "--with", bad])).toBe(2);
+    refused(bad);
+    err.length = 0;
+    expect(main(["timing", ok, bad])).toBe(2);
+    refused(bad);
+    err.length = 0;
+    const out = join(dir, "out");
+    expect(main(["split", ok, bad, "--out", out])).toBe(2);
+    refused(bad);
+    expect(existsSync(out)).toBe(false);
   });
 });
 

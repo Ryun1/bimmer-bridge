@@ -64,6 +64,9 @@ int  kline_open_replay(const char *recording_path, kline_t **out);
  * recording, KLINE_IO. Re-record it through a replay: open it leniently with a record_dir,
  * make the same calls, and replay the recording that writes strictly.
  *
+ * A recording_path that is not a regular file (a FIFO, a device, a folder) or holds more than
+ * 256 MiB is not read: KLINE_IO, and the open does not wait for a FIFO's writer.
+ *
  * record_dir may be NULL; otherwise the replay session is recorded as a device session is,
  * to <record_dir>/kline-<UTC time>-<pid>.jsonl, its open event with "path":"replay". If that
  * file cannot be created (record_dir is not a folder, say), the open fails with KLINE_IO and

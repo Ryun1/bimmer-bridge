@@ -139,6 +139,9 @@ describe("formatBridgeHealth", () => {
     expect(text).not.toMatch(/null|during|frame (?!gate)/);
     const ecuOnly = formatBridgeHealth({ ...base, latch: { ...latch, job: null, frame: "" } }, 5, mac, sha, tsha);
     expect(ecuOnly).toContain("the frame gate refused a send (service) during NVE_65. Every job");
+    // A send libkline could not record is the cable layer's refusal, not the gate's (README D73).
+    const notRecorded = formatBridgeHealth({ ...base, latch: { ...latch, reason: "not_recorded", frame: "" } }, 5, mac, sha, tsha);
+    expect(notRecorded).toContain("WARNING: LATCHED at 2026-12-01T10:00:00Z: the cable layer could not record a send, so it refused it (not_recorded) during NVE_65 STATUS_X. Every job");
   });
 
   it("bridge_health names the configured unlatch command", () => {

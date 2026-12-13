@@ -30,9 +30,9 @@ pub const max_files = 5;
 
 /// Why open() opened nothing; the opcode answers each with BIP-0006. NotFound: the folder has
 /// no file of that name. Outside: the path is not the Ecu path, a `/` and a plain file name, or
-/// the file opened lies outside the folder (a link out of it). Ambiguous: two files of the name
-/// differ only by letter case (D16). Unreadable: the folder cannot be listed, or the file found
-/// cannot be opened or read, or is not a regular file. Empty: a file of no bytes (upstream's
+/// the file opened lies outside the folder (a link out of it) or is not a regular file (sweep
+/// M12). Ambiguous: two files of the name differ only by letter case (D16). Unreadable: the
+/// folder cannot be listed, or the file found cannot be opened or read. Empty: a file of no bytes (upstream's
 /// MemoryMappedFile refuses it, an ArgumentException that OpFopen catches). NoHandle: five files
 /// are open (StoreUserFile's -1). TooLarge: above sgbd.max_file_bytes (a bound upstream lacks).
 /// Canceled is no refusal: the task's cancel request was delivered to one of the open's Io
@@ -79,16 +79,7 @@ pub const Files = struct {
         const handle: u8 = for (self.slots, 0..) |s, i| {
             if (s == null) break @intCast(i); // i < max_files
         } else return error.NoHandle;
-        var file = self.ecu_dir.openFile(self.io, entry, .{ .mode = .read_only, .allow_directory = false }) catch |e|
-            return ecu_folder.canceledOr(e, error.Unreadable);
-        defer file.close(self.io);
-        try self.inside(file);
-        const data = ecu_folder.readOpen(self.io, self.gpa, file) catch |e| return switch (e) {
-            error.TooLarge => error.TooLarge,
-            error.Unreadable => error.Unreadable,
-            error.OutOfMemory => error.OutOfMemory,
-            error.Canceled => error.Canceled,
-        };
+        const data = try self.readEntry(entry);
         if (data.len == 0) {
             self.gpa.free(data);
             return error.Empty;
@@ -97,12 +88,34 @@ pub const Files = struct {
         return handle;
     }
 
+    /// The bytes of `entry`, the name the lookup found in the Ecu folder, allocated from `gpa`.
+    /// The open does not block (O_NONBLOCK: a FIFO swapped in after the lookup, or a link to
+    /// one, opens at once instead of waiting for a writer) and takes no terminal (O_NOCTTY); a
+    /// link is still followed (D22), and inside() then judges what was opened (sweep M12). The
+    /// open is a plain openat, not an Io call, so a cancel is not delivered to it (it does not
+    /// wait); the stat in inside() is the first cancelation point, as in the SGBD loader.
+    fn readEntry(self: *Files, entry: []const u8) OpenError![]u8 {
+        const fd = std.posix.openat(self.ecu_dir.handle, entry, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true }, 0) catch
+            return error.Unreadable;
+        // O_NONBLOCK stays set, which changes nothing for the regular file that alone is read.
+        var file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        defer file.close(self.io);
+        try self.inside(file);
+        return ecu_folder.readOpen(self.io, self.gpa, file) catch |e| switch (e) {
+            error.TooLarge => error.TooLarge,
+            error.Unreadable => error.Unreadable,
+            error.OutOfMemory => error.OutOfMemory,
+            error.Canceled => error.Canceled,
+        };
+    }
+
     /// Outside unless the open file is a regular file whose real path lies under the Ecu
-    /// folder's: a link inside the folder that points out of it is refused after it is opened,
-    /// on the handle that would be read.
+    /// folder's: a link inside the folder that points out of it, and anything not a regular file
+    /// (a FIFO or a device swapped in after the lookup, as the SGBD loader refuses one), are
+    /// refused after the open, on the handle that would be read.
     fn inside(self: *Files, file: std.Io.File) OpenError!void {
         const st = file.stat(self.io) catch |e| return ecu_folder.canceledOr(e, error.Unreadable);
-        if (st.kind != .file) return error.Unreadable;
+        if (st.kind != .file) return error.Outside;
         var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         var file_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const dir_len = self.ecu_dir.realPath(self.io, &dir_buf) catch |e| return ecu_folder.canceledOr(e, error.Unreadable);
@@ -398,6 +411,44 @@ test "files: a link to a folder, a folder and a missing name open nothing" {
     try testing.expectEqual(0, f.openCount());
 }
 
+test "files: a FIFO swapped in after the lookup, or a link to one, is Outside and its open does not wait for a writer (sweep M12)" {
+    // The lookup (findFile) leaves a FIFO out, so only a swap between it and the open reaches
+    // one: readEntry is that open, called directly. An open that waits for a writer would hang
+    // the test: ecu_folder's watchdog ends the wait after a second, and `waited` fails it.
+    const io = testing.io;
+    const f = try Folder.create();
+    defer f.destroy();
+    const in_fifo = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/pipe.txt", .{f.ecu_path}, 0);
+    defer testing.allocator.free(in_fifo);
+    const beside = try f.tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(beside);
+    const out_fifo = try std.fmt.allocPrintSentinel(testing.allocator, "{s}/pipe", .{beside}, 0);
+    defer testing.allocator.free(out_fifo);
+    try testing.expectEqual(@as(c_int, 0), ecu_folder.mkfifo(in_fifo, 0o600));
+    try testing.expectEqual(@as(c_int, 0), ecu_folder.mkfifo(out_fifo, 0o600));
+    try f.ecu.symLink(io, "pipe.txt", "in.txt", .{});
+    try f.ecu.symLink(io, out_fifo, "out.txt", .{});
+    for ([_]struct { name: []const u8, fifo: [:0]const u8 }{
+        .{ .name = "pipe.txt", .fifo = in_fifo },
+        .{ .name = "in.txt", .fifo = in_fifo },
+        .{ .name = "out.txt", .fifo = out_fifo },
+    }) |c| {
+        errdefer std.debug.print("entry {s}\n", .{c.name});
+        var w: ecu_folder.Watchdog = .{ .path = c.fifo };
+        const thread = try std.Thread.spawn(.{}, ecu_folder.Watchdog.run, .{&w});
+        const got = f.files.readEntry(c.name);
+        w.done.store(true, .release);
+        thread.join();
+        if (got) |data| testing.allocator.free(data) else |_| {}
+        try testing.expect(!w.waited.load(.acquire));
+        try testing.expectError(error.Outside, got);
+    }
+    // The lookup itself never names a FIFO: it is a missing file, as today.
+    try testing.expectError(error.NotFound, f.open("pipe.txt"));
+    try testing.expectError(error.NotFound, f.open("out.txt"));
+    try testing.expectEqual(0, f.openCount());
+}
+
 test "files: two names that differ only by case are Ambiguous (D16)" {
     // A Mac's default volume cannot hold both names: this skips there; Linux runs it
     // (dev/linux-suite.sh fails on a skip).
@@ -413,8 +464,8 @@ test "files: two names that differ only by case are Ambiguous (D16)" {
 
 test "files: a cancel inside the open is handed on as Canceled, never a refusal, and nothing is opened" {
     // Ruling R-fopencancel: a cancel is never an EDIABAS error. A cancel request delivered to
-    // any Io call of the open (the listing, a link's stat, the open, the kind and real-path
-    // checks, the read) comes back as error.Canceled, which fopen hands on so the job ends
+    // any Io call of the open (the listing, a link's stat, the kind and real-path checks, the
+    // read; the open itself is a plain openat) comes back as error.Canceled, which fopen hands on so the job ends
     // cancelled; turned into a refusal it would be BIP-0006 and the cancel lost.
     const io = testing.io;
     const f = try Folder.create();

@@ -556,8 +556,10 @@ public sealed class NativeEdiabasApi : IEdiabasApi, IDisposable
 
     /// libkline's reason decides the error whenever it names one: a gate refusal fails the
     /// job whatever the SGBD made of it (its trap mask can swallow the send error); a connect
-    /// reason replaces EDIABAS's IFH-0018; IFH-0003 with no reason is an echo mismatch, which
-    /// on a K+DCAN cable usually means the switch is not on K-line.
+    /// reason replaces EDIABAS's IFH-0018; IFH-0003 with no reason is an echo mismatch: no valid
+    /// echo came back in time. Its cause is not stated (PR #105): the cable's switch not on K-line,
+    /// the ignition off or the cable not seated can give it, and so can the first read after the
+    /// cable is plugged in, with everything in order.
     internal static (int State, int Code, string Text) MapCableReason(int state, int code, string text, KlineReason reason)
     {
         // A send libkline could not log or record wrote nothing and latched the cable: answered

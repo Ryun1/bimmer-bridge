@@ -25,6 +25,8 @@ pub const Step = enum {
     close,
     hard_link,
     rename,
+    /// unlink(2) of the temp file, once it is in place or the write failed.
+    unlink,
 
     /// The step as a warning names it: the system call's name.
     fn word(step: Step) []const u8 {
@@ -82,6 +84,8 @@ pub const Temp = struct {
     temp_len: usize = 0,
     path_buf: [std.fs.max_path_bytes + 1]u8 = undefined,
     path_len: usize = 0,
+    /// Where a removal that fails is reported (the process's stderr), or nowhere.
+    log: ?*std.Io.Writer = null,
 
     pub fn tempZ(self: *const Temp) [*:0]const u8 {
         return self.temp_buf[0..self.temp_len :0];
@@ -145,10 +149,20 @@ pub const Temp = struct {
         return null;
     }
 
-    /// Removes the temp file; one already linked away, renamed or never made is no error.
+    /// Removes the temp file; one already renamed away or never made is no error. A removal
+    /// that fails leaves a stray `.<stem>-*.tmp` beside the target (harmless: no reader takes
+    /// one) and says so once on `log`, naming it.
     pub fn remove(self: *Temp) void {
         if (self.temp_len == 0) return;
-        _ = c.unlinkat(c.AT.FDCWD, self.tempZ(), 0);
+        const e = while (true) {
+            const e = c.errno(c.unlinkat(c.AT.FDCWD, self.tempZ(), 0));
+            if (e != .INTR) break e;
+        };
+        if (e != .SUCCESS and e != .NOENT) if (self.log) |w| {
+            const failed: Failure = .{ .step = .unlink, .errno = e };
+            w.print("ediabasd: warning: cannot remove the temp file {s} ({f})\n", .{ self.temp_buf[0..self.temp_len], failed }) catch {};
+            w.flush() catch {};
+        };
         self.temp_len = 0;
     }
 };
@@ -338,6 +352,34 @@ pub const test_support = struct {
         }
     };
 };
+
+test "Temp: a removal that fails says so once on the log, naming the file; one already gone says nothing" {
+    const s = try test_support.State.init();
+    defer s.deinit();
+    if (try s.privileged()) return test_support.skipPrivileged("a temp file in a folder of mode 0500");
+    const io = testing.io;
+    var log: std.Io.Writer.Allocating = .init(s.a());
+    var t: Temp = .{ .log = &log.writer };
+    try testing.expectEqual(null, t.create(io, try s.path("d/x.json"), "x", "text"));
+    const temp = try s.a().dupe(u8, std.mem.span(t.tempZ()));
+    try s.chmod("d", 0o500);
+    defer s.chmod("d", 0o700) catch {};
+    t.remove();
+    try testing.expectEqualStrings(try std.fmt.allocPrint(s.a(), "ediabasd: warning: cannot remove the temp file {s} (unlink: EACCES)\n", .{temp}), log.written());
+    // Once: a second remove of the same Temp does nothing.
+    t.remove();
+    try testing.expectEqual(1, std.mem.count(u8, log.written(), "\n"));
+    try s.chmod("d", 0o700);
+    try testing.expectEqualStrings(std.fs.path.basename(temp), try s.listing("d"));
+
+    // A temp renamed away (the rename's own way of putting it in place) is no failure.
+    log.clearRetainingCapacity();
+    var u: Temp = .{ .log = &log.writer };
+    try testing.expectEqual(null, u.create(io, try s.path("d/y.json"), "y", "text"));
+    try testing.expectEqual(E.SUCCESS, system_steps.rename(u.tempZ(), u.pathZ()));
+    u.remove();
+    try testing.expectEqualStrings("", log.written());
+}
 
 test "Temp: 0700 directories, a 0600 temp file, link refuses what is there, rename replaces it" {
     const s = try test_support.State.init();

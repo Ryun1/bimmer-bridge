@@ -1,7 +1,8 @@
 // m2-corpus: M2's recorded sessions paired with the job each ran, written as a coverage job list
 // with one recording per run. Synthetic recordings in libkline's format (kline/src/recording.zig),
 // with the telegrams dev/golden/link-cases.json already uses; no car data.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -140,6 +141,41 @@ describe("build", () => {
     }
   });
 
+  // m3-results section 37, final review C Minor 1: every .jsonl is read, so one that is a folder
+  // or a FIFO (whose read would wait for ever) is refused, exit 2 with its path, nothing written.
+  it.each([
+    ["a folder", (p: string) => mkdirSync(p)],
+    ["a FIFO", (p: string) => void execFileSync("mkfifo", [p])],
+  ])("a .jsonl that is %s is exit 2 with its path, nothing written", (_, make) => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    writeFileSync(join(recordings, "a.jsonl"), file(s1));
+    const bad = join(recordings, "b.jsonl");
+    make(bad);
+    const jobs = join(dir, "jobs.json");
+    writeFileSync(jobs, JSON.stringify([{ ecu: "A", job: "IDENT" }]));
+    const out = join(dir, "out");
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--out", out])).toBe(2);
+    expect(err.join("\n")).toContain(`${bad}: not a regular file`);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  // Round 2 of the review: --jobs is read the same way (a FIFO there would wait for ever too).
+  it.each([
+    ["a folder", (p: string) => mkdirSync(p)],
+    ["a FIFO", (p: string) => void execFileSync("mkfifo", [p])],
+  ])("a --jobs that is %s is exit 2 with its path, nothing written", (_, make) => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    writeFileSync(join(recordings, "a.jsonl"), file(s1));
+    const jobs = join(dir, "jobs.json");
+    make(jobs);
+    const out = join(dir, "out");
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--out", out])).toBe(2);
+    expect(err.join("\n")).toContain(`${jobs}: not a regular file`);
+    expect(existsSync(out)).toBe(false);
+  });
+
   it("dot-files are skipped, an empty file has no session, lines before the first open join the first session; counts per file", () => {
     const recordings = join(dir, "rec");
     mkdirSync(recordings);
@@ -203,5 +239,22 @@ describe("build", () => {
     expect(err[0]).toMatch(/jobs-x\.json.*: the build is incomplete: no job list was written; 0 session files left$/);
     expect(readdirSync(locked)).toEqual(["sessions"]);
     expect(readdirSync(join(locked, "sessions"))).toEqual([]);
+  });
+
+  // m3-results section 37, task 11: a failed build left the OUT/sessions folder it made, empty.
+  it("a failed build removes the sessions folder it made (one that was there stays: the test above)", () => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    writeFileSync(join(recordings, "a.jsonl"), file([...s1, ...s2]));
+    const jobs = join(dir, "jobs.json");
+    writeFileSync(jobs, JSON.stringify([{ ecu: "NVE_65", job: "IDENT" }]));
+    // The job list's name is a link to nothing: not "exists" to the check, and its write fails
+    // after the session files are written.
+    const out = join(dir, "out");
+    mkdirSync(out);
+    symlinkSync(join(dir, "nowhere", "x"), join(out, "jobs-x.json"));
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--repeat", "2", "--out", out])).toBe(1);
+    expect(err[0]).toMatch(/: the build is incomplete: no job list was written; 0 session files left$/);
+    expect(readdirSync(out)).toEqual(["jobs-x.json"]);
   });
 });
