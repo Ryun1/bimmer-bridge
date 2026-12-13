@@ -839,7 +839,7 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
     expect(readLog().filter((x) => x.kind === "req")).toHaveLength(1);
   });
 
-  it("a check that throws still fails the request when latching throws too", async () => {
+  it("a check that throws still fails the request when latching throws too, and does not say the bridge stopped (B11)", async () => {
     const { c } = checking(
       [{ answer: { ok: false, error: { code: "ediabas_error", message: "failed" }, sent } }],
       () => {
@@ -849,11 +849,17 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
         onLatch: () => {
           throw new Error("synthetic latch fault");
         },
+        checkStopped: () => "Synthetic stopped sentence.",
       },
     );
     const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
     expect(e.code).toBe("telegram_check_unavailable");
-    expect(e.message).toContain("(the record cannot be read: the check failed: synthetic)");
+    expect(e.message).toBe(
+      "The engine did not say what it sent for this request (the record cannot be read: the check failed: synthetic), so this Mac could not check it; its result is not shown. " +
+        "This Mac could not record its own latch, so the bridge may not have stopped. Do not send anything more to the car and do not retry: " +
+        "tell the user, who restarts Claude (Cmd+Q) and runs bridge_health before any other read. Do not run anything yourself.",
+    );
+    expect(e.message).not.toContain("Synthetic stopped sentence.");
   });
 
   it("is not asked for a request that runs no job, nor for a job lost before it answered", async () => {

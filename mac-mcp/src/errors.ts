@@ -111,6 +111,19 @@ export function sentRecordUnusable(why: string, stopped: string): BridgeError {
   );
 }
 
+/**
+ * sentRecordUnusable when this Mac's own latch for it failed too: the bridge may not have stopped,
+ * so the text says so and asks for a restart rather than claiming a latch.
+ */
+export function sentRecordUnusableUnlatched(why: string): BridgeError {
+  return new BridgeError(
+    "telegram_check_unavailable",
+    `The engine did not say what it sent for this request (${why}), so this Mac could not check it; its result is not shown. ` +
+      "This Mac could not record its own latch, so the bridge may not have stopped. Do not send anything more to the car and do not retry: " +
+      "tell the user, who restarts Claude (Cmd+Q) and runs bridge_health before any other read. Do not run anything yourself.",
+  );
+}
+
 /** Native, before anything is sent: this Mac's telegram rule did not load, so the second check could not judge a job. Not latched. */
 export function telegramRuleUnavailable(loadError: string): BridgeError {
   return new BridgeError(

@@ -27,7 +27,7 @@ import {
 } from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 import type { MacLatchEvent } from "./macLatch.js";
-import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, sentRecordUnusable } from "./errors.js";
+import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, sentRecordUnusable, sentRecordUnusableUnlatched } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -291,7 +291,8 @@ export class NativeClient implements EdiabasBackend {
   /**
    * checkSent, which must never let an answer through unjudged: a check that throws is a record
    * this Mac cannot use, so it latches (mac, no_record) and fails the request as such. A latch
-   * that throws too still fails the request; the next one then rests on the engine's own latch.
+   * that throws too still fails the request, with a text that does not claim the bridge stopped;
+   * the next one then rests on the engine's own latch.
    */
   private checkSentOrLatch(a: Parameters<NonNullable<NativeClientOptions["checkSent"]>>[0]): BridgeError | null {
     try {
@@ -299,12 +300,14 @@ export class NativeClient implements EdiabasBackend {
     } catch (err) {
       const detail = cleanText(err instanceof Error ? err.message : String(err), 200) || "no detail";
       this.opts.log(`ediabasd: the Mac's check of what it sent threw (${detail}); latching`);
+      const why = `the record cannot be read: the check failed: ${detail}`;
       try {
         this.opts.onLatch?.({ what: "mac", reason: "no_record", ecu: a.ecu, job: a.job });
       } catch (latchErr) {
         this.opts.log(`ediabasd: the latch after that failed too (${cleanText(latchErr instanceof Error ? latchErr.message : String(latchErr), 200)})`);
+        return sentRecordUnusableUnlatched(why);
       }
-      return sentRecordUnusable(`the record cannot be read: the check failed: ${detail}`, this.opts.checkStopped?.() ?? "The bridge has stopped.");
+      return sentRecordUnusable(why, this.opts.checkStopped?.() ?? "The bridge has stopped.");
     }
   }
 
