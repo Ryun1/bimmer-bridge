@@ -27,7 +27,7 @@ import {
 } from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 import type { MacLatchEvent } from "./macLatch.js";
-import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, sentRecordUnusable } from "./errors.js";
+import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, sentRecordUnusable, sentRecordUnusableUnlatched } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -207,12 +207,17 @@ interface Child {
   inFlight: { ecu: string | null; job: string | null } | null;
 }
 
+/** Why a request after close() gets no engine. */
+const CLOSED = "the MCP server is shutting down";
+
 export class NativeClient implements EdiabasBackend {
   private readonly opts: NativeClientOptions;
   private readonly spawnFn: SpawnFn;
   private readonly requestTimeoutMs: number;
   private readonly queueWaitMs: number;
   private child: Child | null = null;
+  /** close() has run: no child is started after it. */
+  private closed = false;
   private nextId = 1;
   /** Settles when the last queued request has finished. */
   private tail: Promise<void> = Promise.resolve();
@@ -276,8 +281,9 @@ export class NativeClient implements EdiabasBackend {
     };
   }
 
-  /** Stops the child, if any. A later request starts a new one. */
+  /** Stops the child, if any, for good: a later request, or one still waiting for its child to start, starts none. */
   close(): void {
+    this.closed = true;
     const c = this.child;
     this.child = null;
     if (c) {
@@ -291,7 +297,8 @@ export class NativeClient implements EdiabasBackend {
   /**
    * checkSent, which must never let an answer through unjudged: a check that throws is a record
    * this Mac cannot use, so it latches (mac, no_record) and fails the request as such. A latch
-   * that throws too still fails the request; the next one then rests on the engine's own latch.
+   * that throws too still fails the request, with a text that does not claim the bridge stopped;
+   * the next one then rests on the engine's own latch.
    */
   private checkSentOrLatch(a: Parameters<NonNullable<NativeClientOptions["checkSent"]>>[0]): BridgeError | null {
     try {
@@ -299,12 +306,14 @@ export class NativeClient implements EdiabasBackend {
     } catch (err) {
       const detail = cleanText(err instanceof Error ? err.message : String(err), 200) || "no detail";
       this.opts.log(`ediabasd: the Mac's check of what it sent threw (${detail}); latching`);
+      const why = `the record cannot be read: the check failed: ${detail}`;
       try {
         this.opts.onLatch?.({ what: "mac", reason: "no_record", ecu: a.ecu, job: a.job });
       } catch (latchErr) {
         this.opts.log(`ediabasd: the latch after that failed too (${cleanText(latchErr instanceof Error ? latchErr.message : String(latchErr), 200)})`);
+        return sentRecordUnusableUnlatched(why);
       }
-      return sentRecordUnusable(`the record cannot be read: the check failed: ${detail}`, this.opts.checkStopped?.() ?? "The bridge has stopped.");
+      return sentRecordUnusable(why, this.opts.checkStopped?.() ?? "The bridge has stopped.");
     }
   }
 
@@ -411,6 +420,7 @@ export class NativeClient implements EdiabasBackend {
   private ensureChild(): Promise<Child> {
     if (this.opts.configError !== undefined) return Promise.reject(configError(this.opts.configError));
     if (this.child) return Promise.resolve(this.child);
+    if (this.closed) return Promise.reject(engineUnavailable(this.opts.binary, CLOSED));
     const refused = this.opts.verifyBinary?.() ?? null;
     if (refused !== null) return Promise.reject(enginePinMismatch(refused));
     const binary = this.opts.binary;
@@ -465,6 +475,12 @@ export class NativeClient implements EdiabasBackend {
 
     return new Promise<Child>((resolve, reject) => {
       proc.once("spawn", () => {
+        // close() ran while it was starting: it never takes a request.
+        if (this.closed) {
+          proc.kill("SIGKILL");
+          reject(engineUnavailable(binary, CLOSED));
+          return;
+        }
         this.child = child;
         resolve(child);
       });

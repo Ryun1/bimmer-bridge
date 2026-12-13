@@ -3,6 +3,7 @@ import { BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { cleanName, jobStatusText, localTime } from "./formatCommon.js";
 import type { ExpectedModule } from "./faTrc.js";
 import { findKey, isNoAnswerError } from "./formatEdiabas.js";
+import { ENGINE_BREAK_GRACE_MS, ENGINE_ENDE_GRACE_MS } from "./nativeClient.js";
 import type { Verdict } from "./preflight.js";
 import type { Outcome, SweepState } from "./sweepState.js";
 
@@ -53,7 +54,10 @@ export interface CarLoopOptions {
   budgetSeconds: number;
   /** When the handler started (ms); the budget runs from here. */
   startedAt: number;
-  /** Each request is counted at this worst case against the budget and the car-session limit. */
+  /**
+   * Each request is counted at this worst case against the budget; against the car-session limit
+   * at this plus the engine's break and ENDE graces, the longest the request can keep the car busy.
+   */
   jobTimeoutSeconds: number;
   /** No request is sent that would take the car session past this. */
   sessionLimitMs: number;
@@ -88,7 +92,15 @@ export interface CarLoop {
   errorStop(e: BridgeError, req: Request): Stop | null;
 }
 
-/** After one of these, the sweep stops for good: it must be restarted once the cause is dealt with. */
+/**
+ * After one of these, the sweep stops for good: it must be restarted once the cause is dealt with.
+ * The engine's internal_error is left out on purpose: every job or jobs answer, an engine error
+ * included, passes this Mac's check of what the engine sent first (nativeClient.ts
+ * checkSentOrLatch), so an engine that failed mid-job without a whole record of what it sent
+ * becomes telegram_check_unavailable, final and latched. An internal_error that gets past it came
+ * with a whole record whose every frame this Mac's rule allows; its text tells Claude not to
+ * repeat the job unless the user asks.
+ */
 export const FINAL_CODES: ReadonlySet<string> = new Set([
   "telegram_not_allowed",
   "telegram_check_unavailable",
@@ -160,6 +172,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const notStarted = `The ${w.noun} did not start`;
   const budgetMs = o.budgetSeconds * 1000;
   const jobMs = o.jobTimeoutSeconds * 1000;
+  const sessionJobMs = jobMs + ENGINE_BREAK_GRACE_MS + ENGINE_ENDE_GRACE_MS;
   const lines: string[] = [];
   const reads: JobResult[] = [];
 
@@ -167,7 +180,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     const t = deps.now();
     const s = deps.sessionStartedAt();
     if (s === null) return { reason: "no car session (no read from the car in the last 5 min)", final: false, advice: `run ediabas_vehicle_status, then ${callAgain(w)}`, label: "no car session" };
-    if (t - s + jobMs > o.sessionLimitMs) return { reason: `car session at ${o.sessionLimitMs / 60_000} min`, final: false, advice: IGNITION_OFF, label: "car session limit" };
+    if (t - s + sessionJobMs > o.sessionLimitMs) return { reason: `car session at ${o.sessionLimitMs / 60_000} min`, final: false, advice: IGNITION_OFF, label: "car session limit" };
     if (t - o.startedAt + jobMs > budgetMs) return { reason: "time budget", final: false, advice: callAgain(w), label: "budget" };
     return null;
   };

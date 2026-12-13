@@ -152,7 +152,9 @@ afterAll(() => {
 /**
  * A server on `parts`. The data folder, its sessions store and its captures folder are always
  * there, as createAppServer always gives them (config always names a data folder): a fresh
- * temporary one unless the test passes its own.
+ * temporary one unless the test passes its own; the captures folder and sessions store are that
+ * folder's. `parts` is spread last, so every field it gives (nativeHealth, capturesDir,
+ * snapshots, the log, …) replaces the default here.
  */
 async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas">) {
   const dataDir = parts.dataDir ?? mkdtempSync(join(tmpdir(), "native-tools-data-"));
@@ -354,6 +356,18 @@ describe("native preflight", () => {
     expect(backend.jobs).toEqual([]);
   });
 
+  it.each([["absent", undefined], ["null", null], ["empty", ""]])("an engine that reports no policy hash (%s) refuses every ediabas_* tool with policy_mismatch and sends nothing (B14)", async (_what, sha) => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ policySha256: sha }) });
+    const want =
+      `[policy_mismatch] The engine (ediabasd-zig ${SERVER_VERSION}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac ` +
+      "(an engine whose built-in policy did not load reports none). Nothing was sent. " +
+      "Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); do not retry.";
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toBe(want);
+    expect((await call("ediabas_list_ecus")).text).toBe(want);
+    expect(backend.jobs).toEqual([]);
+  });
+
   describe("a car tool needs the engine's state folder to come from its config", () => {
     const fromEnvironment = (cable: Partial<NativeHealth["cable"]> = {}) =>
       nativeHealth({ stateDir: "/Users/test/.local/state/bimmer-bridge", stateDirFrom: "environment" }, cable);
@@ -383,7 +397,7 @@ describe("native preflight", () => {
       expect(r.isError).toBe(true);
       expect(r.text).toBe(
         `[config_error] This engine (ediabasd-zig ${SERVER_VERSION}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; " +
+          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; " +
           'docs/development.md, "The native backend"), then add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json and restart Claude.',
       );
       expect(r.text).not.toContain("comes from the environment");
@@ -1025,6 +1039,15 @@ describe("the session store is always there", () => {
     const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
     const r = await call("ediabas_trend");
     expect(r.isError).toBeFalsy();
+    // The empty table: no stored read, no hand row, then the notes and the column sources.
+    expect(
+      r.text.startsWith(
+        "Trend: 0 stored reads and 0 hand-kept rows, oldest first. \u2013 = not read.\n\n" +
+          "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | IBS V | Resting V | Wake rows new | Notes |\n" +
+          "|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
+          "Notes: session notes are not stored yet (N2)\n\nSources:\n",
+      ),
+    ).toBe(true);
     expect(r.text).not.toMatch(/stores no car sessions/);
     expect(backend.jobs).toEqual([]);
     expect(backend.batches).toEqual([]);
@@ -2433,13 +2456,13 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
   const CLEAR = { concept: 271, hex: "83 12 F1 14 FF FF", status: "sent" };
   const record = (...frames: unknown[]) => ({ live: true, complete: true, frames });
 
-  async function stubApp(health: Partial<NativeHealth> = {}) {
+  async function stubApp(health: Partial<NativeHealth> = {}, log: (m: string) => void = () => {}) {
     const engine = startStubEngine({}, health, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
     const { config } = loadConfig({ EDIABAS_BACKEND: "native", EDIABAS_AUDIT_LOG: join(dir, "audit.log"), EDIABASD_PATH: "/fake/ediabasd" }, dir);
     const server = createAppServer(
       { ...config, ediabasdConfig: "/m2/e.json" },
       {
-        log: () => {},
+        log,
         spawnEdiabasd: engine.spawn,
       },
     );
@@ -2568,6 +2591,57 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     const b = await stubApp();
     b.engine.setResponders({ "POST /ediabas/job": jobWith(record({ ...ALLOWED_FRAME, hex: "82 12 G1" })) });
     expect((await b.call("ediabas_job", IDENT)).text).toBe(unavailable("the record cannot be read: frame 0 is not spaced hex bytes"));
+  });
+
+  describe.skipIf(process.getuid?.() === 0)("an unreadable record whose latch cannot be written (B12)", () => {
+    const UNREADABLE = "the record cannot be read: frame 0 is not spaced hex bytes";
+    /** The stub's job answers with an unreadable record, after making the latch folder read-only. */
+    const unwritable = (a: { engine: StubEngine }) =>
+      a.engine.setResponders({
+        "POST /ediabas/job": () => {
+          chmodSync(a.engine.stateDir, 0o500);
+          return jobWith(record({ ...ALLOWED_FRAME, hex: "82 12 G1" }))();
+        },
+      });
+    const memoryLatch = (a: { engine: StubEngine }) => `The bridge has stopped. The Mac could not write the latch to ${a.engine.latchPath} (EACCES)`;
+    const TAIL = "Do not retry. Tell the user; only they can clear it. Do not run it yourself.";
+
+    it("the text says the bridge stopped and the Mac holds the latch in memory, and the next job is refused unsent", async () => {
+      const a = await stubApp();
+      unwritable(a);
+      try {
+        const r = await a.call("ediabas_job", IDENT);
+        expect(r.text.startsWith(`[telegram_check_unavailable] The engine did not say what it sent for this request (${UNREADABLE}), so this Mac could not check it; its result is not shown. ${memoryLatch(a)}`)).toBe(true);
+        expect(r.text.endsWith(TAIL)).toBe(true);
+        expect(r.text).not.toContain("unlatch");
+        expect(r.text).not.toContain("1234567");
+      } finally {
+        chmodSync(a.engine.stateDir, 0o700);
+      }
+      a.engine.setResponders({});
+      expect((await a.call("ediabas_job", IDENT)).text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: /);
+      expect(a.jobsSent()).toBe(1);
+    });
+
+    it("a check that throws on the way (here its log of the memory latch) gets checkStopped's sentence through the server's wiring", async () => {
+      const a = await stubApp({}, (m) => {
+        if (m.startsWith("latched the bridge in memory only")) throw new Error("synthetic log fault");
+      });
+      unwritable(a);
+      try {
+        const r = await a.call("ediabas_job", IDENT);
+        expect(
+          r.text.startsWith(
+            "[telegram_check_unavailable] The engine did not say what it sent for this request (the record cannot be read: the check failed: synthetic log fault), " +
+              `so this Mac could not check it; its result is not shown. ${memoryLatch(a)}`,
+          ),
+        ).toBe(true);
+        expect(r.text.endsWith(TAIL)).toBe(true);
+      } finally {
+        chmodSync(a.engine.stateDir, 0o700);
+      }
+      expect(a.jobsSent()).toBe(1);
+    });
   });
 
   it("(4) a jobs batch whose third item's frame is refused fails as a whole: no item's result is shown", async () => {

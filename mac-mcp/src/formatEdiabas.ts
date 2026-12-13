@@ -600,7 +600,7 @@ export function formatDescribeList(d: DescribeList, filter: string | undefined, 
   return out.join("\n");
 }
 
-/** Why some descriptions were not read, when the agent says it stopped early. */
+/** Why some descriptions were not read, when the engine says it stopped early. */
 function cutOffText(d: DescribeList): string | null {
   const reason = d.commentsCutOff;
   if (!reason) return null;
@@ -609,8 +609,8 @@ function cutOffText(d: DescribeList): string | null {
   switch (reason) {
     case "time_limit":
       return (
-        `(${what}: the agent's time limit ran out. With no module answering, each description read waits out the SGBD's start-up. ` +
-        "Asking again goes on from where it stopped: the agent keeps what it read.)"
+        `(${what}: the engine's time limit ran out. With no module answering, each description read waits out the SGBD's start-up. ` +
+        "Asking again goes on from where it stopped: the engine keeps what it read.)"
       );
     case "tool_started":
       return `(${what}: a BMW tool started in the VM during the request.)`;

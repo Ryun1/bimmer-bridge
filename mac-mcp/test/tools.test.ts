@@ -587,10 +587,13 @@ describe("approval changes", () => {
     expect(r.text).toMatch(/^\[approvals changed\] [^\n]+\n\nNVE_65 IDENT: job status OKAY[\s\S]*\n\nCar session: [^\n]+$/);
   });
 
-  it("runs the job when the agent reports no policy hash, or the same one", async () => {
+  it("refuses the job when the engine reports no policy hash (B14), and runs it with the same one", async () => {
     override("GET /health", () => ({ status: 200, body: phase2Health({ policySha256: null }) }));
     const { call } = await connect();
-    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    const refused = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/^\[policy_mismatch\] The engine \(ediabasd-zig \S+\) reports no job policy hash/);
+    expect(agent.requests.filter((q) => q.path === "/ediabas/job")).toHaveLength(0);
     const same = PolicyGuard.load().sha256!;
     override("GET /health", () => ({ status: 200, body: phase2Health({ policySha256: same }) }));
     expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
@@ -707,7 +710,8 @@ describe("ediabas_job", () => {
     const r = await call("ediabas_job", { ecu, job, args });
     expect(r.isError).toBe(true);
     expect(r.text).toContain(`rule ${rule}`);
-    expect(r.text).toMatch(/Nothing was sent to the VM/);
+    expect(r.text).toMatch(/\)\. Nothing was sent\. The bridge is read-only;/);
+    expect(r.text).not.toMatch(/VM/);
     expect(r.text).toMatch(/do not look for another job, ECU or tool/);
     expect(agent.requests).toHaveLength(0);
     const line = (await auditLines())[0]!;
@@ -951,7 +955,10 @@ describe("timeoutSeconds and namesOnly", () => {
       const { call } = await connect();
       const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(3);
-      expect(r.text.split("\n")[1]).toMatch(/^\(1 job not screened: the agent's time limit ran out\. .*Asking again goes on/);
+      expect(r.text.split("\n")[1]).toBe(
+        "(1 job not screened: the engine's time limit ran out. With no module answering, each description read waits out the SGBD's start-up. " +
+          "Asking again goes on from where it stopped: the engine keeps what it read.)",
+      );
     });
 
     it("stops as soon as a repeat reads nothing new", async () => {
@@ -1263,7 +1270,8 @@ describe("ediabas_jobs", () => {
     const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "NVE_65", job: "FS_LOESCHEN" }] });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^\[job_not_allowed\] Refused by the job policy: NVE_65 FS_LOESCHEN/);
-    expect(r.text).toMatch(/Nothing was sent to the VM/);
+    expect(r.text).toMatch(/\)\. Nothing was sent\. The bridge is read-only;/);
+    expect(r.text).not.toMatch(/VM/);
     expect(agent.requests).toHaveLength(0);
     expect((await auditLines())[0]).toMatch(/\tjob_not_allowed\t\d+\tecu=NVE_65,NVE_65\tjob=IDENT,FS_LOESCHEN\trule=deny\.substring:LOESCH$/);
   });

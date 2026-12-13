@@ -98,7 +98,9 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[telegram_check_unavailable]` on native, "The engine did not say what it sent"**: the
   engine's answer had no usable record of what it sent, so this Mac could not check it. Its
   result is not shown and the bridge is latched as for `[telegram_not_allowed]` (a job that went
-  stuck ends this way too). Tell the user; only they can clear it. **"This Mac's own telegram
+  stuck ends this way too). Tell the user; only they can clear it. If it says **"This Mac failed
+  part-way while recording its own latch"**, the latch may or may not be set: send nothing more to
+  the car until bridge_health shows a latch or the user has restarted Claude. **"This Mac's own telegram
   rule … did not load"**: nothing was sent and nothing is latched; the user puts back
   `policy/telegrams.json` in the Mac server's checkout and restarts Claude.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
@@ -112,8 +114,8 @@ never look for another tool, job or route (and never computer use on the VM wind
 
 - **`[policy_mismatch]`.** Nothing was sent. Tell the user the agent or the Mac server is out
   of date: they run the Update line and restart Claude. On native there is no agent: the engine
-  carries another policy file, and the user runs `dev/update-mac.sh` (it rebuilds `ediabasd`) and
-  restarts Claude (Cmd+Q). Then stop; do not look for another way.
+  carries another policy file, or reports none, and the user runs `dev/update-mac.sh` (it rebuilds
+  `ediabasd`) and restarts Claude (Cmd+Q). Then stop; do not look for another way.
 - **`[job_not_allowed]`.** If the user believes a job is a pure read that should be allowed, that is
   a change to the policy files in the repo, made deliberately with its test cases, never
   mid-session. Since 0.14.0 a `deny.ecuJob` refusal ends with the reason (`sends $31 2A …`,
@@ -216,6 +218,11 @@ never look for another tool, job or route (and never computer use on the VM wind
   native); repeat the job only if the user asks. On native, when the message ends "This Mac has
   latched the bridge", every job is now refused until the user clears it: tell them, and stop
   sending jobs; never run the unlatch command yourself.
+- **`[internal_error]` on a job run, "The native engine (ediabasd) failed while handling this
+  request"**: the engine failed inside the request, so the job may have run on the car; it was
+  not sent again. Tell the user, call `bridge_health` to see the engine and cable, and repeat the
+  job only if the user asks. Any other `[internal_error]` is a fault in the bridge itself: tell the
+  user; do not retry in a loop.
 - **`[ediabas_error]` on a job run, with a hint about the job name.** A job the SGBD lacks
   also gives `ediabas_error`; the agent does not check. If the name may be wrong, check it with
   `ediabas_describe` (`[job_not_found]` comes from describe only); never try variations of the name.

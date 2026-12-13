@@ -11,7 +11,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion } from "./versions.js";
-import { BridgeError, cleanText, configError, enginePolicyMismatch, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
+import { BridgeError, cleanText, configError, enginePolicyMismatch, engineWithoutPolicy, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -255,7 +255,7 @@ function engineBeforeStateDir(engine: string, version: string, stateDir: string 
   const line = stateDir !== null ? `"stateDir": "${stateDir}"` : `"stateDir" (an absolute folder for its latch)`;
   return (
     `This engine (${engine} ${version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; ` +
+    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; ` +
     `docs/development.md, "The native backend"), then add ${line} to ${config} and restart Claude.`
   );
 }
@@ -453,10 +453,12 @@ export function buildServer(parts: ServerParts): McpServer {
    */
   async function preflight({ sendsJobs = false }: { sendsJobs?: boolean } = {}): Promise<{ notice: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
-    // Compared whole, not by version: two files with the same version can still differ.
+    // Compared whole, not by version: two files with the same version can still differ. An engine
+    // that reports no hash cannot be compared, so it is refused too.
     const macSha = policy.sha256;
     const h = await nativeHealth();
-    if (h.policySha256 && macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
+    if (!h.policySha256) throw engineWithoutPolicy(h.engine, h.version);
+    if (macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
     const macTelegrams = parts.telegramsSha256 ?? null;
     if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
     // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.

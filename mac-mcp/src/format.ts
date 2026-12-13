@@ -193,7 +193,11 @@ export function formatBridgeHealth(
   }
   lines.push(`Job policy: engine ${engineV === null ? "does not report one" : `version ${engineV}`}${sha(engineSha)}; Mac ${macText}.`);
   if (macPolicyRevision !== null) lines.push(`Policy revision: ${clean(macPolicyRevision)}`);
-  if (engineSha !== null && macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
+  if (engineSha === null) {
+    lines.push(
+      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+    );
+  } else if (macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
     lines.push(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), or restart Claude.`,
     );
