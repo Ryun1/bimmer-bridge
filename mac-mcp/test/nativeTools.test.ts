@@ -152,7 +152,9 @@ afterAll(() => {
 /**
  * A server on `parts`. The data folder, its sessions store and its captures folder are always
  * there, as createAppServer always gives them (config always names a data folder): a fresh
- * temporary one unless the test passes its own.
+ * temporary one unless the test passes its own; the captures folder and sessions store are that
+ * folder's. `parts` is spread last, so every field it gives (nativeHealth, capturesDir,
+ * snapshots, the log, …) replaces the default here.
  */
 async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas">) {
   const dataDir = parts.dataDir ?? mkdtempSync(join(tmpdir(), "native-tools-data-"));
@@ -1037,6 +1039,15 @@ describe("the session store is always there", () => {
     const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
     const r = await call("ediabas_trend");
     expect(r.isError).toBeFalsy();
+    // The empty table: no stored read, no hand row, then the notes and the column sources.
+    expect(
+      r.text.startsWith(
+        "Trend: 0 stored reads and 0 hand-kept rows, oldest first. \u2013 = not read.\n\n" +
+          "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | IBS V | Resting V | Wake rows new | Notes |\n" +
+          "|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
+          "Notes: session notes are not stored yet (N2)\n\nSources:\n",
+      ),
+    ).toBe(true);
     expect(r.text).not.toMatch(/stores no car sessions/);
     expect(backend.jobs).toEqual([]);
     expect(backend.batches).toEqual([]);
