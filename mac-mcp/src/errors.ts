@@ -245,7 +245,7 @@ function describeEngineError(code: string, message: string | undefined, details:
       // libkline could not log or record a send, so it did not write it: a refusal of its own, latched as the gate's
       // (macLatch.ts refusedCause). Both engines' first answer carries it only at the end of errorText, after code 9005
       // (ediabasd engine_runner.zig end(), error_map.zig failure; ediabasd-net NativeEdiabasApi.WithReason).
-      if (detailString(details, "errorText")?.trimEnd().endsWith("(libkline: not_recorded)") === true) {
+      if (detailString(details, "errorText")?.trimEnd().endsWith(ENGINE_NOT_RECORDED_SUFFIX) === true) {
         return (
           "The cable layer could not record a send, so it refused it (not_recorded). Nothing more was sent, and the bridge has stopped: " +
           'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
@@ -305,6 +305,14 @@ export function engineItemErrorText(code: string | undefined, message: string | 
 }
 
 /** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
+/**
+ * The end of both engines' errorText for a send libkline could not record: the Zig engine's
+ * request-end literal and its withReason over kline's Reason tag (ediabasd engine_runner.zig),
+ * the reference's WithReason and Snake (engine/ediabasd-net/NativeEdiabasApi.cs).
+ * dev/test/not-recorded-tie.test.ts reads those sources and fails if either words it otherwise.
+ */
+export const ENGINE_NOT_RECORDED_SUFFIX = "(libkline: not_recorded)";
+
 /**
  * The refusal of a job line once the MCP client has cancelled the call: `sentBefore` when an
  * earlier request of the same call was written (its answer stands), else nothing was sent.
