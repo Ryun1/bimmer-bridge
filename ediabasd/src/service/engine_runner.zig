@@ -592,7 +592,9 @@ pub const EngineRunner = struct {
     /// the policy to it).
     fn screenedFor(self: *EngineRunner, ecu: []const u8) ?[]const u8 {
         var key_buf: [ecu_folder.max_name_len]u8 = undefined;
-        comptime std.debug.assert(key_buf.len >= ecu_folder.max_name_len);
+        // The SGBD lookup refuses a name one byte longer than the buffer: if its cap and the
+        // buffer ever disagree, this fails to compile.
+        comptime std.debug.assert(!ecu_folder.plainName("A" ** (key_buf.len + 1)));
         if (ecu.len > key_buf.len) return null;
         return self.screened.get(std.ascii.upperString(&key_buf, ecu));
     }

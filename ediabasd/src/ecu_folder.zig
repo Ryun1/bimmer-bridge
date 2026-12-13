@@ -349,7 +349,7 @@ pub const max_name_len = 64;
 /// `-`. The hyphen is in because EdiabasLib opens such a file (a group's variant `a-x` is
 /// `a-x.prg`, EdiabasNet.cs ResolveSgbdFile :5378 and OpenSgbdFs :3932) and it is no path
 /// syntax; a separator, a dot, a space and NUL stay out.
-fn plainName(name: []const u8) bool {
+pub fn plainName(name: []const u8) bool {
     return plainChars(name, "-");
 }
 
