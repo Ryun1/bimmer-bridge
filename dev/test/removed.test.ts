@@ -8,11 +8,36 @@ import { describe, expect, it } from "vitest";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
-export const REMOVED_PATHS: string[] = [];
+export const REMOVED_PATHS: string[] = [
+  // Task 4: the MCP server's VM backend (bimmer-vm-watch has its own copies).
+  "mac-mcp/src/agentClient.ts",
+  "mac-mcp/src/token.ts",
+  "mac-mcp/src/vmAddress.ts",
+  "mac-mcp/test/agentClient.test.ts",
+  "mac-mcp/test/token.test.ts",
+  "mac-mcp/test/vmAddress.parse.test.ts",
+  "mac-mcp/test/fixtures.ts",
+  "mac-mcp/test/stubAgent.ts",
+  "mac-mcp/test/vmTools.test.ts",
+  "dev/test/mcp-session.test.ts",
+];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
-export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [];
+export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
+  // Task 4.
+  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/"] },
+  ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/"] })),
+  // config.ts reads EDIABAS_AGENT_URL only to refuse it (R10); EDIABAS_BACKEND it reads to refuse vm.
+  { word: "EDIABAS_AGENT_URL", why: "the VM agent's address (task 4)", under: ["mac-mcp/src/"], allowedIn: ["mac-mcp/src/config.ts"] },
+  ...["EDIABAS_AGENT_PORT", "EDIABAS_AGENT_TOKEN", "EDIABAS_VM_NAME", "EDIABAS_VM_MAC"].map((word) => ({ word, why: "a VM setting the bridge no longer reads (task 4)", under: ["mac-mcp/src/"] })),
+  // The agent's policy mismatch; the engine's (enginePolicyMismatch, code policy_mismatch) stays.
+  { word: "policyMismatch", why: "the agent's policy mismatch (task 4)", under: ["mac-mcp/src/"] },
+  ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
+];
 // History and plans keep their wording; so does the changelog a skill carries.
 const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
+// Until task 12 rewrites the docs and the skills, they still name what tasks 4 to 7 removed, so the
+// word scan leaves out every Markdown file and everything under skills/. Task 12 deletes this list.
+const DOCS_UNTIL_TASK_12 = { suffix: ".md", folders: ["skills/"] };
 
 let trackedFiles: string[] | undefined;
 /** `git ls-files`, run once. */
@@ -79,11 +104,15 @@ export function pathLeft(p: string, files: string[]): string[] {
   return files.filter((f) => within(f, entry));
 }
 
-/** The files of `files` that are scanned for `w`: under `w.under`, not under NOT_SCANNED, not in `w.allowedIn`. */
+/**
+ * The files of `files` that are scanned for `w`: under `w.under`, not under NOT_SCANNED, not a
+ * Markdown file or under skills/ (DOCS_UNTIL_TASK_12), not in `w.allowedIn`.
+ */
 export function scannedFor(w: RemovedWord, files: string[]): string[] {
   return files
     .filter((f) => w.under === undefined || w.under.some((u) => within(f, u)))
     .filter((f) => !NOT_SCANNED.some((n) => within(f, n)))
+    .filter((f) => !f.endsWith(DOCS_UNTIL_TASK_12.suffix) && !DOCS_UNTIL_TASK_12.folders.some((d) => within(f, d)))
     .filter((f) => !(w.allowedIn ?? []).some((a) => within(f, a)));
 }
 
@@ -112,6 +141,11 @@ describe("the tombstone's helpers, on synthetic input", () => {
     expect(pathLeft("dev/fixtures/", files)).toEqual(["dev/fixtures/a.json"]);
     expect(pathLeft("dev/fixtures", files)).toEqual(["dev/fixtures/a.json"]);
     expect(pathLeft("dev/fixtures/a.json", files)).toEqual(["dev/fixtures/a.json"]);
+  });
+  it("leaves out every Markdown file and skills/ until task 12, and only those", () => {
+    const w = { word: "x", why: "t" };
+    const files = ["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.yaml", "skills-old/a.ts", "mac-mcp/src/a.ts", "docs/md.ts"];
+    expect(scannedFor(w, files)).toEqual(["skills-old/a.ts", "mac-mcp/src/a.ts", "docs/md.ts"]);
   });
   it("allows a whole folder named in allowedIn, and only that folder", () => {
     const w = { word: "x", why: "t", allowedIn: ["vm-agent/", "dev/serve.py"] };
