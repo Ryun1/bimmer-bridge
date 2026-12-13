@@ -437,6 +437,27 @@ describe("the native stamp and createPreflight on native", () => {
   });
 });
 
+describe("a relative ecuPath", () => {
+  it("logs once per stamp, naming the fix, not on every check; no verdict is kept", async () => {
+    let reads = 0;
+    const client = {
+      describeFileJob: async (q: { ecu: string; job: string }) => {
+        reads++;
+        return { ecu: q.ecu, job: q.job, variant: q.ecu, file: "CAS.prg", source: "file", results: [], code: Buffer.from([...send(READ_IDENT), ...filler]).toString("base64") } as unknown as DescribeFileJob;
+      },
+    };
+    const logs: string[] = [];
+    const health = nativeHealthStamp({ engine: "ediabasd-zig", version: "0.15.0", ecuPath: "Ecu" }, "ab".repeat(32));
+    const { preflight: p } = createPreflight({ client, snapshots: undefined, rule, dataDir: undefined, health, log: (m) => logs.push(m) });
+    expect((await p.check("CAS", "STATUS_X")).verdict).toBe("clear");
+    expect((await p.check("CAS", "STATUS_Y")).verdict).toBe("clear");
+    expect(reads).toBe(2);
+    expect(logs).toEqual([
+      "pre-flight: the engine's ecuPath (Ecu) is not an absolute path, so this Mac cannot read its SGBD files and keeps no pre-flight verdict: each job's code is read again before every send. Make ecuPath absolute in the engine's config.",
+    ]);
+  });
+});
+
 describe("wouldLatchError", () => {
   it("names every item and says nothing was sent", () => {
     const e = wouldLatchError([

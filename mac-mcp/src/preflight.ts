@@ -5,7 +5,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { ANALYSER_VERSION, analyseJob, type SentTelegram } from "./sgbdCode.js";
@@ -54,6 +54,11 @@ export interface PreflightDeps {
    * file still has it. Absent on the VM, whose files the Mac cannot see.
    */
   fingerprint?: ((file: string) => string | null) | undefined;
+  /**
+   * Native: why no SGBD file can be read on this Mac at all (the engine's Ecu folder is not an
+   * absolute path); logged once, on the first verdict not kept, in place of the per-file line.
+   */
+  folderNote?: string | undefined;
   log: (m: string) => void;
 }
 
@@ -225,6 +230,8 @@ const keyOf = (ecu: string, job: string) => `${ecu}:${job}`.toUpperCase();
 export class Preflight {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly misses = new Map<string, { variant: string | null; verdict: PreflightVerdict }>();
+  /** `folderNote` has been logged (once per Preflight, so once per stamp). */
+  private folderNoted = false;
 
   private readonly deps: PreflightDeps;
 
@@ -276,7 +283,9 @@ export class Preflight {
       // Native: kept only with the hash of the file it was judged from (a group's: its variant's .prg).
       const sha256 = described.file === undefined ? null : this.deps.fingerprint(described.file);
       if (sha256 === null) {
-        this.deps.log(`pre-flight: ${cleanText(described.file ?? "the SGBD file", 80)} could not be read on this Mac; the verdict on ${cleanText(ecu, 80)} ${cleanText(job, 80)} is not kept.`);
+        if (this.deps.folderNote === undefined) this.deps.log(`pre-flight: ${cleanText(described.file ?? "the SGBD file", 80)} could not be read on this Mac; the verdict on ${cleanText(ecu, 80)} ${cleanText(job, 80)} is not kept.`);
+        else if (!this.folderNoted) this.deps.log(this.deps.folderNote);
+        this.folderNoted = true;
         return verdict;
       }
       entry.file = described.file;
@@ -537,6 +546,9 @@ export function createPreflight(o: {
     stamp,
     log: o.log,
     ...(folder === undefined ? {} : { fingerprint: (file: string) => sgbdFileSha256(folder, file) }),
+    ...(folder === undefined || isAbsolute(folder)
+      ? {}
+      : { folderNote: `pre-flight: the engine's ecuPath (${cleanText(folder, 200)}) is not an absolute path, so this Mac cannot read its SGBD files and keeps no pre-flight verdict: each job's code is read again before every send. Make ecuPath absolute in the engine's config.` }),
   });
   return { preflight, stamp };
 }
