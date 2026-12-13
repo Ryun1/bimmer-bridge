@@ -587,10 +587,13 @@ describe("approval changes", () => {
     expect(r.text).toMatch(/^\[approvals changed\] [^\n]+\n\nNVE_65 IDENT: job status OKAY[\s\S]*\n\nCar session: [^\n]+$/);
   });
 
-  it("runs the job when the agent reports no policy hash, or the same one", async () => {
+  it("refuses the job when the engine reports no policy hash (B14), and runs it with the same one", async () => {
     override("GET /health", () => ({ status: 200, body: phase2Health({ policySha256: null }) }));
     const { call } = await connect();
-    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    const refused = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/^\[policy_mismatch\] The engine \(ediabasd-zig \S+\) reports no job policy hash/);
+    expect(agent.requests.filter((q) => q.path === "/ediabas/job")).toHaveLength(0);
     const same = PolicyGuard.load().sha256!;
     override("GET /health", () => ({ status: 200, body: phase2Health({ policySha256: same }) }));
     expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();

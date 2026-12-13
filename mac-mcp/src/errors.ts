@@ -67,6 +67,16 @@ export function enginePolicyMismatch(engine: string, engineSha256: string, macSh
   );
 }
 
+/** Native: the engine reports no policy hash (the Zig engine's built-in policy did not load), so the Mac cannot compare. Nothing is sent. */
+export function engineWithoutPolicy(engine: string, version: string): BridgeError {
+  return new BridgeError(
+    "policy_mismatch",
+    `The engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac ` +
+      "(an engine whose built-in policy did not load reports none). Nothing was sent. " +
+      "Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); do not retry.",
+  );
+}
+
 /**
  * Native: the engine's frame gate (libkline) is not built from this Mac's policy/telegrams.json,
  * or does not report its list (null), or the Mac could not read its own file (null). Nothing is sent.

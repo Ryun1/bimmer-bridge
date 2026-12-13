@@ -114,8 +114,8 @@ never look for another tool, job or route (and never computer use on the VM wind
 
 - **`[policy_mismatch]`.** Nothing was sent. Tell the user the agent or the Mac server is out
   of date: they run the Update line and restart Claude. On native there is no agent: the engine
-  carries another policy file, and the user runs `dev/update-mac.sh` (it rebuilds `ediabasd`) and
-  restarts Claude (Cmd+Q). Then stop; do not look for another way.
+  carries another policy file, or reports none, and the user runs `dev/update-mac.sh` (it rebuilds
+  `ediabasd`) and restarts Claude (Cmd+Q). Then stop; do not look for another way.
 - **`[job_not_allowed]`.** If the user believes a job is a pure read that should be allowed, that is
   a change to the policy files in the repo, made deliberately with its test cases, never
   mid-session. Since 0.14.0 a `deny.ecuJob` refusal ends with the reason (`sends $31 2A …`,

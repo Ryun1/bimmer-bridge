@@ -354,6 +354,18 @@ describe("native preflight", () => {
     expect(backend.jobs).toEqual([]);
   });
 
+  it.each([["absent", undefined], ["null", null], ["empty", ""]])("an engine that reports no policy hash (%s) refuses every ediabas_* tool with policy_mismatch and sends nothing (B14)", async (_what, sha) => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth({ policySha256: sha }) });
+    const want =
+      `[policy_mismatch] The engine (ediabasd-zig ${SERVER_VERSION}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac ` +
+      "(an engine whose built-in policy did not load reports none). Nothing was sent. " +
+      "Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); do not retry.";
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toBe(want);
+    expect((await call("ediabas_list_ecus")).text).toBe(want);
+    expect(backend.jobs).toEqual([]);
+  });
+
   describe("a car tool needs the engine's state folder to come from its config", () => {
     const fromEnvironment = (cable: Partial<NativeHealth["cable"]> = {}) =>
       nativeHealth({ stateDir: "/Users/test/.local/state/bimmer-bridge", stateDirFrom: "environment" }, cable);
