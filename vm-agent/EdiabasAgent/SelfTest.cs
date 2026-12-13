@@ -7,10 +7,8 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using EdiabasAgent.Core;
-using EdiabasAgent.Ediabas;
 using EdiabasAgent.Logging;
 using EdiabasAgent.Net;
-using EdiabasAgent.Proc;
 
 namespace EdiabasAgent;
 
@@ -47,7 +45,10 @@ internal static partial class SelfTest
         // 1. Config
         if (loaded.Ok)
         {
-            checks.Add(new Check("config", Outcome.Pass, $"{configPath} loads and validates"));
+            // A key the agent no longer reads (those of the removed EDIABAS path among them) is a
+            // warning, not a failure: shown here so the owner can tidy config.json.
+            var warnings = loaded.Warnings.Count == 0 ? "" : $" ({loaded.Warnings.Count} warning(s): {string.Join("; ", loaded.Warnings)})";
+            checks.Add(new Check("config", Outcome.Pass, $"{configPath} loads and validates{warnings}"));
         }
         else
         {
@@ -57,24 +58,12 @@ internal static partial class SelfTest
         var config = loaded.Config;
         BindSelection? selection = null;
 
-        // 2. Job policy: built in, so it needs no config.
-        var policy = JobPolicy.Embedded;
-        checks.Add(policy.Loaded
-            ? new Check("job policy", Outcome.Pass, $"version {policy.Version} loaded")
-            : new Check("job policy", Outcome.Fail, $"{policy.LoadError}; every EDIABAS job would be refused"));
-
-        var telegrams = TelegramRule.Embedded;
-        checks.Add(telegrams.Loaded
-            ? new Check("telegram rule", Outcome.Pass, $"version {telegrams.Version} loaded")
-            : new Check("telegram rule", Outcome.Fail, $"{telegrams.LoadError}; the telegram check would refuse every request"));
-
         if (config is null)
         {
             checks.Add(new Check("token file", Outcome.Skip, "no valid config"));
             checks.Add(new Check("bind address", Outcome.Skip, "no valid config"));
             checks.Add(new Check("firewall rule", Outcome.Skip, "no valid config"));
             checks.Add(new Check("listener", Outcome.Skip, "no valid config"));
-            checks.Add(new Check("EDIABAS DLL", Outcome.Skip, "no valid config"));
         }
         else
         {
@@ -90,11 +79,10 @@ internal static partial class SelfTest
             }));
             checks.Add(Guard("firewall rule", () => CheckFirewall(config.Port, selection)));
             checks.Add(Guard("listener", () => CheckListener(config.Port, selection)));
-            checks.Add(Guard("EDIABAS DLL", () => CheckEdiabasDll(config)));
         }
 
         // Log path rules against the real file system, and a desktop capture. Neither needs
-        // the config or the cable.
+        // the config.
         checks.AddRange(LogPathChecks());
         checks.Add(Guard("capture", CheckCapture));
 
@@ -268,26 +256,6 @@ internal static partial class SelfTest
         return problems.Count == 0
             ? new Check(name, Outcome.Pass, $"enabled, inbound, TCP {port}, remote '{remote}' (= {selection?.Gateway}), program {program}")
             : new Check(name, Outcome.Fail, string.Join("; ", problems));
-    }
-
-    /// <summary>
-    /// Loads api32.dll and resolves every export the agent uses, then frees it. Calls nothing in
-    /// it, so no EDIABAS initialisation and no cable. Skipped while a BMW tool or the running agent
-    /// has it loaded, so the self-test never loads the DLL beside another user of it.
-    /// </summary>
-    private static Check CheckEdiabasDll(AgentConfig config)
-    {
-        const string name = "EDIABAS DLL";
-        var running = new ConflictCheck(config.ConflictProcesses, config.EdiabasDll).Running();
-        if (running.Count > 0)
-        {
-            return new Check(name, Outcome.Skip, DllProbeSkip.Reason(running, config.EdiabasIdleReleaseSeconds));
-        }
-
-        var problem = Api32.Probe(config.EdiabasDll, config.EdiabasInterface);
-        return problem is null
-            ? new Check(name, Outcome.Pass, $"{config.EdiabasDll} loads and all {Api32.ExportsFor(config.EdiabasInterface).Length} exports resolve (nothing called)")
-            : new Check(name, Outcome.Fail, problem);
     }
 
     private static Check CheckListener(int port, BindSelection? selection)

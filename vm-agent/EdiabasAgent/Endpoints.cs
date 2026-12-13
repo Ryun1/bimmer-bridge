@@ -12,8 +12,8 @@ internal sealed record Route(string Path, string Method, Func<HttpContext, Task>
 /// <summary>
 /// The route table, the single list of what exists, plus the handlers for <c>GET /hello</c>,
 /// <c>GET /health</c> and <c>GET /windows</c> (docs/api.md). <c>/hello</c> is the only route that
-/// needs no token (<see cref="TokenAuth.NeedsToken"/>). EDIABAS handlers are in
-/// EdiabasEndpoints.cs, screenshots in ScreenEndpoints.cs, logs in LogEndpoints.cs.
+/// needs no token (<see cref="TokenAuth.NeedsToken"/>). Screenshots are in ScreenEndpoints.cs,
+/// logs in LogEndpoints.cs. The agent has no EDIABAS path: the bridge runs its own engine on the Mac.
 /// </summary>
 internal sealed class Endpoints
 {
@@ -24,7 +24,6 @@ internal sealed class Endpoints
     {
         _ctx = ctx;
         _selection = selection;
-        var ediabas = new EdiabasEndpoints(ctx);
         var screen = new ScreenEndpoints(ctx);
         var logs = new LogEndpoints(ctx.Logs);
         Routes =
@@ -35,11 +34,6 @@ internal sealed class Endpoints
             new Route("/screen/capture", HttpMethods.Get, screen.Capture),
             new Route("/logs", HttpMethods.Get, logs.List),
             new Route("/logs/read", HttpMethods.Get, logs.Read),
-            new Route("/ediabas/ecus", HttpMethods.Get, ediabas.Ecus),
-            new Route("/ediabas/describe", HttpMethods.Get, ediabas.Describe),
-            new Route("/ediabas/describe-file", HttpMethods.Get, ediabas.DescribeFile),
-            new Route("/ediabas/job", HttpMethods.Post, ediabas.Job),
-            new Route("/ediabas/jobs", HttpMethods.Post, ediabas.Jobs),
         ];
     }
 
@@ -73,22 +67,6 @@ internal sealed class Endpoints
     private Task Health(HttpContext http)
     {
         var now = DateTimeOffset.UtcNow;
-        var dll = _ctx.Config.EdiabasDll;
-
-        // config.json as it is now, so a changed reviewedJobs shows on this answer, not the next.
-        _ctx.ApprovalReloader.Refresh();
-
-        // File-existence check only: /health never loads api32.dll and never touches the cable.
-        bool dllFound;
-        try
-        {
-            dllFound = File.Exists(dll);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            dllFound = false;
-        }
-
         var body = new HealthResponse(
             Agent: HealthResponse.AgentName,
             Version: AgentContext.Version,
@@ -105,15 +83,7 @@ internal sealed class Endpoints
             Port: _ctx.Config.Port,
             Gateway: _selection.Gateway?.ToString(),
             ConflictingProcesses: _ctx.Conflicts.Running(),
-            Ediabas: new EdiabasInfo(dll, dllFound, _ctx.DllState.Loaded, _ctx.DllState.Stuck, _ctx.DllState.HeldOpen, _ctx.Config.EdiabasInterface, _ctx.Config.RequireGate, Gate()),
-            LastCableUseAt: _ctx.CableUse.LastInitAt is { } t ? ApiFormat.Timestamp(t) : null,
-            PolicyVersion: _ctx.Policy.Version,
-            PolicySha256: _ctx.Policy.Sha256,
             Capabilities: AgentContext.Capabilities,
-            Approvals: _ctx.Approvals.Current.Counts,
-            TelegramsVersion: _ctx.Telegrams.Version,
-            TelegramsSha256: _ctx.Telegrams.Sha256,
-            TelegramCheck: new TelegramCheckInfo(_ctx.Config.TelegramCheck, _ctx.TelegramLatch.Info),
             RemoteShells: RemoteShellsRunning());
 
         return Responses.WriteJson(http, StatusCodes.Status200OK, body);
@@ -132,18 +102,6 @@ internal sealed class Endpoints
             _ctx.Log.Warn($"remoteShells: cannot list the running processes ({ex.GetType().Name}: {ex.Message}); reported as null (not checked)");
             return null;
         }
-    }
-
-    /// <summary>/health's <c>ediabas.gate</c>: XGate.ini's mode as the gate would read it now and
-    /// what the loaded gate last reported; null unless EDIABAS is opened through the gate.</summary>
-    private GateInfo? Gate()
-    {
-        if (!_ctx.Config.UsesGate)
-        {
-            return null;
-        }
-
-        return GateInfo.From(GateLog.ModeFrom(AgentContext.GateIniText(_ctx.Config)), _ctx.GateState.Last);
     }
 
     private Task Windows(HttpContext http)

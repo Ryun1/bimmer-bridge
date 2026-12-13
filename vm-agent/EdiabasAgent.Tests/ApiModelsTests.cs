@@ -116,15 +116,7 @@ public class ApiModelsTests
             Port: 8765,
             Gateway: null,
             ConflictingProcesses: [new ConflictingProcess("INPALOAD", 4312)],
-            Ediabas: new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, true, true),
-            LastCableUseAt: null,
-            PolicyVersion: 1,
-            PolicySha256: new string('a', 64),
-            Capabilities: ["ediabas"],
-            Approvals: new ApprovalCounts(2, 1, ["A:B@b8ae0dd9d242", "C:D@7b69322a754f"], "0123456789ab"),
-            TelegramsVersion: 1,
-            TelegramsSha256: new string('b', 64),
-            TelegramCheck: new TelegramCheckInfo("enforce", null),
+            Capabilities: ["capture", "logs"],
             RemoteShells: ["sshd"]);
 
         using var doc = JsonDocument.Parse(ApiJson.Serialize(h));
@@ -132,14 +124,11 @@ public class ApiModelsTests
         string[] expected =
         [
             "agent", "version", "startedAt", "uptimeSeconds", "os", "user", "elevated", "sessionId",
-            "bindAddress", "port", "gateway", "conflictingProcesses", "ediabas", "lastCableUseAt",
-            "policyVersion", "policySha256", "capabilities", "approvals",
-            "telegramsVersion", "telegramsSha256", "telegramCheck", "remoteShells",
+            "bindAddress", "port", "gateway", "conflictingProcesses", "capabilities", "remoteShells",
         ];
         Assert.Equal(expected, root.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.Equal("ediabas-bridge-agent", root.GetProperty("agent").GetString());
         Assert.Equal("2026-11-21T15:04:05Z", root.GetProperty("startedAt").GetString());
-        Assert.Equal(JsonValueKind.Null, root.GetProperty("lastCableUseAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("gateway").ValueKind);
         Assert.Equal(512, root.GetProperty("uptimeSeconds").GetInt64());
         Assert.Equal(JsonValueKind.False, root.GetProperty("elevated").ValueKind);
@@ -148,17 +137,8 @@ public class ApiModelsTests
         var cp = root.GetProperty("conflictingProcesses")[0];
         Assert.Equal("INPALOAD", cp.GetProperty("name").GetString());
         Assert.Equal(4312, cp.GetProperty("pid").GetInt32());
-        var ed = root.GetProperty("ediabas");
-        Assert.Equal(@"C:\EDIABAS\BIN\api32.dll", ed.GetProperty("dllPath").GetString());
-        Assert.True(ed.GetProperty("dllFound").GetBoolean());
-        Assert.True(ed.GetProperty("heldOpen").GetBoolean());
-        Assert.Equal(["dllPath", "dllFound", "loaded", "stuck", "heldOpen", "interface", "requireGate", "gate"], ed.EnumerateObject().Select(p => p.Name).ToArray());
-        Assert.Equal(JsonValueKind.Null, ed.GetProperty("interface").ValueKind);
-        Assert.Equal("""{"mode":"enforce","latch":null}""", root.GetProperty("telegramCheck").GetRawText());
+        Assert.Equal("""["capture","logs"]""", root.GetProperty("capabilities").GetRawText());
         Assert.Equal("""["sshd"]""", root.GetProperty("remoteShells").GetRawText());
-        Assert.Equal(JsonValueKind.False, ed.GetProperty("loaded").ValueKind);
-        Assert.Equal(JsonValueKind.True, ed.GetProperty("stuck").ValueKind);
-        Assert.Equal("""{"pinned":2,"ignored":1,"entries":["A:B@b8ae0dd9d242","C:D@7b69322a754f"],"hash":"0123456789ab"}""", root.GetProperty("approvals").GetRawText());
     }
 
     [Fact]
@@ -166,31 +146,10 @@ public class ApiModelsTests
     {
         var h = new HealthResponse(
             HealthResponse.AgentName, "0.1.0", "2026-11-21T15:04:05Z", 512, new OsInfo("Windows", "Arm64", "X86"), "user", false, 1,
-            "192.168.64.3", 8765, null, [], new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, false, false),
-            null, 1, null, [], new ApprovalCounts(0, 0, [], ""), RemoteShells: null);
+            "192.168.64.3", 8765, null, [], [], RemoteShells: null);
 
         using var doc = JsonDocument.Parse(ApiJson.Serialize(h));
         Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("remoteShells").ValueKind);
-    }
-
-    [Fact]
-    public void GateInfo_Shape()
-    {
-        var info = new EdiabasInfo(@"C:\EDIABAS\BIN\api32.dll", true, false, false, false, "GATE:OBD", true, new GateInfo("enforce", "enforce", 2, "5582f713aa89"));
-        Assert.Equal(
-            """{"iniMode":"enforce","loadedMode":"enforce","loadedRule":2,"loadedList":"5582f713aa89"}""",
-            JsonDocument.Parse(ApiJson.Serialize(info)).RootElement.GetProperty("gate").GetRawText());
-    }
-
-    /// <summary>No request through the gate yet (all null) is not the same as a gate whose
-    /// <c>CHECK</c> line did not report its mode (a DLL from before 0.10.0): that one is
-    /// <c>unreported</c>.</summary>
-    [Fact]
-    public void GateInfo_From_TheLastCheck()
-    {
-        Assert.Equal(new GateInfo("enforce", null, null, null), GateInfo.From("enforce", null));
-        Assert.Equal(new GateInfo("enforce", "unreported", null, null), GateInfo.From("enforce", new GateLog.Check(null, null, null)));
-        Assert.Equal(new GateInfo("log", "enforce", 2, "5582f713aa89"), GateInfo.From("log", new GateLog.Check("enforce", 2, "5582f713aa89")));
     }
 
     [Fact]
@@ -230,5 +189,33 @@ public class ApiModelsTests
         var w = new WindowsResponse([new WindowInfo("0x00000001", "Fahrzeug \u00fc \"x\" \\ </script>", null, 1, new Bounds(0, 0, 1, 1), false)]);
         using var doc = JsonDocument.Parse(ApiJson.Serialize(w));
         Assert.Equal("Fahrzeug \u00fc \"x\" \\ </script>", doc.RootElement.GetProperty("windows")[0].GetProperty("title").GetString());
+    }
+
+    /// <summary>A <see cref="HealthResponse"/> with every field set.</summary>
+    private static HealthResponse SampleHealth() => new(
+        Agent: HealthResponse.AgentName,
+        Version: "0.1.0",
+        StartedAt: "2026-11-21T15:04:05Z",
+        UptimeSeconds: 512,
+        Os: new OsInfo("Microsoft Windows 10.0.26100", "Arm64", "X86"),
+        User: "user",
+        Elevated: true,
+        SessionId: 1,
+        BindAddress: "192.168.64.3",
+        Port: 8765,
+        Gateway: "192.168.64.1",
+        ConflictingProcesses: [new ConflictingProcess("INPALOAD", 4312)],
+        Capabilities: ["capture", "logs"],
+        RemoteShells: ["sshd"]);
+
+    [Fact]
+    public void Health_has_what_the_watch_server_reads_and_nothing_of_EDIABAS()
+    {
+        using var doc = JsonDocument.Parse(ApiJson.SerializeToUtf8(SampleHealth()));
+        var keys = doc.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray();
+        Assert.Equal(
+            new[] { "agent", "bindAddress", "capabilities", "conflictingProcesses", "elevated", "gateway", "os", "port", "remoteShells", "sessionId", "startedAt", "uptimeSeconds", "user", "version" },
+            keys);
+        Assert.Equal("ediabas-bridge-agent", doc.RootElement.GetProperty("agent").GetString());
     }
 }

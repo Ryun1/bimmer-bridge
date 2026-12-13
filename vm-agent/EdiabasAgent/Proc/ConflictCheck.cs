@@ -5,13 +5,13 @@ using EdiabasAgent.Core;
 namespace EdiabasAgent.Proc;
 
 /// <summary>
-/// Processes that hold the cable: every running process whose name is on the conflict list,
+/// The BMW tools running in the VM: every running process whose name is on the conflict list,
 /// plus (best effort) any other process that has the EDIABAS DLL loaded. The agent's own process
-/// is never counted. A process whose modules cannot be read (64-bit processes cannot be inspected
-/// from this 32-bit agent; protected ones refuse) is judged by its name only. Feeds both /health
-/// and every EDIABAS endpoint.
+/// is never counted (it never loads the DLL). A process whose modules cannot be read (64-bit
+/// processes cannot be inspected from this 32-bit agent; protected ones refuse) is judged by its
+/// name only. Feeds /health's <c>conflictingProcesses</c>.
 /// </summary>
-internal sealed class ConflictCheck : IConflictCheck
+internal sealed class ConflictCheck
 {
     private readonly ConflictMatcher _matcher;
     private readonly HashSet<string> _dllNames;

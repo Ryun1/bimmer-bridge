@@ -37,22 +37,16 @@ internal sealed class AgentWatchdog : IDisposable
 
     private void Loop()
     {
-        var state = new WatchdogState(WatchdogState.RunnerStallMsFor(_ctx.Config.MaxJobTimeoutSeconds), Environment.TickCount64);
+        var state = new WatchdogState(Environment.TickCount64);
         while (!_stop.Token.WaitHandle.WaitOne(WatchdogState.TickMs))
         {
             try
             {
                 var listening = _ctx.Listening;
-                var check = state.Tick(Environment.TickCount64, _ctx.Runner.BusySinceMs, listening is not null, _ctx.NativeCalls.Describe);
+                var check = state.Tick(Environment.TickCount64, listening is not null);
                 if (check.Note is not null)
                 {
                     Log.Info(check.Note);
-                }
-
-                if (check.ExitReason is not null)
-                {
-                    Exit(check.ExitReason);
-                    return;
                 }
 
                 if (!check.ProbeDue || listening is null)

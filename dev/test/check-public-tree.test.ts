@@ -154,14 +154,16 @@ describe("check-public-tree.sh with one offender per rule", () => {
   });
 
   it("passes over an allowed hit, and lists it with its reason under --show-allowed", () => {
-    // An entry of the script's own list: the agent's api32.dll wrapper, which plan 11 task 6 removes.
-    put("vm-agent/EdiabasAgent/Ediabas/Api32.cs", "class Api32 {}\n");
-    commit("allowed", "vm-agent");
+    // A path entry added to the scratch copy's list (the script's own list has none left since plan 11 task 6).
+    const copy = join(tmp, "dev", SCRIPT);
+    writeFileSync(copy, readFileSync(copy, "utf8").replace("# ALLOW-BEGIN\n", "# ALLOW-BEGIN\nbmw-file\tsrc/Api32Wrapper.cs\ta wrapper's source, not a BMW file\n"));
+    put("src/Api32Wrapper.cs", "class Api32 {}\n");
+    commit("allowed", "dev", "src");
     expect(check()).toMatchObject({ status: 0, stdout: "" });
     const shown = check(["--show-allowed"]);
     expect(shown.status).toBe(0);
     expect(lines(shown.stdout).filter(notTheScript)).toEqual([
-      expect.stringMatching(/^allowed: bmw-file: vm-agent\/EdiabasAgent\/Ediabas\/Api32\.cs .*\(allowed: .+\)$/),
+      expect.stringMatching(/^allowed: bmw-file: src\/Api32Wrapper\.cs .*\(allowed: a wrapper's source, not a BMW file\)$/),
     ]);
   });
 

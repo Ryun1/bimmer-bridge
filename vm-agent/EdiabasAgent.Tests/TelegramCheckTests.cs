@@ -994,21 +994,6 @@ public class TelegramCheckTests
         Assert.True(Service(requireGate: true).ListEcus(null).Ok);
     }
 
-    // ---- /health ----
-
-    [Fact]
-    public void HealthShowsTheLatch()
-    {
-        Sends = [("010F", "83 12 F1 14 FF FF")];
-        Run(Service());
-
-        var json = ApiJson.Serialize(new TelegramCheckInfo(TelegramCheckModes.Enforce, _latch.Info));
-
-        Assert.StartsWith(
-            """{"mode":"enforce","latch":{"at":"2026-11-21T17:00:00Z","code":"telegram_not_allowed","reason":"service","function":"SENDECUTEL","concept":"010F","frame":"83 12 F1 14 FF FF","message":"EDIABAS sent 83 12 F1 14 FF FF under concept 010F""",
-            json);
-    }
-
     [Fact]
     public void Latch_KeepsTheFirstFinding()
     {
