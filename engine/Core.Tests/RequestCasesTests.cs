@@ -23,7 +23,7 @@ public class RequestCasesTests
         "error is the error as the stdio front (engine/ediabasd-net) writes it, preceded by the failure's HTTP status. " +
         "A case whose expect is throws is one where the parser throws instead of answering (the stdio front then answers internal_error; dev/golden/stdio-cases.json shows it). " +
         "argBytes: job argument texts (args, written by hand) and the Windows-1252 bytes the engine passes for each (hex, upper case: Win1252.Encoding.GetBytes(args), '?' for a character Windows-1252 lacks). " +
-        "Written and checked by vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect and hex; given and args are kept as they are).";
+        "Written and checked by engine/Core.Tests/RequestCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect and hex; given and args are kept as they are).";
 
     /// Every case, in file order: first each ParseJob or ParseJobs case of RequestParsingTests.cs
     /// under its test's name, then the task's extra cases not already among them, then (from

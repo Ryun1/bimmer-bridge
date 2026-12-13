@@ -152,7 +152,7 @@ public sealed class AgentConfig
             return ConfigLoadResult.Failure(errors);
         }
 
-        config.Warnings = [.. UnknownKeys(json), .. config.LogRootWarnings(), .. config.ReviewedJobWarnings()];
+        config.Warnings = [.. UnknownKeys(json), .. config.LogRootWarnings()];
         return ConfigLoadResult.Success(config);
     }
 
@@ -330,32 +330,6 @@ public sealed class AgentConfig
         }
 
         return errors;
-    }
-
-    /// <summary>A <c>reviewedJobs</c> entry that is unpinned or of the wrong shape approves
-    /// nothing and is a warning, not an error: a typo there, or a config from before 0.5.0, must
-    /// not stop the agent from starting after an update.</summary>
-    private List<string> ReviewedJobWarnings()
-    {
-        var warnings = new List<string>();
-        for (var i = 0; i < ReviewedJobs.Count; i++)
-        {
-            var entry = ReviewedJobs[i];
-            if (!ApprovalList.TryParseEntry(entry, out var key, out var hash))
-            {
-                warnings.Add($"reviewedJobs[{i}]: \"{Printable(entry)}\" approves nothing; write \"ECU:JOB@\" followed by {ApprovalList.HashLength} lower-case hex digits, the \"ECU:JOB@<hash>\" line ediabas_describe prints");
-            }
-            else if (hash is not null && !ApprovalList.IsUpperCase(key))
-            {
-                warnings.Add($"reviewedJobs[{i}]: \"{Printable(entry)}\" approves nothing; the ECU and JOB must be upper case, as ediabas_describe prints them");
-            }
-            else if (hash is null)
-            {
-                warnings.Add($"reviewedJobs[{i}]: \"{Printable(entry)}\" is unpinned and approves nothing since 0.5.0; run ediabas_describe on the job and use the \"ECU:JOB@<hash>\" line it prints");
-            }
-        }
-
-        return warnings;
     }
 
     private static void RequireNonEmpty(List<string> errors, string name, string? value)

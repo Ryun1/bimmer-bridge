@@ -3,10 +3,6 @@ using System.Text.Json;
 
 namespace EdiabasAgent.Core;
 
-public sealed record JobBody(JobRequest Request, int? TimeoutSeconds);
-
-public sealed record JobsBody(IReadOnlyList<JobRequest> Items, int? TimeoutSeconds);
-
 /// <summary>Validated query parameters: each allowed key at most once, values as given.</summary>
 public sealed record QueryValues(IReadOnlyDictionary<string, string> Values)
 {
@@ -29,55 +25,6 @@ public static class RequestParsing
     private static readonly string[] ItemKeys = ["ecu", "job", "args", "results"];
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
-    public static Outcome<JobBody> ParseJob(ReadOnlySpan<byte> body)
-    {
-        try
-        {
-            using var doc = ParseDocument(body);
-            var obj = Object(doc.RootElement, "body", JobKeys);
-            var request = ReadJob(obj, "");
-            return new JobBody(request, Timeout(obj));
-        }
-        catch (BadRequest ex)
-        {
-            return ex.Failure;
-        }
-    }
-
-    public static Outcome<JobsBody> ParseJobs(ReadOnlySpan<byte> body)
-    {
-        try
-        {
-            using var doc = ParseDocument(body);
-            var obj = Object(doc.RootElement, "body", JobsKeys);
-            if (!obj.TryGetValue("items", out var itemsEl) || itemsEl.ValueKind != JsonValueKind.Array)
-            {
-                throw new BadRequest("items", "items must be an array.");
-            }
-
-            var count = itemsEl.GetArrayLength();
-            if (count is < 1 or > EdiabasService.MaxBatchItems)
-            {
-                throw new BadRequest("items", $"items must hold 1 to {EdiabasService.MaxBatchItems} jobs.");
-            }
-
-            var items = new List<JobRequest>(count);
-            var i = 0;
-            foreach (var el in itemsEl.EnumerateArray())
-            {
-                var where = $"items[{i}]";
-                items.Add(ReadJob(Object(el, where, ItemKeys), where + "."));
-                i++;
-            }
-
-            return new JobsBody(items, Timeout(obj));
-        }
-        catch (BadRequest ex)
-        {
-            return ex.Failure;
-        }
-    }
 
     /// <summary>
     /// Checks a query string given as key → every value supplied for it. Keys are
@@ -220,13 +167,6 @@ public static class RequestParsing
 
         return map;
     }
-
-    private static JobRequest ReadJob(Dictionary<string, JsonElement> obj, string prefix) =>
-        new(
-            RequiredString(obj, "ecu", prefix),
-            RequiredString(obj, "job", prefix),
-            OptionalString(obj, "args", prefix),
-            OptionalString(obj, "results", prefix));
 
     private static string RequiredString(Dictionary<string, JsonElement> obj, string key, string prefix) =>
         OptionalString(obj, key, prefix) ?? throw new BadRequest(prefix + key, $"{prefix + key} is required and must be a string.");

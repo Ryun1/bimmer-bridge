@@ -16,8 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../EdiabasLib.Native/EdiabasLib.Native.csproj" />
-    <!-- Core stays in vm-agent/ until M4 (M1 plan, decision 6). -->
-    <ProjectReference Include="../../vm-agent/EdiabasAgent.Core/EdiabasAgent.Core.csproj" />
+    <ProjectReference Include="../Core/EdiabasAgent.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Ediabasd.Tests" />

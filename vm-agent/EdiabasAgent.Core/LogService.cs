@@ -40,13 +40,16 @@ public sealed class LogService
 
     private readonly IReadOnlyList<string> _roots;
     private readonly ILogFileSystem _fs;
-    private readonly IRunnerClock _clock;
+    private readonly Func<long> _elapsedMs;
 
-    public LogService(IReadOnlyList<string> roots, ILogFileSystem fs, IRunnerClock? clock = null)
+    /// <param name="elapsedMs">Monotonic milliseconds, for the grep's time limit; a stopwatch
+    /// started here when null.</param>
+    public LogService(IReadOnlyList<string> roots, ILogFileSystem fs, Func<long>? elapsedMs = null)
     {
         _roots = roots.Select(PathRules.TrimRoot).ToList();
         _fs = fs;
-        _clock = clock ?? new SystemRunnerClock();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        _elapsedMs = elapsedMs ?? (() => sw.ElapsedMilliseconds);
     }
 
     // ------------------------------------------------------------------ query parsing
@@ -373,7 +376,7 @@ public sealed class LogService
             {
                 try
                 {
-                    text = LogText.Grep(text, regex, () => _clock.ElapsedMs, out var matched);
+                    text = LogText.Grep(text, regex, _elapsedMs, out var matched);
                     grepInfo = new GrepInfo(query.Grep!, matched);
                 }
                 catch (RegexMatchTimeoutException)
