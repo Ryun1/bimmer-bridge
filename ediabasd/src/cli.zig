@@ -221,11 +221,14 @@ pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.O
         // Every job answer is an object; one that is not would hide `sent`.
         else => return error.AnswerNotAnObject,
     };
-    try printIndented(arena, out, body);
+    // An answer that cannot be printed still leaves the backstop and exit 3 to a stuck
+    // request (sweep M14).
+    const printed = printIndented(arena, out, body);
     if (front.stuck()) {
         front.latchIfRefused();
         return stdio.exit_stuck;
     }
+    try printed;
     return if (r.body == .ok) exit_ok else exit_error_response;
 }
 
@@ -317,15 +320,10 @@ test "wholeSeconds: int.TryParse's integers, and nothing else" {
     }) |c| try testing.expectEqual(c[1], wholeSeconds(c[0]));
 }
 
-test "answer: a request that leaves a job that does not stop is printed, the latch is written again, and it gives 3" {
-    // A front on the scripted runner whose IDENT never stops, on a fixed clock (as stdio.zig's
-    // stuck tests): the service judges the request stuck after its timeout and the grace. The
-    // front frees nothing once stuck, so everything is in an arena that is never counted.
-    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+/// A front on the scripted runner whose IDENT never stops, on a fixed clock (as stdio.zig's
+/// stuck tests): the service judges the request stuck after its timeout and the grace. The
+/// front frees nothing once stuck, so everything is in an arena that is never counted.
+fn stuckFront(a: Allocator, tmp: *testing.TmpDir) !struct { front: *Front, sc: *scripted_runner.Scripted, p: std.json.ObjectMap } {
     const root = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
     try tmp.dir.createDirPath(testing.io, "ecu");
     const config_path = try std.fs.path.join(a, &.{ root, "config.json" });
@@ -339,17 +337,32 @@ test "answer: a request that leaves a job that does not stop is printed, the lat
     fixed.* = .{ .gpa = a, .local = scripted_runner.clock.localAt(0, 0) };
     const sc = try a.create(scripted_runner.Scripted);
     sc.* = try .init(a, try std.json.parseFromSliceLeaky(Value, a, "{\"E1 IDENT\": {\"busyMs\": null, \"stopsAfterBreakMs\": null}}", .{ .parse_numbers = false }), try std.json.parseFromSliceLeaky(Value, a, "[\"E1\"]", .{}), fixed);
-    var never: cable_rig.NeverCable = .{};
-    var front = try Front.init(testing.io, a, cfg, env, "zig-cli", .{ .cable = never.cable(), .runner = sc.runner(), .source = sc.sources(), .clock = fixed.clock() });
-    var log: std.Io.Writer.Allocating = .init(a);
+    const never = try a.create(cable_rig.NeverCable);
+    never.* = .{};
+    const front = try a.create(Front);
+    front.* = try Front.init(testing.io, a, cfg, env, "zig-cli", .{ .cable = never.cable(), .runner = sc.runner(), .source = sc.sources(), .clock = fixed.clock() });
+    const log = try a.create(std.Io.Writer.Allocating);
+    log.* = .init(a);
     front.logTo(&log.writer);
-    defer front.deinit();
     var p: std.json.ObjectMap = .empty;
     try p.put(a, "ecu", .{ .string = "E1" });
     try p.put(a, "job", .{ .string = "IDENT" });
     try p.put(a, "timeoutSeconds", .{ .integer = 1 });
+    return .{ .front = front, .sc = sc, .p = p };
+}
+
+test "answer: a request that leaves a job that does not stop is printed, the latch is written again, and it gives 3" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const t = try stuckFront(a, &tmp);
+    const front = t.front;
+    const sc = t.sc;
+    defer front.deinit();
     var out: std.Io.Writer.Allocating = .init(a);
-    try testing.expectEqual(stdio.exit_stuck, try answer(a, &front, "job", p, &out.writer));
+    try testing.expectEqual(stdio.exit_stuck, try answer(a, front, "job", t.p, &out.writer));
     try testing.expect(front.stuck());
     // The answer was printed, as Cli.cs prints it before it judges the host stuck.
     const v = try std.json.parseFromSliceLeaky(Value, a, out.written(), .{});
@@ -358,4 +371,32 @@ test "answer: a request that leaves a job that does not stop is printed, the lat
     try testing.expectEqual(@as(?u32, 1), front.latch_backstops);
     try testing.expectEqual(1, sc.begun);
     try testing.expectEqual(0, sc.ended);
+}
+
+test "answer: a stuck request whose answer cannot be written still latches and gives 3 (sweep M14)" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const t = try stuckFront(a, &tmp);
+    defer t.front.deinit();
+    var out: std.Io.Writer = .failing;
+    try testing.expectEqual(stdio.exit_stuck, try answer(a, t.front, "job", t.p, &out));
+    try testing.expect(t.front.stuck());
+    try testing.expectEqual(@as(?u32, 1), t.front.latch_backstops);
+}
+
+test "answer: a request that is not stuck and whose answer cannot be written gives the write's error" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const t = try stuckFront(a, &tmp);
+    defer t.front.deinit();
+    var out: std.Io.Writer = .failing;
+    try testing.expectError(error.WriteFailed, answer(a, t.front, "health", .empty, &out));
+    try testing.expect(!t.front.stuck());
+    try testing.expectEqual(@as(?u32, null), t.front.latch_backstops);
 }
