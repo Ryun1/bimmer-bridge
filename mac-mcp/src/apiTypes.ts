@@ -53,7 +53,7 @@ export const DescribeListSchema = z.object({
   jobs: z.array(z.object({ name: z.string(), comment: z.string().nullable().optional(), verdict: VerdictSchema })),
   durationMs: z.number().nullable().optional(),
   // Why the engine stopped reading descriptions before the end (the .NET reference engine:
-  // time_limit, ediabas_stuck; the Zig engine always null); null when it read them all.
+  // time_limit, ediabas_stuck, abandoned; the Zig engine always null); null when it read them all.
   commentsCutOff: z.string().nullable().optional(),
 });
 export type DescribeList = z.infer<typeof DescribeListSchema>;

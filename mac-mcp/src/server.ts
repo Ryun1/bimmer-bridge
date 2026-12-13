@@ -127,6 +127,11 @@ export interface ServerParts {
   unlatchCommand?: string | undefined;
   /** Native: the config file the engine is started with (--config), named when a car tool is refused for its stateDir. */
   engineConfigPath?: string | undefined;
+  /**
+   * What checkEngineHealth compares with: createAppServer builds it once, for the pre-flight here and
+   * the engine's fresh-child check alike. Default: built from the parts above (tests).
+   */
+  engineChecks?: EngineChecks | undefined;
   /** Held awake while a car session is open; default none. */
   keepAwake?: KeepAwake | undefined;
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
@@ -568,7 +573,7 @@ export function buildServer(parts: ServerParts): McpServer {
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
 
   /** What checkEngineHealth compares an engine's health with, for the pre-flight below. */
-  const engineChecks: EngineChecks = {
+  const engineChecks: EngineChecks = parts.engineChecks ?? {
     policySha256: policy.sha256,
     telegramsSha256: parts.telegramsSha256 ?? null,
     ownerStore: parts.ownerStore === true,
@@ -1751,6 +1756,16 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   const macLatch = new MacLatch({ now: deps.now ?? Date.now, log });
   // One rule for the pre-flight and the second check of what the engine sent.
   const telegramRule = TelegramRule.load();
+  // One set of inputs for checkEngineHealth: the pre-flight (buildServer) and the fresh-child check below.
+  const engineChecks: EngineChecks = {
+    policySha256: policy.sha256,
+    telegramsSha256: telegramsSha256 ?? null,
+    ownerStore: common.ownerStore === true,
+    macLatch,
+    unlatchCommand,
+    engineConfigPath: config.ediabasdConfig,
+    telegramRule: () => telegramRule,
+  };
   const enginePin = deps.enginePin ?? ((binary: string) => checkEnginePin(binary));
   const verify = (binary: string) => () => {
     const r = enginePin(binary);
@@ -1767,13 +1782,8 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     checkSent: sentChecker(telegramRule, macLatch, unlatchCommand),
     checkStopped: () => bridgeStoppedSentence(macLatch, unlatchCommand),
     verifyBinary: verify(config.ediabasdPath),
-    // The pre-flight's own checks (buildServer below gets the same values), on a fresh engine before its first job.
-    onFreshChild: (h) =>
-      void checkEngineHealth(
-        h,
-        { policySha256: policy.sha256, telegramsSha256: telegramsSha256 ?? null, ownerStore: common.ownerStore === true, macLatch, unlatchCommand, engineConfigPath: config.ediabasdConfig, telegramRule: () => telegramRule },
-        true,
-      ),
+    // The pre-flight's own checks, with the same inputs (engineChecks), on a fresh engine before its first job.
+    onFreshChild: (h) => void checkEngineHealth(h, engineChecks, true),
     log,
   });
   log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);
@@ -1784,6 +1794,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     unlatchCommand,
     macLatch,
     telegramRule,
+    engineChecks,
     enginePinLine: () => enginePinLine(config.ediabasdPath, enginePin(config.ediabasdPath)),
     engineConfigPath: config.ediabasdConfig,
     backendError: config.backendError,
