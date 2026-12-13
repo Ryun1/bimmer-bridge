@@ -65,6 +65,9 @@ export function collectAuditJobs(auditLines: string[], proven: string[] = []): s
   for (const line of auditLines) {
     const f = line.replace(/\r?\n$/, "").split("\t");
     const tool = f[1] ?? "";
+    // Only `ok`: since B15 a call whose run ended part-way in a final-class error carries that code,
+    // and a cancelled one `cancelled`. Their lines name every job asked for, not which ran (frames=
+    // counts frames, not jobs), so they would list jobs that may never have reached the car.
     if (f[2] !== "ok" || !/^ediabas_(job|jobs|read_faults)$/.test(tool)) continue;
     const field = (p: string) => f.find((x) => x.startsWith(p))?.slice(p.length);
     const ecus = field("ecu=")?.split(",");

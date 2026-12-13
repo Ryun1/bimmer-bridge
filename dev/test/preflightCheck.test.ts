@@ -44,6 +44,17 @@ describe("collectAuditJobs", () => {
     expect(collectAuditJobs(lines).sort()).toEqual(["CAS:FS_LESEN", "CAS:IDENT", "CAS:IS_LESEN", "D_MOTOR:IDENT", "KGM_60:STATUS_WUP", "KOMB60:FS_LESEN", "KOMB60:IS_LESEN"]);
   });
 
+  it("leaves out a call that ended part-way in a final-class error (B15) or was cancelled, though its line carries frames=", () => {
+    const withFrames = (tool: string, outcome: string, ecu: string, job: string) => line(tool, outcome, ecu, job).replace("\n", "\tframes=3\tframesSha=0123456789ab\n");
+    const lines = [
+      withFrames("ediabas_read_faults", "frame_refused", "CAS,KOMB60", "FS_LESEN"),
+      withFrames("ediabas_jobs", "job_timeout", "D_MOTOR,KGM_60", "IDENT,STATUS_WUP"),
+      withFrames("ediabas_jobs", "cancelled", "CAS", "IDENT"),
+      withFrames("ediabas_job", "ok", "NVE_65", "IDENT"),
+    ];
+    expect(collectAuditJobs(lines)).toEqual(["NVE_65:IDENT"]);
+  });
+
   it("drops the truncated tail of an audit line and unpaired entries", () => {
     const lines = [line("ediabas_jobs", "ok", "CAS,KGM_60,KOMB60", "IDENT,STATUS_WUP,STATUS_KL…"), line("ediabas_jobs", "ok", "CAS,KGM_60", "IDENT"), "garbage\n"];
     expect(collectAuditJobs(lines).sort()).toEqual(["CAS:IDENT", "KGM_60:STATUS_WUP"]);
