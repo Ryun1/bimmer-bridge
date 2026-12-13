@@ -6,7 +6,7 @@ namespace EdiabasAgent.Core;
 
 // Response records for docs/api.md. Property order here is the JSON property order.
 
-/// <summary><c>details</c> is null when there are none; otherwise one of the records in EdiabasModels.cs.</summary>
+/// <summary><c>details</c> is null when there are none; otherwise one of the detail records (EdiabasModels.cs, CaptureRules.cs).</summary>
 public sealed record ErrorDetail(string Code, string Message, object? Details);
 
 public sealed record ErrorBody(ErrorDetail Error);
@@ -14,9 +14,6 @@ public sealed record ErrorBody(ErrorDetail Error);
 public sealed record OsInfo(string Description, string OsArchitecture, string ProcessArchitecture);
 
 public sealed record ConflictingProcess(string Name, int Pid);
-
-/// <summary>How many distinct <c>reviewedJobs</c> entries are pinned to a description, and how many are ignored (unpinned or malformed: they approve nothing).</summary>
-public sealed record ApprovalCounts(int Pinned, int Ignored, IReadOnlyList<string> Entries, string Hash);
 
 public sealed record HealthResponse(
     string Agent,
@@ -56,27 +53,6 @@ public static class ApiErrors
     public const string InternalError = "internal_error";
 
     public const string BadRequest = "bad_request";
-    public const string JobNotAllowed = "job_not_allowed";
-    public const string JobNeedsReview = "job_needs_review";
-    public const string EcuNotFound = "ecu_not_found";
-    public const string JobNotFound = "job_not_found";
-    public const string TableNotFound = "table_not_found";
-    public const string SgbdUnreadable = "sgbd_unreadable";
-    public const string CableInUse = "cable_in_use";
-    public const string EdiabasError = "ediabas_error";
-    public const string CableNotFound = "cable_not_found";
-    public const string EdiabasUnavailable = "ediabas_unavailable";
-    public const string JobTimeout = "job_timeout";
-    public const string NotRun = "not_run";
-    public const string TelegramNotAllowed = "telegram_not_allowed";
-    public const string TelegramCheckUnavailable = "telegram_check_unavailable";
-
-    // The native engine (ediabasd) only.
-    public const string CableUnsupported = "cable_unsupported";
-    public const string CablePermission = "cable_permission";
-    public const string FrameRefused = "frame_refused";
-    public const string NeedsCar = "needs_car";
-    public const string VariantChanged = "variant_changed";
 
     public const string PathNotAllowed = "path_not_allowed";
     public const string FileNotFound = "file_not_found";
@@ -94,15 +70,12 @@ public static class ApiErrors
     {
         BadRequest => 400,
         Unauthorized => 401,
-        Forbidden or JobNotAllowed or JobNeedsReview or PathNotAllowed or FrameRefused or TelegramNotAllowed => 403,
-        NotFound or EcuNotFound or JobNotFound or TableNotFound or FileNotFound or WindowNotFound => 404,
-        SgbdUnreadable => 422,
+        Forbidden or PathNotAllowed => 403,
+        NotFound or FileNotFound or WindowNotFound => 404,
         MethodNotAllowed => 405,
-        CableInUse or WindowMinimized or NeedsCar or VariantChanged => 409,
-        EdiabasError or CableNotFound or CableUnsupported or CablePermission => 502,
-        EdiabasUnavailable or NotRun or DesktopUnavailable or CaptureBusy or TelegramCheckUnavailable => 503,
+        WindowMinimized => 409,
+        DesktopUnavailable or CaptureBusy => 503,
         CaptureFailed => 500,
-        JobTimeout => 504,
         _ => 500,
     };
 }

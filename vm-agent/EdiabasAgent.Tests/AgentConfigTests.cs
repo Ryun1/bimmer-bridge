@@ -29,14 +29,9 @@ public class AgentConfigTests
         Assert.Equal(8765, c.Port);
         Assert.Equal(@"C:\ProgramData\EdiabasBridge\token.txt", c.TokenFile);
         Assert.Equal(@"C:\EDIABAS\BIN\api32.dll", c.EdiabasDll);
-        Assert.Equal(@"C:\EDIABAS\ECU", c.EcuPath);
         Assert.Equal(@"C:\ProgramData\EdiabasBridge\logs", c.LogDirectory);
         Assert.Equal(new[] { @"C:\EDIABAS\TRACE", @"C:\NCSEXPER\WORK" }, c.LogRoots);
         Assert.Equal(new[] { "INPALOAD", "TOOL32", "NCSEXPER", "WINKFPT", "BMW Coding Tool", "WINKFP", "ISTAGUI" }, c.ConflictProcesses);
-        Assert.Empty(c.ReviewedJobs);
-        Assert.Equal(30, c.JobTimeoutSeconds);
-        Assert.Equal(60, c.MaxJobTimeoutSeconds);
-        Assert.Equal(20, c.EdiabasIdleReleaseSeconds);
     }
 
     [Fact]
@@ -63,16 +58,14 @@ public class AgentConfigTests
           "port": 8765,
           "tokenFile": "C:\\ProgramData\\EdiabasBridge\\token.txt",
           "ediabasDll": "C:\\EDIABAS\\BIN\\api32.dll",
-          "ecuPath": "C:\\EDIABAS\\ECU",
           "logRoots": ["C:\\EDIABAS\\TRACE", "C:\\NCSEXPER\\WORK"],
-          "conflictProcesses": ["INPALOAD", "TOOL32", "NCSEXPER", "WINKFPT", "BMW Coding Tool"],
-          "reviewedJobs": [],
-          "jobTimeoutSeconds": 30,
-          "maxJobTimeoutSeconds": 60
+          "conflictProcesses": ["INPALOAD", "TOOL32", "NCSEXPER", "WINKFPT", "BMW Coding Tool"]
         }
         """;
-        var c = LoadOk(json);
-        Assert.Equal(8765, c.Port);
+        var r = AgentConfig.Parse(json);
+        Assert.True(r.Ok, string.Join("; ", r.Errors));
+        Assert.Empty(r.Warnings);
+        Assert.Equal(8765, r.Config!.Port);
     }
 
     [Fact]
@@ -82,7 +75,6 @@ public class AgentConfigTests
         Assert.Equal(9000, c.Port);
         Assert.Equal(new[] { @"D:\x" }, c.LogRoots);
         Assert.Equal("auto", c.BindAddress);
-        Assert.Equal(30, c.JobTimeoutSeconds);
     }
 
     [Fact]
@@ -107,15 +99,15 @@ public class AgentConfigTests
         Assert.Equal(8765, c.Port);
     }
 
-    // A typo in a key is otherwise silent: "reviewJobs" would leave every approval unused.
+    // A typo in a key is otherwise silent: "logRoot" would leave the default roots in place.
     [Fact]
     public void UnknownTopLevelKey_IsAWarning_LoadStillSucceeds()
     {
-        var r = AgentConfig.Parse("""{ "reviewJobs": ["NVE_65:STATUS_X"], "port": 8765, /* note */ }""");
+        var r = AgentConfig.Parse("""{ "logRoot": ["D:\\x"], "port": 8765, /* note */ }""");
         Assert.True(r.Ok);
-        Assert.Empty(r.Config!.ReviewedJobs);
+        Assert.Equal(new[] { @"C:\EDIABAS\TRACE", @"C:\NCSEXPER\WORK" }, r.Config!.LogRoots);
         var w = Assert.Single(r.Warnings);
-        Assert.Contains("\"reviewJobs\"", w);
+        Assert.Contains("\"logRoot\"", w);
         Assert.Contains("ignored", w);
         Assert.Equal(r.Warnings, r.Config.Warnings);
     }
@@ -138,7 +130,7 @@ public class AgentConfigTests
     [Fact]
     public void KnownKeys_AnyCase_NoWarnings()
     {
-        var r = AgentConfig.Parse("""{ "Port": 8765, "reviewedJobs": [], "EDIABASIDLERELEASESECONDS": 20 }""");
+        var r = AgentConfig.Parse("""{ "Port": 8765, "conflictprocesses": ["INPALOAD"], "EDIABASDLL": "C:\\EDIABAS\\BIN\\api32.dll" }""");
         Assert.True(r.Ok);
         Assert.Empty(r.Warnings);
     }
@@ -268,79 +260,19 @@ public class AgentConfigTests
         Assert.False(new AgentConfig { BindAddress = "10.0.0.1" }.IsAutoBind);
     }
 
-    [Theory]
-    [InlineData("jobTimeoutSeconds", 0)]
-    [InlineData("jobTimeoutSeconds", -5)]
-    [InlineData("maxJobTimeoutSeconds", 0)]
-    [InlineData("maxJobTimeoutSeconds", -1)]
-    public void Timeouts_MustBePositive(string field, int value)
-    {
-        var errors = LoadErrors($$"""{ "{{field}}": {{value}} }""");
-        Assert.Contains(errors, e => e.Contains(field, StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData(5)]
-    [InlineData(20)]
-    [InlineData(600)]
-    public void IdleRelease_InRange_Loads(int value)
-    {
-        Assert.Equal(value, LoadOk($$"""{ "ediabasIdleReleaseSeconds": {{value}} }""").EdiabasIdleReleaseSeconds);
-    }
-
-    [Theory]
-    [InlineData(4)]
-    [InlineData(601)]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void IdleRelease_OutOfRange_IsAnError(int value)
-    {
-        var errors = LoadErrors($$"""{ "ediabasIdleReleaseSeconds": {{value}} }""");
-        Assert.Contains(errors, e => e.StartsWith("ediabasIdleReleaseSeconds:", StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData(61)]
-    [InlineData(75)]
-    [InlineData(120)]
-    public void MaxJobTimeout_AboveTheLimit_IsAnError(int value)
-    {
-        // The Mac gives up on an EDIABAS call after 75 s; a request may take the maximum plus
-        // the 10 s apiBreak grace, so the maximum stays at 60.
-        var errors = LoadErrors($$"""{ "maxJobTimeoutSeconds": {{value}} }""");
-        Assert.Contains(errors, e => e.StartsWith("maxJobTimeoutSeconds:", StringComparison.Ordinal) && e.Contains("60", StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(60)]
-    public void MaxJobTimeout_UpToTheLimit_Loads(int value)
-    {
-        Assert.Equal(value, LoadOk($$"""{ "jobTimeoutSeconds": 1, "maxJobTimeoutSeconds": {{value}} }""").MaxJobTimeoutSeconds);
-    }
-
-    [Fact]
-    public void JobTimeout_MustNotExceedMax()
-    {
-        var errors = LoadErrors("""{ "jobTimeoutSeconds": 61, "maxJobTimeoutSeconds": 60 }""");
-        Assert.Contains(errors, e => e.Contains("jobTimeoutSeconds", StringComparison.Ordinal));
-        LoadOk("""{ "jobTimeoutSeconds": 60, "maxJobTimeoutSeconds": 60 }""");
-    }
-
     [Fact]
     public void MultipleErrors_ReportedTogether()
     {
-        var errors = LoadErrors("""{ "port": 0, "bindAddress": "0.0.0.0", "jobTimeoutSeconds": -1 }""");
+        var errors = LoadErrors("""{ "port": 0, "bindAddress": "0.0.0.0", "tokenFile": "" }""");
         Assert.True(errors.Count >= 3, string.Join("; ", errors));
         Assert.Contains(errors, e => e.Contains("port", StringComparison.Ordinal));
         Assert.Contains(errors, e => e.Contains("bindAddress", StringComparison.Ordinal));
-        Assert.Contains(errors, e => e.Contains("jobTimeoutSeconds", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains("tokenFile", StringComparison.Ordinal));
     }
 
     [Theory]
     [InlineData("tokenFile")]
     [InlineData("ediabasDll")]
-    [InlineData("ecuPath")]
     [InlineData("logDirectory")]
     public void RequiredPaths_MustNotBeEmpty(string field)
     {
@@ -351,7 +283,6 @@ public class AgentConfigTests
     [Theory]
     [InlineData("logRoots")]
     [InlineData("conflictProcesses")]
-    [InlineData("reviewedJobs")]
     [InlineData("tokenFile")]
     public void NullValues_Rejected(string field)
     {
@@ -400,5 +331,25 @@ public class AgentConfigTests
         {
             File.Delete(path);
         }
+    }
+
+    [Theory]
+    [InlineData("ecuPath", "\"C:\\\\EDIABAS\\\\ECU\"")]
+    [InlineData("reviewedJobs", "[]")]
+    [InlineData("jobTimeoutSeconds", "30")]
+    [InlineData("maxJobTimeoutSeconds", "60")]
+    [InlineData("ediabasIdleReleaseSeconds", "20")]
+    [InlineData("telegramCheck", "\"enforce\"")]
+    [InlineData("ediabasInterface", "\"GATE:OBD\"")]
+    [InlineData("requireGate", "true")]
+    public void A_key_of_the_removed_EDIABAS_path_is_one_warning_and_the_agent_starts(string key, string value)
+    {
+        var r = AgentConfig.Parse($"{{ \"port\": 8765, \"{key}\": {value} }}");
+        Assert.True(r.Ok);
+        Assert.Equal(8765, r.Config!.Port);
+        var w = Assert.Single(r.Warnings);
+        Assert.Contains(key, w);
+        Assert.Contains("no longer used", w);
+        Assert.DoesNotContain("a typo?", w);          // not the unknown-key wording
     }
 }

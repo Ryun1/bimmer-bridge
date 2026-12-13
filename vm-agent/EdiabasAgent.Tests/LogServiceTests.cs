@@ -469,10 +469,10 @@ public class LogServiceTests
     public void Read_Grep()
     {
         var (svc, fs) = Make(Trace);
-        fs.File(@"C:\EDIABAS\TRACE\api.trc", "apiJob NVE_65\r\nok\r\napiJob TMODE\r\n");
-        var v = svc.Read(Read(@"C:\EDIABAS\TRACE\api.trc", grep: "^apiJob"), out _).Value!;
-        Assert.Equal("apiJob NVE_65\napiJob TMODE", v.Text);
-        Assert.Equal(new GrepInfo("^apiJob", 2), v.Grep);
+        fs.File(@"C:\EDIABAS\TRACE\api.trc", "apiGet NVE_65\r\nok\r\napiGet TMODE\r\n");
+        var v = svc.Read(Read(@"C:\EDIABAS\TRACE\api.trc", grep: "^apiGet"), out _).Value!;
+        Assert.Equal("apiGet NVE_65\napiGet TMODE", v.Text);
+        Assert.Equal(new GrepInfo("^apiGet", 2), v.Grep);
         Assert.Equal(0L, v.Offset);
         Assert.Equal(33L, v.Length); // the range, not the matches
     }
@@ -483,9 +483,9 @@ public class LogServiceTests
         var fs = new FakeLogFileSystem().Dir(Trace);
         var now = 0L;
         var svc = new LogService([Trace], fs, () => now += 1000);
-        fs.File(@"C:\EDIABAS\TRACE\api.trc", string.Concat(Enumerable.Repeat("apiJob x\r\n", 20)));
+        fs.File(@"C:\EDIABAS\TRACE\api.trc", string.Concat(Enumerable.Repeat("apiGet x\r\n", 20)));
 
-        var r = svc.Read(Read(@"C:\EDIABAS\TRACE\api.trc", grep: "apiJob"), out _);
+        var r = svc.Read(Read(@"C:\EDIABAS\TRACE\api.trc", grep: "apiGet"), out _);
         Assert.Equal((400, "bad_request"), (r.Failure!.Status, r.Failure.Error.Code));
         Assert.Equal("grep took too long; use a simpler pattern or a smaller range.", r.Failure.Error.Message);
     }

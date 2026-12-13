@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 
 namespace EdiabasAgent.Core;
 
@@ -40,50 +39,21 @@ public sealed class AgentConfig
     public string BindAddress { get; set; } = AutoBind;
     public int Port { get; set; } = 8765;
     public string TokenFile { get; set; } = @"C:\ProgramData\EdiabasBridge\token.txt";
+    /// <summary>Only to report a process that has this DLL loaded as a BMW tool (/health's
+    /// <c>conflictingProcesses</c>); the agent never loads it.</summary>
     public string EdiabasDll { get; set; } = @"C:\EDIABAS\BIN\api32.dll";
-    public string EcuPath { get; set; } = @"C:\EDIABAS\ECU";
     public string LogDirectory { get; set; } = DefaultLogDirectory;
     public List<string> LogRoots { get; set; } = [@"C:\EDIABAS\TRACE", @"C:\NCSEXPER\WORK"];
     public List<string> ConflictProcesses { get; set; } = ["INPALOAD", "TOOL32", "NCSEXPER", "WINKFPT", "BMW Coding Tool", "WINKFP", "ISTAGUI"];
-    public List<string> ReviewedJobs { get; set; } = [];
-    public int JobTimeoutSeconds { get; set; } = 30;
-    public int MaxJobTimeoutSeconds { get; set; } = 60;
 
-    /// <summary>Upper bound of <see cref="MaxJobTimeoutSeconds"/>. The Mac gives up on an EDIABAS
-    /// call after 75 s; a request can last the maximum plus the 10 s apiBreak grace, so 60 keeps
-    /// it inside that with room for reading results.</summary>
-    public const int MaxJobTimeoutLimitSeconds = 60;
-
-    /// <summary>Seconds without an EDIABAS request after which api32.dll is unloaded, so that
-    /// EDIABAS's ebas32.exe can exit (docs/api.md, "Idle release").</summary>
-    public int EdiabasIdleReleaseSeconds { get; set; } = 20;
-
-    public const int MinIdleReleaseSeconds = 5;
-    public const int MaxIdleReleaseSeconds = 600;
-
-    /// <summary>The telegram check (docs/api.md "Telegram check (agent)"): <c>enforce</c>,
-    /// <c>report</c> or <c>off</c>.</summary>
-    public string TelegramCheck { get; set; } = TelegramCheckModes.Enforce;
-
-    /// <summary>The EDIABAS interface the agent opens with <c>apiInitExt</c>, such as
-    /// <c>GATE:OBD</c>; null opens EDIABAS.INI's interface with <c>apiInit</c>, as before.</summary>
-    public string? EdiabasInterface { get; set; }
-
-    /// <summary>Refuse every EDIABAS request unless <see cref="EdiabasInterface"/> is a
-    /// <c>GATE:</c> interface (the telegram gate, gate/).</summary>
-    public bool RequireGate { get; set; }
-
-    /// <summary>What <see cref="EdiabasInterface"/> must look like: an interface and a unit,
-    /// such as <c>STD:OBD</c> or <c>GATE:OBD</c>.</summary>
-    public static readonly Regex InterfacePattern =
-        new("^[A-Za-z0-9_]{1,16}:[A-Za-z0-9_]{1,16}$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-
-    /// <summary>The prefix of a telegram-gate interface.</summary>
-    public const string GatePrefix = "GATE:";
-
-    /// <summary>Whether <see cref="EdiabasInterface"/> is a gate interface (upper-case <c>GATE:</c>).</summary>
-    [JsonIgnore]
-    public bool UsesGate => EdiabasInterface is not null && EdiabasInterface.StartsWith(GatePrefix, StringComparison.Ordinal);
+    /// <summary>The keys of the EDIABAS path the agent had until 0.15.0. An installed config.json
+    /// still holds them (Update keeps the file as it is), so each is a warning, never an error,
+    /// whatever its value.</summary>
+    public static readonly IReadOnlyList<string> RemovedEdiabasKeys =
+    [
+        "ecuPath", "reviewedJobs", "jobTimeoutSeconds", "maxJobTimeoutSeconds", "ediabasIdleReleaseSeconds",
+        "telegramCheck", "ediabasInterface", "requireGate",
+    ];
 
     /// <summary>Set by <see cref="Parse"/>; logged when the agent starts.</summary>
     [JsonIgnore]
@@ -169,8 +139,9 @@ public sealed class AgentConfig
     /// has been offered); the agent does not read it, and it is not a typo.</summary>
     private const string SetupConflictDefaultsOfferedKey = "conflictDefaultsOffered";
 
-    /// <summary>Top-level keys the agent does not read. A typo ("reviewJobs") would otherwise
-    /// be silent and the setting would keep its default.</summary>
+    /// <summary>Top-level keys the agent does not read. A typo ("logRoot") would otherwise be
+    /// silent and the setting would keep its default. A key the agent read before (the EDIABAS
+    /// path's, <c>voltageSources</c>) gets its own wording.</summary>
     private static List<string> UnknownKeys(string json)
     {
         var warnings = new List<string>();
@@ -188,7 +159,11 @@ public sealed class AgentConfig
 
             foreach (var p in doc.RootElement.EnumerateObject())
             {
-                if (string.Equals(p.Name, RemovedVoltageSourcesKey, StringComparison.OrdinalIgnoreCase))
+                if (RemovedEdiabasKeys.FirstOrDefault(k => string.Equals(k, p.Name, StringComparison.OrdinalIgnoreCase)) is { } removed)
+                {
+                    warnings.Add($"config: {removed} is no longer used: this agent has no EDIABAS path. Remove the key.");
+                }
+                else if (string.Equals(p.Name, RemovedVoltageSourcesKey, StringComparison.OrdinalIgnoreCase))
                 {
                     // The Mac builds the vehicle-status batch now (config.local.json), whatever the value here.
                     warnings.Add("voltageSources is no longer used; set it on the Mac");
@@ -209,8 +184,8 @@ public sealed class AgentConfig
     }
 
     /// <summary>Top-level keys given more than once, in any case. The serializer would keep the
-    /// last one silently; "requireGate": true followed by "requiregate": false must not turn the
-    /// gate off without a word, so each repeat is an error, even with the same value.</summary>
+    /// last one silently; "port": 8765 followed by "PORT": 8766 must not change the port without
+    /// a word, so each repeat is an error, even with the same value.</summary>
     private static List<string> DuplicateKeys(string json)
     {
         var errors = new List<string>();
@@ -286,48 +261,10 @@ public sealed class AgentConfig
 
         RequireNonEmpty(errors, "tokenFile", TokenFile);
         RequireNonEmpty(errors, "ediabasDll", EdiabasDll);
-        RequireNonEmpty(errors, "ecuPath", EcuPath);
         RequireNonEmpty(errors, "logDirectory", LogDirectory);
 
         RequireList(errors, "logRoots", LogRoots, allowBlankEntries: false);
         RequireList(errors, "conflictProcesses", ConflictProcesses, allowBlankEntries: false);
-        RequireList(errors, "reviewedJobs", ReviewedJobs, allowBlankEntries: false);
-
-        if (JobTimeoutSeconds <= 0)
-        {
-            errors.Add($"jobTimeoutSeconds: must be positive (got {JobTimeoutSeconds})");
-        }
-
-        if (MaxJobTimeoutSeconds <= 0)
-        {
-            errors.Add($"maxJobTimeoutSeconds: must be positive (got {MaxJobTimeoutSeconds})");
-        }
-        else if (MaxJobTimeoutSeconds > MaxJobTimeoutLimitSeconds)
-        {
-            errors.Add($"maxJobTimeoutSeconds: must be at most {MaxJobTimeoutLimitSeconds}, because the Mac stops waiting after 75 s (got {MaxJobTimeoutSeconds})");
-        }
-
-        if (JobTimeoutSeconds > 0 && MaxJobTimeoutSeconds > 0 && JobTimeoutSeconds > MaxJobTimeoutSeconds)
-        {
-            errors.Add($"jobTimeoutSeconds: must not exceed maxJobTimeoutSeconds ({JobTimeoutSeconds} > {MaxJobTimeoutSeconds})");
-        }
-
-        if (EdiabasIdleReleaseSeconds is < MinIdleReleaseSeconds or > MaxIdleReleaseSeconds)
-        {
-            errors.Add($"ediabasIdleReleaseSeconds: must be between {MinIdleReleaseSeconds} and {MaxIdleReleaseSeconds} (got {EdiabasIdleReleaseSeconds})");
-        }
-
-        if (!TelegramCheckModes.IsValid(TelegramCheck))
-        {
-            var got = TelegramCheck is null ? "null" : $"\"{Printable(TelegramCheck)}\"";
-            errors.Add($"telegramCheck: must be \"{TelegramCheckModes.Enforce}\", \"{TelegramCheckModes.Report}\" or \"{TelegramCheckModes.Off}\" (got {got})");
-        }
-
-        // The whole value must match: .NET's $ would also pass a trailing newline.
-        if (EdiabasInterface is not null && !(InterfacePattern.Match(EdiabasInterface) is { Success: true } m && m.Length == EdiabasInterface.Length))
-        {
-            errors.Add($"ediabasInterface: must be null or an interface and unit such as \"GATE:OBD\" (letters, digits and _, 1 to 16 each side of one colon) (got \"{Printable(EdiabasInterface)}\")");
-        }
 
         return errors;
     }
@@ -359,19 +296,4 @@ public sealed class AgentConfig
         var chars = s.Select(c => char.IsControl(c) ? '?' : c).Take(64).ToArray();
         return new string(chars);
     }
-}
-
-/// <summary>The values of the config's <c>telegramCheck</c> (docs/api.md "Telegram check (agent)").</summary>
-public static class TelegramCheckModes
-{
-    /// <summary>A finding fails the request and latches the agent shut until it restarts.</summary>
-    public const string Enforce = "enforce";
-
-    /// <summary>Findings are recorded (agent log and audit); requests carry on.</summary>
-    public const string Report = "report";
-
-    /// <summary>No check.</summary>
-    public const string Off = "off";
-
-    public static bool IsValid(string? mode) => mode is Enforce or Report or Off;
 }
