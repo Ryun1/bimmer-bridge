@@ -428,6 +428,20 @@ describe("NativeClient", () => {
     const h = await c.health();
     expect([h.stateDir, h.traceDir, h.recordDir]).toEqual(["/state/bimmer-bridge", null, "/rec"]);
   });
+
+  it("health parses cable.holdersFailed: absent from an engine before it, else a boolean", async () => {
+    const health = {
+      engine: "ediabasd-zig",
+      version: "0.1.0",
+      kline: "0.1.0",
+      ecuPath: "/ecu",
+      cable: { state: "free", port: "/dev/cu.usbserial-X", latency: null, holders: [] },
+    };
+    const failed = { ...health, cable: { ...health.cable, holdersFailed: true } };
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: failed } }]);
+    expect((await c.health()).cable.holdersFailed).toBeUndefined();
+    expect((await c.health()).cable.holdersFailed).toBe(true);
+  });
 });
 
 /** A child in this process: what the client writes to it, and a way to answer. Needs no real time. */

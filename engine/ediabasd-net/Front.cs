@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using EdiabasAgent.Core;
 using EdiabasLib.Native;
 
@@ -55,7 +56,10 @@ public sealed record SentFrame(uint? Concept, string Hex, string Status)
 /// session's open applied ("1ms", "16ms", "unsupported"), null before any in this process.
 /// Holders: this user's other processes that have the port open (libkline sees no other
 /// user's); empty when there are none, no single port, or the lookup failed.
-public sealed record CableHealth(string State, string? Port, string? Latency, IReadOnlyList<CableHolder> Holders);
+/// HoldersFailed: true when the lookup for the port failed (Holders is then empty and says
+/// nothing); null, and not written, when it answered or was not made (health.zig's rule).
+public sealed record CableHealth(string State, string? Port, string? Latency, IReadOnlyList<CableHolder> Holders,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HoldersFailed = null);
 
 /// The rule version and allow-list hash (first 12 hex digits) libkline's frame gate enforces,
 /// null when it could not be asked; Matches when both are this engine's own.
@@ -259,13 +263,16 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
             }
             else if (!string.IsNullOrEmpty(host.Config.Port))
             {
-                cable = new CableHealth(KlineLibrary.CableState(host.Config.Port), host.Config.Port, latency, Holders(host.Config.Port));
+                var holders = Holders(host.Config.Port, out var failed);
+                cable = new CableHealth(KlineLibrary.CableState(host.Config.Port), host.Config.Port, latency, holders, failed ? true : null);
             }
             else
             {
                 var found = KlineLibrary.FindCable(out var count);
                 var state = count switch { 0 => "absent", 1 => KlineLibrary.CableState(found), _ => "several" };
-                cable = new CableHealth(state, found, latency, count == 1 ? Holders(found) : []);
+                var failed = false;
+                IReadOnlyList<CableHolder> holders = count == 1 ? Holders(found, out failed) : [];
+                cable = new CableHealth(state, found, latency, holders, failed ? true : null);
             }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -283,10 +290,11 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
 
     bool _holdersWarned;
 
-    /// Which of this user's other processes have port open; empty when the lookup fails,
-    /// which is logged the first time only (health is polled).
-    IReadOnlyList<CableHolder> Holders(string? port)
+    /// Which of this user's other processes have port open; empty, with failed set, when the
+    /// lookup fails, which is logged the first time only (health is polled).
+    IReadOnlyList<CableHolder> Holders(string? port, out bool failed)
     {
+        failed = false;
         if (string.IsNullOrEmpty(port))
         {
             return [];
@@ -304,6 +312,7 @@ public sealed class Front(EdiabasdHost host, AuditLog audit)
                 host.Log.Warn($"could not check which processes have {port} open: {ex.Message}");
             }
 
+            failed = true;
             return [];
         }
     }

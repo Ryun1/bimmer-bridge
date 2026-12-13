@@ -830,7 +830,7 @@ a bad `method` field; nothing was sent for it).
 | `describeFile` | `{ "ecu", "job"?, "table"?, "filter"?, "code"?: bool, "detail"?: bool }` | as `GET /ediabas/describe-file` (the SGBD file read directly; `code` and `detail` are JSON booleans). `detail: true` means what `detail=true` means there (each job in the list carries `arguments` and `results`; with `job` or `table` it is `bad_request`); an engine from before it answers `bad_request` for the unknown key, as an agent before 0.12.0 does |
 | `job` | the body of `POST /ediabas/job` | as `POST /ediabas/job` |
 | `jobs` | the body of `POST /ediabas/jobs` | as `POST /ediabas/jobs` |
-| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ] }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir", "sentLog": 1 }` |
+| `health` | `{}` | `{ "engine": "ediabasd-net" \| "ediabasd-zig", "version", "kline", "ecuPath", "cable": { "state": "absent" \| "free" \| "locked" \| "several" \| "unsupported" \| "unknown" \| "replay", "port", "latency", "holders": [ { "pid", "name" } ], "holdersFailed"?: true }, "policyVersion", "policySha256", "latch", "gate": { "ruleVersion", "list", "matches" }, "approvals": { "pinned", "ignored", "entries", "hash" }, "approvalsProblem", "latchPath", "stateDir", "stateDirFrom", "traceDir", "recordDir", "sentLog": 1 }` |
 
 Unknown params are `bad_request`. `health` never opens the cable: it reads USB identities and
 try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
@@ -844,6 +844,11 @@ no installed engine can report it.
   when there is no single cable to check, or when the lookup failed (logged on stderr). libkline
   sees only processes of the user it runs as (all of them as root), so an empty list does not
   mean nobody.
+- `cable.holdersFailed`: `true` when the holder lookup for the cable's port failed, so the empty
+  `holders` says nothing about who has the cable open; absent when the lookup answered or was not
+  made (no single cable, a cable that describes itself, or, in the .NET engine, a libkline that did
+  not load). An engine from before it (0.15.0 and earlier) never gives it. A job's own holder check
+  refuses with `cable_in_use` when it fails.
 - `latch`: the frame-gate refusal that stops every job, or `null`. `{ "at", "ecu", "job", "what",
   "reason", "concept", "frame", "frameLength" }`: `at` is UTC, ISO 8601 to the second; `ecu`
   and `job` are the request's (`job` is `ENDE` for a refusal found as the live instance closed;
