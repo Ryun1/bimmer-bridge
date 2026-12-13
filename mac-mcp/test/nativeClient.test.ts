@@ -721,6 +721,39 @@ describe("NativeClient onLatch (decision 2: what this Mac latches on)", () => {
     expect(events).toHaveLength(1);
   });
 
+  it("close() before a queued request has started its child: no child is started and the request is refused (B13)", async () => {
+    const { client: c, children } = memoryClient({ requestTimeoutMs: 1_000 });
+    const pending = rejection(c.health());
+    c.close();
+    const e = await pending;
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toContain("the MCP server is shutting down");
+    expect(children).toHaveLength(0);
+  });
+
+  it("close() while a child is starting: it is killed once started, nothing is written, and the request is refused (B13)", async () => {
+    const m = memorySpawn();
+    let started!: () => void;
+    const gate = new Promise<void>((r) => (started = r));
+    const spawn: SpawnFn = (command, args, options) => {
+      const p = m.spawn(command, args, options);
+      const emit = p.emit.bind(p);
+      (p as unknown as { emit: (ev: string, ...a: unknown[]) => boolean }).emit = (ev, ...a) => (ev === "spawn" ? (void gate.then(() => emit(ev, ...a)), true) : emit(ev, ...a));
+      return p;
+    };
+    const c = new NativeClient({ binary: "/fake/ediabasd", spawn, log: () => {}, requestTimeoutMs: 1_000 });
+    clients.push(c);
+    const pending = rejection(c.health());
+    for (let i = 0; i < 50 && m.children.length !== 1; i++) await Promise.resolve();
+    expect(m.children).toHaveLength(1);
+    c.close();
+    started();
+    const e = await pending;
+    expect(e.code).toBe("engine_unavailable");
+    expect(m.children[0]!.proc.killed).toBe(true);
+    expect(m.children[0]!.written()).toEqual([]);
+  });
+
   it("close() with no job in flight latches nothing: idle, after a job's answer, or during a describe", async () => {
     const events: MacLatchEvent[] = [];
     const { client: c, children } = memoryClient({ onLatch: (e) => events.push(e) });

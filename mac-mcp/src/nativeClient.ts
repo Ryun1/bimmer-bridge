@@ -207,12 +207,17 @@ interface Child {
   inFlight: { ecu: string | null; job: string | null } | null;
 }
 
+/** Why a request after close() gets no engine. */
+const CLOSED = "the MCP server is shutting down";
+
 export class NativeClient implements EdiabasBackend {
   private readonly opts: NativeClientOptions;
   private readonly spawnFn: SpawnFn;
   private readonly requestTimeoutMs: number;
   private readonly queueWaitMs: number;
   private child: Child | null = null;
+  /** close() has run: no child is started after it. */
+  private closed = false;
   private nextId = 1;
   /** Settles when the last queued request has finished. */
   private tail: Promise<void> = Promise.resolve();
@@ -276,8 +281,9 @@ export class NativeClient implements EdiabasBackend {
     };
   }
 
-  /** Stops the child, if any. A later request starts a new one. */
+  /** Stops the child, if any, for good: a later request, or one still waiting for its child to start, starts none. */
   close(): void {
+    this.closed = true;
     const c = this.child;
     this.child = null;
     if (c) {
@@ -414,6 +420,7 @@ export class NativeClient implements EdiabasBackend {
   private ensureChild(): Promise<Child> {
     if (this.opts.configError !== undefined) return Promise.reject(configError(this.opts.configError));
     if (this.child) return Promise.resolve(this.child);
+    if (this.closed) return Promise.reject(engineUnavailable(this.opts.binary, CLOSED));
     const refused = this.opts.verifyBinary?.() ?? null;
     if (refused !== null) return Promise.reject(enginePinMismatch(refused));
     const binary = this.opts.binary;
@@ -468,6 +475,12 @@ export class NativeClient implements EdiabasBackend {
 
     return new Promise<Child>((resolve, reject) => {
       proc.once("spawn", () => {
+        // close() ran while it was starting: it never takes a request.
+        if (this.closed) {
+          proc.kill("SIGKILL");
+          reject(engineUnavailable(binary, CLOSED));
+          return;
+        }
         this.child = child;
         resolve(child);
       });
