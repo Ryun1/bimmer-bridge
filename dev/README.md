@@ -13,6 +13,8 @@ scrubber and their tests. What each file is and how to run it:
   Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine
   ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
   prints the build command.
+  `reference-replay.sh` (`reference-engine.sh --replay`) does the same for the .NET replay build
+  (`dev/ediabasd-replay`), for a desk run through the MCP server (below, `mcp-desk.ts`).
 - `preflight-check.ts` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm`)
   serves both backends, as the config's `backend` says: on native it asks the engine at
   `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and opens no cable, and
@@ -387,10 +389,12 @@ the server did not start, `bridge_health` or a listed tool is missing, or DIR co
 written, 2 a usage error or an incomplete environment (nothing was started), 3 `bridge_health` did
 not show the replay warning (nothing else was called; DIR holds its text and the skipped calls).
 
-For the .NET replay build the caller sets `DOTNET_ROOT`, which the server passes on to the engine
-today (`CHILD_ENV_KEYS`, `mac-mcp/src/nativeClient.ts`). Plan 7 takes `DOTNET_ROOT` out of the
-engine's environment; after it, a .NET desk run needs a wrapper script around the replay build
-that sets it.
+Since plan 7 the server does not pass `DOTNET_ROOT` on to the engine, so the .NET replay build
+started bare ends `engine_unavailable` (the runtime not found; m3-results section 69). Give
+`EDIABASD_PATH=dev/reference-replay.sh` (an absolute path): it is `dev/reference-engine.sh
+--replay`, which sets `DOTNET_ROOT` (the caller's, else Homebrew's dotnet@10) and `exec`s
+`dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay` with the server's arguments; unbuilt, it
+exits 78 and prints the build command.
 
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 
