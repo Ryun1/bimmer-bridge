@@ -221,7 +221,8 @@ fn readFile(a: std.mem.Allocator, path: []const u8) LoadError![]u8 {
     return buf.items;
 }
 
-/// Appends events to `<dir>/kline-<yyyyMMddTHHmmssZ>-<pid>.jsonl`. A write failure is
+/// Appends events to `<dir>/kline-<yyyyMMddTHHmmssZ>-<pid>.jsonl`, never through a symbolic link
+/// at that name. A write failure is
 /// remembered (`failed`) but never fails the session: the cable matters more than the record.
 pub const Writer = struct {
     fd: c_int,
@@ -231,19 +232,29 @@ pub const Writer = struct {
     pub fn create(dir: []const u8) error{Io}!Writer {
         var ts: std.c.timespec = undefined;
         if (std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts) != 0) return error.Io;
-        const es = std.time.epoch.EpochSeconds{ .secs = @intCast(ts.sec) };
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = fileName(&buf, dir, std.math.cast(u64, ts.sec) orelse return error.Io, std.c.getpid()) orelse return error.Io;
+        // O_NOFOLLOW: the name is guessable (the second and the pid), so a symbolic link put
+        // there is not followed; the create fails and the session records nothing, which
+        // refuses every send (not_recorded). O_APPEND stays: two creates in one second share
+        // the file, by design (B31, sweep M3).
+        const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .NOFOLLOW = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+        if (fd < 0) return error.Io;
+        return .{ .fd = fd, .start_ns = libc.monotonicNs() };
+    }
+
+    /// `<dir>/kline-<yyyyMMddTHHmmssZ>-<pid>.jsonl` for the UTC second `unix_seconds`, in `buf`;
+    /// null when it does not fit.
+    pub fn fileName(buf: []u8, dir: []const u8, unix_seconds: u64, pid: std.c.pid_t) ?[:0]u8 {
+        const es = std.time.epoch.EpochSeconds{ .secs = unix_seconds };
         const day = es.getEpochDay().calculateYearDay();
         const md = day.calculateMonthDay();
         const secs = es.getDaySeconds();
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
         const trimmed = std.mem.trimEnd(u8, dir, "/");
-        const path = std.fmt.bufPrintZ(&buf, "{s}/kline-{d:0>4}{d:0>2}{d:0>2}T{d:0>2}{d:0>2}{d:0>2}Z-{d}.jsonl", .{
+        return std.fmt.bufPrintZ(buf, "{s}/kline-{d:0>4}{d:0>2}{d:0>2}T{d:0>2}{d:0>2}{d:0>2}Z-{d}.jsonl", .{
             trimmed,                day.year,                  md.month.numeric(),          @as(u32, md.day_index) + 1,
-            secs.getHoursIntoDay(), secs.getMinutesIntoHour(), secs.getSecondsIntoMinute(), std.c.getpid(),
-        }) catch return error.Io;
-        const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
-        if (fd < 0) return error.Io;
-        return .{ .fd = fd, .start_ns = libc.monotonicNs() };
+            secs.getHoursIntoDay(), secs.getMinutesIntoHour(), secs.getSecondsIntoMinute(), pid,
+        }) catch null;
     }
 
     pub fn close(self: *Writer) void {
