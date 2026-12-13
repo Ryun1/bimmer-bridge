@@ -1121,6 +1121,21 @@ describe("ediabas_module_check on native", () => {
     }
   });
 
+  it("with an order read from the car and a copied fa.trc that cannot be read, one information line says it was not compared (B19 fix round 1)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-order-"));
+    try {
+      const path = join(dir, "missing-fa.trc");
+      writeFileSync(join(dir, "vehicle-order.json"), JSON.stringify({ version: 1, ecu: "CAS", readAt: "2026-12-10T09:00:00.000Z", order: { chassis: "E99", typeKey: "ZZ11", options: ["1AA", "2BB"], eWords: [], hWords: [], unparsed: [] } }));
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, dataDir: dir, expectedModules: { always: ["DME"], byOption: {} }, vehicleOrderEcu: "CAS", vehicleOrderFile: path });
+      const r = await call("ediabas_module_check");
+      expect(r.text.split("\n")).toContain(`Vehicle order: the copied fa.trc was not compared with the car's order: ${path} could not be read (ENOENT).`);
+      expect(backend.jobs).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // PE-R26: the descriptions name the order read from the car.
   it("the descriptions name the order read from the car", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });

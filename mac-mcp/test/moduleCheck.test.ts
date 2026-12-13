@@ -140,4 +140,10 @@ describe("the car's order against the copied fa.trc (B19)", () => {
     expect(check({ fa, copiedOrder: { chassis: "E61", typeKey: "NH52", options: ["999"] } as never })).not.toMatch(LINE);
     expect(check({ fa: carFa })).not.toMatch(LINE);
   });
+
+  it("one information line when the copy could not be read, so the owner knows it was not compared (fix round 1)", () => {
+    const lines = check({ fa: carFa, copiedOrder: "/x/fa.trc could not be read (ENOENT)" }).split("\n");
+    expect(lines[1]).toBe("Vehicle order: the copied fa.trc was not compared with the car's order: /x/fa.trc could not be read (ENOENT).");
+    expect(lines.filter((l) => l.startsWith("WARNING"))).toEqual([]);
+  });
 });
