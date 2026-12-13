@@ -22,7 +22,7 @@ pub const version = std.mem.trim(u8, @embedFile("version"), " \t\r\n");
 
 /// The health answer, allocated in `arena`. `approvals_problem` is why the last re-read of the
 /// config failed, or null. `holders_failed` is set to the port whose holders could not be
-/// listed (the list is then empty), so the caller can say so once.
+/// listed (the list is then empty, and `cable.holdersFailed` is true), so the caller can say so once.
 pub fn health(
     io: std.Io,
     arena: Allocator,
@@ -67,15 +67,18 @@ pub fn health(
     });
 }
 
-/// The configured port, else the single FTDI cable, else absent or several.
+/// The configured port, else the single FTDI cable, else absent or several. `holdersFailed`
+/// (true) only when the holder lookup for the port failed; absent when it answered or was not
+/// made, as Front.cs's CableHealth gives it.
 fn cableValue(io: std.Io, arena: Allocator, configured: ?[]const u8, latency: ?[]const u8, holders_failed: *?[]const u8) !Value {
     var state: []const u8 = undefined;
     var port: ?[]const u8 = null;
     var holders: Value = .{ .array = std.json.Array.init(arena) };
+    var failed: ?[]const u8 = null;
     if (configured) |c| {
         state = stateName(kline.cable_state.cableState(c, null));
         port = c;
-        holders = try holdersOf(io, arena, c, holders_failed);
+        holders = try holdersOf(io, arena, c, &failed);
     } else {
         const buf = try arena.alloc(u8, std.fs.max_path_bytes);
         const found = kline.identity.findCable(buf);
@@ -84,20 +87,26 @@ fn cableValue(io: std.Io, arena: Allocator, configured: ?[]const u8, latency: ?[
             1 => if (found.path) |path| {
                 state = stateName(kline.cable_state.cableState(path, null));
                 port = path;
-                holders = try holdersOf(io, arena, path, holders_failed);
+                holders = try holdersOf(io, arena, path, &failed);
             } else {
                 state = "absent";
             },
             else => state = "several",
         }
     }
-    return object(arena, &.{
+    var value = try object(arena, &.{
         .{ "state", str(state) },
         .{ "port", if (port) |s| str(s) else .null },
         // What the last live session's open applied (Front.cs:196).
         .{ "latency", optStr(latency) },
         .{ "holders", holders },
     });
+    if (failed) |p| {
+        holders_failed.* = p;
+        // The empty list then says nothing about who has the cable open.
+        try value.object.put(arena, "holdersFailed", .{ .bool = true });
+    }
+    return value;
 }
 
 /// KlineLibrary.CableState's names.
@@ -484,6 +493,26 @@ test "health: a configured port that does not exist is absent, with no holders" 
     try testing.expectEqualStrings("absent", (try get(cable, "state")).string);
     try testing.expectEqualStrings("/dev/does-not-exist-ediabasd", (try get(cable, "port")).string);
     try testing.expect((try get(cable, "latency")) == .null);
+    try testing.expectEqual(0, (try get(cable, "holders")).array.items.len);
+}
+
+test "health: a holder lookup that fails is cable.holdersFailed true, with no holders, and the port is handed back" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    // A name longer than any path: libkline's holder lookup fails (error.Io) before it asks the
+    // system anything, so no device is looked at, let alone opened.
+    const long = try a.alloc(u8, std.fs.max_path_bytes + 1);
+    @memset(long, 'x');
+    long[0] = '/';
+    f.cfg.port = long;
+    var holders_failed: ?[]const u8 = null;
+    const held = try latch.read(testing.io, a, try f.cfg.latchPath(a));
+    const h = try health(testing.io, a, &f.cfg, &f.policy, &f.approvals, null, &holders_failed, null, null, held);
+    try testing.expectEqualStrings(long, holders_failed.?);
+    const cable = try get(h, "cable");
+    try expectKeys(&.{ "state", "port", "latency", "holders", "holdersFailed" }, cable);
+    try testing.expect((try get(cable, "holdersFailed")).bool);
     try testing.expectEqual(0, (try get(cable, "holders")).array.items.len);
 }
 

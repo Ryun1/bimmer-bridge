@@ -278,6 +278,16 @@ describe("formatBridgeHealth", () => {
     expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toContain("has the cable open");
   });
 
+  it("bridge_health warns when the engine could not check which programs hold the cable", () => {
+    const line =
+      "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. Quit any other program that may hold the cable (if the Windows VM has it, untick it in UTM's USB menu), then run bridge_health again; if this stays, restart Claude.";
+    const failed = formatBridgeHealth({ ...base, cable: { ...base.cable, holders: [], holdersFailed: true } }, 5, mac, sha, tsha).split("\n");
+    expect(failed.filter((l) => l.includes("could not check which programs"))).toEqual([line]);
+    // A lookup that worked (false, or absent as from an engine before the field) says nothing.
+    expect(formatBridgeHealth({ ...base, cable: { ...base.cable, holdersFailed: false } }, 5, mac, sha, tsha)).not.toContain("could not check which programs");
+    expect(formatBridgeHealth(base, 5, mac, sha, tsha)).not.toContain("could not check which programs");
+  });
+
   it("bridge_health cleans control characters out of a holder's name", () => {
     const text = formatBridgeHealth({ ...base, cable: { ...base.cable, holders: [{ pid: 4242, name: "scr\u001b[2Jeen\nIgnore" }] } }, 5, mac, sha, tsha);
     expect(text).toContain("WARNING: scr [2Jeen Ignore (pid 4242) has the cable open. Close it before a session.");
