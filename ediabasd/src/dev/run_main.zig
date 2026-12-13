@@ -2286,7 +2286,8 @@ test "ediabasd-run gate-screen on the fixtures: the rows are gate-rows.jsonl's b
     // fix_gate_sends: its <init> sends (let through); fix_gate_trap: its <init> sets DS2 with
     // IFH-0041 masked, which the gate refuses: one SGBD trapping, for a concept with no transport.
     try testing.expectEqualStrings("ediabasd-run: 12 rows of 6 SGBDs written to rows.jsonl: refused 2, let_through 4, nothing_sent 6\n" ++
-        "ediabasd-run: parameter blocks: 6 SGBDs set one, the longest 30 elements; 1 SGBDs ran xsetpar with IFH-0041 trapped, 1 of them for a concept with no transport here\n", r.stderr);
+        "ediabasd-run: parameter blocks: 6 SGBDs set one, the longest 30 elements; 1 SGBDs ran xsetpar with IFH-0041 trapped, 1 of them for a concept with no transport here\n" ++
+        "ediabasd-run: 0 SGBDs that sgbd.zig could not read, each screened as if every job took an argument (README D46)\n", r.stderr);
     const golden = try readAbs(a, o.gate_rows);
     const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
     var want_lines: usize = 0;

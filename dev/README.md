@@ -1120,8 +1120,9 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   interface and engine, the first frame taken from the interface's `firstSent`. It writes the
   .NET tool's rows (format: [golden/README.md](golden/README.md), `gate-rows.jsonl`), but for a
   row whose job set D-CAN (README D41), and prints, totals only, the longest parameter block an
-  `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked. A FILE inside DIR
-  is exit 2. How to run both tools: [Gate screen](#gate-screen-gate-screen-m2).
+  `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked, and how many SGBDs'
+  files `sgbd.zig` could not read (each screened as if every job took an argument, README D46).
+  A FILE inside DIR is exit 2. How to run both tools: [Gate screen](#gate-screen-gate-screen-m2).
 
 ### Golden files (`dev/golden/`)
 

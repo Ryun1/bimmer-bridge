@@ -1182,6 +1182,18 @@ fn gateSgbd(arena: std.mem.Allocator, ecu: []const u8, init: []const u8) []u8 {
         .build();
 }
 
+/// fix_gate_d46.prg (test only, not among the built fixtures): fix_gate's INITIALISIERUNG and two
+/// jobs that send nothing, one of them named with a hyphen, which sgbd.zig takes as a sign of
+/// wrong offsets and refuses the whole file for (README D46).
+fn fixGateD46(arena: std.mem.Allocator) []u8 {
+    var b: SgbdBuilder = .init(arena);
+    return b.info("ECU:FIX_GATE_D46\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets the parameter block\n", gateInit(arena, &gate_fast_block, false))
+        .job("STATUS_LEER", "JOBCOMMENT:Sends nothing\n", gateNothing(arena))
+        .job("STATUS-BINDESTRICH", "JOBCOMMENT:Sends nothing; a hyphen in its name\n", gateNothing(arena))
+        .build();
+}
+
 /// A group file's two jobs: INITIALISIERUNG (BMW-FAST, sends nothing) and IDENTIFIKATION.
 fn gateGroup(arena: std.mem.Allocator, ecu: []const u8, ident: []const u8) []u8 {
     var b: SgbdBuilder = .init(arena);
@@ -2869,6 +2881,7 @@ const GateRun = struct {
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_trap.prg", .data = fixGateTrap(a) });
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_grp.grp", .data = fixGateGrp(a) });
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_grp_dcan.grp", .data = fixGateGrpDcan(a) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_d46.prg", .data = fixGateD46(a) });
         const root = try g.tmp.dir.realPathFileAlloc(testing.io, ".", a);
         g.screened = try gate_screen.screen(testing.io, testing.allocator, a, .{
             .ecu_path = try std.fs.path.join(a, &.{ root, "Ecu" }),
@@ -3036,6 +3049,22 @@ test "gate-screen rows of fix_gate, fix_gate_grp, fix_gate_sends and fix_gate_tr
     try testing.expectEqual(7, same);
 }
 
+test "gate-screen: a file sgbd.zig refuses (a job name with a hyphen, D46) has every job counted as taking an argument, and is counted" {
+    // m3-results section 37, task 10: no test pinned D46, and no total counted the refused files.
+    // Only its <init> is screened: STATUS_LEER, which sends nothing and takes no argument, has no
+    // row, as a job whose _ARGUMENTS throws has none in the .NET tool.
+    const g = try GateRun.init(&.{"fix_gate_d46"}, &.{});
+    defer g.deinit();
+    try testing.expectEqual(1, g.screened.rows.len);
+    try expectRow(.{ .sgbd = "fix_gate_d46", .job = gate_screen.init_job, .outcome = .nothing_sent }, g.screened.rows[0]);
+    try testing.expectEqual(1, g.screened.tally.sgbds_unreadable);
+    // A file sgbd.zig reads is not counted; --with-args runs a job of the refused file.
+    const both = try GateRun.init(&.{ "fix_gate", "fix_gate_d46" }, &.{"fix_gate_d46:STATUS_LEER"});
+    defer both.deinit();
+    try testing.expectEqual(1, both.screened.tally.sgbds_unreadable);
+    try expectRow(.{ .sgbd = "fix_gate_d46", .job = "STATUS_LEER", .outcome = .nothing_sent }, both.row("fix_gate_d46", "STATUS_LEER"));
+}
+
 test "gate-screen tallies the parameter blocks and the IFH-0041 traps around xsetpar (rulings P4-R9, P4-R14)" {
     // fix_gate sets 7 values, fix_gate_dcan 30; neither masks IFH-0041's trap.
     const g = try GateRun.init(&.{ "fix_gate", "fix_gate_dcan" }, &.{});
@@ -3044,6 +3073,7 @@ test "gate-screen tallies the parameter blocks and the IFH-0041 traps around xse
     try testing.expectEqual(30, g.screened.tally.longest_block);
     try testing.expectEqual(0, g.screened.tally.sgbds_trapping);
     try testing.expectEqual(0, g.screened.tally.sgbds_trapping_no_transport);
+    try testing.expectEqual(0, g.screened.tally.sgbds_unreadable);
     // fix_gate_trap masks IFH-0041 and sets DS2 (8 values): counted both ways.
     const t = try GateRun.init(&.{ "fix_gate", "fix_gate_trap" }, &.{});
     defer t.deinit();
