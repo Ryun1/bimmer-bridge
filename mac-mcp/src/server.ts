@@ -178,6 +178,16 @@ interface CallContext {
   notice: string | null;
   /** The MCP client's cancel of this call (extra.signal); the car loops stop between requests once it is aborted. */
   signal?: AbortSignal | undefined;
+  /**
+   * The audit line's outcome for a call whose answer is not an error but whose run ended in a
+   * final-class error part-way (FINAL_CODES: the first such code); unset means `ok`.
+   */
+  outcome?: string | undefined;
+}
+
+/** Keeps the first final-class code (FINAL_CODES) as the call's audit outcome. */
+function noteFinal(ctx: CallContext, code: string | null | undefined): void {
+  if (ctx.outcome === undefined && code != null && FINAL_CODES.has(code)) ctx.outcome = code;
 }
 
 type ToolOutput = string | { text: string; image: { data: string; mimeType: string } };
@@ -570,6 +580,7 @@ export function buildServer(parts: ServerParts): McpServer {
       if (ONE_CALL_TOOLS.has(tool) && !mine) throw toolBusy(tool);
       if (mine) running.add(tool);
       const out = await body(ctx);
+      outcome = ctx.outcome ?? "ok";
       if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       if (typeof out === "string") {
         result = { content: [{ type: "text", text: fit(out) }] };
@@ -959,6 +970,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const deps = { client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent };
           // The sources in a request of their own, so a gate refusal cannot take the fixed readings with it.
           const r = await runVehicleSplit(deps, voltageSources);
+          for (const it of r.items) if (!it.ok) noteFinal(ctx, it.error?.code);
           return withWarnings(r.warnings, formatVehicle(r, voltageSources, expectedSilent, warnBelowVolts));
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
@@ -1070,6 +1082,7 @@ export function buildServer(parts: ServerParts): McpServer {
             },
             { intervalSeconds: a.intervalSeconds ?? 2, durationSeconds: a.durationSeconds ?? 30 },
           );
+          noteFinal(ctx, w.errorCode);
           // One snapshot per watch: the last read stands for the session.
           const last = reads.at(-1);
           if (last) onResult(req, last);
@@ -1116,6 +1129,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
           const r = await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds });
+          for (const it of r.items) if (!it.ok) noteFinal(ctx, it.error?.code);
           // Once per call: the last C_FA_LESEN on vehicleOrder.ecu that came back with a result.
           const last = r.items.findLastIndex((it, i) => it.ok && it.result && readsOrder(items[i]!));
           const order = last < 0 ? null : await captureAfter(items[last]!, r.items[last]!.result!);
@@ -1148,7 +1162,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
-          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets, signal: ctx.signal }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets, signal: ctx.signal, onError: (code) => noteFinal(ctx, code) }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
         extra.signal,
@@ -1422,6 +1436,7 @@ export function buildServer(parts: ServerParts): McpServer {
             }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
+            noteFinal(ctx, res.finalCode);
             const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
               out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent }));
@@ -1464,6 +1479,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const res = await censusCall(runDeps(store, stopBelowVolts, ctx.signal), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
+            noteFinal(ctx, res.finalCode);
             const out = [...notes, ...res.lines];
             if (res.finished) {
               const finishedAt = res.state.stopped!.at;

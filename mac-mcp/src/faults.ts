@@ -50,6 +50,12 @@ export interface BatchDeps {
    * sent; a request already written finishes and its answer is kept. Default none.
    */
   signal?: AbortSignal | undefined;
+  /**
+   * Called with the code of every error that ended an item or a whole request of
+   * ediabas_read_faults, in the order they came, the call's text unchanged (for the audit line's
+   * outcome). Default none.
+   */
+  onError?: ((code: string) => void) | undefined;
 }
 
 /** An item of ediabas_read_faults not sent because the client cancelled the call before its request. */
@@ -169,11 +175,14 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     }
     if (!failure) {
       try {
-        results.push(...(await runChunk(deps, chunk)).items);
+        const got = (await runChunk(deps, chunk)).items;
+        for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
+        results.push(...got);
         continue;
       } catch (e) {
         const err = toBridgeError(e);
         if (start === 0) throw err;
+        deps.onError?.(err.code);
         failure = err;
       }
     }
@@ -220,9 +229,12 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
       checkAll(deps.policy, items);
       let outcomes: ItemOutcome[];
       try {
-        outcomes = (await runChunk(deps, items)).items;
+        const got = (await runChunk(deps, items)).items;
+        for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
+        outcomes = got;
       } catch (e) {
         const err = toBridgeError(e);
+        deps.onError?.(err.code);
         outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
       }
       const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));

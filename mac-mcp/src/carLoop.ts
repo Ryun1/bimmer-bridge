@@ -92,6 +92,8 @@ export interface CarLoop {
   reads: JobResult[];
   /** errorStop in this loop's words. */
   errorStop(e: BridgeError, req: Request): Stop | null;
+  /** The code of the first request through `send` that failed with a final-class error (FINAL_CODES), else null. */
+  firstFinalCode(): string | null;
 }
 
 /**
@@ -226,9 +228,11 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     lines.push(warning);
   };
 
+  let firstFinal: string | null = null;
   const send = async (req: Request): Promise<Sent> => {
     const out = await guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check, warn }, req);
     if ("result" in out) reads.push(out.result);
+    if ("error" in out && firstFinal === null && FINAL_CODES.has(out.error.code)) firstFinal = out.error.code;
     return out;
   };
 
@@ -274,7 +278,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     return null;
   };
 
-  return { check, send, gate, lines, reads, errorStop: (e, req) => errorStop(e, req, w) };
+  return { check, send, gate, lines, reads, errorStop: (e, req) => errorStop(e, req, w), firstFinalCode: () => firstFinal };
 }
 
 /** The voltage is read again after this many modules sent. */
@@ -323,6 +327,8 @@ export interface ModuleRunResult {
   finished: boolean;
   /** Every successful read, the voltage reads included. */
   reads: JobResult[];
+  /** The code of the first final-class error of this call's requests (CarLoop.firstFinalCode), for the audit line; null when none. */
+  finalCode: string | null;
 }
 
 /** True when a job error is EDIABAS's "no answer" (IFH-0009): the module is silent. */
@@ -474,5 +480,5 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   deps.store.save(state);
   lines.push(spec.progress(done, total));
   lines.push(finished ? spec.finishedLine : `Stopped: ${stop!.reason} — ${stop!.advice}`);
-  return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads };
+  return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads, finalCode: loop.firstFinalCode() };
 }

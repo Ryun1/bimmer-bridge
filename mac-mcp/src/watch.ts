@@ -32,6 +32,8 @@ export interface WatchResult {
   runs: number;
   /** The stop line when an error or a non-OKAY job status ended the watch; null when it ran to the end. */
   stopped: string | null;
+  /** The code of the error that ended the watch; null when none did. */
+  errorCode: string | null;
 }
 
 /** `+mm:ss` since the watch started. */
@@ -84,6 +86,7 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
   let prev: JobResult | null = null;
   let quiet = 0;
   let stopped: string | null = null;
+  let errorCode: string | null = null;
   let next = t0;
   const flush = () => {
     if (quiet) lines.push(`(${plural(quiet, "read")} without change)`);
@@ -108,6 +111,7 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
     } catch (e) {
       if (prev === null) throw e;
       const err = toBridgeError(e);
+      errorCode = err.code;
       flush();
       stopped = `Stopped at ${stamp(start - t0)}: ${errorText(err.code, err.message)}`;
       lines.push(stopped);
@@ -133,5 +137,5 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
   }
   flush();
   lines.push(`Ran ${plural(runs, "time")} in ${Math.round((deps.now() - t0) / 1000)} s.`);
-  return { lines, runs, stopped };
+  return { lines, runs, stopped, errorCode };
 }

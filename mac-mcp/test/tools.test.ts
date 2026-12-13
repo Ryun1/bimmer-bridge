@@ -3272,3 +3272,52 @@ describe("one call per car tool at a time, and the client's cancel (B20)", () =>
     expect(jobPosts().slice(3).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CDC_E65 FS_LESEN"]);
   });
 });
+
+describe("the audit outcome of a call that ended in a final-class error part-way (B15)", () => {
+  it("a read-faults whose second request is refused by the frame gate is audited frame_refused; its text is unchanged", async () => {
+    const ok = jobsResponder();
+    let n = 0;
+    override("POST /ediabas/jobs", (q) => (++n === 2 ? agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: true }) : ok(q)));
+    const { call, auditLines } = await connect();
+    const ecus = Array.from({ length: 12 }, (_, i) => `M${String(i).padStart(2, "0")}`);
+    const r = await call("ediabas_read_faults", { ecus, includeInfoMemory: true });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("[frame_refused]");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_read_faults\tframe_refused\t\d+\tecu=M00,M01/);
+  });
+
+  it("a read-faults whose items all read stays ok", async () => {
+    override("POST /ediabas/jobs", jobsResponder());
+    const { call, auditLines } = await connect();
+    await call("ediabas_read_faults", { ecus: ["NVE_65"] });
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_read_faults\tok\t/);
+  });
+
+  it("a watch stopped by a final-class error after its first read is audited with that code", async () => {
+    let n = 0;
+    override("POST /ediabas/job", (q) => (++n === 2 ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : { status: 200, body: jobResult(ecuOfBody(q), "IDENT", [{ JOB_STATUS: "OKAY" }]) }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("[job_timeout]");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tjob_timeout\t/);
+  });
+
+  it("a sweep that stopped on a final-class error is audited with that code", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    override("POST /ediabas/job", (q) => {
+      const b = q.body as { ecu: string; job: string };
+      if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      if (b.ecu === "CAS" && b.job === "FS_LESEN") return agentErr(409, "cable_in_use", "INPA holds the cable.");
+      return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+    });
+    const { call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/Stopped: .*cable_in_use.*restart: true/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tcable_in_use\t\d+\tjob=\(sweep\)/);
+  });
+});
+
+const ecuOfBody = (q: { body: unknown }) => String((q.body as { ecu?: unknown }).ecu ?? "");
