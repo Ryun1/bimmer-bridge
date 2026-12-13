@@ -35,6 +35,7 @@
 //! warning. Nothing here opens a device.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const build_options = @import("build_options");
 const engine = @import("../interp/engine.zig");
 const errors = @import("../interp/errors.zig");
@@ -78,9 +79,19 @@ pub const Setup = struct {
     record_dir: ?[]const u8 = null,
     /// Where the empty recording is made: TMPDIR, else /tmp (as .NET's Path.GetTempPath).
     temp_dir: []const u8 = "/tmp",
-    /// For tests: what every run's recording saw, summed.
-    replay_seen: ?*ReplaySeen = null,
+    /// For tests only: what every run's recording saw, summed. Outside a test build the field is
+    /// void, so `ediabasd-run` holds no test hook (m3-results section 37, task 9 Minor 1).
+    replay_seen: SeenHook = if (builtin.is_test) null else {},
 };
+
+/// Setup.replay_seen's type: the hook in a test build, nothing otherwise.
+const SeenHook = if (builtin.is_test) ?*ReplaySeen else void;
+
+/// The hook a run reports to: always null outside a test build, so what reports to it is not
+/// compiled into `ediabasd-run`.
+inline fn seenOf(hook: SeenHook) ?*ReplaySeen {
+    return if (builtin.is_test) hook else null;
+}
 
 /// For tests: the sessions the runs' recordings opened and closed (Replay.opens and
 /// Replay.closed), and how many were still open when their Replay was freed (none: the Live
@@ -710,7 +721,7 @@ const Ctx = struct {
     strict: bool,
     named: bool,
     verdicts: *Verdicts,
-    seen: ?*ReplaySeen,
+    seen: SeenHook,
 };
 
 const RunError = error{ OutOfMemory, OutWriteFailed, CallsWriteFailed, TraceWriteFailed, BadRunName, ConfigRefused, RecordFolderFailed };
@@ -735,7 +746,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
     var replay: ?*replay_mod.Replay = null;
     var live: ?*live_mod.Live = null;
     defer if (replay) |p| {
-        if (ctx.seen) |s| {
+        if (seenOf(ctx.seen)) |s| {
             s.runs += 1;
             s.opens += p.opens();
             s.closes += p.closed;
@@ -797,7 +808,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         .clock = clk,
         .shared = ctx.shared,
         .sink = if (trace) |t| t.sink() else null,
-        .cancel = if (ctx.seen) |s| &s.cancel else null,
+        .cancel = if (seenOf(ctx.seen)) |s| &s.cancel else null,
     });
     defer e.deinit();
     if (live) |l| l.props = e.props();
@@ -829,7 +840,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         if (trace) |t| {
             if (t.on and tracingChanged(e.props(), ctx.trace_path, trace_name)) t.on = false;
         }
-        if (ctx.seen) |s| if (s.stop_after) |stop| if (index + 1 == stop.jobs) switch (stop.as) {
+        if (seenOf(ctx.seen)) |s| if (s.stop_after) |stop| if (index + 1 == stop.jobs) switch (stop.as) {
             .output_error => return error.OutWriteFailed,
             .cancel => s.cancel.store(true, .monotonic),
         };
