@@ -337,8 +337,8 @@
     # the owner's own entries, and records every default in conflictDefaultsOffered, so a default
     # the owner removed is not added back. A file without that key counts as offered the 0.4.0
     # defaults; a file without a conflictProcesses array gets every default. Everything else in
-    # the file (reviewedJobs and the other keys) is kept. A file that cannot be read or parsed,
-    # or whose conflictDefaultsOffered is not an array, is left untouched.
+    # the file is kept, the keys the agent no longer reads among them. A file that cannot be read
+    # or parsed, or whose conflictDefaultsOffered is not an array, is left untouched.
     # Returns $true only when it rewrote config.json (the previous file is then config.json.bak).
     function Merge-ConflictDefaults {
         if (-not (Test-Path -LiteralPath $ConfigPath)) {
@@ -357,9 +357,6 @@
         }
         # What the written file must still hold.
         $origKeys = @($cfg.PSObject.Properties | ForEach-Object { $_.Name })
-        $origReviewed = 0
-        $rj = $cfg.PSObject.Properties['reviewedJobs']
-        if ($null -ne $rj -and $null -ne $rj.Value) { $origReviewed = @($rj.Value).Count }
 
         # The defaults already offered to this file. Not an array: something other than Install
         # or Update wrote it, so the file is left as it is rather than guessed at.
@@ -484,14 +481,6 @@
                 }
             }
         }
-        if ($null -eq $problem) {
-            $newReviewed = 0
-            $reRj = $re.PSObject.Properties['reviewedJobs']
-            if ($null -ne $reRj -and $null -ne $reRj.Value) { $newReviewed = @($reRj.Value).Count }
-            if ($newReviewed -ne $origReviewed) {
-                $problem = 'reviewedJobs has ' + $newReviewed + ' entries, not ' + $origReviewed
-            }
-        }
         if ($null -ne $problem) {
             Write-Warn ('The merged config.json failed its check (' + $problem + '); config.json left untouched, conflict process defaults not merged.')
             return $false
@@ -604,14 +593,6 @@
             # Never a reason to stop: the update carries on to the health check (and rollback).
             $configMerged = $false
             Write-Warn ('Merging the conflict process defaults failed unexpectedly (' + $_.Exception.Message + '); config.json left untouched, defaults not merged.')
-        }
-
-        # The approved jobs the update kept, so a pin that went missing shows in this log.
-        try {
-            $kept = @(([System.IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json).reviewedJobs | Where-Object { $_ })
-            Write-Note ('reviewedJobs kept: ' + $kept.Count + ' entries' + $(if ($kept.Count -gt 0) { ': ' + ($kept -join ', ') } else { '' }))
-        } catch {
-            Write-Warn ('Could not list reviewedJobs from ' + $ConfigPath + ' (' + $_.Exception.Message + ').')
         }
 
         # ---- 6. firewall ----
