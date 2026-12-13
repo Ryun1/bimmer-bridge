@@ -179,7 +179,8 @@ describe("policy loading", () => {
       }
       expect(err).toBeInstanceOf(BridgeError);
       expect((err as BridgeError).code).toBe("policy_unavailable");
-      expect((err as BridgeError).message).toMatch(/nothing was sent to the VM/);
+      expect((err as BridgeError).message).toMatch(/so every EDIABAS tool refuses and nothing was sent\. The user needs to restore/);
+      expect((err as BridgeError).message).not.toMatch(/VM/);
     }
   });
 });

@@ -707,7 +707,8 @@ describe("ediabas_job", () => {
     const r = await call("ediabas_job", { ecu, job, args });
     expect(r.isError).toBe(true);
     expect(r.text).toContain(`rule ${rule}`);
-    expect(r.text).toMatch(/Nothing was sent to the VM/);
+    expect(r.text).toMatch(/\)\. Nothing was sent\. The bridge is read-only;/);
+    expect(r.text).not.toMatch(/VM/);
     expect(r.text).toMatch(/do not look for another job, ECU or tool/);
     expect(agent.requests).toHaveLength(0);
     const line = (await auditLines())[0]!;
@@ -1263,7 +1264,8 @@ describe("ediabas_jobs", () => {
     const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "NVE_65", job: "FS_LOESCHEN" }] });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^\[job_not_allowed\] Refused by the job policy: NVE_65 FS_LOESCHEN/);
-    expect(r.text).toMatch(/Nothing was sent to the VM/);
+    expect(r.text).toMatch(/\)\. Nothing was sent\. The bridge is read-only;/);
+    expect(r.text).not.toMatch(/VM/);
     expect(agent.requests).toHaveLength(0);
     expect((await auditLines())[0]).toMatch(/\tjob_not_allowed\t\d+\tecu=NVE_65,NVE_65\tjob=IDENT,FS_LOESCHEN\trule=deny\.substring:LOESCH$/);
   });
