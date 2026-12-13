@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/apiTypes.js";
-import { BridgeError, agentAnswerUnreadable, engineRequestLost } from "../src/errors.js";
+import { BridgeError, engineAnswerUnreadable, engineRequestLost } from "../src/errors.js";
 import { readFaults, runBatch } from "../src/faults.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
 
@@ -73,6 +73,6 @@ describe("an answer with another number of items than were sent", () => {
   it("is ediabas_request_lost: the jobs ran", async () => {
     const client = { runJobs: async (): Promise<JobsResponse> => ({ items: [{ ok: true, result: read("M00", "FS_LESEN") }] }) };
     const items = [{ ecu: "M00", job: "FS_LESEN" }, { ecu: "M01", job: "FS_LESEN" }];
-    await expect(runBatch({ client, policy }, items)).rejects.toMatchObject({ code: "ediabas_request_lost", message: agentAnswerUnreadable("POST /ediabas/jobs").message });
+    await expect(runBatch({ client, policy }, items)).rejects.toMatchObject({ code: "ediabas_request_lost", message: engineAnswerUnreadable("jobs").message });
   });
 });

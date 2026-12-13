@@ -1,5 +1,5 @@
-// The tool set and behaviour of each backend, through buildServer with stub backends. Nothing
-// here starts ediabasd or reaches a VM. Every response is synthetic.
+// The tool set and behaviour of the native backend, through buildServer with stub backends, and
+// createAppServer with a stub engine. Nothing here starts a real ediabasd. Every response is synthetic.
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,10 +60,6 @@ const netHealth = (o: Partial<NativeHealth> = {}) => nativeHealth({ engine: "edi
 
 /** A backend that answers every item OKAY, or as `answer` says, and records each runJobs call and each describe. */
 class StubBackend implements EdiabasBackend {
-  readonly kind: "vm" | "native";
-  constructor(kind: "vm" | "native" = "native") {
-    this.kind = kind;
-  }
   readonly batches: JobRequest[][] = [];
   readonly jobs: string[] = [];
   /** Each runJob request whole, as it was sent. */
@@ -147,8 +143,22 @@ class StubBackend implements EdiabasBackend {
   }
 }
 
+/** Each connect's own data folder, removed after the file's tests. */
+const DATA_DIRS: string[] = [];
+afterAll(() => {
+  for (const d of DATA_DIRS) rmSync(d, { recursive: true, force: true });
+});
+
+/**
+ * A server on `parts`. The data folder, its sessions store and its captures folder are always
+ * there, as createAppServer always gives them (config always names a data folder): a fresh
+ * temporary one unless the test passes its own.
+ */
 async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas">) {
-  const server = buildServer({ policy, audit: { record: async () => {} }, redact: (t) => t, log: () => {}, telegramsSha256: TELEGRAMS_SHA, ...parts });
+  const dataDir = parts.dataDir ?? mkdtempSync(join(tmpdir(), "native-tools-data-"));
+  if (parts.dataDir === undefined) DATA_DIRS.push(dataDir);
+  const stores = { dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) };
+  const server = buildServer({ policy, audit: { record: async () => {} }, log: () => {}, telegramsSha256: TELEGRAMS_SHA, nativeHealth: async () => nativeHealth(), ...stores, ...parts });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await server.connect(serverT);
@@ -189,15 +199,6 @@ describe("tool set by backend", () => {
     expect(instructions).not.toContain("vm_");
   });
 
-  it("vm registers today's tools and no bridge_health", async () => {
-    const vm = new StubBackend("vm");
-    const client = { ...stubVmClient(), ...bind(vm) };
-    const { client: mcp } = await connect({ ediabas: vm, client });
-    const names = (await mcp.listTools()).tools.map((t) => t.name).sort();
-    expect(names).toEqual([...EDIABAS_TOOLS, "vm_health", "vm_list_windows", "vm_logs_list", "vm_logs_read", "vm_screenshot"].sort());
-    expect(names).not.toContain("bridge_logs_list");
-  });
-
   it("the native instructions say a WARNING in bridge_health means no read", async () => {
     const { instructions } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     expect(instructions).toContain(
@@ -223,16 +224,6 @@ describe("tool set by backend", () => {
     expect(tool.description).not.toMatch(/needs the cable|start-up telegrams/);
     // What every tool description carries stays on native too.
     expect(tool.description).toContain("Use it to find job names and arguments; never guess them. Read-only.");
-  });
-
-  it("ediabas_describe's parameter hints on the VM backend are as before", async () => {
-    const vm = new StubBackend("vm");
-    const { client } = await connect({ ediabas: vm, client: { ...stubVmClient(), ...bind(vm) } });
-    const tool = (await client.listTools()).tools.find((t) => t.name === "ediabas_describe")!;
-    const props = tool.inputSchema.properties as Record<string, { description?: string }>;
-    expect(props.namesOnly!.description).toBe("Only with fromFile: false; job list only: names without descriptions (faster; not screened). Ignored otherwise.");
-    expect(props.fromFile!.description).toBe("Default true: read the SGBD file; false asks EDIABAS (needs the cable; sends the SGBD's start-up telegrams).");
-    expect(props.table!.description).toBe("One table of the file (needs fromFile, the default; rows filtered by `filter`, any cell).");
   });
 
   it("ediabas_find_jobs on native asks the engine for detail and finds a result name", async () => {
@@ -816,7 +807,7 @@ describe("what the model is told on native", () => {
     }
   });
 
-  it("sgbd_unreadable on native says the engine could not read the file; the VM's text is unchanged", async () => {
+  it("sgbd_unreadable on native says the engine could not read the file", async () => {
     const backend = new StubBackend();
     backend.fileError = engineError("sgbd_unreadable", "not an SGBD", { ecu: "NVE_65", reason: "not an EDIABAS object file" });
     const { call } = await connect({ ediabas: backend, nativeHealth: async () => nativeHealth() });
@@ -824,7 +815,7 @@ describe("what the model is told on native", () => {
       "[sgbd_unreadable] The engine could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
     );
     expect(describeAgentError("sgbd_unreadable", "x", { ecu: "NVE_65", reason: "not an EDIABAS object file" })).toBe(
-      "The agent could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
+      "The engine could not read NVE_65's SGBD file (not an EDIABAS object file). Nothing was sent. Tell the user; do not retry.",
     );
   });
 
@@ -993,44 +984,50 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
     expect(text(48, "IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED")).toBe(
       `EDIABAS reported error 48: IFH-0038: INTERFACE COMMAND NOT IMPLEMENTED. ${notAccepted}${ECU_OR_CAR}Ask the user before trying again.`,
     );
-    // The other codes' advice names neither backend, and is the same on both.
+    // The other codes' advice names no backend.
     expect(text(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")).toBe(
       describeAgentError("ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }, true),
     );
     expect(text(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT")).toContain(IGNITION);
   });
+});
 
-  it("the VM's texts are unchanged", () => {
-    const vm = (code: string, message: string | undefined, details: unknown) => describeAgentError(code, message, details, true);
-    expect(vm("ediabas_unavailable", "EDIABAS cannot be used: x", { reason: "Ecu folder cannot be read" })).toBe(
-      "EDIABAS could not be started in the VM (Ecu folder cannot be read). Check vm_health (EDIABAS DLL); the user may need to check the EDIABAS installation in the VM.",
-    );
-    expect(vm("ecu_not_found", "x", { ecu: "NVE_66" })).toBe(
-      "There is no SGBD or group file named NVE_66 in the VM's EDIABAS Ecu folder. Use ediabas_list_ecus to find the right name; never guess names.",
-    );
-    expect(vm("not_run", "The request reached its 60 s limit before IDENT started.", null)).toBe(
-      'Not run: the agent said: "The request reached its 60 s limit before IDENT started." If a BMW tool was opened in the VM, ask the user to close it before asking again. ' +
-        "If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.",
-    );
-    expect(vm("ediabas_error", "x", { errorCode: 16, errorText: "IFH-0006: COMMAND NOT ACCEPTED" })).toBe(
-      "EDIABAS reported error 16: IFH-0006: COMMAND NOT ACCEPTED. The cable may not be attached to the VM: after it is unplugged and plugged back in, UTM does not hand it back by itself " +
-        "(the user ticks it in UTM's USB menu). Otherwise the ECU did not answer (ignition off, cable not plugged into the car, or that ECU is not fitted). Ask the user before trying again.",
-    );
-    expect(vm("ediabas_error", "x", { errorCode: 13, errorText: "IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED" })).toBe(
-      "EDIABAS reported error 13: IFH-0003: DATATRANSMISSION TO CONTROLUNIT DISTURBED. The exchange with the cable failed, which points at the cable before the ECU: at the desk every job " +
-        "on a real SGBD or group file gave this with the cable in the VM but not plugged into the car. Check that it is firmly in the car's OBD port and still ticked for the VM in UTM's USB menu. " +
-        "If both are fine and the ignition is on, this module may not have answered; say so rather than retrying. Ask the user before trying again.",
-    );
-    expect(vm("cable_in_use", "x", null)).toBe("The diagnostic cable is in use by a BMW tool in the VM. Ask the user to close it, then ask again once. Do not retry in a loop.");
-    expect(vm("job_needs_review", "x", { ecu: "NVE_65", job: "STATUS_X", description: "Steuern", matched: ["steuern"] })).toBe(
-      'The agent did not run NVE_65 STATUS_X: its description suggests it may do more than read (matched: steuern). Description: "Steuern". ' +
-        "The user decides whether this job is safe to run; do not try to get the same reading another way.",
-    );
-    expect(vm("bad_request", "unknown param", { parameter: "foo" })).toBe('The agent rejected the request as malformed (parameter foo). The agent said: "unknown param". Check the arguments.');
-    // An item error from the VM, which carries no text of this server's, is described as before.
-    expect(itemErrorText({ code: "cable_in_use", message: "x" })).toBe(
-      "[cable_in_use] The diagnostic cable is in use by a BMW tool in the VM. Ask the user to close it, then ask again once. Do not retry in a loop.",
-    );
+// The successors of vmTools.test.ts's "stores no sessions", "no captures folder" and "no data
+// folder" tests (deleted with the VM backend): a server always has its data folder now, so an
+// empty store says there is no session yet, and a save goes to the captures folder.
+describe("the session store is always there", () => {
+  it("ediabas_changes with no stored session says none is stored yet, and sends nothing", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend });
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toBe("No car session is stored on this Mac yet: a session is stored when a read from a car module runs.");
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+  });
+
+  it("ediabas_session_report with save and no session writes nothing and sends nothing", async () => {
+    const backend = new StubBackend();
+    const dataDir = mkdtempSync(join(tmpdir(), "native-report-"));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^No car session is stored on this Mac yet/);
+    expect(existsSync(join(dataDir, "captures"))).toBe(false);
+    expect(backend.jobs).toEqual([]);
+  });
+
+  it("ediabas_trend with no stored session answers from the empty store, and sends nothing", async () => {
+    const backend = new StubBackend();
+    const dataDir = mkdtempSync(join(tmpdir(), "native-trend-"));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
+    const r = await call("ediabas_trend");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).not.toMatch(/stores no car sessions/);
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
   });
 });
 
@@ -1059,27 +1056,20 @@ describe("ediabas_module_check on native", () => {
     }
   });
 
-  // PE-R26: the descriptions on both backends name the order read from the car.
-  it("the descriptions name the order read from the car on both backends", async () => {
-    const vm = new StubBackend("vm");
-    const { client: vmMcp } = await connect({ ediabas: vm, client: { ...stubVmClient(), ...bind(vm) } });
+  // PE-R26: the descriptions name the order read from the car.
+  it("the descriptions name the order read from the car", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     const desc = async (c: Client, name: string) => (await c.listTools()).tools.find((t) => t.name === name)!.description ?? "";
-    expect(await desc(vmMcp, "ediabas_module_check")).toContain(
-      "Reads fa.trc through the agent, else the order last read from the car (when vehicleOrder.ecu is set), else the copy vehicleOrder.file names, and the Mac's own session files: no EDIABAS, no car and nothing sent. Read-only.",
-    );
     expect(await desc(client, "ediabas_module_check")).toContain("the one last read from the car");
-    for (const c of [client, vmMcp]) {
-      for (const name of ["ediabas_sweep", "ediabas_census"]) {
-        expect(await desc(c, name)).toContain("When vehicleOrder.ecu is set, a fresh run first reads the vehicle order from that module (C_FA_LESEN, in the car session, through the same checks) and decodes it on this Mac");
-      }
+    for (const name of ["ediabas_sweep", "ediabas_census"]) {
+      expect(await desc(client, name)).toContain("When vehicleOrder.ecu is set, a fresh run first reads the vehicle order from that module (C_FA_LESEN, in the car session, through the same checks) and decodes it on this Mac");
     }
   });
 
   it("without vehicleOrder.file, says to set it", async () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), expectedModules: { always: ["DME"], byOption: {} } });
     const r = await call("ediabas_module_check");
-    expect(r.text).toContain('No vehicle order (there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set): only "always" modules are expected. Set vehicleOrder.file in config.local.json to a copy of fa.trc.');
+    expect(r.text).toContain('No vehicle order (vehicleOrder.ecu is not set; vehicleOrder.file is not set): only "always" modules are expected. Set vehicleOrder.file in config.local.json to a copy of fa.trc.');
   });
 });
 
@@ -1239,7 +1229,7 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     const t = await setup();
     const r = await t.call("ediabas_module_check");
     expect(r.text).toContain(
-      'No vehicle order (there is no VM to read fa.trc from; no vehicle order read from the car yet; vehicleOrder.file is not set): only "always" modules are expected. Read it from the car: ediabas_job CAS C_FA_LESEN with the ignition on, or set vehicleOrder.file in config.local.json to a copy of fa.trc.');
+      'No vehicle order (no vehicle order read from the car yet; vehicleOrder.file is not set): only "always" modules are expected. Read it from the car: ediabas_job CAS C_FA_LESEN with the ignition on, or set vehicleOrder.file in config.local.json to a copy of fa.trc.');
   });
 
   it("without vehicleOrder.ecu nothing is captured", async () => {
@@ -1250,14 +1240,6 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     expect(existsSync(t.orderFile)).toBe(false);
   });
 
-  it("without a data folder nothing is captured", async () => {
-    const t = await setup({ dataDir: undefined });
-    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
-    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
-    expect(r.text).not.toContain("Vehicle order");
-  });
-
-  // PE-R18: a read filtered with results is captured only when it keeps both fields.
   it("a read filtered with results is captured only when it keeps FAHRZEUGAUFTRAG and SPEICHER_STATUS", async () => {
     const t = await setup();
     const r1 = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", results: "JOB_STATUS" });
@@ -1437,22 +1419,6 @@ describe("vehicle status", () => {
     await call("ediabas_vehicle_status");
     expect(backend.batches).toHaveLength(1);
   });
-
-  it("vm vehicle status is unchanged: one request", async () => {
-    const vm = new StubBackend("vm");
-    const { call } = await connect({ ediabas: vm, client: { ...stubVmClient(), ...bind(vm) }, voltageSources: sources });
-    const r = await call("ediabas_vehicle_status");
-    expect(r.isError).toBeFalsy();
-    expect(vm.batches).toEqual([
-      [
-        { ecu: "UTILITY", job: "STATUS_ZUENDUNG" },
-        { ecu: "UTILITY", job: "STATUS_UBATT" },
-        ...sources,
-        { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" },
-        { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
-      ],
-    ]);
-  });
 });
 
 describe("bridge_logs on native", () => {
@@ -1627,7 +1593,7 @@ describe("bridge_logs on native", () => {
     expect(ediabas.ecuLists).toBe(0);
   });
 
-  it("the range rule is vm_logs_read's: tailBytes or offset and length, not both", async () => {
+  it("the range rule: tailBytes or offset and length, not both", async () => {
     const { call } = await logServer({ stateDir, traceDir, recordDir });
     const both = await call("bridge_logs_read", { path: join(stateDir, "audit.log"), tailBytes: 10, offset: 0, length: 5 });
     expect(both.isError).toBe(true);
@@ -1636,23 +1602,21 @@ describe("bridge_logs on native", () => {
     expect(half.text).toContain("offset and length go together: give both.");
   });
 
-  it("the two tools take vm_logs_*'s arguments, and their descriptions say a substring and the path as listed", async () => {
-    const vm = new StubBackend("vm");
-    const { client: vmMcp } = await connect({ ediabas: vm, client: { ...stubVmClient(), ...bind(vm) } });
+  it("the two tools' arguments, and their descriptions say a substring and the path as listed", async () => {
     const { client } = await logServer({ stateDir, traceDir, recordDir });
     const tools = (await client.listTools()).tools;
-    const vmTools = (await vmMcp.listTools()).tools;
-    type Props = Record<string, { description?: string; maximum?: number }>;
+    type Props = Record<string, { description?: string; maximum?: number; minimum?: number }>;
     const props = (list: typeof tools, name: string) => list.find((t) => t.name === name)!.inputSchema.properties as Props;
     const read = props(tools, "bridge_logs_read");
-    const vmRead = props(vmTools, "vm_logs_read");
-    expect(Object.keys(read)).toEqual(Object.keys(vmRead));
-    for (const k of ["tailBytes", "offset", "length"]) expect(read[k]).toEqual(vmRead[k]);
+    expect(Object.keys(read)).toEqual(["path", "tailBytes", "offset", "length", "grep"]);
+    expect(read.tailBytes).toMatchObject({ minimum: 1, maximum: 65536, description: "Read this many bytes from the end." });
+    expect(read.offset).toMatchObject({ minimum: 0, description: "Start of the range in bytes (with length)." });
+    expect(read.length).toMatchObject({ minimum: 1, maximum: 65536, description: "Length of the range in bytes (with offset)." });
     expect(read.path!.description).toMatch(/exactly as bridge_logs_list/);
     expect(read.grep!.description).toMatch(/substring/);
     expect(read.grep!.description).not.toMatch(/regular expression/i);
     const list = props(tools, "bridge_logs_list");
-    expect(Object.keys(list)).toEqual(Object.keys(props(vmTools, "vm_logs_list")));
+    expect(Object.keys(list)).toEqual(["root", "glob", "since", "limit"]);
     expect(list.root!.maximum).toBe(2);
     const readTool = tools.find((t) => t.name === "bridge_logs_read")!;
     expect(readTool.description).toMatch(/exactly as bridge_logs_list/);
@@ -1666,40 +1630,6 @@ describe("bridge_logs on native", () => {
     expect(instructions).toContain("bridge_logs_list and bridge_logs_read read the engine's audit log, traces and recordings; traces and recordings hold the VIN.");
   });
 });
-
-/** The VM client's non-EDIABAS calls, for a vm-backend server. */
-function stubVmClient() {
-  return {
-    health: async () => phase2Health() as never,
-    listWindows: async () => ({ windows: [] }),
-    capture: async () => {
-      throw new Error("no capture in this test");
-    },
-    listLogs: async () => ({ roots: [], files: [] }) as never,
-    readLog: async () => {
-      throw new Error("no logs in this test");
-    },
-    describeFileJobs: async () => {
-      throw new Error("no file describe in this test");
-    },
-    describeFileJob: async () => {
-      throw new Error("no file describe in this test");
-    },
-    describeFileTable: async () => {
-      throw new Error("no file describe in this test");
-    },
-  };
-}
-
-function bind(b: StubBackend) {
-  return {
-    listEcus: b.listEcus.bind(b),
-    describeJobs: b.describeJobs.bind(b),
-    describeJob: b.describeJob.bind(b),
-    runJob: b.runJob.bind(b),
-    runJobs: b.runJobs.bind(b),
-  };
-}
 
 /**
  * The pre-flight's read of a job's code (describeFile, to the job engine): this file has no such
@@ -1723,7 +1653,10 @@ describe("createAppServer", () => {
     writeFileSync(localPath, JSON.stringify(local));
     const { config } = loadConfig({ EDIABAS_AUDIT_LOG: join(dir, "audit.log"), ...env }, dir, localPath);
     const spawned: ChildProcess[] = [];
+    /** The environment each child was given, as the server built it. */
+    const envs: NodeJS.ProcessEnv[] = [];
     const spawnEdiabasd: SpawnFn = (c, args, options) => {
+      envs.push(options.env);
       const proc = nodeSpawn(process.execPath, [FAKE, ...args], {
         ...options,
         env: { ...options.env, FAKE_EDIABASD_SCRIPT: JSON.stringify(script), FAKE_EDIABASD_LOG: logPath },
@@ -1732,11 +1665,6 @@ describe("createAppServer", () => {
       return proc;
     };
     const server = createAppServer(config, {
-      execFile: async () => {
-        throw new Error("no commands in this test");
-      },
-      readFile: async () => "",
-      networkInterfaces: () => ({}) as never,
       log: () => {},
       spawnEdiabasd,
       // Hermetic: no test depends on this checkout's engine-pin.json.
@@ -1763,7 +1691,7 @@ describe("createAppServer", () => {
     const log = () => read(logPath);
     /** The methods a log's engine was asked, in order. */
     const methods = (entries: ReturnType<typeof read>) => entries.filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method);
-    return { client, call, log, methods, spawned, dir, close: () => rmSync(dir, { recursive: true, force: true }) };
+    return { client, call, log, methods, spawned, envs, dir, close: () => rmSync(dir, { recursive: true, force: true }) };
   }
 
   describe("the engine pin", () => {
@@ -1845,7 +1773,35 @@ describe("createAppServer", () => {
     });
   });
 
+  describe("a setting left over from the VM backend", () => {
+    it.each([
+      ["EDIABAS_BACKEND=vm", { EDIABAS_BACKEND: "vm" }, {}],
+      ['"backend": "vm"', {}, { backend: "vm" }],
+      ["EDIABAS_AGENT_URL with no backend named", { EDIABAS_AGENT_URL: "http://192.168.64.3:8765" }, {}],
+    ])("with %s no engine starts and every tool says why", async (_n, env: Record<string, string>, local) => {
+      const a = await app(env, local, [{ answer: { ok: true, result: nativeHealth() } }]);
+      try {
+        const tools = (await a.client.listTools()).tools.map((t) => t.name);
+        expect(tools).toContain("bridge_health");
+        expect(tools.filter((t) => t.startsWith("vm_"))).toEqual([]);
+        expect((await a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toMatch(/^\[config_error\].*removed after 0\.15\.0/s);
+        expect((await a.call("bridge_health")).text).toMatch(/^\[config_error\].*asks for the VM backend/s);
+        expect((await a.call("ediabas_list_ecus")).text).toMatch(/^\[config_error\]/);
+        expect(a.spawned).toEqual([]);
+      } finally {
+        a.close();
+      }
+    });
+  });
+
   it("EDIABAS_BACKEND=native starts ediabasd with its config, and bridge_health answers", async () => {
+    // The watch server's variables in this server's own environment never reach the engine's.
+    vi.stubEnv("EDIABAS_AGENT_URL", "http://192.168.64.3:8765");
+    vi.stubEnv("EDIABAS_AGENT_TOKEN", "synthetic-token");
+    vi.stubEnv("EDIABAS_VM_NAME", "Win11");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdConfig: "/m2/e.json" }, [
       { answer: { ok: true, result: nativeHealth() } },
     ]);
@@ -1858,6 +1814,8 @@ describe("createAppServer", () => {
       // From the Mac's own policy file, as in vm_health.
       expect(r.text).toMatch(/Job policy: .*\nPolicy revision: \S/);
       expect(a.log()[0]).toMatchObject({ argv: ["serve", "--config", "/m2/e.json"], dotnetRoot: null });
+      expect(a.envs).toHaveLength(1);
+      for (const k of ["EDIABAS_AGENT_URL", "EDIABAS_AGENT_TOKEN", "EDIABAS_VM_NAME"]) expect(a.envs[0], k).not.toHaveProperty(k);
     } finally {
       a.close();
     }
@@ -2154,13 +2112,15 @@ describe("createAppServer", () => {
     }
   });
 
-  it("an unknown backend keeps the VM tools, and every ediabas tool says config_error before sending anything", async () => {
+  it("an unknown backend keeps the tools, and every ediabas tool says config_error before sending anything", async () => {
     const a = await app({ EDIABAS_BACKEND: "wine", EDIABAS_AGENT_URL: "http://127.0.0.1:9", EDIABAS_AGENT_TOKEN: "t" }, {}, []);
     try {
       const names = (await a.client.listTools()).tools.map((t) => t.name);
-      expect(names).toContain("vm_health");
+      expect(names).toContain("bridge_health");
+      expect(names.filter((n) => n.startsWith("vm_"))).toEqual([]);
       const r = await a.call("ediabas_list_ecus");
-      expect(r.text).toMatch(/^\[config_error\] EDIABAS_BACKEND is "wine"/);
+      expect(r.text).toMatch(/^\[config_error\] EDIABAS_BACKEND is "wine"; it must be native\./);
+      expect(a.spawned).toEqual([]);
     } finally {
       a.close();
     }
@@ -2217,11 +2177,6 @@ describe("the Mac's latch (decision 2): a refused frame, a stuck exit or a lost 
     const server = createAppServer(
       { ...config, ediabasdConfig: "/m2/e.json" },
       {
-        execFile: async () => {
-          throw new Error("no commands in this test");
-        },
-        readFile: async () => "",
-        networkInterfaces: () => ({}) as never,
         log: (m) => logs.push(m),
         spawnEdiabasd: engine.spawn,
       },
@@ -2411,11 +2366,6 @@ describe("the Mac's latch at shutdown and between preflight and send (B4 review)
     const server = createAppServer(
       { ...config, ediabasdConfig: "/m2/e.json" },
       {
-        execFile: async () => {
-          throw new Error("no commands in this test");
-        },
-        readFile: async () => "",
-        networkInterfaces: () => ({}) as never,
         log: () => {},
         spawnEdiabasd: engine.spawn,
       },
@@ -2489,11 +2439,6 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     const server = createAppServer(
       { ...config, ediabasdConfig: "/m2/e.json" },
       {
-        execFile: async () => {
-          throw new Error("no commands in this test");
-        },
-        readFile: async () => "",
-        networkInterfaces: () => ({}) as never,
         log: () => {},
         spawnEdiabasd: engine.spawn,
       },

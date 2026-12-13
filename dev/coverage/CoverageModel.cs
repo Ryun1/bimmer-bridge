@@ -1,6 +1,6 @@
 // The job list, job strings, the JSONL record and the comparator of the M1 coverage comparison.
-// Shared by the Mac runner (dev/coverage) and the VM runner (dev/coverage-vm), so it depends on
-// nothing but the BCL.
+// It was shared by the Mac runner (dev/coverage) and the VM runner (dev/coverage-vm, removed after
+// release 0.15.0), so it depends on nothing but the BCL.
 
 using System.Globalization;
 using System.Text;

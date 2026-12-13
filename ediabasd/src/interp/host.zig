@@ -794,6 +794,26 @@ test "R-failmsg: a job's failure message is the host's copy, not the machine's r
     try testing.expectEqual(1, e.sets.?.len);
 }
 
+test "a table opcode given to the host outside a job fails, and touches no table" {
+    // The run loop calls the host only inside runJob, between beginJob and endJob, so the
+    // host's own guard is reached here by calling its exec directly.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var j = code(arena.allocator());
+    _ = j.op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    var c = code(arena.allocator());
+    _ = c.op("tabset", .{ .imm_str = "TAB\x00" }, .none);
+    const r = try operand.TestRig.of(&c);
+    defer r.destroy();
+    const i = try r.next();
+    try testing.expectEqual(null, t.host.job);
+    try testing.expectError(error.Failed, JobHost.exec(&t.host, &r.m, run.opcode(i.opcode).?, &i));
+    try testing.expectEqualStrings("JobHost: a table opcode outside a job", r.m.failure);
+    try testing.expectEqual(tables.Selection{}, t.host.selection);
+}
+
 test "a job that fails before its loop has no result sets, as upstream's ResultSets stays null" {
     // ArrayMaxBufSize past the string register cap (Machine.beginJob) comes before
     // ExecuteJobPrivate's try (Net:5786), so its finally never builds set 0.

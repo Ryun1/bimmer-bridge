@@ -198,11 +198,11 @@ If the session runs in Claude Desktop, its MCP config is its own file
 - [ ] The Mac keeps a per-call log at `~/Library/Logs/ediabas-bridge/audit.log` (time, tool,
       outcome, milliseconds, ECU, job): it answers "was that call sent?" after a drop.
 - [ ] To record fixtures, register the recording server (`dev/record-server.ts`, see
-      [development.md](development.md#recording-and-scrubbing)) in place of the production one, in **each app used at the car** (Claude Code and Claude Desktop read their servers from different places), with `EDIABAS_RECORD_DIR` set to a
+      development.md's "Recording and scrubbing" (removed after release 0.15.0)) in place of the production one, in **each app used at the car** (Claude Code and Claude Desktop read their servers from different places), with `EDIABAS_RECORD_DIR` set to a
       folder **outside the repo**, for example `~/ediabas-recordings/car-YYYYMMDD`. Use **one
       folder for the whole car session**: changing the folder means restarting Claude, which
       the ignition-on time cannot afford. Afterwards the folder is scrubbed once per scenario
-      ([dev/fixtures/README.md](../dev/fixtures/README.md#recording-a-scenario)).
+      (`dev/fixtures/README.md` (removed after release 0.15.0)).
       The commands (the server name goes **before** `-e`: `-e` takes several values and would
       swallow it, and the add then fails while the remove has already happened):
 
@@ -236,12 +236,12 @@ If the session runs in Claude Desktop, its MCP config is its own file
       and Cmd+Q and reopen it.
 - [ ] Know which scenarios to record at the car: `nve-faults` (evals 01 and 03) and `battery`
       (eval 06). `needs-review` (eval 04) was recorded at the desk on 2026-11-22. What each
-      needs is in [dev/fixtures/README.md](../dev/fixtures/README.md#scenarios-the-evals-use-skillsevals);
+      needs is in `dev/fixtures/README.md` (removed after release 0.15.0);
       between them, the session must include `ediabas_list_ecus` and `ediabas_describe` for
       the night-vision SGBD and the engine group, `ediabas_vehicle_status`,
       `ediabas_read_faults` with `NVE_65`, and one `ediabas_jobs` batch.
 - [ ] **Record the evals' own calls.** The replay agent answers only a request with the same
-      path, query and body as a recording ([dev/fixtures/README.md](../dev/fixtures/README.md#layout)):
+      path, query and body as a recording (`dev/fixtures/README.md` (removed after release 0.15.0)):
       a recorded `ediabas_read_faults` for ten ECUs does not answer eval 01's call for
       `NVE_65` alone, and a `filter` or `includeInfoMemory` that differs misses too. So at the
       car, with the `bimmer-bridge` skill installed (the current copy from this repo), type
@@ -399,7 +399,7 @@ If the session runs in Claude Desktop, its MCP config is its own file
 - [ ] Scrub the session's folder into each scenario, `dev/fixtures/nve-faults/` and
       `dev/fixtures/battery/` (one scrub per scenario name), then in each delete the exchanges
       that scenario does not need, and review every file and screenshot
-      ([dev/fixtures/README.md](../dev/fixtures/README.md#recording-a-scenario)). Check
+      (`dev/fixtures/README.md` (removed after release 0.15.0)). Check
       `FAHRZEUGAUFTRAG` (from `C_FA_LESEN`) by hand: the scrubber matches it only if it
       contains a VIN.
 - [ ] Fill the skill reference entries that waited for the car (vehicle-status field names,

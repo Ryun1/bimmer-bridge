@@ -349,7 +349,7 @@ rebuilt for the version number.
 Open:
 - **Phase 6 at the car**, the owner's: [docs/at-the-car.md](../at-the-car.md).
 - **Evals 01, 03 and 06** wait for the `nve-faults` and `battery` fixtures, recorded at the car
-  ([dev/fixtures/README.md](../../dev/fixtures/README.md)).
+  (`dev/fixtures/README.md`).
 - **Eval acceptance**: 07 and 08 still need a run without the skills that does worse.
 - **Skill reference entries that need car recordings**: the vehicle-status field names, the
   engine SGBD, and the SGBDs that can only be described with the control unit answering.

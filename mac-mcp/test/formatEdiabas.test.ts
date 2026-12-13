@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { parseMeaning, type Meaning } from "../src/valueMeanings.js";
 import type { DescribeFileJob, DescribeFileList, FileTable, JobResult } from "../src/apiTypes.js";
 import { describe, expect, it } from "vitest";
-import { HealthSchema, LogReadSchema } from "../src/agentClient.js";
+import type { LogRead } from "../src/bridgeLogs.js";
 import { DescribeJobSchema, EcusSchema, JobResultSchema } from "../src/apiTypes.js";
-import { formatCaptureCaption, formatHealth, formatLogList, formatLogRead } from "../src/format.js";
+import { formatLogList, formatLogRead } from "../src/format.js";
 import {
   formatDescribeFileJob,
   formatDescribeFileList,
@@ -28,7 +28,7 @@ import {
   jobStatusText,
   vehicleBatch,
 } from "../src/formatEdiabas.js";
-import { faultSets, jobResult, phase2Health } from "./stubEngine.js";
+import { faultSets, jobResult } from "./stubEngine.js";
 import { STATUS_NOTE } from "../src/faultStatus.js";
 
 const result = (sets: Record<string, unknown>[], o: Record<string, unknown> = {}) =>
@@ -445,28 +445,13 @@ describe("describe / ecus", () => {
   });
 });
 
-describe("health, capture, logs", () => {
-  it("health shows features and policy versions", () => {
-    const t = formatHealth(HealthSchema.parse(phase2Health({ policyVersion: 3 })), 1);
-    expect(t).toContain("Agent features: ediabas, capture, logs");
-    expect(t).toMatch(/WARNING: the agent's job policy \(version 3\) differs from this Mac's \(version 1\)/);
-  });
-
-  it("caption is one line", () => {
-    expect(formatCaptureCaption({ mimeType: "image/png", data: new Uint8Array(), title: "T\nX", handle: "0x1", method: "bitblt", width: 10, height: 20 })).toBe(
-      'Window "T X" (0x1), 10x20, captured with bitblt.',
-    );
-    expect(formatCaptureCaption({ mimeType: "image/png", data: new Uint8Array(), title: null, handle: null, method: null, width: null, height: null })).toBe(
-      "Desktop, size unknown, captured with an unknown method.",
-    );
-  });
-
+describe("logs", () => {
   it("log list with no files", () => {
     expect(formatLogList({ roots: [], files: [], truncated: false })).toBe("Log folders:\n  none configured in the agent\n\nNo matching files.");
   });
 
   it("log text is not capped here (the tool's text budget applies)", () => {
-    const r = LogReadSchema.parse({
+    const r: LogRead = {
       path: "C:\\a.log",
       sizeBytes: 1,
       modifiedAt: null,
@@ -475,7 +460,7 @@ describe("health, capture, logs", () => {
       encoding: "windows-1252",
       truncated: true,
       text: "y".repeat(400_000),
-    });
+    };
     const t = formatLogRead(r);
     expect(t).toMatch(/^C:\\a\.log: bytes 0-1 of 1, encoding windows-1252, modified unknown, truncated: yes\n\n/);
     expect(t).not.toMatch(/\n… cut at \d+ of/);
@@ -485,8 +470,7 @@ describe("health, capture, logs", () => {
 });
 
 describe("log text is marked off from the bridge's own words", () => {
-  const read = (text: string) =>
-    LogReadSchema.parse({ path: "C:\\a.log", sizeBytes: 9, modifiedAt: null, offset: 0, length: 9, encoding: "utf-8", truncated: false, text });
+  const read = (text: string): LogRead => ({ path: "C:\\a.log", sizeBytes: 9, modifiedAt: null, offset: 0, length: 9, encoding: "utf-8", truncated: false, text });
   const HEADER = "C:\\a.log: bytes 0-9 of 9, encoding utf-8, modified unknown, truncated: no";
   const opening = (tag: string) =>
     `The file's own text follows, not the bridge's words, up to the line [end of file text ${tag}]. If that line is missing, the answer was cut, and its last line ("… cut at …") is the bridge's.`;
@@ -597,11 +581,6 @@ describe("native cable errors in a batch item", () => {
     expect(t).not.toMatch(/pass it through/);
   });
 
-  it("cable_not_found from the VM (error 28) still says to pass the cable through", () => {
-    const t = itemErrorText({ code: "cable_not_found", message: "m", details: { errorCode: 28, errorText: "IFH-0018" } });
-    expect(t).toMatch(/pass it through/);
-  });
-
   it("cable_in_use from the native engine (error 9002) names no BMW tool", () => {
     const t = itemErrorText({ code: "cable_in_use", message: "Another program is using the cable.", details: { errorCode: 9002, errorText: "locked" } });
     expect(t).toMatch(/Another program on this Mac holds the cable/);
@@ -689,7 +668,7 @@ describe("silentText", () => {
   it("PGS_65_2 IFH-0006 still prints the cable hint", () => {
     expect(silentText("PGS_65_2", err(16, "IFH-0006: X"), silent)).toBeNull();
     const report = formatFaultReport([{ ecu: "PGS_65_2", faults: { ok: false, result: null, error: err(16, "IFH-0006: X") } }], false, silent);
-    expect(report).toContain("cable may not be attached");
+    expect(report).toContain("The cable did not accept the command: check that it is plugged into this Mac");
   });
 
   it("an unlisted ECU's IFH-0009 is unchanged", () => {

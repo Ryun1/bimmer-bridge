@@ -1,6 +1,6 @@
 /**
- * What the ediabas_* tools need from a backend: the VM agent (AgentClient) or the native engine
- * (NativeClient, `ediabasd serve` as a child process). Both speak docs/api.md's shapes.
+ * What the ediabas_* tools need from the engine (NativeClient, `ediabasd serve` as a child
+ * process), in docs/api.md's shapes.
  */
 import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
 
@@ -12,7 +12,6 @@ export interface JobRequest {
 }
 
 export interface EdiabasBackend {
-  readonly kind: "vm" | "native";
   listEcus(filter?: string): Promise<EcuList>;
   describeJobs(q: { ecu: string; filter?: string | undefined; comments?: boolean | undefined }): Promise<DescribeList>;
   describeJob(q: { ecu: string; job: string }): Promise<DescribeJob>;

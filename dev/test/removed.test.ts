@@ -1,0 +1,177 @@
+// dev/test/removed.test.ts
+// What P11 removed stays removed. A task adds its paths and words here first, then deletes.
+import { execFileSync } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+export const REMOVED_PATHS: string[] = [
+  // Task 4: the MCP server's VM backend (bimmer-vm-watch has its own copies).
+  "mac-mcp/src/agentClient.ts",
+  "mac-mcp/src/token.ts",
+  "mac-mcp/src/vmAddress.ts",
+  "mac-mcp/test/agentClient.test.ts",
+  "mac-mcp/test/token.test.ts",
+  "mac-mcp/test/vmAddress.parse.test.ts",
+  "mac-mcp/test/fixtures.ts",
+  "mac-mcp/test/stubAgent.ts",
+  "mac-mcp/test/vmTools.test.ts",
+  // Task 5: the dev tools that served only the VM path. (Task 4 listed dev/test/mcp-session.test.ts,
+  // the replay agent's session; task 5 writes a new one on the replay engine under that name.)
+  "dev/fixtures/",
+  "dev/replay-agent.ts",
+  "dev/recorder.ts",
+  "dev/record-server.ts",
+  "dev/scrub-fixtures.ts",
+  "dev/test/replay.test.ts",
+  "dev/test/scrub.test.ts",
+  "dev/test/record-server.test.ts",
+  "dev/test/fixtures-clean.test.ts",
+  "dev/test/synthetic.ts",
+  "dev/describe-diff.ts",
+  "dev/describe-diff-lib.ts",
+  "dev/test/describe-diff.test.ts",
+  "dev/coverage-vm/",
+];
+// `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
+export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
+  // Task 4.
+  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/"] },
+  ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/"] })),
+  // config.ts reads EDIABAS_AGENT_URL only to refuse it (R10); EDIABAS_BACKEND it reads to refuse vm.
+  { word: "EDIABAS_AGENT_URL", why: "the VM agent's address (task 4)", under: ["mac-mcp/src/"], allowedIn: ["mac-mcp/src/config.ts"] },
+  ...["EDIABAS_AGENT_PORT", "EDIABAS_AGENT_TOKEN", "EDIABAS_VM_NAME", "EDIABAS_VM_MAC"].map((word) => ({ word, why: "a VM setting the bridge no longer reads (task 4)", under: ["mac-mcp/src/"] })),
+  // The agent's policy mismatch; the engine's (enginePolicyMismatch, code policy_mismatch) stays.
+  { word: "policyMismatch", why: "the agent's policy mismatch (task 4)", under: ["mac-mcp/src/"] },
+  ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
+  // Task 5.
+  { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
+];
+// History and plans keep their wording; so does the changelog a skill carries.
+const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
+// Until task 12 rewrites the docs and the skills, they still name what tasks 4 to 7 removed, so the
+// word scan leaves out every Markdown file and everything under skills/. Task 12 deletes this list.
+const DOCS_UNTIL_TASK_12 = { suffix: ".md", folders: ["skills/"] };
+
+let trackedFiles: string[] | undefined;
+/** `git ls-files`, run once. */
+function tracked(): string[] {
+  trackedFiles ??= execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    .split("\0")
+    .filter(Boolean);
+  return trackedFiles;
+}
+
+/** `path` is the file `prefix` or inside it (a prefix ending in `/` is a folder only). */
+function within(path: string, prefix: string): boolean {
+  return prefix.endsWith("/") ? path.startsWith(prefix) : path === prefix || path.startsWith(`${prefix}/`);
+}
+
+const texts = new Map<string, string | undefined>();
+/** The file's text (read once), or undefined for a link, a submodule, a file missing from the work tree or a binary file. */
+function text(path: string): string | undefined {
+  if (!texts.has(path)) texts.set(path, readText(path));
+  return texts.get(path);
+}
+
+function readText(path: string): string | undefined {
+  const full = join(root, path);
+  try {
+    if (!lstatSync(full).isFile()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const bytes = readFileSync(full);
+  if (bytes.subarray(0, 8000).includes(0)) return undefined;
+  return bytes.toString("utf8");
+}
+
+type RemovedWord = (typeof REMOVED_WORDS)[number];
+
+const WORD_CHAR = /[A-Za-z0-9_]/;
+const patterns = new Map<string, RegExp>();
+
+/**
+ * `text` holds `word`, case-sensitively. A boundary holds only at an end of the word that is a word
+ * character (so `/ediabas/` is found in `GET /ediabas/job`, `vm_health` not in `xvm_health2`), and the
+ * whitespace inside a phrase matches any run of whitespace (Markdown prose wraps).
+ */
+export function says(word: string, text: string): boolean {
+  let re = patterns.get(word);
+  if (re === undefined) {
+    const body = word
+      .trim()
+      .split(/\s+/)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+");
+    const before = WORD_CHAR.test(word.trim().charAt(0)) ? "(?<![A-Za-z0-9_])" : "";
+    const after = WORD_CHAR.test(word.trim().slice(-1)) ? "(?![A-Za-z0-9_])" : "";
+    re = new RegExp(`${before}${body}${after}`);
+    patterns.set(word, re);
+  }
+  return re.test(text);
+}
+
+/** The files of `files` that are still at the removed path `p` (a file, or a folder with or without its `/`). */
+export function pathLeft(p: string, files: string[]): string[] {
+  const entry = p.replace(/\/+$/, "");
+  return files.filter((f) => within(f, entry));
+}
+
+/**
+ * The files of `files` that are scanned for `w`: under `w.under`, not under NOT_SCANNED, not a
+ * Markdown file or under skills/ (DOCS_UNTIL_TASK_12), not in `w.allowedIn`.
+ */
+export function scannedFor(w: RemovedWord, files: string[]): string[] {
+  return files
+    .filter((f) => w.under === undefined || w.under.some((u) => within(f, u)))
+    .filter((f) => !NOT_SCANNED.some((n) => within(f, n)))
+    .filter((f) => !f.endsWith(DOCS_UNTIL_TASK_12.suffix) && !DOCS_UNTIL_TASK_12.folders.some((d) => within(f, d)))
+    .filter((f) => !(w.allowedIn ?? []).some((a) => within(f, a)));
+}
+
+/** The scanned tracked files that say `w.word`. */
+function filesSaying(w: RemovedWord): string[] {
+  return scannedFor(w, tracked()).filter((f) => says(w.word, text(f) ?? ""));
+}
+
+describe("the tombstone's helpers, on synthetic input", () => {
+  it("finds a word that starts or ends with a non-word character inside a longer path", () => {
+    expect(says("/ediabas/", "GET /ediabas/job")).toBe(true);
+    expect(says("/ediabas/", "http://10.0.0.2:8080/ediabas/")).toBe(true);
+  });
+  it("keeps the boundary at an end that is a word character", () => {
+    expect(says("XGate", "XGate.ini")).toBe(true);
+    expect(says("vm_health", "xvm_health2")).toBe(false);
+    expect(says("vm_health", "call vm_health first")).toBe(true);
+  });
+  it("matches a phrase across a line break or a run of spaces", () => {
+    expect(says("VM backend", "the VM\nbackend")).toBe(true);
+    expect(says("VM backend", "the VM  backend")).toBe(true);
+    expect(says("VM backend", "the VMbackend")).toBe(false);
+  });
+  it("treats a path entry with and without a trailing slash alike", () => {
+    const files = ["dev/fixtures/a.json", "dev/fixtures-old/a.json"];
+    expect(pathLeft("dev/fixtures/", files)).toEqual(["dev/fixtures/a.json"]);
+    expect(pathLeft("dev/fixtures", files)).toEqual(["dev/fixtures/a.json"]);
+    expect(pathLeft("dev/fixtures/a.json", files)).toEqual(["dev/fixtures/a.json"]);
+  });
+  it("leaves out every Markdown file and skills/ until task 12, and only those", () => {
+    const w = { word: "x", why: "t" };
+    const files = ["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.yaml", "skills-old/a.ts", "mac-mcp/src/a.ts", "docs/md.ts"];
+    expect(scannedFor(w, files)).toEqual(["skills-old/a.ts", "mac-mcp/src/a.ts", "docs/md.ts"]);
+  });
+  it("allows a whole folder named in allowedIn, and only that folder", () => {
+    const w = { word: "x", why: "t", allowedIn: ["vm-agent/", "dev/serve.py"] };
+    expect(scannedFor(w, ["vm-agent/a.cs", "vm-agent-old/a.cs", "dev/serve.py", "dev/serve.pyc"])).toEqual(["vm-agent-old/a.cs", "dev/serve.pyc"]);
+  });
+});
+
+describe("what P11 removed", () => {
+  it("reads the tracked files", () => expect(tracked().length).toBeGreaterThan(200));
+  it.each(REMOVED_PATHS.map((p) => [p]))("%s is gone", (p) => expect(pathLeft(p, tracked())).toEqual([]));
+  it.each(REMOVED_WORDS.map((w) => [w.word, w.why, w] as const))("no tracked file says %s (%s)", (_word, _why, w) => expect(filesSaying(w)).toEqual([]));
+});

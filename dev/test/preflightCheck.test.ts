@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../mac-mcp/src/config.ts";
-import type { NativeHealth, SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
+import { NativeClient, type NativeHealth, type SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
 import { PolicyGuard, fileSha256 } from "../../mac-mcp/src/policy.ts";
 import { collectAuditJobs, collectJobs, ecuMapModules, openBackend } from "../preflight-check.ts";
 
@@ -117,7 +117,7 @@ describe("openBackend", () => {
   it("openBackend on native asks the engine's health once and stamps the cache as the server does", async () => {
     const b = await openBackend(nativeConfig, { log: () => {}, spawn: fakeSpawn([{ answer: { ok: true, result: { ...health, engine: "ediabasd-zig", version: "0.15.0" } } }]) });
     try {
-      expect(b.client.kind).toBe("native");
+      expect(b.client).toBeInstanceOf(NativeClient);
       expect(b.health.version).toBe("ediabasd-zig 0.15.0");
       expect(b.health.telegramsSha256).toBe(fileSha256());
       expect(readLog().filter((l) => l.kind === "req").map((l) => JSON.parse(l.line!).method)).toEqual(["health"]);
@@ -128,6 +128,12 @@ describe("openBackend", () => {
 
   it("openBackend on native with a config error starts nothing and says why", async () => {
     await expect(openBackend({ ...nativeConfig, backendError: "ediabasdPath is relative" }, { log: () => {}, spawn: fakeSpawn([]) })).rejects.toThrow(/ediabasdPath is relative/);
+    expect(readLog()).toEqual([]);
+  });
+
+  it("a setting that asks for the VM backend is refused as the server refuses it, and starts nothing", async () => {
+    const vm = loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_PATH: "/fake/ediabasd" }, "/h").config;
+    await expect(openBackend(vm, { log: () => {}, spawn: fakeSpawn([]) })).rejects.toThrow(/removed after 0\.15\.0/);
     expect(readLog()).toEqual([]);
   });
 });

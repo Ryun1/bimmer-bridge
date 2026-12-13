@@ -31,12 +31,12 @@ export const RESUME_WINDOW_MS = 12 * 3_600_000;
 
 const LIST_UNREADABLE_NOTE = "the vehicle order could not be read; the sweep's own list is used";
 
-const ORDER_SOURCES: readonly OrderSource[] = ["vm", "car", "file"];
+// A file from before the VM backend was removed may say "vm": as any other unknown value, it reads as null.
+const ORDER_SOURCES: readonly OrderSource[] = ["car", "file"];
 
 /** How a note names an order's source. */
 function sourceName(s: OrderSource | null): string {
   switch (s) {
-    case "vm": return "NCS Expert's fa.trc in the VM";
     case "car": return "the order read from the car";
     case "file": return "the copied fa.trc";
     case null: return "not recorded";

@@ -1,6 +1,6 @@
 {
   "name": "bimmer-bridge-dev",
   "private": true,
-  "description": "Dev tools (replay agent, fixture scrubber). No dependencies: run with Node 24+ (type stripping); tests run from mac-mcp with `npm run test:dev`.",
+  "description": "Dev tools (comparisons, the parity harness, MCP calls on a replay build). No dependencies: run with Node 24+ (type stripping); tests run from mac-mcp with `npm run test:dev`.",
   "type": "module"
 }

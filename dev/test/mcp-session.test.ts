@@ -1,183 +1,135 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+// dev/test/mcp-session.test.ts
+// The one test that runs the real MCP server (mac-mcp/src, createAppServer) against a real engine
+// process: ediabasd's replay build (`zig build replay`: ediabasd/zig-out/dev/ediabasd-replay) on an
+// empty replay, its Ecu folder the fixture SGBDs (`zig build fixtures`: ediabasd/zig-out/fixtures/Ecu).
+// No device is opened: the replay build's cable is the recording file. Every folder the server and
+// the engine write is in this test's temp folder, so the replay rule that protects the owner's
+// store (REPLAY_OWNER_STORE) is met, not bypassed. The engine pin is the server's own check
+// (checkEnginePin): a replay build is not the pinned path, so it runs without a pin.
+// A job the policy allows, run to its end through the server, is plan 5's desk gate (session C's
+// recording), which needs the owner's files and stays at the desk.
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-// The real MCP server, from source (not dist).
+import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../mac-mcp/src/config.ts";
-import { DEFAULT_POLICY_PATH, PolicyGuard, parsePolicy } from "../../mac-mcp/src/policy.ts";
 import { createAppServer } from "../../mac-mcp/src/server.ts";
-import { loadScenario, startReplayAgent, type ReplayAgent } from "../replay-agent.ts";
-import { TOKEN, agentError, synthHealth, synthJobResult, writeRecording, writeScenarioFile } from "./synthetic.ts";
 
-/**
- * End to end: the real MCP server (mac-mcp/src) pointed with EDIABAS_AGENT_URL at the replay
- * agent, which serves synthetic recordings from a temporary folder.
- */
+const repo = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const REPLAY_BUILD = join(repo, "ediabasd/zig-out/dev/ediabasd-replay");
+const FIXTURES = join(repo, "ediabasd/zig-out/fixtures/Ecu");
 
-let root: string;
-let agent: ReplayAgent;
-const transcript: string[] = [];
+/** Why the session cannot run here, or null when the replay build and the fixtures are built. */
+function notBuilt(): string | null {
+  const missing = [REPLAY_BUILD, FIXTURES].filter((p) => !existsSync(p));
+  if (missing.length === 0) return null;
+  return `not built: ${missing.map((p) => p.slice(repo.length + 1)).join(", ")}; run (cd ediabasd && zig build replay fixtures)`;
+}
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "replay-session-"));
-});
+let root: string | undefined;
+let close: (() => Promise<void>) | undefined;
 afterEach(async () => {
-  await agent?.close();
-  rmSync(root, { recursive: true, force: true });
+  await close?.();
+  close = undefined;
+  if (root !== undefined) rmSync(root, { recursive: true, force: true });
+  root = undefined;
 });
 
-function synthScenario(): void {
-  const normal = join(root, "synth-normal");
-  writeRecording(normal, { method: "GET", path: "/health", response: synthHealth() });
-  writeRecording(normal, {
-    method: "POST",
-    path: "/ediabas/jobs",
-    body: { items: [{ ecu: "SYNTH_ECU", job: "FS_LESEN" }] },
-    response: {
-      items: [
-        {
-          ok: true,
-          result: synthJobResult("SYNTH_ECU", "FS_LESEN", [
-            { F_ORT_NR: 0xabcd, F_ORT_TEXT: "Synthetic test fault", F_VORHANDEN_TEXT: "stored", F_HFK: 1, F_UW_KM: 160935 },
-          ]),
-          error: null,
-        },
-      ],
-      durationMs: 20,
-    },
-  });
-  const busy = join(root, "synth-tool-open");
-  writeRecording(busy, { method: "GET", path: "/health", response: synthHealth({ conflictingProcesses: [{ name: "SYNTH_TOOL", pid: 7 }] }) });
-  const f = writeRecording(busy, {
-    method: "POST",
-    path: "/ediabas/jobs",
-    body: { items: [{ ecu: "SYNTH_ECU", job: "FS_LESEN" }] },
-    status: 409,
-    response: agentError("cable_in_use", "synthetic: cable in use", { processes: [{ name: "SYNTH_TOOL", pid: 7 }] }),
-  });
-  writeScenarioFile(busy, { base: "synth-normal", routes: [{ pathPrefix: "/ediabas/", recording: f }] });
-}
+describe("a session of the real MCP server on the replay engine", () => {
+  it("lists the engine's tools, shows the replay cable, describes a fixture job, refuses a job that is not a read, and sends nothing", async (ctx) => {
+    const reason = notBuilt();
+    if (reason !== null) ctx.skip(reason);
 
-const keychainReads: string[] = [];
+    root = mkdtempSync(join(tmpdir(), "mcp-session-"));
+    const dir = root;
+    // Every folder of the server and the engine is here (ownerStore false: the history file, the
+    // data folder and the audit log are all named, and captures are inside the data folder).
+    const env = {
+      EDIABAS_BACKEND: "native",
+      EDIABASD_PATH: REPLAY_BUILD,
+      EDIABAS_AUDIT_LOG: join(dir, "mcp-audit.log"),
+      EDIABAS_DATA_DIR: join(dir, "data"),
+      EDIABAS_HISTORY_FILE: join(dir, "data", "last-reads.json"),
+      XDG_CONFIG_HOME: join(dir, "config"),
+      XDG_STATE_HOME: join(dir, "state"),
+    };
+    const { config, warnings } = loadConfig(env, dir, undefined, "xdg");
+    expect(warnings).toEqual([]);
+    expect(config.ownerStore).toBe(false);
+    // The engine's config, where the server tells it to look ($XDG_CONFIG_HOME/bimmer-bridge/config.json):
+    // the fixtures, an empty replay (every open succeeds and nothing answers), strict (any send is a
+    // mismatch it reports on stderr), a state folder of its own, and a port that names no device.
+    const recording = join(dir, "empty-replay.jsonl");
+    writeFileSync(recording, "");
+    const engineState = join(dir, "engine-state");
+    expect(config.ediabasdConfig).toBe(join(dir, "config", "bimmer-bridge", "config.json"));
+    mkdirSync(join(dir, "config", "bimmer-bridge"), { recursive: true });
+    writeFileSync(
+      config.ediabasdConfig!,
+      JSON.stringify({ ecuPath: FIXTURES, port: "/dev/does-not-exist-ediabasd", stateDir: engineState, replay: recording, replayStrict: true }),
+    );
 
-async function session(scenario: string, fixturesDir: string = root, policy?: PolicyGuard) {
-  agent = await startReplayAgent({ scenario: loadScenario(fixturesDir, scenario), token: TOKEN, port: 0, log: () => {} });
-  const env = { EDIABAS_AGENT_URL: agent.url, EDIABAS_AGENT_TOKEN: TOKEN, EDIABAS_AUDIT_LOG: join(root, "audit.log") };
-  const { config } = loadConfig(env, root);
-  const server = createAppServer(config, {
-    // With EDIABAS_AGENT_URL set the server must use EDIABAS_AGENT_TOKEN and never read the
-    // Keychain (whose token is the real VM agent's secret): any execFile call is a failure.
-    execFile: async (file) => {
-      keychainReads.push(file);
-      return "real-vm-agent-token-must-not-be-sent-xxxxxxxx\n";
-    },
-    readFile: async () => "",
-    networkInterfaces: () => ({}),
-    log: () => {},
-    ...(policy ? { policy } : {}),
-  });
-  const [clientT, serverT] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "replay-session-test", version: "0.0.0" });
-  await server.connect(serverT);
-  await client.connect(clientT);
-  return client;
-}
+    // The real engine process, started as the server starts it, with its stderr also kept here.
+    const engines: ChildProcess[] = [];
+    // Each engine's "close": it has exited and its stdio is drained, so its stderr is all here.
+    const closed: Promise<void>[] = [];
+    let engineStderr = "";
+    const server = createAppServer(config, {
+      log: () => {},
+      spawnEdiabasd: (command, args, options) => {
+        const child = spawn(command, args, { ...options, env: { ...options.env, HOME: dir, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, XDG_STATE_HOME: env.XDG_STATE_HOME } });
+        child.stderr?.on("data", (d: Buffer) => (engineStderr += d.toString("utf8")));
+        closed.push(new Promise<void>((r) => child.once("close", () => r())));
+        engines.push(child);
+        return child;
+      },
+    });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "mcp-session", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    close = async () => {
+      await client.close();
+      await server.close();
+    };
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text?: string }[] };
+      return { isError: r.isError === true, text: r.content.map((c) => c.text ?? "").join("\n") };
+    };
 
-async function tool(client: Client, name: string, args: Record<string, unknown> = {}) {
-  const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text?: string }[] };
-  const text = r.content.map((c) => c.text ?? `[${c.type}]`).join("\n");
-  transcript.push(`> ${name} ${JSON.stringify(args)}${r.isError ? "  (isError)" : ""}\n${text}\n`);
-  return { isError: r.isError === true, text };
-}
+    const tools = (await client.listTools()).tools.map((t) => t.name);
+    expect(tools).toEqual(expect.arrayContaining(["bridge_health", "ediabas_describe", "ediabas_job"]));
+    expect(tools.filter((t) => t.startsWith("vm_"))).toEqual([]);
 
-describe("real MCP server against the replay agent", () => {
-  it("answers vm_health and ediabas_read_faults from recordings, and says so when there is none", async () => {
-    synthScenario();
-    const client = await session("synth-normal");
+    const health = await call("bridge_health");
+    expect(health.isError).toBe(false);
+    expect(health.text).toContain("replay"); // the dev binary says what its cable is
+    expect(health.text).toContain(recording);
 
-    const h = await tool(client, "vm_health");
-    expect(h.isError).toBe(false);
-    expect(h.text).toContain("0.2.0");
+    const describe = await call("ediabas_describe", { ecu: "fix_files" });
+    expect(describe.isError).toBe(false);
+    expect(describe.text).toContain("FILE_PRESENT"); // a job the fixture has
 
-    const f = await tool(client, "ediabas_read_faults", { ecus: ["SYNTH_ECU"] });
-    expect(f.isError).toBe(false);
-    expect(f.text).toContain("Synthetic test fault");
-    expect(f.text).toMatch(/100,000 mi \(160,935 km\)/);
+    // Not a read name: the policy refuses it before the engine is asked to run it.
+    const refused = await call("ediabas_job", { ecu: "fix_files", job: "FILE_PRESENT" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/^\[job_not_allowed\]/);
 
-    expect(keychainReads).toEqual([]);
-
-    const n = await tool(client, "ediabas_job", { ecu: "SYNTH_ECU", job: "IDENT" });
-    expect(n.isError).toBe(true);
-    expect(n.text).toContain("no_recording");
-    expect(n.text).toContain("POST /ediabas/job");
-  });
-
-  it("an overlay with a tool open: health names it and EDIABAS calls get cable_in_use", async () => {
-    synthScenario();
-    const client = await session("synth-tool-open");
-    const h = await tool(client, "vm_health");
-    expect(h.text).toContain("SYNTH_TOOL");
-    const f = await tool(client, "ediabas_read_faults", { ecus: ["SYNTH_ECU"] });
-    expect(f.isError).toBe(true);
-    expect(f.text).toMatch(/cable is in use by SYNTH_TOOL \(pid 7\)/);
-    expect(f.text).toMatch(/Do not retry in a loop/);
-    // The vehicle status is one /ediabas/jobs batch, so the overlay's route answers it too.
-    const v = await tool(client, "ediabas_vehicle_status");
-    expect(v.isError).toBe(true);
-    expect(v.text).toMatch(/^\[cable_in_use\] The diagnostic cable is in use by SYNTH_TOOL \(pid 7\)/);
-  });
-
-  it("the real recordings from the car: whole-car views and the battery batch fit the text budget", async () => {
-    const fixtures = join(import.meta.dirname, "..", "fixtures");
-    // Recorded under policy version 4, so its /health carries that file's hash and a server
-    // holding today's file would refuse with policy_mismatch. This test is about formatting the
-    // car's answers: the current policy is given without a file hash, which skips that check.
-    // It refuses the whole-car jobs since 0.9.1 (the gate latches on them); the formatter stays
-    // for these recordings, so they are allowed back on E60 here only.
-    const policy = parsePolicy(readFileSync(DEFAULT_POLICY_PATH, "utf8"));
-    policy.restrictedEcus.get("E60")!.add("IDENT_FUNKTIONAL").add("FS_LESEN_FUNKTIONAL");
-    // The battery batch was recorded before policy v7, which refuses CAS STATUS_WAKEUP_HISTORY and
-    // STATUS_KL15_ABSCHALTUNG (deny.ecuJobs; they send $31). The real policy still refuses them;
-    // they are allowed back on this copy only, so the batch's formatting stays covered.
-    policy.denyEcuJobs.get("CAS")!.delete("STATUS_WAKEUP_HISTORY");
-    policy.denyEcuJobs.get("CAS")!.delete("STATUS_KL15_ABSCHALTUNG");
-    const client = await session("battery", fixtures, PolicyGuard.fromPolicy(policy));
-
-    const ident = await tool(client, "ediabas_job", { ecu: "E60", job: "IDENT_FUNKTIONAL", timeoutSeconds: 60 });
-    expect(ident.isError).toBe(false);
-    expect(ident.text).toContain("43 modules answered");
-    expect(ident.text).toContain("PGS (address 0x27): PGS_65_2");
-    expect(ident.text).not.toContain("… cut at");
-
-    const faults = await tool(client, "ediabas_job", { ecu: "E60", job: "FS_LESEN_FUNKTIONAL", timeoutSeconds: 60 });
-    expect(faults.isError).toBe(false);
-    expect(faults.text).toContain("15 modules with faults (24 codes)");
-    expect(faults.text).toContain("PGS (address 0x27): 0xA0B7 (status byte 0x60)");
-    expect(faults.text).not.toContain("… cut at");
-
-    const rec = JSON.parse(readFileSync(join(fixtures, "battery", "20261123T194644919Z-0016-POST-ediabas_jobs-12items.json"), "utf8"));
-    const items = rec.request.body.items;
-    expect(items).toHaveLength(12);
-    const batch = await tool(client, "ediabas_jobs", { jobs: items });
-    expect(batch.isError).toBe(false);
-    // The KGM_60 history blocks print as the wake-up view (formatHistory.ts); block 1 names its
-    // address from block 3 in the same call.
-    expect(batch.text).toContain("| 1 | 0x27 PGS (name from block 3) | 122,185 mi (196,638 km) | 22548 |");
-    expect(batch.text).toContain("| 1 | 13 | 213 mi (343 km) | 4 | 7 | 4 | 0 | 522102990 |");
-    expect(batch.text).toContain("| 2 | PGS | 0x27 | 0x258 | 122,350 mi (196,904 km) | 454758 |");
-    expect(batch.text).not.toContain("Sendername");
-    expect(batch.text).toContain("CAS STATUS_WAKEUP_HISTORY: job status ERROR_ECU_SUBFUNCTION_NOT_SUPPORTED__INVALID_FORMAT (the module answered that it does not support this job");
-  });
-
-  it("with nothing listening, the server reports that the agent is not answering", async () => {
-    synthScenario();
-    const client = await session("synth-normal");
-    await agent.close();
-    const h = await tool(client, "vm_health");
-    expect(h.isError).toBe(true);
-    // Print the session so it can be quoted in the task report.
-    process.stdout.write(`\n--- MCP session transcript (synthetic recordings) ---\n${transcript.join("\n")}--- end ---\n`);
+    // One engine process served the session, and it is the replay build.
+    expect(engines).toHaveLength(1);
+    expect(engines[0]!.spawnfile).toBe(REPLAY_BUILD);
+    await close();
+    close = undefined;
+    await Promise.all(closed);
+    // Nothing reached the cable: a strict empty replay reports any send (a mismatch) or any event
+    // left on stderr, as "ediabasd: recording: …", when the job's Live ends; there is none.
+    const replayLines = engineStderr.split("\n").filter((l) => l.startsWith("ediabasd: recording:"));
+    expect(replayLines).toEqual([]);
+    // The engine kept to its own state folder (the replay build marks it as its own).
+    expect(readdirSync(engineState)).toContain("replay-build");
   });
 });
