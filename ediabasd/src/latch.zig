@@ -235,7 +235,7 @@ pub const Latch = struct {
             break :blk big.written();
         };
 
-        var temp: state_files.Temp = .{};
+        var temp: state_files.Temp = .{ .log = self.log };
         if (self.tempBeside(&temp, path, text)) |f| return self.keepUnwritten(info, path, null, f);
         defer temp.remove();
         const linked = self.steps.hard_link(temp.tempZ(), temp.pathZ());
@@ -259,7 +259,7 @@ pub const Latch = struct {
     /// the file is removed at once. Any failure is false. Reads and writes no latch.
     pub fn folderWritable(self: *Latch) bool {
         const path = self.path orelse return false;
-        var temp: state_files.Temp = .{};
+        var temp: state_files.Temp = .{ .log = self.log };
         if (self.tempBeside(&temp, path, &probe_text)) |_| return false;
         temp.remove();
         return true;
