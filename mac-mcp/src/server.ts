@@ -657,7 +657,11 @@ export function buildServer(parts: ServerParts): McpServer {
         const h = await nativeHealth();
         // A reviewedJobs change is announced here, and at the next call of any other tool.
         ctx.notice = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
-        return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, parts.pinNotes, memoryLatchWarning(macLatch), parts.enginePinLine?.() ?? null);
+        return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, parts.pinNotes, memoryLatchWarning(macLatch), parts.enginePinLine?.() ?? null, {
+          preflightMode: preflightCfg.mode,
+          preflightExceptions: preflightCfg.exceptions.length,
+          telegramRuleError: engineChecks.telegramRule().loadError,
+        });
       }),
   );
 

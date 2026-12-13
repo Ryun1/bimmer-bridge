@@ -259,6 +259,14 @@ describe("bridge_health", () => {
     expect(r.text).toContain(`version ${policy.version}`);
   });
 
+  it("names the second check and the pre-flight's mode and exceptions from this server's config (B16)", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), preflight: { mode: "warn", exceptions: [{ job: "X", reason: "synthetic" }] } });
+    const r = await call("bridge_health");
+    expect(r.text.split("\n")).toEqual(expect.arrayContaining(["Second check: on (engine sent log v1).", "Pre-flight: warn (a job it says would latch is still sent, with a warning first); 1 exception (preflightExceptions in config.local.json)."]));
+    const bad = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), telegramRule: TelegramRule.load("/nonexistent/telegrams.json") });
+    expect((await bad.call("bridge_health")).text).toMatch(/^WARNING: this Mac's own telegram rule \(policy\/telegrams\.json\) did not load \(.+\), so every car tool refuses with \[telegram_check_unavailable\]\./m);
+  });
+
   it("bridge_health on the .NET reference engine answers, with the Note and no WARNING of its own", async () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => netHealth() });
     const r = await call("bridge_health");

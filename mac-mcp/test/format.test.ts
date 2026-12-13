@@ -23,6 +23,47 @@ describe("formatBridgeHealth", () => {
   const GATE_WARNING =
     "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd).";
 
+  describe("the checks before a send (B16)", () => {
+    const checks = { preflightMode: "enforce" as const, preflightExceptions: 2, telegramRuleError: null };
+    const lines = (h: NativeHealth, c: Parameters<typeof formatBridgeHealth>[10]) => formatBridgeHealth(h, 5, mac, sha, tsha, undefined, null, {}, null, null, c).split("\n");
+    const SECOND = "Second check: on (engine sent log v1).";
+    const PRE = "Pre-flight: enforce; 2 exceptions (preflightExceptions in config.local.json).";
+
+    it("says the second check is on and the pre-flight's mode and exceptions, after the job policy", () => {
+      const l = lines({ ...base, sentLog: 1 }, checks);
+      const at = l.findIndex((x) => x.startsWith("Job policy:"));
+      expect(l.slice(at + 1, at + 3)).toEqual([SECOND, PRE]);
+      expect(l.filter((x) => x.startsWith("WARNING"))).toEqual([]);
+    });
+
+    it("warns when the engine reports no sent log: every car tool refuses", () => {
+      for (const sentLog of [undefined, 0, 2]) {
+        expect(lines({ ...base, sentLog }, checks)).toContain(
+          "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool refuses with [config_error]. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+        );
+      }
+    });
+
+    it("warns when this Mac's telegram rule did not load: every car tool refuses", () => {
+      const l = lines({ ...base, sentLog: 1 }, { ...checks, telegramRuleError: "policy/telegrams.json:\u0007bad JSON" });
+      expect(l).toContain(
+        "WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load (policy/telegrams.json: bad JSON), so every car tool refuses with [telegram_check_unavailable]. Put the file back as the checkout has it, then restart Claude.",
+      );
+      expect(l).not.toContain(SECOND);
+    });
+
+    it("names warn mode and a single exception plainly, not as a warning", () => {
+      expect(lines({ ...base, sentLog: 1 }, { ...checks, preflightMode: "warn", preflightExceptions: 1 })).toContain(
+        "Pre-flight: warn (a job it says would latch is still sent, with a warning first); 1 exception (preflightExceptions in config.local.json).",
+      );
+      expect(lines({ ...base, sentLog: 1 }, { ...checks, preflightExceptions: 0 })).toContain("Pre-flight: enforce; no exceptions.");
+    });
+
+    it("prints none of these without the checks", () => {
+      expect(lines({ ...base, sentLog: 1 }, undefined).join("\n")).not.toMatch(/Second check|Pre-flight/);
+    });
+  });
+
   it("bridge_health puts the owner's pin note beside a pinned entry", () => {
     const h = { ...base, approvals: { pinned: 1, ignored: 0, entries: ["NVE_65:STATUS_X@b8ae0dd9d242"], hash: "h1" } };
     const text = formatBridgeHealth(h, 5, mac, sha, tsha, undefined, null, { "NVE_65:STATUS_X": "night vision supply\u0007" });
