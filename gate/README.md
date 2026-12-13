@@ -39,10 +39,16 @@ ABI, and the `gate` object `ediabasd health` prints (`ruleVersion`, `list`, `mat
   TypeScript port of the rule (`mac-mcp/src/telegramRule.ts`), which shares no code with this
   folder, judges a job's code before it is sent and the frames the engine says it sent after.
 
-Every implementation runs the shared case files, so they cannot drift apart:
-[`policy/telegram-cases.json`](../policy/telegram-cases.json) (concept and frame, with the
-expected verdict) and [`policy/telegrams-parse-cases.json`](../policy/telegrams-parse-cases.json)
-(list texts each parser must accept or refuse).
+Two shared case files keep the implementations from drifting apart:
+
+- [`policy/telegram-cases.json`](../policy/telegram-cases.json) (concept and frame, with the
+  expected verdict) is run by this folder (`src/cases_test.zig`), by libkline's frame gate
+  (`kline/src/gate.zig`), by the Mac's port (`mac-mcp/test/telegramRule.test.ts` and
+  `sentCheck.test.ts`) and by the .NET reference (`engine/Core.Tests/TelegramRuleTests.cs`).
+- [`policy/telegrams-parse-cases.json`](../policy/telegrams-parse-cases.json) (list texts each
+  parser must accept or refuse) is run by this folder's parser (`src/parse_cases_test.zig`) and
+  by the .NET reference (`engine/Core.Tests/TelegramRuleTests.cs`). The Mac's port does not run
+  it.
 
 ## Build
 
@@ -62,5 +68,6 @@ Zig 0.16.0.
 
 ## Licence
 
-MIT, like the rest of `main`. Written from the IFH ABI facts (function numbers, signatures,
-`MESSAGE` layout) only; no EdiabasLib (GPL-3.0) code is used.
+[GPL-3.0](../LICENSE) (GPL-3.0-only), like the rest of the repository. No EdiabasLib code is
+used here: the rule, the list parser and the generator are written from
+[docs/api.md "Telegram rule"](../docs/api.md#telegram-rule) and `policy/telegrams.json`.

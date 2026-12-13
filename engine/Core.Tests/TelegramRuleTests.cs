@@ -21,7 +21,7 @@ public class TelegramRuleTests
         return data;
     }
 
-    /// <summary>policy/telegram-cases.json: the interface handler and the native engine run the
+    /// <summary>policy/telegram-cases.json: gate/'s tests, libkline's frame gate and the Mac's port run the
     /// same cases against the same file.</summary>
     [Theory]
     [MemberData(nameof(Cases))]

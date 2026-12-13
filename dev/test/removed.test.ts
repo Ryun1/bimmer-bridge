@@ -87,7 +87,8 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py"] },
   // Task 7. The two shared case files keep their text (each names the implementations that run it);
   // vm-agent/README.md tells the owner what the removed DLL leaves in the VM.
-  ...["XGate32", "XGate", "XGate.ini"].map((word) => ({
+  // "XGate" also finds XGate.ini and XGate.log; XGate32 needs its own entry (see the helper tests).
+  ...["XGate32", "XGate"].map((word) => ({
     word,
     why: "the gate's Windows DLL (task 7)",
     allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "vm-agent/README.md"],
@@ -194,6 +195,12 @@ describe("the tombstone's helpers, on synthetic input", () => {
     expect(says("XGate", "XGate.ini")).toBe(true);
     expect(says("vm_health", "xvm_health2")).toBe(false);
     expect(says("vm_health", "call vm_health first")).toBe(true);
+  });
+  it("finds every spelling of the removed DLL with two words: XGate and XGate32", () => {
+    expect(says("XGate", "C:\\EDIABAS\\BIN\\XGate.ini")).toBe(true);
+    expect(says("XGate", "XGate.log.1")).toBe(true);
+    expect(says("XGate", "XGate32.dll")).toBe(false);
+    expect(says("XGate32", "XGate32.dll")).toBe(true);
   });
   it("matches a phrase across a line break or a run of spaces", () => {
     expect(says("VM backend", "the VM\nbackend")).toBe(true);

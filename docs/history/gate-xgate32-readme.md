@@ -1,9 +1,11 @@
-<!-- gate/README.md as it was at 788ba9a, when gate/ still built XGate32.dll for the VM backend.
-The DLL, its handler, its ini parser and XGate.ini.example were removed in plan 11 (publish), task 7;
-the last commit with them is the tag vm-backend-final. Only the relative links were changed, to
-resolve from here. gate/README.md now describes the telegram rule only. -->
+# XGate32.dll (removed after 0.15.0)
 
-# gate: XGate32.dll, the EDIABAS write gate
+> Historical record: `gate/README.md` as it was up to release 0.15.0, when `gate/` also built
+> `XGate32.dll` for the VM backend. The DLL and the VM backend that loaded it were removed after
+> 0.15.0, and nothing in the bridge loads it any more. Kept as written; only its relative links
+> were changed, to resolve from here. The current page is [gate/README.md](../../gate/README.md),
+> the telegram rule's; the rule is enforced now by libkline's frame gate
+> ([kline/README.md](../../kline/README.md)).
 
 `XGate32.dll` is a Win32 x86 EDIABAS interface handler (IFH) that sits between EDIABAS and its
 real one, `XStd32.dll`. It forwards every call, except that it refuses any telegram the shared
