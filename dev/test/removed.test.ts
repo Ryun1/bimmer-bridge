@@ -97,27 +97,31 @@ const patterns = new Map<string, RegExp>();
 /**
  * `text` holds `word`, case-sensitively. A boundary holds only at an end of the word that is a word
  * character (so `/ediabas/` is found in `GET /ediabas/job`, `vm_health` not in `xvm_health2`), and the
- * whitespace inside a phrase matches any run of whitespace (Markdown prose wraps).
+ * whitespace inside a phrase matches any run of whitespace (Markdown prose wraps). A word that is
+ * empty or has whitespace at either end is refused, not trimmed: it would not say what it looks for.
  */
 export function says(word: string, text: string): boolean {
   let re = patterns.get(word);
   if (re === undefined) {
+    if (word === "" || word.trim() !== word) throw new Error(`${JSON.stringify(word)} is not a word to look for: empty, or space at an end`);
     const body = word
-      .trim()
       .split(/\s+/)
       .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
       .join("\\s+");
-    const before = WORD_CHAR.test(word.trim().charAt(0)) ? "(?<![A-Za-z0-9_])" : "";
-    const after = WORD_CHAR.test(word.trim().slice(-1)) ? "(?![A-Za-z0-9_])" : "";
+    const before = WORD_CHAR.test(word.charAt(0)) ? "(?<![A-Za-z0-9_])" : "";
+    const after = WORD_CHAR.test(word.slice(-1)) ? "(?![A-Za-z0-9_])" : "";
     re = new RegExp(`${before}${body}${after}`);
     patterns.set(word, re);
   }
   return re.test(text);
 }
 
-/** The files of `files` that are still at the removed path `p` (a file, or a folder with or without its `/`). */
+/** The files of `files` that are still at the removed path `p` (a file, or a folder with or without its `/`); throws for an entry that names no path. */
 export function pathLeft(p: string, files: string[]): string[] {
   const entry = p.replace(/\/+$/, "");
+  // Nothing tracked is at "" (or "/"), nor at a path that starts with "/" (git's are relative):
+  // such an entry would pass whatever the tree holds.
+  if (entry === "" || entry.startsWith("/")) throw new Error(`${JSON.stringify(p)} names no path git tracks`);
   return files.filter((f) => within(f, entry));
 }
 
@@ -158,6 +162,13 @@ describe("the tombstone's helpers, on synthetic input", () => {
     expect(pathLeft("dev/fixtures/", files)).toEqual(["dev/fixtures/a.json"]);
     expect(pathLeft("dev/fixtures", files)).toEqual(["dev/fixtures/a.json"]);
     expect(pathLeft("dev/fixtures/a.json", files)).toEqual(["dev/fixtures/a.json"]);
+  });
+  it("refuses a path entry that names no path (empty, only slashes, or absolute), which would pass on any tree", () => {
+    const files = ["dev/fixtures/a.json"];
+    for (const p of ["", "/", "//", "/dev/fixtures"]) expect(() => pathLeft(p, files), JSON.stringify(p)).toThrow(/names no path/);
+  });
+  it("refuses a word that is empty, blank, or has space at either end, rather than trimming it", () => {
+    for (const w of ["", " ", "\n", " vm_health", "vm_health ", "VM backend\n"]) expect(() => says(w, "call vm_health first"), JSON.stringify(w)).toThrow(/not a word to look for/);
   });
   it("leaves out every Markdown file and skills/ until task 12, and only those", () => {
     const w = { word: "x", why: "t" };
