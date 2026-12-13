@@ -240,8 +240,10 @@ function describeEngineError(code: string, message: string | undefined, details:
       if (detailsObject(details)?.latched === true) {
         return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`;
       }
-      // libkline could not log or record a send, so it did not write it: a refusal of its own, latched as the gate's (macLatch.ts refusedCause).
-      if (detailString(details, "what") === "send" && detailString(details, "reason") === "not_recorded") {
+      // libkline could not log or record a send, so it did not write it: a refusal of its own, latched as the gate's
+      // (macLatch.ts refusedCause). Both engines' first answer carries it only at the end of errorText, after code 9005
+      // (ediabasd engine_runner.zig end(), error_map.zig failure; ediabasd-net NativeEdiabasApi.WithReason).
+      if (detailString(details, "errorText")?.trimEnd().endsWith("(libkline: not_recorded)") === true) {
         return (
           "The cable layer could not record a send, so it refused it (not_recorded). Nothing more was sent, and the bridge has stopped: " +
           'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +

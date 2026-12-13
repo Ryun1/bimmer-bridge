@@ -765,8 +765,11 @@ describe("what the model is told on native", () => {
   });
 
   it("a not_recorded refusal that did not latch before says the cable layer could not record a send, not that the gate refused a telegram (M6)", async () => {
-    const details = { what: "send", reason: "not_recorded", concept: "6", frame: "83 57 F1 1A 80", latched: false };
-    expect(await jobError("frame_refused", "frame gate refused a send (not_recorded)", details)).toBe(
+    // As both engines answer the first one (error_map.zig failure, EdiabasErrorMap.Failure): code 9005 and libkline's reason
+    // at the end of errorText (engine_runner.zig end(), NativeEdiabasApi.WithReason); what and reason come only with a latch.
+    const details = { errorCode: 9005, errorText: "IFH-0003 (libkline: not_recorded)" };
+    const said = "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003 (libkline: not_recorded))";
+    expect(await jobError("frame_refused", said, details)).toBe(
       "[frame_refused] The cable layer could not record a send, so it refused it (not_recorded). Nothing more was sent, and the bridge has stopped: " +
         'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
         "Do not retry, and do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself.",
