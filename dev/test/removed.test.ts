@@ -28,8 +28,14 @@ function within(path: string, prefix: string): boolean {
   return prefix.endsWith("/") ? path.startsWith(prefix) : path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/** The file's text, or undefined for a link, a submodule, a file missing from the work tree or a binary file. */
+const texts = new Map<string, string | undefined>();
+/** The file's text (read once), or undefined for a link, a submodule, a file missing from the work tree or a binary file. */
 function text(path: string): string | undefined {
+  if (!texts.has(path)) texts.set(path, readText(path));
+  return texts.get(path);
+}
+
+function readText(path: string): string | undefined {
   const full = join(root, path);
   try {
     if (!lstatSync(full).isFile()) return undefined;
@@ -41,19 +47,80 @@ function text(path: string): string | undefined {
   return bytes.toString("utf8");
 }
 
-/** The scanned tracked files that hold `w.word` between word boundaries, case-sensitively. */
-function filesSaying(w: (typeof REMOVED_WORDS)[number]): string[] {
-  const escaped = w.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`);
-  return tracked()
+type RemovedWord = (typeof REMOVED_WORDS)[number];
+
+const WORD_CHAR = /[A-Za-z0-9_]/;
+const patterns = new Map<string, RegExp>();
+
+/**
+ * `text` holds `word`, case-sensitively. A boundary holds only at an end of the word that is a word
+ * character (so `/ediabas/` is found in `GET /ediabas/job`, `vm_health` not in `xvm_health2`), and the
+ * whitespace inside a phrase matches any run of whitespace (Markdown prose wraps).
+ */
+export function says(word: string, text: string): boolean {
+  let re = patterns.get(word);
+  if (re === undefined) {
+    const body = word
+      .trim()
+      .split(/\s+/)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+");
+    const before = WORD_CHAR.test(word.trim().charAt(0)) ? "(?<![A-Za-z0-9_])" : "";
+    const after = WORD_CHAR.test(word.trim().slice(-1)) ? "(?![A-Za-z0-9_])" : "";
+    re = new RegExp(`${before}${body}${after}`);
+    patterns.set(word, re);
+  }
+  return re.test(text);
+}
+
+/** The files of `files` that are still at the removed path `p` (a file, or a folder with or without its `/`). */
+export function pathLeft(p: string, files: string[]): string[] {
+  const entry = p.replace(/\/+$/, "");
+  return files.filter((f) => within(f, entry));
+}
+
+/** The files of `files` that are scanned for `w`: under `w.under`, not under NOT_SCANNED, not in `w.allowedIn`. */
+export function scannedFor(w: RemovedWord, files: string[]): string[] {
+  return files
     .filter((f) => w.under === undefined || w.under.some((u) => within(f, u)))
     .filter((f) => !NOT_SCANNED.some((n) => within(f, n)))
-    .filter((f) => !(w.allowedIn ?? []).includes(f))
-    .filter((f) => re.test(text(f) ?? ""));
+    .filter((f) => !(w.allowedIn ?? []).some((a) => within(f, a)));
 }
+
+/** The scanned tracked files that say `w.word`. */
+function filesSaying(w: RemovedWord): string[] {
+  return scannedFor(w, tracked()).filter((f) => says(w.word, text(f) ?? ""));
+}
+
+describe("the tombstone's helpers, on synthetic input", () => {
+  it("finds a word that starts or ends with a non-word character inside a longer path", () => {
+    expect(says("/ediabas/", "GET /ediabas/job")).toBe(true);
+    expect(says("/ediabas/", "http://10.0.0.2:8080/ediabas/")).toBe(true);
+  });
+  it("keeps the boundary at an end that is a word character", () => {
+    expect(says("XGate", "XGate.ini")).toBe(true);
+    expect(says("vm_health", "xvm_health2")).toBe(false);
+    expect(says("vm_health", "call vm_health first")).toBe(true);
+  });
+  it("matches a phrase across a line break or a run of spaces", () => {
+    expect(says("VM backend", "the VM\nbackend")).toBe(true);
+    expect(says("VM backend", "the VM  backend")).toBe(true);
+    expect(says("VM backend", "the VMbackend")).toBe(false);
+  });
+  it("treats a path entry with and without a trailing slash alike", () => {
+    const files = ["dev/fixtures/a.json", "dev/fixtures-old/a.json"];
+    expect(pathLeft("dev/fixtures/", files)).toEqual(["dev/fixtures/a.json"]);
+    expect(pathLeft("dev/fixtures", files)).toEqual(["dev/fixtures/a.json"]);
+    expect(pathLeft("dev/fixtures/a.json", files)).toEqual(["dev/fixtures/a.json"]);
+  });
+  it("allows a whole folder named in allowedIn, and only that folder", () => {
+    const w = { word: "x", why: "t", allowedIn: ["vm-agent/", "dev/serve.py"] };
+    expect(scannedFor(w, ["vm-agent/a.cs", "vm-agent-old/a.cs", "dev/serve.py", "dev/serve.pyc"])).toEqual(["vm-agent-old/a.cs", "dev/serve.pyc"]);
+  });
+});
 
 describe("what P11 removed", () => {
   it("reads the tracked files", () => expect(tracked().length).toBeGreaterThan(200));
-  it.each(REMOVED_PATHS.map((p) => [p]))("%s is gone", (p) => expect(tracked().filter((f) => f === p || f.startsWith(`${p}/`))).toEqual([]));
+  it.each(REMOVED_PATHS.map((p) => [p]))("%s is gone", (p) => expect(pathLeft(p, tracked())).toEqual([]));
   it.each(REMOVED_WORDS.map((w) => [w.word, w.why, w] as const))("no tracked file says %s (%s)", (_word, _why, w) => expect(filesSaying(w)).toEqual([]));
 });
