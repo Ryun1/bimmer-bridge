@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BridgeError, engineAnswerUnreadable, engineError } from "../src/errors.js";
+import { BridgeError, engineAnswerUnreadable, engineError, engineItemErrorText } from "../src/errors.js";
 import type { MacLatchEvent } from "../src/macLatch.js";
 import { CHILD_ENV_KEYS, NATIVE_REQUEST_TIMEOUT_MS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
@@ -197,6 +197,21 @@ describe("NativeClient", () => {
     )).toBe(true);
     // A single job's answer keeps "run the same call once more": nothing else ran with it.
     expect(engineError("variant_changed", err.message, err.details, true).message).toMatch(/This is not a refusal: run the same call once more\.$/);
+  });
+
+  it("an engine internal_error on a job request says the job may have run and is not repeated unless the user asks", async () => {
+    const said = "ediabasd failed while handling the request; see its stderr.";
+    const e = engineError("internal_error", said, null, true);
+    expect(e.code).toBe("internal_error");
+    expect(e.message).toBe(
+      "The native engine (ediabasd) failed while handling this request, so the job may have run on the car. " +
+        'The engine said: "ediabasd failed while handling the request; see its stderr.". ' +
+        "It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine and cable.",
+    );
+    // A jobs item reads the same.
+    expect(engineItemErrorText("internal_error", said, null)).toBe(e.message);
+    // A request that runs no job keeps the engine's own words.
+    expect(engineError("internal_error", said, null, false).message).toBe(`The native engine reported an error: internal_error — ${said}.`);
   });
 
   it("two calls at once reach the child one after the other", async () => {

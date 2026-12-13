@@ -520,6 +520,14 @@ export function describeAgentError(code: string, message: string | undefined, de
       const why = message?.trim() ? `the engine said: "${cleanText(message, 200)}"` : `the engine did not start this job and gave no reason.`;
       return `Not run: ${why} If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.`;
     }
+    case "internal_error":
+      // The engine failed inside a request (ediabasd/src/service/request.zig): one that runs a job
+      // may have sent it before the failure. A request that runs none keeps the generic text.
+      if (!run) return null;
+      return (
+        `The native engine (ediabasd) failed while handling this request, so the job may have run on the car.${engineSaidIt} ` +
+        "It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine and cable."
+      );
     case "bad_request": {
       const p = detailString(details, "parameter");
       return `The engine rejected the request as malformed${p ? ` (parameter ${cleanText(p, 60)})` : ""}.${engineSaidIt} Check the arguments.`;
