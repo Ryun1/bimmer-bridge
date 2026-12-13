@@ -421,6 +421,9 @@ bridge read; a bad file is one line in the trend and the bridge rows still print
 
 `EDIABAS_DATA_DIR` sets the data directory (snapshots, sessions, captures); a server using
 `EDIABAS_AGENT_URL` writes none of them unless it is set.
+With a `HOME` that is empty or not an absolute path the server does not start (one `fatal:` line
+on stderr, nothing written) unless `EDIABAS_DATA_DIR`, `EDIABAS_AUDIT_LOG` and
+`EDIABAS_HISTORY_FILE` are absolute paths and no setting starts with `~/`.
 
 ## Upgrading to 0.6.0
 

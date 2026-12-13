@@ -130,7 +130,11 @@ async function main(): Promise<number> {
     return 2;
   }
   const log = (m: string) => console.error(m);
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
+  const { config, warnings, fatal } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
+  if (fatal !== undefined) {
+    log(`fatal: ${fatal}`);
+    return 2;
+  }
   for (const w of warnings) log(`warning: ${w}`);
   const backend = await openBackend(config, { log });
   try {

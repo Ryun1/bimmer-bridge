@@ -14,7 +14,9 @@ console.log = (...args: unknown[]) => console.error(...args);
 console.info = (...args: unknown[]) => console.error(...args);
 
 async function main(): Promise<void> {
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
+  const { config, warnings, fatal } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
+  // Before anything is written or started (a HOME that is not absolute, with a path left to it).
+  if (fatal !== undefined) throw new Error(fatal);
   for (const w of warnings) stderrLog(`warning: ${w}`);
 
   const server = createAppServer(config, defaultDeps());

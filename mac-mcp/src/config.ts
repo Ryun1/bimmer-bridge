@@ -660,6 +660,21 @@ function defaultFolders(paths: PathStyle, env: Env, home: string): { logDir: str
 }
 
 /**
+ * With a HOME that is empty or not absolute: the start-up error naming HOME and each setting
+ * (`[name, path]`, a path undefined when not used) whose path is not absolute; else undefined.
+ */
+function homeFatal(home: string, settings: [string, string | undefined][]): string | undefined {
+  if (isAbsolute(home)) return undefined;
+  const names = settings.filter(([, p]) => p !== undefined && !isAbsolute(p)).map(([name]) => name);
+  if (names.length === 0) return undefined;
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return (
+    `HOME ${home === "" ? "is empty" : `is "${cleanText(home, 80)}"`}, not an absolute path, so this server would keep its files relative to the folder it was started in. ` +
+    `Set ${list} to absolute paths (or start it with HOME set) and restart Claude. The server did not start.`
+  );
+}
+
+/**
  * The engines' default config file (ediabasd/src/config.zig defaultPath):
  * $XDG_CONFIG_HOME/bimmer-bridge/config.json when XDG_CONFIG_HOME is an absolute path, else
  * <home>/.config/bimmer-bridge/config.json; undefined when neither is absolute.
@@ -681,7 +696,7 @@ export function loadConfig(
   home: string = homedir(),
   localConfigPath?: string,
   paths: PathStyle = "macos",
-): { config: Config; warnings: string[] } {
+): { config: Config; warnings: string[]; fatal?: string } {
   const warnings: string[] = [];
   const defaults = defaultFolders(paths, env, home);
   const local = localConfigPath === undefined ? {} : readLocalConfig(localConfigPath, warnings);
@@ -745,8 +760,23 @@ export function loadConfig(
   const dataDirEnv = nonEmpty(env.EDIABAS_DATA_DIR);
   const dataDir = dataDirEnv !== undefined ? expandHome(dataDirEnv, home) : defaults.dataDir;
   const capturesDir = local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
+  const vehicleOrderFile = local.vehicleOrder?.file === undefined ? undefined : expandHome(local.vehicleOrder.file, home);
+
+  // A HOME that is empty or relative would put every default folder, and any ~/ path, relative to
+  // the working directory: the server does not start until each such path is set absolutely.
+  const fromLocal = (key: string) => `${key} in config.local.json`;
+  const fatal = homeFatal(home, [
+    ["EDIABAS_DATA_DIR", dataDir],
+    ["EDIABAS_AUDIT_LOG", auditLogPath],
+    ["EDIABAS_HISTORY_FILE", historyPath],
+    [fromLocal("capturesDir"), local.capturesDir === undefined ? undefined : capturesDir],
+    [nonEmpty(env.EDIABASD_PATH) !== undefined ? "EDIABASD_PATH" : fromLocal("ediabasdPath"), ediabasdPath],
+    [fromLocal("ediabasdConfig"), ediabasdConfig],
+    [fromLocal("vehicleOrder.file"), vehicleOrderFile],
+  ]);
 
   return {
+    ...(fatal === undefined ? {} : { fatal }),
     config: {
       auditLogPath,
       historyPath,
@@ -778,7 +808,7 @@ export function loadConfig(
         local.vehicleOrder === undefined
           ? undefined
           : {
-              ...(local.vehicleOrder.file === undefined ? {} : { file: expandHome(local.vehicleOrder.file, home) }),
+              ...(vehicleOrderFile === undefined ? {} : { file: vehicleOrderFile }),
               ...(local.vehicleOrder.ecu === undefined ? {} : { ecu: local.vehicleOrder.ecu }),
             },
     },
