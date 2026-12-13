@@ -1029,7 +1029,11 @@ no device while the state folder cannot be written: before each open it makes an
 8 KiB temp file beside `latch.json` (more than any latch; the Mac's own check before a car tool
 sends writes the same size), and when it cannot (or the latch has no file path, being kept in memory only) the open
 answers `gate_refused` and stderr says `ediabasd: the latch folder of <path> cannot be written;
-the cable is not opened` (`ediabasd/src/service/device.zig`). There is no stdio method
+the cable is not opened` (`ediabasd/src/service/device.zig`). Its other `gate_refused` doors
+say which they are too: `ediabasd: the latch <path> holds a refusal; the cable is not opened`,
+`ediabasd: the latch <path> could not be read for want of memory; the cable is not opened` and
+`ediabasd: the frame gate is not this engine's own (<problem>); the cable is not opened`. There
+is no stdio method
 to clear it: the owner runs `ediabasd unlatch` in a terminal (below). Any other process of the
 same user can remove the file too; the bridge does not stop that ([safety.md](safety.md#native-engine)).
 The .NET engine keeps it in `engine/ediabasd-net/RefusalLatch.cs`; the Zig engine in

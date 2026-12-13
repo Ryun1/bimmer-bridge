@@ -9,7 +9,8 @@
 //! the latch's folder cannot be written, so a refusal met on this cable could not outlast the
 //! process, or the latch has no file path, being kept in memory only (`gate_refused`, with a line on stderr naming the
 //! latch's path; the hardening plan's decision 8); the gate is not this engine's own
-//! (`gate_refused`); no port resolves (`no_device`); another process holds the cable, or that
+//! (`gate_refused`; each `gate_refused` door says on stderr which it is, B24); no port resolves
+//! (`no_device`); another process holds the cable, or that
 //! could not be checked (`locked`); then the device function, with the port, `recordDir`,
 //! libkline's default lock folder and `latencyMs`, whose error is libkline's reason
 //! (kline.session.reasonOf). The front refuses a latch and a foreign gate, and the engine runner
@@ -151,16 +152,27 @@ pub const Device = struct {
         const self: *Device = @ptrCast(@alignCast(ctx));
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();
+        // Each door below has its own line on stderr; the code stays gate_refused (B24).
+        const latch_path = self.latch.path orelse "(no latch path)";
         // Latch.current's out of memory: the caller must answer as latched.
-        const held = self.latch.current(scratch.allocator()) catch return .{ .failed = .gate_refused };
-        if (held != null) return .{ .failed = .gate_refused };
+        const held = self.latch.current(scratch.allocator()) catch {
+            self.warn("ediabasd: the latch {s} could not be read for want of memory; the cable is not opened\n", .{latch_path});
+            return .{ .failed = .gate_refused };
+        };
+        if (held != null) {
+            self.warn("ediabasd: the latch {s} holds a refusal; the cable is not opened\n", .{latch_path});
+            return .{ .failed = .gate_refused };
+        }
         // A refusal met on this cable could not be written to the latch file, so it would not
         // outlast this process: nothing is opened (decision 8).
         if (!self.latch.folderWritable()) {
-            self.warn("ediabasd: the latch folder of {s} cannot be written; the cable is not opened\n", .{self.latch.path orelse "(no latch path)"});
+            self.warn("ediabasd: the latch folder of {s} cannot be written; the cable is not opened\n", .{latch_path});
             return .{ .failed = .gate_refused };
         }
-        if (!self.gate.matches) return .{ .failed = .gate_refused };
+        if (!self.gate.matches) {
+            self.warn("ediabasd: the frame gate is not this engine's own ({s}); the cable is not opened\n", .{self.gate.problem orelse "no reason given"});
+            return .{ .failed = .gate_refused };
+        }
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const p = self.port(&buf, self.log) orelse return .{ .failed = .no_device };
         // The holders are checked again here, on the path this open is about to take, whatever
@@ -362,6 +374,8 @@ test "open: a latch means the device function is not called" {
     try expectFailed(.gate_refused, r.open());
     try testing.expectEqual(0, Probe.now.opens);
     try testing.expectEqual(0, Probe.now.holder_checks);
+    // Its own line on stderr (B24), the code still gate_refused.
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.state.arena.allocator(), "ediabasd: the latch {s} holds a refusal; the cable is not opened\n", .{r.state.latch_path}), r.log.written());
 }
 
 test "open: a latch read that runs out of memory means the device function is not called" {
@@ -377,6 +391,7 @@ test "open: a latch read that runs out of memory means the device function is no
     try testing.expect(failing.has_induced_failure);
     try testing.expectEqual(0, Probe.now.opens);
     try testing.expectEqual(0, Probe.now.holder_checks);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.state.arena.allocator(), "ediabasd: the latch {s} could not be read for want of memory; the cable is not opened\n", .{r.state.latch_path}), r.log.written());
 }
 
 test "open: a latch file that cannot be read means the device function is not called" {
@@ -388,6 +403,8 @@ test "open: a latch file that cannot be read means the device function is not ca
     try expectFailed(.gate_refused, r.open());
     try testing.expectEqual(0, Probe.now.opens);
     try testing.expectEqual(0, Probe.now.holder_checks);
+    // A latch that cannot be read is a latch.
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.state.arena.allocator(), "ediabasd: the latch {s} holds a refusal; the cable is not opened\n", .{r.state.latch_path}), r.log.written());
 }
 
 test "open: a latch file written while the Device is made is seen at the next open" {
@@ -432,6 +449,7 @@ test "open: a gate that is not this engine's own means the device function is no
     try expectFailed(.gate_refused, r.open());
     try testing.expectEqual(0, Probe.now.opens);
     try testing.expectEqual(0, Probe.now.holder_checks);
+    try testing.expectEqualStrings("ediabasd: the frame gate is not this engine's own (libkline enforces rule v1 where this engine has rule v2); the cable is not opened\n", r.log.written());
 }
 
 test "open: another process holding the cable means the device function is not called, and the reason is locked" {
