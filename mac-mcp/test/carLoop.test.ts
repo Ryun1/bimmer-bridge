@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError, engineAnswerUnreadable } from "../src/errors.js";
-import { createCarLoop, errorStop, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
+import { createCarLoop, errorStop, guardedCarSend, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -127,6 +127,51 @@ describe("createCarLoop", () => {
     const r = rig({ preflight: async () => ({ verdict: "would_latch", detail: "sends $31", variant: "N62_TUE" }) });
     await expect(r.loop.gate(true, () => {})).rejects.toMatchObject({ code: "job_would_latch" });
     expect(r.events).toEqual([]);
+  });
+});
+
+describe("guardedCarSend: one sequence for every car request (B18)", () => {
+  /** The loop's own deps, kept for a direct guarded send beside the loop (as readOrderFirst's). */
+  function twin(preflight: CarLoopDeps["preflight"]) {
+    const clock = { t: T0 };
+    const events: string[] = [];
+    const deps: CarLoopDeps = {
+      runJob: async (req) => {
+        events.push(`send ${req.ecu}:${req.job}`);
+        clock.t += 1000;
+        return { ecu: req.ecu, job: req.job, variant: null, jobStatus: "OKAY", sets: [{ JOB_STATUS: "OKAY" }] };
+      },
+      allowed: () => null,
+      preflight: async (q) => {
+        events.push(`preflight ${q.ecu}:${q.job}`);
+        return preflight(q);
+      },
+      now: () => clock.t,
+      sessionStartedAt: () => T0 - 60_000,
+      stopBelowVolts: 11.8,
+    };
+    const loop = createCarLoop(deps, { budgetSeconds: 30, startedAt: T0, jobTimeoutSeconds: 10, sessionLimitMs: 10 * 60_000 });
+    const direct = (req: { ecu: string; job: string }) => guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check: loop.check, warn: () => {} }, req);
+    return { loop, direct, clock, events };
+  }
+
+  it("a guard that changes mid-run stops both the loop's send and a direct guarded send; nothing more is sent", async () => {
+    let latch = false;
+    const r = twin(async (q) => (latch ? { verdict: "would_latch", detail: "sends $31 30", variant: q.ecu } : clear()));
+    expect(await r.loop.send({ ecu: "M1", job: "FS_LESEN" })).toHaveProperty("result");
+    expect(await r.direct({ ecu: "CAS", job: "C_FA_LESEN" })).toHaveProperty("result");
+    latch = true;
+    expect(await r.loop.send({ ecu: "M2", job: "FS_LESEN" })).toEqual({ latched: "sends $31 30" });
+    expect(await r.direct({ ecu: "CAS", job: "C_FA_LESEN" })).toEqual({ latched: "sends $31 30" });
+    expect(r.events).toEqual(["preflight M1:FS_LESEN", "send M1:FS_LESEN", "preflight CAS:C_FA_LESEN", "send CAS:C_FA_LESEN", "preflight M2:FS_LESEN", "preflight CAS:C_FA_LESEN"]);
+  });
+
+  it("the loop's check comes after the pre-flight and before the job, for both paths", async () => {
+    const r = twin(clear);
+    r.clock.t = T0 + 21_000;
+    expect(await r.direct({ ecu: "CAS", job: "C_FA_LESEN" })).toMatchObject({ stop: { reason: "time budget" } });
+    expect(await r.loop.send({ ecu: "M1", job: "FS_LESEN" })).toMatchObject({ stop: { reason: "time budget" } });
+    expect(r.events).toEqual(["preflight CAS:C_FA_LESEN", "preflight M1:FS_LESEN"]);
   });
 });
 

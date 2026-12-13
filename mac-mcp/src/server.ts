@@ -1135,7 +1135,8 @@ export function buildServer(parts: ServerParts): McpServer {
    * only when vehicleOrder.ecu is set, the run is not resumed and a car session is open (with none,
    * nothing is sent and the module loop refuses). One C_FA_LESEN through the job policy, the
    * pre-flight and the car loop's runJob (a car read: it extends the session and is kept in it),
-   * then the offline decode (captureParts). Returns the notes and whether the read was sent.
+   * then the offline decode (captureParts); the read goes through the loop's guardedCarSend, as every
+   * module job does. Returns the notes and whether the read was sent.
    * Like the module loop's jobs, it is not sent when it would take the car session past its limit
    * or the call past its budget (a note; the loop then stops for the same reason).
    * A failure whose code ends a run for good (FINAL_CODES: a latch, a lost or timed-out job, the
@@ -1161,13 +1162,14 @@ export function buildServer(parts: ServerParts): McpServer {
     const verdict = policy.evaluate(req);
     if (!verdict.allowed) return notRefreshed(`${errorText("job_not_allowed", `${name} is not allowed by the job policy (rule ${cleanText(verdict.rule, 80)})`)}.`);
     const deps = runDeps(p.store, p.stopBelowVolts);
-    const v = await deps.preflight(req);
-    if (v.verdict === "would_latch") return notRefreshed(`${errorText("job_would_latch", `not sent: ${name} ${cleanText(v.detail, 300)}`)}.`);
-    // A car job of this run: held to the module loop's own check (car-session limit, budget) before it is sent.
-    const limit = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS }).check();
+    // A car job of this run: sent as the module loop sends (guardedCarSend: the pre-flight, then the
+    // loop's own check of the car-session limit and budget, then the job).
+    const loop = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS });
+    const out = await loop.send(req);
+    if ("latched" in out) return notRefreshed(`${errorText("job_would_latch", `not sent: ${name} ${out.latched}`)}.`);
     // PE-R30: the call ends here, before a run is made or saved, so the next call is still fresh and reads the order first.
-    if (limit !== null) return { notes: [`Vehicle order not read from the car: ${limit.reason}.`], sent: false, stop: limit };
-    const notes = v.warning ? [v.warning] : [];
+    if ("stop" in out) return { notes: [`Vehicle order not read from the car: ${out.stop.reason}.`], sent: false, stop: out.stop };
+    const notes = [...loop.lines];
     /**
      * PE-R28 (the read) and PE-R32 (its decoder): as after a final failure of the first voltage
      * read, the run is stopped for good and the next call is refused until restart: true.
@@ -1181,14 +1183,12 @@ export function buildServer(parts: ServerParts): McpServer {
       t.rule = err.rule;
       return t;
     };
-    let read: JobResult;
-    try {
-      read = await deps.runJob(req);
-    } catch (e) {
-      const err = toBridgeError(e);
+    if ("error" in out) {
+      const err = out.error;
       if (FINAL_CODES.has(err.code)) throw finalStop(err, `the vehicle order read, ${name}`, `the vehicle order read (${name})`);
       return { notes: [...notes, `Vehicle order not refreshed: ${errorText(err.code, cleanText(err.message, 300))} (${name}).`], sent: true };
     }
+    const read = out.result;
     const decoder = `${DECODER.ecu} ${DECODER.job}`;
     let c;
     try {

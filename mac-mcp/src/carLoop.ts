@@ -167,6 +167,34 @@ function voltsOf(r: JobResult): number | null {
   return null;
 }
 
+/** What one guarded send needs: the pre-flight, the run's limits (CarLoop.check), the job, and where a pre-flight warning goes. */
+export interface GuardedSendDeps {
+  preflight: CarLoopDeps["preflight"];
+  runJob: CarLoopDeps["runJob"];
+  check: () => Stop | null;
+  warn: (req: Request, warning: string) => void;
+}
+
+/**
+ * The one sequence every car request of a sweep or census goes through, the module loop's and the
+ * vehicle order read's (readOrderFirst) alike: the pre-flight of the job (a would-latch job is not
+ * sent: its detail), then the run's limits (car session, budget: the stop), then the job (its
+ * result, or its error, never thrown). The job policy is checked by each caller before, in its
+ * own words; the engine's health once per call, before the first.
+ */
+export async function guardedCarSend(g: GuardedSendDeps, req: Request): Promise<Sent> {
+  const v = await g.preflight({ ecu: req.ecu, job: req.job });
+  if (v.verdict === "would_latch") return { latched: cleanText(v.detail, 300) };
+  if (v.warning) g.warn(req, v.warning);
+  const s = g.check();
+  if (s) return { stop: s };
+  try {
+    return { result: await g.runJob(req) };
+  } catch (e) {
+    return { error: toBridgeError(e) };
+  }
+}
+
 export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const w = o.words ?? SWEEP_WORDS;
   const notStarted = `The ${w.noun} did not start`;
@@ -185,32 +213,19 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     return null;
   };
 
-  /** The pre-flight of a job about to be sent: its detail when it would latch the gate (not to be sent), else null; prints a warning. */
+  // A pre-flight warning is printed once per job: the details of one module share it.
   const warned = new Set<string>();
-  const latches = async (req: Request): Promise<string | null> => {
-    const v = await deps.preflight({ ecu: req.ecu, job: req.job });
-    if (v.verdict === "would_latch") return cleanText(v.detail, 300);
-    // Once per job: the details of one module share it.
+  const warn = (req: Request, warning: string) => {
     const key = `${up(req.ecu)}:${up(req.job)}`;
-    if (v.warning && !warned.has(key)) {
-      warned.add(key);
-      lines.push(v.warning);
-    }
-    return null;
+    if (warned.has(key)) return;
+    warned.add(key);
+    lines.push(warning);
   };
 
   const send = async (req: Request): Promise<Sent> => {
-    const latch = await latches(req);
-    if (latch !== null) return { latched: latch };
-    const s = check();
-    if (s) return { stop: s };
-    try {
-      const r = await deps.runJob(req);
-      reads.push(r);
-      return { result: r };
-    } catch (e) {
-      return { error: toBridgeError(e) };
-    }
+    const out = await guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check, warn }, req);
+    if ("result" in out) reads.push(out.result);
+    return out;
   };
 
   const gate = async (first: boolean, onFinal: (reason: string) => void): Promise<Stop | null> => {
