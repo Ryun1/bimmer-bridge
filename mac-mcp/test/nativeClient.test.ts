@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BridgeError, engineAnswerUnreadable, engineError, engineItemErrorText } from "../src/errors.js";
+import { BridgeError, MESSAGES, engineAnswerUnreadable, engineError, engineItemErrorText } from "../src/errors.js";
 import type { MacLatchEvent } from "../src/macLatch.js";
 import { CHILD_ENV_KEYS, NATIVE_REQUEST_TIMEOUT_MS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
@@ -668,6 +668,7 @@ describe("NativeClient onLatch (decision 2: what this Mac latches on)", () => {
       "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
         `It was not sent again. Run bridge_health to see the engine and cable. ${HINT}`,
     );
+    expect(e.message).toBe(`${MESSAGES.engineRequestLostLatched} ${HINT}`);
   });
 
   it("the child exiting during a jobs batch latches request_lost", async () => {

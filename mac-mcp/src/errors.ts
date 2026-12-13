@@ -8,6 +8,10 @@ export const MESSAGES = {
   engineRequestLost:
     "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
     "It was not sent again. Run bridge_health to see the engine and cable; ask again only if the result is still needed.",
+  /** engineRequestLost once this Mac latched for it: no "ask again"; the latched sentence follows. */
+  engineRequestLostLatched:
+    "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
+    "It was not sent again. Run bridge_health to see the engine and cable.",
   ediabasBusy:
     "Another EDIABAS request is still running; this one was not sent. Wait for the other call's answer, then ask again once if the result is still needed.",
 } as const;
@@ -81,7 +85,7 @@ export function gateMismatch(engineList: string | null, macList: string | null):
  */
 export function engineRequestLost(latchedHint?: string): BridgeError {
   if (latchedHint === undefined) return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
-  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLost.replace(/; ask again only if the result is still needed\.$/, ".")} ${latchedHint}`);
+  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLostLatched} ${latchedHint}`);
 }
 
 /**
