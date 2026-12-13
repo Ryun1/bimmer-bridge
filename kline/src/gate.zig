@@ -1,8 +1,8 @@
 //! The frame gate: sees each whole outgoing telegram and the declared protocol concept, and
 //! allows it only under the shared telegram rule (docs/api.md "Telegram rule"): read services
 //! by service ID, anything else only as an exact reviewed telegram to its address, from
-//! policy/telegrams.json. It is the same rule and the same embedded list as the VM's
-//! XGate32.dll (gate/), so both backends enforce one rule. It fails closed: no concept, an
+//! policy/telegrams.json. It is the rule and the list of gate/ (gate/src/rule.zig and
+//! gate/src/policy.zig), built in, so there is one rule. It fails closed: no concept, an
 //! unknown concept, DS2 or KWP2000 BMW (0x010C), or a malformed frame refuses. The concept is
 //! also judged on its own (conceptRefusal) when the session sets it. A line setting is judged too
 //! (lineRefusal): only the declared concept's own line passes, so a frame the gate allowed cannot
@@ -16,8 +16,8 @@ const port = @import("port.zig");
 pub const rule_version: u32 = telegram.version;
 pub const list_sha256_12 = telegram.sha256_12;
 
-/// libkline's refusals: the shared telegram rule's (gate/src/rule.zig, also the VM's
-/// XGate32.dll, so not changed here), and line_settings, a line the declared concept does not use.
+/// libkline's refusals: the shared telegram rule's (gate/src/rule.zig, tested in gate/ against
+/// the shared cases, so not changed here), and line_settings, a line the declared concept does not use.
 pub const Refusal = enum {
     no_concept,
     unknown_concept,

@@ -51,6 +51,15 @@ export const REMOVED_PATHS: string[] = [
   "vm-agent/EdiabasAgent.Tests/IfhTraceTests.cs",
   "vm-agent/EdiabasAgent.Tests/DllProbeSkipTests.cs",
   "vm-agent/EdiabasAgent.Tests/Fixtures/",
+  // Task 7: the gate's Windows DLL (XGate32.dll), its interface handler, its ini file and its export check.
+  "gate/src/dll.zig",
+  "gate/src/gate.zig",
+  "gate/src/gate_test.zig",
+  "gate/src/ini.zig",
+  "gate/src/ini_cases_test.zig",
+  "gate/tools/check_exports.zig",
+  "gate/XGate.ini.example",
+  "policy/xgate-ini-cases.json",
 ];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
@@ -76,6 +85,14 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   },
   // The reference and the engine name engine/Core now; the deploy server still serves the agent.
   { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py"] },
+  // Task 7. The two shared case files keep their text (each names the implementations that run it);
+  // vm-agent/README.md tells the owner what the removed DLL leaves in the VM.
+  // "XGate" also finds XGate.ini and XGate.log; XGate32 needs its own entry (see the helper tests).
+  ...["XGate32", "XGate"].map((word) => ({
+    word,
+    why: "the gate's Windows DLL (task 7)",
+    allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "vm-agent/README.md"],
+  })),
 ];
 // History and plans keep their wording; so does the changelog a skill carries.
 const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
@@ -178,6 +195,12 @@ describe("the tombstone's helpers, on synthetic input", () => {
     expect(says("XGate", "XGate.ini")).toBe(true);
     expect(says("vm_health", "xvm_health2")).toBe(false);
     expect(says("vm_health", "call vm_health first")).toBe(true);
+  });
+  it("finds every spelling of the removed DLL with two words: XGate and XGate32", () => {
+    expect(says("XGate", "C:\\EDIABAS\\BIN\\XGate.ini")).toBe(true);
+    expect(says("XGate", "XGate.log.1")).toBe(true);
+    expect(says("XGate", "XGate32.dll")).toBe(false);
+    expect(says("XGate32", "XGate32.dll")).toBe(true);
   });
   it("matches a phrase across a line break or a run of spaces", () => {
     expect(says("VM backend", "the VM\nbackend")).toBe(true);

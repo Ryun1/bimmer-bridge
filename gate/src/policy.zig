@@ -1,5 +1,5 @@
-//! The allow-list compiled into the DLL: policy/telegrams.json, validated and turned into Zig
-//! source at build time (tools/gen_allowlist.zig). Nothing is read at run time.
+//! The telegram rule's allow-list, compiled in: policy/telegrams.json, validated and turned into
+//! Zig source at build time (tools/gen_allowlist.zig). Nothing is read at run time.
 
 /// The rule itself, re-exported so that users of this module (kline's frame gate) and the
 /// list share one instance of its types.
@@ -25,5 +25,5 @@ pub const list = rule.AllowList{
 };
 
 comptime {
-    if (g.version != 2) @compileError("XGate32 implements telegram rule version 2 only");
+    if (g.version != 2) @compileError("gate/src/rule.zig implements telegram rule version 2 only");
 }

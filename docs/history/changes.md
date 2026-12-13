@@ -131,7 +131,7 @@ policy stays at version 5; the telegram list's hash changes.
   `STATUS_PAIRING`) is off the allow-list.
 - **`XGate32.dll`:** function 27 is forwarded only for `010F`, `010D` and `0110`; 30, 31, 34,
   43, 46, 47 and 51 are refused. `CHECK` and `LOAD` lines report the mode, rule version and
-  the list's hash ([gate/README.md](../../gate/README.md#the-log)). A new agent needs this DLL
+  the list's hash ([the old gate page, removed after 0.15.0](gate-xgate32-readme.md#the-log)). A new agent needs this DLL
   installed first.
 - **Agent:** `requireGate` needs `XGate.ini` at enforce (else refused before EDIABAS opens) and a
   loaded gate that reports enforce with the agent's own list (else `gate_not_enforcing`, which

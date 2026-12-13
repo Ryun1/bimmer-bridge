@@ -1,4 +1,6 @@
 .{
+    // The name is from when gate/ also built the VM backend's DLL; renaming it needs a new fingerprint, and
+    // nothing refers to it.
     .name = .xgate,
     .version = "0.1.0",
     .fingerprint = 0x96ef1b9bc6bee32e,

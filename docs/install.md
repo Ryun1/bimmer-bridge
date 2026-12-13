@@ -183,7 +183,7 @@ so **until `IfhTrace` is 3, every EDIABAS request is refused** with
 2. **The gate (recommended).** The trace check proves what was sent after the fact; the gate,
    `XGate32.dll`, stops a refused telegram before it reaches the cable. Build it on the Mac
    with Zig 0.16.0 (`cd gate && zig build`), then follow
-   [gate/README.md "Install"](../gate/README.md#install-in-the-vm-the-owners-call): copy
+   [the old gate page, removed after 0.15.0, "Install"](history/gate-xgate32-readme.md#install-in-the-vm-the-owners-call): copy
    `XGate32.dll` and `XGate.ini` into `C:\EDIABAS\BIN`, first in `Mode=log`, then `enforce`.
    Then add to the VM's `C:\ProgramData\EdiabasBridge\config.json`:
 
@@ -533,7 +533,7 @@ It leaves the sleep setting as the installer set it, and prints how to restore i
 (for example `powercfg /change standby-timeout-ac 30`).
 
 It also leaves what [step 3a](#3a-the-telegram-check-and-the-gate) changed by hand. To remove the
-gate, follow [gate/README.md "Install"](../gate/README.md#install-in-the-vm-the-owners-call)
+gate, follow [the old gate page, removed after 0.15.0, "Install"](history/gate-xgate32-readme.md#install-in-the-vm-the-owners-call)
 (Uninstall). Setting `IfhTrace` back is the owner's choice: nothing else needs it at 3.
 
 On the Mac:

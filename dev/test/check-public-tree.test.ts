@@ -83,8 +83,8 @@ describe("check-public-tree.sh on a clean tree", () => {
     put("docs/history/old.md", `Built in ${OWNER_PATH} at the time.\n`);
     put("dev/session.json", '{"job": "STATUS_LESEN", "STAT_UBATT_WERT": 12.4}\n');
     put("notes/words.txt", "WBABCDEFGHJKLMNPR has no digit; sha512-xyzWbtAHNua4XJzUKca3OzKU mixes case.\n");
-    put("gate/XGate.ini.example", "[x]\n");
-    commit("clean files", "src", "docs", "dev/session.json", "notes", "gate");
+    put("examples/Settings.ini.example", "[x]\n");
+    commit("clean files", "src", "docs", "dev/session.json", "notes", "examples");
     const r = check();
     expect(r.stdout).toBe("");
     expect(r.status).toBe(0);
