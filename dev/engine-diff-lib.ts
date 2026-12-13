@@ -102,31 +102,69 @@ export function compareAnswers(a: Answer, b: Answer): Comparison {
  * differences by kind. */
 export const pathClass = (path: string): string => path.replace(/\[\d+\]/g, "[]");
 
-/** The two clocks a request's timer reads: wall time, and the monotonic clock, which does not
- * advance while the host sleeps (so the two drift apart by the time slept). */
-export interface Clocks {
-  wallMs: () => number;
-  monoNs: () => bigint;
+/** The heartbeat's clock and timer. `now` is in milliseconds; `every` starts an interval and
+ * returns its cancel. */
+export interface Ticker {
+  now: () => number;
+  every: (periodMs: number, fn: () => void) => () => void;
 }
 
-export const SYSTEM_CLOCKS: Clocks = { wallMs: () => Date.now(), monoNs: () => process.hrtime.bigint() };
-
-export interface ClockReading {
-  wallMs: number;
-  monoNs: bigint;
-}
-
-const readClocks = (c: Clocks): ClockReading => ({ wallMs: c.wallMs(), monoNs: c.monoNs() });
+/** Node's monotonic clock and an unref'd setInterval. On macOS that clock (libuv 1.52's
+ * `uv__hrtime`, `mach_continuous_time`) counts the time the host sleeps, as wall time does, so
+ * comparing the two cannot see a sleep; a heartbeat can. */
+export const SYSTEM_TICKER: Ticker = {
+  now: () => Number(process.hrtime.bigint() / 1_000_000n),
+  every: (periodMs, fn) => {
+    const t = setInterval(fn, periodMs);
+    t.unref();
+    return () => clearInterval(t);
+  },
+};
 
 /**
- * The `engine_timeout` answer for a request started at `start` and given up at `end`. When wall
- * time moved more than 2 s past the monotonic clock, the span included host sleep, and the
- * message says for how long (whole seconds), so the tally shows a timeout that was the host's.
+ * A heartbeat over one request's span: an interval of `periodMs`, and the time between two of
+ * its ticks (or the last tick and `stop`) beyond the period, counted when it is more than 2 s
+ * past it. A process that is not running (the host asleep, the process stopped) does not tick,
+ * so its gap shows how long it was away; a busy event loop is late by far less.
  */
-export function timeoutAnswer(timeoutMs: number, start: ClockReading, end: ClockReading): Answer {
-  const sleptMs = end.wallMs - start.wallMs - Number(end.monoNs - start.monoNs) / 1e6;
-  const slept = sleptMs > 2000 ? ` (the host slept for ${Math.round(sleptMs / 1000)} s)` : "";
-  return { ok: false, error: { code: "engine_timeout", message: `no answer in ${timeoutMs} ms${slept}`, details: null } };
+export class StallWatch {
+  private readonly ticker: Ticker;
+  private readonly periodMs: number;
+  private readonly cancel: () => void;
+  private last: number;
+  private stalledMs = 0;
+  private stopped = false;
+
+  constructor(ticker: Ticker = SYSTEM_TICKER, periodMs = 1000) {
+    this.ticker = ticker;
+    this.periodMs = periodMs;
+    this.last = ticker.now();
+    this.cancel = ticker.every(periodMs, () => this.tick());
+  }
+
+  private tick(): void {
+    const now = this.ticker.now();
+    const away = now - this.last - this.periodMs;
+    if (away > 2000) this.stalledMs += away;
+    this.last = now;
+  }
+
+  /** Stops the heartbeat (once; later calls change nothing); the time the span stalled, in ms
+   * (0 when it never did). */
+  stop(): number {
+    if (this.stopped) return this.stalledMs;
+    this.stopped = true;
+    this.tick();
+    this.cancel();
+    return this.stalledMs;
+  }
+}
+
+/** The `engine_timeout` answer; a span that stalled (StallWatch) says for about how long, so
+ * the tally shows a timeout that was not the engine's. */
+export function timeoutAnswer(timeoutMs: number, stalledMs: number): Answer {
+  const stalled = stalledMs > 0 ? ` (the host slept or the process was stopped for about ${Math.round(stalledMs / 1000)} s during this span)` : "";
+  return { ok: false, error: { code: "engine_timeout", message: `no answer in ${timeoutMs} ms${stalled}`, details: null } };
 }
 
 /** The only methods this client can send: none of them runs a job or opens the cable. */
@@ -146,14 +184,14 @@ export class Engine {
   private readonly config: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly timeoutMs: number;
-  private readonly clocks: Clocks;
+  private readonly ticker: Ticker;
 
-  constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, clocks: Clocks = SYSTEM_CLOCKS) {
+  constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, ticker: Ticker = SYSTEM_TICKER) {
     this.binary = binary;
     this.config = config;
     this.env = env;
     this.timeoutMs = timeoutMs;
-    this.clocks = clocks;
+    this.ticker = ticker;
   }
 
   private start(): ChildProcessWithoutNullStreams {
@@ -206,18 +244,19 @@ export class Engine {
     const child = this.child;
     const id = this.next++;
     return new Promise((resolve) => {
-      const started = readClocks(this.clocks);
+      const watch = new StallWatch(this.ticker);
       const timer = setTimeout(() => {
         this.waiting = undefined;
         if (this.child === child) this.child = undefined;
         child.kill("SIGKILL");
-        resolve(timeoutAnswer(this.timeoutMs, started, readClocks(this.clocks)));
+        resolve(timeoutAnswer(this.timeoutMs, watch.stop()));
       }, this.timeoutMs);
       this.waiting = {
         id,
         child,
         done: (a) => {
           clearTimeout(timer);
+          watch.stop();
           resolve(a);
         },
       };
@@ -432,22 +471,23 @@ class ServeChild {
   }
 
   /** Sends one request and waits for its answer, its timeout (the child is then killed) or the child's exit. */
-  send(method: string, params: unknown, timeoutMs: number): Promise<{ answer: Answer; recording: string[] }> {
+  send(method: string, params: unknown, timeoutMs: number, ticker: Ticker = SYSTEM_TICKER): Promise<{ answer: Answer; recording: string[] }> {
     if (this.waiting !== undefined) throw new Error("one request at a time");
     const id = this.next++;
     return new Promise((resolve) => {
       const settle = (answer: Answer) => {
         clearTimeout(timer);
+        watch.stop();
         const recording = this.pending;
         this.pending = [];
         resolve({ answer, recording });
       };
-      const started = readClocks(SYSTEM_CLOCKS);
+      const watch = new StallWatch(ticker);
       const timer = setTimeout(() => {
         this.waiting = undefined;
         this.exited = true; // killed: nothing more is sent to it
         this.child.kill("SIGKILL");
-        settle(timeoutAnswer(timeoutMs, started, readClocks(SYSTEM_CLOCKS)));
+        settle(timeoutAnswer(timeoutMs, watch.stop()));
       }, timeoutMs);
       this.waiting = { id, done: settle };
       if (this.exited) {
@@ -487,12 +527,14 @@ export class ReplayEngine {
   private readonly config: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly timeoutMs: number;
+  private readonly ticker: Ticker;
 
-  private constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, child: ServeChild, engineName: string, latchAtStart: string | null) {
+  private constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, ticker: Ticker, child: ServeChild, engineName: string, latchAtStart: string | null) {
     this.binary = binary;
     this.config = config;
     this.env = env;
     this.timeoutMs = timeoutMs;
+    this.ticker = ticker;
     this.child = child;
     this.engineName = engineName;
     this.latchAtStart = latchAtStart;
@@ -500,9 +542,9 @@ export class ReplayEngine {
 
   /** Starts a child and asks it `health`; rejects (the child stopped, nothing else sent) unless
    * its cable state is "replay". */
-  private static async open(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ child: ServeChild; name: string; latch: string | null }> {
+  private static async open(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, ticker: Ticker): Promise<{ child: ServeChild; name: string; latch: string | null }> {
     const child = new ServeChild(binary, config, env);
-    const { answer } = await child.send("health", {}, timeoutMs);
+    const { answer } = await child.send("health", {}, timeoutMs, ticker);
     const result = answer.ok && isObject(answer.result) ? answer.result : undefined;
     const cable = result !== undefined && isObject(result.cable) ? result.cable : undefined;
     if (cable?.state !== "replay") {
@@ -516,9 +558,9 @@ export class ReplayEngine {
   }
 
   /** Starts the binary, asks health, and rejects unless cable.state is "replay". Nothing else was sent if it rejects. */
-  static async start(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ReplayEngine> {
-    const { child, name, latch } = await ReplayEngine.open(binary, config, env, timeoutMs);
-    return new ReplayEngine(binary, config, env, timeoutMs, child, name, latch);
+  static async start(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, ticker: Ticker = SYSTEM_TICKER): Promise<ReplayEngine> {
+    const { child, name, latch } = await ReplayEngine.open(binary, config, env, timeoutMs, ticker);
+    return new ReplayEngine(binary, config, env, timeoutMs, ticker, child, name, latch);
   }
 
   /** One request and its answer, with the recording lines the engine wrote for it. A child that
@@ -526,8 +568,8 @@ export class ReplayEngine {
    * replacement that does not say replay rejects. */
   async ask(method: ReadOnlyMethod | JobMethod, params: unknown): Promise<{ answer: Answer; recording: string[] }> {
     if (!REPLAY_METHODS.has(method)) throw new Error(`refused to send ${String(method)}`);
-    if (!this.child.alive) this.child = (await ReplayEngine.open(this.binary, this.config, this.env, this.timeoutMs)).child;
-    return this.child.send(method, params, this.timeoutMs);
+    if (!this.child.alive) this.child = (await ReplayEngine.open(this.binary, this.config, this.env, this.timeoutMs, this.ticker)).child;
+    return this.child.send(method, params, this.timeoutMs, this.ticker);
   }
 
   /** Ends the child's input and waits for it to exit, so nothing it writes lands after its caller removes the state folder. */

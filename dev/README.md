@@ -605,8 +605,10 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   - A job that runs offline and never ends (as `fix_job.prg`'s `STATUS_ENDLOS`) costs each engine
     its own job timeout (`jobTimeoutSeconds`, 30 s by default), one engine after the other;
     `--timeout` must be longer, or the tool's own `engine_timeout` makes the row `different`.
-  - An `engine_timeout` whose span included host sleep (wall time ran more than 2 s past the
-    monotonic clock) ends its message with `(the host slept for N s)`: rerun that row.
+  - An `engine_timeout` whose span stalled (a 1 s heartbeat that missed its tick by more than
+    2 s: the host slept or the tool's process was stopped) ends its message with `(the host slept
+    or the process was stopped for about N s during this span)`: rerun that row. Node's monotonic
+    clock counts sleep on macOS, as wall time does, so only a heartbeat sees it.
 - A bare `--net`/`--zig` name is the file in the working folder (never looked up on `PATH`).
   Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
   characters shown as `\uXXXX`.
