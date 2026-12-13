@@ -1,5 +1,5 @@
 //! The job service: what screens, runs, times and audits a `job` or `jobs` request, over a
-//! `runner.Runner`. A port of vm-agent/EdiabasAgent.Core/EdiabasService.cs as a native request
+//! `runner.Runner`. A port of engine/Core/EdiabasService.cs as a native request
 //! goes through it: `EffectiveTimeout` (:197), `RunJob` (:226) and `RunJobIn` (:249), `RunJobs`
 //! (:270), `RunBatch` (:759), `RunItem` (:779), `AgentJob` (:1057, the screen's group read),
 //! `Execute` (:1074), `UnreadableResults` (:1168), `BreakAndSettle` (:1176), `EdiabasFailure`

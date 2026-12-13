@@ -35,6 +35,22 @@ export const REMOVED_PATHS: string[] = [
   "dev/describe-diff-lib.ts",
   "dev/test/describe-diff.test.ts",
   "dev/coverage-vm/",
+  // Task 6: the VM agent's EDIABAS path (api32.dll, the runner, the /ediabas/* handlers, the
+  // telegram check and the gate's state) and its tests.
+  "vm-agent/EdiabasAgent/Ediabas/",
+  "vm-agent/EdiabasAgent/EdiabasEndpoints.cs",
+  "vm-agent/EdiabasAgent.Core/TelegramCheck.cs",
+  "vm-agent/EdiabasAgent.Core/GateLog.cs",
+  "vm-agent/EdiabasAgent.Core/GateState.cs",
+  "vm-agent/EdiabasAgent.Core/EdiabasIni.cs",
+  "vm-agent/EdiabasAgent.Core/IfhTrace.cs",
+  "vm-agent/EdiabasAgent.Core/DllProbeSkip.cs",
+  "vm-agent/EdiabasAgent.Tests/TelegramCheckTests.cs",
+  "vm-agent/EdiabasAgent.Tests/GateLogTests.cs",
+  "vm-agent/EdiabasAgent.Tests/AgentConfigGateTests.cs",
+  "vm-agent/EdiabasAgent.Tests/IfhTraceTests.cs",
+  "vm-agent/EdiabasAgent.Tests/DllProbeSkipTests.cs",
+  "vm-agent/EdiabasAgent.Tests/Fixtures/",
 ];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
@@ -49,6 +65,15 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
   // Task 5.
   { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
+  // Task 6. The agent's AgentConfig.cs and its test name the removed keys only to warn about them.
+  ...["/ediabas/", "apiJob", "apiInit", "TelegramCheck", "JobPolicy", "reviewedJobs"].map((word) => ({
+    word,
+    why: "the VM agent's EDIABAS path (task 6)",
+    under: ["vm-agent/", "vm-setup/"],
+    allowedIn: ["vm-agent/EdiabasAgent.Core/AgentConfig.cs", "vm-agent/EdiabasAgent.Tests/AgentConfigTests.cs"],
+  })),
+  // The reference and the engine name engine/Core now; the deploy server still serves the agent.
+  { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py"] },
 ];
 // History and plans keep their wording; so does the changelog a skill carries.
 const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];

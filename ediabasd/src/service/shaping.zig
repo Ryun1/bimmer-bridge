@@ -1,5 +1,5 @@
 //! A finished job's result sets as the job service answers them: a port of
-//! vm-agent/EdiabasAgent.Core/ResultShaping.cs (`ReadAll`, `ReadSet`, `ReadValue`) over what
+//! engine/Core/ResultShaping.cs (`ReadAll`, `ReadSet`, `ReadValue`) over what
 //! engine/ediabasd-net/NativeEdiabasApi.cs's getters give (`ResultSets`, `ResultNumber`,
 //! `ResultName`, `ResultFormat`, `ResultChar` to `ResultBinary`), and `ReadResults.Variant` and
 //! `JobStatus`. dev/golden/service-cases.json's `shaping` cases hold the reference's answers.

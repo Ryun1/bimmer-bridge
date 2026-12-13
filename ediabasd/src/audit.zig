@@ -1,5 +1,5 @@
 //! The audit log, `<state>/audit.log`: one line per request, as engine/ediabasd-net/AuditLog.cs
-//! writes it with vm-agent/EdiabasAgent.Core/AuditLine.cs. The one difference (D7): every byte
+//! writes it with engine/Core/AuditLine.cs. The one difference (D7): every byte
 //! outside printable ASCII (0x20 to 0x7E) becomes `_`.
 
 const std = @import("std");

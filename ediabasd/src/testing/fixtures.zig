@@ -3093,7 +3093,7 @@ fn rawLines(a: std.mem.Allocator, ran: Ran) ![]const []const u8 {
 
 /// The description the reference's screen judges, ported from the C# source (ruling P5-R30 a),
 /// not read through Files, sgbd.zig or job_screen:
-/// - vm-agent/EdiabasAgent.Core/EdiabasService.cs:970-987 ReadDescription: the values of every
+/// - engine/Core/EdiabasService.cs:970-987 ReadDescription: the values of every
 ///   job set (sets 1..n, ResultShaping.ReadAll :26-41), in order, as text (AsText :102), those
 ///   that are not null and not empty.
 /// - ResultShaping.cs:43-64 ReadSet: for each entry in the set's order (apiResultName,

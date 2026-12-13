@@ -1,5 +1,5 @@
 //! The job policy (policy/policy.json): which diagnostic jobs may run. Default-deny, read
-//! and evaluated as vm-agent/EdiabasAgent.Core/JobPolicy.cs does (docs/api.md "Job policy"),
+//! and evaluated as engine/Core/JobPolicy.cs does (docs/api.md "Job policy"),
 //! with two differences that fail closed:
 //!
 //! - D4: every pattern (namePattern, allow.patterns) must be in the subset pattern.zig reads;

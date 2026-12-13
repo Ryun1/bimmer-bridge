@@ -1,7 +1,7 @@
 //! The run-time screen: before a job that the policy allows only by a name pattern may run, its
 //! description and, when it is called with arguments, its argument texts are read and checked
 //! against the policy's screen terms and the owner's pinned approvals. A port of
-//! vm-agent/EdiabasAgent.Core/EdiabasService.cs `ScreenJob` (:864), `CheckPin` (:905),
+//! engine/Core/EdiabasService.cs `ScreenJob` (:864), `CheckPin` (:905),
 //! `ReadDescription` (:970), `ScreenArguments` (:997), `ReadParameterRows` (:1033) and
 //! `AgentJob` (:1057), messages copied from there. dev/golden/service-cases.json's `screen:`
 //! cases (scripted texts) and dev/golden/job-cases.json's (the fixture SGBDs, through `Files`;

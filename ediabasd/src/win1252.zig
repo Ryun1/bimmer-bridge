@@ -2,7 +2,7 @@
 //! invariant casing and character classes. EDIABAS strings are Windows-1252; policy text and
 //! job names are compared here the way the C# agent compares them (OrdinalIgnoreCase, Trim,
 //! IsNullOrWhiteSpace). The table is written out below; the test against
-//! policy/win1252-cases.json (written by vm-agent/EdiabasAgent.Tests/Win1252CasesTests.cs) is
+//! policy/win1252-cases.json (written by engine/Core.Tests/Win1252CasesTests.cs) is
 //! what ties it to .NET.
 
 const std = @import("std");
