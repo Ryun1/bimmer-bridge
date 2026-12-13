@@ -157,8 +157,9 @@ public static class StrictReplay
     /// among the file's events, where a line is trimmed of spaces, tabs and \r and a blank line is
     /// no event. remaining is the replay's ReplayRemaining, which counts the events after the
     /// cursor other than open, close, refused and sendfail (format 3: written, reason); so the
-    /// first unused is the remaining-th such event from the end. Null when nothing is left, when the text holds fewer such events, or
-    /// when a line is not an event with a known op (libkline refuses that recording whole).
+    /// first unused is the remaining-th such event from the end. Null when nothing is left, when
+    /// the text holds fewer such events, or when a line is not an event with a known op (libkline
+    /// refuses that recording whole).
     public static string? FirstUnused(string recordingText, int remaining)
     {
         if (remaining <= 0) return null;

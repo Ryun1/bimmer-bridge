@@ -364,8 +364,8 @@ public class CoverageModelTests
     public void First_unused_skips_a_sendfail_as_libkline_does()
     {
         // Format 3: a send the port took only part of is followed by sendfail (written, reason),
-        // which a strict replay skips as it skips refused (kline/README.md, replay rule 3). open (1),
-        // send (2), sendfail (3), recv (4), close (5).
+        // which a strict replay skips as it skips refused (kline/README.md, replay rule 3).
+        // open (1), send (2), sendfail (3), recv (4), close (5).
         const string recording =
             "{\"t_us\":0,\"op\":\"open\",\"path\":\"replay\",\"v\":3}\n" +
             "{\"t_us\":1,\"op\":\"send\",\"hex\":\"8212F11A80\",\"concept\":\"kwp2000\"}\n" +

@@ -582,9 +582,9 @@ pub fn strictProblem(arena: Allocator, run_name: []const u8, was_opened: bool, m
 /// "event 7 (send)", numbered as libkline numbers a mismatch: the event's 1-based position among
 /// the file's events (a line trimmed of spaces, tabs and \r; a blank line is no event).
 /// `remaining` counts the events after the cursor other than open, close, refused and sendfail
-/// (format 3; libkline's strict replay skips it). Null when
-/// nothing is left, when the text holds fewer such events, or when a line is not an event with a
-/// known op (libkline refuses that recording whole).
+/// (format 3; libkline's strict replay skips it). Null when nothing is left, when the text holds
+/// fewer such events, or when a line is not an event with a known op (libkline refuses that
+/// recording whole).
 pub fn firstUnused(arena: Allocator, text: []const u8, remaining: usize) !?[]const u8 {
     if (remaining == 0) return null;
     const ops = [_][]const u8{ "open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr", "sendfail" };
