@@ -166,7 +166,7 @@ If the session runs in Claude Desktop, its MCP config is its own file
       same tools and ECUs, in the same calls. Every module read should give `IFH-0003`, and
       `C:\EDIABAS\TRACE\XGate.log` should gain no `REFUSED` line. On 2026-11-29 the
       whole-car reads, six ECUs' fault and info memory and nine status jobs passed this way
-      ([gate/README.md](../gate/README.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)),
+      ([the old gate page, removed after 0.15.0](history/gate-xgate32-readme.md#desk-dry-run-with-a-whole-sessions-reads-2026-11-29-agent-070-at-a51f7d0-same-setup)),
       yet the whole-car reads latched the gate at the car, where modules answer (see below):
       a desk pass does not prove a job passes at the car.
       A refusal there is cheap; at the car it ends the session. One kind can come from the
@@ -380,7 +380,7 @@ If the session runs in Claude Desktop, its MCP config is its own file
       reviewed policy change ([api.md](api.md#telegram-rule)), never decided at the car.
       A `REFUSED function` line in `XGate.log` for 30, 31, 34, 43, 46, 47 or 51 (functions the
       gate refuses because none has been seen in use) ends the session the same way; note the
-      number, for a decision afterwards ([gate/README.md](../gate/README.md#what-each-ifh-function-gets)).
+      number, for a decision afterwards ([the old gate page, removed after 0.15.0](history/gate-xgate32-readme.md#what-each-ifh-function-gets)).
 - [ ] **Ignition off.** Note the total ignition-on time.
 - [ ] Unplug the cable from the car's OBD port (general knowledge: a connected interface can
       keep the car's buses from going to sleep). Then take the charger off.
@@ -393,7 +393,7 @@ If the session runs in Claude Desktop, its MCP config is its own file
 - [ ] Read the session's part of `C:\EDIABAS\TRACE\XGate.log` (`vm_logs_read` with `grep`
       `REFUSED|WOULD_|LATCHED`). Any line it finds is a decision for the
       owner before the next session, and the first sessions with modules answering are also
-      what [gate/README.md "Not verified yet"](../gate/README.md#not-verified-yet) waits for.
+      what [the old gate page, removed after 0.15.0, "Not verified yet"](history/gate-xgate32-readme.md#not-verified-yet) waits for.
 - [ ] Register the production MCP server again (not `dev/record-server.ts`) and restart
       Claude, so later sessions do not record.
 - [ ] Scrub the session's folder into each scenario, `dev/fixtures/nve-faults/` and
