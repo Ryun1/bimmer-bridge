@@ -13,7 +13,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion } from "./versions.js";
-import { BridgeError, cleanText, configError, enginePolicyMismatch, engineWithoutPolicy, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
+import { BridgeError, callCancelled, cleanText, configError, enginePolicyMismatch, engineWithoutPolicy, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -371,8 +371,30 @@ interface FrameTally {
   hash: Hash;
 }
 
-/** The tally of the tool call whose request is being answered: run() opens one per call, sentChecker adds to it. */
-const callFrames = new AsyncLocalStorage<FrameTally>();
+/** One tool call, as the engine's hooks see it: run() opens one per call. */
+interface CallScope {
+  /** sentChecker adds to it. */
+  tally: FrameTally;
+  /** The MCP client's cancel of this call (extra.signal). */
+  signal: AbortSignal | undefined;
+  /** A job line of this call has been written. */
+  sentAny: boolean;
+}
+
+/** The scope of the tool call whose request is being written or answered. */
+const callScope = new AsyncLocalStorage<CallScope>();
+
+/**
+ * NativeClient beforeJobWrite: once the call's client has cancelled, no job line of it is written
+ * (callCancelled, code cancelled); a line already written runs to its answer. One place for
+ * every car tool, the loops' own checks between requests included.
+ */
+function callCancelledCheck(): void {
+  const scope = callScope.getStore();
+  if (scope === undefined) return;
+  if (scope.signal?.aborted === true) throw callCancelled(scope.sentAny);
+  scope.sentAny = true;
+}
 
 /**
  * The audit line's frames=, framesSha= and framesFailed= for a tally: nothing when no record was
@@ -396,7 +418,7 @@ function frameFields(t: FrameTally): { frames?: number | "?"; framesSha?: string
 function sentChecker(rule: TelegramRule, macLatch: MacLatch, unlatch: string): NonNullable<NativeClientOptions["checkSent"]> {
   return (a) => {
     // Counted whatever the verdict: a refused frame was sent too.
-    const tally = callFrames.getStore();
+    const tally = callScope.getStore()?.tally;
     if (tally !== undefined) {
       const frames = sentFrames(a.sent);
       if (frames === null) tally.unreadable++;
@@ -628,8 +650,9 @@ export function buildServer(parts: ServerParts): McpServer {
     try {
       if (ONE_CALL_TOOLS.has(tool) && !mine) throw toolBusy(tool);
       if (mine) running.add(tool);
-      const out = await callFrames.run(tally, () => body(ctx));
-      outcome = ctx.outcome ?? "ok";
+      const out = await callScope.run({ tally, signal, sentAny: false }, () => body(ctx));
+      // A cancelled call that still answered (the loops stop between requests) is audited as cancelled.
+      outcome = ctx.outcome ?? (signal?.aborted === true ? "cancelled" : "ok");
       if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       if (typeof out === "string") {
         result = { content: [{ type: "text", text: fit(out) }] };
@@ -1003,7 +1026,7 @@ export function buildServer(parts: ServerParts): McpServer {
           "only a configured voltage source (a module) shows the car is awake. Read-only.",
       annotations: { title: "Vehicle status", ...SENDS_JOBS },
     },
-    async () => {
+    async (extra) => {
       const items = vehicleBatch(voltageSources);
       return run(
         "ediabas_vehicle_status",
@@ -1027,6 +1050,7 @@ export function buildServer(parts: ServerParts): McpServer {
           return withWarnings(r.warnings, formatVehicle(r, voltageSources, expectedSilent, warnBelowVolts));
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
+        extra.signal,
       );
     },
   );
@@ -1050,7 +1074,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Run one EDIABAS read job", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_job",
         async (ctx) => {
@@ -1078,6 +1102,7 @@ export function buildServer(parts: ServerParts): McpServer {
           return order === null ? out : `${out}\n\n${order}`;
         },
         { ecu: a.ecu, job: a.job },
+        extra.signal,
       ),
   );
 
@@ -1175,7 +1200,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Run several EDIABAS read jobs", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_jobs",
         async (ctx) => {
@@ -1189,6 +1214,7 @@ export function buildServer(parts: ServerParts): McpServer {
           return order === null ? r.text : `${r.text}\n\n${order}`;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
+        extra.signal,
       ),
   );
 
@@ -1784,6 +1810,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     verifyBinary: verify(config.ediabasdPath),
     // The pre-flight's own checks, with the same inputs (engineChecks), on a fresh engine before its first job.
     onFreshChild: (h) => void checkEngineHealth(h, engineChecks, true),
+    beforeJobWrite: callCancelledCheck,
     log,
   });
   log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);

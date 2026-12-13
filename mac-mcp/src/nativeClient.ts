@@ -161,6 +161,13 @@ export interface NativeClientOptions {
    * call runs no job its pre-flight would have refused.
    */
   onFreshChild?: ((h: NativeHealth) => void) | undefined;
+  /**
+   * Run just before every job or jobs line is written, after every other check. A throw refuses
+   * the request: nothing is written. The server refuses here once the MCP client has cancelled the
+   * call (server.ts callCancelledCheck), so no car tool writes a job after a cancel; a request
+   * already written always runs to its answer.
+   */
+  beforeJobWrite?: (() => void) | undefined;
   log: (m: string) => void;
 }
 
@@ -399,6 +406,7 @@ export class NativeClient implements EdiabasBackend {
       if (runsJob) {
         const held = this.opts.latched?.() ?? null;
         if (held !== null) throw new BridgeError("frame_refused", held);
+        this.opts.beforeJobWrite?.();
         child.lastJob = child.inFlight = jobNames(method, params);
       }
       child.proc.stdin?.write(`${JSON.stringify({ id, method, params })}\n`);

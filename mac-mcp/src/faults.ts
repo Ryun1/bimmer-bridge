@@ -201,7 +201,9 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   const notSent = details && failure
     ? `Details not read: a request of this call failed as a whole ([${failure.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`
     : details && stoppedByCancel
-      ? "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details."
+      ? results.some((r) => !("error" in r && r.error === CANCELLED_ITEM))
+        ? "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details."
+        : "Details not read: the client cancelled this call, so nothing was sent."
       : null;
   if (details && !failure && !stoppedByCancel) {
     // The codes of every FS_LESEN (then IS_LESEN) that read OKAY, each once per ECU, in report order:

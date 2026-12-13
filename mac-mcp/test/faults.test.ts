@@ -104,7 +104,8 @@ describe("readFaults when the client cancels the call (B20)", () => {
     expect(b.sent).toEqual([]);
     expect(text).not.toContain("OKAY");
     expect(text.split("not read: the client cancelled this call before this request; it was not sent").length - 1).toBe(4);
-    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
+    // Nothing was sent at all, so not "nothing more" (fix round 2).
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing was sent.")).toBe(true);
   });
 
   it("a cancel after the last fault request sends no detail request", async () => {

@@ -39,6 +39,8 @@ export const LOCAL_ERROR_CODES = [
   "telegram_not_allowed",
   "telegram_check_unavailable",
   "internal_error",
+  // The MCP client cancelled the call before a job line was written (server.ts, NativeClient beforeJobWrite).
+  "cancelled",
 ] as const;
 
 export type LocalErrorCode = (typeof LOCAL_ERROR_CODES)[number];
@@ -303,6 +305,19 @@ export function engineItemErrorText(code: string | undefined, message: string | 
 }
 
 /** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
+/**
+ * The refusal of a job line once the MCP client has cancelled the call: `sentBefore` when an
+ * earlier request of the same call was written (its answer stands), else nothing was sent.
+ */
+export function callCancelled(sentBefore: boolean): BridgeError {
+  return new BridgeError(
+    "cancelled",
+    sentBefore
+      ? "The client cancelled this call before this request: it was not sent, and nothing after it was sent. The requests before it ran."
+      : "The client cancelled this call before its first request; nothing was sent.",
+  );
+}
+
 export function ediabasBusy(): BridgeError {
   return new BridgeError("ediabas_busy", MESSAGES.ediabasBusy);
 }

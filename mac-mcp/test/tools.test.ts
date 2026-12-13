@@ -3279,6 +3279,53 @@ describe("one call per car tool at a time, and the client's cancel (B20)", () =>
     // The SDK drops a cancelled call's answer, so its text is pinned in faults.test.ts and watch.test.ts.
   });
 
+  it.each([
+    ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
+    ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
+    ["ediabas_vehicle_status", {}],
+  ] as const)("%s cancelled before its first request sends no job, and is audited cancelled (fix round 2)", async (tool, args) => {
+    const { client, auditLines } = await connect({ voltageSources: NVE_VOLTAGE });
+    const sent = () => toolRequests().filter((r) => r.path === "/ediabas/job" || r.path === "/ediabas/jobs");
+    const { reached, release } = holdBeforeJobs();
+    const ac = new AbortController();
+    const answer = client.callTool({ name: tool, arguments: args }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await answer).toBeInstanceOf(Error);
+    const last = async () => (await auditLines().catch(() => [] as string[])).at(-1) ?? "";
+    for (let i = 0; i < 200 && !(await last()).includes(`\t${tool}\t`); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await last()).toMatch(new RegExp(`\\t${tool}\\tcancelled\\t`));
+    expect(sent()).toEqual([]);
+  });
+
+  it("ediabas_vehicle_status cancelled while its first request runs sends no second request, and is audited cancelled (fix round 2)", async () => {
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    let done = false;
+    agent.beforeAnswer((r) => {
+      if (done || r.path !== "/ediabas/jobs") return;
+      done = true;
+      entered();
+      return held;
+    });
+    const { client, auditLines } = await connect({ voltageSources: NVE_VOLTAGE });
+    const ac = new AbortController();
+    const answer = client.callTool({ name: "ediabas_vehicle_status", arguments: {} }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await answer).toBeInstanceOf(Error);
+    const last = async () => (await auditLines().catch(() => [] as string[])).at(-1) ?? "";
+    for (let i = 0; i < 200 && !(await last()).includes("\tediabas_vehicle_status\t"); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await last()).toMatch(/\tediabas_vehicle_status\tcancelled\t/);
+    expect(toolRequests().filter((r) => r.path === "/ediabas/jobs")).toHaveLength(1);
+  });
+
   it("a sweep the client cancels stops before its next request: the job in flight finishes and is kept, nothing more is sent", async () => {
     const NOW = Date.parse("2026-12-02T10:00:00Z");
     agent.setResponders({

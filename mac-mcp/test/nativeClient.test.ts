@@ -903,6 +903,23 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
   });
 });
 
+describe("NativeClient beforeJobWrite (fix round 2: the client's cancel, checked before every job line)", () => {
+  it("a throw refuses the job or jobs line: nothing is written; other requests are not asked", async () => {
+    let refuse = false;
+    const c = client([{ answer: { ok: true, result: jobResult } }, { answer: { ok: true, result: { engine: "ediabasd-zig", version: "0.1.0", kline: "0.1.0", ecuPath: "/ecu", cable: { state: "free", port: null, latency: null }, policySha256: "a".repeat(64) } } }], {
+      beforeJobWrite: () => {
+        if (refuse) throw new BridgeError("cancelled", "synthetic: cancelled");
+      },
+    });
+    await c.runJob({ ecu: "NVE_65", job: "IDENT" });
+    refuse = true;
+    expect((await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }))).code).toBe("cancelled");
+    expect((await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]))).code).toBe("cancelled");
+    await c.health();
+    expect(readLog().filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method)).toEqual(["job", "health"]);
+  });
+});
+
 describe("NativeClient onFreshChild (B7: a fresh engine's health is checked before its first job)", () => {
   const health = { engine: "ediabasd-zig", version: "0.1.0", kline: "0.1.0", ecuPath: "/ecu", cable: { state: "free", port: null, latency: null }, policySha256: "a".repeat(64) };
   const methods = () => readLog().filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method);
