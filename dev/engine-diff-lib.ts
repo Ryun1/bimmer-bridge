@@ -102,6 +102,33 @@ export function compareAnswers(a: Answer, b: Answer): Comparison {
  * differences by kind. */
 export const pathClass = (path: string): string => path.replace(/\[\d+\]/g, "[]");
 
+/** The two clocks a request's timer reads: wall time, and the monotonic clock, which does not
+ * advance while the host sleeps (so the two drift apart by the time slept). */
+export interface Clocks {
+  wallMs: () => number;
+  monoNs: () => bigint;
+}
+
+export const SYSTEM_CLOCKS: Clocks = { wallMs: () => Date.now(), monoNs: () => process.hrtime.bigint() };
+
+export interface ClockReading {
+  wallMs: number;
+  monoNs: bigint;
+}
+
+const readClocks = (c: Clocks): ClockReading => ({ wallMs: c.wallMs(), monoNs: c.monoNs() });
+
+/**
+ * The `engine_timeout` answer for a request started at `start` and given up at `end`. When wall
+ * time moved more than 2 s past the monotonic clock, the span included host sleep, and the
+ * message says for how long (whole seconds), so the tally shows a timeout that was the host's.
+ */
+export function timeoutAnswer(timeoutMs: number, start: ClockReading, end: ClockReading): Answer {
+  const sleptMs = end.wallMs - start.wallMs - Number(end.monoNs - start.monoNs) / 1e6;
+  const slept = sleptMs > 2000 ? ` (the host slept for ${Math.round(sleptMs / 1000)} s)` : "";
+  return { ok: false, error: { code: "engine_timeout", message: `no answer in ${timeoutMs} ms${slept}`, details: null } };
+}
+
 /** The only methods this client can send: none of them runs a job or opens the cable. */
 export type ReadOnlyMethod = "ecus" | "describe" | "describeFile";
 
@@ -119,12 +146,14 @@ export class Engine {
   private readonly config: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly timeoutMs: number;
+  private readonly clocks: Clocks;
 
-  constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
+  constructor(binary: string, config: string, env: NodeJS.ProcessEnv, timeoutMs: number, clocks: Clocks = SYSTEM_CLOCKS) {
     this.binary = binary;
     this.config = config;
     this.env = env;
     this.timeoutMs = timeoutMs;
+    this.clocks = clocks;
   }
 
   private start(): ChildProcessWithoutNullStreams {
@@ -177,11 +206,12 @@ export class Engine {
     const child = this.child;
     const id = this.next++;
     return new Promise((resolve) => {
+      const started = readClocks(this.clocks);
       const timer = setTimeout(() => {
         this.waiting = undefined;
         if (this.child === child) this.child = undefined;
         child.kill("SIGKILL");
-        resolve({ ok: false, error: { code: "engine_timeout", message: `no answer in ${this.timeoutMs} ms`, details: null } });
+        resolve(timeoutAnswer(this.timeoutMs, started, readClocks(this.clocks)));
       }, this.timeoutMs);
       this.waiting = {
         id,
@@ -412,11 +442,12 @@ class ServeChild {
         this.pending = [];
         resolve({ answer, recording });
       };
+      const started = readClocks(SYSTEM_CLOCKS);
       const timer = setTimeout(() => {
         this.waiting = undefined;
         this.exited = true; // killed: nothing more is sent to it
         this.child.kill("SIGKILL");
-        settle({ ok: false, error: { code: "engine_timeout", message: `no answer in ${timeoutMs} ms`, details: null } });
+        settle(timeoutAnswer(timeoutMs, started, readClocks(SYSTEM_CLOCKS)));
       }, timeoutMs);
       this.waiting = { id, done: settle };
       if (this.exited) {

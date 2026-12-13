@@ -16,6 +16,7 @@ import {
   ReplayEngine,
   spread,
   stripDurations,
+  timeoutAnswer,
   uniqueEcus,
   type Answer,
   type JobMethod,
@@ -157,6 +158,20 @@ const alive = (pid: number): boolean => {
   }
 };
 
+describe("timeoutAnswer", () => {
+  const at = (wallMs: number, monoMs: number) => ({ wallMs, monoNs: BigInt(monoMs) * 1_000_000n });
+  it("is a plain engine_timeout when wall and monotonic time moved together", () => {
+    expect(timeoutAnswer(300, at(0, 0), at(300, 300))).toEqual({ ok: false, error: { code: "engine_timeout", message: "no answer in 300 ms", details: null } });
+  });
+  it("is a plain engine_timeout when wall time ran up to 2 s past the monotonic clock", () => {
+    expect(timeoutAnswer(300, at(0, 0), at(2300, 300))).toMatchObject({ error: { message: "no answer in 300 ms" } });
+  });
+  it("names the host's sleep, in whole seconds, when wall time ran more than 2 s past", () => {
+    expect(timeoutAnswer(300, at(0, 0), at(2301, 300))).toMatchObject({ error: { code: "engine_timeout", message: "no answer in 300 ms (the host slept for 2 s)" } });
+    expect(timeoutAnswer(5000, at(100, 7), at(3_605_100, 5007))).toMatchObject({ error: { message: "no answer in 5000 ms (the host slept for 3600 s)" } });
+  });
+});
+
 describe("Engine", () => {
   it("refuses job, jobs and health without starting the child or writing to it", async () => {
     const log = join(dir, "requests.jsonl");
@@ -208,6 +223,24 @@ describe("Engine", () => {
       expect(next!.pid).not.toBe(hung!.pid);
     } finally {
       vi.useRealTimers();
+      await engine.close();
+    }
+  }, 60_000);
+
+  it("a timeout whose span includes host sleep says how long the host slept", async () => {
+    // Injected clocks: wall time moves 10.3 s while the monotonic clock moves 0.3 s.
+    let reads = 0;
+    const clocks = {
+      wallMs: () => (reads++ === 0 ? 1_000_000 : 1_010_300),
+      monoNs: () => (reads === 1 ? 5_000_000_000n : 5_300_000_000n),
+    };
+    const engine = new Engine(fake("e", { FAKE_ENGINE_HANG: "describe" }), join(dir, "config.json"), process.env, 300, clocks);
+    try {
+      expect(await engine.request("describe", { ecu: "SYN" })).toMatchObject({
+        ok: false,
+        error: { code: "engine_timeout", message: "no answer in 300 ms (the host slept for 10 s)" },
+      });
+    } finally {
       await engine.close();
     }
   }, 60_000);
