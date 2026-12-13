@@ -185,8 +185,9 @@ engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `e
   stream); the answer says `Vehicle order stored: …` or why not. Policy 8 adds only this: `FA`
   as a restricted ECU whose decoder may take a byte argument of up to 400 characters
   ([safety.md](docs/safety.md), [install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
-  Set `ecu` only after the update is on both sides. It passed its desk check on the Zig engine;
-  it has not yet been read at the car.
+  Set `ecu` only after the update is on both sides. It passed its desk check on the Zig engine
+  and was read at the car on 2026-12-13, on the native backend
+  ([m3-results.md, section 73](docs/native/m3-results.md#73-vehicle-order-from-the-car-plan-8-task-18)).
 - **Log reads are fenced.** `vm_logs_read` and `bridge_logs_read` put a file's text between an
   opening line and `[end of file text <tag>]`, with a new tag on each call.
 - **Errors.** New on native: `engine_unavailable`, `frame_refused`, `cable_unsupported`,
