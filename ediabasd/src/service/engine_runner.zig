@@ -586,8 +586,13 @@ pub const EngineRunner = struct {
         return try a.dupe(u8, &hex);
     }
 
+    /// The variant `ecu` was screened on in this request, by its name in any case. A name longer
+    /// than the key buffer is never stored (sweep M21): the buffer holds the longest name the
+    /// SGBD lookup takes, which no name the built-in policy lets through exceeds (a test holds
+    /// the policy to it).
     fn screenedFor(self: *EngineRunner, ecu: []const u8) ?[]const u8 {
-        var key_buf: [64]u8 = undefined;
+        var key_buf: [ecu_folder.max_name_len]u8 = undefined;
+        comptime std.debug.assert(key_buf.len >= ecu_folder.max_name_len);
         if (ecu.len > key_buf.len) return null;
         return self.screened.get(std.ascii.upperString(&key_buf, ecu));
     }
@@ -1491,6 +1496,24 @@ test "a line the declared concept does not use (the sweep's K1) fails the job wi
     try testing.expectEqualStrings("010F", info.concept.?);
     try testing.expectEqualStrings("", info.frame);
     _ = t.rr().end();
+}
+
+test "the screened-variant lookup holds the longest ECU name the built-in policy and the SGBD lookup let through (sweep M21)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The built-in policy's namePattern lets max_name_len characters through, not one more.
+    const p = try policy.embedded(a);
+    const longest = try a.alloc(u8, ecu_folder.max_name_len + 1);
+    @memset(longest, 'e');
+    try testing.expect(p.name_pattern.?.matches(longest[0..ecu_folder.max_name_len]));
+    try testing.expect(!p.name_pattern.?.matches(longest));
+    // Such a name, stored in lower case, is found in any case.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try t.r.putScreened(longest[0..ecu_folder.max_name_len], "V");
+    const upper = try std.ascii.allocUpperString(a, longest[0..ecu_folder.max_name_len]);
+    try testing.expectEqualStrings("V", t.r.screenedFor(upper).?);
 }
 
 test "a refusal with no detail latches an unknown send" {

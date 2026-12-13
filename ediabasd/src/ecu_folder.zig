@@ -340,6 +340,11 @@ fn sgbdEntry(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) error{Cancele
     };
 }
 
+/// The longest SGBD name the folder lookup takes (plainName, README D32), and each part of a user
+/// file's name (plainFileName). The built-in policy's namePattern caps a request's names at the
+/// same length (engine_runner.zig's screenedFor holds the two together).
+pub const max_name_len = 64;
+
 /// An SGBD name as the folder lookup takes it (README D32): 1 to 64 of A-Z, a-z, 0-9, `_` and
 /// `-`. The hyphen is in because EdiabasLib opens such a file (a group's variant `a-x` is
 /// `a-x.prg`, EdiabasNet.cs ResolveSgbdFile :5378 and OpenSgbdFs :3932) and it is no path
@@ -358,7 +363,7 @@ pub fn plainFileName(name: []const u8) bool {
 
 /// 1 to 64 of A-Z, a-z, 0-9, `_` and the bytes of `more`.
 fn plainChars(name: []const u8, comptime more: []const u8) bool {
-    if (name.len < 1 or name.len > 64) return false;
+    if (name.len < 1 or name.len > max_name_len) return false;
     for (name) |c| {
         if (!std.ascii.isAlphanumeric(c) and c != '_' and std.mem.indexOfScalar(u8, more, c) == null) return false;
     }
