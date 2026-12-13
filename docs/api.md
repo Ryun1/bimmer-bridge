@@ -1031,6 +1031,7 @@ sends writes the same size), and when it cannot (or the latch has no file path, 
 answers `gate_refused` and stderr says `ediabasd: the latch folder of <path> cannot be written;
 the cable is not opened` (`ediabasd/src/service/device.zig`). Its other `gate_refused` doors
 say which they are too: `ediabasd: the latch <path> holds a refusal; the cable is not opened`,
+`ediabasd: the latch <path> cannot be read, so it is taken as set; the cable is not opened`,
 `ediabasd: the latch <path> could not be read for want of memory; the cable is not opened` and
 `ediabasd: the frame gate is not this engine's own (<problem>); the cable is not opened`. There
 is no stdio method

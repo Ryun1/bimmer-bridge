@@ -159,8 +159,12 @@ pub const Device = struct {
             self.warn("ediabasd: the latch {s} could not be read for want of memory; the cable is not opened\n", .{latch_path});
             return .{ .failed = .gate_refused };
         };
-        if (held != null) {
-            self.warn("ediabasd: the latch {s} holds a refusal; the cable is not opened\n", .{latch_path});
+        if (held) |h| {
+            if (latch.isUnreadable(h)) {
+                self.warn("ediabasd: the latch {s} cannot be read, so it is taken as set; the cable is not opened\n", .{latch_path});
+            } else {
+                self.warn("ediabasd: the latch {s} holds a refusal; the cable is not opened\n", .{latch_path});
+            }
             return .{ .failed = .gate_refused };
         }
         // A refusal met on this cable could not be written to the latch file, so it would not
@@ -403,8 +407,8 @@ test "open: a latch file that cannot be read means the device function is not ca
     try expectFailed(.gate_refused, r.open());
     try testing.expectEqual(0, Probe.now.opens);
     try testing.expectEqual(0, Probe.now.holder_checks);
-    // A latch that cannot be read is a latch.
-    try testing.expectEqualStrings(try std.fmt.allocPrint(r.state.arena.allocator(), "ediabasd: the latch {s} holds a refusal; the cable is not opened\n", .{r.state.latch_path}), r.log.written());
+    // A latch that cannot be read is a latch, and the line says so, not that it holds a refusal.
+    try testing.expectEqualStrings(try std.fmt.allocPrint(r.state.arena.allocator(), "ediabasd: the latch {s} cannot be read, so it is taken as set; the cable is not opened\n", .{r.state.latch_path}), r.log.written());
 }
 
 test "open: a latch file written while the Device is made is seen at the next open" {

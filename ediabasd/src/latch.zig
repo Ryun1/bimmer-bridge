@@ -354,7 +354,7 @@ pub const Latch = struct {
 
 /// LatchInfo.Unreadable, compared by value: a file holding exactly its fields is taken for an
 /// unreadable one, which keeps this process latched too.
-fn isUnreadable(info: Info) bool {
+pub fn isUnreadable(info: Info) bool {
     const u = unreadable;
     return std.mem.eql(u8, info.at, u.at) and info.ecu == null and info.job == null and
         std.mem.eql(u8, info.what, u.what) and std.mem.eql(u8, info.reason, u.reason) and
