@@ -163,12 +163,12 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
 
   const results: ItemOutcome[] = [];
   let failure: BridgeError | null = null;
-  // The client's cancel is looked at between requests, never during one.
+  // The client's cancel is looked at before each request (the first included), never during one.
   const cancelled = () => deps.signal?.aborted === true;
   let stoppedByCancel = false;
   for (let start = 0; start < items.length; start += BATCH_MAX) {
     const chunk = items.slice(start, start + BATCH_MAX);
-    if (!failure && (stoppedByCancel || (start > 0 && cancelled()))) {
+    if (!failure && (stoppedByCancel || cancelled())) {
       stoppedByCancel = true;
       for (let i = 0; i < chunk.length; i++) results.push({ error: CANCELLED_ITEM });
       continue;

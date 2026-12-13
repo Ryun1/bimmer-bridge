@@ -170,7 +170,7 @@ environment overrides it), which sets `DOTNET_ROOT` itself
   not final: call again. A **final** stop needs `restart: true` once the cause is dealt with:
   `telegram_not_allowed`, `telegram_check_unavailable`, `ediabas_unavailable`, `cable_in_use`,
   `ediabas_request_lost`, `job_timeout`, and on native `frame_refused` (the engine has latched), including on the first voltage read (any other failure of
-  that read refuses the call and sends nothing more). After a stop nothing more is sent. A call while another `ediabas_sweep` call is still running (Claude Desktop gave up waiting and called again) is refused (`invalid_arguments`, nothing sent). `IFH-0009` marks the module
+  that read refuses the call and sends nothing more). After a stop nothing more is sent. A call while another `ediabas_sweep` call is still running (Claude Desktop gave up waiting and called again) is refused (`ediabas_busy`, nothing sent; the same while an `ediabas_census` call runs). `IFH-0009` marks the module
   `silent` and goes on; any other module error marks it `error` and goes on. With `details`
   and `includeInfoMemory` it also sends `IS_LESEN` right after `FS_LESEN` and then the detail jobs
   (`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for info codes); one cap of 20 details
@@ -186,7 +186,7 @@ environment overrides it), which sets `DOTNET_ROOT` itself
   modules it sends `IDENT` only (policy checked); an
   `expectedSilent` module is skipped, a would-latch `IDENT` marks that module `[job_would_latch]`
   (not sent) and goes on, `IFH-0009` is `no answer`. A sweep and a census never run at once: a call
-  while either is running is refused (`invalid_arguments`, nothing sent). The finished census is
+  while either is running is refused (`ediabas_busy`, nothing sent). The finished census is
   saved to `<data dir>/census/<finished-at>.json` and compared with the newest one before it.
 - **`ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`** send nothing to the car. The module
   check reads `fa.trc` (`C:\NCSEXPER\WORK\fa.trc`, a default log root) through the agent's
@@ -208,13 +208,16 @@ environment overrides it), which sets `DOTNET_ROOT` itself
   were made. The timeout starts when a call is sent, not while it waits. A call that waits
   more than 120 s behind another one is not sent (`ediabas_busy`). A second call of the same car
   tool while one runs (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`,
-  `ediabas_watch`) is refused at once with `ediabas_busy`, nothing sent; the sweep and the census
-  keep their own guard (`invalid_arguments`).
-- A call the client cancels (MCP `notifications/cancelled`) stops between requests: a request
-  already sent to the engine finishes and its result is kept, and nothing more is sent.
-  `ediabas_sweep` and `ediabas_census` save the stop ("the client cancelled this call") and the
-  next call goes on; `ediabas_read_faults` sends no later request (its items say so) and no
-  detail request; `ediabas_watch` starts no further run. `ediabas_job`, `ediabas_jobs` and
+  `ediabas_watch`) is refused at once with `ediabas_busy`, nothing sent; so is an `ediabas_sweep` or
+  `ediabas_census` call while either of the two runs (one guard for both, naming the one running).
+- A call the client cancels (MCP `notifications/cancelled`) stops before its next request, the
+  first included, never during one: a request already sent to the engine finishes and its result
+  is kept, and nothing more is sent. `ediabas_sweep` and `ediabas_census` save the stop ("the
+  client cancelled this call") once a run has started, and the next call goes on; a cancel before
+  the vehicle order read of a fresh run ends the call with nothing sent or saved, so the next call
+  starts fresh. `ediabas_read_faults` sends no later request (its items say so) and no detail
+  request; `ediabas_watch` starts no further run (a cancel during its wait between runs takes
+  effect when the wait ends, with nothing sent meanwhile). `ediabas_job`, `ediabas_jobs` and
   `ediabas_vehicle_status` do not look at it: their one or two requests run to the end.
 - A connect timeout counts as never sent: the VM's address is looked up again and the call is
   sent once more. Any other failure after a call that runs a job may have reached the agent is
@@ -356,7 +359,7 @@ Codes (also the audit outcome):
 |---|---|---|
 | `ediabas_request_lost` | Mac | the connection broke or timed out after a request that runs an EDIABAS job (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_describe`) may have reached the agent, or the agent's address answered it with an HTTP error without the agent's error format (the message gives the status), so the job may have run. It was not sent again. Run `vm_health`; do not repeat the job unless the user asks |
 | `engine_unavailable` | Mac (native) | the native engine (`ediabasd`) could not be started (the message gives its path), or exited or stopped answering during a request that cannot reach the car (`ediabas_list_ecus`, `ediabas_describe`, `bridge_health`); when it exited before answering, the message carries its last line on stderr (cut to 300 characters), so a config error says what was wrong. Nothing reached the car. The hint: "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh"; do not retry in a loop. It is also the answer when the engine binary is not the one `dev/update-mac.sh` pinned (`engine-pin.json`, [install.md](install.md#updating-the-mac-side)): a pinned binary whose SHA-256 differs ("ediabasd at {path} is not the build dev/update-mac.sh pinned: …"), or the checkout's Zig build (`ediabasd/zig-out/bin/ediabasd`) with no pin for it ("… is the checkout's build, which only dev/update-mac.sh may pin, and there is no pin for it (…)"). No engine was started; the user runs `dev/update-mac.sh` and restarts Claude. On the native backend, `ediabas_request_lost` means the engine exited or stopped answering during `ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` or `ediabas_vehicle_status`: the job may have run, it was not resent, and the next call starts a fresh engine. On native the Mac also latches the bridge then, as what reached the car is unknown: the message ends "This Mac has latched the bridge: every job is refused until the owner runs "{unlatch}" in a terminal." (or, when the latch could not be written, that it holds until the MCP server restarts) in place of "ask again only if the result is still needed". Run `bridge_health` |
-| `ediabas_busy` | Mac | another EDIABAS call on this Mac was still running after 120 s, or another call of the same car tool (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_watch`) was still running; this one was not sent. Wait for the other call's answer, then ask again once if the result is still needed |
+| `ediabas_busy` | Mac | another EDIABAS call on this Mac was still running after 120 s, or another call of the same car tool (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_watch`; for `ediabas_sweep` and `ediabas_census`, either of the two) was still running; this one was not sent. Wait for the other call's answer, then ask again once if the result is still needed |
 | `policy_unavailable` | Mac | the policy file could not be loaded; nothing is sent |
 | `policy_mismatch` | Mac | the agent reports a different SHA-256 for its policy file than this Mac loaded; nothing is sent to `/ediabas/*`. The message names the older side (by policy version, then server version): the user restarts Claude (Cmd+Q; `dev/update-mac.sh` first if it still shows the old version) when the Mac server is older, or runs the Update line when the agent is. On native the engine's policy file differs from the Mac's (the engine embeds it when it is built): the message ends "They must carry the same policy/policy.json: run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q)." An engine that reports no policy hash (the Zig engine's built-in policy did not load) is refused the same way: "The engine ({engine} {version}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac (an engine whose built-in policy did not load reports none). Nothing was sent. Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); do not retry." Do not look for another way |
 | `gate_mismatch` | Mac (native) | the engine's frame gate (libkline) is not built from this Mac's `policy/telegrams.json`, or does not report its allow-list; nothing was sent. The message ends "Run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude. Do not retry." |

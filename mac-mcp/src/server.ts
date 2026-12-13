@@ -228,7 +228,8 @@ const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults",
 /**
  * The car tools that run one call at a time each: a second call of the same tool while one runs
  * (Claude Desktop gave up waiting and called again) is refused before anything, a health request
- * included, is sent. The sweep and the census have their own guard (oneRun), shared between them.
+ * included, is sent. The sweep and the census have their own guard (oneRun), shared between them,
+ * with the same refusal.
  */
 const ONE_CALL_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
 
@@ -1421,7 +1422,8 @@ export function buildServer(parts: ServerParts): McpServer {
    * would send after the first one's stop and overwrite its state; the two share the car session.
    */
   const oneRun = async <T>(kind: "sweep" | "census", body: () => Promise<T>): Promise<T> => {
-    if (carRun !== null) throw invalidArguments(`a ${carRun} call is still running; wait for it to finish, then call again. Nothing was sent.`);
+    // The same code and text as every other car tool's second call (toolBusy), naming the one running.
+    if (carRun !== null) throw toolBusy(`ediabas_${carRun}`);
     carRun = kind;
     try {
       return await body();

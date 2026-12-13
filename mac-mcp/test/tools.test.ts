@@ -2098,7 +2098,7 @@ describe("ediabas_sweep", () => {
     const posted = jobPosts().length;
     const second = await call("ediabas_sweep", { restart: true });
     expect(second.isError).toBe(true);
-    expect(second.text).toMatch(/^\[invalid_arguments\] a sweep call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(second.text).toMatch(/^\[ediabas_busy\] Another ediabas_sweep call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     expect(jobPosts()).toHaveLength(posted);
     release();
     const r = await first;
@@ -2807,9 +2807,9 @@ describe("ediabas_census", () => {
     const posted = jobPosts().length;
     const second = await call("ediabas_census", { restart: true });
     expect(second.isError).toBe(true);
-    expect(second.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(second.text).toMatch(/^\[ediabas_busy\] Another ediabas_census call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     const sweep = await call("ediabas_sweep");
-    expect(sweep.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(sweep.text).toMatch(/^\[ediabas_busy\] Another ediabas_census call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     expect(jobPosts()).toHaveLength(posted);
     release();
     const r = await first;
@@ -2830,7 +2830,7 @@ describe("ediabas_census", () => {
     const posted = jobPosts().length;
     const census = await call("ediabas_census");
     expect(census.isError).toBe(true);
-    expect(census.text).toMatch(/^\[invalid_arguments\] a sweep call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(census.text).toMatch(/^\[ediabas_busy\] Another ediabas_sweep call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     expect(jobPosts()).toHaveLength(posted);
     expect(jobPosts().some((p) => p.job === "IDENT" && p.ecu !== "NVE_65")).toBe(false);
     release();
@@ -3240,6 +3240,43 @@ describe("one call per car tool at a time, and the client's cancel (B20)", () =>
     release();
     expect((await first).isError).toBeFalsy();
     expect((await other).isError).toBeFalsy();
+  });
+
+  /** Holds the call's first request that sends no job (its health or a pre-flight file read), so the client can cancel before any job. */
+  function holdBeforeJobs(): { reached: Promise<string>; release: () => void } {
+    let entered!: (path: string) => void;
+    const reached = new Promise<string>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    let done = false;
+    agent.beforeAnswer((r) => {
+      if (done || r.path === "/ediabas/job" || r.path === "/ediabas/jobs") return;
+      done = true;
+      entered(r.path);
+      return held;
+    });
+    return { reached, release };
+  }
+
+  it.each([
+    ["ediabas_read_faults", { ecus: ["NVE_65", "CAS"], details: true }],
+    ["ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 3 }],
+  ] as const)("%s cancelled before its first request sends no job", async (tool, args) => {
+    const { client, auditLines } = await connect();
+    const sent = () => toolRequests().filter((r) => r.path === "/ediabas/job" || r.path === "/ediabas/jobs");
+    const { reached, release } = holdBeforeJobs();
+    const ac = new AbortController();
+    const answer = client.callTool({ name: tool, arguments: args }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await answer).toBeInstanceOf(Error);
+    const last = async () => (await auditLines().catch(() => [] as string[])).at(-1) ?? "";
+    for (let i = 0; i < 200 && !(await last()).includes(`\t${tool}\t`); i++) await new Promise((r) => setTimeout(r, 10));
+    expect((await auditLines()).at(-1)).toContain(`\t${tool}\t`);
+    expect(sent()).toEqual([]);
+    // The SDK drops a cancelled call's answer, so its text is pinned in faults.test.ts and watch.test.ts.
   });
 
   it("a sweep the client cancels stops before its next request: the job in flight finishes and is kept, nothing more is sent", async () => {

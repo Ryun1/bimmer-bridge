@@ -96,6 +96,17 @@ describe("readFaults when the client cancels the call (B20)", () => {
     expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
   });
 
+  it("a cancel that arrived before the first request sends nothing, and every item says it was not sent", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const b = backend(null);
+    const text = await readFaults({ client: b, policy, signal: ac.signal }, ["M00", "M01"], true, true);
+    expect(b.sent).toEqual([]);
+    expect(text).not.toContain("OKAY");
+    expect(text.split("not read: the client cancelled this call before this request; it was not sent").length - 1).toBe(4);
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
+  });
+
   it("a cancel after the last fault request sends no detail request", async () => {
     const ac = new AbortController();
     const b = backend(null);

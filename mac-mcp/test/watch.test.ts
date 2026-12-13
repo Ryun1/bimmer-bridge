@@ -177,6 +177,19 @@ describe("isHistoryJobName", () => {
 });
 
 describe("watchJob when the client cancels the call (B20)", () => {
+  it("a cancel that arrived before the first run sends nothing and says so", async () => {
+    const f = fakeTime();
+    let ran = 0;
+    const w = await watchJob(
+      { runOnce: f.timed(() => (ran++, result([{ JOB_STATUS: "OKAY" }]))), sleep: f.sleep, now: f.now, cancelled: () => true },
+      { intervalSeconds: 2, durationSeconds: 12 },
+    );
+    expect(ran).toBe(0);
+    expect(w.runs).toBe(0);
+    expect(w.stopped).toBe("Stopped at +00:00: the client cancelled this call; nothing was sent.");
+    expect(w.lines).toEqual(["Stopped at +00:00: the client cancelled this call; nothing was sent.", "Ran 0 times in 0 s."]);
+  });
+
   it("stops between runs: the run in flight finishes, no further run is sent", async () => {
     const f = fakeTime();
     let cancelled = false;

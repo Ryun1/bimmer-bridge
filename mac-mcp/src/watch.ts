@@ -97,9 +97,10 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
     if (wait > 0) await deps.sleep(wait);
     const start = deps.now();
     if (start - t0 >= durationMs) break;
-    if (runs > 0 && deps.cancelled?.() === true) {
+    // Before every run, the first included; never during one.
+    if (deps.cancelled?.() === true) {
       flush();
-      stopped = `Stopped at ${stamp(start - t0)}: the client cancelled this call; nothing more was sent.`;
+      stopped = `Stopped at ${stamp(start - t0)}: the client cancelled this call; nothing ${runs > 0 ? "more " : ""}was sent.`;
       lines.push(stopped);
       break;
     }
