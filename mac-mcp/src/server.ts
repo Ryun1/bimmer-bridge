@@ -40,7 +40,7 @@ import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, nativeHealthStamp, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig, type StampHealth } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
-import { judgeSent, sentFrames, type SentFinding } from "./sentCheck.js";
+import { framesDigest, judgeSent, sentFrames, type SentFinding } from "./sentCheck.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
@@ -357,18 +357,30 @@ function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
 
 /** One tool call's tally of the frames the second check was shown (the audit line's frames= and framesSha=). */
 interface FrameTally {
+  /** Records read; records it could not read. */
   records: number;
+  unreadable: number;
+  /** Frames listed as sent (hashed), and as failed or cancelled. */
   frames: number;
+  failed: number;
   hash: Hash;
 }
 
 /** The tally of the tool call whose request is being answered: run() opens one per call, sentChecker adds to it. */
 const callFrames = new AsyncLocalStorage<FrameTally>();
 
-/** The audit line's frames= and framesSha= for a tally; nothing when no record was judged. */
-function frameFields(t: FrameTally): { frames?: number; framesSha?: string } {
+/**
+ * The audit line's frames=, framesSha= and framesFailed= for a tally: nothing when no record was
+ * judged; frames=? alone when one could not be read (its count is not known).
+ */
+function frameFields(t: FrameTally): { frames?: number | "?"; framesSha?: string; framesFailed?: number } {
+  if (t.unreadable > 0) return { frames: "?" };
   if (t.records === 0) return {};
-  return t.frames === 0 ? { frames: 0 } : { frames: t.frames, framesSha: t.hash.digest("hex").slice(0, 12) };
+  return {
+    frames: t.frames,
+    ...(t.frames > 0 ? { framesSha: t.hash.digest("hex").slice(0, 12) } : {}),
+    ...(t.failed > 0 ? { framesFailed: t.failed } : {}),
+  };
 }
 
 /**
@@ -380,11 +392,15 @@ function sentChecker(rule: TelegramRule, macLatch: MacLatch, unlatch: string): N
   return (a) => {
     // Counted whatever the verdict: a refused frame was sent too.
     const tally = callFrames.getStore();
-    const frames = tally === undefined ? null : sentFrames(a.sent);
-    if (tally !== undefined && frames !== null) {
-      tally.records++;
-      tally.frames += frames.length;
-      for (const b of frames) tally.hash.update(b);
+    if (tally !== undefined) {
+      const frames = sentFrames(a.sent);
+      if (frames === null) tally.unreadable++;
+      else {
+        tally.records++;
+        tally.frames += frames.sent.length;
+        tally.failed += frames.failed;
+        for (const b of frames.sent) framesDigest(tally.hash, b);
+      }
     }
     const f = judgeSent(rule, a.sent);
     if (f === null) return null;
@@ -593,7 +609,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const ctx: CallContext = { notice: null, signal };
     // This call holds its tool's place until it ends; a second one is refused (toolBusy).
     const mine = ONE_CALL_TOOLS.has(tool) && !running.has(tool);
-    const tally: FrameTally = { records: 0, frames: 0, hash: createHash("sha256") };
+    const tally: FrameTally = { records: 0, unreadable: 0, frames: 0, failed: 0, hash: createHash("sha256") };
     // The car-session line is added after the cut, so it is always the last line. The approvals
     // notice goes first, except on an error: the model keys on an error's leading [code], so there
     // the notice follows the error text.

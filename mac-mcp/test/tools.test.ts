@@ -3363,8 +3363,15 @@ const ecuOfBody = (q: { body: unknown }) => String((q.body as { ecu?: unknown })
 
 describe("the audit line counts and hashes the frames the engine reported sent (B17)", () => {
   const TWO = { live: true, complete: true, frames: [{ concept: 0x010f, hex: "82 12 F1 1A 80", status: "sent" }, { concept: 0x010f, hex: "82 12 F1 1A 81", status: "sent" }] };
-  /** The first 12 hex of SHA-256 over the frames' bytes, concatenated in order. */
-  const shaOf = (hex: string[]) => createHash("sha256").update(Buffer.from(hex.join(" ").split(" ").map((b) => parseInt(b, 16)))).digest("hex").slice(0, 12);
+  /** The first 12 hex of SHA-256 over the frames in order, each its 2-byte big-endian length, then its bytes. */
+  const shaOf = (hex: string[]) => {
+    const h = createHash("sha256");
+    for (const f of hex) {
+      const b = Buffer.from(f.split(" ").map((x) => parseInt(x, 16)));
+      h.update(Uint8Array.from([b.length >> 8, b.length & 0xff])).update(b);
+    }
+    return h.digest("hex").slice(0, 12);
+  };
 
   it("one ediabas_job whose record lists two frames writes frames=2 and their hash; no frame bytes", async () => {
     override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent: TWO }));
@@ -3389,5 +3396,21 @@ describe("the audit line counts and hashes the frames the engine reported sent (
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.text).toMatch(/^\[telegram_not_allowed\]/);
     expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\tediabas_job\\ttelegram_not_allowed\\t\\d+\\tecu=NVE_65\\tjob=IDENT\\tframes=1\\tframesSha=${shaOf(["82 12 F1 14 FF FF"])}$`));
+  });
+
+  it("failed and cancelled frames are not counted as sent: framesFailed= counts them, the hash is of the sent ones", async () => {
+    const sent = { live: true, complete: true, frames: [{ concept: 0x010f, hex: "82 12 F1 1A 80", status: "sent" }, { concept: 0x010f, hex: "82 12 F1 1A 81", status: "failed" }, { concept: 0x010f, hex: "82 12 F1 1A 82", status: "cancelled" }] };
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent }));
+    const { call, auditLines } = await connect();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\tjob=IDENT\\tframes=1\\tframesSha=${shaOf(["82 12 F1 1A 80"])}\\tframesFailed=2$`));
+  });
+
+  it("a record this Mac cannot read writes frames=?", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent: { live: true, complete: true, frames: "x" } }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBe(true);
+    expect((await auditLines()).at(-1)).toMatch(/\tjob=IDENT\tframes=\?$/);
   });
 });
