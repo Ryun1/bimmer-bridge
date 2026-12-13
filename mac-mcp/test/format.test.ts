@@ -39,7 +39,7 @@ describe("formatBridgeHealth", () => {
     it("warns when the engine reports no sent log: every car tool refuses", () => {
       for (const sentLog of [undefined, 0, 2]) {
         expect(lines({ ...base, sentLog }, checks)).toContain(
-          "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool refuses with [config_error]. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+          "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
         );
       }
     });
@@ -47,7 +47,7 @@ describe("formatBridgeHealth", () => {
     it("warns when this Mac's telegram rule did not load: every car tool refuses", () => {
       const l = lines({ ...base, sentLog: 1 }, { ...checks, telegramRuleError: "policy/telegrams.json:\u0007bad JSON" });
       expect(l).toContain(
-        "WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load (policy/telegrams.json: bad JSON), so every car tool refuses with [telegram_check_unavailable]. Put the file back as the checkout has it, then restart Claude.",
+        "WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load (policy/telegrams.json: bad JSON), so every car tool is refused. Put the file back as the checkout has it, then restart Claude.",
       );
       expect(l).not.toContain(SECOND);
     });

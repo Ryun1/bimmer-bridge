@@ -229,16 +229,17 @@ export interface SendChecks {
  * WARNING only where checkEngineHealth (server.ts) then refuses every car tool: no sent log v1, or
  * a rule that did not load.
  */
+// The WARNINGs name no code: a latched bridge, or an earlier check of checkEngineHealth, refuses first with its own.
 function sendCheckLines(h: NativeHealth, c: SendChecks): string[] {
   const out: string[] = [];
   if (c.telegramRuleError !== null) {
     out.push(
-      `WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load (${truncate(clean(c.telegramRuleError), 200)}), so every car tool refuses with [telegram_check_unavailable]. Put the file back as the checkout has it, then restart Claude.`,
+      `WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load (${truncate(clean(c.telegramRuleError), 200)}), so every car tool is refused. Put the file back as the checkout has it, then restart Claude.`,
     );
   }
   if (h.sentLog !== 1) {
     out.push(
-      "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool refuses with [config_error]. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+      "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
     );
   } else if (c.telegramRuleError === null) out.push("Second check: on (engine sent log v1).");
   const mode = c.preflightMode === "warn" ? "warn (a job it says would latch is still sent, with a warning first)" : "enforce";
