@@ -4,9 +4,10 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `vm_health` shows which version the Mac server and the agent run.
 
-- **0.15.0** (update the Mac server **and the agent**: the agent's version is 0.15.0 and its
-  SGBD reader changed slightly, so run the Update line in the VM too, or `vm_health` warns the
-  versions differ; the policy, version 7, and the telegram rule are unchanged). **The native
+- **0.15.0** (update the Mac server **and the agent**: the agent's version is 0.15.0, its SGBD
+  reader changed slightly and it embeds job policy 8, so run the Update line in the VM too, or
+  `vm_health` warns the versions differ and every `ediabas_*` call on the VM backend is refused
+  with `policy_mismatch`; the telegram rule, version 2, is unchanged). **The native
   backend is new and is the default:** the `ediabas_*` tools go to `ediabasd`, an engine on the
   Mac with the cable plugged into the Mac, and `bridge_health`, `bridge_logs_list` and
   `bridge_logs_read` take the place of the `vm_*` tools. **A VM setup must add `"backend": "vm"`
@@ -16,10 +17,13 @@ full notes are the README's "What changed" section and `docs/history/changes.md`
   (`telegram_not_allowed`, `telegram_check_unavailable`); the engine runs only while it matches
   `engine-pin.json`, which `dev/update-mac.sh` writes (`engine_unavailable` otherwise); the
   engine's config needs `stateDir` (`config_error` names the line). `fa.trc` reads are fixed on
-  the VM backend, and `vehicleOrder.file` names a copy of it on the Mac (the only source on
-  native). `vm_logs_read` and `bridge_logs_read` fence the file's text. Known, cause open: the
-  first read after the cable is moved has twice answered IFH-0003 with the next read normal; the
-  error's advice now says so, and says to tell the user and not repeat the read unasked.
+  the VM backend, and `vehicleOrder.file` names a copy of it on the Mac. Job policy 8 adds one
+  thing: with `vehicleOrder.ecu` set (`CAS`), a `C_FA_LESEN` read on that module is decoded by
+  BMW's offline `FA FA_STREAM2STRUCT` and the order is stored (`Vehicle order stored: …`); set
+  it only after the update is on both sides. `vm_logs_read` and `bridge_logs_read` fence the
+  file's text. Known, cause open: the first read after the cable is moved has twice answered
+  IFH-0003 with the next read normal; the error's advice now says so, and says to tell the user
+  and not repeat the read unasked.
   Coming from the .NET engine of a checkout after 0.14.0: the Mac server starts the Zig
   `ediabasd` in place of the .NET engine. The user runs `dev/update-mac.sh` (Zig 0.16.0), removes
   `dotnetRoot` and `describeEnginePath` from `config.local.json` and unsets `EDIABASD_DESCRIBE_PATH`

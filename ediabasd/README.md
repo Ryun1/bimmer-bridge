@@ -993,7 +993,10 @@ The job service (plan 5) adds these:
   guard. Held by the tests named "a .prg whose header says group" (`engine_runner.zig`,
   `job_screen.zig`, `interp/engine.zig`) and "readSgbdLinks: a .prg with file type 0 is
   GroupAsPrg" (`ecu_folder.zig`). The cost if rejected: a job screened against one file runs
-  another's code. Kept wrongly: a `.prg` that upstream would run as a group is refused.
+  another's code. Kept wrongly: a `.prg` that upstream would run as a group is refused. A
+  further cost: an SGBD one of whose used files has a group header fails as a whole, its own
+  jobs included, where upstream loads that file's jobs with the others and checks no file type
+  (`ReadAllJobs`, `EdiabasNet.cs:4838`; here `openSgbdFs` in `interp/engine.zig`).
 - D72 (confirmed by Ryan 2026-12-11; sweep item 6, safety): the Mac server latches the
   cable itself by writing the engines' own `latch.json`, at the `latchPath` the engine last
   reported in `health`, in the engines' format (`dev/golden/mac-latch.json`, hand-written), never
