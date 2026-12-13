@@ -236,6 +236,16 @@ export interface ShownLatch {
   frame?: string | null | undefined;
 }
 
+/**
+ * What an engine's latch says was refused: a send libkline could not record (`not_recorded`,
+ * ediabasd/README.md D73) is the cable layer's refusal; anything else is the frame gate's. The
+ * engines word it so too (`failure` in ediabasd/src/latch.zig).
+ */
+export function refusedCause(what: string, reason: string): string {
+  if (what === "send" && reason === "not_recorded") return "the cable layer could not record a send, so it refused it (not_recorded)";
+  return `the frame gate refused a ${what} (${reason})`;
+}
+
 /** S3's `{why}`: what the latch says stopped the cable, in words, from the engines' fields (cleaned and cut). */
 export function latchWhy(l: ShownLatch): string {
   const f = (x: string | null | undefined, max = 80) => cleanText(x ?? "", max);
@@ -247,7 +257,7 @@ export function latchWhy(l: ShownLatch): string {
     case "break":
     case "line": {
       const during = l.ecu && l.job ? ` during ${f(l.ecu)} ${f(l.job)}` : "";
-      return `the frame gate refused a ${what} (${reason})${during}`;
+      return `${refusedCause(what, reason)}${during}`;
     }
     case "mac":
       switch (reason) {

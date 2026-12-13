@@ -248,6 +248,9 @@ describe("the Mac's latch texts (S3)", () => {
     const l = (what: string, reason: string, o: Partial<LatchInfo> = {}) => ({ at, what, reason, ...o });
     expect(latchWhy(l("send", "service", { ecu: "NVE_65", job: "IDENT" }))).toBe("the frame gate refused a send (service) during NVE_65 IDENT");
     expect(latchWhy(l("line", "adapter", { ecu: "NVE_65", job: null }))).toBe("the frame gate refused a line (adapter)");
+    expect(latchWhy(l("send", "not_recorded", { ecu: "NVE_65", job: "IDENT" }))).toBe(
+      "the cable layer could not record a send, so it refused it (not_recorded) during NVE_65 IDENT",
+    );
     expect(latchWhy(l("mac", "frame_refused"))).toBe("the engine's frame gate refused a telegram");
     expect(latchWhy(l("mac", "stuck_exit"))).toBe("the engine did not stop a job and exited");
     expect(latchWhy(l("mac", "request_lost"))).toBe("the engine stopped answering during a job");

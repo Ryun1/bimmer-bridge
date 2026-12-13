@@ -8,6 +8,7 @@ import { RESTART_HINT, updateHint } from "./errors.js";
 import { olderSide, type OlderSide } from "./versions.js";
 import { localTime } from "./formatCommon.js";
 import { gateMatches, type NativeHealth } from "./nativeClient.js";
+import { refusedCause } from "./macLatch.js";
 
 /** Strip control characters from text that came from the VM (window titles, process names). */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -355,7 +356,7 @@ function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string
   const concept = l.concept ? `, concept ${field(l.concept)}` : "";
   const frame = l.frame ? `, frame ${truncate(clean(l.frame), LATCH_FRAME_MAX)}` : "";
   return (
-    `WARNING: LATCHED${at}: the frame gate refused a ${field(l.what)} (${field(l.reason)})${during}${concept}${frame}. ` +
+    `WARNING: LATCHED${at}: ${refusedCause(field(l.what), field(l.reason))}${during}${concept}${frame}. ` +
     `Every job is refused until the owner runs "${truncate(clean(unlatchCommand), UNLATCH_COMMAND_MAX)}" in a terminal. Do not run it yourself.` +
     (latchPath ? ` The latch file is ${truncate(clean(latchPath), LATCH_PATH_MAX)}.` : "")
   );

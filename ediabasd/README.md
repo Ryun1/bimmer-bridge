@@ -1028,7 +1028,9 @@ The job service (plan 5) adds these:
   (`not_recorded`, kline/README.md) wrote nothing: the link latches on it as on a gate
   refusal (nothing more is sent through that Live, `lastReason` is `not_recorded`), the job and
   the request answer `frame_refused` (errorCode 9005, "(libkline: not_recorded)"), and the latch
-  file says `what` `send`, `reason` `not_recorded`, with no frame. The Mac checks the frames
+  file says `what` `send`, `reason` `not_recorded`, with no frame; both engines and the Mac word
+  that latch "the cable layer could not record a send, so it refused it (not_recorded)" in place
+  of "the frame gate refused a send (not_recorded)" (B25). The Mac checks the frames
   against its own telegram rule (PR C task 5). Held by the tests named "sent:" (`engine_runner.zig`,
   `stdio.zig`), "stdio: a job on the replay cable" (`testing/job_cases.zig`) and "a send libkline
   cannot log (not_recorded)" (`link/obd.zig`). The .NET reference gives the same `sent` (from
