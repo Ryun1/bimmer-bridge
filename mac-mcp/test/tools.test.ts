@@ -955,7 +955,10 @@ describe("timeoutSeconds and namesOnly", () => {
       const { call } = await connect();
       const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(3);
-      expect(r.text.split("\n")[1]).toMatch(/^\(1 job not screened: the agent's time limit ran out\. .*Asking again goes on/);
+      expect(r.text.split("\n")[1]).toBe(
+        "(1 job not screened: the engine's time limit ran out. With no module answering, each description read waits out the SGBD's start-up. " +
+          "Asking again goes on from where it stopped: the engine keeps what it read.)",
+      );
     });
 
     it("stops as soon as a repeat reads nothing new", async () => {
