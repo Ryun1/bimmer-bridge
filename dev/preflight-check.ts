@@ -132,7 +132,7 @@ async function main(): Promise<number> {
   const log = (m: string) => console.error(m);
   const { config, warnings, fatal } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   if (fatal !== undefined) {
-    log(`fatal: ${fatal}`);
+    log(`fatal: ${fatal} preflight-check stopped; nothing was read.`);
     return 2;
   }
   for (const w of warnings) log(`warning: ${w}`);

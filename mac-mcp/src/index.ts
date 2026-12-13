@@ -14,9 +14,11 @@ console.log = (...args: unknown[]) => console.error(...args);
 console.info = (...args: unknown[]) => console.error(...args);
 
 async function main(): Promise<void> {
-  const { config, warnings, fatal } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
+  // EDIABAS_LOCAL_CONFIG names another config.local.json than the checkout's (dev/test/startup.test.ts).
+  const localConfig = process.env.EDIABAS_LOCAL_CONFIG?.trim() || DEFAULT_LOCAL_CONFIG_PATH;
+  const { config, warnings, fatal } = loadConfig(process.env, undefined, localConfig, hostPathStyle());
   // Before anything is written or started (a HOME that is not absolute, with a path left to it).
-  if (fatal !== undefined) throw new Error(fatal);
+  if (fatal !== undefined) throw new Error(`${fatal} Then restart Claude. The server did not start.`);
   for (const w of warnings) stderrLog(`warning: ${w}`);
 
   const server = createAppServer(config, defaultDeps());

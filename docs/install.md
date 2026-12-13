@@ -422,8 +422,10 @@ bridge read; a bad file is one line in the trend and the bridge rows still print
 `EDIABAS_DATA_DIR` sets the data directory (snapshots, sessions, captures); a server using
 `EDIABAS_AGENT_URL` writes none of them unless it is set.
 With a `HOME` that is empty or not an absolute path the server does not start (one `fatal:` line
-on stderr, nothing written) unless `EDIABAS_DATA_DIR`, `EDIABAS_AUDIT_LOG` and
-`EDIABAS_HISTORY_FILE` are absolute paths and no setting starts with `~/`.
+on stderr, nothing written) unless `EDIABAS_DATA_DIR`, `EDIABAS_AUDIT_LOG`,
+`EDIABAS_HISTORY_FILE` and the engine's config (`ediabasdConfig`, or `XDG_CONFIG_HOME`) are
+absolute paths and no setting starts with `~/`. `EDIABAS_LOCAL_CONFIG` names another
+`config.local.json` than the checkout's (the tests use it).
 
 ## Upgrading to 0.6.0
 

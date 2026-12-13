@@ -662,6 +662,7 @@ function defaultFolders(paths: PathStyle, env: Env, home: string): { logDir: str
 /**
  * With a HOME that is empty or not absolute: the start-up error naming HOME and each setting
  * (`[name, path]`, a path undefined when not used) whose path is not absolute; else undefined.
+ * The caller says what it did (index.ts: the server did not start).
  */
 function homeFatal(home: string, settings: [string, string | undefined][]): string | undefined {
   if (isAbsolute(home)) return undefined;
@@ -669,8 +670,8 @@ function homeFatal(home: string, settings: [string, string | undefined][]): stri
   if (names.length === 0) return undefined;
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return (
-    `HOME ${home === "" ? "is empty" : `is "${cleanText(home, 80)}"`}, not an absolute path, so this server would keep its files relative to the folder it was started in. ` +
-    `Set ${list} to absolute paths (or start it with HOME set) and restart Claude. The server did not start.`
+    `HOME ${home === "" ? "is empty" : `is "${cleanText(home, 80)}"`}, not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ` +
+    `set ${list} to absolute paths, or start it with HOME set.`
   );
 }
 
@@ -771,7 +772,9 @@ export function loadConfig(
     ["EDIABAS_HISTORY_FILE", historyPath],
     [fromLocal("capturesDir"), local.capturesDir === undefined ? undefined : capturesDir],
     [nonEmpty(env.EDIABASD_PATH) !== undefined ? "EDIABASD_PATH" : fromLocal("ediabasdPath"), ediabasdPath],
-    [fromLocal("ediabasdConfig"), ediabasdConfig],
+    // The engine's config: from config.local.json, else its default from XDG_CONFIG_HOME or HOME
+    // (none without either, and every engine start would fail on it).
+    [local.ediabasdConfig === undefined ? `${fromLocal("ediabasdConfig")} (or XDG_CONFIG_HOME)` : fromLocal("ediabasdConfig"), ediabasdConfig ?? ""],
     [fromLocal("vehicleOrder.file"), vehicleOrderFile],
   ]);
 
