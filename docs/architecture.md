@@ -38,7 +38,7 @@ flowchart LR
 ```
 
 The gate is in the path only when the agent's `ediabasInterface` is `GATE:OBD` (the owner
-installs it; [gate/README.md](../gate/README.md#install-in-the-vm-the-owners-call)); without it
+installs it; [gate/README.md](history/gate-xgate32-readme.md#install-in-the-vm-the-owners-call)); without it
 EDIABAS goes straight to `XStd32.dll` and the telegram check is what stays. How each limit is
 enforced, layer by layer: [safety.md](safety.md#the-layers).
 
@@ -158,7 +158,7 @@ sequenceDiagram
 8. EDIABAS hands each telegram to its interface handler. With `ediabasInterface` `GATE:OBD`
    that is `XGate32.dll`, which judges it against the telegram rule and forwards it to
    `XStd32.dll` only if allowed; a refusal latches the gate until EDIABAS shuts the interface
-   down ([gate/README.md](../gate/README.md#the-latch)). `XStd32.dll` sends it over the K+DCAN
+   down ([gate/README.md](history/gate-xgate32-readme.md#the-latch)). `XStd32.dll` sends it over the K+DCAN
    cable (USB, passed through to the VM by UTM) to the car's diagnostic socket and the ECU.
 9. After the request, before the answer goes back, the telegram check
    (`EdiabasAgent.Core/TelegramCheck.cs`) reads `IFH.trc` and judges every telegram that was

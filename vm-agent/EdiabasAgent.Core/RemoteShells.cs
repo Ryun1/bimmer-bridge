@@ -2,7 +2,7 @@ namespace EdiabasAgent.Core;
 
 /// <summary>
 /// Remote shells /health reports when they run in the VM (<c>remoteShells</c>). A shell into the
-/// VM goes around every layer of the bridge: it can edit config.json, XGate.ini or EDIABAS.INI, or
+/// VM goes around every layer of the bridge: it can edit config.json or EDIABAS.INI, or
 /// load api32.dll itself. The agent only says so; it never stops, starts or changes a service.
 /// </summary>
 public static class RemoteShells

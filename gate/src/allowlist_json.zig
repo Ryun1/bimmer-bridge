@@ -1,6 +1,6 @@
 //! Strict reader for policy/telegrams.json (version 2). Used at build time by
-//! tools/gen_allowlist.zig, which turns the file into Zig source that is compiled into the
-//! DLL, so a bad file fails the build instead of reaching the VM. Unknown keys, missing keys,
+//! tools/gen_allowlist.zig, which turns the file into Zig source that is compiled into
+//! libkline's frame gate, so a bad file fails the build instead of reaching the cable. Unknown keys, missing keys,
 //! duplicate keys, a wrong version, bad hex, or a service the rule forbids allowing by ID are
 //! all errors.
 

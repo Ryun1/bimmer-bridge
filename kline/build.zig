@@ -100,7 +100,7 @@ pub fn build(b: *std.Build) void {
 
 /// The frame gate's rule and allow-list come from the shared telegram rule: gate/src/policy.zig
 /// (which re-exports gate/src/rule.zig) and policy/telegrams.json, turned into Zig source at
-/// build time by gate's own generator, as XGate32.dll is built. One rule, one list.
+/// build time by gate's own generator, which gate's own tests also use. One rule, one list.
 const TelegramPolicy = struct {
     b: *std.Build,
     allowlist_zig: std.Build.LazyPath,
