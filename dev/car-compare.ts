@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * Car comparison (M2, trip E): run a job list through the VM agent, then (with the cable moved
- * from UTM to the Mac) through ediabasd, and compare the two runs.
+ * Car comparison (M2, trip E): run a job list through ediabasd, and compare two runs. The VM
+ * side (--side vm) was removed with the VM backend after 0.15.0 (release v0.15.0 has it); the VM
+ * runs it made still compare.
  *
  * `run` TALKS TO THE CAR. Run it only at the car, with Ryan there and his go for that session
  * (M2 plan, tasks 8 and 9), a charger on and the ignition-on time watched. Each job is sent
  * once, on its own, so one failure never hides the rest; nothing is ever resent. A refused
- * telegram (or an agent check that cannot run) stops the run at once, exit 3. Leave the 24
+ * telegram stops the run at once, exit 3. Leave the 24
  * gate-refused reads (m1-results section 2) out of every native job list.
  *
  *   (cd mac-mcp && npm run build)
  *   DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net
- *   node dev/car-compare.ts run --side vm --jobs dev/m2/session-c.json --out ~/m2/c-vm.jsonl
  *   node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl
  *   node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
  *
@@ -48,36 +48,28 @@
  * "STOPPED after job N" line nothing was sent; after one, job N may have reached the car).
  * compare: 0 a match, 1 not, 2 a usage error.
  *
- * The VM side finds the agent as the MCP server does (config.local.json, Keychain token). The
- * native side starts ediabasd serve (default: this repo's Release build) with DOTNET_ROOT from
+ * The native side starts ediabasd serve (default: this repo's Release build) with DOTNET_ROOT from
  * the environment, else Homebrew's dotnet@10. Outputs stay local under ~/m2/: a C_FA_LESEN
  * reply holds the VIN. An existing --out is never overwritten: nothing may be at --out (a
  * dangling link included) and its folder must be writable, checked before the side starts. A
  * job's line that cannot be written is printed instead and the run stops after that job, exit 1.
  */
-import { execFile as execFileCb, spawn as nodeSpawn } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-// Types from mac-mcp's sources; the code itself from its build (mac-mcp/dist), as describe-diff.ts does.
-import type * as ClientModule from "../mac-mcp/src/agentClient.ts";
-import type { EdiabasBackend } from "../mac-mcp/src/backend.ts";
-import type * as ConfigModule from "../mac-mcp/src/config.ts";
+// Types from mac-mcp's sources; the code itself from its build (mac-mcp/dist).
 import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
 import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
-import type * as TokenModule from "../mac-mcp/src/token.ts";
-import type { ExecFileFn } from "../mac-mcp/src/vmAddress.ts";
+import { LAST_VM_RELEASE } from "../mac-mcp/src/removed.ts";
 import { outProblem } from "./out-path.ts";
-import { bridgeSend, checkExpected, compareRuns, nativeRunSide, oneEngineProcess, readJobList, runJobs, type RunLine, type RunSide } from "./car-compare-lib.ts";
+import { checkExpected, compareRuns, nativeRunSide, oneEngineProcess, readJobList, runJobs, type RunLine, type RunSide } from "./car-compare-lib.ts";
 import { entryMode, startScript } from "./entry-mode.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const DEFAULT_DOTNET_ROOT = "/opt/homebrew/opt/dotnet@10/libexec";
 const USAGE =
-  "usage: car-compare.ts run --side vm|native --jobs FILE.json --out FILE.jsonl [--ediabasd PATH] [--ediabasd-config PATH]\n" +
+  "usage: car-compare.ts run --side native --jobs FILE.json --out FILE.jsonl [--ediabasd PATH] [--ediabasd-config PATH]\n" +
   "                          [--engine NAME] [--rehearsal] [--must-pass | --expect REF.jsonl]\n" +
   "       car-compare.ts compare A.jsonl B.jsonl [--labels a,b] [--exact]\n" +
   "--side native with --must-pass or --expect needs --engine.\n" +
@@ -87,7 +79,7 @@ const USAGE =
   "compare: exit 0 every job a match, 1 not (or the runs differ in length, or one is empty), 2 a usage error.";
 
 export interface RunArgs {
-  side: "vm" | "native";
+  side: "native";
   jobs: string;
   out: string;
   ediabasd: string;
@@ -110,7 +102,8 @@ export function parseRunArgs(argv: string[]): RunArgs {
     };
     if (k === "--side") {
       const s = v();
-      if (s !== "vm" && s !== "native") throw new Error("--side is vm or native");
+      if (s === "vm") throw new Error(`--side vm was removed with the VM backend after ${LAST_VM_RELEASE} (release v${LAST_VM_RELEASE} has it); --side is native`);
+      if (s !== "native") throw new Error("--side is native");
       a.side = s;
     } else if (k === "--jobs") a.jobs = v();
     else if (k === "--out") a.out = v();
@@ -123,7 +116,6 @@ export function parseRunArgs(argv: string[]): RunArgs {
     else throw new Error(`unknown argument ${k}`);
   }
   if (!a.side || !a.jobs || !a.out) throw new Error(USAGE);
-  if (a.side === "vm" && (a.engine !== undefined || a.rehearsal)) throw new Error("--engine and --rehearsal are for --side native only");
   if (a.mustPass && a.expect !== undefined) throw new Error("--must-pass or --expect, not both");
   // The trip's modes never run against an unnamed engine (ruling P6-R4).
   if (a.side === "native" && (a.mustPass || a.expect !== undefined) && a.engine === undefined) throw new Error("--side native with --must-pass or --expect needs --engine NAME");
@@ -167,45 +159,7 @@ export function parseCompareArgs(argv: string[]): CompareArgs {
   return { a: files[0]!, b: files[1]!, labels, exact };
 }
 
-const execFileP = promisify(execFileCb);
-const execFile: ExecFileFn = async (file, args, opts) => {
-  const { stdout } = await execFileP(file, args, { timeout: opts.timeoutMs, encoding: "utf8" });
-  return stdout;
-};
-
 const dist = (name: string) => new URL(`../mac-mcp/dist/${name}.js`, import.meta.url).href;
-
-interface Side {
-  backend: EdiabasBackend;
-  check: () => Promise<string>;
-  close?: () => void;
-}
-
-async function vmBackend(): Promise<Side> {
-  const { AgentClient } = (await import(dist("agentClient"))) as typeof ClientModule;
-  const { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } = (await import(dist("config"))) as typeof ConfigModule;
-  const { TokenProvider } = (await import(dist("token"))) as typeof TokenModule;
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
-  for (const w of warnings) console.error(`warning: ${w}`);
-  const log = (m: string) => console.error(m);
-  const tokens = new TokenProvider({
-    execFile,
-    envToken: config.envToken,
-    envOnly: config.agentUrl !== undefined,
-    warn: log,
-    service: config.keychainService,
-    account: config.keychainAccount,
-  });
-  const client = new AgentClient({ config, tokens, sources: { readFile: (p) => readFile(p, "utf8"), execFile, networkInterfaces }, log: (m) => log(tokens.redact(m)) });
-  return {
-    backend: client,
-    check: async () => {
-      const h = await client.health();
-      if (h.conflictingProcesses.length) throw new Error(`a BMW tool holds the cable in the VM: ${h.conflictingProcesses.map((p) => p.name).join(", ")}. Close it first.`);
-      return `VM agent ${h.version}, policy version ${h.policyVersion ?? "?"}`;
-    },
-  };
-}
 
 async function nativeSide(args: RunArgs): Promise<{ side: RunSide; close: () => void }> {
   const { NativeClient } = (await import(dist("nativeClient"))) as typeof NativeModule;
@@ -228,20 +182,14 @@ async function nativeSide(args: RunArgs): Promise<{ side: RunSide; close: () => 
   };
 }
 
-/** What run() starts and where it prints; the real ones start ediabasd or reach the VM agent. */
+/** What run() starts and where it prints; the real one starts ediabasd. */
 export interface RunDeps {
   startSide(args: RunArgs): Promise<{ side: RunSide; close?: (() => void) | undefined }>;
   log(line: string): void;
 }
 
 async function startSide(args: RunArgs): Promise<{ side: RunSide; close?: (() => void) | undefined }> {
-  if (args.side === "native") return nativeSide(args);
-  const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
-  const s = await vmBackend();
-  return {
-    close: s.close,
-    side: { name: "vm", check: s.check, send: bridgeSend(s.backend, (e): e is InstanceType<typeof BridgeError> => e instanceof BridgeError) },
-  };
+  return nativeSide(args);
 }
 
 const REAL_DEPS: RunDeps = { startSide, log: (line) => console.log(line) };

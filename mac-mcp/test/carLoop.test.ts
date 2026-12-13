@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
-import { BridgeError, agentAnswerUnreadable, engineAnswerUnreadable } from "../src/errors.js";
+import { BridgeError, engineAnswerUnreadable } from "../src/errors.js";
 import { createCarLoop, errorStop, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
@@ -129,7 +129,7 @@ describe("errorStop on the native backend's codes", () => {
     expect(errorStop(new BridgeError("frame_refused", "refused"), req)).toMatchObject({ final: true });
   });
   it("an answer the Mac could not read is a final stop: the job ran and its result is lost", () => {
-    for (const e of [engineAnswerUnreadable("job KGM_60 FS_LESEN"), agentAnswerUnreadable("POST /ediabas/job")]) {
+    for (const e of [engineAnswerUnreadable("job KGM_60 FS_LESEN"), engineAnswerUnreadable("jobs")]) {
       expect(errorStop(e, req)).toMatchObject({ final: true });
     }
   });
@@ -138,7 +138,7 @@ describe("errorStop on the native backend's codes", () => {
       const stop = errorStop(new BridgeError(code, "m"), req);
       expect(stop).toMatchObject({ final: false });
       expect(stop!.reason).toContain("it did not reach the car");
-      expect(stop!.advice).toContain("bridge_health on native");
+      expect(stop!.advice).toBe("deal with the cause (bridge_health), then call ediabas_sweep again.");
     });
   }
 });

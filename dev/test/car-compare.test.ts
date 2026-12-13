@@ -14,6 +14,7 @@ import type { EdiabasBackend } from "../../mac-mcp/src/backend.ts";
 import { NativeClient, type SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
 import { PolicyGuard, fileSha256, type JobRequest } from "../../mac-mcp/src/policy.ts";
 import { buildServer } from "../../mac-mcp/src/server.ts";
+import { SnapshotStore } from "../../mac-mcp/src/snapshotStore.ts";
 import {
   checkExpected,
   compareJobResults,
@@ -213,12 +214,12 @@ describe("trip E: runJobs, the stop rule", () => {
   const refLines = (rs: Response[]): RunLine[] => rs.map((response, i) => ({ ecu: jobs[i]!.ecu, job: jobs[i]!.job, response }));
 
   /** A fake side: answers each job from `answers` in order and records what was sent. */
-  function harness(answers: (Response | Error)[], check: () => Promise<string> = async () => "fake 1.0", name: "vm" | "native" = "native") {
+  function harness(answers: (Response | Error)[], check: () => Promise<string> = async () => "fake 1.0") {
     const sent: string[] = [];
     const log: string[] = [];
     let file = "";
     const side = {
-      name,
+      name: "native" as const,
       check,
       send: async (j: JobSpec) => {
         sent.push(`${j.ecu} ${j.job}`);
@@ -383,12 +384,6 @@ describe("trip E: runJobs, the stop rule", () => {
     expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
   });
 
-  it("the VM side without flags keeps M2's behaviour: a lost request does not stop it", async () => {
-    const t = harness([ok([{}]), err("ediabas_request_lost"), ok([{}])], undefined, "vm");
-    expect(await t.run()).toBe(0);
-    expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
-  });
-
   // Ruling P6-R4 (Minors 7 and 2): a send that throws something other than a bridge error.
   it("a send that throws writes a line for that job, sends nothing more and exits 1", async () => {
     const t = harness([ok([{}]), new Error("socket hang up"), ok([{}])]);
@@ -497,11 +492,10 @@ describe("trip E: argument errors", () => {
     expect(parseRunArgs(["--side", "native", ...base, "--engine", "ediabasd-zig", "--rehearsal", "--must-pass"])).toMatchObject({ engine: "ediabasd-zig", rehearsal: true, mustPass: true, expect: undefined });
     expect(parseRunArgs(["--side", "native", ...base, "--engine", "ediabasd-net", "--expect", "ref.jsonl"])).toMatchObject({ engine: "ediabasd-net", rehearsal: false, mustPass: false, expect: "ref.jsonl" });
     expect(parseRunArgs(["--side", "native", ...base])).toMatchObject({ engine: undefined, mustPass: false, expect: undefined });
-    expect(parseRunArgs(["--side", "vm", ...base, "--must-pass"])).toMatchObject({ side: "vm", mustPass: true });
   });
-  it("--engine or --rehearsal with --side vm, and --must-pass with --expect, are refused", () => {
-    expect(() => parseRunArgs(["--side", "vm", ...base, "--engine", "ediabasd-zig"])).toThrow(/--engine and --rehearsal are for --side native/);
-    expect(() => parseRunArgs(["--side", "vm", ...base, "--rehearsal"])).toThrow(/--engine and --rehearsal are for --side native/);
+  it("--side vm is refused with the last release that had it, and --must-pass with --expect is refused", () => {
+    expect(() => parseRunArgs(["--side", "vm", ...base, "--must-pass"])).toThrow(/--side vm was removed with the VM backend after 0\.15\.0 \(release v0\.15\.0 has it\)/);
+    expect(() => parseRunArgs(["--side", "wine", ...base])).toThrow(/--side is native/);
     expect(() => parseRunArgs(["--side", "native", ...base, "--engine", "e", "--must-pass", "--expect", "r.jsonl"])).toThrow(/--must-pass or --expect, not both/);
   });
   it("fix 1: --side native with --must-pass or --expect needs --engine", () => {
@@ -636,7 +630,6 @@ describe("job lists", () => {
     let healths = 0;
     const result = (ecu: string, job: string, sets: Record<string, unknown>[]) => ({ ecu, job, variant: ecu, jobStatus: "OKAY", systemResults: { SAETZE: sets.length }, sets, durationMs: 1 });
     const ediabas: EdiabasBackend = {
-      kind: "native",
       listEcus: async (filter) => (other.push(`listEcus ${filter ?? ""}`.trim()), { ecuPath: "/ecu", count: 0, truncated: false, files: [] }) as never,
       describeJobs: async (q) => (other.push(`describeJobs ${q.ecu}`), { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] }) as never,
       describeJob: async (q) => (other.push(`describeJob ${q.ecu} ${q.job}`), { ecu: q.ecu, job: q.job, arguments: [], results: [] }) as never,
@@ -676,11 +669,11 @@ describe("job lists", () => {
         nativeHealth: async () => (healths++, health) as never,
         policy,
         audit: { record: async () => {} },
-        redact: (t) => t,
         log: () => {},
         telegramsSha256: telegrams,
         dataDir: dir,
         capturesDir: join(dir, "captures"),
+        snapshots: new SnapshotStore(join(dir, "sessions")),
       });
       const [clientT, serverT] = InMemoryTransport.createLinkedPair();
       const client = new Client({ name: "trip-e-test", version: "0.0.0" });

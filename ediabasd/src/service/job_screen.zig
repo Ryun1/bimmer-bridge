@@ -958,10 +958,10 @@ test "Files: a .prg whose header says group is sgbd_unreadable, never screened a
     try testing.expectEqualStrings("its header says it is a group file, but it is named .prg; rename it to .grp", (try detailString(f, "reason")).?);
 }
 
-test "Files: a group's cached variant whose .prg header says group is sgbd_unreadable, never screened as an SGBD" {
-    // The same refusal as above, read through a group: the screen reads the group's cached
-    // variant V as V.prg, and V.prg holds a group's bytes (type 0). Its job is not screened,
-    // pinned or not (the review of PR #92, test polish).
+test "Files: a group's job screened against variant V, whose V.prg header says group, is sgbd_unreadable, never screened as an SGBD" {
+    // The same refusal as above, read through a group: the screen is given the group G1 and the
+    // variant V (the one the service remembered), and reads V as V.prg, which holds a group's
+    // bytes (type 0). Its job is not screened, pinned or not (the review of PR #92, test polish).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

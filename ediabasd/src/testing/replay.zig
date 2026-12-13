@@ -50,6 +50,8 @@ pub const Replay = struct {
     /// device node moves its DTR and RTS lines; so the path is looked at first, a symbolic link
     /// followed and its target judged, and anything but a regular file (a device, a folder, a
     /// pipe) is Io with libkline never called. A missing path is NoDevice, as libkline answers.
+    /// A cancel of the job seen during that look is `cancelled`, as libkline answers an open made
+    /// while cancelled (re-armed for the job's next cancelation point), never Io.
     /// Not defended: the path changing between this look and libkline's open (a swap of the file
     /// for a device node in that instant). The path comes from a developer (a test, the dev
     /// runner's command line), not from an SGBD or a request, so a swap needs someone already able

@@ -4,8 +4,8 @@
  * Mac reads the .prg, nothing is sent to the car.
  */
 
-import type { AgentClient } from "./agentClient.js";
 import type { FileTable } from "./apiTypes.js";
+import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, cleanText, errorText, isGroupFile, toBridgeError } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
 
@@ -13,7 +13,7 @@ import type { PolicyGuard } from "./policy.js";
 const CANDIDATES_MAX = 3;
 
 export interface FaultTextDeps {
-  client: Pick<AgentClient, "describeFileTable" | "listEcus">;
+  client: Pick<EdiabasBackend, "describeFileTable" | "listEcus">;
   policy: Pick<PolicyGuard, "checkShape">;
   /** The engine on this Mac read the files, not the agent in the VM: the section heads say so. */
   native?: boolean | undefined;

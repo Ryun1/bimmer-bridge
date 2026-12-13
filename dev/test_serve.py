@@ -534,7 +534,11 @@ class BindAndClients(unittest.TestCase):
                      ).read_text(encoding="utf-8")
         block = re.search(r"const LOCAL_KEYS = \[(.*?)\] as const;", config_ts, re.S).group(1)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
-        self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, config_ts)
+        # The VM's default name: the MCP server no longer reads vmName (VM backend removed after
+        # 0.15.0); the watch server, which still finds the VM, holds the default serve.py shares.
+        watch_ts = (Path(__file__).resolve().parent.parent / "vm-watch" / "src" / "config.ts"
+                    ).read_text(encoding="utf-8")
+        self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, watch_ts)
 
     def test_retired_keys_match_the_mcp_server(self):
         config_ts = (Path(__file__).resolve().parent.parent / "mac-mcp" / "src" / "config.ts"

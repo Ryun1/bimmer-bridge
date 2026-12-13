@@ -6,7 +6,7 @@ to the VM: [install.md](install.md#updating).
 ## Prerequisites
 
 - **Node 24 or later** (`brew install node`). The MCP server itself needs Node 20+, but the dev
-  tools (`dev/replay-agent.ts`, `dev/scrub-fixtures.ts`, `dev/record-server.ts`) are run directly by Node through type
+  tools (`dev/car-compare.ts`, `dev/mcp-call.ts`, `dev/preflight-check.ts`) are run directly by Node through type
   stripping, which needs 24+.
 - **.NET 10 SDK** (`brew install dotnet@10`). It is keg-only; `release.sh` and
   `vm-agent/build.sh` use it from the Homebrew folder by themselves, ahead of any other `dotnet`
@@ -26,7 +26,7 @@ to the VM: [install.md](install.md#updating).
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub agent, policy (every shared case), VM lookup, token, formatting (km to miles), audit |
 | deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
 | watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client). Not run by CI or `release.sh` yet: run it by hand, or let the pre-push hook run it |
-| dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | replay agent, scrubber, and a session of the real MCP server answering tool calls from the replay agent, all on synthetic recordings in temporary folders; and a check that every committed fixture needs no scrubbing; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `dev/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
+| dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `dev/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `dev/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
 | telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
@@ -121,20 +121,15 @@ handles) is built by `vm-agent/build.sh` but can only be exercised in the VM, by
 |---|---|
 | `serve.py` | the Mac-side deploy server: serves `vm-setup/*.ps1` and `release/EdiabasAgent.zip` to the VM's address only, takes the agent token into the Keychain with `--accept-token` (and then puts `$SendToken=$true` on the Install line), prints the hash-checked lines to paste. Contract: [deploy.md](deploy.md) |
 | `test_serve.py` | its tests: `python3 -m unittest dev/test_serve.py` |
-| `replay-agent.ts` | a stand-in VM agent that answers only from recorded fixtures, on 127.0.0.1 |
-| `record-server.ts`, `recorder.ts`, `ts-resolve.mjs` | the MCP server with a recording `fetch`: writes every agent exchange to `EDIABAS_RECORD_DIR` ([Recording and scrubbing](#recording-and-scrubbing)) |
+| `ts-resolve.mjs` | lets Node run a dev entry point that imports `mac-mcp/src` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts`) |
 | `sgbd-sweep.ts` | reads copies of the VM's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
-| `scrub-fixtures.ts` | copies a raw recording (`EDIABAS_RECORD_DIR`) into `fixtures/<scenario>/` with identifiers removed |
-| `fixtures/` | recorded scenarios (`idle`, `inpa-open`): [dev/fixtures/README.md](../dev/fixtures/README.md) |
 | `coverage/`, `coverage.Tests/`, `golden/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its tests, and the golden files: [dev/README.md](../dev/README.md#parity-harness-m3) |
 | `census/`, `census.Tests/` | offline surveys of an SGBD folder (`census concepts`, `opcodes`), and upstream BESTDIS's listing of an SGBD and its hash per file (`listing`, `listing-hashes`), the reference for the Zig decoder: [dev/README.md](../dev/README.md#census-listing-and-listing-hashes) |
 | `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([dev/README.md](../dev/README.md#trace-diffts)) |
-| `test/` | vitest tests for the replay agent, scrubber and SGBD sweep, run from `mac-mcp`; `fixtures-clean.test.ts` checks that every committed fixture needs no scrubbing; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
+| `test/` | vitest tests for the dev tools, run from `mac-mcp`; `mcp-session.test.ts` runs the real MCP server on the replay build; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
 
 ```sh
 python3 dev/serve.py [--accept-token] [--client <VM IPv4>] [--bind <Mac IPv4>] [--port 8000]
-EDIABAS_AGENT_TOKEN=<any> node dev/replay-agent.ts --scenario idle [--port 8765] [--fixtures <dir>]
-node dev/scrub-fixtures.ts <raw-folder> <scenario> [--fixtures <dir>] [--dry-run]
 (cd mac-mcp && npm run typecheck:dev && npm run test:dev)
 ```
 
@@ -237,68 +232,13 @@ is a bug. If the file's meaning changes, raise its `version`, and update
 [api.md "Job policy"](api.md#job-policy) first: both sides are built against it. See
 [policy/README.md](../policy/README.md).
 
-## The replay agent and fixtures
-
-`dev/replay-agent.ts` stands in for the VM agent and answers only from recorded exchanges in
-`dev/fixtures/<scenario>/`; it never makes up an answer. Two scenarios exist, both recorded
-at the desk on 2026-11-21: `idle` (the agent up, no BMW tool open) and `inpa-open` (an overlay
-on `idle`: INPA open, every EDIABAS call refused with `cable_in_use`, and a screenshot of the
-INPA menu).
-
-```sh
-EDIABAS_AGENT_TOKEN=replay-dev-token node dev/replay-agent.ts --scenario idle   # 127.0.0.1:8765
-```
-
-Then point an MCP server at it with `EDIABAS_AGENT_URL=http://127.0.0.1:8765` and the same
-`EDIABAS_AGENT_TOKEN` (the Keychain is never read when `EDIABAS_AGENT_URL` is set). The
-registration for an eval session, the scenario format and the matching rules are in
-[dev/fixtures/README.md](../dev/fixtures/README.md).
-
-## Recording and scrubbing
-
-Fixtures come only from real sessions; nothing is written by hand.
-
-1. Register the recording server in place of the production one for the session, with
-   `EDIABAS_RECORD_DIR` set to a folder **outside the repo** (it holds real vehicle data):
-   command `node` (the same binary as the production registration, so macOS's Local Network
-   permission carries over), arguments `--import /path/to/repo/dev/ts-resolve.mjs
-   /path/to/repo/dev/record-server.ts`, and the same `env`
-   as the production registration plus `EDIABAS_RECORD_DIR`. `claude mcp` registers it for Claude Code only;
-   Claude Desktop reads `~/Library/Application Support/Claude/claude_desktop_config.json`
-   (`mcpServers`), where the entry is
-   `"bimmer-bridge": { "command": "/opt/homebrew/bin/node", "args": ["--import", "<repo>/dev/ts-resolve.mjs", "<repo>/dev/record-server.ts"], "env": { "EDIABAS_RECORD_DIR": "<recordings folder>" } }`;
-   quit Desktop with Cmd+Q and reopen it, and restore the production entry
-   (`"args": ["<repo>/mac-mcp/dist/index.js"]`) afterwards. From a shell:
-   `EDIABAS_RECORD_DIR=~/ediabas-recordings/x node --import ./dev/ts-resolve.mjs dev/record-server.ts`. It is the production server
-   (`mac-mcp/src`) with a recording `fetch` (`dev/recorder.ts`); the production server itself
-   never writes exchanges. Every agent exchange except `GET /hello` is written as one JSON file
-   named `<UTC time>-<sequence>-<METHOD>-<path>[-<ECU>-<JOB>].json`, screenshots beside it; the
-   token and request headers never are. No build and no extra dependency: Node 22.18+ strips
-   the types without a flag (`erasableSyntaxOnly` in both tsconfigs keeps `mac-mcp/src` and
-   `dev/` within what it can strip; Node 26 removed `--experimental-transform-types`), and
-   `dev/ts-resolve.mjs` maps its `./x.js` imports to `./x.ts` and the MCP SDK to
-   `mac-mcp/node_modules`.
-2. Scrub into the fixtures folder, first with `--dry-run`:
-   `node dev/scrub-fixtures.ts <raw-folder> <scenario> --dry-run`, then without it.
-3. Review every file and every screenshot before committing (screenshots are copied
-   unchanged).
-
-Besides fields named for a chassis number, VIN or serial number, the scrubber replaces any
-17-character VIN-shaped text, and a BMW VIN (`WB…`) in any case whatever touches it. In hex
-results (binary values) any 17-character run of the VIN alphabet with a letter and a digit is
-scrubbed in place. Percent-encoded strings (such as the `X-Window-Title` header) are checked
-decoded too. `dev/test/fixtures-clean.test.ts` runs the scrubber over every committed fixture
-and fails if it would change anything: an identifier was committed, or the rules grew and the
-fixture needs scrubbing again.
-
-The full procedure, and which scenarios the evals still need, are in
-[dev/fixtures/README.md](../dev/fixtures/README.md#recording-a-scenario).
-
 ## Skills and evals
 
 The skills are instruction files with their own rules (see [skills/README.md](../skills/README.md)).
-The evals in `skills/evals/` run in a fresh Claude Code session against the replay agent, once
-with the skills and once without.
+The evals in `skills/evals/` are documents, run by hand in a fresh Claude Code session at the
+desk, once with the skills and once without, against the replay engine (`ediabasd-replay`) on a
+recording of the owner's: no recording made at the car is committed (plan 11, decision 4). The
+rest of this section is rewritten with the docs (plan 11, task 12).
 
 ## Releasing
 
