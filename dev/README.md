@@ -622,7 +622,8 @@ checkout.
   that holds anything without it (rulings P5-F1, P5-R10). Its audit origins start `replay-`.
 - The Zig build also refuses, before anything opens it: a source or a folder's `*.jsonl` that is
   not a regular file (a link, a FIFO or a device node among them; hidden files are skipped), a
-  recording larger than 64 MiB (the .NET build has no bound), and a `recordDir` inside the Ecu
+  recording larger than 64 MiB (the .NET build has only libkline's bound, 256 MiB, at its open),
+  and a `recordDir` inside the Ecu
   folder or the recording folder. Each Live looks again when it begins, and its opens fail as no
   device when the file is no longer a regular file within the bound. A trailing slash on the
   source does not make it follow a link.
@@ -640,7 +641,9 @@ Where the two builds still differ, so that a comparison of them is read with the
    .NET build follows it. A comparison run on such a path stops visibly at the Zig side.
 3. The audit origins: `replay-zig-stdio` and `replay-zig-cli` against the .NET build's
    `replay-stdio` and `replay-cli` (the prefix `replay-` and each engine's own names).
-4. A recording larger than 64 MiB: the Zig build refuses it; the .NET build has no bound.
+4. A recording larger than 64 MiB: the Zig build refuses it; the .NET build opens one up to
+   libkline's bound, 256 MiB (`kline/src/recording.zig`, `max_load_bytes`), and fails a larger
+   one's open as an I/O error.
 5. A `recordDir` inside the Ecu folder or the recording folder: the Zig build refuses it.
 
 ## Parity harness (M3)

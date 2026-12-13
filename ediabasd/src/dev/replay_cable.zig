@@ -47,8 +47,9 @@ pub const keys = [_][]const u8{ "replay", "replayStrict" };
 
 /// The largest recording this build loads. libkline reads a recording whole and keeps every
 /// line parsed, several times the file's size, at every open (roadmap, "Follow-ups for plan 5,
-/// from plan 4"); the .NET replay build loads any size (dev/ediabasd-replay/Program.cs has no
-/// bound). 64 MiB is well above any recording made at the car so far.
+/// from plan 4"); the .NET replay build has only libkline's own bound (recording.max_load_bytes,
+/// 256 MiB; dev/ediabasd-replay/Program.cs has none). 64 MiB is well above any recording made at
+/// the car so far.
 pub const max_recording_bytes: u64 = 64 * 1024 * 1024;
 
 pub const state_required = "config: this is a replay build; set stateDir (or XDG_STATE_HOME) to a folder of its own";

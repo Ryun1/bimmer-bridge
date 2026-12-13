@@ -505,7 +505,8 @@ interpreter reachable:
   name) opens nothing, BIP-0006. The name is found without letter case, through the lookup the SGBD
   loader uses, so two names that differ only by case are BIP-0006 (D16). A link inside the folder
   that resolves outside it is BIP-0006 after it is opened (its real path is checked on the handle
-  read). A file above 32 MiB (`sgbd.max_file_bytes`) is BIP-0006: the file is read whole into
+  read). The open does not block (`O_NONBLOCK`), and what it opened must be a regular file: a FIFO
+  or a device swapped in after the lookup, or a link to one, is BIP-0006 (sweep M12). A file above 32 MiB (`sgbd.max_file_bytes`) is BIP-0006: the file is read whole into
   memory, where EdiabasLib maps it, so one job holds at most 5 handles times 32 MiB, 160 MiB of
   file bytes. EdiabasLib opens any path that exists, read-only; on Linux and
   the Mac it also takes a backslash as part of a name, so corpus a's `TEST_FILES`
@@ -1031,7 +1032,9 @@ The job service (plan 5) adds these:
   (`not_recorded`, kline/README.md) wrote nothing: the link latches on it as on a gate
   refusal (nothing more is sent through that Live, `lastReason` is `not_recorded`), the job and
   the request answer `frame_refused` (errorCode 9005, "(libkline: not_recorded)"), and the latch
-  file says `what` `send`, `reason` `not_recorded`, with no frame. The Mac checks the frames
+  file says `what` `send`, `reason` `not_recorded`, with no frame; both engines and the Mac word
+  that latch "the cable layer could not record a send, so it refused it (not_recorded)" in place
+  of "the frame gate refused a send (not_recorded)" (B25). The Mac checks the frames
   against its own telegram rule (PR C task 5). Held by the tests named "sent:" (`engine_runner.zig`,
   `stdio.zig`), "stdio: a job on the replay cable" (`testing/job_cases.zig`) and "a send libkline
   cannot log (not_recorded)" (`link/obd.zig`). The .NET reference gives the same `sent` (from

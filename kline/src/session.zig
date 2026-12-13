@@ -2119,6 +2119,41 @@ test "a record_dir that cannot be recorded to refuses every send, and writes not
     try testing.expectEqual(Reason.gate_refused, s.send(&clear_faults));
 }
 
+test "a link at the recording's name is not followed: the session records nothing and refuses every send (B31, sweep M3)" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    var outside = try TmpDir.create();
+    defer outside.cleanup();
+    const target = try writeFile(outside.path, "target", "");
+    defer testing.allocator.free(target);
+    // The name is guessable (the UTC second and the pid): a link at it for this second and the
+    // next two, so the open meets one whenever it runs within them.
+    var ts: std.c.timespec = undefined;
+    try testing.expectEqual(@as(c_int, 0), std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts));
+    const now: u64 = @intCast(ts.sec);
+    for (0..3) |i| {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const name = recording.Writer.fileName(&buf, rec.path, now + i, std.c.getpid()).?;
+        try testing.expectEqual(@as(c_int, 0), std.c.symlink(target, name));
+    }
+    const s = try openPty(&pty, &lock, rec.path);
+    defer s.close();
+    try testing.expect(s.rec == null);
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.not_recorded, s.send(&ident));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
+    // Nothing was written through the link.
+    const fd = std.c.open(target, .{ .ACCMODE = .RDONLY });
+    try testing.expect(fd >= 0);
+    defer _ = std.c.close(fd);
+    try testing.expectEqual(@as(isize, 0), std.c.read(fd, &buf, buf.len));
+}
+
 test "a recording that fails part-way refuses the sends after it, and writes nothing" {
     var pty = try Pty.open();
     defer pty.close();

@@ -183,6 +183,19 @@ public sealed class RefusalLatchTests : IDisposable
         Assert.Equal(new EdiabasAgent.Core.FrameRefusalDetails("send", "service", "010F", "83 12 F1 14 FF FF 98", Latched: true), f.Error.Details);
     }
 
+    /// ediabasd/src/latch.zig's "failure: a send libkline could not record is worded as the
+    /// cable layer's, not as a gate refusal (README D73)".
+    [Fact]
+    public void TheLatchedMessage_ForASendNotRecorded_SaysTheCableLayerRefusedIt()
+    {
+        var f = (Info() with { Reason = "not_recorded", Concept = null, Frame = "", FrameLength = 0 }).Failure();
+        Assert.Equal(
+            "The bridge stopped using the cable at 2026-11-30T21:05:09Z: the cable layer could not record a send, so it refused it (not_recorded) during NVE_65 FS_LESEN. " +
+            "Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.",
+            f.Error.Message);
+        Assert.Equal(new EdiabasAgent.Core.FrameRefusalDetails("send", "not_recorded", null, "", Latched: true), f.Error.Details);
+    }
+
     [Fact]
     public void TheLatchedMessage_LeavesOutWhatIsNotKnown()
     {

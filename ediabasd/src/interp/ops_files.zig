@@ -325,7 +325,7 @@ test "fopen: a cancel inside the open is handed on as Canceled: no SetError, the
     try r.t.setReg(reg.I0, 0x1234);
     m.trap_mask = bip_0006_mask;
     var vtable: std.Io.VTable = undefined;
-    r.files.io = @import("../testing/ecu.zig").cancelingIo(&vtable, .dir_open_file);
+    r.files.io = @import("../testing/ecu.zig").cancelingIo(&vtable, .file_stat);
     try testing.expectError(error.Canceled, r.step());
     try testing.expectEqual(0x1234, r.t.int(0));
     try testing.expectEqual(-1, m.trap_bit);

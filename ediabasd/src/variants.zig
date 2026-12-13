@@ -48,7 +48,7 @@ fn readAll(io: std.Io, arena: Allocator, path: []const u8) Allocator.Error!std.A
 pub fn store(io: std.Io, arena: Allocator, path: []const u8, group: []const u8, grp_sha256: []const u8, variant: []const u8, log: ?*std.Io.Writer) void {
     store_mutex.lockUncancelable(io);
     defer store_mutex.unlock(io);
-    const failed: ?state_files.Failure = storeOrFail(io, arena, path, group, grp_sha256, variant) catch |e| switch (e) {
+    const failed: ?state_files.Failure = storeOrFail(io, arena, path, group, grp_sha256, variant, log) catch |e| switch (e) {
         error.OutOfMemory => .{ .step = .write, .errno = .NOMEM },
     };
     const f = failed orelse return;
@@ -65,7 +65,7 @@ pub fn store(io: std.Io, arena: Allocator, path: []const u8, group: []const u8, 
 /// VariantCache's lock, for the process (store is a function, not an object).
 var store_mutex: std.Io.Mutex = .init;
 
-fn storeOrFail(io: std.Io, arena: Allocator, path: []const u8, group: []const u8, grp_sha256: []const u8, variant: []const u8) Allocator.Error!?state_files.Failure {
+fn storeOrFail(io: std.Io, arena: Allocator, path: []const u8, group: []const u8, grp_sha256: []const u8, variant: []const u8, log: ?*std.Io.Writer) Allocator.Error!?state_files.Failure {
     var all = try readAll(io, arena, path);
     const key = try std.ascii.allocUpperString(arena, group);
     const entry: Entry = .{ .sha256 = try std.ascii.allocLowerString(arena, grp_sha256), .variant = variant };
@@ -79,7 +79,7 @@ fn storeOrFail(io: std.Io, arena: Allocator, path: []const u8, group: []const u8
     var text: std.Io.Writer.Allocating = .init(arena);
     writeCache(&text.writer, all.items) catch return error.OutOfMemory;
     const temp = try arena.create(state_files.Temp);
-    temp.* = .{};
+    temp.* = .{ .log = log };
     if (temp.create(io, path, "variants", text.written())) |f| return f;
     defer temp.remove();
     const renamed = state_files.system_steps.rename(temp.tempZ(), temp.pathZ());

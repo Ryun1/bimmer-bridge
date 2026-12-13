@@ -814,7 +814,12 @@ test "Device.init is the only function in device.zig that takes an OpenDeviceFn,
     const holder_step = "switch (self.holders_fn(self.io, scratch.allocator(), p) catch return .{ .failed = .locked }) {";
     // The folder check, whole: its warning and its return go with it.
     const folder_step = "if (!self.latch.folderWritable()) {\n" ++
-        "            self.warn(\"ediabasd: the latch folder of {s} cannot be written; the cable is not opened\\n\", .{self.latch.path orelse \"(no latch path)\"});\n" ++
+        "            self.warn(\"ediabasd: the latch folder of {s} cannot be written; the cable is not opened\\n\", .{latch_path});\n" ++
+        "            return .{ .failed = .gate_refused };\n" ++
+        "        }";
+    // The gate check, whole: its warning and its return go with it.
+    const gate_step = "if (!self.gate.matches) {\n" ++
+        "            self.warn(\"ediabasd: the frame gate is not this engine's own ({s}); the cable is not opened\\n\", .{self.gate.problem orelse \"no reason given\"});\n" ++
         "            return .{ .failed = .gate_refused };\n" ++
         "        }";
     const M = struct { from: []const u8, to: []const u8, why: []const u8 };
@@ -825,7 +830,7 @@ test "Device.init is the only function in device.zig that takes an OpenDeviceFn,
         .{ .from = "fn findCable(", .to = "pub fn raw(o: *const fn () anyerror!*kl" ++ "ine.Session) void { _ = o; } fn findCable(", .why = "has a function other than Device.init that takes an OpenDeviceFn" },
         .{ .from = "    fn port(self: *Device", .to = "    pub fn swap(self: *Device, o: anytype) void { self.open_fn = o; }\n    fn port(self: *Device", .why = "sets open_fn outside Device.init" },
         .{ .from = holder_step, .to = "_ = self.open_fn; " ++ holder_step, .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
-        .{ .from = "if (!self.gate.matches) return .{ .failed = .gate_refused };", .to = "", .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
+        .{ .from = gate_step, .to = "", .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
         .{ .from = holder_step, .to = "switch (Holders.none) {", .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
         .{ .from = folder_step, .to = "", .why = "opens other than after the latch, the latch folder's writability, the gate, the port and the holder check, once" },
     }) |m| {
