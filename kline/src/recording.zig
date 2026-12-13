@@ -413,7 +413,7 @@ test "load refuses a FIFO without waiting for a writer, a folder, and a file ove
     // opens the FIFO for writing (which succeeds only while a reader waits) and closes it, which
     // ends the wait, and `waited` fails the test.
     const fifo = try std.fmt.bufPrintZ(&buf, "{s}/fifo.jsonl", .{tmp.path});
-    try std.testing.expectEqual(@as(c_int, 0), mkfifo(fifo, 0o600));
+    try std.testing.expectEqual(@as(c_int, 0), libc.mkfifo(fifo, 0o600));
     var w: FifoWatchdog = .{ .path = fifo };
     const thread = try std.Thread.spawn(.{}, FifoWatchdog.run, .{&w});
     const got = load(std.testing.allocator, fifo);
@@ -442,8 +442,6 @@ test "load refuses a FIFO without waiting for a writer, a folder, and a file ove
     _ = std.c.close(fd);
     try std.testing.expectError(error.TooLarge, load(std.testing.allocator, big));
 }
-
-extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
 
 /// Ends a reader's wait in a FIFO's open: after about a second, and every 20 ms after that until
 /// `done`, it opens the FIFO for writing without blocking (which succeeds only while a reader
