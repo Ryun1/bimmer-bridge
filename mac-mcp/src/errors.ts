@@ -8,6 +8,10 @@ export const MESSAGES = {
   engineRequestLost:
     "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
     "It was not sent again. Run bridge_health to see the engine and cable; ask again only if the result is still needed.",
+  /** engineRequestLost once this Mac latched for it: no "ask again"; the latched sentence follows. */
+  engineRequestLostLatched:
+    "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
+    "It was not sent again. Run bridge_health to see the engine and cable.",
   ediabasBusy:
     "Another EDIABAS request is still running; this one was not sent. Wait for the other call's answer, then ask again once if the result is still needed.",
 } as const;
@@ -63,6 +67,16 @@ export function enginePolicyMismatch(engine: string, engineSha256: string, macSh
   );
 }
 
+/** Native: the engine reports no policy hash (the Zig engine's built-in policy did not load), so the Mac cannot compare. Nothing is sent. */
+export function engineWithoutPolicy(engine: string, version: string): BridgeError {
+  return new BridgeError(
+    "policy_mismatch",
+    `The engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac ` +
+      "(an engine whose built-in policy did not load reports none). Nothing was sent. " +
+      "Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); do not retry.",
+  );
+}
+
 /**
  * Native: the engine's frame gate (libkline) is not built from this Mac's policy/telegrams.json,
  * or does not report its list (null), or the Mac could not read its own file (null). Nothing is sent.
@@ -81,7 +95,7 @@ export function gateMismatch(engineList: string | null, macList: string | null):
  */
 export function engineRequestLost(latchedHint?: string): BridgeError {
   if (latchedHint === undefined) return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
-  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLost.replace(/; ask again only if the result is still needed\.$/, ".")} ${latchedHint}`);
+  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLostLatched} ${latchedHint}`);
 }
 
 /**
@@ -104,6 +118,19 @@ export function sentRecordUnusable(why: string, stopped: string): BridgeError {
     "telegram_check_unavailable",
     `The engine did not say what it sent for this request (${why}), so this Mac could not check it; its result is not shown. ${stopped} ` +
       "Do not retry. Tell the user; only they can clear it. Do not run it yourself.",
+  );
+}
+
+/**
+ * sentRecordUnusable when this Mac's own latch for it threw: it may have failed before or after the
+ * latch was kept (MacLatch.set keeps it in memory before its last step), so the text claims neither.
+ */
+export function sentRecordUnusableUnlatched(why: string): BridgeError {
+  return new BridgeError(
+    "telegram_check_unavailable",
+    `The engine did not say what it sent for this request (${why}), so this Mac could not check it; its result is not shown. ` +
+      "This Mac failed part-way while recording its own latch, so the latch may or may not be set. Do not send anything more to the car and do not retry: " +
+      "tell the user, and send nothing until bridge_health shows a latch or the user has restarted Claude (Cmd+Q). Do not run anything yourself.",
   );
 }
 
@@ -520,6 +547,14 @@ export function describeAgentError(code: string, message: string | undefined, de
       const why = message?.trim() ? `the engine said: "${cleanText(message, 200)}"` : `the engine did not start this job and gave no reason.`;
       return `Not run: ${why} If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.`;
     }
+    case "internal_error":
+      // The engine failed inside a request (ediabasd/src/service/request.zig): one that runs a job
+      // may have sent it before the failure. A request that runs none keeps the generic text.
+      if (!run) return null;
+      return (
+        `The native engine (ediabasd) failed while handling this request, so the job may have run on the car.${engineSaidIt} ` +
+        "It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine and cable."
+      );
     case "bad_request": {
       const p = detailString(details, "parameter");
       return `The engine rejected the request as malformed${p ? ` (parameter ${cleanText(p, 60)})` : ""}.${engineSaidIt} Check the arguments.`;

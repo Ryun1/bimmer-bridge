@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BridgeError, engineAnswerUnreadable, engineError } from "../src/errors.js";
+import { BridgeError, MESSAGES, engineAnswerUnreadable, engineError, engineItemErrorText } from "../src/errors.js";
 import type { MacLatchEvent } from "../src/macLatch.js";
 import { CHILD_ENV_KEYS, NATIVE_REQUEST_TIMEOUT_MS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
 
@@ -197,6 +197,21 @@ describe("NativeClient", () => {
     )).toBe(true);
     // A single job's answer keeps "run the same call once more": nothing else ran with it.
     expect(engineError("variant_changed", err.message, err.details, true).message).toMatch(/This is not a refusal: run the same call once more\.$/);
+  });
+
+  it("an engine internal_error on a job request says the job may have run and is not repeated unless the user asks", async () => {
+    const said = "ediabasd failed while handling the request; see its stderr.";
+    const e = engineError("internal_error", said, null, true);
+    expect(e.code).toBe("internal_error");
+    expect(e.message).toBe(
+      "The native engine (ediabasd) failed while handling this request, so the job may have run on the car. " +
+        'The engine said: "ediabasd failed while handling the request; see its stderr.". ' +
+        "It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine and cable.",
+    );
+    // A jobs item reads the same.
+    expect(engineItemErrorText("internal_error", said, null)).toBe(e.message);
+    // A request that runs no job keeps the engine's own words.
+    expect(engineError("internal_error", said, null, false).message).toBe(`The native engine reported an error: internal_error — ${said}.`);
   });
 
   it("two calls at once reach the child one after the other", async () => {
@@ -653,6 +668,7 @@ describe("NativeClient onLatch (decision 2: what this Mac latches on)", () => {
       "The native engine (ediabasd) exited or stopped answering after this request reached it, so the job may have run on the car. " +
         `It was not sent again. Run bridge_health to see the engine and cable. ${HINT}`,
     );
+    expect(e.message).toBe(`${MESSAGES.engineRequestLostLatched} ${HINT}`);
   });
 
   it("the child exiting during a jobs batch latches request_lost", async () => {
@@ -703,6 +719,39 @@ describe("NativeClient onLatch (decision 2: what this Mac latches on)", () => {
     expect(events).toEqual([{ what: "mac", reason: "request_lost", ecu: "NVE_65", job: "IDENT" }]);
     expect((await lost).code).toBe("ediabas_request_lost");
     expect(events).toHaveLength(1);
+  });
+
+  it("close() before a queued request has started its child: no child is started and the request is refused (B13)", async () => {
+    const { client: c, children } = memoryClient({ requestTimeoutMs: 1_000 });
+    const pending = rejection(c.health());
+    c.close();
+    const e = await pending;
+    expect(e.code).toBe("engine_unavailable");
+    expect(e.message).toContain("the MCP server is shutting down");
+    expect(children).toHaveLength(0);
+  });
+
+  it("close() while a child is starting: it is killed once started, nothing is written, and the request is refused (B13)", async () => {
+    const m = memorySpawn();
+    let started!: () => void;
+    const gate = new Promise<void>((r) => (started = r));
+    const spawn: SpawnFn = (command, args, options) => {
+      const p = m.spawn(command, args, options);
+      const emit = p.emit.bind(p);
+      (p as unknown as { emit: (ev: string, ...a: unknown[]) => boolean }).emit = (ev, ...a) => (ev === "spawn" ? (void gate.then(() => emit(ev, ...a)), true) : emit(ev, ...a));
+      return p;
+    };
+    const c = new NativeClient({ binary: "/fake/ediabasd", spawn, log: () => {}, requestTimeoutMs: 1_000 });
+    clients.push(c);
+    const pending = rejection(c.health());
+    for (let i = 0; i < 50 && m.children.length !== 1; i++) await Promise.resolve();
+    expect(m.children).toHaveLength(1);
+    c.close();
+    started();
+    const e = await pending;
+    expect(e.code).toBe("engine_unavailable");
+    expect(m.children[0]!.proc.killed).toBe(true);
+    expect(m.children[0]!.written()).toEqual([]);
   });
 
   it("close() with no job in flight latches nothing: idle, after a job's answer, or during a describe", async () => {
@@ -823,7 +872,7 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
     expect(readLog().filter((x) => x.kind === "req")).toHaveLength(1);
   });
 
-  it("a check that throws still fails the request when latching throws too", async () => {
+  it("a check that throws still fails the request when latching throws too, and does not say the bridge stopped (B11)", async () => {
     const { c } = checking(
       [{ answer: { ok: false, error: { code: "ediabas_error", message: "failed" }, sent } }],
       () => {
@@ -833,11 +882,17 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
         onLatch: () => {
           throw new Error("synthetic latch fault");
         },
+        checkStopped: () => "Synthetic stopped sentence.",
       },
     );
     const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
     expect(e.code).toBe("telegram_check_unavailable");
-    expect(e.message).toContain("(the record cannot be read: the check failed: synthetic)");
+    expect(e.message).toBe(
+      "The engine did not say what it sent for this request (the record cannot be read: the check failed: synthetic), so this Mac could not check it; its result is not shown. " +
+        "This Mac failed part-way while recording its own latch, so the latch may or may not be set. Do not send anything more to the car and do not retry: " +
+        "tell the user, and send nothing until bridge_health shows a latch or the user has restarted Claude (Cmd+Q). Do not run anything yourself.",
+    );
+    expect(e.message).not.toContain("Synthetic stopped sentence.");
   });
 
   it("is not asked for a request that runs no job, nor for a job lost before it answered", async () => {

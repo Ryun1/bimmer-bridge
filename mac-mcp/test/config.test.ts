@@ -95,6 +95,53 @@ describe("loadConfig", () => {
   });
 });
 
+describe("a HOME that is empty or not absolute (B6)", () => {
+  const ALL = { EDIABAS_DATA_DIR: "/srv/bb/data", EDIABAS_AUDIT_LOG: "/srv/bb/audit.log", EDIABAS_HISTORY_FILE: "/srv/bb/last-reads.json", XDG_CONFIG_HOME: "/srv/bb/xdg" };
+  const fatal = (home: string) =>
+    `HOME ${home === "" ? "is empty" : `is "${home}"`}, not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ` +
+    "set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in config.local.json (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set.";
+
+  it.each([["rel"], [""]])("HOME %j with no path set: the server must not start, and the line names HOME and each setting, the engine's config included", (home) => {
+    const r = loadConfig({}, home);
+    expect(r.fatal).toBe(fatal(home));
+  });
+
+  it.each([["rel"], [""]])("HOME %j with every path set absolutely: it starts, with those paths", (home) => {
+    const r = loadConfig(ALL, home);
+    expect(r.fatal).toBeUndefined();
+    expect(r.config).toMatchObject({
+      dataDir: "/srv/bb/data",
+      auditLogPath: "/srv/bb/audit.log",
+      historyPath: "/srv/bb/last-reads.json",
+      capturesDir: "/srv/bb/data/captures",
+      ediabasdConfig: "/srv/bb/xdg/bimmer-bridge/config.json",
+    });
+  });
+
+  it("names only what is missing, and a ~/ setting, which HOME cannot expand", () => {
+    expect(loadConfig({ ...ALL, EDIABAS_AUDIT_LOG: "~/audit.log", EDIABAS_HISTORY_FILE: undefined }, "rel").fatal).toMatch(/: set EDIABAS_AUDIT_LOG and EDIABAS_HISTORY_FILE to absolute paths, /);
+    expect(loadConfig({ ...ALL, XDG_CONFIG_HOME: undefined }, "rel").fatal).toMatch(/: set ediabasdConfig in config\.local\.json \(or XDG_CONFIG_HOME\) to absolute paths, /);
+  });
+
+  it("a ~/ path in config.local.json is named too", () => {
+    const dir = mkdtempSync(join(tmpdir(), "config-home-"));
+    try {
+      const path = join(dir, "config.local.json");
+      writeFileSync(path, JSON.stringify({ capturesDir: "~/captures", ediabasdPath: "~/bin/ediabasd", ediabasdConfig: "~/e.json", vehicleOrder: { file: "~/fa.trc" } }));
+      expect(loadConfig(ALL, "", path).fatal).toMatch(
+        /: set capturesDir in config\.local\.json, ediabasdPath in config\.local\.json, ediabasdConfig in config\.local\.json and vehicleOrder\.file in config\.local\.json to absolute paths, /,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an absolute HOME is never fatal, nor are XDG folders that are absolute on the xdg style", () => {
+    expect(loadConfig({}, "/Users/test").fatal).toBeUndefined();
+    expect(loadConfig({ XDG_STATE_HOME: "/xs", XDG_DATA_HOME: "/xd", XDG_CONFIG_HOME: "/xc", EDIABAS_HISTORY_FILE: "/xd/h.json" }, "rel", undefined, "xdg").fatal).toBeUndefined();
+  });
+});
+
 describe("a setting left over from the VM backend", () => {
   let dir: string;
   beforeEach(() => {

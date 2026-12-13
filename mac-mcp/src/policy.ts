@@ -7,8 +7,8 @@ import { CP1252_HIGH } from "./formatCommon.js";
 
 /**
  * The EDIABAS job policy (policy/policy.json), evaluated exactly as docs/api.md "Job policy"
- * steps 1–7. The Mac runs it before any request leaves, so a refused job never reaches the VM.
- * The description screen is the agent's job; the Mac only reports `screen: true` (it still
+ * steps 1–7. The Mac runs it before any request leaves, so a refused job never reaches the engine.
+ * The description screen is the engine's job; the Mac only reports `screen: true` (it still
  * validates `descriptionScreen`, so both sides accept the same files).
  */
 
@@ -338,7 +338,7 @@ export function checkShape(policy: Policy, ecu: string, job?: string): string | 
 export function policyUnavailable(reason: string): BridgeError {
   return new BridgeError(
     "policy_unavailable",
-    `The job policy file could not be loaded on this Mac (${cleanText(reason, 200)}), so every EDIABAS tool refuses and nothing was sent to the VM. ` +
+    `The job policy file could not be loaded on this Mac (${cleanText(reason, 200)}), so every EDIABAS tool refuses and nothing was sent. ` +
       "The user needs to restore a valid policy/policy.json in the bimmer-bridge repo and restart the MCP server (restart Claude).",
   );
 }
@@ -365,7 +365,7 @@ export function jobNotAllowed(ecu: string, job: string, rule: string, reason?: s
   const e = new BridgeError(
     "job_not_allowed",
     `Refused by the job policy: ${cleanText(ecu, 80) || "(empty)"} ${cleanText(job, 80) || "(empty)"} (rule ${cleanText(rule, 80)}: ${reason ? cleanText(reason, 300) : ruleMeaning(rule)}). ` +
-      "Nothing was sent to the VM. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.",
+      "Nothing was sent. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.",
   );
   e.rule = rule;
   return e;

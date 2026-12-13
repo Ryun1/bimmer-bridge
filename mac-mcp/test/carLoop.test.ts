@@ -56,6 +56,13 @@ describe("createCarLoop", () => {
     expect(r.events.filter((e) => e.startsWith("send"))).toEqual([]);
   });
 
+  it("counts the engine's break and ENDE graces against the car-session limit: 20 s left does not send a 10 s job", async () => {
+    const r = rig({ sessionAgoMs: 9 * 60_000 + 40_000 });
+    const out = await r.loop.send({ ecu: "M1", job: "FS_LESEN" });
+    expect(out).toMatchObject({ stop: { reason: "car session at 10 min", final: false, label: "car session limit" } });
+    expect(r.events.filter((e) => e.startsWith("send"))).toEqual([]);
+  });
+
   it("runs the pre-flight before every send, and a would-latch job is not sent", async () => {
     const r = rig();
     await r.loop.send({ ecu: "M1", job: "FS_LESEN" });
