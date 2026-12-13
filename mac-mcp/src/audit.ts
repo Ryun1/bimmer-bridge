@@ -14,6 +14,10 @@ export interface AuditEntry {
   rule?: string | undefined;
   /** The approvals watch flagged a change in this call. */
   approvalsChanged?: boolean | undefined;
+  /** Car tools: how many frames the engine reported sent in every record this Mac's second check judged in this call. */
+  frames?: number | undefined;
+  /** The first 12 hex digits of SHA-256 over those frames' bytes, concatenated in order; absent with no frame. */
+  framesSha?: string | undefined;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -32,13 +36,17 @@ function value(s: string): string {
 
 /**
  * One tab-separated line: UTC time, tool, outcome, duration in ms; then, when present,
- * `ecu=`, `job=`, `rule=` and `approvals_changed=1` fields.
+ * `ecu=`, `job=`, `rule=`, `frames=`, `framesSha=` and `approvals_changed=1` fields. A reader
+ * takes the four leading fields by position and the rest by name, so a line from before a field
+ * was added still reads.
  */
 export function formatAuditLine(e: AuditEntry): string {
   const fields = [e.time.toISOString(), field(e.tool), field(e.outcome), String(Math.round(e.durationMs))];
   if (e.ecu !== undefined) fields.push(`ecu=${value(e.ecu)}`);
   if (e.job !== undefined) fields.push(`job=${value(e.job)}`);
   if (e.rule !== undefined) fields.push(`rule=${value(e.rule)}`);
+  if (e.frames !== undefined) fields.push(`frames=${Math.round(e.frames)}`);
+  if (e.framesSha !== undefined) fields.push(`framesSha=${value(e.framesSha)}`);
   if (e.approvalsChanged) fields.push("approvals_changed=1");
   return fields.join("\t") + "\n";
 }

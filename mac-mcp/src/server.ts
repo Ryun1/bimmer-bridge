@@ -1,5 +1,7 @@
 // A cut copy of part of this file is vm-watch/src/server.ts (docs/development.md): a change to the shared part is made in both.
 import { lowVoltageWarning } from "./batteryGuard.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, type Hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -38,7 +40,7 @@ import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, nativeHealthStamp, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig, type StampHealth } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
-import { judgeSent, type SentFinding } from "./sentCheck.js";
+import { judgeSent, sentFrames, type SentFinding } from "./sentCheck.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
@@ -352,6 +354,22 @@ function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
   }
 }
 
+/** One tool call's tally of the frames the second check was shown (the audit line's frames= and framesSha=). */
+interface FrameTally {
+  records: number;
+  frames: number;
+  hash: Hash;
+}
+
+/** The tally of the tool call whose request is being answered: run() opens one per call, sentChecker adds to it. */
+const callFrames = new AsyncLocalStorage<FrameTally>();
+
+/** The audit line's frames= and framesSha= for a tally; nothing when no record was judged. */
+function frameFields(t: FrameTally): { frames?: number; framesSha?: string } {
+  if (t.records === 0) return {};
+  return t.frames === 0 ? { frames: 0 } : { frames: t.frames, framesSha: t.hash.digest("hex").slice(0, 12) };
+}
+
 /**
  * The job engine's checkSent (C5): the Mac's own rule judges what the engine says it sent, for
  * every job or jobs answer, ok or not. A finding latches (S2) before it is returned, so nothing
@@ -359,6 +377,14 @@ function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
  */
 function sentChecker(rule: TelegramRule, macLatch: MacLatch, unlatch: string): NonNullable<NativeClientOptions["checkSent"]> {
   return (a) => {
+    // Counted whatever the verdict: a refused frame was sent too.
+    const tally = callFrames.getStore();
+    const frames = tally === undefined ? null : sentFrames(a.sent);
+    if (tally !== undefined && frames !== null) {
+      tally.records++;
+      tally.frames += frames.length;
+      for (const b of frames) tally.hash.update(b);
+    }
     const f = judgeSent(rule, a.sent);
     if (f === null) return null;
     if (f.kind === "refused") {
@@ -566,6 +592,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const ctx: CallContext = { notice: null, signal };
     // This call holds its tool's place until it ends; a second one is refused (toolBusy).
     const mine = ONE_CALL_TOOLS.has(tool) && !running.has(tool);
+    const tally: FrameTally = { records: 0, frames: 0, hash: createHash("sha256") };
     // The car-session line is added after the cut, so it is always the last line. The approvals
     // notice goes first, except on an error: the model keys on an error's leading [code], so there
     // the notice follows the error text.
@@ -579,7 +606,7 @@ export function buildServer(parts: ServerParts): McpServer {
     try {
       if (ONE_CALL_TOOLS.has(tool) && !mine) throw toolBusy(tool);
       if (mine) running.add(tool);
-      const out = await body(ctx);
+      const out = await callFrames.run(tally, () => body(ctx));
       outcome = ctx.outcome ?? "ok";
       if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       if (typeof out === "string") {
@@ -603,7 +630,7 @@ export function buildServer(parts: ServerParts): McpServer {
       if (mine) running.delete(tool);
     }
     try {
-      await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, approvalsChanged: ctx.notice !== null && ctx.notice !== REPLAY_NOTICE });
+      await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, ...frameFields(tally), approvalsChanged: ctx.notice !== null && ctx.notice !== REPLAY_NOTICE });
     } catch (e) {
       parts.log(`warning: audit failed: ${e instanceof Error ? e.message : String(e)}`);
     }

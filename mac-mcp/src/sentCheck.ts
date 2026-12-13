@@ -77,3 +77,19 @@ export function judgeSent(rule: TelegramRule, sent: unknown): SentFinding | null
   }
   return null;
 }
+
+/**
+ * The bytes of every frame a record lists, in order, for the audit line's count and hash; null
+ * when the record cannot be read (judgeSent then reports it). Nothing here is written anywhere.
+ */
+export function sentFrames(sent: unknown): Uint8Array[] | null {
+  const parsed = SentLogSchema.safeParse(sent);
+  if (!parsed.success) return null;
+  const frames: Uint8Array[] = [];
+  for (const f of parsed.data.frames) {
+    const bytes = parseHex(f.hex);
+    if (bytes === null) return null;
+    frames.push(bytes);
+  }
+  return frames;
+}

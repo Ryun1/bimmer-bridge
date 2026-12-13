@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -537,7 +538,7 @@ describe("ediabas_vehicle_status", () => {
       { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
     ]);
     expect(JSON.parse(sent[1]!.body).items).toEqual([{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }]);
-    expect((await auditLines())[0]).toMatch(/\tediabas_vehicle_status\tok\t\d+\tecu=UTILITY,UTILITY,NVE_65,TMODE,TMODE\tjob=STATUS_ZUENDUNG,STATUS_UBATT,STATUS_BORDNETZSPANNUNG,LESE_SPANNUNG_KL30,LESE_SPANNUNG_KL15$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_vehicle_status\tok\t\d+\tecu=UTILITY,UTILITY,NVE_65,TMODE,TMODE\tjob=STATUS_ZUENDUNG,STATUS_UBATT,STATUS_BORDNETZSPANNUNG,LESE_SPANNUNG_KL30,LESE_SPANNUNG_KL15\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("without voltage sources sends the four fixed readings and says none are configured", async () => {
@@ -636,7 +637,7 @@ describe("approval changes", () => {
     expect(second.text).toContain("D_MOTOR:IDENT@7b69322a754f");
     const lines = await auditLines();
     expect(lines[0]).not.toContain("approvals_changed");
-    expect(lines[1]).toMatch(/\tediabas_job\tok\t\d+\tecu=NVE_65\tjob=IDENT\tapprovals_changed=1$/);
+    expect(lines[1]).toMatch(/\tediabas_job\tok\t\d+\tecu=NVE_65\tjob=IDENT\tframes=\d+(\tframesSha=[0-9a-f]{12})?\tapprovals_changed=1$/);
     const third = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(third.text).not.toContain("[approvals changed]");
   });
@@ -689,7 +690,7 @@ describe("ediabas_job", () => {
     expect(r.text).toContain("NVE_65 IDENT: job status OKAY, variant NVE_65, 300 ms, 1 result set");
     expect(r.text).toContain("  KM_STAND=100,000 mi (160,935 km)");
     expect(JSON.parse(toolRequests()[0]!.body)).toEqual({ ecu: "nve_65", job: "ident", results: "ID_BMW_NR" });
-    expect((await auditLines())[0]).toMatch(/\tediabas_job\tok\t\d+\tecu=nve_65\tjob=ident$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_job\tok\t\d+\tecu=nve_65\tjob=ident\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("returns the agent's JSON with raw: true", async () => {
@@ -1220,7 +1221,7 @@ describe("ediabas_jobs", () => {
     expect(r.text).toMatch(/^3 of 3 ran\.\n\nNVE_65 IDENT: job status OKAY/);
     expect(r.text.indexOf("D_MOTOR FS_LESEN:")).toBeGreaterThan(r.text.indexOf("NVE_65 IDENT:"));
     expect(r.text.indexOf("NVE_65 STATUS_X:")).toBeGreaterThan(r.text.indexOf("D_MOTOR FS_LESEN:"));
-    expect((await auditLines())[0]).toMatch(/\tediabas_jobs\tok\t\d+\tecu=NVE_65,D_MOTOR,NVE_65\tjob=IDENT,FS_LESEN,STATUS_X$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_jobs\tok\t\d+\tecu=NVE_65,D_MOTOR,NVE_65\tjob=IDENT,FS_LESEN,STATUS_X\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("shows a failed item as its [code] line and counts what ran", async () => {
@@ -1384,7 +1385,7 @@ describe("ediabas_read_faults", () => {
     expect(r.text).toContain('present/stored: "Fault currently present" (F_VORHANDEN 0x01, the module\'s words, not translated) | symptom: "Signal too low" (F_SYMPTOM 0x02) | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)');
     expect(r.text).toContain("conditions: Engine speed = 820 1/min; Coolant temperature = 90 degC");
     expect(r.text).toContain("\n\nD_MOTOR\n  Fault memory: 2 entries");
-    expect((await auditLines())[0]).toMatch(/\tediabas_read_faults\tok\t\d+\tecu=NVE_65,D_MOTOR\tjob=FS_LESEN$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_read_faults\tok\t\d+\tecu=NVE_65,D_MOTOR\tjob=FS_LESEN\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("chunks 20 ECUs with info memory into two requests of 20 items", async () => {
@@ -1841,7 +1842,7 @@ describe("ediabas_watch", () => {
     const snap = JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { sets: unknown[] }> };
     expect(snap.reads["NVE_65:STATUS_TASTE"]!.sets).toEqual([{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }]);
     expect(spawned.length).toBeGreaterThan(0);
-    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE$/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("stops at the first error midway: what it had, the [code], and no further send", async () => {
@@ -2051,7 +2052,7 @@ describe("ediabas_sweep", () => {
     const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { sessions: string[]; stopped: { final: boolean } };
     expect(state.sessions).toEqual(["2026-12-02T10:00:00Z"]);
     expect(state.stopped.final).toBe(true);
-    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tok\t\d+\tjob=\(sweep\)$/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tok\t\d+\tjob=\(sweep\)\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("after a final stop on job_timeout, a plain call is refused (nothing sent); restart: true starts a new sweep", async () => {
@@ -2792,7 +2793,7 @@ describe("ediabas_census", () => {
     expect(Object.keys(rec).sort()).toEqual(["CAS", "CDC_E65", "HKL_65_2"]);
     expect(rec.HKL_65_2!.fields).toEqual({ ID_BMW_NR: "7188110", ID_HW_NR: "02" });
     expect(second.text).toContain(`Stored: ${join(dataDir(), "census", files[0]!)}`);
-    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tok\t\d+\tjob=\(census\)$/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tok\t\d+\tjob=\(census\)\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("refuses a second call while one is still running (nothing sent), and runs again once it has finished", async () => {
@@ -3321,3 +3322,34 @@ describe("the audit outcome of a call that ended in a final-class error part-way
 });
 
 const ecuOfBody = (q: { body: unknown }) => String((q.body as { ecu?: unknown }).ecu ?? "");
+
+describe("the audit line counts and hashes the frames the engine reported sent (B17)", () => {
+  const TWO = { live: true, complete: true, frames: [{ concept: 0x010f, hex: "82 12 F1 1A 80", status: "sent" }, { concept: 0x010f, hex: "82 12 F1 1A 81", status: "sent" }] };
+  /** The first 12 hex of SHA-256 over the frames' bytes, concatenated in order. */
+  const shaOf = (hex: string[]) => createHash("sha256").update(Buffer.from(hex.join(" ").split(" ").map((b) => parseInt(b, 16)))).digest("hex").slice(0, 12);
+
+  it("one ediabas_job whose record lists two frames writes frames=2 and their hash; no frame bytes", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent: TWO }));
+    const { call, auditLines } = await connect();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const line = (await auditLines()).at(-1)!;
+    expect(line).toMatch(new RegExp(`\\tediabas_job\\tok\\t\\d+\\tecu=NVE_65\\tjob=IDENT\\tframes=2\\tframesSha=${shaOf(["82 12 F1 1A 80", "82 12 F1 1A 81"])}$`));
+    expect(line).not.toMatch(/82 12|8212/i);
+  });
+
+  it("a request that wrote no frame writes frames=0 and no hash; a tool that sends no job writes neither", async () => {
+    const { call, auditLines } = await connect();
+    await call("ediabas_job", { ecu: "UTILITY", job: "STATUS_ZUENDUNG" });
+    expect((await auditLines()).at(-1)).toMatch(/\tjob=STATUS_ZUENDUNG\tframes=0$/);
+    await call("ediabas_list_ecus");
+    expect((await auditLines()).at(-1)).not.toContain("frames=");
+  });
+
+  it("a refused frame is counted too: the call fails and its record is in the line", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent: { live: true, complete: true, frames: [{ concept: 0x010f, hex: "82 12 F1 14 FF FF", status: "sent" }] } }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.text).toMatch(/^\[telegram_not_allowed\]/);
+    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\tediabas_job\\ttelegram_not_allowed\\t\\d+\\tecu=NVE_65\\tjob=IDENT\\tframes=1\\tframesSha=${shaOf(["82 12 F1 14 FF FF"])}$`));
+  });
+});
