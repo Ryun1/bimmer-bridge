@@ -240,6 +240,14 @@ function describeEngineError(code: string, message: string | undefined, details:
       if (detailsObject(details)?.latched === true) {
         return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`;
       }
+      // libkline could not log or record a send, so it did not write it: a refusal of its own, latched as the gate's (macLatch.ts refusedCause).
+      if (detailString(details, "what") === "send" && detailString(details, "reason") === "not_recorded") {
+        return (
+          "The cable layer could not record a send, so it refused it (not_recorded). Nothing more was sent, and the bridge has stopped: " +
+          'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+          "Do not retry, and do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself."
+        );
+      }
       return (
         "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
         'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +

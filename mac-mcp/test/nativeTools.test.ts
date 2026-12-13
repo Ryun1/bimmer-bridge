@@ -764,6 +764,15 @@ describe("what the model is told on native", () => {
     expect(await jobError("frame_refused", "frame gate refused a send (service)", older)).toBe(`[frame_refused] ${REFUSED}`);
   });
 
+  it("a not_recorded refusal that did not latch before says the cable layer could not record a send, not that the gate refused a telegram (M6)", async () => {
+    const details = { what: "send", reason: "not_recorded", concept: "6", frame: "83 57 F1 1A 80", latched: false };
+    expect(await jobError("frame_refused", "frame gate refused a send (not_recorded)", details)).toBe(
+      "[frame_refused] The cable layer could not record a send, so it refused it (not_recorded). Nothing more was sent, and the bridge has stopped: " +
+        'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+        "Do not retry, and do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself.",
+    );
+  });
+
   it("a latched frame_refused says not to retry", async () => {
     const said =
       'The bridge stopped using the cable at 2026-12-01T10:00:00Z: the frame gate refused a send during NVE_65 STATUS_X. Every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
