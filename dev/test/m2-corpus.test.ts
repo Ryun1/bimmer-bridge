@@ -2,7 +2,7 @@
 // with one recording per run. Synthetic recordings in libkline's format (kline/src/recording.zig),
 // with the telegrams dev/golden/link-cases.json already uses; no car data.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -223,5 +223,22 @@ describe("build", () => {
     expect(err[0]).toMatch(/jobs-x\.json.*: the build is incomplete: no job list was written; 0 session files left$/);
     expect(readdirSync(locked)).toEqual(["sessions"]);
     expect(readdirSync(join(locked, "sessions"))).toEqual([]);
+  });
+
+  // m3-results section 37, task 11: a failed build left the OUT/sessions folder it made, empty.
+  it("a failed build removes the sessions folder it made (one that was there stays: the test above)", () => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    writeFileSync(join(recordings, "a.jsonl"), file([...s1, ...s2]));
+    const jobs = join(dir, "jobs.json");
+    writeFileSync(jobs, JSON.stringify([{ ecu: "NVE_65", job: "IDENT" }]));
+    // The job list's name is a link to nothing: not "exists" to the check, and its write fails
+    // after the session files are written.
+    const out = join(dir, "out");
+    mkdirSync(out);
+    symlinkSync(join(dir, "nowhere", "x"), join(out, "jobs-x.json"));
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--repeat", "2", "--out", out])).toBe(1);
+    expect(err[0]).toMatch(/: the build is incomplete: no job list was written; 0 session files left$/);
+    expect(readdirSync(out)).toEqual(["jobs-x.json"]);
   });
 });

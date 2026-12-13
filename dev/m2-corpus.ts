@@ -20,11 +20,12 @@
  * on a *.jsonl that is not a regular file, as a folder or a FIFO: telegrams-lib.ts readRegularFile).
  * The job list is written last: a folder with OUT/jobs-<trip>.json holds the trip's whole build.
  * If a write fails (OUT is a file, no permission, a full disk), it says so in one line, writes no
- * job list, removes the session files it wrote (and names any it could not) and exits 1.
+ * job list, removes the session files it wrote (and names any it could not) and the folders it
+ * made, if empty, and exits 1.
  * The outputs stay outside the repo: a C_FA_LESEN reply holds the VIN.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { NotARegularFile, readRegularFile, recordingLines, splitSessions } from "./telegrams-lib.ts";
 
 const USAGE = "usage: m2-corpus.ts build --trip NAME --recordings DIR --jobs FILE.json [--repeat N] --out DIR";
@@ -106,8 +107,11 @@ function build({ trip, recordings, jobs: jobsPath, repeat, out }: BuildArgs): nu
     }
   }
   const written: string[] = [];
+  // The first folder this build made (mkdirSync's answer), if any: a failed build removes the
+  // folders it made, from OUT/sessions up to that one, when they are empty.
+  let made: string | undefined;
   try {
-    mkdirSync(sessionsDir, { recursive: true });
+    made = mkdirSync(sessionsDir, { recursive: true });
     for (const r of runs) {
       try {
         writeFileSync(sessionPath(r), r.lines.join("\n") + "\n", { flag: "wx" });
@@ -131,6 +135,17 @@ function build({ trip, recordings, jobs: jobsPath, repeat, out }: BuildArgs): nu
         return true;
       }
     });
+    if (made !== undefined) {
+      const top = resolve(made);
+      for (let d = resolve(sessionsDir); ; d = dirname(d)) {
+        try {
+          rmdirSync(d);
+        } catch {
+          break; // not empty (a file left), or gone: what is above it stays
+        }
+        if (d === top || dirname(d) === d) break;
+      }
+    }
     const message = e instanceof Error ? e.message : String(e);
     console.error(`m2-corpus: ${trip}: ${message}: the build is incomplete: no job list was written; ${left.length} session files left${left.length > 0 ? `: ${left.join(", ")}` : ""}`);
     return 1;

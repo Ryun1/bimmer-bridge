@@ -409,7 +409,8 @@ sessions and jobs are the same number, and never overwrites: an output that exis
 cannot read writes nothing and exits 1 (2 on a usage error, or on a `.jsonl` that is not a regular
 file: a folder, FIFO, socket or device, named on stderr). The job list is written last, so a
 folder that holds it holds the whole build; if a write fails, it says so in one line, writes no
-job list, removes the session files it wrote (naming any it could not) and exits 1. Trip D's
+job list, removes the session files it wrote (naming any it could not) and the folders it made
+(when empty), and exits 1. Trip D's
 `first` and `second` each ran `session-b.json`'s one job; `session-b.json` ran twice on trip B
 (`--repeat 2`).
 
