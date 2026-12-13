@@ -20,7 +20,7 @@ not in these references. Evals 02, 05, 07 and 08 passed with the skills against 
 (2026-11-21). [PLAN.md](../docs/history/PLAN.md) also asks that each fails or does worse without the skills; for 07 and 08
 that was not shown, so their acceptance is not met. 01, 03 and 06 wait for fixtures recorded at
 the car; 04's fixture can be recorded at the desk
-([dev/fixtures/README.md](../dev/fixtures/README.md)). Installing them for Claude Code and
+(`dev/fixtures/README.md` (removed after release 0.15.0)). Installing them for Claude Code and
 the desktop app: [install.md step 5](../docs/install.md#5-install-the-skills).
 [bmw-e61-skill-addition.md](bmw-e61-skill-addition.md) is optional: an example
 section to paste into a car-specific skill of your own (it was written for a `bmw-e61` skill),

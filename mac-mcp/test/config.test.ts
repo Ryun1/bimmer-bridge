@@ -737,9 +737,9 @@ describe("path style", () => {
   });
   it("every caller that loads the real environment passes hostPathStyle()", () => {
     // A new caller that forgot the style would get macOS paths on Linux without anyone noticing.
-    // car-compare.ts, describe-diff.ts and record-server.ts loaded the config only for the VM
-    // backend's client (removed after 0.15.0): they load none now, and are checked to stay so.
-    const callers = ["../src/index.ts", "../../dev/preflight-check.ts", "../../dev/car-compare.ts", "../../dev/describe-diff.ts", "../../dev/record-server.ts"];
+    // car-compare.ts loaded the config only for the VM backend's client (removed after 0.15.0):
+    // it loads none now, and is checked to stay so.
+    const callers = ["../src/index.ts", "../../dev/preflight-check.ts", "../../dev/car-compare.ts"];
     const lines = callers.flatMap((rel) =>
       readFileSync(new URL(rel, import.meta.url), "utf8")
         .split("\n")

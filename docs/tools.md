@@ -381,5 +381,5 @@ The production server never records. The dev entry point `dev/record-server.ts` 
 instead of the server for a recording session, with `EDIABAS_RECORD_DIR` set) writes every agent
 exchange (method, path, query, request body, status, response body or image bytes; never the
 token or request headers, and not `/hello`) to that folder; see
-[development.md](development.md#recording-and-scrubbing). `dev/replay-agent.ts` serves a
+development.md's "Recording and scrubbing" (removed after release 0.15.0). `dev/replay-agent.ts` serves a
 scrubbed copy of such a folder.

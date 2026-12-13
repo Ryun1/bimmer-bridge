@@ -19,7 +19,22 @@ export const REMOVED_PATHS: string[] = [
   "mac-mcp/test/fixtures.ts",
   "mac-mcp/test/stubAgent.ts",
   "mac-mcp/test/vmTools.test.ts",
-  "dev/test/mcp-session.test.ts",
+  // Task 5: the dev tools that served only the VM path. (Task 4 listed dev/test/mcp-session.test.ts,
+  // the replay agent's session; task 5 writes a new one on the replay engine under that name.)
+  "dev/fixtures/",
+  "dev/replay-agent.ts",
+  "dev/recorder.ts",
+  "dev/record-server.ts",
+  "dev/scrub-fixtures.ts",
+  "dev/test/replay.test.ts",
+  "dev/test/scrub.test.ts",
+  "dev/test/record-server.test.ts",
+  "dev/test/fixtures-clean.test.ts",
+  "dev/test/synthetic.ts",
+  "dev/describe-diff.ts",
+  "dev/describe-diff-lib.ts",
+  "dev/test/describe-diff.test.ts",
+  "dev/coverage-vm/",
 ];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
@@ -32,6 +47,8 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   // The agent's policy mismatch; the engine's (enginePolicyMismatch, code policy_mismatch) stays.
   { word: "policyMismatch", why: "the agent's policy mismatch (task 4)", under: ["mac-mcp/src/"] },
   ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
+  // Task 5.
+  { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
 ];
 // History and plans keep their wording; so does the changelog a skill carries.
 const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];

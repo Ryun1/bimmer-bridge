@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Car comparison (M2, trip E): run a job list through the VM agent, then (with the cable moved
- * from UTM to the Mac) through ediabasd, and compare the two runs. The VM side (--side vm) was
- * removed with the VM backend after 0.15.0: release v0.15.0 has it; its runs still compare.
+ * Car comparison (M2, trip E): run a job list through ediabasd, and compare two runs. The VM
+ * side (--side vm) was removed with the VM backend after 0.15.0 (release v0.15.0 has it); the VM
+ * runs it made still compare.
  *
  * `run` TALKS TO THE CAR. Run it only at the car, with Ryan there and his go for that session
  * (M2 plan, tasks 8 and 9), a charger on and the ignition-on time watched. Each job is sent
  * once, on its own, so one failure never hides the rest; nothing is ever resent. A refused
- * telegram (or an agent check that cannot run) stops the run at once, exit 3. Leave the 24
+ * telegram stops the run at once, exit 3. Leave the 24
  * gate-refused reads (m1-results section 2) out of every native job list.
  *
  *   (cd mac-mcp && npm run build)
@@ -58,9 +58,10 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-// Types from mac-mcp's sources; the code itself from its build (mac-mcp/dist), as describe-diff.ts does.
+// Types from mac-mcp's sources; the code itself from its build (mac-mcp/dist).
 import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
 import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
+import { LAST_VM_RELEASE } from "../mac-mcp/src/removed.ts";
 import { outProblem } from "./out-path.ts";
 import { checkExpected, compareRuns, nativeRunSide, oneEngineProcess, readJobList, runJobs, type RunLine, type RunSide } from "./car-compare-lib.ts";
 import { entryMode, startScript } from "./entry-mode.ts";
@@ -101,7 +102,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
     };
     if (k === "--side") {
       const s = v();
-      if (s === "vm") throw new Error("--side vm was removed with the VM backend after 0.15.0 (release v0.15.0 has it); --side is native");
+      if (s === "vm") throw new Error(`--side vm was removed with the VM backend after ${LAST_VM_RELEASE} (release v${LAST_VM_RELEASE} has it); --side is native`);
       if (s !== "native") throw new Error("--side is native");
       a.side = s;
     } else if (k === "--jobs") a.jobs = v();

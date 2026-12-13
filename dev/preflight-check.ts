@@ -148,16 +148,16 @@ async function check(mode: "regression" | "warm", config: Config, backend: Await
     return 2;
   }
   const dataDir = config.dataDir;
-  const snapshots = dataDir === undefined ? undefined : new SnapshotStore(join(dataDir, "sessions"), Date.now, log);
+  const snapshots = new SnapshotStore(join(dataDir, "sessions"), Date.now, log);
   // The pre-flight mode and exceptions of config.local.json are ignored: stricter than the server.
   const { preflight } = createPreflight({ client, snapshots, rule, dataDir, health, log });
 
   let jobs: string[];
   let auditOnly: string[] = [];
   if (mode === "regression") {
-    const sessionDir = dataDir === undefined ? null : join(dataDir, "sessions");
-    const sessions = sessionDir === null ? [] : readdirSync(sessionDir).filter((n) => n.endsWith(".json")).map((n) => readJson(join(sessionDir, n)) as { reads?: Record<string, SeenRead> } | null).filter((s) => s !== null);
-    const last = config.historyPath === undefined ? null : readJson(config.historyPath);
+    const sessionDir = join(dataDir, "sessions");
+    const sessions = readdirSync(sessionDir).filter((n) => n.endsWith(".json")).map((n) => readJson(join(sessionDir, n)) as { reads?: Record<string, SeenRead> } | null).filter((s) => s !== null);
+    const last = readJson(config.historyPath);
     let audit: string[] = [];
     try {
       audit = readFileSync(config.auditLogPath, "utf8").split("\n");

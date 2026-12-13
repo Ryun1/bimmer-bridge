@@ -165,7 +165,7 @@ refusal, `rule=…`. A write failure is reported on stderr and does not fail the
 ## Recording
 
 This server never records. For fixtures, the dev entry point `dev/record-server.ts` runs this
-same server with a recording `fetch` (how: [development.md](../docs/development.md#recording-and-scrubbing)):
+same server with a recording `fetch` (how: development.md's "Recording and scrubbing" (removed after release 0.15.0)):
 with `EDIABAS_RECORD_DIR` set, every agent exchange except the `/hello` probe is written to
 that folder as one JSON file named
 `<UTC time>-<sequence>-<METHOD>-<path>[-<ECU>-<JOB>].json`, e.g.
