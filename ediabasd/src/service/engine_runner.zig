@@ -586,8 +586,15 @@ pub const EngineRunner = struct {
         return try a.dupe(u8, &hex);
     }
 
+    /// The variant `ecu` was screened on in this request, by its name in any case. A name longer
+    /// than the key buffer is never stored (sweep M21): the buffer holds the longest name the
+    /// SGBD lookup takes, which no name the built-in policy lets through exceeds (a test holds
+    /// the policy to it).
     fn screenedFor(self: *EngineRunner, ecu: []const u8) ?[]const u8 {
-        var key_buf: [64]u8 = undefined;
+        var key_buf: [ecu_folder.max_name_len]u8 = undefined;
+        // The SGBD lookup refuses a name one byte longer than the buffer: if its cap and the
+        // buffer ever disagree, this fails to compile.
+        comptime std.debug.assert(!ecu_folder.plainName("A" ** (key_buf.len + 1)));
         if (ecu.len > key_buf.len) return null;
         return self.screened.get(std.ascii.upperString(&key_buf, ecu));
     }
@@ -1493,6 +1500,24 @@ test "a line the declared concept does not use (the sweep's K1) fails the job wi
     _ = t.rr().end();
 }
 
+test "the screened-variant lookup holds the longest ECU name the built-in policy and the SGBD lookup let through (sweep M21)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The built-in policy's namePattern lets max_name_len characters through, not one more.
+    const p = try policy.embedded(a);
+    const longest = try a.alloc(u8, ecu_folder.max_name_len + 1);
+    @memset(longest, 'e');
+    try testing.expect(p.name_pattern.?.matches(longest[0..ecu_folder.max_name_len]));
+    try testing.expect(!p.name_pattern.?.matches(longest));
+    // Such a name, stored in lower case, is found in any case.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try t.r.putScreened(longest[0..ecu_folder.max_name_len], "V");
+    const upper = try std.ascii.allocUpperString(a, longest[0..ecu_folder.max_name_len]);
+    try testing.expectEqualStrings("V", t.r.screenedFor(upper).?);
+}
+
 test "a refusal with no detail latches an unknown send" {
     // LatchInfo.From(null): libkline could not say what it refused.
     const t = try Rig.create(.{});
@@ -1673,6 +1698,27 @@ test "D70: a restricted variant runs only the jobs on its list" {
     try testing.expectEqualStrings("ecu_restricted", t.rr().refused().?.rule);
     try testing.expectEqualStrings("t", t.rr().refused().?.ecu);
     try testing.expectEqual(null, t.rr().sets());
+}
+
+test "D70: with a policy that failed to load, a group's job is refused for its cached variant before anything opens" {
+    // The review of PR #92, test polish: the runner's own check refuses when the policy did not
+    // load (rule policy_unavailable, which the service answers as job_not_allowed, as its D70
+    // test shows for deny.ecuJob), a live job and an underscore job alike, and nothing of the
+    // variant runs: the cable is never opened and nothing is latched.
+    const t = try Rig.create(.{ .policy_json = "not a policy" });
+    defer t.destroy();
+    try testing.expect(!t.pol.loaded());
+    variants.store(testing.io, t.arena.allocator(), t.variants_path, "G", try t.groupHash("G"), "t", null);
+    t.rr().begin();
+    for ([_][]const u8{ "J", "_JOBS" }) |job| {
+        try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = job }));
+        try testing.expectEqualStrings(policy.rule_unavailable, t.rr().refused().?.rule);
+        try testing.expectEqualStrings("t", t.rr().refused().?.ecu);
+        try testing.expectEqual(null, t.rr().sets());
+    }
+    _ = t.rr().end();
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
 }
 
 /// A group file in the rig's Ecu folder whose IDENTIFIKATION names `variant`.

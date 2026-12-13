@@ -794,6 +794,26 @@ test "R-failmsg: a job's failure message is the host's copy, not the machine's r
     try testing.expectEqual(1, e.sets.?.len);
 }
 
+test "a table opcode given to the host outside a job fails, and touches no table" {
+    // The run loop calls the host only inside runJob, between beginJob and endJob, so the
+    // host's own guard is reached here by calling its exec directly.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var j = code(arena.allocator());
+    _ = j.op("eoj", .none, .none);
+    const t = try Rig.create(&.{.{ .name = "J", .code = j.bytes() }});
+    defer t.destroy();
+    var c = code(arena.allocator());
+    _ = c.op("tabset", .{ .imm_str = "TAB\x00" }, .none);
+    const r = try operand.TestRig.of(&c);
+    defer r.destroy();
+    const i = try r.next();
+    try testing.expectEqual(null, t.host.job);
+    try testing.expectError(error.Failed, JobHost.exec(&t.host, &r.m, run.opcode(i.opcode).?, &i));
+    try testing.expectEqualStrings("JobHost: a table opcode outside a job", r.m.failure);
+    try testing.expectEqual(tables.Selection{}, t.host.selection);
+}
+
 test "a job that fails before its loop has no result sets, as upstream's ResultSets stays null" {
     // ArrayMaxBufSize past the string register cap (Machine.beginJob) comes before
     // ExecuteJobPrivate's try (Net:5786), so its finally never builds set 0.
@@ -875,22 +895,25 @@ const CancelRoute = enum {
     file,
 };
 
-/// std.testing.io whose second file open answers error.Canceled, as an open does when the task's
-/// cancel request is delivered to it; the first open, and every other member, is testing.io's.
+/// std.testing.io whose second file open answers error.Canceled at its stat, as the stat does when
+/// the task's cancel request is delivered to it; the first open, and every other member, is
+/// testing.io's.
 const SecondOpenCanceled = struct {
     var opens: usize = 0;
 
     fn io(vtable: *std.Io.VTable) std.Io {
         opens = 0;
         vtable.* = testing.io.vtable.*;
-        vtable.dirOpenFile = open;
+        vtable.fileStat = stat;
         return .{ .userdata = testing.io.userdata, .vtable = vtable };
     }
 
-    fn open(userdata: ?*anyopaque, dir: std.Io.Dir, name: []const u8, options: std.Io.Dir.OpenFileOptions) std.Io.File.OpenError!std.Io.File {
+    /// The open is a plain openat (files.zig's readEntry): its stat of what it opened is the
+    /// open's first Io call after it, one per open.
+    fn stat(userdata: ?*anyopaque, file: std.Io.File) std.Io.File.StatError!std.Io.File.Stat {
         opens += 1;
         if (opens == 2) return error.Canceled;
-        return testing.io.vtable.dirOpenFile(userdata, dir, name, options);
+        return testing.io.vtable.fileStat(userdata, file);
     }
 };
 

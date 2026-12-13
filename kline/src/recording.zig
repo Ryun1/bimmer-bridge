@@ -94,7 +94,16 @@ pub const Recording = struct {
     }
 };
 
-pub const LoadError = error{ NoDevice, Io, BadRecording, OutOfMemory };
+/// The largest recording `load` reads (B30): the most the dev runner keeps of one
+/// (ediabasd/src/dev/run_jobs.zig, `max_recording`), so every recording it keeps can be
+/// replayed. A recording made at the car is far smaller; the replay build bounds its own at
+/// 64 MiB (ediabasd/src/dev/replay_cable.zig). `load` keeps every line parsed, several times
+/// the file's size, so the bound is on memory as much as on the file.
+pub const max_load_bytes: u64 = 256 << 20;
+
+/// NotRegular: the path is not a regular file (a FIFO, a device, a folder). TooLarge: the file
+/// is over max_load_bytes.
+pub const LoadError = error{ NoDevice, Io, BadRecording, OutOfMemory, NotRegular, TooLarge };
 
 /// Reads a recording. A missing file is NoDevice; a line that is not a recording event is
 /// BadRecording, as is a field of the wrong JSON type. Absent fields stay null; unknown fields
@@ -182,14 +191,20 @@ fn optString(obj: *const std.json.ObjectMap, key: []const u8) error{BadRecording
     return v.string;
 }
 
+/// The file at `path`, whole. Opened without blocking (O_NONBLOCK: a FIFO opens at once instead
+/// of waiting for a writer) and without taking a terminal; anything but a regular file is
+/// NotRegular and a file over max_load_bytes TooLarge, both before a byte is read (B30).
 fn readFile(a: std.mem.Allocator, path: []const u8) LoadError![]u8 {
     const path_z = try a.dupeZ(u8, path);
-    const fd = std.c.open(path_z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    const fd = std.c.open(path_z, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true });
     if (fd < 0) return switch (libc.errno()) {
         .NOENT, .NOTDIR => error.NoDevice,
         else => error.Io,
     };
     defer _ = std.c.close(fd);
+    const info = libc.fileInfo(fd) orelse return error.Io;
+    if (!info.regular) return error.NotRegular;
+    if (info.size > max_load_bytes) return error.TooLarge;
     var buf: std.ArrayList(u8) = .empty;
     var chunk: [4096]u8 = undefined;
     while (true) {
@@ -199,12 +214,15 @@ fn readFile(a: std.mem.Allocator, path: []const u8) LoadError![]u8 {
             return error.Io;
         }
         if (n == 0) break;
+        // A file that grows while it is read is held to the bound too.
+        if (buf.items.len + @as(usize, @intCast(n)) > max_load_bytes) return error.TooLarge;
         try buf.appendSlice(a, chunk[0..@intCast(n)]);
     }
     return buf.items;
 }
 
-/// Appends events to `<dir>/kline-<yyyyMMddTHHmmssZ>-<pid>.jsonl`. A write failure is
+/// Appends events to `<dir>/kline-<yyyyMMddTHHmmssZ>-<pid>.jsonl`, never through a symbolic link
+/// at that name. A write failure is
 /// remembered (`failed`) but never fails the session: the cable matters more than the record.
 pub const Writer = struct {
     fd: c_int,
@@ -214,19 +232,29 @@ pub const Writer = struct {
     pub fn create(dir: []const u8) error{Io}!Writer {
         var ts: std.c.timespec = undefined;
         if (std.c.clock_gettime(std.c.CLOCK.REALTIME, &ts) != 0) return error.Io;
-        const es = std.time.epoch.EpochSeconds{ .secs = @intCast(ts.sec) };
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = fileName(&buf, dir, std.math.cast(u64, ts.sec) orelse return error.Io, std.c.getpid()) orelse return error.Io;
+        // O_NOFOLLOW: the name is guessable (the second and the pid), so a symbolic link put
+        // there is not followed; the create fails and the session records nothing, which
+        // refuses every send (not_recorded). O_APPEND stays: two creates in one second share
+        // the file, by design (B31, sweep M3).
+        const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .NOFOLLOW = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+        if (fd < 0) return error.Io;
+        return .{ .fd = fd, .start_ns = libc.monotonicNs() };
+    }
+
+    /// `<dir>/kline-<yyyyMMddTHHmmssZ>-<pid>.jsonl` for the UTC second `unix_seconds`, in `buf`;
+    /// null when it does not fit.
+    pub fn fileName(buf: []u8, dir: []const u8, unix_seconds: u64, pid: std.c.pid_t) ?[:0]u8 {
+        const es = std.time.epoch.EpochSeconds{ .secs = unix_seconds };
         const day = es.getEpochDay().calculateYearDay();
         const md = day.calculateMonthDay();
         const secs = es.getDaySeconds();
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
         const trimmed = std.mem.trimEnd(u8, dir, "/");
-        const path = std.fmt.bufPrintZ(&buf, "{s}/kline-{d:0>4}{d:0>2}{d:0>2}T{d:0>2}{d:0>2}{d:0>2}Z-{d}.jsonl", .{
+        return std.fmt.bufPrintZ(buf, "{s}/kline-{d:0>4}{d:0>2}{d:0>2}T{d:0>2}{d:0>2}{d:0>2}Z-{d}.jsonl", .{
             trimmed,                day.year,                  md.month.numeric(),          @as(u32, md.day_index) + 1,
-            secs.getHoursIntoDay(), secs.getMinutesIntoHour(), secs.getSecondsIntoMinute(), std.c.getpid(),
-        }) catch return error.Io;
-        const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
-        if (fd < 0) return error.Io;
-        return .{ .fd = fd, .start_ns = libc.monotonicNs() };
+            secs.getHoursIntoDay(), secs.getMinutesIntoHour(), secs.getSecondsIntoMinute(), pid,
+        }) catch null;
     }
 
     pub fn close(self: *Writer) void {
@@ -375,6 +403,66 @@ test "load of a bad line is BadRecording" {
     _ = std.c.close(fd);
     try std.testing.expectError(error.BadRecording, load(std.testing.allocator, p));
 }
+
+test "load refuses a FIFO without waiting for a writer, a folder, and a file over max_load_bytes" {
+    var tmp = try @import("testing/pty.zig").TmpDir.create();
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+
+    // A FIFO: an open that waits for a writer would hang the test; after a second the watchdog
+    // opens the FIFO for writing (which succeeds only while a reader waits) and closes it, which
+    // ends the wait, and `waited` fails the test.
+    const fifo = try std.fmt.bufPrintZ(&buf, "{s}/fifo.jsonl", .{tmp.path});
+    try std.testing.expectEqual(@as(c_int, 0), libc.mkfifo(fifo, 0o600));
+    var w: FifoWatchdog = .{ .path = fifo };
+    const thread = try std.Thread.spawn(.{}, FifoWatchdog.run, .{&w});
+    const got = load(std.testing.allocator, fifo);
+    w.done.store(true, .release);
+    thread.join();
+    if (got) |r| {
+        var rec = r;
+        rec.deinit();
+    } else |_| {}
+    try std.testing.expect(!w.waited.load(.acquire));
+    try std.testing.expectError(error.NotRegular, got);
+
+    // A folder.
+    var dir_buf: [256]u8 = undefined;
+    const dir = try std.fmt.bufPrintZ(&dir_buf, "{s}/folder.jsonl", .{tmp.path});
+    try std.testing.expectEqual(@as(c_int, 0), std.c.mkdir(dir, 0o700));
+    defer _ = std.c.rmdir(dir);
+    try std.testing.expectError(error.NotRegular, load(std.testing.allocator, dir));
+
+    // A sparse file one byte over the bound: refused before anything is read.
+    var big_buf: [256]u8 = undefined;
+    const big = try std.fmt.bufPrintZ(&big_buf, "{s}/big.jsonl", .{tmp.path});
+    const fd = std.c.open(big, .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(std.c.mode_t, 0o600));
+    try std.testing.expect(fd >= 0);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.ftruncate(fd, @intCast(max_load_bytes + 1)));
+    _ = std.c.close(fd);
+    try std.testing.expectError(error.TooLarge, load(std.testing.allocator, big));
+}
+
+/// Ends a reader's wait in a FIFO's open: after about a second, and every 20 ms after that until
+/// `done`, it opens the FIFO for writing without blocking (which succeeds only while a reader
+/// holds it open) and closes it at once, setting `waited`.
+const FifoWatchdog = struct {
+    path: [:0]const u8,
+    done: std.atomic.Value(bool) = .init(false),
+    waited: std.atomic.Value(bool) = .init(false),
+
+    fn run(w: *FifoWatchdog) void {
+        var ticks: usize = 0;
+        while (!w.done.load(.acquire)) : (ticks += 1) {
+            libc.sleepNs(20 * std.time.ns_per_ms);
+            if (ticks < 50 or w.done.load(.acquire)) continue;
+            const fd = std.c.open(w.path, .{ .ACCMODE = .WRONLY, .NONBLOCK = true, .CLOEXEC = true });
+            if (fd < 0) continue;
+            w.waited.store(true, .release);
+            _ = std.c.close(fd);
+        }
+    }
+};
 
 test "jsonString escapes quotes, backslashes and control bytes" {
     var buf: [64]u8 = undefined;

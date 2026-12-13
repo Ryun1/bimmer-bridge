@@ -40,13 +40,16 @@ pub fn run(gpa: Allocator, front: *front_mod.Front, in: *std.Io.Reader, out: *st
             Answer{ .id = .null, .response = try bad(a, std.fmt.comptimePrint("a request line must be at most {d} bytes.", .{max_line})) }
         else
             try handleLine(a, front, line.text);
-        try write(a, out, answer);
+        // The stuck check comes before the write's error: an answer that cannot be written
+        // still leaves the latch backstop and exit 3 to a stuck request (sweep M14).
+        const written = write(a, out, answer);
         if (front.stuck()) {
             // StdioServer.cs:31-38.
             front.latchIfRefused();
             front.warn("a job did not stop after Break; exiting so a fresh ediabasd is started", .{});
             return exit_stuck;
         }
+        try written;
     }
     return 0;
 }
@@ -739,6 +742,28 @@ test "stdio: a job that does not stop is answered, any refusal is latched, and r
     // The backstop ran once, before run returned (StdioServer.cs:34). Its effect on a refused
     // frame: testing/job_cases.zig's "stdio: a stuck job whose cable refused …".
     try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
+}
+
+test "stdio: a stuck request whose answer cannot be written still latches and returns 3 (sweep M14)" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const t = try stuckFixture(&arena);
+    defer t.f.deinit();
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"E1\", \"job\": \"IDENT\", \"timeoutSeconds\": 1}}\n");
+    var out: std.Io.Writer = .failing;
+    try testing.expectEqual(exit_stuck, try run(testing.allocator, &t.f.front, &in, &out));
+    try testing.expect(t.f.front.stuck());
+    try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
+    try testing.expect(std.mem.indexOf(u8, t.f.log.written(), "ediabasd: warning: a job did not stop after Break; exiting so a fresh ediabasd is started\n") != null);
+}
+
+test "stdio: an answer that cannot be written, with nothing stuck, ends the run with the write's error" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"health\"}\n");
+    var out: std.Io.Writer = .failing;
+    try testing.expectError(error.WriteFailed, run(testing.allocator, &f.front, &in, &out));
+    try testing.expectEqual(@as(?u32, null), f.front.latch_backstops);
 }
 
 test "stdio: after a stuck request nothing more is read" {

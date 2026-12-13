@@ -16,6 +16,9 @@ import {
   ReplayEngine,
   spread,
   stripDurations,
+  StallWatch,
+  timeoutAnswer,
+  type Ticker,
   uniqueEcus,
   type Answer,
   type JobMethod,
@@ -157,6 +160,50 @@ const alive = (pid: number): boolean => {
   }
 };
 
+/** A Ticker the test drives: `advance(ms)` moves its clock to ms and runs every live interval
+ * callback once, as a woken process's interval fires once however long it was away. */
+class FakeTicker implements Ticker {
+  ms = 0;
+  private readonly fns = new Set<() => void>();
+  now = (): number => this.ms;
+  every = (_periodMs: number, fn: () => void): (() => void) => {
+    this.fns.add(fn);
+    return () => this.fns.delete(fn);
+  };
+  advance(ms: number): void {
+    this.ms = ms;
+    for (const fn of [...this.fns]) fn();
+  }
+  get live(): number {
+    return this.fns.size;
+  }
+}
+
+describe("StallWatch and timeoutAnswer", () => {
+  it("ticks on time, or late by up to 2 s, are no stall", () => {
+    const t = new FakeTicker();
+    const w = new StallWatch(t, 1000);
+    for (const ms of [1000, 2000, 5000, 6000]) t.advance(ms);
+    expect(w.stop()).toBe(0);
+    expect(t.live).toBe(0);
+  });
+  it("a gap more than 2 s past the period is a stall of the gap less the period; stalls add up, the span's tail included", () => {
+    const t = new FakeTicker();
+    const w = new StallWatch(t, 1000);
+    t.advance(1000);
+    t.advance(61_000); // 60 s gap: 59 s away
+    t.advance(62_000);
+    t.ms = 72_000; // the tail, seen only when the watch stops: 10 s gap, 9 s away
+    expect(w.stop()).toBe(68_000);
+  });
+  it("timeoutAnswer is a plain engine_timeout with no stall, and names a stall in whole seconds", () => {
+    expect(timeoutAnswer(300, 0)).toEqual({ ok: false, error: { code: "engine_timeout", message: "no answer in 300 ms", details: null } });
+    expect(timeoutAnswer(5000, 3_600_400)).toMatchObject({
+      error: { code: "engine_timeout", message: "no answer in 5000 ms (the host slept or the process was stopped for about 3600 s during this span)" },
+    });
+  });
+});
+
 describe("Engine", () => {
   it("refuses job, jobs and health without starting the child or writing to it", async () => {
     const log = join(dir, "requests.jsonl");
@@ -208,6 +255,24 @@ describe("Engine", () => {
       expect(next!.pid).not.toBe(hung!.pid);
     } finally {
       vi.useRealTimers();
+      await engine.close();
+    }
+  }, 60_000);
+
+  it("a timeout whose span includes a stall (host sleep, a stopped process) says how long", async () => {
+    // The test drives the heartbeat: a 60 s gap between two ticks while the request waits.
+    const t = new FakeTicker();
+    const engine = new Engine(fake("e", { FAKE_ENGINE_HANG: "describe" }), join(dir, "config.json"), process.env, 300, t);
+    try {
+      const answer = engine.request("describe", { ecu: "SYN" });
+      t.advance(1000);
+      t.advance(61_000);
+      expect(await answer).toMatchObject({
+        ok: false,
+        error: { code: "engine_timeout", message: "no answer in 300 ms (the host slept or the process was stopped for about 59 s during this span)" },
+      });
+      expect(t.live).toBe(0);
+    } finally {
       await engine.close();
     }
   }, 60_000);
@@ -390,6 +455,24 @@ const sent = (log: string) => {
 describe("ReplayEngine", () => {
   // Review Focus 4. The start timeout is a hang guard only: every rejection here comes from the
   // health answer, never from the clock.
+  it("a job with no answer is engine_timeout, and a stall in its span is named (ServeChild's timer)", async () => {
+    // 3 s: the fake's health must answer within it while the suites start together.
+    const t = new FakeTicker();
+    const engine = await ReplayEngine.start(fake("replay", { FAKE_ENGINE_HANG: "job" }), join(dir, "config.json"), process.env, 3000, t);
+    try {
+      const asked = engine.ask("job", { ecu: "SYN", job: "INFO" });
+      t.advance(t.ms + 1000);
+      t.advance(t.ms + 30_000);
+      expect((await asked).answer).toMatchObject({
+        ok: false,
+        error: { code: "engine_timeout", message: "no answer in 3000 ms (the host slept or the process was stopped for about 29 s during this span)" },
+      });
+      expect(t.live).toBe(0);
+    } finally {
+      await engine.stop();
+    }
+  }, 60_000);
+
   it("sends no job to an engine whose health does not say replay", async () => {
     const cases: [string, Record<string, string>][] = [
       ["closed", { FAKE_ENGINE_CABLE: "closed" }],

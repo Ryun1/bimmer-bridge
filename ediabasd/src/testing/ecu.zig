@@ -38,8 +38,8 @@ pub fn caseSensitive(io: std.Io, dir: std.Io.Dir) !bool {
 
 /// Where cancelingIo's Io answers error.Canceled: each Io member a lookup in the Ecu folder, an
 /// open or a read of a file there calls (ecu_folder.findFile, interp/files.zig's open,
-/// container.DirLoader).
-pub const CancelAt = enum { dir_read, dir_stat_file, dir_open_file, file_stat, dir_real_path, file_real_path, file_length, file_read_positional };
+/// container.DirLoader). Both opens are plain openat calls, no Io member, so none is here.
+pub const CancelAt = enum { dir_read, dir_stat_file, file_stat, dir_real_path, file_real_path, file_length, file_read_positional };
 
 /// std.testing.io with the member `at` answering error.Canceled, as a member does when the task's
 /// cancel request is delivered to it; every other member is std.testing.io's. `vtable` is the
@@ -49,7 +49,6 @@ pub fn cancelingIo(vtable: *std.Io.VTable, at: CancelAt) std.Io {
     switch (at) {
         .dir_read => vtable.dirRead = Canceled.dirRead,
         .dir_stat_file => vtable.dirStatFile = Canceled.dirStatFile,
-        .dir_open_file => vtable.dirOpenFile = Canceled.dirOpenFile,
         .file_stat => vtable.fileStat = Canceled.fileStat,
         .dir_real_path => vtable.dirRealPath = Canceled.dirRealPath,
         .file_real_path => vtable.fileRealPath = Canceled.fileRealPath,
@@ -67,9 +66,6 @@ const Canceled = struct {
         return error.Canceled;
     }
     fn dirStatFile(_: ?*anyopaque, _: Dir, _: []const u8, _: Dir.StatFileOptions) Dir.StatFileError!File.Stat {
-        return error.Canceled;
-    }
-    fn dirOpenFile(_: ?*anyopaque, _: Dir, _: []const u8, _: Dir.OpenFileOptions) File.OpenError!File {
         return error.Canceled;
     }
     fn fileStat(_: ?*anyopaque, _: File) File.StatError!File.Stat {

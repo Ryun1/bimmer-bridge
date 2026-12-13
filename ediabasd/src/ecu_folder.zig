@@ -340,11 +340,16 @@ fn sgbdEntry(io: std.Io, dir: std.Io.Dir, entry: std.Io.Dir.Entry) error{Cancele
     };
 }
 
+/// The longest SGBD name the folder lookup takes (plainName, README D32), and each part of a user
+/// file's name (plainFileName). The built-in policy's namePattern caps a request's names at the
+/// same length (engine_runner.zig's screenedFor holds the two together).
+pub const max_name_len = 64;
+
 /// An SGBD name as the folder lookup takes it (README D32): 1 to 64 of A-Z, a-z, 0-9, `_` and
 /// `-`. The hyphen is in because EdiabasLib opens such a file (a group's variant `a-x` is
 /// `a-x.prg`, EdiabasNet.cs ResolveSgbdFile :5378 and OpenSgbdFs :3932) and it is no path
 /// syntax; a separator, a dot, a space and NUL stay out.
-fn plainName(name: []const u8) bool {
+pub fn plainName(name: []const u8) bool {
     return plainChars(name, "-");
 }
 
@@ -358,7 +363,7 @@ pub fn plainFileName(name: []const u8) bool {
 
 /// 1 to 64 of A-Z, a-z, 0-9, `_` and the bytes of `more`.
 fn plainChars(name: []const u8, comptime more: []const u8) bool {
-    if (name.len < 1 or name.len > 64) return false;
+    if (name.len < 1 or name.len > max_name_len) return false;
     for (name) |c| {
         if (!std.ascii.isAlphanumeric(c) and c != '_' and std.mem.indexOfScalar(u8, more, c) == null) return false;
     }
@@ -761,17 +766,17 @@ test "README D31: a FIFO swapped in under an SGBD's name after the listing is a 
     try testing.expectError(error.NotRegular, readSgbdEntry(testing.io, a, f.tmp.dir, "x.prg"));
 }
 
-extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+pub extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
 
 /// Ends a reader's wait in a FIFO's open: after about a second, and every 20 ms after that
 /// until `done`, it opens the FIFO for writing without blocking (which succeeds only while a
 /// reader holds it open) and closes it at once, setting `waited`.
-const Watchdog = struct {
+pub const Watchdog = struct {
     path: [:0]const u8,
     done: std.atomic.Value(bool) = .init(false),
     waited: std.atomic.Value(bool) = .init(false),
 
-    fn run(w: *Watchdog) void {
+    pub fn run(w: *Watchdog) void {
         var ticks: usize = 0;
         while (!w.done.load(.acquire)) : (ticks += 1) {
             testing.io.sleep(.fromMilliseconds(20), .awake) catch {};

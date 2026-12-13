@@ -29,7 +29,8 @@ public sealed record LatchInfo(string At, string? Ecu, string? Job, string What,
         r?.FrameLength ?? 0);
 
     /// The <c>frame_refused</c> answer every job gets while latched. A latch the Mac server wrote
-    /// (<c>What</c> <c>mac</c> or <c>mac_check</c>, README D72) is worded as the Mac's.
+    /// (<c>What</c> <c>mac</c> or <c>mac_check</c>, README D72) is worded as the Mac's, and a send
+    /// libkline could not record (<c>not_recorded</c>, README D73) as the cable layer's.
     public ApiFailure Failure()
     {
         var at = At.Length > 0 ? " at " + At : "";
@@ -39,6 +40,7 @@ public sealed record LatchInfo(string At, string? Ecu, string? Job, string What,
         {
             "mac" => $"the Mac server latched it ({Reason})",
             "mac_check" => $"the Mac's own telegram check refused a frame the engine sent ({Reason})",
+            "send" when Reason == "not_recorded" => "the cable layer could not record a send, so it refused it (not_recorded)",
             _ => $"the frame gate refused a {What} ({Reason})",
         };
         return ApiFailure.Of(

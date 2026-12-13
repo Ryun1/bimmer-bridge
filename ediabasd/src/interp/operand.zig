@@ -628,6 +628,9 @@ test "mode reg_ab, reg_i, reg_l: value, mask, length; a write keeps the register
     try testing.expectEqual(0, try ins2.a1.dataLen(m, false));
     try testing.expect(!ins2.a1.isRegister());
     try testing.expectError(error.Failed, ins2.a1.value(m));
+    try testing.expectEqualStrings("Operand.GetRawData: Invalid address mode", m.failure);
+    try testing.expectError(error.Failed, ins2.a1.valueMask(m)); // length 0
+    try testing.expectEqualStrings("Operand.GetValueMask: Invalid length", m.failure);
 }
 
 test "a register mode naming a register of another kind: the length is the mode's, the read the register's" {
@@ -665,9 +668,13 @@ test "mode reg_s: array, string (to the first zero), setArray, setString" {
     try testing.expectEqualStrings("AB", try s1.string(m));
     try testing.expectEqual(5, try s1.dataLen(m, false));
     try testing.expectError(error.Failed, s1.valueMask(m)); // length 5
+    try testing.expectEqualStrings("Operand.GetValueMask: Invalid length", m.failure);
     // GetValueData(len) of bytes: little-endian, zero past the end, only four reach a uint.
     try testing.expectEqual(0x00004241, try s1.valueLen(m, 2));
     try testing.expectEqual(0x43004241, try s1.valueLen(m, 8));
+    // Array.Resize to a length past int.MaxValue: .NET's ArgumentOutOfRangeException.
+    try testing.expectError(error.Failed, s1.valueLen(m, 0x80000000));
+    try testing.expectEqualStrings("Operand.GetValueData: Non-negative number required.", m.failure);
     try testing.expectError(error.Failed, s1.value(m)); // GetValueData(0) of bytes
     // SetStringData adds the terminating zero; an empty string stays empty.
     try s1.setString(m, "xyz");
@@ -741,6 +748,11 @@ test "mode idx_imm: from the index to the buffer's end, and a write through it" 
     try testing.expectEqualStrings("CDEFGH", try i.a0.string(m));
     // A write of one byte: SetRawData(v) is SetRawData(v, 1).
     try i.a0.setValue(m, 0x17A);
+    try testing.expectEqualStrings("ABzDEFGH", t.content(reg.S1));
+    // A value written as more than int.MaxValue bytes: new byte[len] cannot be made, and
+    // nothing is written.
+    try testing.expectError(error.Failed, i.a0.setRaw(m, .{ .value = 1 }, 0x80000000));
+    try testing.expectEqualStrings("Array dimensions exceeded supported range.", m.failure);
     try testing.expectEqualStrings("ABzDEFGH", t.content(reg.S1));
     // Bytes, and the source the register itself: S1[#2] = S1[#4], len 1020; the end is
     // 1022 <= 1023, so it fits and the length becomes 1022.
@@ -994,6 +1006,7 @@ test "an indexed write past ArrayMaxSize is BIP_0001; a wrapped end is upstream'
     try t.setReg(reg.L4, 0xFFFFFFFF);
     m.trap_bit = -1;
     try testing.expectError(error.Failed, j.a0.setValue(m, 1));
+    try testing.expectEqualStrings("Destination array was not long enough. Check the destination index, length, and the array's lower bounds.", m.failure);
     try testing.expectEqual(-1, m.trap_bit);
     // Unmasked, the read past ArrayMaxSize raises.
     m.trap_mask = 0;

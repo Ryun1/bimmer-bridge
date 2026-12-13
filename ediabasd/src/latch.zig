@@ -235,7 +235,7 @@ pub const Latch = struct {
             break :blk big.written();
         };
 
-        var temp: state_files.Temp = .{};
+        var temp: state_files.Temp = .{ .log = self.log };
         if (self.tempBeside(&temp, path, text)) |f| return self.keepUnwritten(info, path, null, f);
         defer temp.remove();
         const linked = self.steps.hard_link(temp.tempZ(), temp.pathZ());
@@ -259,7 +259,7 @@ pub const Latch = struct {
     /// the file is removed at once. Any failure is false. Reads and writes no latch.
     pub fn folderWritable(self: *Latch) bool {
         const path = self.path orelse return false;
-        var temp: state_files.Temp = .{};
+        var temp: state_files.Temp = .{ .log = self.log };
         if (self.tempBeside(&temp, path, &probe_text)) |_| return false;
         temp.remove();
         return true;
@@ -354,7 +354,7 @@ pub const Latch = struct {
 
 /// LatchInfo.Unreadable, compared by value: a file holding exactly its fields is taken for an
 /// unreadable one, which keeps this process latched too.
-fn isUnreadable(info: Info) bool {
+pub fn isUnreadable(info: Info) bool {
     const u = unreadable;
     return std.mem.eql(u8, info.at, u.at) and info.ecu == null and info.job == null and
         std.mem.eql(u8, info.what, u.what) and std.mem.eql(u8, info.reason, u.reason) and
@@ -396,7 +396,8 @@ fn writeOptional(w: *std.Io.Writer, s: ?[]const u8) std.Io.Writer.Error!void {
 }
 
 /// LatchInfo.Failure: the frame_refused answer every job gets while latched. A latch the Mac
-/// server wrote (`what` "mac" or "mac_check", README D72) is worded as the Mac's.
+/// server wrote (`what` "mac" or "mac_check", README D72) is worded as the Mac's, and a send
+/// libkline could not record (`not_recorded`, README D73) as the cable layer's.
 pub fn failure(arena: Allocator, info: Info) Allocator.Error!describe.Failure {
     const at = if (info.at.len > 0) try std.fmt.allocPrint(arena, " at {s}", .{info.at}) else "";
     var during: std.ArrayList(u8) = .empty;
@@ -410,6 +411,10 @@ pub fn failure(arena: Allocator, info: Info) Allocator.Error!describe.Failure {
         try std.fmt.allocPrint(arena, "the Mac server latched it ({s})", .{info.reason})
     else if (std.mem.eql(u8, info.what, "mac_check"))
         try std.fmt.allocPrint(arena, "the Mac's own telegram check refused a frame the engine sent ({s})", .{info.reason})
+    else if (std.mem.eql(u8, info.what, "send") and std.mem.eql(u8, info.reason, "not_recorded"))
+        // README D73: libkline could not log or record the send, so it refused it; the gate
+        // refused nothing.
+        "the cable layer could not record a send, so it refused it (not_recorded)"
     else
         try std.fmt.allocPrint(arena, "the frame gate refused a {s} ({s})", .{ info.what, info.reason });
     const message = try std.fmt.allocPrint(arena, "The bridge stopped using the cable{s}: {s}{s}. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.", .{ at, cause, during.items });
@@ -1060,6 +1065,21 @@ test "failure: the reference's sentence, with and without at, ecu and job; detai
     neither.what = "break";
     neither.reason = "break";
     try testing.expectEqualStrings("The bridge stopped using the cable at 2026-11-30T21:05:09Z: the frame gate refused a break (break)." ++ tail, (try failure(a, neither)).message);
+}
+
+test "failure: a send libkline could not record is worded as the cable layer's, not as a gate refusal (README D73)" {
+    // RefusalLatchTests.TheLatchedMessage_ForASendNotRecorded_SaysTheCableLayerRefusedIt.
+    const s = try State.init();
+    defer s.deinit();
+    const a = s.a();
+    var info = testInfo("FS_LESEN");
+    info.reason = "not_recorded";
+    info.concept = null;
+    info.frame = "";
+    const got = try failure(a, info);
+    try testing.expectEqualStrings("The bridge stopped using the cable at 2026-11-30T21:05:09Z: the cable layer could not record a send, so it refused it (not_recorded) during NVE_65 FS_LESEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.", got.message);
+    try testing.expectEqualStrings("frame_refused", got.code);
+    try testing.expectEqualStrings("not_recorded", got.details.object.get("reason").?.string);
 }
 
 test "a latch the Mac server wrote (dev/golden/mac-latch.json) is read as given and worded as the Mac's (README D72)" {

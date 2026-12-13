@@ -216,7 +216,9 @@ const Rig = struct {
         return .{ .store = &r.store, .progress = &r.progress, .request_init = &r.request_init, .arena = r.t.arena.allocator() };
     }
 
-    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, exec.
+    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, exec. Not
+    /// TestRig.stepHost, which runs a core opcode's handler: this file's exec is given every
+    /// opcode, so a core one is NotPorted (the exec test).
     fn step(r: *Rig) !void {
         const m = &r.t.m;
         const i = try operand.decode(m, run.isNear);

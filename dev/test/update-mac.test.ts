@@ -29,7 +29,7 @@ let bin = "";
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "update-mac-")));
   for (const d of ["dev", "kline", "ediabasd", "mac-mcp", "bin"]) mkdirSync(join(tmp, d));
-  for (const s of ["update-mac.sh", "reference-engine.sh"]) {
+  for (const s of ["update-mac.sh", "reference-engine.sh", "reference-replay.sh"]) {
     if (existsSync(join(devDir, s))) copyFileSync(join(devDir, s), join(tmp, "dev", s));
   }
   bin = join(tmp, "bin");
@@ -73,6 +73,14 @@ function stubEngine(body: string) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "ediabasd"), `#!/bin/sh\n${body}\n`);
   chmodSync(join(dir, "ediabasd"), 0o755);
+}
+
+/** The .NET replay build (dev/ediabasd-replay), as a stub. */
+function stubReplay(body: string) {
+  const dir = join(tmp, "dev", "ediabasd-replay", "bin", "Release", "net10.0");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "ediabasd-replay"), `#!/bin/sh\n${body}\n`);
+  chmodSync(join(dir, "ediabasd-replay"), 0o755);
 }
 
 describe("dev/update-mac.sh --engine-only", () => {
@@ -175,5 +183,25 @@ describe("dev/reference-engine.sh", () => {
     expect(r.status).toBe(78);
     expect(r.stderr.trim().split("\n")).toHaveLength(1);
     expect(r.stderr).toMatch(/reference-engine\.sh: .*net10\.0\/ediabasd is not built\. Build it: DOTNET_ROOT=\S+ \/opt\/homebrew\/opt\/dotnet@10\/bin\/dotnet build -c Release .*engine\/ediabasd-net/);
+  });
+  // m3-results section 69: the .NET replay build under the MCP server needs DOTNET_ROOT, which the
+  // server does not pass on.
+  it("--replay execs the .NET replay build with the rest of its arguments and a DOTNET_ROOT, never the Release engine", () => {
+    stubEngine('echo "release|$*"');
+    stubReplay('echo "$DOTNET_ROOT|replay|$*"');
+    expect(runRef(["--replay", "serve", "--config", "/a b/c.json"], {}).stdout.trim()).toBe("/opt/homebrew/opt/dotnet@10/libexec|replay|serve --config /a b/c.json");
+    expect(runRef(["--replay", "health"], { DOTNET_ROOT: "/x/dotnet" }).stdout.trim()).toBe("/x/dotnet|replay|health");
+  });
+  it("--replay, not built: one line saying how to build it, exit 78", () => {
+    stubEngine('echo "release|$*"');
+    const r = runRef(["--replay", "serve"], {});
+    expect(r.status).toBe(78);
+    expect(r.stdout).toBe("");
+    expect(r.stderr.trim().split("\n")).toHaveLength(1);
+    expect(r.stderr).toMatch(/reference-engine\.sh: .*net10\.0\/ediabasd-replay is not built\. Build it: DOTNET_ROOT=\S+ \/opt\/homebrew\/opt\/dotnet@10\/bin\/dotnet build -c Release .*dev\/ediabasd-replay/);
+  });
+  it("reference-replay.sh, a value for EDIABASD_PATH (which takes no flag), is --replay", () => {
+    stubReplay('echo "$DOTNET_ROOT|replay|$*"');
+    expect(spawn("reference-replay.sh", ["serve", "--config", "c.json"], {}, "/usr/bin:/bin").stdout.trim()).toBe("/opt/homebrew/opt/dotnet@10/libexec|replay|serve --config c.json");
   });
 });

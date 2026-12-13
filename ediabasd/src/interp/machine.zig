@@ -949,11 +949,47 @@ test "register accessors of the wrong type are upstream's failures" {
     try testing.expectEqual(Raw{ .float = 2.5 }, f0.raw(m));
 }
 
+test "a register of another kind: each typed read or write fails with upstream's message, the register unchanged" {
+    // Register.GetFloatData (:1736), SetValueData (:1791), SetFloatData (:1822), SetArrayData
+    // (:1836) and ClearData (:1845, SetArrayData's message). The operand and handler paths pick
+    // the call by the register's kind, so these are reached here directly.
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    const l0 = Reg.fromOpcode(reg.L0).?;
+    const f0 = Reg.fromOpcode(reg.F0).?;
+    const s0 = Reg.fromOpcode(reg.S0).?;
+    try l0.setValue(m, 0x11223344);
+    m.floats[0] = 1.5;
+    try s0.setArray(m, "ab", false);
+    try testing.expectError(error.Failed, l0.float(m));
+    try testing.expectEqualStrings("Register.GetFloatData: Invalid data type", m.failure);
+    for ([_]Reg{ f0, s0 }) |r| {
+        try testing.expectError(error.Failed, r.setValue(m, 7));
+        try testing.expectEqualStrings("Register.SetValueData: Invalid data type", m.failure);
+    }
+    for ([_]Reg{ l0, s0 }) |r| {
+        try testing.expectError(error.Failed, r.setFloat(m, 2.5));
+        try testing.expectEqualStrings("Register.SetFloatData: Invalid data type", m.failure);
+    }
+    for ([_]Reg{ l0, f0 }) |r| {
+        try testing.expectError(error.Failed, r.setArray(m, "x", false));
+        try testing.expectEqualStrings("Register.SetArrayData: Invalid data type", m.failure);
+        m.failure = "";
+        try testing.expectError(error.Failed, r.clear(m));
+        try testing.expectEqualStrings("Register.SetArrayData: Invalid data type", m.failure);
+    }
+    try testing.expectEqual(0x11223344, l0.intValue(m));
+    try testing.expectEqual(1.5, m.floats[0]);
+    try testing.expectEqualStrings("ab", m.strings[0].content());
+}
+
 test "the stack holds 65536 bytes; popping an empty one is Failed" {
     const t = try TestMachine.create();
     defer t.destroy();
     const m = &t.m;
     try testing.expectError(error.Failed, m.pop());
+    try testing.expectEqualStrings("Stack empty.", m.failure);
     for (0..Machine.stack_cap) |i| try m.push(@truncate(i));
     try testing.expectError(error.Failed, m.push(0));
     try testing.expectEqual(0xFF, try m.pop());
