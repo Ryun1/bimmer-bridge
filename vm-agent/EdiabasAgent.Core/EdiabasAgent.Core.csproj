@@ -1,19 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Platform-neutral logic: no Windows APIs, no ASP.NET. Unit-tested on any OS. -->
+  <!-- The watch agent's platform-neutral logic: config, token, path rules, logs, capture rules,
+       watchdog decisions. No Windows APIs, no ASP.NET; unit-tested on any OS. It embeds nothing
+       and reads nothing under policy/ or engine/. The reference's half of EdiabasAgent.Core is
+       engine/Core; nothing references both. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>EdiabasAgent.Core</RootNamespace>
     <AssemblyName>EdiabasAgent.Core</AssemblyName>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- The job policy is linked, never copied: policy/policy.json is the single source for
-         both the agent and the Mac server. -->
-    <EmbeddedResource Include="..\..\policy\policy.json" Link="policy.json" LogicalName="EdiabasAgent.Core.policy.json" />
-    <!-- The telegram rule (docs/api.md "Telegram rule"), linked the same way: policy/telegrams.json
-         is shared with the interface handler under gate/ and the native engine. -->
-    <EmbeddedResource Include="..\..\policy\telegrams.json" Link="telegrams.json" LogicalName="EdiabasAgent.Core.telegrams.json" />
-  </ItemGroup>
 
 </Project>

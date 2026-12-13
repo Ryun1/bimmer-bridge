@@ -1110,7 +1110,7 @@ edited by hand; only the `given` part of the link and request cases is. To regen
 BIMMER_WRITE_FIXTURES=1 $D test dev/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~TraceGoldenTests|FullyQualifiedName~JsonEscapingTests|FullyQualifiedName~GateRowsTests"
 BIMMER_WRITE_FIXTURES=1 $D test dev/census.Tests --filter "FullyQualifiedName~ListingTests|FullyQualifiedName~InitRowsTests"
 BIMMER_WRITE_FIXTURES=1 $D test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests|FullyQualifiedName~ConceptCasesTests"
-BIMMER_WRITE_FIXTURES=1 $D test vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"
+BIMMER_WRITE_FIXTURES=1 $D test engine/Core.Tests --filter "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"
 git diff dev/golden
 ```
 

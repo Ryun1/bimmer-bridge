@@ -4,9 +4,9 @@
 # dev/serve.py prints (it checks this file's SHA-256 before running it).
 #
 # Stops and removes the scheduled task and the firewall rule and removes the program files from
-# C:\ProgramData\EdiabasBridge, keeping config.json (with the hand-approved reviewedJobs),
-# token.txt and logs\ for a later reinstall. To remove those too, put $Purge=$true; at the start
-# of that line. ($KeepData is no longer needed: keeping them is the default.)
+# C:\ProgramData\EdiabasBridge, keeping config.json, token.txt and logs\ for a later
+# reinstall. To remove those too, put $Purge=$true; at the start of that line. ($KeepData is
+# no longer needed: keeping them is the default.)
 # Restores nothing else: the sleep setting changed by install.ps1 is left as it is.
 # This file must stay ASCII-only and Windows PowerShell 5.1 compatible (it runs via iex).
 

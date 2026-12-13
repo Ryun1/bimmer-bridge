@@ -32,7 +32,6 @@ public class DescribeFromFileTests
     private readonly FakeEdiabasApi _api = new();
     private readonly FakeConflicts _conflicts = new();
     private readonly FakeSgbdFolder _folder = new();
-    private readonly TelegramLatch _latch = new();
     private readonly RequestAudit _audit = new();
 
     public DescribeFromFileTests()
@@ -77,8 +76,7 @@ public class DescribeFromFileTests
             new DllLoadState(),
             30,
             60,
-            20,
-            telegrams: new TelegramCheck(TelegramCheckModes.Enforce, @"C:\EDIABAS\BIN\EDIABAS.INI", new FakeTraceFiles(), TelegramRule.Embedded, _latch, log, clock));
+            20);
     }
 
     [Fact]
@@ -239,18 +237,6 @@ public class DescribeFromFileTests
     public void Table_Unknown()
     {
         Assert.Equal(ApiErrors.TableNotFound, Service().ReadTableFromFile("N62_TUE", "NOPE", null, _audit).Failure!.Error.Code);
-    }
-
-    [Fact]
-    public void Latched_RefusesBeforeTheFileIsRead()
-    {
-        _latch.Set(new TelegramLatchInfo("2026-11-29T13:43:05Z", ApiErrors.TelegramNotAllowed, "no_concept", "XGate fkt 29", null, "B8 12 F1 02 1A 80", "refused"));
-        var svc = Service();
-
-        Assert.Equal(ApiErrors.TelegramNotAllowed, svc.DescribeListFromFile("N62_TUE", null, _audit).Failure!.Error.Code);
-        Assert.Equal(ApiErrors.TelegramNotAllowed, svc.DescribeJobFromFile("N62_TUE", "IDENT", _audit).Failure!.Error.Code);
-        Assert.Equal(ApiErrors.TelegramNotAllowed, svc.ReadTableFromFile("N62_TUE", "FORTTEXTE", null, _audit).Failure!.Error.Code);
-        Assert.Equal(0, _folder.Reads);
     }
 
     [Fact]

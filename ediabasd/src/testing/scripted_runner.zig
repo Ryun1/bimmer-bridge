@@ -1,7 +1,7 @@
 //! A scripted engine for the job service's tests: a `runner.Runner` and a `job_screen.Source`
 //! that answer a dev/golden/service-cases.json case's `given.script`, on a `clock.Fixed`.
 //!
-//! It answers what vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs builds its FakeEdiabasApi
+//! It answers what engine/Core.Tests/ServiceCasesTests.cs builds its FakeEdiabasApi
 //! from (`Script`, `Run`), as dev/golden/README.md states the rules:
 //!
 //! - `ECU JOB`: a job the file holds. `busyMs` is how long it is busy on the clock (null: until

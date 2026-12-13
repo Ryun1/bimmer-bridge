@@ -103,6 +103,7 @@ jobs:
             # so they run here rather than on Linux.
             run: |
               dotnet test vm-agent/EdiabasAgent.Tests
+              dotnet test engine/Core.Tests
               dotnet test engine/EdiabasLib.Native.Tests
               dotnet test engine/ediabasd-net.Tests
           - name: Parity harness

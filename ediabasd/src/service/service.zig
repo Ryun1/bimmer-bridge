@@ -1,10 +1,9 @@
 //! The job service: what screens, runs, times and audits a `job` or `jobs` request, over a
-//! `runner.Runner`. A port of vm-agent/EdiabasAgent.Core/EdiabasService.cs as a native request
-//! goes through it: `EffectiveTimeout` (:197), `RunJob` (:226) and `RunJobIn` (:249), `RunJobs`
-//! (:270), `RunBatch` (:759), `RunItem` (:779), `AgentJob` (:1057, the screen's group read),
-//! `Execute` (:1074), `UnreadableResults` (:1168), `BreakAndSettle` (:1176), `EdiabasFailure`
-//! (:1198), and the nested `Session` (:1384: `BudgetLeftMs`, `EnsureInit`, `Poisoned`,
-//! `Dispose`). Messages are copied from there. dev/golden/service-cases.json holds the
+//! `runner.Runner`. A port of engine/Core/EdiabasService.cs as a native request
+//! goes through it: `EffectiveTimeout`, `RunJob` and `RunJobIn`, `RunJobs`, `RunBatch`,
+//! `RunItem`, `AgentJob` (the screen's group read), `Execute`, `UnreadableResults`,
+//! `BreakAndSettle`, `EdiabasFailure`, and the nested `Session` (`BudgetLeftMs`, `EnsureInit`,
+//! `Poisoned`, `Dispose`). Messages are copied from there. dev/golden/service-cases.json holds the
 //! reference's answers, run here through src/testing/scripted_runner.zig on a clock.Fixed.
 //!
 //! One item, in RunItem's order: an earlier job that did not stop is `not_run`; a budget that
@@ -515,8 +514,10 @@ const Session = struct {
 
 /// The request's answer once its session is disposed: a cable the gate latched during the
 /// request, its ENDE included, fails the whole request as frame_refused, unless it already does
-/// (README D69). EdiabasService's InSession (EdiabasService.cs:1242-1270) does the same after
-/// Dispose with the VM's telegram check.
+/// (README D69). This step after the session is the Zig engine's own: EdiabasService's InSession
+/// now only disposes the session (the VM's telegram check it ran after Dispose went with the
+/// agent's EDIABAS path), and the reference answers a refused ENDE as its job ends
+/// (src/testing/job_cases.zig).
 fn endWith(session: *Session, arena: Allocator, outcome: describe.Outcome(Value)) Allocator.Error!describe.Outcome(Value) {
     const refused = session.dispose() orelse return outcome;
     switch (outcome) {

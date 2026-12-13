@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { DEFAULT_TELEGRAMS_PATH, findDuplicateKey, findNonIntegerLiteral } from "./policy.js";
 
 /**
- * TypeScript port of the agent's telegram rule (vm-agent/EdiabasAgent.Core/TelegramRule.cs),
+ * TypeScript port of the agent's telegram rule (engine/Core/TelegramRule.cs),
  * evaluated as docs/api.md "Telegram rule" says, steps 1 to 7. Same step order, same reasons,
  * same strict file validation; policy/telegram-cases.json checks both. A file that fails to
  * load or validate refuses every telegram (reason `rule_unavailable`).

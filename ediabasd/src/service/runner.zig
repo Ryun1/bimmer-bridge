@@ -1,5 +1,5 @@
 //! What the job service needs of an engine: engine/ediabasd-net's IEdiabasApi as
-//! vm-agent/EdiabasAgent.Core/EdiabasService.cs calls it on the native path (apiInit, apiJob,
+//! engine/Core/EdiabasService.cs calls it on the native path (apiInit, apiJob,
 //! apiState, apiBreak, apiErrorCode/apiErrorText, the result getters, apiEnd), plus the one
 //! thing the Zig screen asks that the reference's `_JOBCOMMENTS` did for it: which SGBD file a
 //! job of an ECU is screened against, and whether a group must first be resolved at the car.

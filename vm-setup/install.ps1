@@ -442,21 +442,18 @@
                 port                 = $DefaultPort
                 tokenFile            = $TokenPath
                 logDirectory         = $LogDir
+                # Only to report a process that has this DLL loaded as a BMW tool; the agent
+                # never loads it.
                 ediabasDll           = (Join-Path $ediabasRoot 'BIN\api32.dll')
-                ecuPath              = (Join-Path $ediabasRoot 'ECU')
                 logRoots             = [object[]]$logRoots
                 conflictProcesses    = [object[]]@(Get-DefaultConflictProcesses)
                 # Not read by the agent: the defaults this file has been offered, so Update
                 # never adds back one the owner removed.
                 conflictDefaultsOffered = [object[]]@(Get-DefaultConflictProcesses)
-                reviewedJobs         = [object[]]@()
-                jobTimeoutSeconds    = 30
-                maxJobTimeoutSeconds = 60
             }
             $json = $config | ConvertTo-Json -Depth 5
             [System.IO.File]::WriteAllText($ConfigPath, $json, (New-Object System.Text.UTF8Encoding($false)))
             Write-Note ('ediabasDll = ' + $config.ediabasDll)
-            Write-Note ('ecuPath    = ' + $config.ecuPath)
             Write-Note ('logRoots   = ' + ($logRoots -join ', '))
         }
         $existing = Read-ExistingConfig

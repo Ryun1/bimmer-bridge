@@ -12,7 +12,7 @@ The job service's two files are the clearest case:
 
 | File | Written by (.NET) | Read by (Zig) |
 |---|---|---|
-| `service-cases.json` | `vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs`, the agent's `EdiabasService` over a scripted engine | `ediabasd/src/service/shaping.zig` (`readServiceCases`), `service.zig` and `job_screen.zig`, over `ediabasd/src/testing/scripted_runner.zig` |
+| `service-cases.json` | `engine/Core.Tests/ServiceCasesTests.cs`, the agent's `EdiabasService` over a scripted engine | `ediabasd/src/service/shaping.zig` (`readServiceCases`), `service.zig` and `job_screen.zig`, over `ediabasd/src/testing/scripted_runner.zig` |
 | `job-cases.json` | `dev/coverage.Tests/JobCasesTests.cs`, the .NET engine's whole front on fixtures and recordings | `ediabasd/src/testing/job_cases.zig` (through the Zig front), `ediabasd/src/latch.zig`, `ediabasd/src/testing/fixtures.zig`, and the replay build's tests (`ediabasd/src/dev/replay_main.zig`) |
 
 - `coverage-offline.jsonl`: `dev/coverage/jobs.json` (upstream's coverage jobs) run by
@@ -203,7 +203,7 @@ The job service's two files are the clearest case:
   `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the file is about 230 KB.
   `argBytes` lists job argument texts (`args`, by hand) and their Windows-1252 bytes (`hex`,
   `Win1252.Encoding.GetBytes`: `?` for a character Windows-1252 lacks, two for one outside the BMP).
-  Written by `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` and `args`
+  Written by `engine/Core.Tests/RequestCasesTests.cs`, which keeps each `given` and `args`
   byte for byte and replaces only `expect` and `hex`. The Zig parser
   (`ediabasd/src/service/request.zig`) is held to it.
 - `stdio-cases.json`: each case of `request-cases.json` sent to the .NET stdio front as the line
@@ -259,8 +259,8 @@ The job service's two files are the clearest case:
   (`FakeEdiabasApi`) on a fixed clock (`FakeClock`), built as `EdiabasdHost` builds it (the
   embedded policy, no BMW-tool conflicts, the description screen over `reviewedJobs`), for what
   the fixture SGBDs cannot reach cheaply. Written by
-  `vm-agent/EdiabasAgent.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
-  vm-agent/EdiabasAgent.Tests --filter "FullyQualifiedName~ServiceCasesTests"`; without the
+  `engine/Core.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  engine/Core.Tests --filter "FullyQualifiedName~ServiceCasesTests"`; without the
   variable it only compares), which keeps each `given` byte for byte; the Zig job service (plan
   5, task 7) is held to it case by case (`ediabasd/src/service/service.zig`, `shaping.zig`,
   `job_screen.zig`). The rules a runner needs, in full:
@@ -372,9 +372,9 @@ The job service's two files are the clearest case:
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
   with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status.
-  Written by `vm-agent/EdiabasAgent.Tests/ErrorCasesTests.cs`.
+  Written by `engine/Core.Tests/ErrorCasesTests.cs`.
 
-  Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
+  Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test engine/Core.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
 - `state-files.json`: the exact bytes the .NET engine writes to its state folder:
   `latch[].text` is `latch.json` as `RefusalLatch.Set` writes `latch[].given` (null ecu, job and

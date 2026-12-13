@@ -1,4 +1,4 @@
-//! The configured Ecu folder on disk, as vm-agent/EdiabasAgent.Core/EcuFolder.cs reads it:
+//! The configured Ecu folder on disk, as engine/Core/EcuFolder.cs reads it:
 //! lists the SGBD (`.prg`) and group (`.grp`) files, and reads one file's bytes, read-only.
 
 const std = @import("std");
