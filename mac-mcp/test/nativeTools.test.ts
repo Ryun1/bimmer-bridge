@@ -2438,6 +2438,50 @@ describe("the Mac's latch at shutdown and between preflight and send (B4 review)
   });
 });
 
+describe("a fresh engine's health is checked before its first job (B7)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "native-fresh-child-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("an engine replaced in the middle of a watch, now latched, gets no job: the watch stops on its latch", async () => {
+    mkdirSync(join(dir, "state"), { recursive: true });
+    const engine = startStubEngine({}, {}, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
+    const children: ChildProcess[] = [];
+    const spawn: SpawnFn = (c, a, o) => {
+      const p = engine.spawn(c, a, o);
+      children.push(p);
+      return p;
+    };
+    // After the first job's answer: another process latches the engine's state folder, and this engine exits (no latch of the Mac's own).
+    let jobs = 0;
+    engine.beforeAnswer((r) => {
+      if (r.path !== "/ediabas/job" || ++jobs !== 1) return;
+      setTimeout(() => {
+        writeFileSync(engine.latchPath, JSON.stringify({ at: "2026-12-13T10:00:00Z", ecu: "NVE_65", job: "IDENT", what: "gate", reason: "frame_refused", concept: null, frame: "", frameLength: 0 }));
+        children[0]!.kill("SIGKILL");
+      }, 0);
+    });
+    const { config } = loadConfig({ EDIABAS_BACKEND: "native", EDIABAS_AUDIT_LOG: join(dir, "audit.log"), EDIABASD_PATH: "/fake/ediabasd" }, dir);
+    const server = createAppServer({ ...config, ediabasdConfig: "/m2/e.json" }, { log: () => {}, spawnEdiabasd: spawn });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    onTestFinished(() => server.close());
+    const r = (await client.callTool({ name: "ediabas_watch", arguments: { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 2 } })) as { content: { text?: string }[] };
+    const text = r.content.map((c) => c.text ?? "").join("\n");
+    expect(children).toHaveLength(2);
+    expect(engine.requests.filter((q) => q.path === "/ediabas/job")).toHaveLength(1);
+    // The new engine answered one health, before the job it refused; the job was never written to it.
+    expect(engine.requests.map((q) => q.path.split("?")[0]).slice(-1)).toEqual(["/health"]);
+    expect(text).toMatch(/Stopped at \+00:0\d: \[frame_refused\] The bridge is latched since 2026-12-13T10:00:00Z/);
+  });
+});
+
 describe("the Mac's second check (C5): a frame its own rule refuses, or a job with no usable record, fails the call and latches", () => {
   /** This test's folder; a test that needs a second engine with a state folder of its own calls fresh(). */
   let dir: string;

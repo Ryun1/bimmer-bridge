@@ -260,6 +260,59 @@ function engineBeforeStateDir(engine: string, version: string, stateDir: string 
   );
 }
 
+/** What an engine's health is checked against (checkEngineHealth). */
+export interface EngineChecks {
+  /** SHA-256 of this Mac's policy/policy.json; null when unreadable. */
+  policySha256: string | null;
+  /** SHA-256 of this Mac's policy/telegrams.json; null when unreadable. */
+  telegramsSha256: string | null;
+  /** The reads would go to the owner's own store (ServerParts.ownerStore). */
+  ownerStore: boolean;
+  macLatch: MacLatch;
+  unlatchCommand: string;
+  engineConfigPath: string | undefined;
+  /** The Mac's telegram rule, loaded once on first use. */
+  telegramRule: () => TelegramRule;
+}
+
+/**
+ * The checks of an engine's health before anything is sent: the one function the pre-flight of
+ * every ediabas_* tool and the check of a fresh engine before its first job (NativeClient
+ * onFreshChild) both apply. Throws the refusal (nothing sent). The policy and gate always; with
+ * `sendsJobs` (a car tool, or a job line) also the latch, the state folder and the second check's
+ * needs. Observes the engine's latch into this Mac's (macLatch.observe) on the way.
+ */
+export function checkEngineHealth(h: NativeHealth, c: EngineChecks, sendsJobs: boolean): { replay: boolean } {
+  // Compared whole, not by version: two files with the same version can still differ. An engine
+  // that reports no hash cannot be compared, so it is refused too.
+  const macSha = c.policySha256;
+  if (!h.policySha256) throw engineWithoutPolicy(h.engine, h.version);
+  if (macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
+  const macTelegrams = c.telegramsSha256;
+  if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
+  // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
+  const replay = h.cable.state === "replay";
+  if (replay && c.ownerStore) throw configError(REPLAY_OWNER_STORE);
+  // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
+  // always answers as latched), then where the state folder comes from, then that the latch can
+  // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
+  if (sendsJobs) {
+    c.macLatch.observe(h);
+    const latched = latchedRefusal(h.latch, c.macLatch, c.unlatchCommand);
+    if (latched !== null) throw new BridgeError("frame_refused", latched);
+    if (!replay && h.stateDirFrom === undefined)
+      throw configError(engineBeforeStateDir(cleanText(h.engine), cleanText(h.version), h.stateDir ? cleanText(h.stateDir) : null, c.engineConfigPath));
+    if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", c.engineConfigPath));
+    const noLatch = noPersistentLatchRefusal(h.latchPath, c.engineConfigPath);
+    if (noLatch !== null) throw configError(noLatch);
+    // The Mac's second check (C5) needs the engine's record of what it sent, and its own rule.
+    if (h.sentLog !== 1) throw engineWithoutSentLog(h.engine, h.version);
+    const rule = c.telegramRule();
+    if (rule.loadError !== null) throw telegramRuleUnavailable(rule.loadError);
+  }
+  return { replay };
+}
+
 /** S3's `{why}` for a record the second check could not use. */
 function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
   switch (f.kind) {
@@ -444,6 +497,17 @@ export function buildServer(parts: ServerParts): McpServer {
   const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu), cachedOnly);
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
 
+  /** What checkEngineHealth compares an engine's health with, for the pre-flight below. */
+  const engineChecks: EngineChecks = {
+    policySha256: policy.sha256,
+    telegramsSha256: parts.telegramsSha256 ?? null,
+    ownerStore: parts.ownerStore === true,
+    macLatch,
+    unlatchCommand: parts.unlatchCommand ?? "ediabasd unlatch",
+    engineConfigPath: parts.engineConfigPath,
+    telegramRule: () => (telegramRule ??= TelegramRule.load()),
+  };
+
   /**
    * Called by the ediabas_* handlers before their own request: one health round trip that feeds
    * the approvals watch. A failure throws, as the tool's own request would have. The engine's
@@ -453,34 +517,9 @@ export function buildServer(parts: ServerParts): McpServer {
    */
   async function preflight({ sendsJobs = false }: { sendsJobs?: boolean } = {}): Promise<{ notice: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
-    // Compared whole, not by version: two files with the same version can still differ. An engine
-    // that reports no hash cannot be compared, so it is refused too.
-    const macSha = policy.sha256;
     const h = await nativeHealth();
-    if (!h.policySha256) throw engineWithoutPolicy(h.engine, h.version);
-    if (macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
     const macTelegrams = parts.telegramsSha256 ?? null;
-    if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
-    // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
-    const replay = h.cable.state === "replay";
-    if (replay && parts.ownerStore === true) throw configError(REPLAY_OWNER_STORE);
-    // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
-    // always answers as latched), then where the state folder comes from, then that the latch can
-    // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
-    if (sendsJobs) {
-      macLatch.observe(h);
-      const latched = latchedRefusal(h.latch, macLatch, parts.unlatchCommand ?? "ediabasd unlatch");
-      if (latched !== null) throw new BridgeError("frame_refused", latched);
-      if (!replay && h.stateDirFrom === undefined)
-        throw configError(engineBeforeStateDir(cleanText(h.engine), cleanText(h.version), h.stateDir ? cleanText(h.stateDir) : null, parts.engineConfigPath));
-      if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", parts.engineConfigPath));
-      const noLatch = noPersistentLatchRefusal(h.latchPath, parts.engineConfigPath);
-      if (noLatch !== null) throw configError(noLatch);
-      // The Mac's second check (C5) needs the engine's record of what it sent, and its own rule.
-      if (h.sentLog !== 1) throw engineWithoutSentLog(h.engine, h.version);
-      telegramRule ??= TelegramRule.load();
-      if (telegramRule.loadError !== null) throw telegramRuleUnavailable(telegramRule.loadError);
-    }
+    const { replay } = checkEngineHealth(h, engineChecks, sendsJobs);
     // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
     lastHealth = nativeHealthStamp(h, macTelegrams);
     // ediabasd re-reads reviewedJobs for every request, so a change is announced at the next call.
@@ -1630,6 +1669,13 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     checkSent: sentChecker(telegramRule, macLatch, unlatchCommand),
     checkStopped: () => bridgeStoppedSentence(macLatch, unlatchCommand),
     verifyBinary: verify(config.ediabasdPath),
+    // The pre-flight's own checks (buildServer below gets the same values), on a fresh engine before its first job.
+    onFreshChild: (h) =>
+      void checkEngineHealth(
+        h,
+        { policySha256: policy.sha256, telegramsSha256: telegramsSha256 ?? null, ownerStore: common.ownerStore === true, macLatch, unlatchCommand, engineConfigPath: config.ediabasdConfig, telegramRule: () => telegramRule },
+        true,
+      ),
     log,
   });
   log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);

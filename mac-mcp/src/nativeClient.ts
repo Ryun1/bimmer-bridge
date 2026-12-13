@@ -152,6 +152,15 @@ export interface NativeClientOptions {
    * (macLatch.ts bridgeStoppedSentence), for the error of a check that throws.
    */
   checkStopped?: (() => string) | undefined;
+  /**
+   * Run before the first job or jobs line written to each child, a child started after an exit or
+   * a kill included, with that child's newest health answer (asked then, when it has answered
+   * none; no other request is added). A throw refuses the request: nothing is written, and the
+   * next job on that child is checked again. The server passes the checks its own pre-flight
+   * applies to every health (server.ts checkEngineHealth), so a child replaced in the middle of a
+   * call runs no job its pre-flight would have refused.
+   */
+  onFreshChild?: ((h: NativeHealth) => void) | undefined;
   log: (m: string) => void;
 }
 
@@ -205,6 +214,10 @@ interface Child {
   lastJob: { ecu: string | null; job: string | null } | null;
   /** The job or jobs request written and not yet answered; null otherwise. A kill while it is set loses it (latched). */
   inFlight: { ecu: string | null; job: string | null } | null;
+  /** The newest health this child answered; null before any. */
+  health: NativeHealth | null;
+  /** onFreshChild has passed for this child: its job lines need no further check. */
+  checked: boolean;
 }
 
 /** Why a request after close() gets no engine. */
@@ -355,6 +368,25 @@ export class NativeClient implements EdiabasBackend {
 
   private async send<T>(method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
     const child = await this.ensureChild();
+    if (runsJob && this.opts.onFreshChild !== undefined && !child.checked) {
+      // This Mac's own latch first, so a request it refuses keeps that text (checked again before the write).
+      const held = this.opts.latched?.() ?? null;
+      if (held !== null) throw new BridgeError("frame_refused", held);
+      // Within this request's turn, on the child the job would go to: nothing else is sent between.
+      const h = child.health ?? (await this.exchange(child, "health", {}, NativeHealthSchema, false));
+      try {
+        this.opts.onFreshChild(h);
+      } catch (e) {
+        this.opts.log(`ediabasd ${method}: not sent: the health check of this engine before its first job refused it (${e instanceof BridgeError ? e.code : "error"})`);
+        throw e;
+      }
+      child.checked = true;
+    }
+    return this.exchange(child, method, params, schema, runsJob);
+  }
+
+  /** One request and its answer on `child`. */
+  private async exchange<T>(child: Child, method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
     const id = this.nextId++;
     const what = method === "describe" || method === "job" ? `${method} ${describeTarget(params)}` : method;
 
@@ -407,6 +439,7 @@ export class NativeClient implements EdiabasBackend {
         // An answer to a job means the job ran: its result is lost, and it must not be asked again.
         throw runsJob ? engineAnswerUnreadable(what) : engineBadResponse(what);
       }
+      if (method === "health") child.health = parsed.data as NativeHealth;
       return parsed.data;
     } finally {
       clearTimeout(timer);
@@ -433,7 +466,7 @@ export class NativeClient implements EdiabasBackend {
     }
 
     let markGone!: (why: string) => void;
-    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "", lastJob: null, inFlight: null };
+    const child: Child = { proc, waiting: new Map(), gone: new Promise<string>((r) => (markGone = r)), stderr: "", lastJob: null, inFlight: null, health: null, checked: false };
 
     createInterface({ input: proc.stdout! }).on("line", (line) => {
       let parsed: unknown;
