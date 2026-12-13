@@ -13,6 +13,8 @@ harness, MCP calls on a replay build) and their tests. What each file is and how
   Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine
   ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
   prints the build command.
+  `reference-replay.sh` (`reference-engine.sh --replay`) does the same for the .NET replay build
+  (`dev/ediabasd-replay`), for a desk run through the MCP server (below, `mcp-desk.ts`).
 - `preflight-check.ts` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm`)
   asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
   opens no cable, and its cache stamp is the engine's name and version, as the MCP server's is. A
@@ -245,6 +247,11 @@ hex is not whole bytes (before, an odd digit was dropped); an `op` with a space 
 is not JSON or not an event object; and a file it cannot read. A session cut short (no `close`) is
 still read.
 
+Every command reads only regular files (a link to one is followed): a folder, FIFO, socket or device
+given as a trace or a recording is refused before it is opened, `<path>: not a regular file (a
+FIFO)` on stderr and exit 2 (`timing` still prints the other files' rows; `split` writes nothing).
+Before, a folder was an error or a stack trace and a FIFO waited for a writer for ever.
+
 On a Node without `import.meta.main` (before 24.2) `telegrams.ts` refuses to run, exit 1, for every
 command: before, it exited 0 having compared nothing.
 
@@ -381,10 +388,12 @@ the server did not start, `bridge_health` or a listed tool is missing, or DIR co
 written, 2 a usage error or an incomplete environment (nothing was started), 3 `bridge_health` did
 not show the replay warning (nothing else was called; DIR holds its text and the skipped calls).
 
-For the .NET replay build the caller sets `DOTNET_ROOT`, which the server passes on to the engine
-today (`CHILD_ENV_KEYS`, `mac-mcp/src/nativeClient.ts`). Plan 7 takes `DOTNET_ROOT` out of the
-engine's environment; after it, a .NET desk run needs a wrapper script around the replay build
-that sets it.
+Since plan 7 the server does not pass `DOTNET_ROOT` on to the engine, so the .NET replay build
+started bare ends `engine_unavailable` (the runtime not found; m3-results section 69). Give
+`EDIABASD_PATH=dev/reference-replay.sh` (an absolute path): it is `dev/reference-engine.sh
+--replay`, which sets `DOTNET_ROOT` (the caller's, else Homebrew's dotnet@10) and `exec`s
+`dev/ediabasd-replay/bin/Release/net10.0/ediabasd-replay` with the server's arguments; unbuilt, it
+exits 78 and prints the build command.
 
 ## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
 
@@ -396,9 +405,11 @@ session order, and pairs session k with job k of `--jobs` (an M2 job list,
 job list of one run per session (`run` `<trip>-<kk>`, `sgbd` the job's `ecu`, `jobs` its one
 job), and prints counts only: sessions per file, then the totals. It writes nothing unless the
 sessions and jobs are the same number, and never overwrites: an output that exists or an input it
-cannot read writes nothing and exits 1 (2 on a usage error). The job list is written last, so a
+cannot read writes nothing and exits 1 (2 on a usage error, or on a `.jsonl` or a `--jobs` that is
+not a regular file: a folder, FIFO, socket or device, named on stderr). The job list is written last, so a
 folder that holds it holds the whole build; if a write fails, it says so in one line, writes no
-job list, removes the session files it wrote (naming any it could not) and exits 1. Trip D's
+job list, removes the session files it wrote (naming any it could not) and the folders it made
+(when empty), and exits 1. Trip D's
 `first` and `second` each ran `session-b.json`'s one job; `session-b.json` ran twice on trip B
 (`--repeat 2`).
 
@@ -564,6 +575,10 @@ node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zi
   - A job that runs offline and never ends (as `fix_job.prg`'s `STATUS_ENDLOS`) costs each engine
     its own job timeout (`jobTimeoutSeconds`, 30 s by default), one engine after the other;
     `--timeout` must be longer, or the tool's own `engine_timeout` makes the row `different`.
+  - An `engine_timeout` whose span stalled (a 1 s heartbeat that missed its tick by more than
+    2 s: the host slept or the tool's process was stopped) ends its message with `(the host slept
+    or the process was stopped for about N s during this span)`: rerun that row. Node's monotonic
+    clock counts sleep on macOS, as wall time does, so only a heartbeat sees it.
 - A bare `--net`/`--zig` name is the file in the working folder (never looked up on `PATH`).
   Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
   characters shown as `\uXXXX`.
@@ -1077,8 +1092,9 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   interface and engine, the first frame taken from the interface's `firstSent`. It writes the
   .NET tool's rows (format: [golden/README.md](golden/README.md), `gate-rows.jsonl`), but for a
   row whose job set D-CAN (README D41), and prints, totals only, the longest parameter block an
-  `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked. A FILE inside DIR
-  is exit 2. How to run both tools: [Gate screen](#gate-screen-gate-screen-m2).
+  `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked, and how many SGBDs'
+  files `sgbd.zig` could not read (each screened as if every job took an argument, README D46).
+  A FILE inside DIR is exit 2. How to run both tools: [Gate screen](#gate-screen-gate-screen-m2).
 
 ### Golden files (`dev/golden/`)
 

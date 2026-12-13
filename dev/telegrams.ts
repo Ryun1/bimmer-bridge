@@ -44,14 +44,17 @@
  * It never changes an input and never overwrites a file: if any output exists, two inputs share
  * a stem, or an input cannot be read, it writes nothing and exits 1.
  *
+ * Every command reads only regular files: a folder, FIFO, socket or device given as a trace or a
+ * recording is named on stderr and exits 2 (telegrams-lib.ts readRegularFile).
+ *
  * Telegrams are compared without checksums (the trace's INPUT has none) and without the
  * K-line echo (the recording has it). Recordings and traces stay local under ~/m2/: a
  * C_FA_LESEN reply holds the VIN.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { startScript } from "./entry-mode.ts";
-import { bestStart, compareExchanges, compareSessions, formatCrossings, gapStats, startCandidates, hex, parseIfhTrace, parseRecording, parseSessions, recordingLines, splitSessions, timing, type Exchange, type RecSession, type Stats } from "./telegrams-lib.ts";
+import { bestStart, compareExchanges, compareSessions, formatCrossings, gapStats, startCandidates, hex, NotARegularFile, parseIfhTrace, parseRecording, parseSessions, readRegularFile, recordingLines, splitSessions, timing, type Exchange, type RecSession, type Stats } from "./telegrams-lib.ts";
 
 const USAGE = "usage: telegrams.ts compare IFH.trc RECORDING.jsonl… [--at N] | telegrams.ts recordings A.jsonl… --with B.jsonl… [--requests] [--labels a,b] | telegrams.ts timing RECORDING.jsonl… | telegrams.ts split RECORDING.jsonl… --out DIR";
 
@@ -63,8 +66,16 @@ function side(name: string, x: Exchange | null): string[] {
 }
 
 function compare(tracePath: string, recordingPaths: string[], at: number | null): number {
-  const vm = parseIfhTrace(readFileSync(tracePath, "latin1"));
-  const recs = recordingPaths.map((p) => parseRecording(readFileSync(p, "utf8")));
+  let vm: Exchange[];
+  let recs: ReturnType<typeof parseRecording>[];
+  try {
+    vm = parseIfhTrace(readRegularFile(tracePath, "latin1"));
+    recs = recordingPaths.map((p) => parseRecording(readRegularFile(p, "utf8")));
+  } catch (e) {
+    if (!(e instanceof NotARegularFile)) throw e;
+    console.error(`telegrams: ${e.path}: ${e.message}`);
+    return 2;
+  }
   const exchanges = recs.flatMap((r) => r.exchanges);
   const latencies = [...new Set(recs.map((r) => r.latency ?? "not recorded"))].join(", ");
   const files = recordingPaths.length === 1 ? "recording" : `${recordingPaths.length} recordings`;
@@ -91,15 +102,16 @@ function timingTable(paths: string[]): number {
   for (const p of paths) {
     let row: (string | number)[];
     try {
-      const text = readFileSync(p, "utf8");
+      const text = readRegularFile(p, "utf8");
       const r = parseRecording(text);
       const t = timing(r.exchanges);
       const first = r.first;
       row = [basename(p), r.latency ?? "-", t.echo.n, ms(t.echo), t.reply.n, ms(t.reply), r.shortReads, r.emptyReceives, r.refused, ms(gapStats(parseSessions(text))), first.readUs === null ? "-" : (first.readUs / 1000).toFixed(1), first.queues ?? "-"];
     } catch (e) {
-      // A file that cannot be read whole is an error, never a row of dashes.
+      // A file that cannot be read whole is an error, never a row of dashes; one that is not a
+      // regular file is exit 2.
       console.error(`telegrams: ${p}: ${e instanceof Error ? e.message : String(e)}`);
-      code = 1;
+      code = e instanceof NotARegularFile ? 2 : Math.max(code, 1);
       continue;
     }
     console.log(row.join("\t"));
@@ -171,7 +183,7 @@ function recordings(aPaths: string[], bPaths: string[], requestsOnly: boolean, [
     const out: RecSession[] = [];
     for (const p of paths) {
       try {
-        out.push(...parseSessions(readFileSync(p, "utf8")));
+        out.push(...parseSessions(readRegularFile(p, "utf8")));
       } catch (e) {
         console.error(`telegrams: ${p}: ${e instanceof Error ? e.message : String(e)}`);
         return null;
@@ -235,10 +247,10 @@ function split(paths: string[], outDir: string): number {
   for (const p of paths) {
     let text: string;
     try {
-      text = readFileSync(p, "utf8");
+      text = readRegularFile(p, "utf8");
     } catch (e) {
       console.error(`telegrams: ${p}: ${e instanceof Error ? e.message : String(e)}: nothing written`);
-      return 1;
+      return e instanceof NotARegularFile ? 2 : 1;
     }
     plan.push({ path: p, stem: basename(p, extname(p)), sessions: splitSessions(recordingLines(text)) });
   }

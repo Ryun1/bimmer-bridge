@@ -20,6 +20,37 @@
  * line give the same texts.
  */
 
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync, type Stats as FileStats } from "node:fs";
+
+/** A path the tools read that is not a regular file; its CLI says so with the path, exit 2. */
+export class NotARegularFile extends Error {
+  readonly path: string;
+  constructor(path: string, st: FileStats) {
+    const what = st.isDirectory() ? "a folder" : st.isFIFO() ? "a FIFO" : st.isSocket() ? "a socket" : st.isCharacterDevice() || st.isBlockDevice() ? "a device" : "something else";
+    super(`not a regular file (${what})`);
+    this.path = path;
+  }
+}
+
+/**
+ * The text of path, which must be a regular file (a link to one is read): a folder, FIFO, socket
+ * or device throws NotARegularFile. It is checked before it is opened, so a device is never
+ * opened and a FIFO never waits for a writer, and again on the descriptor, opened without
+ * blocking, for a path swapped in between.
+ */
+export function readRegularFile(path: string, encoding: BufferEncoding): string {
+  const before = statSync(path);
+  if (!before.isFile()) throw new NotARegularFile(path, before);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new NotARegularFile(path, st);
+    return readFileSync(fd, encoding);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export interface Exchange {
   request: number[];
   response: number[] | null;

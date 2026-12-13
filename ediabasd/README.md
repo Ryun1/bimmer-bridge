@@ -784,10 +784,11 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   `sgbd_unreadable`, and `ediabasd-run gate-screen`, which reads a job's arguments through it,
   counts every job of the file as taking an argument and screens only its `INITIALISIERUNG`. The
   .NET engine reads such a file and runs or screens its other jobs. It fails closed: fewer jobs
-  described and screened, never more. No test pins it yet (plan 4's gate screen found it with a
-  fixture job it then removed), and none of the 49 SGBDs plan 4 screened on the owner's folder has
-  such a name. Nor does any of the folder's 1,604 files: the rule has been the installed reader's
-  since plan 1, and part 1 compared `describe` on every one of them with the .NET engine's and found
+  described and screened, never more. A test pins it on the screen (`fix_gate_d46.prg`, test only,
+  in `src/testing/fixtures.zig`), and `gate-screen` counts such files on stderr. None of the 49
+  SGBDs plan 4 screened on the owner's folder has such a name. Nor does any of the folder's 1,604
+  files: the rule has been the installed reader's since plan 1, and part 1 compared `describe` on
+  every one of them with the .NET engine's and found
   one difference, of another class (`docs/native/m3-results.md`, part 1). The cost if rejected: the
   reader accepts such a name, which changes `describe`'s answer for those files and needs its own
   tests.

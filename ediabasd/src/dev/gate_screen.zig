@@ -35,10 +35,11 @@
 //! when the job ended well, else ErrorCodeLast's name when one is set, else the raised error's,
 //! else "failed". Names and service bytes only: no exception text, no path.
 //!
-//! Beside the rows, two tallies go to stderr, totals only (rulings P4-R9 and P4-R14): the longest
+//! Beside the rows, tallies go to stderr, totals only (rulings P4-R9 and P4-R14): the longest
 //! parameter block any SGBD set, and how many SGBDs ran an xsetpar with IFH-0041's trap masked
-//! (of those, how many for a concept this engine has no transport for). Each counts only the
-//! xsetpar calls the screen's own probes reached.
+//! (of those, how many for a concept this engine has no transport for), each counting only the
+//! xsetpar calls the screen's own probes reached; and how many SGBDs' files sgbd.zig could not
+//! read (D46 among the reasons).
 //!
 //! FILE must be outside the Ecu folder (real paths, links resolved, without ASCII case; ruling
 //! P4-R15): it is written whole beside its real path and renamed over it. Nothing here opens a
@@ -96,6 +97,11 @@ pub const Tally = struct {
     /// 0x010C: params.parse's `upstream_only`), after which this engine's answers differ (P4-R9).
     sgbds_trapping: usize = 0,
     sgbds_trapping_no_transport: usize = 0,
+    /// SGBDs whose file sgbd.zig could not read or parse (a job name outside `[A-Za-z0-9_]`, D46,
+    /// among the reasons), each screened as if every job took an argument; counted whether or
+    /// not its INITIALISIERUNG sends. A group's file is screened by its identification and not
+    /// read here.
+    sgbds_unreadable: usize = 0,
 };
 
 pub const Setup = struct {
@@ -133,6 +139,7 @@ pub fn screen(io: std.Io, gpa: Allocator, arena: Allocator, setup: Setup) !Scree
         }
         if (seen.trapping) tally.sgbds_trapping += 1;
         if (seen.trapping_no_transport) tally.sgbds_trapping_no_transport += 1;
+        if (seen.unreadable) tally.sgbds_unreadable += 1;
     }
     std.mem.sort(Row, rows.items, {}, rowBefore);
     return .{ .policy_version = policy.version orelse 0, .rows = rows.items, .tally = tally };
@@ -207,6 +214,8 @@ const Seen = struct {
     longest: usize = 0,
     trapping: bool = false,
     trapping_no_transport: bool = false,
+    /// sgbd.zig could not read the SGBD's file.
+    unreadable: bool = false,
 
     fn note(self: *Seen, m: *const Machine, block: []const u32) void {
         self.set = true;
@@ -231,6 +240,10 @@ fn screenOne(ctx: Ctx, arena: Allocator, policy: *const policy_mod.Policy, name:
             return;
         },
     };
+    // Read (and counted when sgbd.zig cannot read it) before INITIALISIERUNG runs, so an SGBD
+    // whose INITIALISIERUNG sends is counted too.
+    const file = sgbdFile(ctx, arena, listed.file_name);
+    if (file == null) seen.unreadable = true;
     var init_sends = false;
     for (jobs) |j| {
         if (!std.ascii.eqlIgnoreCase(j, "INITIALISIERUNG")) continue;
@@ -240,7 +253,6 @@ fn screenOne(ctx: Ctx, arena: Allocator, policy: *const policy_mod.Policy, name:
         break;
     }
     if (init_sends) return;
-    const file = sgbdFile(ctx, arena, listed.file_name);
     for (jobs) |j| {
         if (j.len > 0 and j[0] == '_') continue;
         if (std.ascii.eqlIgnoreCase(j, "INITIALISIERUNG")) continue;
@@ -478,6 +490,7 @@ pub fn gateScreen(io: std.Io, gpa: Allocator, setup: Setup, rows_path: []const u
     try err.print("ediabasd-run: parameter blocks: {d} SGBDs set one, the longest {d} elements; {d} SGBDs ran xsetpar with IFH-0041 trapped, {d} of them for a concept with no transport here\n", .{
         s.tally.sgbds_setting, s.tally.longest_block, s.tally.sgbds_trapping, s.tally.sgbds_trapping_no_transport,
     });
+    try err.print("ediabasd-run: {d} SGBDs that sgbd.zig could not read, each screened as if every job took an argument (README D46)\n", .{s.tally.sgbds_unreadable});
     try err.flush();
     return exit_ok;
 }
