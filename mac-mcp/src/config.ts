@@ -700,8 +700,10 @@ export function loadConfig(
   const envBackend = nonEmpty(env.EDIABAS_BACKEND);
   const backendText = envBackend ?? local.backend;
   let backendError: string | undefined;
-  if (backendText === "vm") {
-    backendError = vmSettingRefusal(envBackend !== undefined ? "EDIABAS_BACKEND=vm" : '"backend": "vm" in config.local.json');
+  // Any letter case of vm asks for the VM backend; the setting is named as it was written.
+  if (backendText?.toLowerCase() === "vm") {
+    const written = cleanText(backendText, 40);
+    backendError = vmSettingRefusal(envBackend !== undefined ? `EDIABAS_BACKEND=${written}` : `"backend": "${written}" in config.local.json`);
   } else if (backendText !== undefined && backendText !== "native") {
     const where = envBackend !== undefined ? "EDIABAS_BACKEND" : "config.local.json backend";
     backendError = `${where} is "${cleanText(backendText, 40)}"; it must be native. Fix it and restart the MCP server (restart Claude).`;

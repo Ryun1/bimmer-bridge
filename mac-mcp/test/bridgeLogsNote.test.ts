@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { SnapshotStore } from "../src/snapshotStore.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -93,6 +94,10 @@ async function readTool(path: string): Promise<{ isError?: boolean; text: string
     telegramsSha256: telegrams,
     ediabas: {} as never,
     nativeHealth: async () => health,
+    // Never written here: no tool in this file reads the car.
+    dataDir: join(stateDir, "data"),
+    capturesDir: join(stateDir, "data", "captures"),
+    snapshots: new SnapshotStore(join(stateDir, "data", "sessions")),
   });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });

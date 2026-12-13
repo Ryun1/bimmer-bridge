@@ -277,8 +277,8 @@ describe("ediabas_describe", () => {
       "telegram_not_allowed",
       403,
       { function: "SENDECUTEL", concept: "010F", frame: "83 12 F1 14 FF FF", reason: "service" },
-      // The engine never sends this code (only this Mac's own check does, sentCheck.ts); one it did send is shown as it came.
-      /^\[telegram_not_allowed\] The native engine reported an error: telegram_not_allowed — x\.$/,
+      // The engine never sends this code today (only this Mac's own check does, sentCheck.ts); one it did send is a refusal all the same.
+      /^\[telegram_not_allowed\] The engine refused what this job would send \(SENDECUTEL, telegram 83 12 F1 14 FF FF, concept 010F, reason service\)\. The engine said: "x"\. Never retry, and do not look for another job, ECU or tool to do the same thing\. Tell the user exactly what was refused\.$/,
     ],
   ] as const)("maps %s", async (code, status, details, msg) => {
     override("GET /ediabas/describe", () => agentErr(status, code, "x", details));

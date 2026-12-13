@@ -14,6 +14,7 @@ import type { EdiabasBackend } from "../../mac-mcp/src/backend.ts";
 import { NativeClient, type SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
 import { PolicyGuard, fileSha256, type JobRequest } from "../../mac-mcp/src/policy.ts";
 import { buildServer } from "../../mac-mcp/src/server.ts";
+import { SnapshotStore } from "../../mac-mcp/src/snapshotStore.ts";
 import {
   checkExpected,
   compareJobResults,
@@ -678,6 +679,7 @@ describe("job lists", () => {
         telegramsSha256: telegrams,
         dataDir: dir,
         capturesDir: join(dir, "captures"),
+        snapshots: new SnapshotStore(join(dir, "sessions")),
       });
       const [clientT, serverT] = InMemoryTransport.createLinkedPair();
       const client = new Client({ name: "trip-e-test", version: "0.0.0" });

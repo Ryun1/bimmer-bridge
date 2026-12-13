@@ -220,6 +220,22 @@ function describeEngineError(code: string, message: string | undefined, details:
       );
     case "variant_changed":
       return `${engineSaid(message, "The group's variant changed since it was screened, so the job was not run.")} This is not a refusal: run the same call once more.`;
+    case "telegram_not_allowed": {
+      // No engine sends this today (this Mac's own check does, sentFrameRefused); one that did is a
+      // refusal, worded as the others: never retried, never worked around.
+      const what = [
+        detailString(details, "function") ? cleanText(detailString(details, "function")!, 40) : null,
+        detailString(details, "frame") ? `telegram ${cleanText(detailString(details, "frame")!, 120)}` : null,
+        detailString(details, "concept") ? `concept ${cleanText(detailString(details, "concept")!, 8)}` : null,
+        detailString(details, "reason") ? `reason ${cleanText(detailString(details, "reason")!, 40)}` : null,
+      ]
+        .filter((x) => x !== null)
+        .join(", ");
+      return (
+        `The engine refused what this job would send${what ? ` (${what})` : ""}.${said} ` +
+        "Never retry, and do not look for another job, ECU or tool to do the same thing. Tell the user exactly what was refused."
+      );
+    }
     case "telegram_check_unavailable":
       // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
       return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); nothing can be read until then.`;

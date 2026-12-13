@@ -13,7 +13,7 @@ import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErr
 import { diskVersion as readDiskVersion } from "./versions.js";
 import { BridgeError, cleanText, configError, enginePolicyMismatch, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
-import { BATCH_MAX, historyView, readFaults, runBatch, runJobBatch, runVehicleSplit, type History } from "./faults.js";
+import { BATCH_MAX, historyView, readFaults, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
 import { findJobs } from "./findJobs.js";
 import { HistoryStore, isHistoryJobName } from "./historyStore.js";
@@ -129,10 +129,10 @@ export interface ServerParts {
   keepAwake?: KeepAwake | undefined;
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
   history?: HistoryStore | undefined;
-  /** Where every full car read of a car session is saved; default none. */
-  snapshots?: SnapshotStore | undefined;
-  /** Where ediabas_session_report saves reports (config capturesDir); default none (saving is refused). */
-  capturesDir?: string | undefined;
+  /** Where every full car read of a car session is saved (<dataDir>/sessions); always set, as config always names dataDir. */
+  snapshots: SnapshotStore;
+  /** Where ediabas_session_report and ediabas_trend save (config capturesDir); always set. */
+  capturesDir: string;
   /** The version in the server files on disk now (bridge_health warns when it is not the running one); default re-reads package.json. */
   diskVersion?: (() => string | null) | undefined;
   /** Notes for pinned jobs, keyed by upper-case "ECU:JOB" (config.local.json pinNotes); bridge_health prints them beside the entries. */
@@ -158,8 +158,8 @@ export interface ServerParts {
    * (config.local.json vehicleOrder.ecu), compared upper-case; default none (nothing is captured).
    */
   vehicleOrderEcu?: string | undefined;
-  /** The data folder (EDIABAS_DATA_DIR): the sweep's state and the fault-history and trend seeds live here; default none. */
-  dataDir?: string | undefined;
+  /** The data folder (EDIABAS_DATA_DIR, else the style's default): the sweep's state and the fault-history and trend seeds live here. */
+  dataDir: string;
   /**
    * Native: the reads would go to the owner's own store (EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE
    * not set, a capturesDir outside EDIABAS_DATA_DIR, or EDIABAS_AUDIT_LOG not set), so every ediabas_* tool refuses an engine
@@ -349,13 +349,13 @@ export function buildServer(parts: ServerParts): McpServer {
   // Called after onOk, so the first read of a session finds the session open.
   const onResult = (req: JobRequest, r: JobResult) => {
     const start = car.startedAt();
-    if (parts.snapshots && start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
+    if (start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
   };
   const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
   // The vehicle order read from the car: a C_FA_LESEN read on vehicleOrder.ecu is decoded by BMW's
   // offline FA job (captureAfter, below) and kept in <dataDir>/vehicle-order.json.
   const vehicleOrderEcu = parts.vehicleOrderEcu?.toUpperCase();
-  const orderStore = parts.dataDir === undefined ? undefined : new VehicleOrderStore(join(parts.dataDir, "vehicle-order.json"), parts.log);
+  const orderStore = new VehicleOrderStore(join(parts.dataDir, "vehicle-order.json"), parts.log);
   const watch = new ApprovalWatch("in ediabasd's config on this Mac");
   const macLatch = parts.macLatch ?? new MacLatch({ now: parts.now ?? Date.now, log: parts.log });
 
@@ -399,7 +399,7 @@ export function buildServer(parts: ServerParts): McpServer {
    * none), and a results filter, if any, keeps both fields the capture reads.
    */
   const readsOrder = (req: JobRequest): boolean => {
-    if (vehicleOrderEcu === undefined || orderStore === undefined) return false;
+    if (vehicleOrderEcu === undefined) return false;
     if (req.ecu.toUpperCase() !== vehicleOrderEcu || req.job.toUpperCase() !== ORDER_JOB) return false;
     if (req.args !== undefined && req.args.trim() !== "") return false;
     if (req.results === undefined || req.results.trim() === "") return true;
@@ -430,7 +430,7 @@ export function buildServer(parts: ServerParts): McpServer {
   /** captureAfter's pre-flight warnings and its line, apart; throws the decoder run's final-class error (captureOrder). */
   const captureParts = async (req: JobRequest, read: JobResult): Promise<{ warnings: string[]; line: string } | null> => {
     // readsOrder checked both already; repeated here only so the compiler narrows them for captureOrder.
-    if (!readsOrder(req) || vehicleOrderEcu === undefined || orderStore === undefined) return null;
+    if (!readsOrder(req) || vehicleOrderEcu === undefined) return null;
     const warnings: string[] = [];
     const run = async (dec: { ecu: string; job: string; args: string; results: string }): Promise<JobResult> => {
       policy.check(dec);
@@ -788,7 +788,6 @@ export function buildServer(parts: ServerParts): McpServer {
         async () => {
           policy.require();
           const store = parts.snapshots;
-          if (!store) return "This server stores no car sessions (it was started without a data folder), so there is nothing to compare.";
           const pair = pickPair(store.sessions(), a.session);
           if ("error" in pair) return pair.error;
           const cur = loadRead(store, pair.curRead);
@@ -819,9 +818,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_session_report",
         async () => {
           policy.require();
-          if (a.save && parts.capturesDir === undefined) throw invalidArguments("This server has no captures folder (EDIABAS_DATA_DIR is not set), so the report cannot be saved. Ask again without save.");
           const store = parts.snapshots;
-          if (!store) return "This server stores no car sessions (it was started without a data folder), so there is nothing to report.";
           const sessions = store.sessions();
           const pair = pickPair(sessions, a.session);
           // pickPair also errors for a real session with nothing to compare; its text is the changes section then.
@@ -849,7 +846,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
-          const dir = parts.capturesDir!;
+          const dir = parts.capturesDir;
           let path: string;
           try {
             path = saveReport(dir, new Date(start), text);
@@ -1097,7 +1094,7 @@ export function buildServer(parts: ServerParts): McpServer {
   let carRun: "sweep" | "census" | null = null;
 
   /** The stored sessions with these starts; one that cannot be read is left out. */
-  const loadSessions = (starts: string[]): SessionSnapshot[] => (parts.snapshots ? starts.flatMap((st) => parts.snapshots!.load(st) ?? []) : []);
+  const loadSessions = (starts: string[]): SessionSnapshot[] => starts.flatMap((st) => parts.snapshots.load(st) ?? []);
 
   /** The refusal of a run that stopped for good (not done) until restart: true. */
   const finalRefusal = (w: LoopWords, stored: SweepState): BridgeError => {
@@ -1115,9 +1112,6 @@ export function buildServer(parts: ServerParts): McpServer {
   const prepareRun = (w: LoopWords, restart: boolean) => {
     policy.require();
     const dataDir = parts.dataDir;
-    if (dataDir === undefined) {
-      throw configError(`This server has no data folder (EDIABAS_DATA_DIR is not set), so the ${w.noun} cannot keep its place between calls. Nothing was sent.`);
-    }
     const stopBelowVolts = parts.battery?.sweepStopBelowVolts;
     if (stopBelowVolts === undefined) {
       throw configError(`battery.sweepStopBelowVolts is not set in config.local.json: the ${w.noun} needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.`);
@@ -1150,7 +1144,7 @@ export function buildServer(parts: ServerParts): McpServer {
    */
   const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number }): Promise<OrderFirst> => {
     const none = { notes: [], sent: false };
-    if (vehicleOrderEcu === undefined || orderStore === undefined) return none;
+    if (vehicleOrderEcu === undefined) return none;
     const sessionStart = car.startedAt();
     if (isResumable(p.stored, p.now, p.restart) || sessionStart === null) return none;
     const req = { ecu: vehicleOrderEcu, job: ORDER_JOB };
@@ -1438,7 +1432,6 @@ export function buildServer(parts: ServerParts): McpServer {
         async () => {
           if (!a.ecu?.trim() && !a.code?.trim()) throw invalidArguments("Give an ecu, a code, or both.");
           const store = parts.snapshots;
-          if (!store || parts.dataDir === undefined) return "This server stores no car sessions (it was started without a data folder), so there is no history.";
           const seedPath = join(parts.dataDir, SEED_FILE);
           const sessions = loadSessions(store.sessions().map((s) => s.start));
           return faultHistory({ ecu: a.ecu, code: a.code, includeInfoMemory: a.includeInfoMemory === true }, readSeed(seedPath), seedPath, sessions, odometerOffsets);
@@ -1467,9 +1460,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_trend",
         async () => {
           policy.require();
-          if (a.save && parts.capturesDir === undefined) throw invalidArguments("This server has no captures folder (EDIABAS_DATA_DIR is not set), so the trend cannot be saved. Ask again without save.");
           const store = parts.snapshots;
-          if (!store || parts.dataDir === undefined) return "This server stores no car sessions (it was started without a data folder), so there is no trend.";
           // Group the sessions into reads, newest first: a session and those less than 6 h before it.
           const sessions = store.sessions();
           const groups: string[][] = [];
@@ -1486,7 +1477,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const seedPath = join(parts.dataDir, TREND_SEED_FILE);
           const text = trendTable(shown, readTrendSeed(seedPath), parts.trendCodes ?? [], odometerOffsets, { before, olderReads: Math.max(0, groups.length - last), seedPath });
           if (!a.save) return text;
-          const dir = parts.capturesDir!;
+          const dir = parts.capturesDir;
           let path: string;
           try {
             path = saveTrend(dir, new Date((parts.now ?? Date.now)()), text);
@@ -1522,9 +1513,9 @@ export function buildServer(parts: ServerParts): McpServer {
         async () => {
           const store = parts.snapshots;
           const given = a.session?.trim() || undefined;
-          const sessions = store?.sessions() ?? [];
+          const sessions = store.sessions();
           // Without `session`: the sweep while it is not finished, or while its newest session is in the newest read.
-          let sweep = given === undefined && parts.dataDir !== undefined ? new SweepStore(join(parts.dataDir, "sweep.json"), parts.log).load() : null;
+          let sweep = given === undefined ? new SweepStore(join(parts.dataDir, "sweep.json"), parts.log).load() : null;
           if (sweep && sweep.stopped?.final === true) {
             const newest = sessions[0] ? sameRead(sessions, sessions[0].start).map(Date.parse) : [];
             if (!sweep.sessions.some((st) => newest.includes(Date.parse(st)))) sweep = null;
@@ -1534,7 +1525,7 @@ export function buildServer(parts: ServerParts): McpServer {
           if (sweep) {
             snapshots = loadSessions(sweep.sessions);
             checked = `Checked: sweep started ${storedTime(sweep.startedAt)} (sessions ${sweep.sessions.map(storedTime).join(", ") || "none yet"})`;
-          } else if (store) {
+          } else {
             const start = given ?? sessions[0]?.start;
             if (start !== undefined) {
               if (!sessions.some((s) => s.start === start)) {
@@ -1545,8 +1536,6 @@ export function buildServer(parts: ServerParts): McpServer {
               if (read) snapshots = [read];
               checked = `Checked: car session ${storedTime(start)}`;
             }
-          } else if (given !== undefined) {
-            throw invalidArguments("This server stores no car sessions (it was started without a data folder), so there is no session to check.");
           }
           const fa = await readVehicleOrder({ store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
           return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks })}`;

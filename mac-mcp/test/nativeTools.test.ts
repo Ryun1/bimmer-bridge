@@ -143,8 +143,22 @@ class StubBackend implements EdiabasBackend {
   }
 }
 
+/** Each connect's own data folder, removed after the file's tests. */
+const DATA_DIRS: string[] = [];
+afterAll(() => {
+  for (const d of DATA_DIRS) rmSync(d, { recursive: true, force: true });
+});
+
+/**
+ * A server on `parts`. The data folder, its sessions store and its captures folder are always
+ * there, as createAppServer always gives them (config always names a data folder): a fresh
+ * temporary one unless the test passes its own.
+ */
 async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas">) {
-  const server = buildServer({ policy, audit: { record: async () => {} }, log: () => {}, telegramsSha256: TELEGRAMS_SHA, nativeHealth: async () => nativeHealth(), ...parts });
+  const dataDir = parts.dataDir ?? mkdtempSync(join(tmpdir(), "native-tools-data-"));
+  if (parts.dataDir === undefined) DATA_DIRS.push(dataDir);
+  const stores = { dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) };
+  const server = buildServer({ policy, audit: { record: async () => {} }, log: () => {}, telegramsSha256: TELEGRAMS_SHA, nativeHealth: async () => nativeHealth(), ...stores, ...parts });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await server.connect(serverT);
@@ -978,6 +992,45 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
   });
 });
 
+// The successors of vmTools.test.ts's "stores no sessions", "no captures folder" and "no data
+// folder" tests (deleted with the VM backend): a server always has its data folder now, so an
+// empty store says there is no session yet, and a save goes to the captures folder.
+describe("the session store is always there", () => {
+  it("ediabas_changes with no stored session says none is stored yet, and sends nothing", async () => {
+    const backend = new StubBackend();
+    const { call } = await connect({ ediabas: backend });
+    const r = await call("ediabas_changes");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toBe("No car session is stored on this Mac yet: a session is stored when a read from a car module runs.");
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+  });
+
+  it("ediabas_session_report with save and no session writes nothing and sends nothing", async () => {
+    const backend = new StubBackend();
+    const dataDir = mkdtempSync(join(tmpdir(), "native-report-"));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/^No car session is stored on this Mac yet/);
+    expect(existsSync(join(dataDir, "captures"))).toBe(false);
+    expect(backend.jobs).toEqual([]);
+  });
+
+  it("ediabas_trend with no stored session answers from the empty store, and sends nothing", async () => {
+    const backend = new StubBackend();
+    const dataDir = mkdtempSync(join(tmpdir(), "native-trend-"));
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
+    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
+    const r = await call("ediabas_trend");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).not.toMatch(/stores no car sessions/);
+    expect(backend.jobs).toEqual([]);
+    expect(backend.batches).toEqual([]);
+  });
+});
+
 describe("ediabas_module_check on native", () => {
   it("reads the vehicle order from the copied fa.trc and sends nothing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "native-order-"));
@@ -1008,10 +1061,8 @@ describe("ediabas_module_check on native", () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     const desc = async (c: Client, name: string) => (await c.listTools()).tools.find((t) => t.name === name)!.description ?? "";
     expect(await desc(client, "ediabas_module_check")).toContain("the one last read from the car");
-    for (const c of [client]) {
-      for (const name of ["ediabas_sweep", "ediabas_census"]) {
-        expect(await desc(c, name)).toContain("When vehicleOrder.ecu is set, a fresh run first reads the vehicle order from that module (C_FA_LESEN, in the car session, through the same checks) and decodes it on this Mac");
-      }
+    for (const name of ["ediabas_sweep", "ediabas_census"]) {
+      expect(await desc(client, name)).toContain("When vehicleOrder.ecu is set, a fresh run first reads the vehicle order from that module (C_FA_LESEN, in the car session, through the same checks) and decodes it on this Mac");
     }
   });
 
@@ -1189,14 +1240,6 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     expect(existsSync(t.orderFile)).toBe(false);
   });
 
-  it("without a data folder nothing is captured", async () => {
-    const t = await setup({ dataDir: undefined });
-    const r = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
-    expect(t.backend.jobs).toEqual(["CAS C_FA_LESEN"]);
-    expect(r.text).not.toContain("Vehicle order");
-  });
-
-  // PE-R18: a read filtered with results is captured only when it keeps both fields.
   it("a read filtered with results is captured only when it keeps FAHRZEUGAUFTRAG and SPEICHER_STATUS", async () => {
     const t = await setup();
     const r1 = await t.call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN", results: "JOB_STATUS" });

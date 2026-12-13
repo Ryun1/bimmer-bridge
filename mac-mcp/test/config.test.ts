@@ -117,6 +117,10 @@ describe("a setting left over from the VM backend", () => {
     ["EDIABAS_BACKEND", { EDIABAS_BACKEND: "vm" }, {}, "EDIABAS_BACKEND=vm"],
     ["EDIABAS_AGENT_URL with no backend named", { EDIABAS_AGENT_URL: "http://192.168.64.3:8765" }, {}, "EDIABAS_AGENT_URL"],
     ["EDIABAS_AGENT_URL with config.local.json naming the VM", { EDIABAS_AGENT_URL: "http://192.168.64.3:8765" }, { backend: "vm" }, '"backend": "vm" in config.local.json'],
+    // Any letter case asks for the VM backend all the same.
+    ["EDIABAS_BACKEND in capitals", { EDIABAS_BACKEND: "VM" }, {}, "EDIABAS_BACKEND=VM"],
+    ["EDIABAS_BACKEND in mixed case", { EDIABAS_BACKEND: "Vm" }, { backend: "native" }, "EDIABAS_BACKEND=Vm"],
+    ["config.local.json backend in capitals", {}, { backend: "VM" }, '"backend": "VM" in config.local.json'],
   ])("%s is refused, never ignored", (_n, env: Record<string, string>, local, what) => {
     const { config, warnings } = load(env, local);
     expect(config.backendError).toBe(vmSettingRefusal(what));
