@@ -1,6 +1,11 @@
 # Every test suite of docs/development.md ("Test suites"), on each push to main and each pull
-# request. No VM, no car and no BMW files: the suites run on fakes, replay recordings and
-# upstream's test SGBDs (the third_party/ediabaslib submodule).
+# request. No VM, no car and no BMW files: the suites run on fakes, replay recordings, the
+# fixture SGBDs and upstream's test SGBDs (the third_party/ediabaslib submodule): corpora a and f
+# only.
+#
+# Each suite's summary goes through dev/check-skips.sh, which holds the number of tests it
+# skipped to its pin in dev/skips.json (per suite and OS, each skip with its site and reason): a
+# test that starts skipping fails the run as a failing test does.
 #
 # The suites run as parallel jobs, so a run takes as long as its slowest job (the parity
 # harness), not the sum of them.
@@ -24,17 +29,29 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
 
+defaults:
+  run:
+    # bash -eo pipefail: a suite piped into tee still fails its step.
+    shell: bash
+
 jobs:
   mcp:
-    name: MCP server, dev tools, deploy server
+    name: MCP server, dev tools
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          # upstream's test SGBDs, which the replay build's tests read (-Drequire_test_ecu=true)
+          submodules: true
       - name: No BMW files tracked
         run: dev/check-no-bmw-files.sh
       - name: Nothing private in the tree (BMW files, VINs, owner paths, car recordings, local config)
         run: dev/check-public-tree.sh
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          cache-key: mcp
       - uses: actions/setup-node@v5
         with:
           # The dev tools run through Node's type stripping, which needs 24+.
@@ -43,19 +60,29 @@ jobs:
           cache-dependency-path: mac-mcp/package-lock.json
       - run: npm ci
         working-directory: mac-mcp
+      # dev/test/mcp-session.test.ts runs the real MCP server on ediabasd-replay and the fixture
+      # SGBDs; without them it skips. Both installs wait for every ediabasd test.
+      - name: Engine replay build and fixtures
+        run: (cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)
       - name: MCP server (typecheck, tests)
-        run: npm --prefix mac-mcp run typecheck && npm --prefix mac-mcp test
+        run: |
+          set -euo pipefail
+          npm --prefix mac-mcp run typecheck
+          npm --prefix mac-mcp test 2>&1 | tee "$RUNNER_TEMP/mcp.log"
+          dev/check-skips.sh mcp linux < "$RUNNER_TEMP/mcp.log"
       - name: Dev tools (typecheck, tests)
-        run: npm --prefix mac-mcp run typecheck:dev && npm --prefix mac-mcp run test:dev
-      - name: Deploy server
-        run: python3 -m unittest dev/test_serve.py
+        run: |
+          set -euo pipefail
+          npm --prefix mac-mcp run typecheck:dev
+          npm --prefix mac-mcp run test:dev 2>&1 | tee "$RUNNER_TEMP/dev.log"
+          dev/check-skips.sh dev linux < "$RUNNER_TEMP/dev.log"
 
   zig-linux:
     # The Zig suites on Linux x86_64, through dev/linux-suite.sh as at the desk (there aarch64), so
     # the Zig version and its SHA-256 are pinned in that script alone. It runs them in a Debian
     # container on a case-sensitive folder, where the ediabasd tests that skip on macOS run, as
     # uid 1000 (root would read the latch test's mode-0 file), and fails if an ediabasd test is
-    # skipped. The .NET suites stay on macOS.
+    # skipped. Each suite's result line (its Build Summary) is then held to its Linux pin.
     name: Zig on Linux (kline, gate, ediabasd)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -67,7 +94,12 @@ jobs:
       - name: Test
         env:
           LINUX_SUITE_PLATFORM: linux/amd64
-        run: dev/linux-suite.sh
+        run: |
+          set -euo pipefail
+          dev/linux-suite.sh 2>&1 | tee "$RUNNER_TEMP/linux-suite.log"
+          for suite in kline gate ediabasd; do
+            grep "^$suite: " "$RUNNER_TEMP/linux-suite.log" | dev/check-skips.sh "$suite" linux
+          done
 
   native:
     # macOS, as on the dev Mac: libkline builds as a .dylib and the engine tests load it.
@@ -84,9 +116,12 @@ jobs:
           - name: Zig (kline, gate, ediabasd)
             key: zig
             run: |
-              (cd kline && zig build test --summary all)
-              (cd gate && zig build test --summary all)
-              (cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)
+              (cd kline && zig build test --summary all) 2>&1 | tee "$RUNNER_TEMP/kline.log"
+              dev/check-skips.sh kline macos < "$RUNNER_TEMP/kline.log"
+              (cd gate && zig build test --summary all) 2>&1 | tee "$RUNNER_TEMP/gate.log"
+              dev/check-skips.sh gate macos < "$RUNNER_TEMP/gate.log"
+              (cd ediabasd && zig build test -Drequire_test_ecu=true --summary all) 2>&1 | tee "$RUNNER_TEMP/ediabasd.log"
+              dev/check-skips.sh ediabasd macos < "$RUNNER_TEMP/ediabasd.log"
           - name: Zig engine in ReleaseSafe
             key: zig-release
             # The build the car and the release run: the suite in ReleaseSafe, where the
@@ -95,20 +130,38 @@ jobs:
             # the dev runner's and ediabasd-replay's tests (their symbol checks among them);
             # the install then reuses the suite's results.
             run: |
-              (cd ediabasd && zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all)
+              (cd ediabasd && zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all) 2>&1 | tee "$RUNNER_TEMP/ediabasd.log"
+              dev/check-skips.sh ediabasd macos < "$RUNNER_TEMP/ediabasd.log"
               (cd ediabasd && zig build -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all && test -x zig-out/bin/ediabasd)
-          - name: Agent and native engine
+          - name: Reference
             key: engine
-            # The agent tests need a case-insensitive file system, as in the VM and on a Mac,
-            # so they run here rather than on Linux.
+            # The .NET reference engine (engine/): what the Zig engine's golden files come from.
             run: |
-              dotnet test vm-agent/EdiabasAgent.Tests
-              dotnet test engine/Core.Tests
-              dotnet test engine/EdiabasLib.Native.Tests
-              dotnet test engine/ediabasd-net.Tests
+              dotnet test engine/Core.Tests 2>&1 | tee "$RUNNER_TEMP/core.log"
+              dev/check-skips.sh core macos < "$RUNNER_TEMP/core.log"
+              dotnet test engine/EdiabasLib.Native.Tests 2>&1 | tee "$RUNNER_TEMP/native.log"
+              dev/check-skips.sh native macos < "$RUNNER_TEMP/native.log"
+              dotnet test engine/ediabasd-net.Tests 2>&1 | tee "$RUNNER_TEMP/ediabasd-net.log"
+              dev/check-skips.sh ediabasd-net macos < "$RUNNER_TEMP/ediabasd-net.log"
           - name: Parity harness
             key: parity
-            run: dotnet test dev/coverage.Tests && dotnet test dev/census.Tests
+            # Then the golden rewrite check: the five writers write every golden file again and
+            # git must see no change and no new file, so the committed bytes are exactly what the
+            # writers write today, gzip files included (the ordinary run compares only what the
+            # files say). health-folders.json and mac-latch.json are written by hand.
+            run: |
+              dotnet test dev/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
+              dev/check-skips.sh coverage macos < "$RUNNER_TEMP/coverage.log"
+              dotnet test dev/census.Tests 2>&1 | tee "$RUNNER_TEMP/census.log"
+              dev/check-skips.sh census macos < "$RUNNER_TEMP/census.log"
+              BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test engine/EdiabasLib.Native.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test engine/Core.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test engine/ediabasd-net.Tests
+              git status --short --untracked-files=all -- dev/golden policy
+              git diff --exit-code --stat -- dev/golden policy
+              test -z "$(git status --porcelain --untracked-files=all -- dev/golden policy)"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -126,9 +179,130 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'vm-agent/Directory.Build.props', '!third_party/**') }}
+          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'engine/Directory.Build.props', '!third_party/**') }}
       - name: Test
-        shell: bash
         run: |
           set -euo pipefail
           ${{ matrix.run }}
+
+  watch:
+    # The watch side, which stays in this repo outside the release: bimmer-vm-watch (vm-watch/),
+    # the agent in the VM it talks to (vm-agent/), the agent's installer (vm-setup/) and its
+    # deploy server (dev/serve.py). It builds no engine and runs nothing of policy/ or engine/;
+    # dev/test_serve.py reads mac-mcp/src/config.ts's key lists as text, to keep serve.py's copy
+    # of them equal. The agent tests need a case-insensitive file system, as in the VM and on a
+    # Mac, so they run here rather than on Linux.
+    name: VM watch
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: vm-watch/package-lock.json
+      - run: npm ci
+        working-directory: vm-watch
+      - name: Watch server (typecheck, tests)
+        run: |
+          set -euo pipefail
+          npm --prefix vm-watch run typecheck
+          npm --prefix vm-watch test 2>&1 | tee "$RUNNER_TEMP/vm-watch.log"
+          dev/check-skips.sh vm-watch macos < "$RUNNER_TEMP/vm-watch.log"
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-watch-${{ hashFiles('vm-agent/**/*.csproj', 'vm-agent/Directory.Build.props') }}
+      - name: Agent tests
+        run: |
+          set -euo pipefail
+          dotnet test vm-agent/EdiabasAgent.Tests 2>&1 | tee "$RUNNER_TEMP/agent.log"
+          dev/check-skips.sh agent macos < "$RUNNER_TEMP/agent.log"
+      - name: Agent build (win-x86, into the git-ignored release/)
+        run: vm-agent/build.sh --allow-dirty
+      - name: Deploy server
+        run: python3 -m unittest dev/test_serve.py
+      # PowerShell 7 parses the scripts; they run in Windows PowerShell 5.1 in the VM, so this
+      # catches syntax errors, not every 5.1 difference.
+      - name: The vm-setup scripts parse
+        run: |
+          set -euo pipefail
+          for ps1 in vm-setup/discover.ps1 vm-setup/install.ps1 vm-setup/update.ps1 vm-setup/uninstall.ps1; do
+            EB_PS1="$ps1" pwsh -NoProfile -NonInteractive -Command '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $env:EB_PS1).Path, [ref]$null, [ref]$errs); if ($errs) { $errs | ForEach-Object { Write-Host ($env:EB_PS1 + ": " + $_.Extent.StartLineNumber + ": " + $_.Message) }; exit 1 }'
+          done
+
+  release:
+    # A build with nothing but the source archive: `git archive` of the commit, no submodule (the
+    # ediabasd tests that read upstream's test SGBDs skip, as -Drequire_test_ecu is not set), no
+    # .NET on PATH, no owner file. Each install runs its tests first. Task 10 of plan 11 adds
+    # dev/stage-install.sh into a temp prefix here, and runs `<prefix>/bin/ediabasd health`.
+    name: Release build (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macOS
+            runner: macos-latest
+          - os: Linux
+            runner: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          cache-key: release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mac-mcp/package-lock.json
+      - name: Unpack the source archive
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/src"
+          mkdir "$src"
+          git archive --format=tar HEAD | tar -x -C "$src"
+          if [ -n "$(ls -A "$src/third_party/ediabaslib" 2>/dev/null)" ]; then
+            echo "the archive holds the submodule's files" >&2
+            exit 1
+          fi
+          echo "SRC=$src" >> "$GITHUB_ENV"
+      - name: Build from the archive, with no .NET on PATH
+        run: |
+          set -euo pipefail
+          # Every PATH folder that holds a dotnet is left out (the runners have one).
+          keep=""
+          IFS=: read -r -a dirs <<< "$PATH"
+          for d in "${dirs[@]}"; do
+            if [ -n "$d" ] && [ ! -e "$d/dotnet" ]; then keep="${keep:+$keep:}$d"; fi
+          done
+          export PATH="$keep"
+          unset DOTNET_ROOT
+          if command -v dotnet >/dev/null 2>&1; then
+            echo "dotnet is still on PATH: $(command -v dotnet)" >&2
+            exit 1
+          fi
+          for tool in zig node npm; do
+            command -v "$tool" >/dev/null 2>&1 || { echo "$tool is not on PATH without the dotnet folders" >&2; exit 1; }
+          done
+          (cd "$SRC/kline" && zig build -Doptimize=ReleaseSafe --summary all)
+          (cd "$SRC/ediabasd" && zig build -Doptimize=ReleaseSafe --summary all)
+          (cd "$SRC/mac-mcp" && npm ci && npm run build)
+          test -x "$SRC/ediabasd/zig-out/bin/ediabasd"
+          test -f "$SRC/mac-mcp/dist/index.js"
+      - name: ediabasd health on a config that names no device
+        run: |
+          set -euo pipefail
+          h="$RUNNER_TEMP/health"
+          mkdir -p "$h/Ecu" "$h/state" "$h/config"
+          printf '{"ecuPath": "%s/Ecu", "port": "/dev/does-not-exist-ediabasd", "stateDir": "%s/state"}\n' "$h" "$h" > "$h/config.json"
+          env -i PATH=/usr/bin:/bin HOME="$h" XDG_CONFIG_HOME="$h/config" XDG_STATE_HOME="$h/state" \
+            "$SRC/ediabasd/zig-out/bin/ediabasd" health --config "$h/config.json" > "$h/health.json"
+          cat "$h/health.json"
+          node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$h/health.json"

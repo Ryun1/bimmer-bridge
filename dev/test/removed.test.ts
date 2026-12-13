@@ -236,3 +236,13 @@ describe("what P11 removed", () => {
   it.each(REMOVED_PATHS.map((p) => [p]))("%s is gone", (p) => expect(pathLeft(p, tracked())).toEqual([]));
   it.each(REMOVED_WORDS.map((w) => [w.word, w.why, w] as const))("no tracked file says %s (%s)", (_word, _why, w) => expect(filesSaying(w)).toEqual([]));
 });
+
+// Task 8: CI runs corpora a and f only (upstream's test SGBDs and the fixtures): no workflow reads the
+// owner's Ecu folder or the trip folders.
+describe("CI reads none of the owner's files", () => {
+  it.each(["ediabas-ecu", "/m2/", "~/m2"])("no file under .github/ says %s", (word) => {
+    const files = tracked().filter((f) => within(f, ".github/"));
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.filter((f) => (text(f) ?? "").includes(word))).toEqual([]);
+  });
+});
