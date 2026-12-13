@@ -176,7 +176,7 @@ engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `e
   `ediabas_sweep`, `ediabas_census` and `ediabas_module_check` used only the `always` modules
   and the option checks said there was no `fa.trc`; that is fixed. New key `vehicleOrder`
   (`{ "file": "~/car/fa.trc" }`): a copy of the order on the Mac, used after the VM's own on
-  the VM backend and the only source on native
+  the VM backend and, on native, the source when no order read from the car is in use (below)
   ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
 - **Vehicle order from the car (job policy 8).** With `"vehicleOrder": { "ecu": "CAS" }` a
   `C_FA_LESEN` read on that module (`ediabas_job`, `ediabas_jobs`, or the first job of a fresh

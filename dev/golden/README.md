@@ -30,10 +30,10 @@ The job service's two files are the clearest case:
   `fix_iface.prg` (the 23 interface opcodes: one job for each opcode that ends its job on the
   offline or the capture interface, the others in `IFACE_CONNECT`, `xsetpar` of eight parameter
   blocks and `xawlen` of three) and `fix_clock.prg` (`date`, `time` and `ticks`, their values
-  `<volatile>`), 51 records. The fixture SGBDs are built by `zig build fixtures` in `ediabasd/` (from `ediabasd/src/testing/fixtures.zig`,
-  with the BEST/2 assembler `best_asm.zig`) and never tracked; building `dev/coverage.Tests` runs
-  it. The test also checks, from the run's trace, that the engine ran `FILE_READ`'s instructions as
-  listed in `fixtures.zig`.
+  `<volatile>`), 51 records. The fixture SGBDs are built by `zig build fixtures` in `ediabasd/`
+  (from `ediabasd/src/testing/fixtures.zig`, with the BEST/2 assembler `best_asm.zig`) and never
+  tracked; building `dev/coverage.Tests` runs it. The test also checks, from the run's trace, that
+  the engine ran `FILE_READ`'s instructions as listed in `fixtures.zig`.
 - `fixtures-capture.jsonl` and `fixtures-capture-calls.jsonl`: the same job list on the capture
   interface (`coverage run --interface capture --calls FILE`; `CaptureInterface` connects in
   memory, records what a job asks of it and stops the job at the first call that would reach a
@@ -98,11 +98,11 @@ The job service's two files are the clearest case:
   in fix_iface's run before the first refused block, and that two IFH-0018 follow it. The Zig live
   interface is followed against them (below).
 - `bestdis-listings.json`: for each of upstream's five test SGBDs, the SHA-256 and length of
-  upstream BESTDIS's listing of it (`census listing`). The Zig listing (`ediabasd/src/dev/listing.zig`)
-  must give the same bytes. The fixture SGBDs are not in it: BESTDIS cannot list a file with -1 at
-  header 0x94 or 0x7C, and the fixture writer leaves both at -1 (but in the DS2 census's fixtures,
-  which `SgbdBuilder.listable()` makes listable and this file does not cover). Written by
-  `dev/census.Tests/ListingTests.cs`.
+  upstream BESTDIS's listing of it (`census listing`). The Zig listing
+  (`ediabasd/src/dev/listing.zig`) must give the same bytes. The fixture SGBDs are not in it:
+  BESTDIS cannot list a file with -1 at header 0x94 or 0x7C, and the fixture writer leaves both at
+  -1 (but in the DS2 census's fixtures, which `SgbdBuilder.listable()` makes listable and this file
+  does not cover). Written by `dev/census.Tests/ListingTests.cs`.
 - `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate fixtures
   `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN), `fix_gate_grp.grp`
   (a group whose identification sends), `fix_gate_grp_dcan.grp` (a group whose identification sends,
@@ -199,25 +199,25 @@ The job service's two files are the clearest case:
   where the parser throws instead of answering (a property name holding a lone surrogate escape;
   the front then answers `internal_error`). The cases from `job: timeoutSeconds 2147483647` on
   are the job service plan's (number forms, escapes, surrogates, UTF-8, the order of the
-  checks), and one case for each class of the JSON grammar the Zig reader decides. Two cases, `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the
-  file is about 230 KB. `argBytes` lists job argument texts (`args`, by hand) and their
-  Windows-1252 bytes (`hex`, `Win1252.Encoding.GetBytes`: `?` for a character Windows-1252
-  lacks, two for one outside the BMP). Written by
-  `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` and `args` byte for
-  byte and replaces only `expect` and `hex`. The Zig parser (`ediabasd/src/service/request.zig`)
-  is held to it.
+  checks), and one case for each class of the JSON grammar the Zig reader decides. Two cases,
+  `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the file is about 230 KB.
+  `argBytes` lists job argument texts (`args`, by hand) and their Windows-1252 bytes (`hex`,
+  `Win1252.Encoding.GetBytes`: `?` for a character Windows-1252 lacks, two for one outside the BMP).
+  Written by `vm-agent/EdiabasAgent.Tests/RequestCasesTests.cs`, which keeps each `given` and `args`
+  byte for byte and replaces only `expect` and `hex`. The Zig parser
+  (`ediabasd/src/service/request.zig`) is held to it.
 - `stdio-cases.json`: each case of `request-cases.json` sent to the .NET stdio front as the line
-  `{"id":7,"method":<method>,"params":<the body's bytes>}`, plus four lines at the 65,536 limit and one with a bare `\r` inside params,
-  and every line the front writes back (each batch item's `durationMs` as null). The line is read
-  as the engine's stdin is (UTF-8 with U+FFFD for an ill-formed sequence; a line ends at `\n`,
-  `\r` or `\r\n`) and measured in UTF-16 units: two of the four lines are longer than 65,536
-  bytes and are read by the reference, which the Zig front, measuring bytes, refuses. `line` is
-  the line as text, `lineHex` its bytes for a line that is not UTF-8 or holds a line end. The
-  front runs over an empty Ecu folder with the cable and holder lookup failing the test if asked
-  for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet
-  test engine/ediabasd-net.Tests --filter "FullyQualifiedName~StdioCasesTests"`); the Zig stdio
-  front reads it (`ediabasd/src/stdio.zig`, `test "stdio-cases.json: …"`), its named differences
-  D60, D63 and D64 in `ediabasd/README.md`.
+  `{"id":7,"method":<method>,"params":<the body's bytes>}`, plus four lines at the 65,536 limit and
+  one with a bare `\r` inside params, and every line the front writes back (each batch item's
+  `durationMs` as null). The line is read as the engine's stdin is (UTF-8 with U+FFFD for an
+  ill-formed sequence; a line ends at `\n`, `\r` or `\r\n`) and measured in UTF-16 units: two of the
+  four lines are longer than 65,536 bytes and are read by the reference, which the Zig front,
+  measuring bytes, refuses. `line` is the line as text, `lineHex` its bytes for a line that is not
+  UTF-8 or holds a line end. The front runs over an empty Ecu folder with the cable and holder
+  lookup failing the test if asked for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs`
+  (`BIMMER_WRITE_FIXTURES=1 dotnet test engine/ediabasd-net.Tests --filter
+  "FullyQualifiedName~StdioCasesTests"`); the Zig stdio front reads it (`ediabasd/src/stdio.zig`,
+  `test "stdio-cases.json: …"`), its named differences D60, D63 and D64 in `ediabasd/README.md`.
 - `job-cases.json`: 60 cases of job requests and what the .NET engine's whole front (`Front`
   over `EdiabasdHost`, as the installed engine builds it) answers on this repo's job fixtures
   (`fix_job.prg`, `fix_job2.prg`, `fix_ende.prg`, `fix_group.grp`, `fix_job_uses.prg` and
@@ -228,22 +228,22 @@ The job service's two files are the clearest case:
   another process, a holder check that fails, a recording that ends before the send, answered),
   a frame the gate refuses (alone, in a batch, in `ENDE`), the latch, group files and their
   variant cache (a `describe` of the group answers from the cache without the car, and needs
-  the car without it), batches and a timeout. `given` is written by hand: the config's keys (its `port` names no
-  device), the state files before the first request (`variants`, `latch`), what the holder
-  lookup answers, one recording per open (`{"op":"open","v":2}`, then only ReadECUIdentification
-  `82 12 F1 1A 80` sent and echoed and an answer: the refused ClearDiagnosticInformation never
-  reaches a recording), and the requests. `expect` is every answer (`durationMs` removed; in a
-  health answer the build's and the machine's values written `(varies)`; the time of a latch
-  the case wrote written `(the latch's time)`), each audit line's method, status, error code,
-  ECU, job and rule, `latch.json` without its `at`, `variants.json` (the group's hash written
-  `sha256(fix_group.grp)`), and `opens`, how many times the cable factory was called (one live
-  instance per request that runs a live job). Each case runs on a fresh host, state folder and
-  audit log, with the replay build's cable and the host's cable health, gate identity and holder
+  the car without it), batches and a timeout. `given` is written by hand: the config's keys (its
+  `port` names no device), the state files before the first request (`variants`, `latch`), what the
+  holder lookup answers, one recording per open (`{"op":"open","v":2}`, then only
+  ReadECUIdentification `82 12 F1 1A 80` sent and echoed and an answer: the refused
+  ClearDiagnosticInformation never reaches a recording), and the requests. `expect` is every answer
+  (`durationMs` removed; in a health answer the build's and the machine's values written `(varies)`;
+  the time of a latch the case wrote written `(the latch's time)`), each audit line's method,
+  status, error code, ECU, job and rule, `latch.json` without its `at`, `variants.json` (the group's
+  hash written `sha256(fix_group.grp)`), and `opens`, how many times the cable factory was called
+  (one live instance per request that runs a live job). Each case runs on a fresh host, state folder
+  and audit log, with the replay build's cable and the host's cable health, gate identity and holder
   lookup given, so nothing asks libkline about a device. Written by
   `dev/coverage.Tests/JobCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
-  --filter "FullyQualifiedName~JobCasesTests"`), which keeps each `given` byte for byte and
-  builds the text twice to prove it the same; one case (`timeout:`) runs a real second. The Zig
-  job service (plan 5, task 10) is held to it case by case (`ediabasd/src/testing/job_cases.zig`).
+  --filter "FullyQualifiedName~JobCasesTests"`), which keeps each `given` byte for byte and builds
+  the text twice to prove it the same; one case (`timeout:`) runs a real second. The Zig job service
+  (plan 5, task 10) is held to it case by case (`ediabasd/src/testing/job_cases.zig`).
 
   One case is a replay-only path: `cable: a recording that ends before the send (replay only:
   IFH-0003)`. A lenient replay with no event left answers the send with `replay_mismatch`,
@@ -318,8 +318,12 @@ The job service's two files are the clearest case:
       below, with the same limit, `min(timeout × 1000, the request's budget left)`
       (`stuck: the screen's own group read never stops` breaks `_JOBCOMMENTS` at the request's
       timeout, and in `timeout: the message names the request's limit when the budget ran out
-      first` its 4 s come out of the request's budget). Each screen read passes the request's budget check before it starts, as a job does: a group's description read that ends as the budget does leaves the argument read after it `not_run`, "The request reached its N s limit before _ARGUMENTS started.", whatever its rows hold (the two `timeout: the budget ends as a group's description is read` cases; P5-R17). The only script keys whose job starts with `_` are these two: any other (a
-      typo such as `G1 _JOBCOMMENT`) fails the test rather than scripting nothing.
+      first` its 4 s come out of the request's budget). Each screen read passes the request's budget
+      check before it starts, as a job does: a group's description read that ends as the budget does
+      leaves the argument read after it `not_run`, "The request reached its N s limit before
+      _ARGUMENTS started.", whatever its rows hold (the two `timeout: the budget ends as a group's
+      description is read` cases; P5-R17). The only script keys whose job starts with `_` are these
+      two: any other (a typo such as `G1 _JOBCOMMENT`) fails the test rather than scripting nothing.
       - `screen: the argument read fails with an EDIABAS error` uses such an entry. The native
         engine reaches the car for an argument read only when the description read before it
         could not store the group's variant. The case pins the service's handling of that error
@@ -367,8 +371,8 @@ The job service's two files are the clearest case:
       The last two are the Zig engine runner's own tests (plan 5, task 9; P5-R13 c, d).
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
-  with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status. Written by
-  `vm-agent/EdiabasAgent.Tests/ErrorCasesTests.cs`.
+  with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status.
+  Written by `vm-agent/EdiabasAgent.Tests/ErrorCasesTests.cs`.
 
   Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test vm-agent/EdiabasAgent.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
@@ -388,9 +392,10 @@ The job service's two files are the clearest case:
 - `health-folders.json`: written by hand, not by an engine. `health`'s keys in order, and its
   `latchPath`, `stateDir`, `traceDir` and `recordDir`, for six configs and environments (`$ROOT` is
   a temp folder each test makes), compared as strings, so a path one engine normalised and the
-  other did not (a doubled or trailing `/`) fails. Both engines' tests read it, `engine/ediabasd-net.Tests/FrontTests.cs`
-  (`Health_FolderCases`) and `ediabasd/src/health.zig` ("health: the shared folder cases"), so
-  they are held to one expectation, as `dev/engine-diff.ts` never asks `health`.
+  other did not (a doubled or trailing `/`) fails. Both engines' tests read it,
+  `engine/ediabasd-net.Tests/FrontTests.cs` (`Health_FolderCases`) and `ediabasd/src/health.zig`
+  ("health: the shared folder cases"), so they are held to one expectation, as `dev/engine-diff.ts`
+  never asks `health`.
 - `mac-latch.json`: written by hand, not by an engine. The latch file the Mac server writes at the
   engine's `latchPath` (`what` `mac` or `mac_check`, `ediabasd/README.md` D72): each case's
   `text` is the file `mac-mcp/src/macLatch.ts` writes for `given`, and `message` the
@@ -465,10 +470,12 @@ dotnet test dev/coverage.Tests --filter
 "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~JsonEscapingTests"`,
 whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` by
 `dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
-"FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by `dev/census.Tests/ConceptCensusTests.cs`
-(the filter `FullyQualifiedName~InitRowsTests`), and `gate-rows.jsonl` by
-`dev/coverage.Tests/GateRowsTests.cs` (the filter `FullyQualifiedName~GateRowsTests`). Otherwise they check that the engine still gives exactly these
-files. Never edit them by hand (`health-folders.json` and `mac-latch.json` apart, which no test writes).
+"FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by
+`dev/census.Tests/ConceptCensusTests.cs` (the filter `FullyQualifiedName~InitRowsTests`), and
+`gate-rows.jsonl` by `dev/coverage.Tests/GateRowsTests.cs` (the filter
+`FullyQualifiedName~GateRowsTests`). Otherwise they check that the engine still gives exactly these
+files. Never edit them by hand (`health-folders.json` and `mac-latch.json` apart, which no test
+writes).
 
 The trace files and the Zig follower's pins (`trace_follow.zig` for corpus a and the tail,
 `fixtures.zig` for the fixtures: runs followed to their end, steps compared, the opcodes by name)
@@ -480,8 +487,8 @@ the fixtures 1,827 and 1,840 of their 1,830 and 1,843: decision C's `FILE_OUTSID
 is refused by the Zig engine at its `fopen`, so its last three steps are not compared; every follow
 (the tests and `ediabasd-run follow`) replaces that job's lines by name, and the one line of
 `FILE_PRESENT` that shows the register the refused open left, with the reason (`withFileOutside`
-in `trace_follow.zig`), and nothing else differs. `ediabasd-run follow` with the trace's job list (`--jobs`) and interface exits 0 on each
-trace file; dev/README.md has the commands.
+in `trace_follow.zig`), and nothing else differs. `ediabasd-run follow` with the trace's job list
+(`--jobs`) and interface exits 0 on each trace file; dev/README.md has the commands.
 
 Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this order:
 
@@ -507,10 +514,10 @@ The option only skips the gate on the write path, where nothing is compared. The
 was found in the branch's final review.
 
 They hold no path, clock value or process id: the Ecu folder is written `<ECU>`, and a result that
-depends on where the checkout is (`results10`'s `CFGSG_ECUPATH_Y`) `<volatile>`. The test proves it by
-running the jobs again on a copy of the SGBDs in another folder and getting the same text. The trace
-files write the Ecu folder `<ECU>` too, as text and as the `$XX.B` byte list `cfgsg` leaves in a
-string register, and are proved the same way. The BESTDIS listings hold no path: each is made in a
+depends on where the checkout is (`results10`'s `CFGSG_ECUPATH_Y`) `<volatile>`. The test proves it
+by running the jobs again on a copy of the SGBDs in another folder and getting the same text. The
+trace files write the Ecu folder `<ECU>` too, as text and as the `$XX.B` byte list `cfgsg` leaves in
+a string register, and are proved the same way. The BESTDIS listings hold no path: each is made in a
 fresh temporary folder.
 
 `job-cases.json` holds no path either: the Ecu folder is never named (each case's host reads the
@@ -521,5 +528,5 @@ The corpus is upstream's own test SGBDs (`cmd_test1.prg`, `cmd_test2.prg`, `base
 `base2.prg`, `cmd_ident.grp` and the two test text files, in place from
 `third_party/ediabaslib/EdiabasLib/Test/Ecu/`), plus the fixture SGBDs this repo's own builder
 writes (`fixtures-*.jsonl` and the fixture traces, proved machine-independent the same way,
-from a copy of the fixture SGBDs and `fixture.txt` in another folder). No BMW SGBD is run, and no BMW file is kept
-here.
+from a copy of the fixture SGBDs and `fixture.txt` in another folder). No BMW SGBD is run, and no
+BMW file is kept here.
