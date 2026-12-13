@@ -409,9 +409,10 @@ the same cases, for its pre-flight: before it sends a job it judges the requests
    (BMW-FAST ↔ KWP2000\*). If the frame is at least as long as that reading's header and data
    (it need not end there) and steps 3–6 would refuse it, the frame is refused (`ambiguous`).
    A real read seldom parses both ways (a crafted one does, for example `A3 12 F1 22 2E …`:
-   `$22` to BMW-FAST, `$2E` to KWP2000\*), so this costs real reads nothing, and it means a
-   wrong idea of the concept, in the gate or the trace check, can never turn an allowed read
-   into a write.
+   `$22` to BMW-FAST, `$2E` to KWP2000\*), so this costs real reads nothing. It means a wrong
+   idea of the concept, in the gate or the trace check, cannot turn an allowed read into a
+   write in a frame that both framings can read. A frame shorter than the other reading's
+   header and data is not read the other way, so this step does not cover it.
 
 `$30` and `$31` are never allowed by service: BMW SGBDs use them for both reads and
 actuation, and do not agree on where the "report current state" byte goes. Adding an `exact`
