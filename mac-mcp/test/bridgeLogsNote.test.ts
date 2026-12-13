@@ -89,10 +89,9 @@ async function readTool(path: string): Promise<{ isError?: boolean; text: string
   const server = buildServer({
     policy,
     audit: { record: async () => {} },
-    redact: (t) => t,
     log: () => {},
     telegramsSha256: telegrams,
-    ediabas: { kind: "native" } as never,
+    ediabas: {} as never,
     nativeHealth: async () => health,
   });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();

@@ -95,8 +95,6 @@ describe("decide", () => {
         state: s,
         note: "the vehicle order's source changed since the sweep started (then: the copied fa.trc; now: the order read from the car); the sweep's own list is used",
       });
-      const vm = stored({ orderSource: "vm" });
-      expect(decide(vm, [mod("DME")], NOW, false, "file")).toMatchObject({ kind: "resume", note: "the vehicle order's source changed since the sweep started (then: NCS Expert's fa.trc in the VM; now: the copied fa.trc); the sweep's own list is used" });
     });
     it("a stored sweep with no source (an older file, or started without an order) reads as null", () => {
       const s = stored({ list: [mod("DME"), mod("Y")] });
@@ -125,11 +123,12 @@ describe("SweepStore", () => {
     const dir = mkdtempSync(join(tmpdir(), "sweep-"));
     const path = join(dir, "sweep.json");
     const store = new SweepStore(path);
-    for (const src of ["vm", "car", "file", null] as const) {
+    for (const src of ["car", "file", null] as const) {
       writeFileSync(path, JSON.stringify({ ...stored(), orderSource: src }));
       expect(store.load()?.orderSource).toBe(src);
     }
-    for (const bad of ["CAR", 1, {}]) {
+    // "vm": a sweep stored before the VM backend was removed reads as not recorded.
+    for (const bad of ["vm", "CAR", 1, {}]) {
       writeFileSync(path, JSON.stringify({ ...stored(), orderSource: bad }));
       expect(store.load()).toEqual({ ...stored(), orderSource: null });
     }

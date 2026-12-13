@@ -4,11 +4,10 @@
  *
  *   node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm
  *
- * Serves both backends, as the config's `backend` says (EDIABAS_BACKEND, config.local.json),
- * the way the MCP server does (the same Preflight and the same cache stamp), but only reads SGBD
- * files: nothing is sent to the car.
- * vm: the VM agent (AgentClient) and its /health. native: the engine at ediabasdPath is asked
- * only `health` and `describeFile`, so it reads SGBD files and no cable is opened.
+ * Serves the engine the way the MCP server does (the same Preflight and the same cache stamp),
+ * but only reads SGBD files: nothing is sent to the car. The engine at ediabasdPath is asked
+ * only `health` and `describeFile`, so it reads SGBD files and no cable is opened. A setting that
+ * asks for the VM backend (removed after 0.15.0) is refused as the server refuses it.
  *
  * regression: every ECU:JOB seen OKAY (stored sessions, last-reads.json, the audit log) plus the
  *   jobs ediabas_vehicle_status sends; prints the lines that are not `clear` and a count
@@ -19,17 +18,14 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentClient } from "../mac-mcp/src/agentClient.ts";
 import type { EdiabasBackend } from "../mac-mcp/src/backend.ts";
 import { type Config, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../mac-mcp/src/config.ts";
-import { defaultDeps } from "../mac-mcp/src/deps.ts";
 import { vehicleBatch } from "../mac-mcp/src/formatEdiabas.ts";
 import { NativeClient, type SpawnFn } from "../mac-mcp/src/nativeClient.ts";
 import { fileSha256 } from "../mac-mcp/src/policy.ts";
 import { createPreflight, nativeHealthStamp } from "../mac-mcp/src/preflight.ts";
 import { SnapshotStore } from "../mac-mcp/src/snapshotStore.ts";
 import { TelegramRule } from "../mac-mcp/src/telegramRule.ts";
-import { TokenProvider } from "../mac-mcp/src/token.ts";
 
 interface SeenRead {
   ecu?: string;
@@ -109,31 +105,22 @@ function readJson(path: string): unknown {
 }
 
 /**
- * The backend the config names, and the health its pre-flight cache is stamped with, as the
- * MCP server stamps it. native: a NativeClient on ediabasdPath, asked `health` once; `close`
- * stops the child. vm: the AgentClient and its /health; `close` does nothing.
+ * The engine, and the health its pre-flight cache is stamped with, as the MCP server stamps it:
+ * a NativeClient on ediabasdPath, asked `health` once; `close` stops the child.
  */
 export async function openBackend(
   config: Config,
   deps: { log: (m: string) => void; spawn?: SpawnFn },
 ): Promise<{ client: EdiabasBackend; health: { version?: string | undefined; telegramsSha256?: string | null | undefined }; close: () => void }> {
   const { log } = deps;
-  if (config.backend === "native") {
-    const client = new NativeClient({ binary: config.ediabasdPath, configPath: config.ediabasdConfig, configError: config.backendError, spawn: deps.spawn, log });
-    try {
-      const h = await client.health();
-      return { client, health: nativeHealthStamp(h, fileSha256()), close: () => client.close() };
-    } catch (e) {
-      client.close();
-      throw e;
-    }
+  const client = new NativeClient({ binary: config.ediabasdPath, configPath: config.ediabasdConfig, configError: config.backendError, spawn: deps.spawn, log });
+  try {
+    const h = await client.health();
+    return { client, health: nativeHealthStamp(h, fileSha256()), close: () => client.close() };
+  } catch (e) {
+    client.close();
+    throw e;
   }
-  const sys = defaultDeps();
-  sys.keepAwake?.stop();
-  const tokens = new TokenProvider({ execFile: sys.execFile, envToken: config.envToken, envOnly: config.agentUrl !== undefined, warn: log, service: config.keychainService, account: config.keychainAccount });
-  const client = new AgentClient({ config, tokens, sources: { readFile: sys.readFile, execFile: sys.execFile, networkInterfaces: sys.networkInterfaces }, log });
-  const health = await client.health();
-  return { client, health, close: () => {} };
 }
 
 async function main(): Promise<number> {

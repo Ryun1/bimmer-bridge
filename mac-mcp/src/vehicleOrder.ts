@@ -3,30 +3,25 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
-import type { AgentClient } from "./agentClient.js";
 import type { JobResult } from "./apiTypes.js";
 import { FINAL_CODES } from "./carLoop.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { parseFaTrc, type VehicleOrder } from "./faTrc.js";
 import { storedTime } from "./formatCommon.js";
 
-/** Where NCS Expert writes the vehicle order it last read from the car, in the VM. */
-export const FA_TRC_PATH = "C:\\NCSEXPER\\WORK\\fa.trc";
-
-/** fa.trc is a few hundred bytes: read no more than this from any source. */
+/** fa.trc is a few hundred bytes: read no more than this. */
 const READ_BYTES = 4096;
 
-/** Where an order came from: NCS Expert's fa.trc in the VM, a read from the car, or a copied fa.trc on this Mac. */
-export type OrderSource = "vm" | "car" | "file";
+/** Where an order came from: a read from the car, or a copied fa.trc on this Mac. */
+export type OrderSource = "car" | "file";
 
 /**
- * `from`: the file's path (file) or the module (car); absent for vm. When there is no order:
- * `vmTried` says whether a VM was asked (only then is there an NCS Expert step to suggest), and
- * `ecu` is vehicleOrder.ecu when it is set (the order can then be read from the car).
+ * `from`: the file's path (file) or the module (car). When there is no order: `ecu` is
+ * vehicleOrder.ecu when it is set (the order can then be read from the car).
  */
 export type FaRead =
   | { order: VehicleOrder; source: OrderSource; at: string | null; from?: string }
-  | { missing: string; vmTried: boolean; ecu?: string };
+  | { missing: string; ecu?: string };
 
 type FoundOrder = Extract<FaRead, { order: VehicleOrder }>;
 
@@ -39,8 +34,6 @@ export interface FileHead {
 }
 
 export interface OrderSources {
-  /** The VM backend's agent. Plan 11 removes this member and the code that reads it. */
-  vm?: Pick<AgentClient, "readLog"> | undefined;
   /** The order last read from the car (the data folder's vehicle-order.json), used only with `ecu`; default none. */
   store?: VehicleOrderStore | undefined;
   /** Config.vehicleOrder.ecu: the module an order is read from; without it the store is not used. */
@@ -50,9 +43,6 @@ export interface OrderSources {
   /** For tests; the default reads at most 4096 bytes, the file's mtime and its size. */
   readFile?: ((path: string) => Promise<FileHead>) | undefined;
 }
-
-/** The reason when there is no VM. */
-const NO_VM = "there is no VM to read fa.trc from";
 
 /** NCS Expert runs on Windows: its fa.trc is Windows-1252 text. */
 const WINDOWS_1252 = new TextDecoder("windows-1252");
@@ -67,19 +57,6 @@ async function readHead(path: string): Promise<FileHead> {
     return { text: WINDOWS_1252.decode(buf.subarray(0, bytesRead)), modifiedAt: st.mtime.toISOString(), sizeBytes: st.size };
   } finally {
     await fh.close();
-  }
-}
-
-/** The order from the VM agent's fa.trc, or why there is none. */
-async function fromVm(vm: Pick<AgentClient, "readLog">): Promise<FoundOrder | string> {
-  try {
-    // The agent needs offset and length together (LogService.cs).
-    const r = await vm.readLog({ path: FA_TRC_PATH, offset: 0, length: READ_BYTES });
-    if (!r.text.trim()) return "fa.trc in the VM is empty";
-    return { order: parseFaTrc(r.text), source: "vm", at: r.modifiedAt };
-  } catch (e) {
-    const err = toBridgeError(e);
-    return `fa.trc in the VM could not be read (${err.code}: ${err.message})`;
   }
 }
 
@@ -129,16 +106,9 @@ function fromStore(s: OrderSources): FoundOrder | string {
   return "no vehicle order read from the car yet";
 }
 
-/** The first source that gives an order: vm, then the store (the order last read from the car), then file. Never throws. */
+/** The first source that gives an order: the store (the order last read from the car), then file. Never throws. */
 export async function readVehicleOrder(s: OrderSources): Promise<FaRead> {
   const reasons: string[] = [];
-  if (s.vm) {
-    const r = await fromVm(s.vm);
-    if (typeof r !== "string") return r;
-    reasons.push(r);
-  } else {
-    reasons.push(NO_VM);
-  }
   const stored = fromStore(s);
   if (typeof stored !== "string") return stored;
   reasons.push(stored);
@@ -149,7 +119,7 @@ export async function readVehicleOrder(s: OrderSources): Promise<FaRead> {
   } else {
     reasons.push("vehicleOrder.file is not set");
   }
-  return { missing: reasons.join("; "), vmTried: s.vm !== undefined, ...(s.ecu === undefined ? {} : { ecu: s.ecu }) };
+  return { missing: reasons.join("; "), ...(s.ecu === undefined ? {} : { ecu: s.ecu }) };
 }
 
 /** "<time>" or "at an unknown time". */
@@ -162,10 +132,9 @@ function carJob(r: FoundOrder): string {
   return `${r.from ?? "unknown module"} ${ORDER_JOB}`;
 }
 
-/** For an option line: "fa.trc, written …" | "read from the car (CAS C_FA_LESEN) …" | "copied fa.trc, written …". */
+/** For an option line: "read from the car (CAS C_FA_LESEN) …" | "copied fa.trc, written …". */
 export function orderWhere(r: FoundOrder): string {
   switch (r.source) {
-    case "vm": return `fa.trc, written ${when(r.at)}`;
     case "car": return `read from the car (${carJob(r)}) ${when(r.at)}`;
     case "file": return `copied fa.trc, written ${when(r.at)}`;
   }
@@ -174,9 +143,8 @@ export function orderWhere(r: FoundOrder): string {
 /** One line saying where the expectation comes from; `mapped` is how many options map to modules. */
 export function orderLine(r: FaRead, mapped: number): string {
   if ("missing" in r) {
-    // Without a VM there is no NCS Expert step to suggest; without vehicleOrder.ecu no car read.
+    // Without vehicleOrder.ecu there is no car read to suggest.
     const steps = [
-      ...(r.vmTried ? ["Load the car in NCS Expert, then read again"] : []),
       ...(r.ecu !== undefined ? [`read it from the car: ediabas_job ${cleanText(r.ecu, 64)} ${ORDER_JOB} with the ignition on`] : []),
       "set vehicleOrder.file in config.local.json to a copy of fa.trc.",
     ].join(", or ");
@@ -186,7 +154,6 @@ export function orderLine(r: FaRead, mapped: number): string {
   const type = order.typeKey ? `, type ${order.typeKey}` : "";
   const summary = `${order.chassis}${type}, ${order.options.length} option codes (${mapped} mapped).`;
   switch (r.source) {
-    case "vm": return `fa.trc from NCS Expert, written ${when(r.at)}: ${summary}`;
     case "car": return `Vehicle order read from the car (${carJob(r)}) ${when(r.at)}: ${summary}`;
     case "file":
       return `Vehicle order from the copied fa.trc (${r.from ?? "vehicleOrder.file"}), written ${when(r.at)}: ${summary} It is a copy: it does not change when the car is recoded.`;

@@ -6,12 +6,17 @@ import { fileURLToPath } from "node:url";
 import { PINNED_ENGINE_PATH } from "./enginePin.js";
 import { cleanText } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
+import { vmSettingRefusal } from "./removed.js";
 import type { TrendCode } from "./trend.js";
 
 /** config.local.json at the repo root (git-ignored): two levels above both src/ and dist/. */
 export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.local.json", import.meta.url));
 
-/** Keys config.local.json may set. Keys starting with "_" are comments and ignored. */
+/**
+ * Keys config.local.json may set. Keys starting with "_" are comments and ignored. vmName, vmMac
+ * and agentPort are the watch server's (vm-watch/) and dev/serve.py's: this server knows them and
+ * does not read them, so they are passed over without a word. `backend` is read only to refuse "vm".
+ */
 const LOCAL_KEYS = [
   "vmName",
   "vmMac",
@@ -42,8 +47,6 @@ export const RETIRED_KEYS: Readonly<Record<string, string>> = {
 
 /** ediabasd's Zig build in this repo, the one binary dev/update-mac.sh pins (enginePin.ts). */
 export const DEFAULT_EDIABASD_PATH = PINNED_ENGINE_PATH;
-
-export type Backend = "vm" | "native";
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
 export interface VoltageSource {
@@ -123,39 +126,17 @@ export interface ExpectedSilent {
 
 /** All runtime configuration, read once from the environment. */
 export interface Config {
-  /** Full base URL of the agent (no trailing slash). Skips discovery when set. */
-  agentUrl: string | undefined;
-  /** Port used with a discovered VM address. */
-  agentPort: number;
-  /**
-   * The VM's MAC address from EDIABAS_VM_MAC or config.local.json (compared numerically, byte
-   * by byte). When undefined, discovery reads it from UTM's config for the VM (`utmConfigPath`).
-   */
-  vmMac: string | undefined;
-  /** UTM VM name, for messages and finding the VM's UTM config. */
-  vmName: string;
-  /** UTM's config.plist for the VM named `vmName`: where the VM's MAC is read from. */
-  utmConfigPath: string;
-  /** Token fallback when the Keychain has none. */
-  envToken: string | undefined;
   /** Absolute path of the Mac-side audit log. */
   auditLogPath: string;
+  /** Absolute path of the previous-read store (the last car read of each history job): EDIABAS_HISTORY_FILE, else the default folder's. */
+  historyPath: string;
+  /** Absolute path of the data directory (snapshots, sessions, captures): EDIABAS_DATA_DIR, else the default folder. */
+  dataDir: string;
+  /** Where captures are stored: config.local.json `capturesDir`, else `<dataDir>/captures`. */
+  capturesDir: string;
   /**
-   * Absolute path of the previous-read store (the last car read of each history job). Undefined,
-   * so nothing is stored or compared, when the agent URL comes from EDIABAS_AGENT_URL (a dev or
-   * replay server) and EDIABAS_HISTORY_FILE is not set: such a server never writes the owner's store.
-   * The native backend does not use the agent URL and always has a store.
-   */
-  historyPath: string | undefined;
-  /**
-   * Absolute path of the data directory (snapshots, sessions, captures). Undefined when the agent
-   * URL comes from EDIABAS_AGENT_URL and EDIABAS_DATA_DIR is not set, as for `historyPath`.
-   */
-  dataDir: string | undefined;
-  /** Where captures are stored: config.local.json `capturesDir`, else `<dataDir>/captures`. Undefined when `dataDir` is. */
-  capturesDir: string | undefined;
-  /**
-   * True when a native engine's reads would go to the owner's own store: EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set,
+   * True when the engine's reads would go to the owner's own store, so a replay build is refused
+   * (server.ts REPLAY_OWNER_STORE): EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set,
    * config.local.json's capturesDir is outside EDIABAS_DATA_DIR (where ediabas_session_report and ediabas_trend save),
    * or EDIABAS_AUDIT_LOG is not set (each call's audit line would go to the owner's audit log).
    */
@@ -170,25 +151,20 @@ export interface Config {
   expectedModules: ExpectedModules | undefined;
   /** One-line notes by upper-cased `ECU:JOB` (config.local.json only). */
   pinNotes: Record<string, string>;
-  /** Keychain generic-password item. */
-  keychainService: string;
-  keychainAccount: string;
   /** Extra voltage readings ediabas_vehicle_status runs, in order (config.local.json only). */
   voltageSources: VoltageSource[];
-  /** Where the ediabas_* tools go: the native engine (default) or the VM agent (EDIABAS_BACKEND; the default with EDIABAS_AGENT_URL set). */
-  backend: Backend;
   /**
-   * Set when EDIABAS_BACKEND or config.local.json backend is neither vm nor native, or on native
-   * when an engine path (ediabasdPath, ediabasdConfig) is not
-   * absolute: every ediabas_* tool reports it, and on native bridge_health too and no engine starts.
+   * Set when a setting asks for the VM backend (vmSettingRefusal), when EDIABAS_BACKEND or
+   * config.local.json backend is not native, or when an engine path (ediabasdPath, ediabasdConfig)
+   * is not absolute: no engine starts, and bridge_health and every ediabas_* tool report it.
    */
   backendError: string | undefined;
   /** The ediabasd executable (EDIABASD_PATH, else config.local.json, else this repo's Zig build). */
   ediabasdPath: string;
   /**
-   * Passed to ediabasd as --config, and named in the unlatch command: ediabasdConfig, else on
-   * native the engines' own default (defaultEngineConfigPath). Undefined on the VM backend, and on
-   * native only with no absolute XDG_CONFIG_HOME or home (the engine then reports that itself).
+   * Passed to ediabasd as --config, and named in the unlatch command: ediabasdConfig, else the
+   * engines' own default (defaultEngineConfigPath). Undefined only with no absolute XDG_CONFIG_HOME
+   * or home (the engine then reports that itself), or when ediabasdConfig is not absolute.
    */
   ediabasdConfig: string | undefined;
   /** Pre-flight telegram check: "enforce" refuses a job that would latch the gate, "warn" runs it with a warning (config.local.json only). */
@@ -204,13 +180,6 @@ export interface Config {
   /** Where the vehicle order comes from (config.local.json only); undefined when nothing is set. */
   vehicleOrder: VehicleOrderSettings | undefined;
 }
-
-export const DEFAULTS = {
-  agentPort: 8765,
-  vmName: "Windows",
-  keychainService: "ediabas-bridge",
-  keychainAccount: "agent",
-} as const;
 
 type Env = Record<string, string | undefined>;
 
@@ -230,15 +199,7 @@ function expandHome(p: string, home: string): string {
   return p;
 }
 
-/** UTM's config.plist for the VM called `vmName` (UTM's sandboxed Documents folder). */
-export function utmConfigPath(home: string, vmName: string): string {
-  return join(home, "Library", "Containers", "com.utmapp.UTM", "Data", "Documents", `${vmName}.utm`, "config.plist");
-}
-
 interface LocalConfig {
-  vmName?: string;
-  vmMac?: string;
-  agentPort?: number;
   voltageSources?: VoltageSource[];
   backend?: string;
   ediabasdPath?: string;
@@ -592,11 +553,8 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       warnings.push(`${path}: unknown key "${key}" is ignored (known keys: ${LOCAL_KEYS.join(", ")}).`);
       continue;
     }
-    if (key === "agentPort") {
-      if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535) out.agentPort = value;
-      else warnings.push(`${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`);
-      continue;
-    }
+    // The watch server's keys: known, and not read (LOCAL_KEYS).
+    if (key === "vmName" || key === "vmMac" || key === "agentPort") continue;
     if (key === "voltageSources") {
       out.voltageSources = readVoltageSources(path, value, warnings);
       continue;
@@ -657,24 +615,12 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       warnings.push(`${path}: ${key} must be a non-empty string; it is ignored.`);
       continue;
     }
-    if (key === "vmName") out.vmName = text;
-    else if (key === "vmMac") out.vmMac = text;
-    else if (key === "capturesDir") out.capturesDir = text;
+    if (key === "capturesDir") out.capturesDir = text;
     else if (key === "backend") out.backend = text;
     else if (key === "ediabasdPath") out.ediabasdPath = text;
     else if (key === "ediabasdConfig") out.ediabasdConfig = text;
   }
   return out;
-}
-
-/** True when `url` is an absolute http(s) URL. */
-export function isHttpUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    return u.protocol === "http:" || u.protocol === "https:";
-  } catch {
-    return false;
-  }
 }
 
 /** Where the defaults live: macOS's ~/Library folders, or the XDG folders Linux uses. */
@@ -726,8 +672,7 @@ export function defaultEngineConfigPath(env: Env, home: string): string | undefi
 
 /**
  * Build the configuration. Each setting comes from its environment variable, else from
- * config.local.json (`localConfigPath`; not read when undefined), else its default. The VM's
- * MAC has no default: without one, discovery reads it from UTM's config for the VM. `paths` picks
+ * config.local.json (`localConfigPath`; not read when undefined), else its default. `paths` picks
  * the default folders; it is "macos" unless the caller passes one (production callers pass
  * hostPathStyle()), so a test means the same on every host.
  */
@@ -741,106 +686,66 @@ export function loadConfig(
   const defaults = defaultFolders(paths, env, home);
   const local = localConfigPath === undefined ? {} : readLocalConfig(localConfigPath, warnings);
 
-  let agentUrl = nonEmpty(env.EDIABAS_AGENT_URL);
-  if (agentUrl !== undefined) {
-    agentUrl = agentUrl.replace(/\/+$/, "");
-    if (!isHttpUrl(agentUrl)) {
-      warnings.push("EDIABAS_AGENT_URL is not a valid http(s) URL; every tool will report this until it is fixed.");
-    }
-  }
-
-  let agentPort: number = local.agentPort ?? DEFAULTS.agentPort;
-  const portText = nonEmpty(env.EDIABAS_AGENT_PORT);
-  if (portText !== undefined) {
-    const n = Number(portText);
-    if (/^\d+$/.test(portText) && n >= 1 && n <= 65535) agentPort = n;
-    else warnings.push(`EDIABAS_AGENT_PORT is not a valid port; using ${agentPort}.`);
-  }
-
   const auditLogPath = expandHome(
     nonEmpty(env.EDIABAS_AUDIT_LOG) ?? join(defaults.logDir, "audit.log"),
     home,
   );
 
+  // The one backend is the engine on this machine. A setting that still asks for the VM backend is
+  // refused, never ignored: falling through to the engine would open the cable here and write the
+  // owner's store where the user expected the VM. "backend": "native" (or EDIABAS_BACKEND=native)
+  // is accepted. A set agent URL meant the VM in the last release that had it, when no backend was
+  // named, so it is refused too unless native is named; the watch server's other settings select
+  // nothing and are passed over in silence (none of them reaches the engine: nativeClient.ts CHILD_ENV_KEYS).
   const envBackend = nonEmpty(env.EDIABAS_BACKEND);
-  // Native is the default. A set agent URL (the replay agent, a dev shell) names an agent, so with
-  // no backend given it means the VM: never the cable on this Mac, nor the owner's data store.
-  const backendText = envBackend ?? local.backend ?? (agentUrl !== undefined ? "vm" : "native");
-  let backend: Backend = "vm";
+  const backendText = envBackend ?? local.backend;
   let backendError: string | undefined;
-  if (backendText === "vm" || backendText === "native") {
-    backend = backendText;
-  } else {
+  if (backendText === "vm") {
+    backendError = vmSettingRefusal(envBackend !== undefined ? "EDIABAS_BACKEND=vm" : '"backend": "vm" in config.local.json');
+  } else if (backendText !== undefined && backendText !== "native") {
     const where = envBackend !== undefined ? "EDIABAS_BACKEND" : "config.local.json backend";
-    backendError = `${where} is "${cleanText(backendText, 40)}"; it must be vm or native. Fix it and restart the MCP server (restart Claude).`;
-    warnings.push(`${backendError} Every ediabas_* tool will report this until it is fixed.`);
+    backendError = `${where} is "${cleanText(backendText, 40)}"; it must be native. Fix it and restart the MCP server (restart Claude).`;
+  } else if (backendText === undefined && nonEmpty(env.EDIABAS_AGENT_URL) !== undefined) {
+    backendError = vmSettingRefusal("EDIABAS_AGENT_URL");
   }
+  if (backendError !== undefined) warnings.push(`${backendError} Every ediabas_* tool and bridge_health will report this until it is fixed.`);
 
   const historyFile = nonEmpty(env.EDIABAS_HISTORY_FILE);
-  // As with the token (envOnly), an overridden agent URL is a dev or replay agent: its reads are
-  // not the car's, so they go to the default store only when EDIABAS_HISTORY_FILE names one. The
-  // native backend never uses the agent URL, so a leftover one does not turn its store off.
-  const historyPath =
-    historyFile !== undefined
-      ? expandHome(historyFile, home)
-      : agentUrl !== undefined && backend !== "native"
-        ? undefined
-        : join(defaults.dataDir, "last-reads.json"); // the style's default folder, never EDIABAS_DATA_DIR
+  // The style's default folder, never EDIABAS_DATA_DIR.
+  const historyPath = historyFile !== undefined ? expandHome(historyFile, home) : join(defaults.dataDir, "last-reads.json");
 
   // The engine's paths must not depend on the working directory or PATH: a bare name is looked up
   // on the inherited PATH and a relative path resolved against this server's working directory,
-  // so another binary, config or runtime could run, and unlatch could clear another latch. On
-  // native such a path stops the engine (no default stands in for it); on the VM backend the keys
-  // are unused, and a relative one is ignored.
+  // so another binary, config or runtime could run, and unlatch could clear another latch. Such a
+  // path stops the engine (no default stands in for it).
   const engineProblems: string[] = [];
   const enginePath = (key: keyof LocalConfig, envName: string | undefined): string | undefined => {
     const fromEnv = envName === undefined ? undefined : nonEmpty(env[envName]);
     const value = fromEnv ?? (local[key] as string | undefined);
     if (value === undefined || isAbsoluteOrHome(value)) return value === undefined ? undefined : expandHome(value, home);
     const where = fromEnv !== undefined ? envName! : `${localConfigPath}: ${key}`;
-    if (backend === "native") {
-      engineProblems.push(`${fromEnv !== undefined ? envName : `config.local.json ${key}`} is "${cleanText(value, 80)}"; it must be an absolute path or start with ~/, so the native engine is not started.`);
-      warnings.push(`${where} must be an absolute path or start with ~/; the native engine is not started, and every ediabas_* tool and bridge_health will report this until it is fixed.`);
-    } else {
-      warnings.push(`${where} must be an absolute path or start with ~/; it is ignored.`);
-    }
+    engineProblems.push(`${fromEnv !== undefined ? envName : `config.local.json ${key}`} is "${cleanText(value, 80)}"; it must be an absolute path or start with ~/, so the native engine is not started.`);
+    warnings.push(`${where} must be an absolute path or start with ~/; the native engine is not started, and every ediabas_* tool and bridge_health will report this until it is fixed.`);
     return undefined;
   };
   const ediabasdPath = enginePath("ediabasdPath", "EDIABASD_PATH") ?? DEFAULT_EDIABASD_PATH;
-  // On native the engine is always told its config, so the server, unlatch and a terminal run all
-  // read the same one (and its stateDir). A relative value is a backendError: no default replaces it.
-  const ediabasdConfig =
-    enginePath("ediabasdConfig", undefined) ??
-    (backend === "native" && local.ediabasdConfig === undefined ? defaultEngineConfigPath(env, home) : undefined);
+  // The engine is always told its config, so the server, unlatch and a terminal run all read the
+  // same one (and its stateDir). A relative value is a backendError: no default replaces it.
+  const ediabasdConfig = enginePath("ediabasdConfig", undefined) ?? (local.ediabasdConfig === undefined ? defaultEngineConfigPath(env, home) : undefined);
   if (nonEmpty(env.EDIABASD_DESCRIBE_PATH) !== undefined) {
     warnings.push("EDIABASD_DESCRIBE_PATH is no longer used: the one engine (EDIABASD_PATH, else ediabasdPath) answers every request. Unset it.");
   }
-  if (engineProblems.length) {
+  // A refused VM setting is named first; the engine paths' problems are in the warnings either way.
+  if (engineProblems.length && backendError === undefined) {
     backendError = `${engineProblems.join(" ")} Fix ${engineProblems.length > 1 ? "them" : "it"} and restart the MCP server (restart Claude).`;
   }
 
-  // The data directory follows the same rule as historyPath: a dev or replay agent writes nothing
-  // there unless EDIABAS_DATA_DIR names a directory.
   const dataDirEnv = nonEmpty(env.EDIABAS_DATA_DIR);
-  const dataDir =
-    dataDirEnv !== undefined
-      ? expandHome(dataDirEnv, home)
-      : agentUrl !== undefined && backend !== "native"
-        ? undefined
-        : defaults.dataDir;
-  const capturesDir =
-    dataDir === undefined ? undefined : local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
-
-  const vmName = nonEmpty(env.EDIABAS_VM_NAME) ?? local.vmName ?? DEFAULTS.vmName;
+  const dataDir = dataDirEnv !== undefined ? expandHome(dataDirEnv, home) : defaults.dataDir;
+  const capturesDir = local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
 
   return {
     config: {
-      agentUrl,
-      agentPort,
-      vmMac: nonEmpty(env.EDIABAS_VM_MAC) ?? local.vmMac,
-      vmName,
-      utmConfigPath: utmConfigPath(home, vmName),
-      envToken: nonEmpty(env.EDIABAS_AGENT_TOKEN),
       auditLogPath,
       historyPath,
       dataDir,
@@ -852,18 +757,13 @@ export function loadConfig(
         historyFile === undefined ||
         dataDirEnv === undefined ||
         nonEmpty(env.EDIABAS_AUDIT_LOG) === undefined ||
-        dataDir === undefined ||
-        capturesDir === undefined ||
         !isInside(capturesDir, dataDir),
       odometerOffsets: local.odometerOffsets ?? {},
       battery: local.battery ?? {},
       expectedSilent: local.expectedSilent ?? [],
       expectedModules: local.expectedModules,
       pinNotes: local.pinNotes ?? {},
-      keychainService: DEFAULTS.keychainService,
-      keychainAccount: DEFAULTS.keychainAccount,
       voltageSources: local.voltageSources ?? [],
-      backend,
       backendError,
       ediabasdPath,
       ediabasdConfig,

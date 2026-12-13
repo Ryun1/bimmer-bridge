@@ -22,24 +22,19 @@
  * has its own budget. One JSON line per job; (ecu, job) pairs already in --out are skipped.
  *
  *   node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out sample.jsonl --sample 3 --from full.jsonl --from recheck.jsonl
- * The VM agent is found as the MCP server finds it (config.local.json, Keychain token).
+ * The VM side was removed with the VM backend after 0.15.0: this tool now stops before it
+ * starts (release v0.15.0 has it), and plan 11 task 5 deletes it.
  */
-import { execFile as execFileCb, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 // Types from mac-mcp's sources; the code itself from its build (mac-mcp/dist), because its
 // sources import ".js" specifiers that only resolve once compiled.
-import type { AgentClient } from "../mac-mcp/src/agentClient.ts";
-import type * as ConfigModule from "../mac-mcp/src/config.ts";
+import type { EdiabasBackend } from "../mac-mcp/src/backend.ts";
 import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
-import type * as TokenModule from "../mac-mcp/src/token.ts";
-import type * as ClientModule from "../mac-mcp/src/agentClient.ts";
-import type { ExecFileFn } from "../mac-mcp/src/vmAddress.ts";
 import { diffDescribe, diffJob, spread, uncheckedJobs, type RunRow, type Side } from "./describe-diff-lib.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -140,39 +135,17 @@ class Ediabasd {
   }
 }
 
-const execFileP = promisify(execFileCb);
-const execFile: ExecFileFn = async (file, args, opts) => {
-  const { stdout } = await execFileP(file, args, { timeout: opts.timeoutMs, encoding: "utf8", maxBuffer: 1024 * 1024 });
-  return stdout;
-};
-
 const dist = (name: string) => new URL(`../mac-mcp/dist/${name}.js`, import.meta.url).href;
-const { AgentClient: AgentClientImpl } = (await import(dist("agentClient"))) as typeof ClientModule;
-const { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } = (await import(dist("config"))) as typeof ConfigModule;
 const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
-const { TokenProvider } = (await import(dist("token"))) as typeof TokenModule;
 
-function vmClient(): AgentClient {
-  const { config, warnings } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
-  for (const w of warnings) console.error(`warning: ${w}`);
-  const log = (m: string) => console.error(m);
-  const tokens = new TokenProvider({
-    execFile,
-    envToken: config.envToken,
-    envOnly: config.agentUrl !== undefined,
-    warn: log,
-    service: config.keychainService,
-    account: config.keychainAccount,
-  });
-  return new AgentClientImpl({
-    config,
-    tokens,
-    sources: { readFile: (p) => readFile(p, "utf8"), execFile, networkInterfaces },
-    log: (m) => log(tokens.redact(m)),
-  });
+/** What the VM side was asked. */
+type VmSide = Pick<EdiabasBackend, "describeJobs" | "describeJob">;
+
+function vmClient(): VmSide {
+  throw new Error("the VM side was removed with the VM backend after 0.15.0 (release v0.15.0 has it); this tool cannot run");
 }
 
-async function vmDescribe(client: AgentClient, ecu: string): Promise<Side> {
+async function vmDescribe(client: VmSide, ecu: string): Promise<Side> {
   try {
     return { ok: true, value: await client.describeJobs({ ecu, comments: true }) };
   } catch (e) {
@@ -181,7 +154,7 @@ async function vmDescribe(client: AgentClient, ecu: string): Promise<Side> {
   }
 }
 
-async function vmDescribeJob(client: AgentClient, ecu: string, job: string): Promise<Side> {
+async function vmDescribeJob(client: VmSide, ecu: string, job: string): Promise<Side> {
   try {
     return { ok: true, value: await client.describeJob({ ecu, job }) };
   } catch (e) {

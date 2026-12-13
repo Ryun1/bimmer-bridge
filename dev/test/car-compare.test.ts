@@ -497,11 +497,10 @@ describe("trip E: argument errors", () => {
     expect(parseRunArgs(["--side", "native", ...base, "--engine", "ediabasd-zig", "--rehearsal", "--must-pass"])).toMatchObject({ engine: "ediabasd-zig", rehearsal: true, mustPass: true, expect: undefined });
     expect(parseRunArgs(["--side", "native", ...base, "--engine", "ediabasd-net", "--expect", "ref.jsonl"])).toMatchObject({ engine: "ediabasd-net", rehearsal: false, mustPass: false, expect: "ref.jsonl" });
     expect(parseRunArgs(["--side", "native", ...base])).toMatchObject({ engine: undefined, mustPass: false, expect: undefined });
-    expect(parseRunArgs(["--side", "vm", ...base, "--must-pass"])).toMatchObject({ side: "vm", mustPass: true });
   });
-  it("--engine or --rehearsal with --side vm, and --must-pass with --expect, are refused", () => {
-    expect(() => parseRunArgs(["--side", "vm", ...base, "--engine", "ediabasd-zig"])).toThrow(/--engine and --rehearsal are for --side native/);
-    expect(() => parseRunArgs(["--side", "vm", ...base, "--rehearsal"])).toThrow(/--engine and --rehearsal are for --side native/);
+  it("--side vm is refused with the last release that had it, and --must-pass with --expect is refused", () => {
+    expect(() => parseRunArgs(["--side", "vm", ...base, "--must-pass"])).toThrow(/--side vm was removed with the VM backend after 0\.15\.0 \(release v0\.15\.0 has it\)/);
+    expect(() => parseRunArgs(["--side", "wine", ...base])).toThrow(/--side is native/);
     expect(() => parseRunArgs(["--side", "native", ...base, "--engine", "e", "--must-pass", "--expect", "r.jsonl"])).toThrow(/--must-pass or --expect, not both/);
   });
   it("fix 1: --side native with --must-pass or --expect needs --engine", () => {
@@ -636,7 +635,6 @@ describe("job lists", () => {
     let healths = 0;
     const result = (ecu: string, job: string, sets: Record<string, unknown>[]) => ({ ecu, job, variant: ecu, jobStatus: "OKAY", systemResults: { SAETZE: sets.length }, sets, durationMs: 1 });
     const ediabas: EdiabasBackend = {
-      kind: "native",
       listEcus: async (filter) => (other.push(`listEcus ${filter ?? ""}`.trim()), { ecuPath: "/ecu", count: 0, truncated: false, files: [] }) as never,
       describeJobs: async (q) => (other.push(`describeJobs ${q.ecu}`), { ecu: q.ecu, variant: q.ecu, jobCount: 0, jobs: [] }) as never,
       describeJob: async (q) => (other.push(`describeJob ${q.ecu} ${q.job}`), { ecu: q.ecu, job: q.job, arguments: [], results: [] }) as never,
@@ -676,7 +674,6 @@ describe("job lists", () => {
         nativeHealth: async () => (healths++, health) as never,
         policy,
         audit: { record: async () => {} },
-        redact: (t) => t,
         log: () => {},
         telegramsSha256: telegrams,
         dataDir: dir,

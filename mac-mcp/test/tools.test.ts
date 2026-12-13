@@ -9,11 +9,9 @@ import { NOTICE_ENTRIES_MAX } from "../src/approvalWatch.js";
 import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
 import { loadConfig, type ExpectedModules } from "../src/config.js";
-import { wrongService } from "../src/errors.js";
 import { localTime } from "../src/formatCommon.js";
 import { PolicyGuard } from "../src/policy.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
-import type { ExecFileFn } from "../src/vmAddress.js";
 import { agentErr, defaultResponders, jobResult, jobsResponder, phase2Health, sendingCode, startStubEngine, type Reply, type Responder, type StubEngine } from "./stubEngine.js";
 
 let dir: string;
@@ -32,8 +30,6 @@ afterEach(async () => {
 interface Setup {
   env?: Record<string, string>;
   policy?: PolicyGuard;
-  fetch?: typeof fetch;
-  ediabasTimeoutMs?: number;
   now?: () => number;
   voltageSources?: { ecu: string; job: string }[];
   keepAwake?: KeepAwake;
@@ -55,22 +51,14 @@ const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
 
 async function connect(s: Setup = {}) {
   const auditPath = join(dir, "logs", "audit.log");
-  // The native backend, the default, on the stub engine: no agent URL, no token.
+  // The native backend on the stub engine.
   const env = { EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
   const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks, vehicleOrder: s.vehicleOrderFile || s.vehicleOrderEcu ? { ...(s.vehicleOrderFile ? { file: s.vehicleOrderFile } : {}), ...(s.vehicleOrderEcu ? { ecu: s.vehicleOrderEcu } : {}) } : loaded.vehicleOrder };
   const logs: string[] = [];
-  const execFile = vi.fn<ExecFileFn>(async (file) => {
-    throw new Error(`unexpected command ${file}`);
-  });
   const server = createAppServer(config, {
-    execFile,
-    readFile: async () => "",
-    networkInterfaces: () => ({}),
     log: (m) => logs.push(m),
     policy: s.policy,
-    fetch: s.fetch,
-    ediabasTimeoutMs: s.ediabasTimeoutMs,
     now: s.now,
     keepAwake: s.keepAwake,
     spawnEdiabasd: agent.spawn,
@@ -171,33 +159,6 @@ describe("the stub engine", () => {
       expect(agent.requests.filter((q) => q.path === path)).toHaveLength(1);
       rmSync(agent.latchPath);
     }
-  });
-});
-
-describe("error results", () => {
-  it("a wrong service names the host and port, never URL credentials", () => {
-    const e = wrongService("http://u:p@1.2.3.4:8765");
-    expect(e.code).toBe("wrong_service");
-    expect(e.message).toContain("1.2.3.4:8765");
-    expect(e.message).not.toContain("u:p");
-  });
-});
-
-describe("vm_screenshot", () => {
-  it("rejects maxEdge out of range without a request", async () => {
-    const { call } = await connect();
-    const r = await call("vm_screenshot", { maxEdge: 100 });
-    expect(r.isError).toBe(true);
-    expect(toolRequests()).toHaveLength(0);
-  });
-});
-
-describe("vm_logs_list / vm_logs_read", () => {
-  it("rejects a since that is not ISO 8601 and a limit out of range", async () => {
-    const { call } = await connect();
-    expect((await call("vm_logs_list", { since: "yesterday" })).isError).toBe(true);
-    expect((await call("vm_logs_list", { limit: 500 })).isError).toBe(true);
-    expect(toolRequests()).toHaveLength(0);
   });
 });
 
@@ -313,7 +274,8 @@ describe("ediabas_describe", () => {
       "telegram_not_allowed",
       403,
       { function: "SENDECUTEL", concept: "010F", frame: "83 12 F1 14 FF FF", reason: "service" },
-      /^\[telegram_not_allowed\] The agent's telegram check refused what EDIABAS sent \(SENDECUTEL, telegram 83 12 F1 14 FF FF, concept 010F, reason service\)\..*refuses every EDIABAS request until it is restarted.*Never retry, and do not look for another job, ECU or tool.*Tell the user exactly what was refused/,
+      // The engine never sends this code (only this Mac's own check does, sentCheck.ts); one it did send is shown as it came.
+      /^\[telegram_not_allowed\] The native engine reported an error: telegram_not_allowed — x\.$/,
     ],
   ] as const)("maps %s", async (code, status, details, msg) => {
     override("GET /ediabas/describe", () => agentErr(status, code, "x", details));
@@ -323,7 +285,7 @@ describe("ediabas_describe", () => {
     expect(r.text).toMatch(msg);
   });
 
-  // The rows above that the VM words for itself (vmTools.test.ts), in the engine's words (errors.ts).
+  // The engine's own wording for its errors (errors.ts).
   it.each([
     // errors.ts:220: the engine's cable_in_use names no process from details; its message is quoted.
     ["cable_in_use", 409, { processes: [{ name: "INPALOAD", pid: 4312 }, { name: "NcsDummy", pid: 77 }] }, /^\[cable_in_use\] Another program on this Mac holds the cable \(another ediabasd or kline session\)\. The engine said: "x"\. Ask the user to close it/],
@@ -738,14 +700,12 @@ describe("ediabas_job", () => {
     ["NVE_65", "IDENT", "gr\u00fcn", "shape.args"],
     ["NVE_65", "FS_LESEN;FS_LOESCHEN", undefined, "shape.job"],
   ])("refuses %s %s on the Mac with zero HTTP requests (%s, %s)", async (ecu, job, args, rule) => {
-    const fetchSpy = vi.fn<typeof fetch>((...a) => fetch(...a));
-    const { call, auditLines } = await connect({ fetch: fetchSpy });
+    const { call, auditLines } = await connect();
     const r = await call("ediabas_job", { ecu, job, args });
     expect(r.isError).toBe(true);
     expect(r.text).toContain(`rule ${rule}`);
     expect(r.text).toMatch(/Nothing was sent to the VM/);
     expect(r.text).toMatch(/do not look for another job, ECU or tool/);
-    expect(fetchSpy).not.toHaveBeenCalled();
     expect(agent.requests).toHaveLength(0);
     const line = (await auditLines())[0]!;
     expect(line).toContain("\tediabas_job\tjob_not_allowed\t");
@@ -754,8 +714,7 @@ describe("ediabas_job", () => {
   });
 
   it("refuses every ediabas_* tool with policy_unavailable when the policy cannot be loaded, with zero requests", async () => {
-    const fetchSpy = vi.fn<typeof fetch>((...a) => fetch(...a));
-    const { call, logs } = await connect({ policy: brokenPolicy(), fetch: fetchSpy });
+    const { call, logs } = await connect({ policy: brokenPolicy() });
     expect(logs.some((l) => /job policy not loaded/.test(l))).toBe(true);
     for (const [tool, args] of [
       ["ediabas_list_ecus", {}],
@@ -770,7 +729,7 @@ describe("ediabas_job", () => {
       expect(r.isError, tool).toBe(true);
       expect(r.text).toMatch(/job policy file could not be loaded/);
     }
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(agent.requests).toHaveLength(0);
   });
 
   it.each([
@@ -1297,13 +1256,12 @@ describe("ediabas_jobs", () => {
   });
 
   it("refuses the whole call on the Mac if any item is refused, with zero requests", async () => {
-    const fetchSpy = vi.fn<typeof fetch>((...a) => fetch(...a));
-    const { call, auditLines } = await connect({ fetch: fetchSpy });
+    const { call, auditLines } = await connect();
     const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "NVE_65", job: "FS_LOESCHEN" }] });
     expect(r.isError).toBe(true);
     expect(r.text).toMatch(/^\[job_not_allowed\] Refused by the job policy: NVE_65 FS_LOESCHEN/);
     expect(r.text).toMatch(/Nothing was sent to the VM/);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(agent.requests).toHaveLength(0);
     expect((await auditLines())[0]).toMatch(/\tjob_not_allowed\t\d+\tecu=NVE_65,NVE_65\tjob=IDENT,FS_LOESCHEN\trule=deny\.substring:LOESCH$/);
   });
 
@@ -1523,8 +1481,7 @@ describe("car session line", () => {
     for (const [tool, args] of [
       ["ediabas_describe", { ecu: "NVE_65" }],
       ["ediabas_list_ecus", {}],
-      ["vm_health", {}],
-      ["vm_list_windows", {}],
+      ["bridge_health", {}],
     ] as const) {
       expect((await call(tool, args)).text, tool).not.toMatch(/Car session/);
     }
@@ -2564,7 +2521,7 @@ describe("ediabas_sweep", () => {
       expect(r.isError).toBeFalsy();
       expect(posts().slice(1)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
       // PE-R24: the stored order is not used without the key either.
-      expect(r.text).toMatch(/^No vehicle order \(there is no VM to read fa\.trc from; vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\)/);
+      expect(r.text).toMatch(/^No vehicle order \(vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\)/);
     });
   });
 });
@@ -2606,7 +2563,7 @@ describe("ediabas_sweep without fa.trc", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep");
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(/^No vehicle order \(there is no VM to read fa\.trc from; vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\): only "always" modules are expected\. Set vehicleOrder\.file in config\.local\.json to a copy of fa\.trc\./);
+    expect(r.text).toMatch(/^No vehicle order \(vehicleOrder\.ecu is not set; vehicleOrder\.file is not set\): only "always" modules are expected\. Set vehicleOrder\.file in config\.local\.json to a copy of fa\.trc\./);
     expect(fsLesen()).toEqual(["CAS"]);
     expect(r.text).toContain("Swept 1 of 1 (0 left).");
   });
@@ -2745,7 +2702,7 @@ describe("ediabas_census", () => {
       const r = await call("ediabas_census");
       expect(r.isError).toBeFalsy();
       expect(r.text).toMatch(/^Vehicle order not refreshed: \[ediabas_error\] /);
-      expect(r.text).toContain("No vehicle order (there is no VM to read fa.trc from; no vehicle order read from the car yet; vehicleOrder.file is not set)");
+      expect(r.text).toContain("No vehicle order (no vehicle order read from the car yet; vehicleOrder.file is not set)");
       expect(posts().slice(1)).toEqual(["CAS C_FA_LESEN", "N62_TUE STATUS_IBS_MESSWERTE", "CAS IDENT"]);
     });
   });

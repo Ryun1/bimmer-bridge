@@ -6,7 +6,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
-import type { AgentClient } from "./agentClient.js";
+import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { analyseJob, type SentTelegram } from "./sgbdCode.js";
 import type { SnapshotStore } from "./snapshotStore.js";
@@ -495,7 +495,7 @@ export async function preflightOrThrow(
 }
 
 /** Agent errors that mean the SGBD file has no code to give (a group file, no such job, an agent before 0.9.0): no use asking again. */
-const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not_found", "ecu_not_found", "bad_request", "agent_outdated", "not_found"]);
+const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not_found", "ecu_not_found", "bad_request", "not_found"]);
 
 /**
  * What the pre-flight cache is stamped with: the agent's version (on native the engine's name and
@@ -512,7 +512,7 @@ export type StampHealth = { version?: string | undefined; telegramsSha256?: stri
  * Ecu folder; each verdict then keeps its SGBD file's hash).
  */
 export function createPreflight(o: {
-  client: Pick<AgentClient, "describeFileJob">;
+  client: Pick<EdiabasBackend, "describeFileJob">;
   snapshots: Pick<SnapshotStore, "newestVariant"> | undefined;
   rule: TelegramRule;
   dataDir: string | undefined;

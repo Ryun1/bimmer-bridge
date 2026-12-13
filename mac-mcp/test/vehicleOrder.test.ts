@@ -2,14 +2,12 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AgentClient, LogRead } from "../src/agentClient.js";
 import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError } from "../src/errors.js";
 import { parseFaTrc } from "../src/faTrc.js";
 import { storedTime } from "../src/formatCommon.js";
 import {
   DECODER,
-  FA_TRC_PATH,
   ORDER_JOB,
   VehicleOrderStore,
   captureOrder,
@@ -35,55 +33,39 @@ function job(sets: Record<string, unknown>[], ecu = "CAS"): JobResult {
 }
 const READ = job([{ FAHRZEUGAUFTRAG: STREAM, SPEICHER_STATUS: "BELEGT", JOB_STATUS: "OKAY" }]);
 const DECODED_OK = async () => job([{ JOB_STATUS: "OKAY", STANDARD_FA: DECODED }], "FA");
-const vm = (answer: () => Promise<unknown>) => ({ readLog: answer }) as unknown as Pick<AgentClient, "readLog">;
-
-function logRead(text: string, modifiedAt: string | null = "2026-11-29T14:02:00Z"): LogRead {
-  return { path: FA_TRC_PATH, sizeBytes: text.length, modifiedAt, offset: 0, length: text.length, encoding: "utf-8", truncated: false, text };
-}
 
 describe("readVehicleOrder", () => {
-  it("with no VM, reads the copied file", async () => {
+  it("an order comes from the copied file; there is no VM source to ask", async () => {
+    const r = await readVehicleOrder({ file: "/x/fa.trc", readFile: async () => ({ text: "E99_#0101*ZZ11%0B00&AAAA$1AA$2BB", modifiedAt: "2026-12-01T10:00:00Z" }) });
+    expect(r).toMatchObject({ source: "file", from: "/x/fa.trc" });
+    // @ts-expect-error the VM source is gone from OrderSources
+    await readVehicleOrder({ vm: { readLog: async () => { throw new Error("never asked"); } } });
+  });
+  it("with no source the answer names what is left and nothing in the VM", async () => {
+    const r = await readVehicleOrder({});
+    expect("missing" in r ? r.missing : "").toMatch(/vehicleOrder\.file/);
+    expect("missing" in r ? r.missing : "").not.toMatch(/VM|agent|NCSEXPER/);
+  });
+  it("reads the copied file", async () => {
     expect(await readVehicleOrder({ file: "/car/fa.trc", readFile: file(TEXT) })).toEqual({
       order: parseFaTrc(TEXT), source: "file", at: "2026-12-01T10:00:00Z", from: "/car/fa.trc" });
   });
-  it("prefers the VM's fa.trc", async () => {
-    const r = await readVehicleOrder({ vm: vm(async () => ({ text: "E99_$9ZZ", modifiedAt: "2026-12-02T10:00:00Z" })), file: "/car/fa.trc", readFile: file(TEXT) });
-    expect(r).toEqual({ order: parseFaTrc("E99_$9ZZ"), source: "vm", at: "2026-12-02T10:00:00Z" });
-  });
-  it("falls back to the copied file when the VM gives none", async () => {
-    const r = await readVehicleOrder({ vm: vm(async () => { throw new BridgeError("file_not_found", "no such file"); }), file: "/car/fa.trc", readFile: file(TEXT) });
-    expect(r).toMatchObject({ source: "file" });
-  });
   it("with nothing, names each source it tried", async () => {
-    expect(await readVehicleOrder({})).toEqual({ missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: false });
+    expect(await readVehicleOrder({})).toEqual({ missing: "vehicleOrder.ecu is not set; vehicleOrder.file is not set" });
     const r = await readVehicleOrder({ file: "/car/fa.trc", readFile: async () => { throw new Error("ENOENT"); } });
-    expect(r).toEqual({ missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; /car/fa.trc could not be read (ENOENT)", vmTried: false });
+    expect(r).toEqual({ missing: "vehicleOrder.ecu is not set; /car/fa.trc could not be read (ENOENT)" });
   });
   it("an empty copied file is missing, not an order with no options", async () => {
     expect(await readVehicleOrder({ file: "/car/fa.trc", readFile: file("  \n") })).toEqual({
-      missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; /car/fa.trc is empty", vmTried: false });
+      missing: "vehicleOrder.ecu is not set; /car/fa.trc is empty" });
   });
 
   it("a copied file that is not a whole vehicle order is not used, and says why", async () => {
     const read = async (text: string) => readVehicleOrder({ file: "/car/fa.trc", readFile: file(text) });
-    expect(await read("$1AA$2BB")).toEqual({ missing: 'there is no VM to read fa.trc from; vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (no option codes)', vmTried: false });
-    expect(await read("_$1AA")).toEqual({ missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (no chassis)", vmTried: false });
-    expect(await read("E99_#0101")).toEqual({ missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (no option codes)", vmTried: false });
-    expect(await read("E99_$1AA junk$2BB")).toEqual({ missing: 'there is no VM to read fa.trc from; vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (text it cannot place: "junk")', vmTried: false });
-  });
-
-  // The agent refuses length without offset (vm-agent LogService.cs): ask for both.
-  it("returns the VM's order and when it was written", async () => {
-    const r = await readVehicleOrder({ vm: { readLog: async (q) => { expect(q).toEqual({ path: FA_TRC_PATH, offset: 0, length: 4096 }); return logRead(TEXT); } } });
-    expect(r).toEqual({ order: parseFaTrc(TEXT), source: "vm", at: "2026-11-29T14:02:00Z" });
-  });
-
-  it("reports why the VM gave no order", async () => {
-    const bridge = await readVehicleOrder({ vm: { readLog: async () => { throw new BridgeError("agent_error", "no such file"); } } });
-    expect(bridge).toEqual({ missing: "fa.trc in the VM could not be read (agent_error: no such file); vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: true });
-    const other = await readVehicleOrder({ vm: { readLog: async () => { throw new Error("boom"); } } });
-    expect(other).toMatchObject({ missing: expect.stringMatching(/^fa\.trc in the VM could not be read \(internal_error: .*boom.*\); vehicleOrder\.ecu is not set; vehicleOrder\.file is not set$/), vmTried: true });
-    expect(await readVehicleOrder({ vm: { readLog: async () => logRead("  \n") } })).toEqual({ missing: "fa.trc in the VM is empty; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: true });
+    expect(await read("$1AA$2BB")).toEqual({ missing: 'vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (no option codes)' });
+    expect(await read("_$1AA")).toEqual({ missing: "vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (no chassis)" });
+    expect(await read("E99_#0101")).toEqual({ missing: "vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (no option codes)" });
+    expect(await read("E99_$1AA junk$2BB")).toEqual({ missing: 'vehicleOrder.ecu is not set; /car/fa.trc is not a vehicle order (text it cannot place: "junk")' });
   });
 
   it("the default reader reads the file and its modified time", async () => {
@@ -94,12 +76,12 @@ describe("readVehicleOrder", () => {
       // Windows-1252, as NCS Expert writes it: 0xE9 is "é", which UTF-8 would turn into U+FFFD.
       const odd = join(dir, "odd.trc");
       writeFileSync(odd, Buffer.concat([Buffer.from("E99_$1AA "), Buffer.from([0xe9])]));
-      expect(await readVehicleOrder({ file: odd })).toEqual({ missing: `there is no VM to read fa.trc from; vehicleOrder.ecu is not set; ${odd} is not a vehicle order (text it cannot place: "é")`, vmTried: false });
+      expect(await readVehicleOrder({ file: odd })).toEqual({ missing: `vehicleOrder.ecu is not set; ${odd} is not a vehicle order (text it cannot place: "é")` });
       const when = new Date("2026-12-01T10:00:00Z");
       utimesSync(path, when, when);
       expect(await readVehicleOrder({ file: path })).toEqual({ order: parseFaTrc(TEXT), source: "file", at: "2026-12-01T10:00:00.000Z", from: path });
       expect(await readVehicleOrder({ file: join(dir, "none.trc") })).toEqual({
-        missing: `there is no VM to read fa.trc from; vehicleOrder.ecu is not set; ${join(dir, "none.trc")} could not be read (ENOENT)`, vmTried: false });
+        missing: `vehicleOrder.ecu is not set; ${join(dir, "none.trc")} could not be read (ENOENT)` });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -119,7 +101,7 @@ describe("readVehicleOrder", () => {
       expect(ok).toMatchObject({ source: "file", order: { chassis: "E99" } });
       expect("order" in ok && ok.order.options).toHaveLength(1023);
       expect(await readVehicleOrder({ file: big })).toEqual({
-        missing: `there is no VM to read fa.trc from; vehicleOrder.ecu is not set; ${big} is not a vehicle order (4097 bytes, larger than the 4096 bytes the bridge reads; nothing from it is used)`, vmTried: false });
+        missing: `vehicleOrder.ecu is not set; ${big} is not a vehicle order (4097 bytes, larger than the 4096 bytes the bridge reads; nothing from it is used)` });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -127,32 +109,17 @@ describe("readVehicleOrder", () => {
 });
 
 describe("orderLine", () => {
-  it("keeps the VM wording", () => {
-    expect(orderLine({ order: parseFaTrc(TEXT), source: "vm", at: null }, 1)).toBe(
-      "fa.trc from NCS Expert, written at an unknown time: E99, type ZZ11, 2 option codes (1 mapped).");
-  });
   it("says a copied file is a copy", () => {
     const line = orderLine({ order: parseFaTrc(TEXT), source: "file", at: null, from: "/car/fa.trc" }, 1);
     expect(line).toBe("Vehicle order from the copied fa.trc (/car/fa.trc), written at an unknown time: E99, type ZZ11, 2 option codes (1 mapped). It is a copy: it does not change when the car is recoded.");
   });
-  it("with no VM, says to set vehicleOrder.file and names no NCS Expert step", () => {
-    const line = orderLine({ missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: false }, 0);
-    expect(line).toBe('No vehicle order (there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set): only "always" modules are expected. Set vehicleOrder.file in config.local.json to a copy of fa.trc.');
-  });
-  it("when the VM was tried, keeps the advice to load the car in NCS Expert", () => {
-    const line = orderLine({ missing: "fa.trc in the VM is empty; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: true }, 0);
-    expect(line).toBe('No vehicle order (fa.trc in the VM is empty; vehicleOrder.ecu is not set; vehicleOrder.file is not set): only "always" modules are expected. Load the car in NCS Expert, then read again, or set vehicleOrder.file in config.local.json to a copy of fa.trc.');
-  });
-  // PE-R12: the advice follows the flag, not the wording of the reason.
-  it("the advice follows vmTried, whatever the reason's text", () => {
-    expect(orderLine({ missing: "fa.trc in the VM is empty", vmTried: false }, 0)).toMatch(/expected\. Set vehicleOrder\.file/);
-    expect(orderLine({ missing: "there is no VM to read fa.trc from", vmTried: true }, 0)).toMatch(/expected\. Load the car in NCS Expert/);
+  it("with no order, says to set vehicleOrder.file and names no NCS Expert step", () => {
+    const line = orderLine({ missing: "vehicleOrder.ecu is not set; vehicleOrder.file is not set" }, 0);
+    expect(line).toBe('No vehicle order (vehicleOrder.ecu is not set; vehicleOrder.file is not set): only "always" modules are expected. Set vehicleOrder.file in config.local.json to a copy of fa.trc.');
   });
   it("with vehicleOrder.ecu set, also says to read it from the car", () => {
-    expect(orderLine({ missing: "m", vmTried: false, ecu: "CAS" }, 0)).toBe(
+    expect(orderLine({ missing: "m", ecu: "CAS" }, 0)).toBe(
       'No vehicle order (m): only "always" modules are expected. Read it from the car: ediabas_job CAS C_FA_LESEN with the ignition on, or set vehicleOrder.file in config.local.json to a copy of fa.trc.');
-    expect(orderLine({ missing: "m", vmTried: true, ecu: "CAS" }, 0)).toBe(
-      'No vehicle order (m): only "always" modules are expected. Load the car in NCS Expert, then read again, or read it from the car: ediabas_job CAS C_FA_LESEN with the ignition on, or set vehicleOrder.file in config.local.json to a copy of fa.trc.');
   });
   it("names a stored order as read from the car", () => {
     const at = "2026-12-01T10:00:00.000Z";
@@ -163,7 +130,6 @@ describe("orderLine", () => {
 
 describe("orderWhere", () => {
   it("names the source and its time", () => {
-    expect(orderWhere({ order: parseFaTrc(TEXT), source: "vm", at: null })).toBe("fa.trc, written at an unknown time");
     expect(orderWhere({ order: parseFaTrc(TEXT), source: "file", at: null, from: "/car/fa.trc" })).toBe("copied fa.trc, written at an unknown time");
     expect(orderWhere({ order: parseFaTrc(TEXT), source: "car", at: null, from: "CAS" })).toBe("read from the car (CAS C_FA_LESEN) at an unknown time");
   });
@@ -302,10 +268,8 @@ describe("the vehicle order read from the car", () => {
   });
 
   describe("readVehicleOrder", () => {
-    const vmOrder = vm(async () => ({ text: "E99_$9ZZ", modifiedAt: "2026-12-02T10:00:00Z" }));
-    it("the store comes after the VM's fa.trc and before the copied file", async () => {
+    it("the store comes before the copied file", async () => {
       store.save({ version: 1, ecu: "CAS", readAt: "2026-12-03T10:00:00.000Z", order: parseFaTrc(DECODED) });
-      expect(await readVehicleOrder({ vm: vmOrder, store, ecu: "CAS", file: "/car/fa.trc", readFile: file(TEXT) })).toMatchObject({ source: "vm" });
       expect(await readVehicleOrder({ store, ecu: "CAS", file: "/car/fa.trc", readFile: file(TEXT) })).toEqual({
         order: parseFaTrc(DECODED), source: "car", at: "2026-12-03T10:00:00.000Z", from: "CAS" });
       // The stored order names the module it was read from.
@@ -314,18 +278,18 @@ describe("the vehicle order read from the car", () => {
     it("with an empty store, the copied file; with nothing, names the store's reason", async () => {
       expect(await readVehicleOrder({ store, ecu: "CAS", file: "/car/fa.trc", readFile: file(TEXT) })).toMatchObject({ source: "file" });
       expect(await readVehicleOrder({ store, ecu: "CAS" })).toEqual({
-        missing: "there is no VM to read fa.trc from; no vehicle order read from the car yet; vehicleOrder.file is not set", vmTried: false, ecu: "CAS" });
+        missing: "no vehicle order read from the car yet; vehicleOrder.file is not set", ecu: "CAS" });
       expect(await readVehicleOrder({ ecu: "CAS" })).toEqual({
-        missing: "there is no VM to read fa.trc from; no data folder (EDIABAS_DATA_DIR) to keep an order read from the car; vehicleOrder.file is not set", vmTried: false, ecu: "CAS" });
+        missing: "no data folder (EDIABAS_DATA_DIR) to keep an order read from the car; vehicleOrder.file is not set", ecu: "CAS" });
       expect(await readVehicleOrder({ store })).toEqual({
-        missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: false });
+        missing: "vehicleOrder.ecu is not set; vehicleOrder.file is not set" });
     });
     // PE-R24: the stored order is a source only while vehicleOrder.ecu is set; unset, the file stays on disk unused.
     it("without vehicleOrder.ecu a stored order is not used: the copied file, else no order", async () => {
       store.save(EARLIER);
       expect(await readVehicleOrder({ store, file: "/car/fa.trc", readFile: file(TEXT) })).toMatchObject({ source: "file", from: "/car/fa.trc" });
       expect(await readVehicleOrder({ store })).toEqual({
-        missing: "there is no VM to read fa.trc from; vehicleOrder.ecu is not set; vehicleOrder.file is not set", vmTried: false });
+        missing: "vehicleOrder.ecu is not set; vehicleOrder.file is not set" });
       expect(store.load()).toEqual(EARLIER);
     });
   });

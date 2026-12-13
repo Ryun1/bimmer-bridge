@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EcuList, FileTable } from "../src/apiTypes.js";
-import { BridgeError, agentError } from "../src/errors.js";
+import { BridgeError, engineError } from "../src/errors.js";
 import { lookupFaultTexts, ortNumber, parseCode } from "../src/faultText.js";
 
 type TableQuery = { ecu: string; table: string; filter?: string | undefined };
@@ -96,7 +96,7 @@ describe("lookupFaultTexts", () => {
   });
 
   it("a group or unknown name looks up up to 3 .prg candidates, labelled", async () => {
-    const group = agentError(422, "sgbd_unreadable", "x", { ecu: "SINE", reason: "group_file" });
+    const group = engineError("sgbd_unreadable", "x", { ecu: "SINE", reason: "group_file" });
     const s = stub(
       (q) => (q.ecu === "SINE" ? group : table(q.ecu, [["0x0010", `text from ${q.ecu}`]])),
       () => ({
@@ -125,7 +125,7 @@ describe("lookupFaultTexts", () => {
   });
 
   it("one ECU's error does not stop the others", async () => {
-    const s = stub((q) => (q.ecu === "KGM_60" ? agentError(404, "table_not_found", "x", { ecu: "KGM_60", job: "IORTTEXTE" }) : table(q.ecu, [["0x0010", "ok"]])));
+    const s = stub((q) => (q.ecu === "KGM_60" ? engineError("table_not_found", "x", { ecu: "KGM_60", job: "IORTTEXTE" }) : table(q.ecu, [["0x0010", "ok"]])));
     const text = await lookupFaultTexts(s.deps, [{ ecu: "KGM_60", codes: ["10"], info: true }, { ecu: "N62_TUE", codes: ["10"] }]);
     expect(text).toMatch(/^KGM_60\n  \[table_not_found\] KGM_60 has no table IORTTEXTE\./);
     expect(text).toContain("N62_TUE.prg, FORTTEXTE");

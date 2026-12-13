@@ -413,10 +413,6 @@ describe("NativeClient", () => {
     const h = await c.health();
     expect([h.stateDir, h.traceDir, h.recordDir]).toEqual(["/state/bimmer-bridge", null, "/rec"]);
   });
-
-  it("kind is native", () => {
-    expect(client([]).kind).toBe("native");
-  });
 });
 
 /** A child in this process: what the client writes to it, and a way to answer. Needs no real time. */

@@ -5,21 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, voltageSourceErrors } from "../src/config.js";
 import { PINNED_ENGINE_PATH } from "../src/enginePin.js";
 import { PolicyGuard } from "../src/policy.js";
+import { LAST_VM_RELEASE, vmSettingRefusal } from "../src/removed.js";
 
 describe("loadConfig", () => {
   it("uses the documented defaults when nothing is set", () => {
     const { config, warnings } = loadConfig({}, "/Users/test");
     expect(config).toEqual({
-      agentUrl: undefined,
-      agentPort: 8765,
-      vmMac: undefined,
-      vmName: "Windows",
-      utmConfigPath: "/Users/test/Library/Containers/com.utmapp.UTM/Data/Documents/Windows.utm/config.plist",
-      envToken: undefined,
       auditLogPath: "/Users/test/Library/Logs/ediabas-bridge/audit.log",
       historyPath: "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
-      keychainService: "ediabas-bridge",
-      keychainAccount: "agent",
       dataDir: "/Users/test/Library/Application Support/ediabas-bridge",
       capturesDir: "/Users/test/Library/Application Support/ediabas-bridge/captures",
       ownerStore: true,
@@ -28,7 +21,6 @@ describe("loadConfig", () => {
       expectedSilent: [],
       pinNotes: {},
       voltageSources: [],
-      backend: "native",
       backendError: undefined,
       ediabasdPath: DEFAULT_EDIABASD_PATH,
       ediabasdConfig: "/Users/test/.config/bimmer-bridge/config.json",
@@ -41,37 +33,13 @@ describe("loadConfig", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("backend defaults to native", () => {
-    expect(loadConfig({}, "/h").config.backend).toBe("native");
-  });
-
-  it("an agent URL with no backend named means the VM", () => {
-    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/h").config.backend).toBe("vm");
-    expect(loadConfig({ EDIABAS_AGENT_URL: "  " }, "/h").config.backend).toBe("native");
-    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "native" }, "/h").config.backend).toBe("native");
-  });
-
-  it("EDIABAS_BACKEND=vm selects vm", () => {
-    const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "vm" }, "/h");
-    expect(config.backend).toBe("vm");
-    expect(config.backendError).toBeUndefined();
-    expect(warnings).toEqual([]);
-  });
-
-  it("EDIABAS_BACKEND=native selects native", () => {
+  it("EDIABAS_BACKEND=native is accepted and changes nothing", () => {
     const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "native" }, "/h");
-    expect(config.backend).toBe("native");
-    expect(config.backendError).toBeUndefined();
+    expect(config).toEqual(loadConfig({}, "/h").config);
     expect(warnings).toEqual([]);
   });
 
-  it("an unknown backend is a config error", () => {
-    const { config, warnings } = loadConfig({ EDIABAS_BACKEND: "wine" }, "/h");
-    expect(config.backendError).toMatch(/EDIABAS_BACKEND.*"wine".*vm or native/);
-    expect(warnings).toHaveLength(1);
-  });
-
-  describe("on native the engine's config is always named", () => {
+  describe("the engine's config is always named", () => {
     it("with no ediabasdConfig it is the engines' default: an absolute XDG_CONFIG_HOME, else ~/.config", () => {
       expect(loadConfig({ EDIABAS_BACKEND: "native" }, "/h").config.ediabasdConfig).toBe("/h/.config/bimmer-bridge/config.json");
       expect(loadConfig({ EDIABAS_BACKEND: "native", XDG_CONFIG_HOME: "/xdg" }, "/h").config.ediabasdConfig).toBe("/xdg/bimmer-bridge/config.json");
@@ -84,10 +52,6 @@ describe("loadConfig", () => {
 
     it("with neither an absolute XDG_CONFIG_HOME nor an absolute home there is none (the engine reports its own error)", () => {
       expect(loadConfig({ EDIABAS_BACKEND: "native" }, "").config.ediabasdConfig).toBeUndefined();
-    });
-
-    it("the VM backend gets no default", () => {
-      expect(loadConfig({ EDIABAS_BACKEND: "vm" }, "/h").config.ediabasdConfig).toBeUndefined();
     });
   });
 
@@ -106,7 +70,7 @@ describe("loadConfig", () => {
     expect(warnings).toEqual(["EDIABASD_DESCRIBE_PATH is no longer used: the one engine (EDIABASD_PATH, else ediabasdPath) answers every request. Unset it."]);
     expect(config).not.toHaveProperty("describeEnginePath");
     expect(config.backendError).toBeUndefined();
-    expect(loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_DESCRIBE_PATH: "zig/ediabasd" }, "/h").warnings).toEqual(warnings);
+    expect(loadConfig({ EDIABASD_DESCRIBE_PATH: "zig/ediabasd" }, "/h").warnings).toEqual(warnings);
     expect(loadConfig({ EDIABAS_BACKEND: "native", EDIABASD_DESCRIBE_PATH: "  " }, "/h").warnings).toEqual([]);
   });
 
@@ -118,61 +82,81 @@ describe("loadConfig", () => {
   });
 
   it("reads every variable", () => {
-    const { config } = loadConfig(
-      {
-        EDIABAS_AGENT_URL: "http://10.0.0.5:9000/",
-        EDIABAS_AGENT_PORT: "9001",
-        EDIABAS_VM_MAC: "aa:bb:cc:dd:ee:ff",
-        EDIABAS_VM_NAME: "Win11",
-        EDIABAS_AGENT_TOKEN: "  tok  ",
-        EDIABAS_AUDIT_LOG: "~/x/audit.log",
-        EDIABAS_HISTORY_FILE: "~/x/last-reads.json",
-      },
-      "/Users/test",
-    );
-    expect(config.agentUrl).toBe("http://10.0.0.5:9000");
-    expect(config.agentPort).toBe(9001);
-    expect(config.vmMac).toBe("aa:bb:cc:dd:ee:ff");
-    expect(config.vmName).toBe("Win11");
-    expect(config.utmConfigPath).toBe("/Users/test/Library/Containers/com.utmapp.UTM/Data/Documents/Win11.utm/config.plist");
-    expect(config.envToken).toBe("tok");
+    const { config } = loadConfig({ EDIABAS_AUDIT_LOG: "~/x/audit.log", EDIABAS_HISTORY_FILE: "~/x/last-reads.json" }, "/Users/test");
     expect(config.auditLogPath).toBe("/Users/test/x/audit.log");
     expect(config.historyPath).toBe("/Users/test/x/last-reads.json");
   });
 
-  it("stores no previous reads for an agent URL from EDIABAS_AGENT_URL (dev/replay), unless EDIABAS_HISTORY_FILE is set", () => {
-    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/Users/test").config.historyPath).toBeUndefined();
-    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_HISTORY_FILE: "/tmp/x.json" }, "/Users/test").config.historyPath).toBe("/tmp/x.json");
-    // The native backend never uses the agent URL: a leftover one does not turn the store off.
-    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "native" }, "/Users/test").config.historyPath).toBe(
-      "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
-    );
-    // An unknown backend falls back to the VM tools, so the dev rule still holds.
-    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "wine" }, "/Users/test").config.historyPath).toBeUndefined();
-    // Production (discovery, no EDIABAS_AGENT_URL) keeps the default store.
-    expect(loadConfig({ EDIABAS_AGENT_URL: "  " }, "/Users/test").config.historyPath).toBe("/Users/test/Library/Application Support/ediabas-bridge/last-reads.json");
+  it("always keeps previous reads: a leftover EDIABAS_AGENT_URL beside native turns nothing off", () => {
+    const store = "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json";
+    expect(loadConfig({}, "/Users/test").config.historyPath).toBe(store);
+    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "native" }, "/Users/test").config.historyPath).toBe(store);
+    expect(loadConfig({ EDIABAS_AGENT_URL: "  " }, "/Users/test").config.historyPath).toBe(store);
+  });
+});
+
+describe("a setting left over from the VM backend", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ediabas-vm-setting-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** loadConfig with this environment and this config.local.json. */
+  const load = (env: Record<string, string>, local: Record<string, unknown>) => {
+    const path = join(dir, "config.local.json");
+    writeFileSync(path, JSON.stringify(local));
+    return loadConfig(env, "/h", path);
+  };
+  const WATCH_ENV = { EDIABAS_AGENT_PORT: "8765", EDIABAS_AGENT_TOKEN: "t", EDIABAS_VM_NAME: "Win11", EDIABAS_VM_MAC: "aa:bb:cc:dd:ee:ff" };
+  const WATCH_KEYS = { vmName: "Win11", vmMac: "aa:bb:cc:dd:ee:ff", agentPort: 8765 };
+  const GONE = ["backend", "agentUrl", "agentPort", "vmName", "vmMac", "utmConfigPath", "envToken", "keychainService", "keychainAccount"];
+
+  it.each([
+    ["config.local.json backend", {}, { backend: "vm" }, '"backend": "vm" in config.local.json'],
+    ["EDIABAS_BACKEND", { EDIABAS_BACKEND: "vm" }, {}, "EDIABAS_BACKEND=vm"],
+    ["EDIABAS_AGENT_URL with no backend named", { EDIABAS_AGENT_URL: "http://192.168.64.3:8765" }, {}, "EDIABAS_AGENT_URL"],
+    ["EDIABAS_AGENT_URL with config.local.json naming the VM", { EDIABAS_AGENT_URL: "http://192.168.64.3:8765" }, { backend: "vm" }, '"backend": "vm" in config.local.json'],
+  ])("%s is refused, never ignored", (_n, env: Record<string, string>, local, what) => {
+    const { config, warnings } = load(env, local);
+    expect(config.backendError).toBe(vmSettingRefusal(what));
+    expect(warnings.join("\n")).toContain(LAST_VM_RELEASE);
   });
 
-  it("treats empty strings as unset", () => {
-    const { config } = loadConfig(
-      { EDIABAS_AGENT_URL: "", EDIABAS_AGENT_TOKEN: "   ", EDIABAS_VM_NAME: "" },
-      "/h",
-    );
-    expect(config.agentUrl).toBeUndefined();
-    expect(config.envToken).toBeUndefined();
-    expect(config.vmName).toBe("Windows");
+  it('"backend": "native" is accepted and says nothing', () => {
+    const { config, warnings } = load({}, { backend: "native" });
+    expect(config.backendError).toBeUndefined();
+    expect(warnings).toEqual([]);
   });
 
-  it("falls back to the default port with a warning on a bad port", () => {
-    const { config, warnings } = loadConfig({ EDIABAS_AGENT_PORT: "abc" }, "/h");
-    expect(config.agentPort).toBe(8765);
-    expect(warnings.join("\n")).toMatch(/EDIABAS_AGENT_PORT/);
+  it.each([
+    ["config.local.json", {}, { backend: "native" }],
+    ["EDIABAS_BACKEND", { EDIABAS_BACKEND: "native" }, {}],
+  ])("with native named in %s, EDIABAS_AGENT_URL and the watch server's other settings are passed over in silence", (_n, env: Record<string, string>, local) => {
+    const { config, warnings } = load({ EDIABAS_AGENT_URL: "http://192.168.64.3:8765", ...WATCH_ENV, ...env }, { ...WATCH_KEYS, ...local });
+    expect(config.backendError).toBeUndefined();
+    expect(warnings).toEqual([]);
+    for (const gone of GONE) expect(config).not.toHaveProperty(gone);
   });
 
-  it("keeps an invalid agent URL so tools can report it", () => {
-    const { config, warnings } = loadConfig({ EDIABAS_AGENT_URL: "not a url" }, "/h");
-    expect(config.agentUrl).toBe("not a url");
-    expect(warnings.join("\n")).toMatch(/EDIABAS_AGENT_URL/);
+  it("the watch server's keys and its variables but the URL select nothing, whatever their values, and say nothing", () => {
+    for (const keys of [WATCH_KEYS, { vmName: "", vmMac: 5, agentPort: "x" }]) {
+      const { config, warnings } = load({ ...WATCH_ENV, EDIABAS_AGENT_PORT: "not a port" }, keys);
+      expect(config.backendError).toBeUndefined();
+      expect(warnings).toEqual([]);
+      expect(config).toEqual(loadConfig({}, "/h").config);
+    }
+    expect(load({ EDIABAS_AGENT_URL: "  " }, {}).config.backendError).toBeUndefined();
+  });
+
+  it("an unknown backend is still a config error, and names native as the one value", () => {
+    const { config, warnings } = load({ EDIABAS_BACKEND: "wine" }, {});
+    expect(config.backendError).toMatch(/EDIABAS_BACKEND is "wine"; it must be native\./);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("the refusal names the setting, the release and that nothing was sent", () => {
+    expect(vmSettingRefusal("EDIABAS_BACKEND=vm")).toMatch(/^EDIABAS_BACKEND=vm asks for the VM backend, which was removed after 0\.15\.0\. .*install release v0\.15\.0\. Nothing was sent\.$/);
   });
 });
 
@@ -230,35 +214,15 @@ describe("config.local.json", () => {
   });
 
   it("is used when the environment does not set a value", () => {
-    write({ _comment: "ignored", vmName: "Win11", vmMac: "02:00:00:00:00:01", agentPort: 9002 });
+    write({ _comment: "ignored", ediabasdPath: "/opt/ediabasd" });
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(warnings).toEqual([]);
-    expect(config.vmName).toBe("Win11");
-    expect(config.vmMac).toBe("02:00:00:00:00:01");
-    expect(config.agentPort).toBe(9002);
-    expect(config.utmConfigPath).toBe("/h/Library/Containers/com.utmapp.UTM/Data/Documents/Win11.utm/config.plist");
+    expect(config.ediabasdPath).toBe("/opt/ediabasd");
   });
 
   it("loses to the environment", () => {
-    write({ vmName: "Win11", vmMac: "02:00:00:00:00:01", agentPort: 9002 });
-    const { config } = loadConfig({ EDIABAS_VM_NAME: "Other", EDIABAS_VM_MAC: "02:00:00:00:00:02", EDIABAS_AGENT_PORT: "9003" }, "/h", path);
-    expect(config.vmName).toBe("Other");
-    expect(config.vmMac).toBe("02:00:00:00:00:02");
-    expect(config.agentPort).toBe(9003);
-  });
-
-  it("leaves the MAC unset (read from UTM later) and the defaults when it does not set them", () => {
-    write({ vmName: "Win11" });
-    const { config } = loadConfig({}, "/h", path);
-    expect(config.vmMac).toBeUndefined();
-    expect(config.agentPort).toBe(8765);
-  });
-
-  it("a bad EDIABAS_AGENT_PORT falls back to the file's port", () => {
-    write({ agentPort: 9002 });
-    const { config, warnings } = loadConfig({ EDIABAS_AGENT_PORT: "x" }, "/h", path);
-    expect(config.agentPort).toBe(9002);
-    expect(warnings).toEqual(["EDIABAS_AGENT_PORT is not a valid port; using 9002."]);
+    write({ ediabasdPath: "/opt/ediabasd" });
+    expect(loadConfig({ EDIABASD_PATH: "/x/ediabasd" }, "/h", path).config.ediabasdPath).toBe("/x/ediabasd");
   });
 
   it("a missing file is fine and not read when no path is given", () => {
@@ -270,7 +234,7 @@ describe("config.local.json", () => {
   it("invalid JSON is a warning, not a crash", () => {
     write("{ not json");
     const { config, warnings } = loadConfig({}, "/h", path);
-    expect(config.vmName).toBe("Windows");
+    expect(config).toEqual(loadConfig({}, "/h").config);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/config\.local\.json is not valid JSON .*; it is ignored\.$/);
   });
@@ -281,26 +245,24 @@ describe("config.local.json", () => {
   });
 
   it("unknown keys and bad values are warnings; the valid keys still apply", () => {
-    write({ vmname: "x", vmName: "Win11", vmMac: "", agentPort: "8000" });
+    // vmName, vmMac and agentPort are the watch server's (vm-watch/): passed over, whatever their values.
+    write({ vmname: "x", vmName: "Win11", vmMac: "", agentPort: "8000", preflight: "off", ediabasdPath: "/opt/ediabasd" });
     const { config, warnings } = loadConfig({}, "/h", path);
-    expect(config.vmName).toBe("Win11");
-    expect(config.vmMac).toBeUndefined();
-    expect(config.agentPort).toBe(8765);
+    expect(config.ediabasdPath).toBe("/opt/ediabasd");
     expect(warnings).toEqual([
       `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, vehicleOrder).`,
-      `${path}: vmMac must be a non-empty string; it is ignored.`,
-      `${path}: agentPort must be a whole number from 1 to 65535; it is ignored.`,
+      expect.stringMatching(/^.*: preflight must be "enforce" or "warn"/),
     ]);
   });
 
-  it("config.local.json backend is read, and the env wins", () => {
+  it("config.local.json backend native is read, and the env wins", () => {
     write({ backend: "native", ediabasdPath: "/opt/ediabasd", ediabasdConfig: "~/m2/e.json" });
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(warnings).toEqual([]);
-    expect(config.backend).toBe("native");
+    expect(config.backendError).toBeUndefined();
     expect(config.ediabasdPath).toBe("/opt/ediabasd");
     expect(config.ediabasdConfig).toBe("/h/m2/e.json");
-    expect(loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_PATH: "/x/ediabasd" }, "/h", path).config).toMatchObject({ backend: "vm", ediabasdPath: "/x/ediabasd" });
+    expect(loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_PATH: "/x/ediabasd" }, "/h", path).config).toMatchObject({ backendError: vmSettingRefusal("EDIABAS_BACKEND=vm"), ediabasdPath: "/x/ediabasd" });
   });
 
   it("dotnetRoot and describeEnginePath are retired: a warning each, the other keys still load", () => {
@@ -335,7 +297,6 @@ describe("config.local.json", () => {
       for (const value of ["ediabasd", "./build/ediabasd", "m2/e.json"]) {
         write({ backend: "native", [key]: value });
         const { config, warnings } = loadConfig({}, "/h", path);
-        expect(config.backend).toBe("native");
         expect(config.backendError).toBe(
           `config.local.json ${key} is "${value}"; it must be an absolute path or start with ~/, so the native engine is not started. Fix it and restart the MCP server (restart Claude).`,
         );
@@ -379,20 +340,18 @@ describe("config.local.json", () => {
       expect(config).toMatchObject({ ediabasdPath: "/h/bin/ediabasd", ediabasdConfig: "/m2/e.json" });
     });
 
-    it("on the VM backend a relative engine path is a warning and is ignored", () => {
+    it("beside a refused VM setting, the refusal is the error and a relative engine path still stops the engine", () => {
       write({ backend: "vm", ediabasdPath: "ediabasd", ediabasdConfig: "e.json" });
       const { config, warnings } = loadConfig({}, "/h", path);
-      expect(config.backendError).toBeUndefined();
-      expect(config.ediabasdPath).toBe(loadConfig({}, "/h").config.ediabasdPath);
+      expect(config.backendError).toBe(vmSettingRefusal('"backend": "vm" in config.local.json'));
       expect(config.ediabasdConfig).toBeUndefined();
-      expect(warnings).toEqual(["ediabasdPath", "ediabasdConfig"].map((k) => `${path}: ${k} must be an absolute path or start with ~/; it is ignored.`));
-      expect(loadConfig({ EDIABAS_BACKEND: "vm", EDIABASD_PATH: "ediabasd" }, "/h").warnings).toEqual(["EDIABASD_PATH must be an absolute path or start with ~/; it is ignored."]);
+      expect(warnings.slice(1)).toEqual(["ediabasdPath", "ediabasdConfig"].map((k) => `${path}: ${k} ${NOT_STARTED}`));
     });
   });
 
   it("an unknown backend in config.local.json is a config error", () => {
     write({ backend: "both" });
-    expect(loadConfig({}, "/h", path).config.backendError).toMatch(/backend.*"both".*vm or native/);
+    expect(loadConfig({}, "/h", path).config.backendError).toMatch(/backend.*"both".*it must be native\./);
   });
 
   it("reads voltageSources as {ecu, job} entries, default none", () => {
@@ -470,15 +429,12 @@ describe("new config.local.json keys", () => {
     expect(r.warnings).toHaveLength(1);
   });
 
-  it("dataDir follows EDIABAS_DATA_DIR and is undefined for an EDIABAS_AGENT_URL server", () => {
+  it("dataDir follows EDIABAS_DATA_DIR, and captures go under it", () => {
     expect(loadConfig({}, "/h").config.dataDir).toBe("/h/Library/Application Support/ediabas-bridge");
     expect(loadConfig({ EDIABAS_DATA_DIR: "~/data" }, "/h").config.dataDir).toBe("/h/data");
-    const dev = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" }, "/h").config;
-    expect(dev.dataDir).toBeUndefined();
-    expect(dev.capturesDir).toBeUndefined();
-    const devWithDir = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_DATA_DIR: "/d" }, "/h").config;
-    expect(devWithDir.dataDir).toBe("/d");
-    expect(devWithDir.capturesDir).toBe("/d/captures");
+    const withDir = loadConfig({ EDIABAS_DATA_DIR: "/d" }, "/h").config;
+    expect(withDir.dataDir).toBe("/d");
+    expect(withDir.capturesDir).toBe("/d/captures");
   });
 
   it("ownerStore is false only when EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE are both set", () => {
@@ -750,15 +706,12 @@ describe("path style", () => {
     expect(empty.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
     expect(empty.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
   });
-  it("xdg: the explicit variables still win, and a replay agent still has no store", () => {
+  it("xdg: the explicit variables still win", () => {
     const c = loadConfig({ EDIABAS_DATA_DIR: "~/x", EDIABAS_AUDIT_LOG: "/a.log" }, "/home/t", undefined, "xdg").config;
     expect(c.dataDir).toBe("/home/t/x");
     expect(c.capturesDir).toBe("/home/t/x/captures");
     expect(c.auditLogPath).toBe("/a.log");
     expect(loadConfig({ EDIABAS_HISTORY_FILE: "~/h.json" }, "/home/t", undefined, "xdg").config.historyPath).toBe("/home/t/h.json");
-    const replay = loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:1" }, "/home/t", undefined, "xdg").config;
-    expect(replay.dataDir).toBeUndefined();
-    expect(replay.historyPath).toBeUndefined();
   });
   it("EDIABAS_DATA_DIR does not move the history file, in either style", () => {
     // The history file's default is the style's default data folder, as it was on macOS before
@@ -784,21 +737,17 @@ describe("path style", () => {
   });
   it("every caller that loads the real environment passes hostPathStyle()", () => {
     // A new caller that forgot the style would get macOS paths on Linux without anyone noticing.
-    const callers = [
-      "../src/index.ts",
-      "../../dev/car-compare.ts",
-      "../../dev/preflight-check.ts",
-      "../../dev/describe-diff.ts",
-      "../../dev/record-server.ts",
-    ];
+    // car-compare.ts, describe-diff.ts and record-server.ts loaded the config only for the VM
+    // backend's client (removed after 0.15.0): they load none now, and are checked to stay so.
+    const callers = ["../src/index.ts", "../../dev/preflight-check.ts", "../../dev/car-compare.ts", "../../dev/describe-diff.ts", "../../dev/record-server.ts"];
     const lines = callers.flatMap((rel) =>
       readFileSync(new URL(rel, import.meta.url), "utf8")
         .split("\n")
         .filter((line) => /loadConfig\(process\.env/.test(line))
         .map((line) => ({ rel, line })),
     );
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(2);
     for (const { rel, line } of lines) expect(line, rel).toContain("hostPathStyle()");
-    expect(new Set(lines.map((l) => l.rel)).size).toBe(5);
+    expect(lines.map((l) => l.rel)).toEqual(["../src/index.ts", "../../dev/preflight-check.ts"]);
   });
 });
