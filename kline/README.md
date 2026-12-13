@@ -181,7 +181,9 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   recording is optional, but one asked for is never skipped.
 - **Replay.** `kline_open_replay` opens a recording in place of the cable, leniently;
   `kline_open_replay_ex(path, flags, record_dir, &k)` can make it strict
-  (`KLINE_REPLAY_STRICT`) and record it. Nothing ever falls back to a device. The rules:
+  (`KLINE_REPLAY_STRICT`) and record it. Nothing ever falls back to a device. A recording that
+  is not a regular file, or holds more than 256 MiB (`recording.max_load_bytes`, the most the
+  dev runner keeps of one), is not read: `KLINE_IO`. The rules:
   1. *Recording a replay.* With a `record_dir`, a replay session writes the same events a
      device session writes, through the same code: an `open` event (`"path":"replay","v":3`),
      then one event per call (a `send` once the replay has matched it, with its concept). So a
