@@ -970,14 +970,15 @@ describe("timeoutSeconds and namesOnly", () => {
     });
 
     it("is not repeated for another reason", async () => {
+      // A reason this server has no words for (the engines send only time_limit and ediabas_stuck) is named as sent.
       override("GET /ediabas/describe", () => ({
         status: 200,
-        body: { ecu: "BIG", variant: "BIG", jobCount: 1, jobs: [job(0, false)], durationMs: 5, commentsCutOff: "tool_started" },
+        body: { ecu: "BIG", variant: "BIG", jobCount: 1, jobs: [job(0, false)], durationMs: 5, commentsCutOff: "abandoned" },
       }));
       const { call } = await connect();
       const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(1);
-      expect(r.text).toContain("(1 job not screened: a BMW tool started in the VM during the request.)");
+      expect(r.text).toContain("(1 job not screened: abandoned.)");
     });
   });
 

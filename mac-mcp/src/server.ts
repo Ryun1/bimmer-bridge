@@ -468,7 +468,7 @@ export function buildServer(parts: ServerParts): McpServer {
   // The pre-flight telegram check (spec 1.3): one Preflight per engine version, telegrams.json
   // hash and the engine's Ecu folder, as its health gives them, so its saved cache is dropped when
   // any changes.
-  const preflightCfg: PreflightConfig = { ...(parts.preflight ?? { mode: "enforce", exceptions: [] }), native: true };
+  const preflightCfg: PreflightConfig = parts.preflight ?? { mode: "enforce", exceptions: [] };
   let telegramRule: TelegramRule | undefined = parts.telegramRule;
   let jobPreflight: { stamp: string; p: Preflight } | null = null;
   /** The newest health answer (every ediabas_* handler asks before it sends). */
@@ -784,7 +784,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const mac = (job: string) => policy.evaluate({ ecu: a.ecu, job });
           /** Through the engine's own describe. */
           const describeByBackend = async (): Promise<string> => {
-            if (a.job !== undefined) return formatDescribeJob(await ediabas.describeJob({ ecu: a.ecu, job: a.job }), mac(a.job), { native: true });
+            if (a.job !== undefined) return formatDescribeJob(await ediabas.describeJob({ ecu: a.ecu, job: a.job }), mac(a.job));
             const namesOnly = a.namesOnly === true;
             const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
             let d = await ask();
@@ -802,10 +802,10 @@ export function buildServer(parts: ServerParts): McpServer {
             return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
           };
           if (a.fromFile === false) return describeByBackend();
-          if (a.table !== undefined) return formatFileTable(await ediabas.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter, { native: true });
+          if (a.table !== undefined) return formatFileTable(await ediabas.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
           try {
-            if (a.job !== undefined) return formatDescribeFileJob(await ediabas.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job), { native: true });
-            const text = formatDescribeFileList(await ediabas.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac, { native: true });
+            if (a.job !== undefined) return formatDescribeFileJob(await ediabas.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job));
+            const text = formatDescribeFileList(await ediabas.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac);
             if (a.namesOnly !== true) return text;
             const [head, ...rest] = text.split("\n");
             return [head, "(namesOnly applies only with fromFile: false)", ...rest].join("\n");
@@ -848,7 +848,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("ediabas_fault_text", async (ctx) => {
         for (const l of a.lookups) policy.checkShape(l.ecu);
         ctx.notice = (await preflight()).notice;
-        return lookupFaultTexts({ client: ediabas, policy, native: true }, a.lookups);
+        return lookupFaultTexts({ client: ediabas, policy }, a.lookups);
       },
       { ecu: a.lookups.map((l) => l.ecu).join(","), job: "(fault text)" }),
   );

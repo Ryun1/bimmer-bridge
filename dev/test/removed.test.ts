@@ -49,6 +49,8 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
   // Task 5.
   { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
+  // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
+  ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
 ];
 // History and plans keep their wording; so does the changelog a skill carries.
 const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];

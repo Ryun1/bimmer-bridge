@@ -372,26 +372,15 @@ describe("describe / ecus", () => {
     });
     const mac = { allowed: true, rule: "allow.pattern", screen: true };
     const approve =
-      'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in C:\\ProgramData\\EdiabasBridge\\config.json in the VM (no restart needed).';
+      'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
+      "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.";
 
     it("needs_review: the hash and the line to paste, directly under the description", () => {
       const lines = formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac).split("\n");
       const at = lines.indexOf("Description: Liest Status");
       expect(lines[at + 1]).toBe("Description hash: 0123456789ab");
       expect(lines[at + 2]).toBe(approve);
-    });
-
-    it("the approval line on native names ediabasd's config, not the VM's", () => {
-      const lines = formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: true }).split("\n");
-      const at = lines.indexOf("Description: Liest Status");
-      expect(lines[at + 1]).toBe("Description hash: 0123456789ab");
-      expect(lines[at + 2]).toBe(
-        'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
-          "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
-      );
       expect(lines.join("\n")).not.toContain("ProgramData");
-      // Without the option, or with native false, the VM line as before.
-      expect(formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac, { native: false }).split("\n")[at + 2]).toBe(approve);
     });
 
     it("reviewed: only the hash", () => {
@@ -448,7 +437,7 @@ describe("describe / ecus", () => {
 
 describe("logs", () => {
   it("log list with no files", () => {
-    expect(formatLogList({ roots: [], files: [], truncated: false })).toBe("Log folders:\n  none configured in the agent\n\nNo matching files.");
+    expect(formatLogList({ roots: [], files: [], truncated: false }, [])).toBe("Log folders:\n\nNo matching files.");
   });
 
   it("log text is not capped here (the tool's text budget applies)", () => {
@@ -709,7 +698,6 @@ describe("module odometer offsets", () => {
 
 describe("answers read from the SGBD file: where they came from", () => {
   // Synthetic answers, built inline: no file of the owner's.
-  const VM_LINE = "(read from the SGBD file NVE_65.prg in the VM; EDIABAS was not used and nothing was sent to the car)";
   const NATIVE_LINE = "(read from the SGBD file NVE_65.prg by the engine on this Mac; nothing was sent to the car)";
   const list: DescribeFileList = {
     ecu: "NVE_65",
@@ -737,24 +725,19 @@ describe("answers read from the SGBD file: where they came from", () => {
   };
   const table: FileTable = { ecu: "NVE_65", file: "NVE_65.prg", source: "file", table: "FORTTEXTE", columns: ["ORT", "ORTTEXT"], rowCount: 1, matched: 1, rows: [["0x0010", "text"]], truncated: false };
 
-  it("formatDescribeFileList: the engine on this Mac with native, the VM without", () => {
-    expect(formatDescribeFileList(list, undefined, () => null, { native: true }).split("\n")[1]).toBe(NATIVE_LINE);
-    expect(formatDescribeFileList(list, undefined, () => null).split("\n")[1]).toBe(VM_LINE);
+  it("formatDescribeFileList: the engine on this Mac", () => {
+    expect(formatDescribeFileList(list, undefined, () => null).split("\n")[1]).toBe(NATIVE_LINE);
   });
 
-  it("formatDescribeFileJob: the engine on this Mac and ediabasd's config with native, the VM without", () => {
-    const native = formatDescribeFileJob(job, null, { native: true });
+  it("formatDescribeFileJob: the engine on this Mac and ediabasd's config", () => {
+    const native = formatDescribeFileJob(job, null);
     expect(native.split("\n")[1]).toBe(NATIVE_LINE);
     expect(native).toContain("to reviewedJobs in ediabasd's config on this Mac");
     expect(native).not.toContain("ProgramData");
-    const vm = formatDescribeFileJob(job, null);
-    expect(vm.split("\n")[1]).toBe(VM_LINE);
-    expect(vm).toContain("ProgramData");
   });
 
-  it("formatFileTable: the engine on this Mac with native, the VM without", () => {
-    expect(formatFileTable(table, undefined, { native: true }).split("\n")[1]).toBe(NATIVE_LINE);
-    expect(formatFileTable(table, undefined).split("\n")[1]).toBe(VM_LINE);
+  it("formatFileTable: the engine on this Mac", () => {
+    expect(formatFileTable(table, undefined).split("\n")[1]).toBe(NATIVE_LINE);
   });
 });
 

@@ -276,18 +276,13 @@ function bytes(n: number): string {
 const PATH_MAX = 260;
 
 /**
- * A log listing. `rootNames` is for the engine's folders (bridge_logs_list): each folder is named
+ * A listing of the engine's folders (bridge_logs_list): each folder is named by `rootNames`
  * (`[1] trace: …`), one the engine reports as null (listed with path "") says `not reported`, and
- * one that is not used says why it may not be. Without it, the VM agent's listing as before.
+ * one that is not used says why it may not be.
  */
-export function formatLogList(l: LogList, rootNames?: readonly string[]): string {
+export function formatLogList(l: LogList, rootNames: readonly string[]): string {
   const out = ["Log folders:"];
-  if (l.roots.length === 0) out.push("  none configured in the agent");
   for (const r of l.roots) {
-    if (rootNames === undefined) {
-      out.push(`  [${r.index}] ${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (does not exist)"}`);
-      continue;
-    }
     const name = rootNames[r.index] ?? "folder";
     const shown = r.path === "" ? "not reported" : `${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (not read: missing, not a folder, a link, or not a plain absolute path)"}`;
     out.push(`  [${r.index}] ${name}: ${shown}`);

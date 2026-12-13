@@ -33,7 +33,7 @@ function stub(read: (q: TableQuery) => FileTable | Error, ecus: (f?: string) => 
   };
 }
 
-const HEADER = "(read from the SGBD file in the VM; nothing sent to the car)";
+const HEADER = "(read from the SGBD file by the engine on this Mac; nothing sent to the car)";
 
 describe("parseCode and ortNumber", () => {
   it("accepts 0x, any case and spaces; reports a bad code alone", async () => {
@@ -116,7 +116,7 @@ describe("lookupFaultTexts", () => {
     const text = await lookupFaultTexts(s.deps, [{ ecu: "SINE", codes: ["10"] }]);
     expect(s.lists).toEqual(["SINE"]);
     expect(s.reads.map((r) => r.ecu)).toEqual(["SINE", "SINE_A", "SINE_B", "XSINE"]);
-    expect(text).toContain(`SINE_A.prg, FORTTEXTE (read from the SGBD file in the VM; nothing sent to the car; candidate for SINE; the car picks the variant):`);
+    expect(text).toContain(`SINE_A.prg, FORTTEXTE (read from the SGBD file by the engine on this Mac; nothing sent to the car; candidate for SINE; the car picks the variant):`);
     expect(text).toContain("  0010  text from XSINE");
     expect(text).not.toContain("SINE_D");
 

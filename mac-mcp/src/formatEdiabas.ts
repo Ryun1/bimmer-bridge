@@ -29,7 +29,7 @@ import { meaningText, type Meaning } from "./valueMeanings.js";
  * message, else code and the agent's message.
  */
 export function itemErrorText(err: AgentErrorInfo | null | undefined): string {
-  if (!err) return "failed (the agent gave no error)";
+  if (!err) return "failed (the engine gave no error)";
   const code = cleanText(err.code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") || "error";
   if (err.text !== undefined) return errorText(code, err.text);
   // Only the native engine sends it, and here it is one item of a batch: never "the same call again".
@@ -612,8 +612,6 @@ function cutOffText(d: DescribeList): string | null {
         `(${what}: the engine's time limit ran out. With no module answering, each description read waits out the SGBD's start-up. ` +
         "Asking again goes on from where it stopped: the engine keeps what it read.)"
       );
-    case "tool_started":
-      return `(${what}: a BMW tool started in the VM during the request.)`;
     case "ediabas_stuck":
       // The .NET reference engine sends it, then exits 3; nativeClient.ts latches the bridge on that exit.
       return (
@@ -629,32 +627,30 @@ function paramLines(ps: DescribeJob["arguments"]): string[] {
   return ps.map((p) => `  ${cleanName(p.name)}${p.type ? ` (${cleanText(p.type, 30)})` : ""}${p.comment ? ` — ${cleanText(p.comment, 200)}` : ""}`);
 }
 
-/** The description hash, and for a job that needs review the reviewedJobs entry that pins it (in ediabasd's config on native). */
-function hashLines(d: DescribeJob, native: boolean): string[] {
+/** The description hash, and for a job that needs review the reviewedJobs entry that pins it in ediabasd's config. */
+function hashLines(d: DescribeJob): string[] {
   const review = cleanText(d.verdict.review, 30);
-  // Only the shape the agent's config accepts: anything else would make a line that approves nothing.
+  // Only the shape the engine's config accepts: anything else would make a line that approves nothing.
   const hash = d.descriptionHash && /^[0-9a-f]{12}$/.test(d.descriptionHash) ? d.descriptionHash : "";
   if (review === "not_required" || !hash) return [];
   const out = [`Description hash: ${hash}`];
   if (review === "needs_review") {
     const entry = `${cleanName(d.ecu)}:${cleanName(d.job)}@${hash}`;
     out.push(
-      native
-        ? `To approve this job as it is described now, the user adds "${entry}" to reviewedJobs in ediabasd's config on this Mac ` +
-            "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed."
-        : `To approve this job as it is described now, the user adds "${entry}" to reviewedJobs in C:\\ProgramData\\EdiabasBridge\\config.json in the VM (no restart needed).`,
+      `To approve this job as it is described now, the user adds "${entry}" to reviewedJobs in ediabasd's config on this Mac ` +
+        "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
     );
   }
   return out;
 }
 
-/** `native`: the job was described by ediabasd on this Mac, so the approval line names its config. */
-export function formatDescribeJob(d: DescribeJob, mac: Verdict | null, opts: { native?: boolean } = {}): string {
+/** A job ediabasd on this Mac described; the approval line names its config. */
+export function formatDescribeJob(d: DescribeJob, mac: Verdict | null): string {
   const v = verdictText(d.verdict, mac);
   const variant = d.variant && d.variant.toUpperCase() !== d.ecu.toUpperCase() ? ` (variant ${valueText(d.variant, 64)})` : "";
   const out = [`${cleanName(d.ecu)}${variant} ${cleanName(d.job)}: ${v.text}`];
   out.push(`Description: ${d.comment ? cleanText(d.comment, 600) : "(none)"}`);
-  out.push(...hashLines(d, opts.native === true));
+  out.push(...hashLines(d));
   out.push(d.arguments.length ? "Arguments:" : "Arguments: none");
   out.push(...paramLines(d.arguments));
   out.push(d.results.length ? "Results:" : "Results: none listed");
@@ -663,29 +659,24 @@ export function formatDescribeJob(d: DescribeJob, mac: Verdict | null, opts: { n
 }
 
 // ---------------------------------------------------------------------------
-// Describe from the file (agent 0.8.0+, or ediabasd on this Mac)
+// Describe from the file (ediabasd on this Mac)
 // ---------------------------------------------------------------------------
 
-/**
- * The first line of every answer read from the SGBD file: where it came from and that nothing was
- * sent. `native`: ediabasd on this Mac read it.
- */
-function fileSourceLine(file: string, native: boolean): string {
-  return native
-    ? `(read from the SGBD file ${cleanText(file, 80)} by the engine on this Mac; nothing was sent to the car)`
-    : `(read from the SGBD file ${cleanText(file, 80)} in the VM; EDIABAS was not used and nothing was sent to the car)`;
+/** The first line of every answer read from the SGBD file: ediabasd on this Mac read it, and nothing was sent. */
+function fileSourceLine(file: string): string {
+  return `(read from the SGBD file ${cleanText(file, 80)} by the engine on this Mac; nothing was sent to the car)`;
 }
 
 const MAX_TABLE_NAMES = 80;
 
 const SENDS_NOTE = "(sends: from each job's code by the bridge's analyser; shown only, it decides nothing, and a clean result is not a proof)";
 
-export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null, opts: { native?: boolean } = {}): string {
+export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null): string {
   const [head, ...rest] = formatDescribeList(d, filter, mac).split("\n");
   const info = ["ECU", "REVISION", "ECUCOMMENT"]
     .map((k) => (d.info[k] ? `${k} ${cleanText(d.info[k]!, 120)}` : null))
     .filter((x) => x !== null);
-  const out = [head!, fileSourceLine(d.file, opts.native === true), SENDS_NOTE];
+  const out = [head!, fileSourceLine(d.file), SENDS_NOTE];
   if (info.length) out.push(`File: ${info.join("; ")}`);
   // The last d.jobs.length lines are the job lines, in order; each gets its sends underneath.
   const split = rest.length - d.jobs.length;
@@ -702,19 +693,19 @@ export function formatDescribeFileList(d: DescribeFileList, filter: string | und
   return out.join("\n");
 }
 
-export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null, opts: { native?: boolean } = {}): string {
-  const [head, desc, ...rest] = formatDescribeJob(d, mac, opts).split("\n");
+export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null): string {
+  const [head, desc, ...rest] = formatDescribeJob(d, mac).split("\n");
   const s = sendsText(d.code);
   const what = s.text.replace(/^sends:? /, "");
   const line = `Sends: ${s.flagged ? "! " : ""}${what}${s.flagged ? ": more than a read" : ""} ${SENDS_NOTE.replace("each job's", "the job's")}`;
-  return [head!, fileSourceLine(d.file, opts.native === true), desc!, line, ...rest].join("\n");
+  return [head!, fileSourceLine(d.file), desc!, line, ...rest].join("\n");
 }
 
 const TABLE_CELL = 120;
 
-export function formatFileTable(t: FileTable, filter: string | undefined, opts: { native?: boolean } = {}): string {
+export function formatFileTable(t: FileTable, filter: string | undefined): string {
   const which = filter ? `${plural(t.matched, "row")} of ${t.rowCount} matching "${cleanText(filter, 64)}"` : plural(t.rowCount, "row");
-  const out = [`${cleanName(t.ecu)} table ${cleanName(t.table)}: ${which}.`, fileSourceLine(t.file, opts.native === true)];
+  const out = [`${cleanName(t.ecu)} table ${cleanName(t.table)}: ${which}.`, fileSourceLine(t.file)];
   out.push(t.columns.map((c) => cleanText(c, 40)).join(" | "));
   for (const r of t.rows) out.push(r.map((c) => cleanText(c, TABLE_CELL)).join(" | "));
   if (t.truncated) out.push(`(only the first ${t.rows.length} rows shown; narrow it with filter)`);

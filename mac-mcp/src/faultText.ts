@@ -1,7 +1,7 @@
 /**
  * ediabas_fault_text: fault (FORTTEXTE) and info (IORTTEXTE) location texts read from the SGBD
- * files, several modules in one call. A desk lookup: the agent in the VM or the engine on this
- * Mac reads the .prg, nothing is sent to the car.
+ * files, several modules in one call. A desk lookup: the engine on this Mac reads the .prg,
+ * nothing is sent to the car.
  */
 
 import type { FileTable } from "./apiTypes.js";
@@ -15,8 +15,6 @@ const CANDIDATES_MAX = 3;
 export interface FaultTextDeps {
   client: Pick<EdiabasBackend, "describeFileTable" | "listEcus">;
   policy: Pick<PolicyGuard, "checkShape">;
-  /** The engine on this Mac read the files, not the agent in the VM: the section heads say so. */
-  native?: boolean | undefined;
 }
 
 export interface FaultTextLookup {
@@ -141,9 +139,8 @@ async function fallbacks(deps: FaultTextDeps, ecu: string, file: string, table: 
 /** One module's section: header and a line per code, or the error in place of the lines. */
 async function section(deps: FaultTextDeps, ecu: string, codes: number[], bad: string[], table: Table, label: string | null): Promise<{ lines: string[]; failure?: unknown }> {
   const badLines = bad.map((b) => `  ${cleanText(b, 20)}  (not a hex fault code: 1 to 4 hex digits, e.g. 944E or 0x944E)`);
-  const where = deps.native === true ? "by the engine on this Mac" : "in the VM";
   const head = (file: string): string =>
-    `${file}, ${table} (read from the SGBD file ${where}; nothing sent to the car${label ? `; ${label}` : ""}):`;
+    `${file}, ${table} (read from the SGBD file by the engine on this Mac; nothing sent to the car${label ? `; ${label}` : ""}):`;
   if (codes.length === 0) return { lines: [`${cleanText(ecu, 80)}`, ...badLines] };
   let r: Awaited<ReturnType<typeof readTexts>>;
   try {
