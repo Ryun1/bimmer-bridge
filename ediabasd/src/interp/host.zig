@@ -875,22 +875,25 @@ const CancelRoute = enum {
     file,
 };
 
-/// std.testing.io whose second file open answers error.Canceled, as an open does when the task's
-/// cancel request is delivered to it; the first open, and every other member, is testing.io's.
+/// std.testing.io whose second file open answers error.Canceled at its stat, as the stat does when
+/// the task's cancel request is delivered to it; the first open, and every other member, is
+/// testing.io's.
 const SecondOpenCanceled = struct {
     var opens: usize = 0;
 
     fn io(vtable: *std.Io.VTable) std.Io {
         opens = 0;
         vtable.* = testing.io.vtable.*;
-        vtable.dirOpenFile = open;
+        vtable.fileStat = stat;
         return .{ .userdata = testing.io.userdata, .vtable = vtable };
     }
 
-    fn open(userdata: ?*anyopaque, dir: std.Io.Dir, name: []const u8, options: std.Io.Dir.OpenFileOptions) std.Io.File.OpenError!std.Io.File {
+    /// The open is a plain openat (files.zig's readEntry): its stat of what it opened is the
+    /// open's first Io call after it, one per open.
+    fn stat(userdata: ?*anyopaque, file: std.Io.File) std.Io.File.StatError!std.Io.File.Stat {
         opens += 1;
         if (opens == 2) return error.Canceled;
-        return testing.io.vtable.dirOpenFile(userdata, dir, name, options);
+        return testing.io.vtable.fileStat(userdata, file);
     }
 };
 

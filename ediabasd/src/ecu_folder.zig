@@ -761,17 +761,17 @@ test "README D31: a FIFO swapped in under an SGBD's name after the listing is a 
     try testing.expectError(error.NotRegular, readSgbdEntry(testing.io, a, f.tmp.dir, "x.prg"));
 }
 
-extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+pub extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
 
 /// Ends a reader's wait in a FIFO's open: after about a second, and every 20 ms after that
 /// until `done`, it opens the FIFO for writing without blocking (which succeeds only while a
 /// reader holds it open) and closes it at once, setting `waited`.
-const Watchdog = struct {
+pub const Watchdog = struct {
     path: [:0]const u8,
     done: std.atomic.Value(bool) = .init(false),
     waited: std.atomic.Value(bool) = .init(false),
 
-    fn run(w: *Watchdog) void {
+    pub fn run(w: *Watchdog) void {
         var ticks: usize = 0;
         while (!w.done.load(.acquire)) : (ticks += 1) {
             testing.io.sleep(.fromMilliseconds(20), .awake) catch {};

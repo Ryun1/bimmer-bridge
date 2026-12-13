@@ -505,7 +505,8 @@ interpreter reachable:
   name) opens nothing, BIP-0006. The name is found without letter case, through the lookup the SGBD
   loader uses, so two names that differ only by case are BIP-0006 (D16). A link inside the folder
   that resolves outside it is BIP-0006 after it is opened (its real path is checked on the handle
-  read). A file above 32 MiB (`sgbd.max_file_bytes`) is BIP-0006: the file is read whole into
+  read). The open does not block (`O_NONBLOCK`), and what it opened must be a regular file: a FIFO
+  or a device swapped in after the lookup, or a link to one, is BIP-0006 (sweep M12). A file above 32 MiB (`sgbd.max_file_bytes`) is BIP-0006: the file is read whole into
   memory, where EdiabasLib maps it, so one job holds at most 5 handles times 32 MiB, 160 MiB of
   file bytes. EdiabasLib opens any path that exists, read-only; on Linux and
   the Mac it also takes a backslash as part of a name, so corpus a's `TEST_FILES`
