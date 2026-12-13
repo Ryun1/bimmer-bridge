@@ -889,10 +889,12 @@ The owner's files are used and stay outside the repository. This repeats, throug
 
 ### Task 18: one read at the car (the owner, in a normal session)
 
-- [ ] **Step 1:** `vehicleOrder.ecu` set to the module that holds the order; ignition on; `ediabas_vehicle_status` first, as always.
-- [ ] **Step 2:** `ediabas_job` on that module, `C_FA_LESEN`. Expected: the answer ends with `Vehicle order stored: …`.
-- [ ] **Step 3:** `ediabas_module_check`. Expected: the vehicle order line (the second line, after `Checked: …`; it is printed only when the config has `expectedModules` or `optionChecks`) names the car as the source, `read from the car (CAS C_FA_LESEN)`; the expected list has the same modules as with the copied file; `bridge_health` shows no latch.
-- [ ] **Step 4:** Write the result in `docs/native/m3-results.md` under a heading "Vehicle order from the car": the date, the backend, stored or not, the two counts. No option code, no VIN.
+- [x] **Step 1:** `vehicleOrder.ecu` set to the module that holds the order; ignition on; `ediabas_vehicle_status` first, as always.
+- [x] **Step 2:** `ediabas_job` on that module, `C_FA_LESEN`. Expected: the answer ends with `Vehicle order stored: …`.
+- [x] **Step 3:** `ediabas_module_check`. Expected: the vehicle order line (the second line, after `Checked: …`; it is printed only when the config has `expectedModules` or `optionChecks`) names the car as the source, `read from the car (CAS C_FA_LESEN)`; the expected list has the same modules as with the copied file; `bridge_health` shows no latch.
+- [x] **Step 4:** Write the result in `docs/native/m3-results.md` under a heading "Vehicle order from the car": the date, the backend, stored or not, the two counts. No option code, no VIN.
+
+**Run on 2026-12-13** in Claude Desktop on the native backend (m3-results, [section 73](../../native/m3-results.md#73-vehicle-order-from-the-car-plan-8-task-18)): stored; the module check names the car as the source. Step 3's "same modules as with the copied file" was not set beside a copied-file run again.
 
 ### Task 19: the roadmap
 

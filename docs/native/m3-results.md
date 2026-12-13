@@ -4149,3 +4149,35 @@ What stays open:
 - Desktop's `bimmer-bridge` entry was put back on the main checkout's server after the visit (by the
   session, on Ryan's word; the file before it kept as a backup beside it). Desktop loads it at its
   next start.
+
+## 73. Vehicle order from the car (plan 8, task 18)
+
+2026-12-13, about 19:21, in a normal session of the owner's in Claude Desktop, after trip F and
+apart from it: the main checkout's server (0.15.0, started 19:19:32, so with the key below
+loaded), the native backend on `ediabasd-zig 0.15.0`, the engine pin matching `c857bcf`, job
+policy 8 on both sides. `vehicleOrder.ecu` had been set to `CAS` in `config.local.json` the
+same evening. Charger on the car. Ryan typed each prompt and pasted the answers into a Claude
+Code session, which read them and the engine's audit log; it called nothing.
+
+| Step | Expected | Seen |
+|---|---|---|
+| `bridge_health`, ignition off | no `WARNING`, cable `free` | as expected; no latch |
+| 1. `ediabas_vehicle_status` | as always | ignition 1, the cable's four readings, the voltage source `OKAY`; no error |
+| 2. `ediabas_job` `CAS` `C_FA_LESEN` | the answer ends with `Vehicle order stored: …` | job status `OKAY`, `SPEICHER_STATUS=BELEGT`, 1041 ms; **`Vehicle order stored:`** the series, the type and 59 option codes. The audit log: `CAS C_FA_LESEN`, then one `FA FA_STREAM2STRUCT` (237 ms, the offline decoder). `vehicle-order.json` written in the data folder, mode 0600 |
+| 3. `ediabas_module_check` | the vehicle order line names the car as the source; the expected list as with the copied file; no latch | **`Vehicle order read from the car (CAS C_FA_LESEN) 2026-12-13 19:21:15`**: 59 option codes, 3 of them mapped. 43 modules expected: 40 answering, 3 not read in the sweep it checked (one started at 19:09 the same evening, before the key was loaded). Each of the five option checks: in the vehicle order, the car named as its source. The list was not set beside a copied-file run again; the desk check (task 17) had the decoded options equal to the copied file's |
+| `bridge_health` after | no latch | no `WARNING`, no latch; cable `free`, latency 1 ms |
+
+**Stored: yes. Backend: native, the Zig engine.** No refusal: the Mac's policy check and the
+engine's took `FA FA_STREAM2STRUCT` with its byte argument under policy 8, and the second check
+passed `CAS`'s frames. The raw stream is in the tool's answer, as for any job; it is not in
+the stored file and not here.
+
+One thing for the late first echo (section 70), an observation and one sample: the cable had
+been plugged into the Mac minutes before, and the first read that sent a frame after it
+(`NVE_65`, the voltage source, 475 ms) was **on time**. Unlike trip F's two probes it was not
+the first open after the plug-in: `ediabas_vehicle_status` opens the cable for its own jobs
+first (`UTILITY`, `TMODE`), which send nothing. Trip D's `nat-warm` was the same shape and also
+on time (spike, section 1.2). So after a plug-in into the Mac: late three times of three when
+the first open sent a frame, on time once of once when an open that sent nothing came first.
+The owner's config has no `recordDir`, so there is no recording of this one.
+
