@@ -194,6 +194,9 @@ describe("sentFrames and framesDigest: what the audit line counts and hashes (B1
     expect(got?.sent.map((b) => Buffer.from(b).toString("hex"))).toEqual(["8212f1"]);
     expect(got?.failed).toBe(2);
     expect(sentFrames({ live: true })).toBeNull();
+    // A frame judgeSent cannot read (empty, or not spaced hex) makes the count unknown (fix round 2).
+    expect(sentFrames(rec([{ hex: "82 12 F1", status: "sent" }, { hex: "", status: "sent" }]))).toBeNull();
+    expect(sentFrames(rec([{ hex: "zz", status: "failed" }]))).toBeNull();
   });
 
   it("the hash keeps frame boundaries: two frame lists with the same bytes hash differently", () => {

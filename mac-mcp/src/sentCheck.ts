@@ -89,7 +89,8 @@ export function sentFrames(sent: unknown): { sent: Uint8Array[]; failed: number 
   const out: { sent: Uint8Array[]; failed: number } = { sent: [], failed: 0 };
   for (const f of parsed.data.frames) {
     const bytes = parseHex(f.hex);
-    if (bytes === null) return null;
+    // As judgeSent: a frame that is not spaced hex, or empty, cannot be read, so neither can the count.
+    if (bytes === null || bytes.length === 0) return null;
     if (f.status === "sent") out.sent.push(bytes);
     else out.failed++;
   }
