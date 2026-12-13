@@ -2383,6 +2383,14 @@ of `dev/golden/README.md` were not wrapped. Closed in the final fix wave (sectio
 symbolic link at `OUT/R` (both runners) and task 9's two `--trace` run names that differ only by
 case.
 
+Note, 2026-12-13 (branch `followups/dev-tools`, items B40 and B43): closed are task 9 Minor 1 (the
+hook is in test builds only), task 9 Minor 6 (the text is read in a scratch arena), task 10
+Minor 6 (the message names the trace folder too), task 10's D46 test and refused-file total, task
+11's empty folders, and final review C Minor 1 (`telegrams` and `m2-corpus` read only regular
+files). Left: task 9's messages that differ from `Program.cs`. Matching the paths would mean
+carrying a display path beside every real path the runner checks; the "the job list" case
+cannot arise, as the default list's run names pass the check; failure messages are not compared.
+
 ## 38. The final review and its fix wave
 
 The whole-branch review ran as four area reviews (ruling P4-R21: A1, A2, B and C, as section 36
