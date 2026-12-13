@@ -82,6 +82,13 @@ describe("formatBridgeHealth", () => {
     ]);
   });
 
+  it.each([["absent", undefined], ["null", null], ["empty", ""]])("bridge_health warns when the engine reports no policy hash (%s), as every ediabas_* tool then refuses (B14)", (_what, policySha256) => {
+    const text = formatBridgeHealth({ ...base, policySha256 }, 5, mac, sha, tsha);
+    expect(text.split("\n").filter((l) => l.includes("[policy_mismatch]"))).toEqual([
+      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+    ]);
+  });
+
   it("bridge_health shows the gate, and warns when its list is not the Mac's", () => {
     const ok = formatBridgeHealth(base, 5, mac, sha, tsha);
     expect(ok.split("\n")).toContain(`Frame gate: rule v2, list ${tlist}; Mac list ${tlist}.`);
