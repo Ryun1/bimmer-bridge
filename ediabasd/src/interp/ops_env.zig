@@ -311,23 +311,18 @@ test "cfgig: a missing name leaves the register; a value is read with StringToVa
     try t.setReg(reg.I8, 0xAAAA);
     for ([_]u8{ reg.L1, reg.L2, reg.L3 }) |l| try t.setReg(l, 0x7FFFFFFF);
     try r.step();
-    try testing.expectEqual(0xAAAA, m.ints[16] | @as(u32, m.ints[17]) << 8);
+    try testing.expectEqual(0xAAAA, t.int(8));
     try r.step();
-    try testing.expectEqual(0, m.ints[16] | @as(u32, m.ints[17]) << 8);
-    const L = struct {
-        fn of(mm: *Machine, i: usize) u32 {
-            return std.mem.readInt(u32, mm.ints[i * 4 ..][0..4], .little);
-        }
-    };
+    try testing.expectEqual(0, t.int(8));
     try t.setReg(reg.L0, 0xFFFFFFFF);
     try r.step();
-    try testing.expectEqual(7, L.of(m, 0));
+    try testing.expectEqual(7, t.long(0));
     for (0..3) |_| try r.step();
-    try testing.expectEqual(0, L.of(m, 1));
-    try testing.expectEqual(0xFFFFFFFF, L.of(m, 2));
-    try testing.expectEqual(0x23456789, L.of(m, 3));
+    try testing.expectEqual(0, t.long(1));
+    try testing.expectEqual(0xFFFFFFFF, t.long(2));
+    try testing.expectEqual(0x23456789, t.long(3));
     try r.step(); // I0, the low half of L0: 16 bits of the value
-    try testing.expectEqual(0x6789, L.of(m, 0));
+    try testing.expectEqual(0x6789, t.long(0));
     try testing.expectError(error.Failed, r.step());
     try testing.expectEqualStrings("OpCfgig: Invalid type", m.failure);
 }

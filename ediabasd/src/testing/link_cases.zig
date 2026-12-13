@@ -542,7 +542,23 @@ fn checkCase(c: ConceptCase) !void {
     const got = params.parse(c.params);
     switch (want) {
         .params => try testing.expect(got == .params),
-        .failed => try testing.expect(got == .failed),
+        .failed => {
+            try testing.expect(got == .failed);
+            // The one block that throws is the 7-value KWP2000* block, and what the throw leaves
+            // is held as well as its tag (final review A1, Minor 5): upstream's reset, then
+            // ParTransmitFunc and the four timeouts from elements 2 to 5 (Obd:780-794); the read
+            // of element 7 (Obd:795) threw before RetryNr78 and TimeoutNr78 were set.
+            try testing.expectEqual(@as(usize, 7), c.params.len);
+            try testing.expectEqual(@as(u32, 0x010D), c.params[0]);
+            try testing.expectEqualStrings(params.index_out_of_range, got.failed.exception);
+            var left = params.cleared;
+            left.transmit = .kwp2000_star;
+            left.timeout_std = @bitCast(c.params[2]);
+            left.regen_time = @bitCast(c.params[3]);
+            left.timeout_tel_end = @bitCast(c.params[4]);
+            left.interbyte_time = @bitCast(c.params[5]);
+            try testing.expectEqual(left, got.failed.left);
+        },
         .upstream_only => try testing.expect(got == .upstream_only),
         .raise => |code| try testing.expectEqual(Parsed{ .raise = code }, got),
     }
