@@ -16,7 +16,8 @@
  * then the totals.
  *
  * It writes nothing unless the sessions and jobs are the same number, and never overwrites: if an
- * output exists or an input cannot be read, it writes nothing and exits 1 (2 on a usage error).
+ * output exists or an input cannot be read, it writes nothing and exits 1 (2 on a usage error, or
+ * on a *.jsonl that is not a regular file, as a folder or a FIFO: telegrams-lib.ts readRegularFile).
  * The job list is written last: a folder with OUT/jobs-<trip>.json holds the trip's whole build.
  * If a write fails (OUT is a file, no permission, a full disk), it says so in one line, writes no
  * job list, removes the session files it wrote (and names any it could not) and exits 1.
@@ -24,7 +25,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { recordingLines, splitSessions } from "./telegrams-lib.ts";
+import { NotARegularFile, readRegularFile, recordingLines, splitSessions } from "./telegrams-lib.ts";
 
 const USAGE = "usage: m2-corpus.ts build --trip NAME --recordings DIR --jobs FILE.json [--repeat N] --out DIR";
 
@@ -81,12 +82,16 @@ function build({ trip, recordings, jobs: jobsPath, repeat, out }: BuildArgs): nu
   try {
     files = readdirSync(recordings).filter((f) => f.endsWith(".jsonl") && !f.startsWith(".")).sort();
     const sessions = files.flatMap((f) => {
-      const own = splitSessions(recordingLines(readFileSync(join(recordings, f), "utf8")));
+      const own = splitSessions(recordingLines(readRegularFile(join(recordings, f), "utf8")));
       console.log(`  ${f}: ${own.length} sessions`);
       return own;
     });
     runs = pairSessions(sessions, readJobs(jobsPath), repeat);
   } catch (e) {
+    if (e instanceof NotARegularFile) {
+      console.error(`m2-corpus: ${e.path}: ${e.message}: nothing written`);
+      return 2;
+    }
     console.error(`m2-corpus: ${trip}: ${e instanceof Error ? e.message : String(e)}: nothing written`);
     return 1;
   }

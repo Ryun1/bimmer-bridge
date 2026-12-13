@@ -1,6 +1,7 @@
 // m2-corpus: M2's recorded sessions paired with the job each ran, written as a coverage job list
 // with one recording per run. Synthetic recordings in libkline's format (kline/src/recording.zig),
 // with the telegrams dev/golden/link-cases.json already uses; no car data.
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -138,6 +139,25 @@ describe("build", () => {
     ]) {
       expect(main(argv)).toBe(2);
     }
+  });
+
+  // m3-results section 37, final review C Minor 1: every .jsonl is read, so one that is a folder
+  // or a FIFO (whose read would wait for ever) is refused, exit 2 with its path, nothing written.
+  it.each([
+    ["a folder", (p: string) => mkdirSync(p)],
+    ["a FIFO", (p: string) => void execFileSync("mkfifo", [p])],
+  ])("a .jsonl that is %s is exit 2 with its path, nothing written", (_, make) => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    writeFileSync(join(recordings, "a.jsonl"), file(s1));
+    const bad = join(recordings, "b.jsonl");
+    make(bad);
+    const jobs = join(dir, "jobs.json");
+    writeFileSync(jobs, JSON.stringify([{ ecu: "A", job: "IDENT" }]));
+    const out = join(dir, "out");
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--out", out])).toBe(2);
+    expect(err.join("\n")).toContain(`${bad}: not a regular file`);
+    expect(existsSync(out)).toBe(false);
   });
 
   it("dot-files are skipped, an empty file has no session, lines before the first open join the first session; counts per file", () => {

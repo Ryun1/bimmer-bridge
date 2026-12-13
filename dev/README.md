@@ -246,6 +246,11 @@ hex is not whole bytes (before, an odd digit was dropped); an `op` with a space 
 is not JSON or not an event object; and a file it cannot read. A session cut short (no `close`) is
 still read.
 
+Every command reads only regular files (a link to one is followed): a folder, FIFO, socket or device
+given as a trace or a recording is refused before it is opened, `<path>: not a regular file (a
+FIFO)` on stderr and exit 2 (`timing` still prints the other files' rows; `split` writes nothing).
+Before, a folder was an error or a stack trace and a FIFO waited for a writer for ever.
+
 On a Node without `import.meta.main` (before 24.2) `telegrams.ts` refuses to run, exit 1, for every
 command: before, it exited 0 having compared nothing.
 
@@ -397,7 +402,8 @@ session order, and pairs session k with job k of `--jobs` (an M2 job list,
 job list of one run per session (`run` `<trip>-<kk>`, `sgbd` the job's `ecu`, `jobs` its one
 job), and prints counts only: sessions per file, then the totals. It writes nothing unless the
 sessions and jobs are the same number, and never overwrites: an output that exists or an input it
-cannot read writes nothing and exits 1 (2 on a usage error). The job list is written last, so a
+cannot read writes nothing and exits 1 (2 on a usage error, or on a `.jsonl` that is not a regular
+file: a folder, FIFO, socket or device, named on stderr). The job list is written last, so a
 folder that holds it holds the whole build; if a write fails, it says so in one line, writes no
 job list, removes the session files it wrote (naming any it could not) and exits 1. Trip D's
 `first` and `second` each ran `session-b.json`'s one job; `session-b.json` ran twice on trip B
