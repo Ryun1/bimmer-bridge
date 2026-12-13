@@ -11,11 +11,12 @@ and prints the build command. `bridge_health` then names it in a `Note:` line
 ([docs/development.md](../docs/development.md#the-native-backend)).
 
 The native engine, stage 1 (GPL-3.0): EdiabasLib, linked unmodified from the pinned submodule
-`third_party/ediabaslib`, on the Zig cable layer `kline/` (`libkline`), behind the same service
-and policy as the VM agent (`vm-agent/EdiabasAgent.Core`).
+`third_party/ediabaslib`, on the Zig cable layer `kline/` (`libkline`), behind the service and
+policy of `engine/Core`.
 
 | Project | What it is |
 |---|---|
+| `Core` | `EdiabasAgent.Core`, the EDIABAS service against an `IEdiabasApi`, the job policy (embeds `policy/policy.json` and `policy/telegrams.json`), the description screen, the SGBD file reader, result shaping, request parsing and the audit line format. It was the reference's half of the VM agent's library until 0.15.0; the watch agent keeps its own half under the same name in `vm-agent/`, and nothing references both. Its tests, `Core.Tests`, write the shared case files in `policy/` and `dev/golden/` that the Zig engine is held to |
 | `EdiabasLib.Native` | EdiabasLib's interpreter and `EdInterfaceObd`, with `KlineInterface` binding its transport to `libkline`; `OfflineInterface` and `CaptureInterface` open nothing |
 | `ediabasd-net` | `ediabasd`: the native `IEdiabasApi`, its config, the JSON-lines stdio front and the CLI (docs/api.md, "`ediabasd` stdio") |
 
@@ -33,6 +34,7 @@ refuses every job when they differ (`gate_mismatch`), so build both from one che
 ```sh
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec
 DOTNET=/opt/homebrew/opt/dotnet@10/bin/dotnet
+$DOTNET test engine/Core.Tests
 $DOTNET test engine/EdiabasLib.Native.Tests
 $DOTNET test engine/ediabasd-net.Tests
 $DOTNET run --project engine/ediabasd-net -- describe NVE_65
