@@ -958,6 +958,28 @@ test "Files: a .prg whose header says group is sgbd_unreadable, never screened a
     try testing.expectEqualStrings("its header says it is a group file, but it is named .prg; rename it to .grp", (try detailString(f, "reason")).?);
 }
 
+test "Files: a group's cached variant whose .prg header says group is sgbd_unreadable, never screened as an SGBD" {
+    // The same refusal as above, read through a group: the screen reads the group's cached
+    // variant V as V.prg, and V.prg holds a group's bytes (type 0). Its job is not screened,
+    // pinned or not (the review of PR #92, test polish).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var folder = try Folder.init(a);
+    defer folder.tmp.cleanup();
+    var b: SgbdBuilder = .init(a);
+    try folder.file("G1.grp", "a group");
+    try folder.file("V.prg", b.info("ECU:V\n").job("STATUS_X", "JOBCOMMENT:Status lesen\n", null).fileType(0).build());
+    const p = try policy.embedded(a);
+    const none = try screen.ApprovalList.init(a, &.{});
+    const pinned = try screen.ApprovalList.init(a, &.{try pin(a, "G1:STATUS_X", "Status lesen")});
+    var files: Files = .init(a, testing.io, folder.path);
+    for ([_]*const screen.ApprovalList{ &none, &pinned }) |approvals| {
+        const f = try expectRefused("sgbd_unreadable", "V's SGBD file could not be read as one (its header says it is a group file, but it is named .prg; rename it to .grp). Nothing was sent.", try screenJob(a, &p, approvals, files.source(), "V", "G1", "STATUS_X", null));
+        try testing.expectEqualStrings("its header says it is a group file, but it is named .prg; rename it to .grp", (try detailString(f, "reason")).?);
+    }
+}
+
 test "Files: a group's variant that is not in the folder, or only as a .grp, fails the screen as the reference's _JOBCOMMENTS does, EDIABAS error 90" {
     // The reference reads the description by running _JOBCOMMENTS on the group (AgentJob), an
     // offline job: NativeEdiabasApi.Run opens the cached variant as upstream opens a group's

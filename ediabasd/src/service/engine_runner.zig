@@ -1675,6 +1675,27 @@ test "D70: a restricted variant runs only the jobs on its list" {
     try testing.expectEqual(null, t.rr().sets());
 }
 
+test "D70: with a policy that failed to load, a group's job is refused for its cached variant before anything opens" {
+    // The review of PR #92, test polish: the runner's own check refuses when the policy did not
+    // load (rule policy_unavailable, which the service answers as job_not_allowed, as its D70
+    // test shows for deny.ecuJob), a live job and an underscore job alike, and nothing of the
+    // variant runs: the cable is never opened and nothing is latched.
+    const t = try Rig.create(.{ .policy_json = "not a policy" });
+    defer t.destroy();
+    try testing.expect(!t.pol.loaded());
+    variants.store(testing.io, t.arena.allocator(), t.variants_path, "G", try t.groupHash("G"), "t", null);
+    t.rr().begin();
+    for ([_][]const u8{ "J", "_JOBS" }) |job| {
+        try testing.expectEqual(runner_mod.State.failed, t.run(.{ .ecu = "G", .job = job }));
+        try testing.expectEqualStrings(policy.rule_unavailable, t.rr().refused().?.rule);
+        try testing.expectEqualStrings("t", t.rr().refused().?.ecu);
+        try testing.expectEqual(null, t.rr().sets());
+    }
+    _ = t.rr().end();
+    try testing.expectEqual(0, t.cab.opens);
+    try testing.expectEqual(null, try t.latched());
+}
+
 /// A group file in the rig's Ecu folder whose IDENTIFIKATION names `variant`.
 fn writeGroup(t: *Rig, name: []const u8, comptime variant: []const u8) !void {
     const a = t.arena.allocator();
