@@ -2433,13 +2433,13 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
   const CLEAR = { concept: 271, hex: "83 12 F1 14 FF FF", status: "sent" };
   const record = (...frames: unknown[]) => ({ live: true, complete: true, frames });
 
-  async function stubApp(health: Partial<NativeHealth> = {}) {
+  async function stubApp(health: Partial<NativeHealth> = {}, log: (m: string) => void = () => {}) {
     const engine = startStubEngine({}, health, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
     const { config } = loadConfig({ EDIABAS_BACKEND: "native", EDIABAS_AUDIT_LOG: join(dir, "audit.log"), EDIABASD_PATH: "/fake/ediabasd" }, dir);
     const server = createAppServer(
       { ...config, ediabasdConfig: "/m2/e.json" },
       {
-        log: () => {},
+        log,
         spawnEdiabasd: engine.spawn,
       },
     );
@@ -2568,6 +2568,57 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     const b = await stubApp();
     b.engine.setResponders({ "POST /ediabas/job": jobWith(record({ ...ALLOWED_FRAME, hex: "82 12 G1" })) });
     expect((await b.call("ediabas_job", IDENT)).text).toBe(unavailable("the record cannot be read: frame 0 is not spaced hex bytes"));
+  });
+
+  describe.skipIf(process.getuid?.() === 0)("an unreadable record whose latch cannot be written (B12)", () => {
+    const UNREADABLE = "the record cannot be read: frame 0 is not spaced hex bytes";
+    /** The stub's job answers with an unreadable record, after making the latch folder read-only. */
+    const unwritable = (a: { engine: StubEngine }) =>
+      a.engine.setResponders({
+        "POST /ediabas/job": () => {
+          chmodSync(a.engine.stateDir, 0o500);
+          return jobWith(record({ ...ALLOWED_FRAME, hex: "82 12 G1" }))();
+        },
+      });
+    const memoryLatch = (a: { engine: StubEngine }) => `The bridge has stopped. The Mac could not write the latch to ${a.engine.latchPath} (EACCES)`;
+    const TAIL = "Do not retry. Tell the user; only they can clear it. Do not run it yourself.";
+
+    it("the text says the bridge stopped and the Mac holds the latch in memory, and the next job is refused unsent", async () => {
+      const a = await stubApp();
+      unwritable(a);
+      try {
+        const r = await a.call("ediabas_job", IDENT);
+        expect(r.text.startsWith(`[telegram_check_unavailable] The engine did not say what it sent for this request (${UNREADABLE}), so this Mac could not check it; its result is not shown. ${memoryLatch(a)}`)).toBe(true);
+        expect(r.text.endsWith(TAIL)).toBe(true);
+        expect(r.text).not.toContain("unlatch");
+        expect(r.text).not.toContain("1234567");
+      } finally {
+        chmodSync(a.engine.stateDir, 0o700);
+      }
+      a.engine.setResponders({});
+      expect((await a.call("ediabas_job", IDENT)).text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: /);
+      expect(a.jobsSent()).toBe(1);
+    });
+
+    it("a check that throws on the way (here its log of the memory latch) gets checkStopped's sentence through the server's wiring", async () => {
+      const a = await stubApp({}, (m) => {
+        if (m.startsWith("latched the bridge in memory only")) throw new Error("synthetic log fault");
+      });
+      unwritable(a);
+      try {
+        const r = await a.call("ediabas_job", IDENT);
+        expect(
+          r.text.startsWith(
+            "[telegram_check_unavailable] The engine did not say what it sent for this request (the record cannot be read: the check failed: synthetic log fault), " +
+              `so this Mac could not check it; its result is not shown. ${memoryLatch(a)}`,
+          ),
+        ).toBe(true);
+        expect(r.text.endsWith(TAIL)).toBe(true);
+      } finally {
+        chmodSync(a.engine.stateDir, 0o700);
+      }
+      expect(a.jobsSent()).toBe(1);
+    });
   });
 
   it("(4) a jobs batch whose third item's frame is refused fails as a whole: no item's result is shown", async () => {
