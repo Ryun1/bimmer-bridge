@@ -342,6 +342,15 @@ public class AgentConfigTests
     [InlineData("telegramCheck", "\"enforce\"")]
     [InlineData("ediabasInterface", "\"GATE:OBD\"")]
     [InlineData("requireGate", "true")]
+    // Values 0.15.0 refused as config errors: still one warning, and the agent starts.
+    [InlineData("ecuPath", "\"\"")]
+    [InlineData("reviewedJobs", "null")]
+    [InlineData("jobTimeoutSeconds", "0")]
+    [InlineData("maxJobTimeoutSeconds", "61")]
+    [InlineData("ediabasIdleReleaseSeconds", "4")]
+    [InlineData("telegramCheck", "\"sometimes\"")]
+    [InlineData("ediabasInterface", "\"GATE OBD\"")]
+    [InlineData("requireGate", "\"yes\"")]
     public void A_key_of_the_removed_EDIABAS_path_is_one_warning_and_the_agent_starts(string key, string value)
     {
         var r = AgentConfig.Parse($"{{ \"port\": 8765, \"{key}\": {value} }}");
@@ -351,5 +360,60 @@ public class AgentConfigTests
         Assert.Contains(key, w);
         Assert.Contains("no longer used", w);
         Assert.DoesNotContain("a typo?", w);          // not the unknown-key wording
+    }
+
+    // A config.json of 0.15.0: what install.ps1 wrote (ConvertTo-Json of its ordered table), plus
+    // the four EDIABAS keys an owner added by hand (docs/install.md, the telegram check and the gate).
+    [Fact]
+    public void A_whole_config_of_0_15_0_loads_with_one_warning_per_EDIABAS_key()
+    {
+        const string json = """
+        {
+            "bindAddress":  "auto",
+            "port":  8765,
+            "tokenFile":  "C:\\ProgramData\\EdiabasBridge\\token.txt",
+            "logDirectory":  "C:\\ProgramData\\EdiabasBridge\\logs",
+            "ediabasDll":  "C:\\EDIABAS\\BIN\\api32.dll",
+            "ecuPath":  "C:\\EDIABAS\\ECU",
+            "logRoots":  [
+                             "C:\\EDIABAS\\TRACE",
+                             "C:\\NCSEXPER\\WORK"
+                         ],
+            "conflictProcesses":  [
+                                      "INPALOAD",
+                                      "TOOL32",
+                                      "NCSEXPER",
+                                      "WINKFPT",
+                                      "BMW Coding Tool",
+                                      "WINKFP",
+                                      "ISTAGUI"
+                                  ],
+            "conflictDefaultsOffered":  [
+                                            "INPALOAD",
+                                            "TOOL32",
+                                            "NCSEXPER",
+                                            "WINKFPT",
+                                            "BMW Coding Tool",
+                                            "WINKFP",
+                                            "ISTAGUI"
+                                        ],
+            "reviewedJobs":  [
+                                 "NVE_65:STATUS_B@7b69322a754f"
+                             ],
+            "jobTimeoutSeconds":  30,
+            "maxJobTimeoutSeconds":  60,
+            "ediabasIdleReleaseSeconds":  20,
+            "telegramCheck":  "enforce",
+            "ediabasInterface":  "GATE:OBD",
+            "requireGate":  true
+        }
+        """;
+        var r = AgentConfig.Parse(json);
+        Assert.True(r.Ok, string.Join("; ", r.Errors));
+        Assert.Equal(8, r.Warnings.Count);
+        Assert.All(r.Warnings, w => Assert.Contains("is no longer used: this agent has no EDIABAS path", w));
+        Assert.Equal(AgentConfig.RemovedEdiabasKeys.Order(StringComparer.Ordinal),
+            r.Warnings.Select(w => w.Split(' ')[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(8765, r.Config!.Port);
     }
 }

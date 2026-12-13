@@ -89,9 +89,13 @@ each becomes one warning in `agent.log` and in the self-test's config line; dele
 convenient, nothing depends on them.
 
 **What `--selftest` should print.** PASS for `config` (with the count of warnings, one per
-EDIABAS key still in the file), `token file`, `bind address`, `firewall rule`, `listener`, the
-log path checks and `capture`. There is no EDIABAS, job policy or telegram line any more; a
-self-test that prints one is an older exe.
+EDIABAS key still in the file), `token file`, `bind address`, `firewall rule`, the log path
+checks and `capture`. `listener` depends on whether the agent is running: while it runs, PASS
+`exactly one listener, on <address>:<port>`; while it is stopped, SKIP `agent is not running`
+(FAIL if something else holds the port). A log path check may be SKIP where Windows will not
+make the link it needs; SKIP is not a failure, and the exit code is 0 unless a line is FAIL.
+There is no EDIABAS, job policy or telegram line any more; a self-test that prints one is an
+older exe.
 
 **What the removed path leaves behind.** Nothing loads these any more:
 
