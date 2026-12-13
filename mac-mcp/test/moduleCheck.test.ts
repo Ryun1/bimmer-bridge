@@ -122,3 +122,22 @@ describe("moduleCheck", () => {
     });
   });
 });
+
+describe("the car's order against the copied fa.trc (B19)", () => {
+  const carFa = { order, source: "car", at: "2026-12-10T09:00:00Z", from: "CAS" } as CheckInput["fa"];
+  const LINE = /^Vehicle order: /m;
+
+  it("one information line when the option codes differ: + only in the car's order, - only in the copy", () => {
+    const copied = { chassis: "E61", typeKey: "NH52", options: ["205", "430", "431"] } as never;
+    const lines = check({ fa: carFa, copiedOrder: copied }).split("\n");
+    expect(lines[1]).toBe("Vehicle order: the car's order and the copied fa.trc differ: +672 +800, -430 -431");
+    expect(lines.filter((l) => l.startsWith("WARNING"))).toEqual([]);
+  });
+
+  it("silent when they are equal, when the order is the copy itself, and with no copy", () => {
+    const same = { chassis: "E61", typeKey: "NH52", options: ["800", "205", "672"] } as never;
+    expect(check({ fa: carFa, copiedOrder: same })).not.toMatch(LINE);
+    expect(check({ fa, copiedOrder: { chassis: "E61", typeKey: "NH52", options: ["999"] } as never })).not.toMatch(LINE);
+    expect(check({ fa: carFa })).not.toMatch(LINE);
+  });
+});

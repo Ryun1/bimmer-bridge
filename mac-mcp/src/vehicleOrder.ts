@@ -124,6 +124,17 @@ export async function readVehicleOrder(s: OrderSources): Promise<FaRead> {
   return { missing: reasons.join("; "), ...(s.ecu === undefined ? {} : { ecu: s.ecu }) };
 }
 
+/**
+ * The copied fa.trc's order (vehicleOrder.file) when `fa` is the order read from the car, for
+ * moduleCheck's comparison; null when `fa` is not the car's, the file is not set or not a whole
+ * order. Reads the file on this Mac only. Never throws.
+ */
+export async function copiedOrderBeside(fa: FaRead, s: Pick<OrderSources, "file" | "readFile">): Promise<VehicleOrder | null> {
+  if (!("order" in fa) || fa.source !== "car" || s.file === undefined) return null;
+  const r = await fromFile(s.file, s.readFile ?? readHead);
+  return typeof r === "string" ? null : r.order;
+}
+
 /** "<time>" or "at an unknown time". */
 function when(at: string | null): string {
   return at ? storedTime(at) : "at an unknown time";

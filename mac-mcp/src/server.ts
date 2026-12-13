@@ -23,7 +23,7 @@ import { expectedList, type ExpectedModule } from "./faTrc.js";
 import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
-import { captureOrder, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
+import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
@@ -1658,7 +1658,8 @@ export function buildServer(parts: ServerParts): McpServer {
             }
           }
           const fa = await readVehicleOrder({ store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
-          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks })}`;
+          const copiedOrder = await copiedOrderBeside(fa, { file: parts.vehicleOrderFile });
+          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks, copiedOrder })}`;
         },
         { job: "(module check)" },
       ),

@@ -1087,6 +1087,24 @@ describe("ediabas_module_check on native", () => {
     }
   });
 
+  it("with an order read from the car and a copied fa.trc whose codes differ, one information line names the difference; nothing is sent (B19)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-order-"));
+    try {
+      const path = join(dir, "fa.trc");
+      // Made-up orders: no file or value from a real car.
+      writeFileSync(path, "E99_#0101&AAAA%0B00*ZZ11$1AA$3CC");
+      writeFileSync(join(dir, "vehicle-order.json"), JSON.stringify({ version: 1, ecu: "CAS", readAt: "2026-12-10T09:00:00.000Z", order: { chassis: "E99", typeKey: "ZZ11", options: ["1AA", "2BB"], eWords: [], hWords: [], unparsed: [] } }));
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, dataDir: dir, expectedModules: { always: ["DME"], byOption: {} }, vehicleOrderEcu: "CAS", vehicleOrderFile: path });
+      const r = await call("ediabas_module_check");
+      expect(r.text.split("\n")).toContain("Vehicle order: the car's order and the copied fa.trc differ: +2BB, -3CC");
+      expect(backend.jobs).toEqual([]);
+      expect(backend.batches).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // PE-R26: the descriptions name the order read from the car.
   it("the descriptions name the order read from the car", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
