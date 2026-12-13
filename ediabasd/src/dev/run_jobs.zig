@@ -35,6 +35,7 @@
 //! warning. Nothing here opens a device.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const build_options = @import("build_options");
 const engine = @import("../interp/engine.zig");
 const errors = @import("../interp/errors.zig");
@@ -78,9 +79,19 @@ pub const Setup = struct {
     record_dir: ?[]const u8 = null,
     /// Where the empty recording is made: TMPDIR, else /tmp (as .NET's Path.GetTempPath).
     temp_dir: []const u8 = "/tmp",
-    /// For tests: what every run's recording saw, summed.
-    replay_seen: ?*ReplaySeen = null,
+    /// For tests only: what every run's recording saw, summed. Outside a test build the field is
+    /// void, so `ediabasd-run` holds no test hook (m3-results section 37, task 9 Minor 1).
+    replay_seen: SeenHook = if (builtin.is_test) null else {},
 };
+
+/// Setup.replay_seen's type: the hook in a test build, nothing otherwise.
+const SeenHook = if (builtin.is_test) ?*ReplaySeen else void;
+
+/// The hook a run reports to: always null outside a test build, so what reports to it is not
+/// compiled into `ediabasd-run`.
+inline fn seenOf(hook: SeenHook) ?*ReplaySeen {
+    return if (builtin.is_test) hook else null;
+}
 
 /// For tests: the sessions the runs' recordings opened and closed (Replay.opens and
 /// Replay.closed), and how many were still open when their Replay was freed (none: the Live
@@ -289,11 +300,13 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     defer if (calls) |c| c.close(io);
     // The record folder after the outputs: an --out or --calls that cannot be opened leaves none
     // behind. --out is made (empty) by then, so a folder that cannot be made says so.
+    // So is the trace folder, when there is one: the message names it too.
     var record_real: ?[]const u8 = null;
     if (setup.record_dir) |p| {
-        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}; {s} is INCOMPLETE: it holds 0 records", .{ p, @errorName(e), setup.out_path });
+        const no_trace = if (setup.trace_dir) |t| try std.fmt.allocPrint(arena, "; no trace was written to {s}", .{t}) else "";
+        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}; {s} is INCOMPLETE: it holds 0 records{s}", .{ p, @errorName(e), setup.out_path, no_trace });
         defer d.close(io);
-        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}; {s} is INCOMPLETE: it holds 0 records", .{ p, @errorName(e), setup.out_path });
+        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}; {s} is INCOMPLETE: it holds 0 records{s}", .{ p, @errorName(e), setup.out_path, no_trace });
     }
 
     var shared: machine.SharedMemory = .init(gpa);
@@ -475,8 +488,11 @@ fn staleRecordings(io: std.Io, arena: Allocator, record_dir: []const u8, runs: [
 /// RecordingNames.MoveSession (Program.cs): moves run's recording from DIR/R/ to DIR/R.jsonl
 /// when that folder holds exactly one file with exactly one "open" event, and removes the
 /// folder; null then. Else nothing moves, nothing is deleted or overwritten (the move refuses an
-/// existing target itself), and the answer says why.
-fn moveSession(io: std.Io, arena: Allocator, record_dir: []const u8, run_name: []const u8) !?[]const u8 {
+/// existing target itself), and the answer says why. The answer is allocated in `arena`; the
+/// recording's text (up to 256 MiB) and its parse only in an arena of `scratch`'s, freed here.
+fn moveSession(io: std.Io, arena: Allocator, scratch: Allocator, record_dir: []const u8, run_name: []const u8) !?[]const u8 {
+    var text_arena = std.heap.ArenaAllocator.init(scratch);
+    defer text_arena.deinit();
     const cwd = std.Io.Dir.cwd();
     const folder = try std.fs.path.join(arena, &.{ record_dir, run_name });
     const target = try std.fmt.allocPrint(arena, "{s}.jsonl", .{folder});
@@ -494,8 +510,8 @@ fn moveSession(io: std.Io, arena: Allocator, record_dir: []const u8, run_name: [
         if (cwd.statFile(io, only, .{})) |st| {
             if (st.kind == .file and st.size > max_recording) break :why try std.fmt.allocPrint(arena, "{s} is larger than 256 MiB", .{only});
         } else |_| {}
-        const text = replay_mod.readText(io, arena, only, max_recording) orelse break :why try std.fmt.allocPrint(arena, "{s} is not a file", .{only});
-        const n = openEvents(arena, text);
+        const text = replay_mod.readText(io, text_arena.allocator(), only, max_recording) orelse break :why try std.fmt.allocPrint(arena, "{s} is not a file", .{only});
+        const n = openEvents(text_arena.allocator(), text);
         if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split", .{ only, n });
         cwd.renamePreserve(only, cwd, target, io) catch |e| break :why switch (e) {
             error.PathAlreadyExists => try std.fmt.allocPrint(arena, "{s} already exists", .{target}),
@@ -531,6 +547,19 @@ fn openEvents(arena: Allocator, text: []const u8) usize {
     return n;
 }
 
+/// firstUnused of the recording at `path`: the text (up to 256 MiB) read and parsed in an arena
+/// of `scratch`'s, freed here, the answer allocated in `arena`. Null when nothing is left or the
+/// file cannot be read.
+fn firstUnusedIn(io: std.Io, arena: Allocator, scratch: Allocator, path: []const u8, remaining: usize) !?[]const u8 {
+    if (remaining == 0) return null;
+    var text_arena = std.heap.ArenaAllocator.init(scratch);
+    defer text_arena.deinit();
+    const ta = text_arena.allocator();
+    const text = replay_mod.readText(io, ta, path, max_recording) orelse return null;
+    const first = try firstUnused(ta, text, remaining) orelse return null;
+    return try arena.dupe(u8, first);
+}
+
 /// StrictReplay.Problem (dev/coverage/CoverageModel.cs:123): null when the strict replay went
 /// as recorded, else the message for exit 3. `opens` is how many times the recording was opened;
 /// `first_unused`, firstUnused's answer for the events left over.
@@ -552,12 +581,13 @@ pub fn strictProblem(arena: Allocator, run_name: []const u8, was_opened: bool, m
 /// StrictReplay.FirstUnused (CoverageModel.cs): the first event a strict replay left unused, as
 /// "event 7 (send)", numbered as libkline numbers a mismatch: the event's 1-based position among
 /// the file's events (a line trimmed of spaces, tabs and \r; a blank line is no event).
-/// `remaining` counts the events after the cursor other than open, close and refused. Null when
-/// nothing is left, when the text holds fewer such events, or when a line is not an event with a
-/// known op (libkline refuses that recording whole).
+/// `remaining` counts the events after the cursor other than open, close, refused and sendfail
+/// (format 3; libkline's strict replay skips it). Null when nothing is left, when the text holds
+/// fewer such events, or when a line is not an event with a known op (libkline refuses that
+/// recording whole).
 pub fn firstUnused(arena: Allocator, text: []const u8, remaining: usize) !?[]const u8 {
     if (remaining == 0) return null;
-    const ops = [_][]const u8{ "open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr" };
+    const ops = [_][]const u8{ "open", "line", "dtr", "rts", "break", "concept", "interbyte", "send", "recv", "purge", "refused", "close", "dsr", "sendfail" };
     const Counted = struct { index: usize, op: []const u8 };
     var counted: std.ArrayList(Counted) = .empty;
     var index: usize = 0;
@@ -569,7 +599,10 @@ pub fn firstUnused(arena: Allocator, text: []const u8, remaining: usize) !?[]con
         for (ops) |known| {
             if (std.mem.eql(u8, known, op)) break;
         } else return null;
-        if (!std.mem.eql(u8, op, "open") and !std.mem.eql(u8, op, "close") and !std.mem.eql(u8, op, "refused")) try counted.append(arena, .{ .index = index, .op = op });
+        const skipped = for ([_][]const u8{ "open", "close", "refused", "sendfail" }) |s| {
+            if (std.mem.eql(u8, op, s)) break true;
+        } else false;
+        if (!skipped) try counted.append(arena, .{ .index = index, .op = op });
     }
     if (remaining > counted.items.len) return null;
     const c = counted.items[counted.items.len - remaining];
@@ -706,7 +739,7 @@ const Ctx = struct {
     strict: bool,
     named: bool,
     verdicts: *Verdicts,
-    seen: ?*ReplaySeen,
+    seen: SeenHook,
 };
 
 const RunError = error{ OutOfMemory, OutWriteFailed, CallsWriteFailed, TraceWriteFailed, BadRunName, ConfigRefused, RecordFolderFailed };
@@ -731,7 +764,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
     var replay: ?*replay_mod.Replay = null;
     var live: ?*live_mod.Live = null;
     defer if (replay) |p| {
-        if (ctx.seen) |s| {
+        if (seenOf(ctx.seen)) |s| {
             s.runs += 1;
             s.opens += p.opens();
             s.closes += p.closed;
@@ -793,7 +826,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         .clock = clk,
         .shared = ctx.shared,
         .sink = if (trace) |t| t.sink() else null,
-        .cancel = if (ctx.seen) |s| &s.cancel else null,
+        .cancel = if (seenOf(ctx.seen)) |s| &s.cancel else null,
     });
     defer e.deinit();
     if (live) |l| l.props = e.props();
@@ -825,7 +858,7 @@ fn runOne(ctx: Ctx, r: coverage_model.CoverageRun, specs: []const coverage_model
         if (trace) |t| {
             if (t.on and tracingChanged(e.props(), ctx.trace_path, trace_name)) t.on = false;
         }
-        if (ctx.seen) |s| if (s.stop_after) |stop| if (index + 1 == stop.jobs) switch (stop.as) {
+        if (seenOf(ctx.seen)) |s| if (s.stop_after) |stop| if (index + 1 == stop.jobs) switch (stop.as) {
             .output_error => return error.OutWriteFailed,
             .cancel => s.cancel.store(true, .monotonic),
         };
@@ -857,14 +890,14 @@ fn judgeReplay(ctx: Ctx, run_name: []const u8, p: *const replay_mod.Replay, rec:
     const v = ctx.verdicts;
     if (ctx.strict) {
         const remaining = p.remaining();
-        const first = if (remaining > 0) if (replay_mod.readText(ctx.io, v.arena, rec.path, max_recording)) |text| try firstUnused(v.arena, text, remaining) else null else null;
+        const first = try firstUnusedIn(ctx.io, v.arena, ctx.gpa, rec.path, remaining);
         if (try strictProblem(v.arena, run_name, p.opens() > 0, p.mismatch(), remaining, p.opens(), first)) |why| try v.problems.append(v.arena, why);
     } else if (ctx.named) {
         // Lenient: the run went on, but the recording did not cover what the engine did.
         if (p.mismatch()) |m| try v.add(.warnings, "{s}: the lenient replay mismatched: {s}{s}{s}", .{ run_name, m, if (rec.record_dir != null) "; " else "", if (rec.record_dir != null) lacks_sends else "" });
     }
     if (rec.per_run) {
-        if (try moveSession(ctx.io, v.arena, rec.record_root.?, run_name)) |why| try v.problems.append(v.arena, why);
+        if (try moveSession(ctx.io, v.arena, ctx.gpa, rec.record_root.?, run_name)) |why| try v.problems.append(v.arena, why);
     }
 }
 
@@ -1184,10 +1217,49 @@ test "moveSession: a recording over the size bound is said to be larger, not \"n
     try f.setLength(io, max_recording + 1);
     f.close(io);
     const dir = try tmp.dir.realPathFileAlloc(io, "rec", a);
-    const why = (try moveSession(io, a, dir, "r1")) orelse return error.TestUnexpectedResult;
+    const why = (try moveSession(io, a, std.testing.allocator, dir, "r1")) orelse return error.TestUnexpectedResult;
     const only = try std.fs.path.join(a, &.{ dir, "r1", "kline-1.jsonl" });
     try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "r1: its recording was not moved to {s}/r1.jsonl: {s} is larger than 256 MiB; the files stay where they are", .{ dir, only }), why);
     try tmp.dir.access(io, "rec/r1/kline-1.jsonl", .{});
+}
+
+test "moveSession: the recording's text is read in the scratch allocator, so the verdicts' arena keeps none of it" {
+    // m3-results section 37, task 9 Minor 6: up to 256 MiB of recording text per run was kept in
+    // the invocation's arena. One open event, then 1 MiB of blank line.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    try tmp.dir.createDirPath(io, "rec/r1");
+    const text = try std.mem.concat(std.testing.allocator, u8, &.{ "{\"op\":\"open\"}\n", &(@as([1 << 20]u8, @splat(' '))), "\n" });
+    defer std.testing.allocator.free(text);
+    try tmp.dir.writeFile(io, .{ .sub_path = "rec/r1/kline-1.jsonl", .data = text });
+    const dir = try tmp.dir.realPathFileAlloc(io, "rec", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const before = arena.queryCapacity();
+    try std.testing.expectEqual(null, try moveSession(io, a, std.testing.allocator, dir, "r1"));
+    try tmp.dir.access(io, "rec/r1.jsonl", .{});
+    try std.testing.expect(arena.queryCapacity() - before < 64 << 10);
+}
+
+test "firstUnusedIn: the recording's text is read in the scratch allocator; the answer is the verdicts'" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const text = try std.mem.concat(std.testing.allocator, u8, &.{ "{\"op\":\"open\"}\n", &(@as([1 << 20]u8, @splat(' '))), "\n{\"op\":\"send\",\"hex\":\"01\"}\n" });
+    defer std.testing.allocator.free(text);
+    try tmp.dir.writeFile(io, .{ .sub_path = "r1.jsonl", .data = text });
+    const path = try tmp.dir.realPathFileAlloc(io, "r1.jsonl", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    const before = arena.queryCapacity();
+    try std.testing.expectEqualStrings("event 2 (send)", (try firstUnusedIn(io, a, std.testing.allocator, path, 1)).?);
+    try std.testing.expect(arena.queryCapacity() - before < 64 << 10);
+    try std.testing.expectEqual(null, try firstUnusedIn(io, a, std.testing.allocator, path, 0));
 }
 
 test "record: a result's type name and value as coverage run writes them, one case per ResultType" {
@@ -1367,4 +1439,14 @@ test "firstUnused: numbered among the file's events, open close and refused not 
     try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\n{\"op\":\"wiggle\"}\n", 1));
     try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\nnot json\n", 1));
     try std.testing.expectEqual(null, try firstUnused(ar, "{\"op\":\"send\"}\n{\"op\":7}\n", 1));
+}
+
+test "firstUnused: a sendfail (format 3) is not counted, as libkline's strict replay skips it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const text = "{\"op\":\"open\",\"v\":3}\n{\"op\":\"send\",\"hex\":\"01\"}\n{\"op\":\"sendfail\",\"written\":0,\"reason\":\"io\"}\n{\"op\":\"recv\",\"hex\":\"\"}\n{\"op\":\"close\"}\n";
+    try std.testing.expectEqualStrings("event 4 (recv)", (try firstUnused(ar, text, 1)).?);
+    try std.testing.expectEqualStrings("event 2 (send)", (try firstUnused(ar, text, 2)).?);
+    try std.testing.expectEqual(null, try firstUnused(ar, text, 3));
 }

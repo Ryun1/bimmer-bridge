@@ -2223,6 +2223,20 @@ test "ediabasd-run run --record: a record folder that cannot be made leaves --ou
     try testing.expectEqualStrings("ediabasd-run: cannot make the folder afile/rec: NotDir; o.jsonl is INCOMPLETE: it holds 0 records\n", r.stderr);
 }
 
+test "ediabasd-run run --record --trace: a record folder that cannot be made names the trace folder made before it too" {
+    // m3-results section 37, task 10 Minor 6: the message named only --out, though the trace
+    // folder was made (empty) before the record folder failed.
+    const c = try Cli.init();
+    defer c.deinit();
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "iface.json", .data =
+        \\{"runs":[{"run":"iface","sgbd":"cmd_test2","jobs":["TEST_IFACE_FLAGS"]}]}
+    });
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "afile", .data = "x" });
+    const r = try c.run(&.{ "run", "--out", "o.jsonl", "--jobs", "iface.json", "--trace", "tr", "--record", "afile/rec" });
+    try testing.expectEqual(@as(u8, 1), r.code);
+    try testing.expectEqualStrings("ediabasd-run: cannot make the folder afile/rec: NotDir; o.jsonl is INCOMPLETE: it holds 0 records; no trace was written to tr\n", r.stderr);
+}
+
 test "ediabasd-run run and follow on an empty replay: the empty recording is made in TMPDIR and removed" {
     // As Program.cs's Path.GetTempPath: TMPDIR, else /tmp.
     const c = try Cli.init();
@@ -2272,7 +2286,8 @@ test "ediabasd-run gate-screen on the fixtures: the rows are gate-rows.jsonl's b
     // fix_gate_sends: its <init> sends (let through); fix_gate_trap: its <init> sets DS2 with
     // IFH-0041 masked, which the gate refuses: one SGBD trapping, for a concept with no transport.
     try testing.expectEqualStrings("ediabasd-run: 12 rows of 6 SGBDs written to rows.jsonl: refused 2, let_through 4, nothing_sent 6\n" ++
-        "ediabasd-run: parameter blocks: 6 SGBDs set one, the longest 30 elements; 1 SGBDs ran xsetpar with IFH-0041 trapped, 1 of them for a concept with no transport here\n", r.stderr);
+        "ediabasd-run: parameter blocks: 6 SGBDs set one, the longest 30 elements; 1 SGBDs ran xsetpar with IFH-0041 trapped, 1 of them for a concept with no transport here\n" ++
+        "ediabasd-run: 0 SGBDs that sgbd.zig could not read, each screened as if every job took an argument (README D46)\n", r.stderr);
     const golden = try readAbs(a, o.gate_rows);
     const got = try c.tmp.dir.readFileAlloc(testing.io, "rows.jsonl", a, .unlimited);
     var want_lines: usize = 0;
