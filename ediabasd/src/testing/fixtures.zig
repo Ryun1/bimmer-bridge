@@ -1182,13 +1182,14 @@ fn gateSgbd(arena: std.mem.Allocator, ecu: []const u8, init: []const u8) []u8 {
         .build();
 }
 
-/// fix_gate_d46.prg (test only, not among the built fixtures): fix_gate's INITIALISIERUNG and two
-/// jobs that send nothing, one of them named with a hyphen, which sgbd.zig takes as a sign of
-/// wrong offsets and refuses the whole file for (README D46).
-fn fixGateD46(arena: std.mem.Allocator) []u8 {
+/// fix_gate_d46.prg and fix_gate_d46_sends.prg (test only, not among the built fixtures):
+/// fix_gate's INITIALISIERUNG (sending the ident request when `sends`) and two jobs that send
+/// nothing, one of them named with a hyphen, which sgbd.zig takes as a sign of wrong offsets and
+/// refuses the whole file for (README D46).
+fn fixGateD46(arena: std.mem.Allocator, sends: bool) []u8 {
     var b: SgbdBuilder = .init(arena);
-    return b.info("ECU:FIX_GATE_D46\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
-        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets the parameter block\n", gateInit(arena, &gate_fast_block, false))
+    return b.info(if (sends) "ECU:FIX_GATE_D46_SENDS\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n" else "ECU:FIX_GATE_D46\nORIGIN:bimmer-bridge ediabasd/src/testing/fixtures.zig\n")
+        .job("INITIALISIERUNG", "JOBCOMMENT:Connects and sets the parameter block\n", gateInit(arena, &gate_fast_block, sends))
         .job("STATUS_LEER", "JOBCOMMENT:Sends nothing\n", gateNothing(arena))
         .job("STATUS-BINDESTRICH", "JOBCOMMENT:Sends nothing; a hyphen in its name\n", gateNothing(arena))
         .build();
@@ -2881,7 +2882,8 @@ const GateRun = struct {
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_trap.prg", .data = fixGateTrap(a) });
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_grp.grp", .data = fixGateGrp(a) });
         try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_grp_dcan.grp", .data = fixGateGrpDcan(a) });
-        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_d46.prg", .data = fixGateD46(a) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_d46.prg", .data = fixGateD46(a, false) });
+        try g.tmp.dir.writeFile(testing.io, .{ .sub_path = "Ecu/fix_gate_d46_sends.prg", .data = fixGateD46(a, true) });
         const root = try g.tmp.dir.realPathFileAlloc(testing.io, ".", a);
         g.screened = try gate_screen.screen(testing.io, testing.allocator, a, .{
             .ecu_path = try std.fs.path.join(a, &.{ root, "Ecu" }),
@@ -3063,6 +3065,12 @@ test "gate-screen: a file sgbd.zig refuses (a job name with a hyphen, D46) has e
     defer both.deinit();
     try testing.expectEqual(1, both.screened.tally.sgbds_unreadable);
     try expectRow(.{ .sgbd = "fix_gate_d46", .job = "STATUS_LEER", .outcome = .nothing_sent }, both.row("fix_gate_d46", "STATUS_LEER"));
+    // One whose INITIALISIERUNG sends is counted too, though nothing past it is screened.
+    const sends = try GateRun.init(&.{"fix_gate_d46_sends"}, &.{});
+    defer sends.deinit();
+    try testing.expectEqual(1, sends.screened.rows.len);
+    try expectRow(.{ .sgbd = "fix_gate_d46_sends", .job = gate_screen.init_job, .outcome = .let_through, .frame = "8212F11A801F", .service = "1A", .@"error" = "EDIABAS_IFH_0003" }, sends.screened.rows[0]);
+    try testing.expectEqual(1, sends.screened.tally.sgbds_unreadable);
 }
 
 test "gate-screen tallies the parameter blocks and the IFH-0041 traps around xsetpar (rulings P4-R9, P4-R14)" {

@@ -98,7 +98,9 @@ pub const Tally = struct {
     sgbds_trapping: usize = 0,
     sgbds_trapping_no_transport: usize = 0,
     /// SGBDs whose file sgbd.zig could not read or parse (a job name outside `[A-Za-z0-9_]`, D46,
-    /// among the reasons), each screened as if every job took an argument.
+    /// among the reasons), each screened as if every job took an argument; counted whether or
+    /// not its INITIALISIERUNG sends. A group's file is screened by its identification and not
+    /// read here.
     sgbds_unreadable: usize = 0,
 };
 
@@ -238,6 +240,10 @@ fn screenOne(ctx: Ctx, arena: Allocator, policy: *const policy_mod.Policy, name:
             return;
         },
     };
+    // Read (and counted when sgbd.zig cannot read it) before INITIALISIERUNG runs, so an SGBD
+    // whose INITIALISIERUNG sends is counted too.
+    const file = sgbdFile(ctx, arena, listed.file_name);
+    if (file == null) seen.unreadable = true;
     var init_sends = false;
     for (jobs) |j| {
         if (!std.ascii.eqlIgnoreCase(j, "INITIALISIERUNG")) continue;
@@ -247,8 +253,6 @@ fn screenOne(ctx: Ctx, arena: Allocator, policy: *const policy_mod.Policy, name:
         break;
     }
     if (init_sends) return;
-    const file = sgbdFile(ctx, arena, listed.file_name);
-    if (file == null) seen.unreadable = true;
     for (jobs) |j| {
         if (j.len > 0 and j[0] == '_') continue;
         if (std.ascii.eqlIgnoreCase(j, "INITIALISIERUNG")) continue;
