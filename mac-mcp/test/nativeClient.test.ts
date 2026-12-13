@@ -889,8 +889,8 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
     expect(e.code).toBe("telegram_check_unavailable");
     expect(e.message).toBe(
       "The engine did not say what it sent for this request (the record cannot be read: the check failed: synthetic), so this Mac could not check it; its result is not shown. " +
-        "This Mac could not record its own latch, so the bridge may not have stopped. Do not send anything more to the car and do not retry: " +
-        "tell the user, who restarts Claude (Cmd+Q) and runs bridge_health before any other read. Do not run anything yourself.",
+        "This Mac failed part-way while recording its own latch, so the latch may or may not be set. Do not send anything more to the car and do not retry: " +
+        "tell the user, and send nothing until bridge_health shows a latch or the user has restarted Claude (Cmd+Q). Do not run anything yourself.",
     );
     expect(e.message).not.toContain("Synthetic stopped sentence.");
   });

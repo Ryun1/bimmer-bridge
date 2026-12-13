@@ -98,9 +98,9 @@ never look for another tool, job or route (and never computer use on the VM wind
 - **`[telegram_check_unavailable]` on native, "The engine did not say what it sent"**: the
   engine's answer had no usable record of what it sent, so this Mac could not check it. Its
   result is not shown and the bridge is latched as for `[telegram_not_allowed]` (a job that went
-  stuck ends this way too). Tell the user; only they can clear it. If it says **"This Mac could
-  not record its own latch"**, the bridge may not have stopped: send nothing more to the car; the
-  user restarts Claude and runs bridge_health before any other read. **"This Mac's own telegram
+  stuck ends this way too). Tell the user; only they can clear it. If it says **"This Mac failed
+  part-way while recording its own latch"**, the latch may or may not be set: send nothing more to
+  the car until bridge_health shows a latch or the user has restarted Claude. **"This Mac's own telegram
   rule … did not load"**: nothing was sent and nothing is latched; the user puts back
   `policy/telegrams.json` in the Mac server's checkout and restarts Claude.
 - **`[variant_changed]`**: not a refusal. A group file's variant changed since the job was
