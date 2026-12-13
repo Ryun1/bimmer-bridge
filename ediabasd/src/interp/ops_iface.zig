@@ -809,7 +809,7 @@ test "xbatt, xignit: a null voltage leaves the register; a value is stored" {
     s.voltage = (1 << 32) + 0x10005;
     try r.step();
     // A word register keeps the low 16 bits of the value.
-    try testing.expectEqual(5, std.mem.readInt(u16, r.t.m.ints[0..2], .little));
+    try testing.expectEqual(5, r.t.int(0));
 }
 
 test "xgetport masks the port index to 8 bits; xsetport takes the index from byte 0 of its array, 0 for an empty one" {
@@ -875,7 +875,7 @@ test "xtype stores the interface type as a string; xvers its version as a value"
     try r.step();
     try testing.expectEqual(0x0123_4567, r.t.long(1));
     try r.step();
-    try testing.expectEqual(0x4567, std.mem.readInt(u16, r.t.m.ints[0..2], .little));
+    try testing.expectEqual(0x4567, r.t.int(0));
     // On the two interfaces of this plan.
     var o: iface_offline.Offline = .{};
     var c: iface_capture.Capture = .init(arena.allocator());
