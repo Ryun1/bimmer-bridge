@@ -159,7 +159,8 @@ environment overrides it), which sets `DOTNET_ROOT` itself
   order read (CAS C_FA_LESEN) was sent.` in place of `Nothing was sent.`, and the order's lines follow it.
   The battery voltage (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
   first module and after every 6 modules sent. Stops, checked before every request (each counted
-  at its 10 s worst case): the call's `budgetSeconds` is used, counted from the start of the call so the vehicle order read and the health check count (call again); the car session is at
+  at its 10 s worst case against the budget, and at 30 s, with the engine's break and `ENDE`
+  graces, against the car session): the call's `budgetSeconds` is used, counted from the start of the call so the vehicle order read and the health check count (call again); the car session is at
   10 min (ignition off; resume another day or after charging); the voltage is below
   `battery.sweepStopBelowVolts`, or a later gate read fails; a "not sent" error
   (`vm_not_running`, `agent_not_answering`, `unauthorized`, `forbidden`, `no_token`,

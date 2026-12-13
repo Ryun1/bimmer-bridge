@@ -225,7 +225,8 @@ describe("sweepCall", () => {
     expect(out.stop?.final).toBe(false);
     expect(out.lines.join("\n")).toContain("ignition off; resume another day or after charging.");
 
-    const later = rig({}, { sessionAgoMs: 9 * 60_000 + 35_000, step: 10_000 });
+    // Each request counts 10 s plus the engine's 20 s of break and ENDE graces against the limit.
+    const later = rig({}, { sessionAgoMs: 9 * 60_000 + 15_000, step: 10_000 });
     await sweepCall(later.deps, fresh(), opts());
     expect(later.calls).toEqual([VOLT_KEY, "M1:FS_LESEN"]);
   });
