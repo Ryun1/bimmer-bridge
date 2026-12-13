@@ -75,12 +75,15 @@ describe("a session of the real MCP server on the replay engine", () => {
 
     // The real engine process, started as the server starts it, with its stderr also kept here.
     const engines: ChildProcess[] = [];
+    // Each engine's "close": it has exited and its stdio is drained, so its stderr is all here.
+    const closed: Promise<void>[] = [];
     let engineStderr = "";
     const server = createAppServer(config, {
       log: () => {},
       spawnEdiabasd: (command, args, options) => {
         const child = spawn(command, args, { ...options, env: { ...options.env, HOME: dir, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, XDG_STATE_HOME: env.XDG_STATE_HOME } });
         child.stderr?.on("data", (d: Buffer) => (engineStderr += d.toString("utf8")));
+        closed.push(new Promise<void>((r) => child.once("close", () => r())));
         engines.push(child);
         return child;
       },
@@ -121,7 +124,7 @@ describe("a session of the real MCP server on the replay engine", () => {
     expect(engines[0]!.spawnfile).toBe(REPLAY_BUILD);
     await close();
     close = undefined;
-    await new Promise<void>((r) => (engines[0]!.exitCode !== null || engines[0]!.signalCode !== null ? r() : engines[0]!.once("exit", () => r())));
+    await Promise.all(closed);
     // Nothing reached the cable: a strict empty replay reports any send (a mismatch) or any event
     // left on stderr, as "ediabasd: recording: …", when the job's Live ends; there is none.
     const replayLines = engineStderr.split("\n").filter((l) => l.startsWith("ediabasd: recording:"));

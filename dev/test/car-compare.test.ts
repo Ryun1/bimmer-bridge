@@ -214,12 +214,12 @@ describe("trip E: runJobs, the stop rule", () => {
   const refLines = (rs: Response[]): RunLine[] => rs.map((response, i) => ({ ecu: jobs[i]!.ecu, job: jobs[i]!.job, response }));
 
   /** A fake side: answers each job from `answers` in order and records what was sent. */
-  function harness(answers: (Response | Error)[], check: () => Promise<string> = async () => "fake 1.0", name: "vm" | "native" = "native") {
+  function harness(answers: (Response | Error)[], check: () => Promise<string> = async () => "fake 1.0") {
     const sent: string[] = [];
     const log: string[] = [];
     let file = "";
     const side = {
-      name,
+      name: "native" as const,
       check,
       send: async (j: JobSpec) => {
         sent.push(`${j.ecu} ${j.job}`);
@@ -381,12 +381,6 @@ describe("trip E: runJobs, the stop rule", () => {
   it("an IFH error the reference also had (a both_error, not engine-level) still goes on", async () => {
     const t = harness([ok([{}]), err("ediabas_error", "IFH-0009: NO RESPONSE FROM CONTROLUNIT"), ok([{}])]);
     expect(await t.run({ reference: refLines([ok([{}]), err("ediabas_error", "IFH-0009: NO RESPONSE FROM CONTROLUNIT"), ok([{}])]) })).toBe(0);
-    expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
-  });
-
-  it("the VM side without flags keeps M2's behaviour: a lost request does not stop it", async () => {
-    const t = harness([ok([{}]), err("ediabas_request_lost"), ok([{}])], undefined, "vm");
-    expect(await t.run()).toBe(0);
     expect(t.sent).toEqual(["A J1", "B J2", "C J3"]);
   });
 

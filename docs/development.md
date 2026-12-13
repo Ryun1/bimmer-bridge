@@ -235,8 +235,10 @@ is a bug. If the file's meaning changes, raise its `version`, and update
 ## Skills and evals
 
 The skills are instruction files with their own rules (see [skills/README.md](../skills/README.md)).
-The evals in `skills/evals/` run in a fresh Claude Code session against the replay agent, once
-with the skills and once without.
+The evals in `skills/evals/` are documents, run by hand in a fresh Claude Code session at the
+desk, once with the skills and once without, against the replay engine (`ediabasd-replay`) on a
+recording of the owner's: no recording made at the car is committed (plan 11, decision 4). The
+rest of this section is rewritten with the docs (plan 11, task 12).
 
 ## Releasing
 
