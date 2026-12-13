@@ -108,7 +108,7 @@ pub const Gate = struct {
     }
 };
 
-/// ScreenJob (EdiabasService.cs:864), CheckPin and ScreenArguments, for a job whose policy
+/// EdiabasService.ScreenJob, CheckPin and ScreenArguments, for a job whose policy
 /// verdict asks for the screen. `file` is the SGBD the text is read from: the ECU's own .prg,
 /// or a group's variant. `ecu` and `job` are the verdict's (upper case), for messages and details.
 ///

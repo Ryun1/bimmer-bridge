@@ -3132,12 +3132,12 @@ fn rawLines(a: std.mem.Allocator, ran: Ran) ![]const []const u8 {
 /// The description the reference's screen judges, ported from the C# source (ruling P5-R30 a),
 /// not read through Files, sgbd.zig or job_screen:
 /// - engine/Core/EdiabasService.cs ReadDescription: the values of every
-///   job set (sets 1..n, ResultShaping.ReadAll :26-41), in order, as text (AsText :102), those
+///   job set (sets 1..n, ResultShaping.ReadAll), in order, as text (ResultShaping.AsText), those
 ///   that are not null and not empty.
-/// - ResultShaping.cs:43-64 ReadSet: for each entry in the set's order (apiResultName,
+/// - ResultShaping.cs ReadSet: for each entry in the set's order (apiResultName,
 ///   NativeEdiabasApi.cs:539-550: `dict.Values.ElementAt(i - 1).Name`, the name as written), a
 ///   name seen before in the set is skipped; its value is ReadValue(name).
-/// - ResultShaping.cs:66-99 ReadValue and NativeEdiabasApi.cs:552-574, :631-648, :666-670:
+/// - ResultShaping.cs ReadValue and NativeEdiabasApi.cs:552-574, :631-648, :666-670:
 ///   apiResultFormat and apiResultText look the name up as `name.ToUpperInvariant()` in the
 ///   set's dictionary (upstream's VJobJobComments makes it `new Dictionary<string,
 ///   ResultData>()`, ordinal: EdiabasNet.cs:5977). A name not in upper case finds the entry of

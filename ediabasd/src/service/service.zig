@@ -514,8 +514,10 @@ const Session = struct {
 
 /// The request's answer once its session is disposed: a cable the gate latched during the
 /// request, its ENDE included, fails the whole request as frame_refused, unless it already does
-/// (README D69). EdiabasService's InSession (EdiabasService.cs:1242-1270) does the same after
-/// Dispose with the VM's telegram check.
+/// (README D69). This step after the session is the Zig engine's own: EdiabasService's InSession
+/// now only disposes the session (the VM's telegram check it ran after Dispose went with the
+/// agent's EDIABAS path), and the reference answers a refused ENDE as its job ends
+/// (src/testing/job_cases.zig).
 fn endWith(session: *Session, arena: Allocator, outcome: describe.Outcome(Value)) Allocator.Error!describe.Outcome(Value) {
     const refused = session.dispose() orelse return outcome;
     switch (outcome) {

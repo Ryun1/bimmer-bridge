@@ -88,12 +88,22 @@ exe and restarts it. `config.json` is kept as it is, so the EDIABAS keys above s
 each becomes one warning in `agent.log` and in the self-test's config line; delete them when
 convenient, nothing depends on them.
 
-**What `--selftest` should print.** PASS for `config` (with the count of warnings, one per
-EDIABAS key still in the file), `token file`, `bind address`, `firewall rule`, the log path
-checks and `capture`. `listener` depends on whether the agent is running: while it runs, PASS
-`exactly one listener, on <address>:<port>`; while it is stopped, SKIP `agent is not running`
-(FAIL if something else holds the port). A log path check may be SKIP where Windows will not
-make the link it needs; SKIP is not a failure, and the exit code is 0 unless a line is FAIL.
+**What `--selftest` should print.** One line per check, PASS, SKIP or FAIL; SKIP is not a
+failure, and the exit code is 0 unless a line is FAIL.
+
+- `config`: PASS `<path> loads and validates`, with the count of warnings (one per EDIABAS
+  key still in the file); FAIL with the errors if the file does not load.
+- `token file`, `bind address`, `firewall rule`: PASS on a working install; FAIL with what is
+  wrong; SKIP `no valid config` when `config` failed.
+- `listener`: PASS `exactly one listener, on <address>:<port>` while the agent runs; SKIP
+  `agent is not running` while it is stopped (FAIL if something else holds the port, or it
+  listens on another address); SKIP `no valid config` when `config` failed.
+- `log paths: …`: PASS for each path rule tried on the real file system; the symlink, device
+  link, 8.3 name and hard-link checks are SKIP where Windows will not make what they need.
+- `capture`: PASS `desktop <w>x<h> …` in the owner's session; SKIP when run in session 0 (for
+  example over SSH) or while the screen is locked or a sign-in or UAC prompt is showing; FAIL
+  if the capture itself fails.
+
 There is no EDIABAS, job policy or telegram line any more; a self-test that prints one is an
 older exe.
 
