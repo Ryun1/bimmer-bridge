@@ -512,6 +512,8 @@ public sealed class FrontTests : IDisposable
         var holder = doc.RootElement.GetProperty("cable").GetProperty("holders")[0];
         Assert.Equal(4242, holder.GetProperty("pid").GetInt32());
         Assert.Equal("screen", holder.GetProperty("name").GetString());
+        // A lookup that answered has no holdersFailed (health.zig gives none either).
+        Assert.False(doc.RootElement.GetProperty("cable").TryGetProperty("holdersFailed", out _));
     }
 
     [Fact]
@@ -558,7 +560,7 @@ public sealed class FrontTests : IDisposable
     }
 
     [Fact]
-    public void Health_WhenTheHolderLookupFails_ListsNoHolders()
+    public void Health_WhenTheHolderLookupFails_ListsNoHolders_AndSaysItFailed()
     {
         var c = HostTests.Config(_state);
         c.Port = "/dev/does-not-exist-ediabasd";
@@ -566,7 +568,14 @@ public sealed class FrontTests : IDisposable
             gateIdentity: TestHost.OwnGate, cableHolders: _ => throw new InvalidOperationException("kline_cable_holders failed"));
         var r = new Front(host, new AuditLog(Path.Combine(_state, "audit.log"))).Handle("health", null);
         Assert.True(r.Ok);
-        Assert.Empty(Assert.IsType<NativeHealth>(r.Result).Cable.Holders);
+        var cable = Assert.IsType<NativeHealth>(r.Result).Cable;
+        Assert.Empty(cable.Holders);
+        Assert.True(cable.HoldersFailed);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r.Result, ApiJson.Options));
+        var json = doc.RootElement.GetProperty("cable");
+        // health.zig's keys, in its order (latency is the process's last session's, so not pinned).
+        Assert.Equal(["state", "port", "latency", "holders", "holdersFailed"], json.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.True(json.GetProperty("holdersFailed").GetBoolean());
     }
 
     [Fact]
