@@ -62,6 +62,9 @@ async function connect(s: Setup = {}) {
     now: s.now,
     keepAwake: s.keepAwake,
     spawnEdiabasd: agent.spawn,
+    // The stub engine is spawned under the default engine path; a built but unpinned engine in
+    // this checkout must not refuse it (follow-up B1).
+    enginePin: () => ({ ok: true, pinned: null }),
   });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
