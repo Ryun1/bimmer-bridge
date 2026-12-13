@@ -112,7 +112,7 @@ already talk to the car. Full steps: [docs/install.md](docs/install.md#setup-fro
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Version 0.15.0, job policy version 8 (on main; released with the next version), telegram rule version 2, twenty-one MCP tools on the VM backend, nineteen on native. The first session
+Version 0.15.0, job policy version 8, telegram rule version 2, twenty-one MCP tools on the VM backend, nineteen on native. The first session
 at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 [docs/history/changes.md](docs/history/changes.md#phase-6-at-the-car-2026-11-23).
 
@@ -120,8 +120,9 @@ at the car was on 2026-11-23 with 0.6.2: the acceptance results are in
 
 The native backend: the bridge's own engine on the Mac, with the cable plugged into the Mac
 and no VM in the path. It is new in this release, it is the default, and it runs on the Zig
-`ediabasd`. The VM backend is still there and unchanged in what it does. The job policy
-(version 7) and the telegram rule (version 2) are unchanged, so no new `XGate32.dll` is needed.
+`ediabasd`. The VM backend is still there and unchanged in what it does. The job policy is
+now version 8 (one addition, for reading the vehicle order from the car; "Vehicle order"
+below). The telegram rule (version 2) is unchanged, so no new `XGate32.dll` is needed.
 **Update the Mac server and the agent**, in this order:
 
 1. **A VM setup: add `"backend": "vm"` to `config.local.json` first** (or set
@@ -132,8 +133,9 @@ and no VM in the path. It is new in this release, it is the default, and it runs
    (`brew install zig`); a VM-only setup runs `dev/update-mac.sh --no-engine` and needs no Zig.
 3. The Update line in the VM ([install.md "Updating"](docs/install.md#updating)). The agent's
    code changed a little (an SGBD file with no info section now reads as jobs without
-   descriptions instead of failing) and its version is 0.15.0, so without the Update line
-   `vm_health` warns that the versions differ.
+   descriptions instead of failing), its version is 0.15.0 and it embeds job policy 8, so
+   without the Update line `vm_health` warns that the versions differ and every `ediabas_*`
+   call on the VM backend is refused (`policy_mismatch`).
 4. Quit Claude Desktop (Cmd+Q) and reopen it, then warm the pre-flight cache at the desk
    ([at-the-car.md](docs/at-the-car.md#before-going-to-the-car)): a new version empties it.
 5. Skills: run `skills/install.sh` again and upload the new `.skill` files on claude.ai.
@@ -176,6 +178,15 @@ engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `e
   (`{ "file": "~/car/fa.trc" }`): a copy of the order on the Mac, used after the VM's own on
   the VM backend and the only source on native
   ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
+- **Vehicle order from the car (job policy 8).** With `"vehicleOrder": { "ecu": "CAS" }` a
+  `C_FA_LESEN` read on that module (`ediabas_job`, `ediabas_jobs`, or the first job of a fresh
+  `ediabas_sweep` or `ediabas_census`) is decoded on the Mac by BMW's offline
+  `FA FA_STREAM2STRUCT` and the decoded order is kept in the data folder (never the raw
+  stream); the answer says `Vehicle order stored: …` or why not. Policy 8 adds only this: `FA`
+  as a restricted ECU whose decoder may take a byte argument of up to 400 characters
+  ([safety.md](docs/safety.md), [install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
+  Set `ecu` only after the update is on both sides. It passed its desk check on the Zig engine;
+  it has not yet been read at the car.
 - **Log reads are fenced.** `vm_logs_read` and `bridge_logs_read` put a file's text between an
   opening line and `[end of file text <tag>]`, with a new tag on each call.
 - **Errors.** New on native: `engine_unavailable`, `frame_refused`, `cable_unsupported`,
@@ -200,8 +211,13 @@ engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `e
   not repeat the read unasked. Nothing about the engine's timing changed. A cable recording now
   also notes when each read returned and the tty's queue counts, to find the cause the next
   time it happens. What was merged after that trip's build (the line settings check, the Mac's
-  latch, the pin, the Mac's second check) has not yet been at the car; the next trip's plan is
-  [2026-12-11-trip-f.md](docs/superpowers/plans/2026-12-11-trip-f.md).
+  latch, the pin, the Mac's second check) was at the car on 2026-12-13 (trip F): the same reads
+  again with nothing refused, on this release's build but for documents
+  ([m3-results.md, part 8](docs/native/m3-results.md#part-8-trip-f)). The read through Claude
+  Desktop planned for that trip was not run. The first read after each of two USB plug-ins was
+  late again (four of six first reads after a plug-in or a hand-over so far); the recording
+  shows the echo and the module's answer arriving together about 230 ms after the request,
+  which points at the Mac's receive path. What holds them there is not known.
 - **Linux.** The engine builds and its suites run on Linux (XDG paths, `systemd-inhibit`, a
   udev rule for the cable); no cable has been run on a Linux machine, and none is planned (the
   Linux bench and trip were dropped on 2026-12-11).
