@@ -255,7 +255,7 @@ function engineBeforeStateDir(engine: string, version: string, stateDir: string 
   const line = stateDir !== null ? `"stateDir": "${stateDir}"` : `"stateDir" (an absolute folder for its latch)`;
   return (
     `This engine (${engine} ${version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; ` +
+    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; ` +
     `docs/development.md, "The native backend"), then add ${line} to ${config} and restart Claude.`
   );
 }

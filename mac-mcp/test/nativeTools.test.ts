@@ -383,7 +383,7 @@ describe("native preflight", () => {
       expect(r.isError).toBe(true);
       expect(r.text).toBe(
         `[config_error] This engine (ediabasd-zig ${SERVER_VERSION}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; " +
+          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; " +
           'docs/development.md, "The native backend"), then add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json and restart Claude.',
       );
       expect(r.text).not.toContain("comes from the environment");
