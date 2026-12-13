@@ -300,11 +300,13 @@ pub fn runJobs(io: std.Io, gpa: Allocator, setup: Setup, err: *std.Io.Writer) !u
     defer if (calls) |c| c.close(io);
     // The record folder after the outputs: an --out or --calls that cannot be opened leaves none
     // behind. --out is made (empty) by then, so a folder that cannot be made says so.
+    // So is the trace folder, when there is one: the message names it too.
     var record_real: ?[]const u8 = null;
     if (setup.record_dir) |p| {
-        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}; {s} is INCOMPLETE: it holds 0 records", .{ p, @errorName(e), setup.out_path });
+        const no_trace = if (setup.trace_dir) |t| try std.fmt.allocPrint(arena, "; no trace was written to {s}", .{t}) else "";
+        var d = cwd.createDirPathOpen(io, p, .{}) catch |e| return fail(err, "cannot make the folder {s}: {s}; {s} is INCOMPLETE: it holds 0 records{s}", .{ p, @errorName(e), setup.out_path, no_trace });
         defer d.close(io);
-        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}; {s} is INCOMPLETE: it holds 0 records", .{ p, @errorName(e), setup.out_path });
+        record_real = d.realPathFileAlloc(io, ".", arena) catch |e| return fail(err, "{s}: {s}; {s} is INCOMPLETE: it holds 0 records{s}", .{ p, @errorName(e), setup.out_path, no_trace });
     }
 
     var shared: machine.SharedMemory = .init(gpa);
