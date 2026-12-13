@@ -58,10 +58,13 @@ pub const Replay = struct {
     /// name in the dev build by src/dev/replay_main.zig's test, ReleaseSafe included.
     pub noinline fn openSession(self: *Replay) obd.OpenResult {
         if (self.current != null) return .{ .failed = .locked };
-        switch (kindOf(self.io, self.path)) {
+        switch (look(self.io, self.path)) {
             .file => {},
             .missing => return .{ .failed = .no_device },
             .other => return .{ .failed = .io },
+            // The job's cancel, seen during the look (and re-armed there): a cancelled open, as
+            // libkline answers an open made while cancelled, never Io (final review A2, Minor 1).
+            .canceled => return .{ .failed = .cancelled },
         }
         const s = kline.Session.openReplayOpts(self.gpa, self.path, .{
             .strict = self.options.strict,
@@ -136,15 +139,25 @@ pub const Replay = struct {
 pub const Kind = enum { file, missing, other };
 
 /// The one check of a recording's path, made before anything opens it: `openSession`'s, and the
-/// dev runner's before it reads a recording's text or names one it cannot replay.
+/// dev runner's before it reads a recording's text or names one it cannot replay. A cancel seen
+/// during the look is `other` here (re-armed): the path is not known to be a recording.
 pub fn kindOf(io: std.Io, path: []const u8) Kind {
+    return switch (look(io, path)) {
+        .file => .file,
+        .missing => .missing,
+        .other, .canceled => .other,
+    };
+}
+
+/// `kindOf`'s look, with a cancel told apart: `openSession` answers it as a cancelled open.
+fn look(io: std.Io, path: []const u8) enum { file, missing, other, canceled } {
     const stat = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = true }) catch |e| return switch (e) {
         error.FileNotFound => .missing,
         // A cancel request is the job's, not this path's: re-armed for the next cancelation
         // point (as link/obd.zig's cancelRequested does), and nothing is opened.
         error.Canceled => {
             io.recancel();
-            return .other;
+            return .canceled;
         },
         else => .other,
     };
@@ -279,6 +292,41 @@ test "Replay: only a regular file is opened; a device node, a folder or a link t
     defer to_file.deinit();
     try testing.expect(to_file.openSession() == .session);
     try testing.expectEqual(1, to_file.opens());
+}
+
+/// What an open made after a wait the job's cancel request ended answers, and whether that
+/// request is still armed after it.
+const OpenAfterCancel = struct { result: obd.OpenResult, still_cancelled: bool };
+
+/// Waits as a wait opcode does (a cancel request ends it and is re-armed, as clock.System's
+/// sleep does), then opens: the request is pending when the path is looked at.
+fn openAfterWait(r: *Replay) OpenAfterCancel {
+    testing.io.sleep(.fromSeconds(60), .awake) catch testing.io.recancel();
+    const result = r.openSession();
+    const still_cancelled = if (testing.io.checkCancel()) |_| false else |_| true;
+    return .{ .result = result, .still_cancelled = still_cancelled };
+}
+
+test "Replay: a cancel seen while the path is looked at is a cancelled open, re-armed, and nothing is opened" {
+    // Final review A2, Minor 1: the job's std.Io cancel request fires during the path check.
+    // The cancel is the job's, not the path's: the open answers libkline's cancelled (a
+    // cancelled job, ruling P4-F2), not Io, and the request stays armed for the job's next
+    // cancelation point. Outcome only (ruling P4-R3); a lost request would wait 60 s.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try link_cases.writeRecording(a, testing.io, tmp.dir, "r.jsonl", &.{});
+    var r = Replay.init(testing.allocator, testing.io, path, .{});
+    defer r.deinit();
+    var f = try testing.io.concurrent(openAfterWait, .{&r});
+    const got = f.cancel(testing.io);
+    try testing.expectEqual(obd.OpenResult{ .failed = .cancelled }, got.result);
+    try testing.expect(got.still_cancelled);
+    try testing.expectEqual(0, r.opens());
+    // The same recording, with no cancel, opens.
+    try testing.expect(r.openSession() == .session);
 }
 
 test "Replay: a recorded replay writes its session to record_dir" {
