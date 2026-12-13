@@ -117,6 +117,8 @@ test {
     std.testing.refAllDecls(link);
     std.testing.refAllDecls(dev);
     std.testing.refAllDecls(service);
+    // link/obd.zig's tests, in a file of their own (m3-results section 37, task 5 Minor 6).
+    _ = @import("link/obd_test.zig");
 }
 
 // The structure tests: the roadmap's anti-goals, tested. Only src/service/device.zig names
@@ -1215,9 +1217,9 @@ test "src/link/ and src/testing/replay.zig name only the stated part of libkline
         }
     }
     try std.testing.expectEqual(0, found);
-    // link/live.zig, link/obd.zig, link/params.zig, testing/replay.zig (task 8 added live.zig: 3
-    // became 4).
-    try std.testing.expectEqual(4, checked);
+    // link/live.zig, link/obd.zig, link/obd_test.zig, link/params.zig, testing/replay.zig (task 8
+    // added live.zig: 3 became 4; obd.zig's tests moved to obd_test.zig: 4 became 5).
+    try std.testing.expectEqual(5, checked);
 }
 
 test "every open of libkline's session is a device open or the replay open, each a needle" {
@@ -3148,13 +3150,14 @@ const interp_allowed = [_][]const u8{ "interp/", "dev/", "testing/", "root.zig" 
 const testing_allowed = [_][]const u8{ "testing/ecu.zig", "testing/sgbd_builder.zig" };
 
 /// The link's files that must name the interpreter (ruling P4-R13 b): each imports the
-/// interpreter's error codes, and obd.zig and live.zig its clock, live.zig its interface table.
+/// interpreter's error codes, and obd.zig and live.zig its clock, live.zig its interface table;
+/// obd_test.zig holds obd.zig's tests, which import what they did inside obd.zig.
 /// They are scanned as the installed files are, but rule (a) is narrowed for them to
 /// `link_interp_files`, and beside `testing_allowed` they may import the two helpers their own
 /// tests use (`link_test_helpers`). Rule (d) keeps every other scanned file from importing one of
 /// them or naming `.link`, so the waiver opens no way from an installed file to the interpreter.
 /// A file under link/ that is not listed is held to every rule.
-const link_names_interp = [_][]const u8{ "link/live.zig", "link/obd.zig", "link/params.zig" };
+const link_names_interp = [_][]const u8{ "link/live.zig", "link/obd.zig", "link/obd_test.zig", "link/params.zig" };
 
 /// The test helpers the listed link files' tests import: the link cases and the recording opener.
 /// They are scanned with the link files' waiver (ruling P4-R15), and may import the link files.

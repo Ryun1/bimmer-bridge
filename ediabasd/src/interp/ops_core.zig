@@ -579,6 +579,17 @@ test "swap reverses a range in place; past ArrayMaxSize it is BIP_0001 and nothi
     // A plain string register has no OpData2: unboxing null.
     try testing.expectError(error.Failed, t.step(swap));
     try testing.expectEqualStrings("Object reference not set to an instance of an object.", m.failure);
+    // A start and length past int.MaxValue whose sum wraps inside ArrayMaxSize: Array.Reverse's
+    // ArgumentOutOfRangeException, nothing reversed. The file's 16-bit immediates cannot say
+    // such values, so the decoded instruction is given them here.
+    m.pc = 0;
+    var big = try t.next();
+    big.a0.data2 = .{ .value = 0x80000000 };
+    big.a0.data3 = .{ .value = 0x80000000 };
+    const before = try arena.allocator().dupe(u8, m.strings[1].data);
+    try testing.expectError(error.Failed, swap(m, &big));
+    try testing.expectEqualStrings("Non-negative number required.", m.failure);
+    try testing.expectEqualSlices(u8, before, m.strings[1].data);
 }
 
 test "nop does nothing; eoj ends the job, reading a status string when it has one (EdOperations.cs:1749, :958)" {
