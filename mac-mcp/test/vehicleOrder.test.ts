@@ -279,8 +279,6 @@ describe("the vehicle order read from the car", () => {
       expect(await readVehicleOrder({ store, ecu: "CAS", file: "/car/fa.trc", readFile: file(TEXT) })).toMatchObject({ source: "file" });
       expect(await readVehicleOrder({ store, ecu: "CAS" })).toEqual({
         missing: "no vehicle order read from the car yet; vehicleOrder.file is not set", ecu: "CAS" });
-      expect(await readVehicleOrder({ ecu: "CAS" })).toEqual({
-        missing: "no data folder (EDIABAS_DATA_DIR) to keep an order read from the car; vehicleOrder.file is not set", ecu: "CAS" });
       expect(await readVehicleOrder({ store })).toEqual({
         missing: "vehicleOrder.ecu is not set; vehicleOrder.file is not set" });
     });

@@ -34,7 +34,10 @@ export interface FileHead {
 }
 
 export interface OrderSources {
-  /** The order last read from the car (the data folder's vehicle-order.json), used only with `ecu`; default none. */
+  /**
+   * The order last read from the car (the data folder's vehicle-order.json), used only with `ecu`.
+   * The server always passes it (it always has a data folder); absent, as in tests, it reads as empty.
+   */
   store?: VehicleOrderStore | undefined;
   /** Config.vehicleOrder.ecu: the module an order is read from; without it the store is not used. */
   ecu?: string | undefined;
@@ -100,8 +103,7 @@ async function fromFile(path: string, read: NonNullable<OrderSources["readFile"]
  */
 function fromStore(s: OrderSources): FoundOrder | string {
   if (s.ecu === undefined) return "vehicleOrder.ecu is not set";
-  if (s.store === undefined) return "no data folder (EDIABAS_DATA_DIR) to keep an order read from the car";
-  const stored = s.store.load();
+  const stored = s.store?.load() ?? null;
   if (stored !== null) return { order: stored.order, source: "car", at: stored.readAt, from: stored.ecu };
   return "no vehicle order read from the car yet";
 }
