@@ -1,10 +1,9 @@
 //! The job service: what screens, runs, times and audits a `job` or `jobs` request, over a
 //! `runner.Runner`. A port of engine/Core/EdiabasService.cs as a native request
-//! goes through it: `EffectiveTimeout` (:197), `RunJob` (:226) and `RunJobIn` (:249), `RunJobs`
-//! (:270), `RunBatch` (:759), `RunItem` (:779), `AgentJob` (:1057, the screen's group read),
-//! `Execute` (:1074), `UnreadableResults` (:1168), `BreakAndSettle` (:1176), `EdiabasFailure`
-//! (:1198), and the nested `Session` (:1384: `BudgetLeftMs`, `EnsureInit`, `Poisoned`,
-//! `Dispose`). Messages are copied from there. dev/golden/service-cases.json holds the
+//! goes through it: `EffectiveTimeout`, `RunJob` and `RunJobIn`, `RunJobs`, `RunBatch`,
+//! `RunItem`, `AgentJob` (the screen's group read), `Execute`, `UnreadableResults`,
+//! `BreakAndSettle`, `EdiabasFailure`, and the nested `Session` (`BudgetLeftMs`, `EnsureInit`,
+//! `Poisoned`, `Dispose`). Messages are copied from there. dev/golden/service-cases.json holds the
 //! reference's answers, run here through src/testing/scripted_runner.zig on a clock.Fixed.
 //!
 //! One item, in RunItem's order: an earlier job that did not stop is `not_run`; a budget that

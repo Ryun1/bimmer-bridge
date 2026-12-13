@@ -613,7 +613,7 @@ public sealed class EdiabasService
 
     private sealed record OpenedSgbd(SgbdName Name, SgbdFile Sgbd);
 
-    /// <summary>The latch, the policy for the info job this stands in for, then the file: a
+    /// <summary>The policy for the info job this stands in for, then the file: a
     /// <c>.prg</c> parsed, a <c>.grp</c> refused (the car chooses which SGBD a group means).</summary>
     private Outcome<OpenedSgbd> OpenSgbd(string? ecu, string infoJob, RequestAudit audit)
     {

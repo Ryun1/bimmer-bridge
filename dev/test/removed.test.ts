@@ -65,13 +65,15 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
   // Task 5.
   { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
-  // Task 6. The agent's AgentConfig.cs and its test name the removed keys only to warn about them.
-  ...["/ediabas/", "apiJob", "apiInit", "TelegramCheck", "JobPolicy", "reviewedJobs"].map((word) => ({
-    word,
+  // Task 6.
+  ...["/ediabas/", "apiJob", "apiInit", "TelegramCheck", "JobPolicy"].map((word) => ({ word, why: "the VM agent's EDIABAS path (task 6)", under: ["vm-agent/", "vm-setup/"] })),
+  // The agent's AgentConfig.cs and its test name the removed key only to warn about it.
+  {
+    word: "reviewedJobs",
     why: "the VM agent's EDIABAS path (task 6)",
     under: ["vm-agent/", "vm-setup/"],
     allowedIn: ["vm-agent/EdiabasAgent.Core/AgentConfig.cs", "vm-agent/EdiabasAgent.Tests/AgentConfigTests.cs"],
-  })),
+  },
   // The reference and the engine name engine/Core now; the deploy server still serves the agent.
   { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py"] },
 ];

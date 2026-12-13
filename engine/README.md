@@ -16,7 +16,7 @@ policy of `engine/Core`.
 
 | Project | What it is |
 |---|---|
-| `Core` | `EdiabasAgent.Core`, the EDIABAS service against an `IEdiabasApi`, the job policy (embeds `policy/policy.json` and `policy/telegrams.json`), the description screen, the SGBD file reader, result shaping, request parsing and the audit line format. It was the reference's half of the VM agent's library until 0.15.0; the watch agent keeps its own half under the same name in `vm-agent/`, and nothing references both. Its tests, `Core.Tests`, write the shared case files in `policy/` and `dev/golden/` that the Zig engine is held to |
+| `Core` | `EdiabasAgent.Core`, the EDIABAS service against an `IEdiabasApi`, the job policy (embeds `policy/policy.json` and `policy/telegrams.json`), the description screen, the SGBD file reader, result shaping, request parsing and the audit line format. It was the reference's half of the VM agent's library until 0.15.0; the watch agent in the VM keeps its own half under the same name, and nothing references both. Its tests, `Core.Tests`, write the shared case files in `policy/` and `dev/golden/` that the Zig engine is held to |
 | `EdiabasLib.Native` | EdiabasLib's interpreter and `EdInterfaceObd`, with `KlineInterface` binding its transport to `libkline`; `OfflineInterface` and `CaptureInterface` open nothing |
 | `ediabasd-net` | `ediabasd`: the native `IEdiabasApi`, its config, the JSON-lines stdio front and the CLI (docs/api.md, "`ediabasd` stdio") |
 
