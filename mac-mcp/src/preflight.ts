@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
-import { analyseJob, type SentTelegram } from "./sgbdCode.js";
+import { ANALYSER_VERSION, analyseJob, type SentTelegram } from "./sgbdCode.js";
 import type { SnapshotStore } from "./snapshotStore.js";
 import { CONCEPT_BMW_FAST, type TelegramRule } from "./telegramRule.js";
 import { sgbdFileSha256 } from "./sgbdFile.js";
@@ -499,7 +499,7 @@ const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not
 
 /**
  * What the pre-flight cache is stamped with: the agent's version (on native the engine's name and
- * version) and the Mac's telegrams.json hash; on native also the engine's Ecu folder,
+ * version), the Mac's telegrams.json hash and the Mac's analyser version; on native also the engine's Ecu folder,
  * `sgbdFolder`, whose files the Mac then hashes for each verdict. Never the VM's ecuPath: the Mac
  * cannot read the VM's files.
  */
@@ -550,7 +550,8 @@ export function nativeHealthStamp(h: { engine: string; version: string; ecuPath?
   return { version: `${h.engine} ${h.version}`, telegramsSha256, ...(h.ecuPath === undefined ? {} : { sgbdFolder: h.ecuPath }) };
 }
 
-export function preflightStamp(h: StampHealth | null): string {
+/** The stamp: also the Mac's analyser version (`ANALYSER_VERSION`; `analyser` is for tests). */
+export function preflightStamp(h: StampHealth | null, analyser: number = ANALYSER_VERSION): string {
   const folder = h?.sgbdFolder === undefined ? "" : `; folder ${h.sgbdFolder}`;
-  return `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}${folder}`;
+  return `agent ${h?.version ?? "unknown"}; telegrams ${h?.telegramsSha256?.toLowerCase() ?? "unknown"}; analyser ${analyser}${folder}`;
 }

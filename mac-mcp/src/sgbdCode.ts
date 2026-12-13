@@ -216,6 +216,13 @@ interface Str {
 const allKnown = (bytes: number[]): Str => ({ bytes, known: bytes.map(() => true) });
 const noneKnown = (bytes: number[]): Str => ({ bytes, known: bytes.map(() => false) });
 
+/**
+ * The version of this file's analyser, part of the pre-flight cache stamp (`preflightStamp`): a
+ * cache saved under another version is dropped. Any change to what `analyseJob` returns for a
+ * job's code (and so to a verdict) must bump it.
+ */
+export const ANALYSER_VERSION = 1;
+
 export interface JobAnalysis {
   /** The request at each send, in code order. */
   sent: SentTelegram[];

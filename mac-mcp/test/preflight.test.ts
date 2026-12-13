@@ -6,6 +6,7 @@ import { Preflight, judgeCode, nativeHealthStamp, preflightStamp, wouldLatchErro
 import { TelegramRule } from "../src/telegramRule.js";
 import type { DescribeFileJob } from "../src/apiTypes.js";
 import { createPreflight } from "../src/preflight.js";
+import { ANALYSER_VERSION } from "../src/sgbdCode.js";
 
 const rule = TelegramRule.load();
 
@@ -390,9 +391,28 @@ describe("the native stamp and createPreflight on native", () => {
 
   it("the stamp names the engine, its version, the telegram hash and the Ecu folder; the VM's is as before", () => {
     const h = { engine: "ediabasd-zig", version: "0.15.0", ecuPath: "/Users/test/Ecu" };
-    expect(preflightStamp(nativeHealthStamp(h, "ab".repeat(32)))).toBe(`agent ediabasd-zig 0.15.0; telegrams ${"ab".repeat(32)}; folder /Users/test/Ecu`);
+    expect(preflightStamp(nativeHealthStamp(h, "ab".repeat(32)))).toBe(`agent ediabasd-zig 0.15.0; telegrams ${"ab".repeat(32)}; analyser ${ANALYSER_VERSION}; folder /Users/test/Ecu`);
     expect(preflightStamp(nativeHealthStamp({ ...h, ecuPath: "/Users/test/Ecu2" }, "ab".repeat(32)))).not.toBe(preflightStamp(nativeHealthStamp(h, "ab".repeat(32))));
-    expect(preflightStamp({ version: "0.14.0", telegramsSha256: "AB" })).toBe("agent 0.14.0; telegrams ab");
+    expect(preflightStamp({ version: "0.14.0", telegramsSha256: "AB" })).toBe(`agent 0.14.0; telegrams ab; analyser ${ANALYSER_VERSION}`);
+  });
+
+  it("the stamp names the Mac's analyser version, so a cache saved under analyser 1 is dropped under analyser 2", async () => {
+    expect(Number.isInteger(ANALYSER_VERSION) && ANALYSER_VERSION >= 1).toBe(true);
+    const h = nativeHealthStamp({ engine: "ediabasd-zig", version: "0.15.0" }, "ab".repeat(32));
+    const cachePath = join(dir, "preflight-cache.json");
+    const old = { verdict: "clear", detail: "analyser 1", variant: "CAS", results: [] };
+    writeFileSync(cachePath, JSON.stringify({ stamp: preflightStamp(h, 1), entries: { "CAS:STATUS_X": old } }));
+    let reads = 0;
+    const describe = async () => {
+      reads++;
+      return { code: Buffer.from([...send(READ_IDENT), ...filler]).toString("base64"), variant: "CAS", results: [] };
+    };
+    const logs: string[] = [];
+    const p = new Preflight({ describe, storedVariant: () => null, rule, cachePath, stamp: preflightStamp(h, 2), log: (m) => logs.push(m) });
+    expect((await p.check("CAS", "STATUS_X")).detail).not.toBe("analyser 1");
+    expect(reads).toBe(1);
+    const file = JSON.parse(readFileSync(cachePath, "utf8")) as { stamp: string };
+    expect(file.stamp).toBe(`agent ediabasd-zig 0.15.0; telegrams ${"ab".repeat(32)}; analyser 2`);
   });
 
   it("reads the file the engine named in the engine's folder, and asks again once it changes", async () => {
@@ -435,7 +455,7 @@ describe("nativeHealthStamp", () => {
   it("the native stamp is the engine's name and version, so another engine starts another cache", () => {
     const zig = preflightStamp(nativeHealthStamp({ engine: "ediabasd-zig", version: "0.15.0" }, "ab".repeat(32)));
     const net = preflightStamp(nativeHealthStamp({ engine: "ediabasd-net", version: "0.1.0" }, "ab".repeat(32)));
-    expect(zig).toBe(`agent ediabasd-zig 0.15.0; telegrams ${"ab".repeat(32)}`);
+    expect(zig).toBe(`agent ediabasd-zig 0.15.0; telegrams ${"ab".repeat(32)}; analyser ${ANALYSER_VERSION}`);
     expect(net).not.toBe(zig);
   });
 });
