@@ -21,13 +21,6 @@ public sealed class RequestAudit
     public string? ErrorCode { get; set; }
 
     public List<ItemAudit> Items { get; } = [];
-
-    /// <summary>How many telegrams (<c>SENDECUTEL</c>) the telegram check judged for the
-    /// request; null when it did not check (no EDIABAS use, or the check is off).</summary>
-    public int? TelegramsChecked { get; set; }
-
-    /// <summary>What the telegram check found for the request, under enforce or report.</summary>
-    public List<TelegramFinding> TelegramFindings { get; } = [];
 }
 
 /// <summary>
@@ -42,11 +35,6 @@ public sealed class RequestAudit
 /// while the job is busy at the same rate, sees a BMW tool) → read every result set →
 /// apiEnd in <c>finally</c>. Nothing touches the API when the conflict check fails or when no
 /// job survives the policy.</para>
-/// <para>Telegram check (<see cref="TelegramCheck"/>): a latched check, or <c>requireGate</c>
-/// without a <c>GATE:</c> interface or with <c>XGate.ini</c> at <c>Mode=log</c>, refuses the request first. Just before apiInit (the DLL
-/// loaded, the conflict check passed again) the check reads EDIABAS.INI and notes the length of IFH.trc (under enforce an
-/// IfhTrace below 3 refuses the request there, before anything is sent); after apiEnd it reads
-/// what the request added and judges every telegram. A batch is one request.</para>
 /// <para>Every job the agent sends, including its own <c>_JOBS</c> / <c>_JOBCOMMENTS</c> /
 /// <c>_ARGUMENTS</c> / <c>_RESULTS</c> calls, is checked by the policy first.</para>
 /// <para>Idle release: the DLL is loaded at the first request that needs it and unloaded once no
@@ -80,13 +68,8 @@ public sealed class EdiabasService
     private readonly int _maxTimeoutSeconds;
     private readonly long _idleReleaseMs;
 
-    // The check of what EDIABAS sent (null: no check, as with telegramCheck "off"), the interface
-    // to open (null: apiInit), whether only a GATE: interface may be used, and the mode XGate.ini
-    // sets now (read per request: the owner may edit it while the agent runs).
-    private readonly TelegramCheck? _telegrams;
+    // The interface to open (null: apiInit).
     private readonly string? _interface;
-    private readonly bool _requireGate;
-    private readonly Func<string>? _gateIniMode;
 
     // Idle-release state. Touched only on the runner thread.
     private bool _loaded;
@@ -114,15 +97,9 @@ public sealed class EdiabasService
         int idleReleaseSeconds,
         ApprovalReloader? approvals = null,
         DescriptionCache? descriptions = null,
-        TelegramCheck? telegrams = null,
-        string? ediabasInterface = null,
-        bool requireGate = false,
-        Func<string>? gateIniMode = null)
+        string? ediabasInterface = null)
     {
-        _telegrams = telegrams;
         _interface = ediabasInterface;
-        _requireGate = requireGate;
-        _gateIniMode = gateIniMode;
         _api = api;
         _conflicts = conflicts;
         _ecus = ecus;
@@ -203,13 +180,6 @@ public sealed class EdiabasService
     {
         _approvals?.Refresh();
 
-        // Only the latch: the listing does not use EDIABAS, but a latched agent answers nothing
-        // on /ediabas/* until it is restarted.
-        if (_telegrams?.LatchedRefusal() is { } latched)
-        {
-            return latched;
-        }
-
         if (ConflictFailure() is { } busy)
         {
             return busy;
@@ -228,11 +198,6 @@ public sealed class EdiabasService
         _approvals?.Refresh();
         audit.Ecu = request.Ecu;
         audit.Job = request.Job;
-        if (RequestRefusal() is { } refused)
-        {
-            return refused;
-        }
-
         if (WaitedTooLong(queuedMs) is { } waited)
         {
             return waited;
@@ -243,7 +208,7 @@ public sealed class EdiabasService
             return busy;
         }
 
-        return InSession(queuedMs, audit, session => RunJobIn(session, request, timeoutSeconds, audit, ct));
+        return InSession(queuedMs, session => RunJobIn(session, request, timeoutSeconds, audit, ct));
     }
 
     private Outcome<JobResult> RunJobIn(Session session, JobRequest request, int? timeoutSeconds, RequestAudit audit, CancellationToken ct)
@@ -275,11 +240,6 @@ public sealed class EdiabasService
             return ApiFailure.Of(ApiErrors.BadRequest, $"items must hold 1 to {MaxBatchItems} jobs.", new ParameterDetails("items"));
         }
 
-        if (RequestRefusal() is { } refused)
-        {
-            return refused;
-        }
-
         if (WaitedTooLong(queuedMs) is { } waited)
         {
             return waited;
@@ -291,7 +251,7 @@ public sealed class EdiabasService
         }
 
         var start = _clock.ElapsedMs;
-        return InSession<BatchResponse>(queuedMs, audit, session =>
+        return InSession<BatchResponse>(queuedMs, session =>
         {
             var batch = RunBatch(session, items, EffectiveTimeout(timeoutSeconds), audit, ct);
             if (batch.WholeRequest is { } whole)
@@ -309,11 +269,6 @@ public sealed class EdiabasService
     {
         _approvals?.Refresh();
         audit.Ecu = ecu;
-        if (RequestRefusal() is { } refused)
-        {
-            return refused;
-        }
-
         if (WaitedTooLong(queuedMs) is { } waited)
         {
             return waited;
@@ -329,7 +284,7 @@ public sealed class EdiabasService
             return NotRun("The request was abandoned before it started.");
         }
 
-        return InSession(queuedMs, audit, session => DescribeListIn(session, ecu, filter, comments, audit, ct));
+        return InSession(queuedMs, session => DescribeListIn(session, ecu, filter, comments, audit, ct));
     }
 
     private Outcome<DescribeListResponse> DescribeListIn(Session session, string? ecu, string? filter, bool comments, RequestAudit audit, CancellationToken ct)
@@ -427,11 +382,6 @@ public sealed class EdiabasService
         _approvals?.Refresh();
         audit.Ecu = ecu;
         audit.Job = job;
-        if (RequestRefusal() is { } refused)
-        {
-            return refused;
-        }
-
         if (WaitedTooLong(queuedMs) is { } waited)
         {
             return waited;
@@ -458,7 +408,7 @@ public sealed class EdiabasService
             return NotRun("The request was abandoned before it started.");
         }
 
-        return InSession(queuedMs, audit, session => DescribeJobIn(session, verdict, audit, ct));
+        return InSession(queuedMs, session => DescribeJobIn(session, verdict, audit, ct));
     }
 
     private Outcome<DescribeJobResponse> DescribeJobIn(Session session, PolicyVerdict verdict, RequestAudit audit, CancellationToken ct)
@@ -541,9 +491,8 @@ public sealed class EdiabasService
 
     /// <summary>
     /// The job list read from the SGBD file itself (docs/api.md "Describe from the file"):
-    /// EDIABAS is not loaded, nothing is sent and the cable is not used, so neither the conflict
-    /// check nor the telegram check applies. The latch still does: a latched agent answers
-    /// nothing on <c>/ediabas/*</c>. Verdicts are those a run would give, every description read.
+    /// EDIABAS is not loaded, nothing is sent and the cable is not used, so the conflict check
+    /// does not apply. Verdicts are those a run would give, every description read.
     /// With <paramref name="detail"/> each job also carries its arguments and results, as one job's
     /// answer gives them.
     /// </summary>
@@ -670,11 +619,6 @@ public sealed class EdiabasService
     {
         _approvals?.Refresh();
         audit.Ecu = ecu;
-        if (_telegrams?.LatchedRefusal() is { } latched)
-        {
-            return latched;
-        }
-
         var verdict = _policy.Evaluate(ecu, infoJob);
         if (!verdict.Allowed)
         {
@@ -1100,7 +1044,6 @@ public sealed class EdiabasService
             return ToolStartedNotRun(running);
         }
 
-        session.JobStarted = true;
         _api.Job(ecu, job, parameters, results);
         var started = _clock.ElapsedMs;
         var limitMs = Math.Min((long)timeoutSeconds * 1000, budgetLeftMs);
@@ -1234,71 +1177,13 @@ public sealed class EdiabasService
         return new JobVerdict(true, v.Rule, review);
     }
 
-    /// <summary>
-    /// Runs <paramref name="body"/> in one apiInit … apiEnd cycle, then (after apiEnd) checks what
-    /// the request added to the IFH trace. Under enforce a finding replaces the answer with its
-    /// failure. The check runs even when the body throws (the latch is then set all the same).
-    /// </summary>
-    private Outcome<T> InSession<T>(long queuedMs, RequestAudit audit, Func<Session, Outcome<T>> body)
+    /// <summary>Runs <paramref name="body"/> in one apiInit … apiEnd cycle; apiEnd runs even when
+    /// the body throws.</summary>
+    private Outcome<T> InSession<T>(long queuedMs, Func<Session, Outcome<T>> body)
         where T : class
     {
-        Outcome<T>? outcome = null;
-        var session = new Session(this, queuedMs);
-        try
-        {
-            outcome = body(session);
-        }
-        finally
-        {
-            session.Dispose();
-            if (session.TraceStart is { } start && _telegrams is not null)
-            {
-                var result = _telegrams.End(start, session.JobStarted, session.Poisoned);
-                audit.TelegramsChecked = result.TelegramsChecked;
-                lock (audit.TelegramFindings)
-                {
-                    audit.TelegramFindings.AddRange(result.Findings);
-                }
-
-                if (result.Failure is { } failure && outcome is not null)
-                {
-                    outcome = failure;
-                }
-            }
-        }
-
-        return outcome;
-    }
-
-    /// <summary>Refusals before anything else in an EDIABAS request: the telegram check's latch,
-    /// and <c>requireGate</c> without a <c>GATE:</c> interface or with <c>XGate.ini</c> at
-    /// <c>Mode=log</c>. Neither latches: the owner's fix applies to the next request.</summary>
-    private ApiFailure? RequestRefusal()
-    {
-        if (_telegrams?.LatchedRefusal() is { } latched)
-        {
-            return latched;
-        }
-
-        if (_requireGate && (_interface is null || !_interface.StartsWith(AgentConfig.GatePrefix, StringComparison.Ordinal)))
-        {
-            var why = $"requireGate is set in the agent config, but ediabasInterface is {(_interface is null ? "not set" : $"\"{_interface}\"")}, not a {AgentConfig.GatePrefix} interface";
-            return ApiFailure.Of(
-                ApiErrors.EdiabasUnavailable,
-                $"EDIABAS is not used: {why}. Nothing was sent. The user sets ediabasInterface (for example \"GATE:OBD\") once the telegram gate is installed, or clears requireGate.",
-                new ReasonDetails(why));
-        }
-
-        if (_requireGate && _gateIniMode?.Invoke() == "log")
-        {
-            const string why = "requireGate is set in the agent config, but XGate.ini beside api32.dll says Mode=log, so the telegram gate would forward every telegram";
-            return ApiFailure.Of(
-                ApiErrors.EdiabasUnavailable,
-                $"EDIABAS is not used: {why}. Nothing was sent. The user sets Mode=enforce in XGate.ini; no restart is needed once EDIABAS has been released.",
-                new ReasonDetails(why));
-        }
-
-        return null;
+        using var session = new Session(this, queuedMs);
+        return body(session);
     }
 
     private ApiFailure? ConflictFailure()
@@ -1422,13 +1307,6 @@ public sealed class EdiabasService
         /// stopped with apiBreak.</summary>
         public bool ToolStoppedJob { get; set; }
 
-        /// <summary>Where this request's part of the IFH trace starts; null when the telegram
-        /// check is off, could not run (report), or apiInit was never reached.</summary>
-        public TraceStart? TraceStart { get; private set; }
-
-        /// <summary>Whether apiJob was called in this request (then EDIABAS must have traced it).</summary>
-        public bool JobStarted { get; set; }
-
         public ApiFailure? EnsureInit()
         {
             if (_initCalled || _initFailure is not null)
@@ -1462,20 +1340,6 @@ public sealed class EdiabasService
             {
                 _initFailure = ToolStartedFailure(this);
                 return _initFailure;
-            }
-
-            // The telegram check notes where the IFH trace ends now, just before apiInit, so what
-            // it reads afterwards is this request's alone. Under enforce it refuses here, before
-            // anything is sent, when EDIABAS.INI does not have IfhTrace 3.
-            if (owner._telegrams is { } telegrams)
-            {
-                if (telegrams.Begin(out var start) is { } unavailable)
-                {
-                    _initFailure = unavailable;
-                    return _initFailure;
-                }
-
-                TraceStart = start;
             }
 
             owner._cableUse.Mark(owner._clock.UtcNow);
