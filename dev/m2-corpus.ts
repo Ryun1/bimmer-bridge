@@ -17,14 +17,15 @@
  *
  * It writes nothing unless the sessions and jobs are the same number, and never overwrites: if an
  * output exists or an input cannot be read, it writes nothing and exits 1 (2 on a usage error, or
- * on a *.jsonl that is not a regular file, as a folder or a FIFO: telegrams-lib.ts readRegularFile).
+ * on a *.jsonl or a --jobs that is not a regular file, as a folder or a FIFO: telegrams-lib.ts
+ * readRegularFile).
  * The job list is written last: a folder with OUT/jobs-<trip>.json holds the trip's whole build.
  * If a write fails (OUT is a file, no permission, a full disk), it says so in one line, writes no
  * job list, removes the session files it wrote (and names any it could not) and the folders it
  * made, if empty, and exits 1.
  * The outputs stay outside the repo: a C_FA_LESEN reply holds the VIN.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { NotARegularFile, readRegularFile, recordingLines, splitSessions } from "./telegrams-lib.ts";
 
@@ -62,7 +63,7 @@ export function pairSessions(sessions: string[][], jobs: Job[], repeat: number):
 }
 
 function readJobs(path: string): Job[] {
-  const doc: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const doc: unknown = JSON.parse(readRegularFile(path, "utf8"));
   const ok = (j: unknown): j is Job =>
     typeof j === "object" && j !== null && typeof (j as Job).ecu === "string" && typeof (j as Job).job === "string";
   if (!Array.isArray(doc) || !doc.every(ok)) throw new Error(`${path}: not an array of { "ecu", "job" }`);

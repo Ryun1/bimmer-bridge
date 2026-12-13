@@ -160,6 +160,22 @@ describe("build", () => {
     expect(existsSync(out)).toBe(false);
   });
 
+  // Round 2 of the review: --jobs is read the same way (a FIFO there would wait for ever too).
+  it.each([
+    ["a folder", (p: string) => mkdirSync(p)],
+    ["a FIFO", (p: string) => void execFileSync("mkfifo", [p])],
+  ])("a --jobs that is %s is exit 2 with its path, nothing written", (_, make) => {
+    const recordings = join(dir, "rec");
+    mkdirSync(recordings);
+    writeFileSync(join(recordings, "a.jsonl"), file(s1));
+    const jobs = join(dir, "jobs.json");
+    make(jobs);
+    const out = join(dir, "out");
+    expect(main(["build", "--trip", "x", "--recordings", recordings, "--jobs", jobs, "--out", out])).toBe(2);
+    expect(err.join("\n")).toContain(`${jobs}: not a regular file`);
+    expect(existsSync(out)).toBe(false);
+  });
+
   it("dot-files are skipped, an empty file has no session, lines before the first open join the first session; counts per file", () => {
     const recordings = join(dir, "rec");
     mkdirSync(recordings);

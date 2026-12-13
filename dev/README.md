@@ -406,8 +406,8 @@ session order, and pairs session k with job k of `--jobs` (an M2 job list,
 job list of one run per session (`run` `<trip>-<kk>`, `sgbd` the job's `ecu`, `jobs` its one
 job), and prints counts only: sessions per file, then the totals. It writes nothing unless the
 sessions and jobs are the same number, and never overwrites: an output that exists or an input it
-cannot read writes nothing and exits 1 (2 on a usage error, or on a `.jsonl` that is not a regular
-file: a folder, FIFO, socket or device, named on stderr). The job list is written last, so a
+cannot read writes nothing and exits 1 (2 on a usage error, or on a `.jsonl` or a `--jobs` that is
+not a regular file: a folder, FIFO, socket or device, named on stderr). The job list is written last, so a
 folder that holds it holds the whole build; if a write fails, it says so in one line, writes no
 job list, removes the session files it wrote (naming any it could not) and the folders it made
 (when empty), and exits 1. Trip D's
