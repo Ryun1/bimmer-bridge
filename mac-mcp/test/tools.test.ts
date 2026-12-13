@@ -3332,6 +3332,53 @@ describe("the audit outcome of a call that ended in a final-class error part-way
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_read_faults\tok\t/);
   });
 
+  /** The stub's jobs answer with the items `fail` picks answered by the error `code` instead (fix round 1). */
+  const jobsFailing = (fail: (it: { ecu: string; job: string }) => boolean, code: string, details: unknown) => {
+    const ok = jobsResponder();
+    return (q: Parameters<Responder>[0]) => {
+      const r = ok(q) as { status: number; body: { items: unknown[] } };
+      const asked = (q.body as { items: { ecu: string; job: string }[] }).items;
+      return { ...r, body: { ...r.body, items: r.body.items.map((it, i) => (fail(asked[i]!) ? { ok: false, result: null, error: { code, message: "synthetic", details } } : it)) } };
+    };
+  };
+
+  it("an ediabas_jobs whose second item ended in a final-class error is audited with that code; another error stays ok (fix round 1)", async () => {
+    override("POST /ediabas/jobs", jobsFailing((it) => it.ecu === "CAS", "job_timeout", { timeoutSeconds: 10 }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }] });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("[job_timeout]");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_jobs\tjob_timeout\t/);
+    override("POST /ediabas/jobs", jobsFailing((it) => it.ecu === "CAS", "ediabas_error", { errorCode: 98, errorText: "SYS-0098: bad argument" }));
+    await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }] });
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_jobs\tok\t/);
+  });
+
+  it("an ediabas_vehicle_status whose voltage source ended in a final-class error is audited with that code (fix round 1)", async () => {
+    override("POST /ediabas/jobs", jobsFailing((it) => it.ecu === "NVE_65", "job_timeout", { timeoutSeconds: 10 }));
+    const { call, auditLines } = await connect({ voltageSources: NVE_VOLTAGE });
+    const r = await call("ediabas_vehicle_status");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Ignition (UTILITY STATUS_ZUENDUNG): job status OKAY");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_vehicle_status\tjob_timeout\t/);
+  });
+
+  it("a census that stopped on a final-class error is audited with that code (fix round 1)", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    override("POST /ediabas/job", (q) => {
+      const b = q.body as { ecu: string; job: string };
+      if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      if (b.ecu === "CAS" && b.job === "IDENT") return agentErr(409, "cable_in_use", "INPA holds the cable.");
+      return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", JOB_STATUS: "OKAY" }]) };
+    });
+    const { call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_census");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("cable_in_use");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tcable_in_use\t/);
+  });
+
   it("a watch stopped by a final-class error after its first read is audited with that code", async () => {
     let n = 0;
     override("POST /ediabas/job", (q) => (++n === 2 ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : { status: 200, body: jobResult(ecuOfBody(q), "IDENT", [{ JOB_STATUS: "OKAY" }]) }));
