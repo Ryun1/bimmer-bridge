@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DescribeFileList } from "../src/apiTypes.js";
-import { BridgeError, agentError } from "../src/errors.js";
+import { BridgeError, engineError } from "../src/errors.js";
 import { findJobs } from "../src/findJobs.js";
 import type { Verdict } from "../src/policy.js";
 
@@ -18,7 +18,6 @@ function list(ecu: string, jobs: J[]): DescribeFileList {
 function stub(
   read: (q: { ecu: string; detail?: boolean | undefined }) => DescribeFileList | Error,
   mac: (job: string) => Verdict = () => ({ allowed: true, rule: "allow.prefix:STATUS_", screen: true }),
-  kind: "vm" | "native" = "vm",
 ) {
   const reads: { ecu: string; detail?: boolean | undefined }[] = [];
   return {
@@ -31,7 +30,6 @@ function stub(
         evaluate: (r: { job: string }) => mac(r.job),
       },
       client: {
-        kind,
         describeFileJobs: async (q: { ecu: string; detail?: boolean | undefined }) => {
           reads.push(q);
           const r = read(q);
@@ -95,21 +93,8 @@ describe("findJobs", () => {
     expect(text).toContain("  … 5 more; add a term or narrow ecus");
   });
 
-  it("an agent without detail falls back and says results were not searched", async () => {
-    const s = stub((q) => (q.detail ? agentError(400, "bad_request", "unknown parameter", { parameter: "detail" }) : list("CAS_4", [job("STATUS_FBD", { comment: "x" })])));
-    const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], false);
-    expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }, { ecu: "CAS_4" }]);
-    expect(text).toContain("results not searched: the agent in the VM is older than 0.12.0 (run the Update line)");
-    expect(text).toContain("STATUS_FBD  [1 term]");
-  });
-
-  it("on the VM, the per-ECU line names the SGBD file in the VM", async () => {
-    const text = await findJobs(stub(() => list("CAS_4", [job("STATUS_FBD")])).deps, ["CAS_4"], ["FBD"], false);
-    expect(text.split("\n")[0]).toBe("CAS_4: 1 of 1 jobs match FBD (read from the SGBD file in the VM; nothing sent to the car).");
-  });
-
-  it("on native, an engine without detail falls back and names the engine, not the VM", async () => {
-    const s = stub((q) => (q.detail ? agentError(400, "bad_request", "unknown key", { parameter: "detail" }) : list("CAS_4", [job("STATUS_FBD", { comment: "x" })])), undefined, "native");
+  it("an engine without detail falls back and names the engine, not the VM", async () => {
+    const s = stub((q) => (q.detail ? engineError("bad_request", "unknown key", { parameter: "detail" }) : list("CAS_4", [job("STATUS_FBD", { comment: "x" })])));
     const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], false);
     expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }, { ecu: "CAS_4" }]);
     expect(text).toContain("results not searched: this ediabasd's describeFile has no detail (run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q))");
@@ -117,8 +102,8 @@ describe("findJobs", () => {
     expect(text).not.toContain("VM");
   });
 
-  it("on native, a result name is found and the per-ECU line names the SGBD file, not the VM", async () => {
-    const s = stub(() => list("CAS_4", [job("STATUS_X", { results: [{ name: "STAT_FBD_WERT", type: "int", comment: "" }] })]), undefined, "native");
+  it("a result name is found and the per-ECU line names the SGBD file, not the VM", async () => {
+    const s = stub(() => list("CAS_4", [job("STATUS_X", { results: [{ name: "STAT_FBD_WERT", type: "int", comment: "" }] })]));
     const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], false);
     expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }]);
     expect(text).toContain("STATUS_X  [1 term]");

@@ -1,15 +1,12 @@
 // A cut copy of part of this file is vm-watch/src/format.ts (docs/development.md): a change to the shared part is made in both.
 import { randomBytes } from "node:crypto";
-import type { Capture, Health, WindowList } from "./agentClient.js";
 import type { LogList, LogRead } from "./bridgeLogs.js";
 import type { EnginePinCheck } from "./enginePin.js";
 import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
-import { RESTART_HINT, updateHint } from "./errors.js";
-import { olderSide, type OlderSide } from "./versions.js";
 import { localTime } from "./formatCommon.js";
 import { gateMatches, type NativeHealth } from "./nativeClient.js";
 
-/** Strip control characters from text that came from the VM (window titles, process names). */
+/** Strip control characters from text that came from the engine or a file. */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
   if (s === null || s === undefined) return fallback;
   // eslint-disable-next-line no-control-regex
@@ -21,61 +18,9 @@ function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-export function formatDuration(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  if (d > 0) return `${d}d ${h}h ${m}m`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${sec}s`;
-  return `${sec}s`;
-}
-
-/** The agent's policy version against the Mac's (null when the Mac's file did not load). */
-function policyLines(h: Health, macPolicyVersion: number | null, macSha256: string | null, macRevision: string | null, side: OlderSide, pinNotes: Record<string, string>): string[] {
-  const lines: string[] = [];
-  const agentV = h.policyVersion ?? null;
-  const caps = h.capabilities ?? null;
-  if (caps === null) {
-    lines.push(`Agent features: not reported — an older agent build that has only vm_health and vm_list_windows. ${updateHint("agent")}`);
-  } else {
-    lines.push(`Agent features: ${caps.length ? caps.map((c) => clean(c)).join(", ") : "none"}`);
-  }
-  const mac = macPolicyVersion === null ? "could not be loaded, so every EDIABAS tool refuses" : `version ${macPolicyVersion}`;
-  const agentSha = h.policySha256 ? clean(h.policySha256) : null;
-  const sha = (s: string | null) => (s ? ` (sha256 ${s.slice(0, 12)})` : "");
-  lines.push(`Job policy: agent ${agentV === null ? "does not report one" : `version ${agentV}`}${sha(agentSha)}; Mac ${mac}${macPolicyVersion === null ? "" : sha(macSha256)}.`);
-  if (macRevision !== null) lines.push(`Policy revision: ${clean(macRevision)}`);
-  const a = h.approvals;
-  if (a && "ignored" in a) {
-    lines.push(...approvedJobLines(a, undefined, pinNotes));
-  } else if (a) {
-    // An agent before 0.5.0, which still approves unpinned entries by name.
-    lines.push(`Approved jobs: ${a.pinned} pinned, ${a.unpinned} unpinned.`);
-    if (a.unpinned > 0) {
-      lines.push(
-        `${a.unpinned} unpinned approvals skip the description screen on this older agent and approve nothing from 0.5.0; ediabas_describe prints the pinned entry for each.`,
-      );
-    }
-  }
-  if (agentV !== null && macPolicyVersion !== null && agentV !== macPolicyVersion) {
-    lines.push(
-      `WARNING: the agent's job policy (version ${agentV}) differs from this Mac's (version ${macPolicyVersion}). Each side refuses what its own copy refuses. ${updateHint(side)}`,
-    );
-  }
-  if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
-    lines.push(
-      `WARNING: the agent's policy file (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's (${macSha256.slice(0, 12)}), so every ediabas_* tool refuses with [policy_mismatch]. ${updateHint(side)}`,
-    );
-  }
-  return lines;
-}
-
 /**
- * `Approved jobs: N pinned, M ignored.`, each entry, and what an ignored entry means (VM agent and engine alike).
- * With `limits` (native), at most `entries` entries are shown, each cut to `entry` characters, then "... and N more".
+ * `Approved jobs: N pinned, M ignored.`, each entry, and what an ignored entry means.
+ * With `limits`, at most `entries` entries are shown, each cut to `entry` characters, then "... and N more".
  */
 function approvedJobLines(
   a: { pinned: number; ignored: number; entries?: string[] | undefined },
@@ -99,182 +44,11 @@ function approvedJobLines(
   return lines;
 }
 
-/**
- * The agent's telegram rule and check (an agent before them reports neither: nothing is said).
- * The Mac does not enforce the rule, so a different file is a warning, not a refusal.
- */
-function telegramLines(h: Health, macSha256: string | null, side: OlderSide): string[] {
-  const lines: string[] = [];
-  const check = h.telegramCheck ?? null;
-  const iface = h.ediabas.interface;
-  if (iface !== undefined) {
-    lines.push(`EDIABAS interface: ${iface === null ? "from EDIABAS.INI (apiInit)" : `${clean(iface)} (apiInitExt)`}${h.ediabas.requireGate ? "; only a GATE: interface is allowed" : ""}.`);
-    const gated = iface !== null && iface.startsWith("GATE:");
-    if (h.ediabas.requireGate && !gated) {
-      lines.push("WARNING: requireGate is set but the interface is not a GATE: one, so every EDIABAS tool is refused. The user sets ediabasInterface in the agent config.");
-    }
-    if (!gated) {
-      lines.push(
-        "WARNING: EDIABAS is opened without the telegram gate (ediabasInterface is not a GATE: interface). Nothing stops a telegram before it is sent; do not read a car like this.",
-      );
-    } else {
-      if (h.ediabas.requireGate !== true) {
-        lines.push("WARNING: requireGate is off, so the agent does not insist on an enforcing telegram gate.");
-      }
-      lines.push(...gateLines(h));
-    }
-  }
-  if (h.telegramsVersion === undefined && check === null) return lines;
-
-  const v = h.telegramsVersion ?? null;
-  const agentSha = h.telegramsSha256 ? clean(h.telegramsSha256) : null;
-  const mode = check ? clean(check.mode) : "not reported";
-  lines.push(
-    `Telegram rule: agent ${v === null ? "did not load one" : `version ${v}`}${agentSha ? ` (sha256 ${agentSha.slice(0, 12)})` : ""}; check: ${mode}.`,
-  );
-  if (check?.mode === "off") {
-    lines.push("WARNING: the agent's telegram check is off (telegramCheck in the agent config): nothing checks the bytes EDIABAS sends.");
-  } else if (check?.mode === "report") {
-    lines.push("WARNING: the telegram check is in report mode: what it finds is logged in the VM, and requests carry on.");
-  }
-  const latch = check?.latch ?? null;
-  if (latch) {
-    const what = [latch.function, latch.frame ? `telegram ${latch.frame}` : null, latch.concept ? `concept ${latch.concept}` : null, `reason ${latch.reason}`]
-      .filter((x): x is string => x !== null)
-      .map((x) => clean(x))
-      .join(", ");
-    lines.push(
-      `TELEGRAM CHECK LATCHED at ${clean(latch.at)} [${clean(latch.code)}] (${what}): ${truncate(clean(latch.message), 400)} ` +
-        `Every EDIABAS tool is refused until the user restarts the agent (${RESTART_HINT}). Tell the user what was refused; never retry or look for another way.`,
-    );
-  }
-  if (agentSha !== null && macSha256 !== null && agentSha.toLowerCase() !== macSha256) {
-    lines.push(
-      `WARNING: the agent's telegram rule (sha256 ${agentSha.slice(0, 12)}) is not the same file as this Mac's policy/telegrams.json (${macSha256.slice(0, 12)}). The agent enforces its own copy. ${updateHint(side)}`,
-    );
-  }
-  return lines;
-}
-
-/**
- * XGate.ini's mode and what the loaded gate last reported (an agent before `gate` reports none:
- * nothing is said). Anything short of an enforcing gate with the agent's own list is a warning.
- */
-function gateLines(h: Health): string[] {
-  const g = h.ediabas.gate ?? null;
-  if (g === null) return [];
-  const lines: string[] = [];
-  const ini = clean(g.iniMode);
-  if (g.loadedMode === null && g.loadedRule === null && g.loadedList === null) {
-    lines.push(`Telegram gate: XGate.ini Mode=${ini}; not loaded since the agent started.`);
-  } else {
-    const rule = g.loadedRule === null ? "unknown" : `v${g.loadedRule}`;
-    lines.push(`Telegram gate: XGate.ini Mode=${ini}; last loaded: mode=${clean(g.loadedMode)}, rule ${rule}, list ${clean(g.loadedList)}.`);
-  }
-  if (g.iniMode !== "enforce") {
-    lines.push(
-      `WARNING: XGate.ini says Mode=${ini}: the telegram gate forwards every telegram. The user sets Mode=enforce in XGate.ini beside api32.dll before any read from a car.`,
-    );
-  }
-  if (g.loadedMode !== null || g.loadedRule !== null || g.loadedList !== null) {
-    const agentList = h.telegramsSha256 ? clean(h.telegramsSha256).slice(0, 12) : null;
-    const otherList = agentList !== null && (g.loadedList ?? "").toLowerCase() !== agentList.toLowerCase();
-    if (g.loadedMode !== "enforce" || otherList) {
-      lines.push(
-        `WARNING: the loaded XGate32.dll reports mode=${clean(g.loadedMode)}, list ${clean(g.loadedList)}; the agent's telegram rule is ${agentList ?? "unknown"}. The user installs the XGate32.dll built from this release.`,
-      );
-    }
-  }
-  return lines;
-}
-
-/** The remote shells running in the VM (an agent before the field reports none: nothing is said). */
-function remoteShellLines(h: Health): string[] {
-  const shells = h.remoteShells;
-  if (shells === undefined) return [];
-  if (shells === null) {
-    return ["WARNING: the agent could not check for a remote shell in the VM (sshd). The user looks at agent.log in the VM."];
-  }
-  if (shells.length === 0) return [];
-  // OpenSSH 9.8+ runs each session as sshd-session, which can outlive Stop-Service sshd.
-  const close = shells.includes("sshd-session")
-    ? " and closes any open session (an sshd-session that stays listed: log that session out, or restart Windows in the VM)"
-    : "";
-  return [
-    `WARNING: ${shells.map((s) => clean(s)).join(", ")} is running in the VM: a shell into the VM goes around every check of the bridge. Before a session at the car the user stops it (Stop-Service sshd)${close}.`,
-  ];
-}
-
 export interface MacServerInfo {
   version: string;
   startedAt: Date;
   /** The version in the server files on disk now; null when unreadable. Differs from `version` when Claude was not restarted after an update. */
   diskVersion?: string | null;
-}
-
-export function formatHealth(
-  h: Health,
-  macPolicyVersion: number | null = null,
-  mac?: MacServerInfo,
-  macPolicySha256: string | null = null,
-  macTelegramsSha256: string | null = null,
-  macPolicyRevision: string | null = null,
-  pinNotes: Record<string, string> = {},
-): string {
-  const lines: string[] = [];
-  if (mac) lines.push(`Mac server ${mac.version}, started ${localTime(mac.startedAt)}`);
-  const since = h.startedAt ? ` (since ${clean(h.startedAt)})` : "";
-  lines.push(`Agent: ediabas-bridge-agent ${clean(h.version)}, up ${formatDuration(h.uptimeSeconds)}${since}`);
-  // A Mac server left running from before an update (Claude not restarted), or an agent not updated.
-  const side = olderSide({
-    macVersion: mac?.version ?? "",
-    agentVersion: clean(h.version),
-    macPolicyVersion,
-    agentPolicyVersion: h.policyVersion ?? null,
-  });
-  if (mac && clean(h.version) !== mac.version) {
-    lines.push(`WARNING: the Mac server (${mac.version}) and the agent (${clean(h.version)}) are different versions. ${updateHint(side)}`);
-  }
-  if (mac) lines.push(...diskVersionLines(mac));
-  lines.push(
-    `Windows: ${clean(h.os.description)} (OS ${clean(h.os.osArchitecture)}, agent process ${clean(h.os.processArchitecture)})`,
-  );
-  if (h.sessionId === 0) {
-    lines.push(
-      "Windows session 0 — NOT an interactive session; screenshots will not work. Log in to Windows so the agent runs on the desktop.",
-    );
-  } else {
-    lines.push(`Windows session ${h.sessionId} (interactive)`);
-  }
-  lines.push(`User: ${clean(h.user)}; elevated: ${h.elevated ? "yes" : "no"}`);
-  const bind = h.bindAddress ? `${clean(h.bindAddress)}${h.port !== null ? `:${h.port}` : ""}` : "unknown";
-  lines.push(`Listening on: ${bind}${h.gateway ? ` (gateway ${clean(h.gateway)})` : ""}`);
-  if (h.conflictingProcesses.length === 0) {
-    lines.push("BMW tools running: none.");
-  } else {
-    const list = h.conflictingProcesses.map((p) => `${clean(p.name)} (pid ${p.pid})`).join(", ");
-    lines.push(`BMW tools running: ${list} — the diagnostic cable is unavailable to the bridge while they run.`);
-  }
-  const dll = h.ediabas.dllPath ? clean(h.ediabas.dllPath) : "unknown path";
-  lines.push(h.ediabas.dllFound ? `EDIABAS DLL: found at ${dll}` : `EDIABAS DLL: NOT found (looked for ${dll})`);
-  // Absent on agents without idle release: say nothing rather than guess.
-  if (h.ediabas.stuck === true) {
-    lines.push(
-      "EDIABAS: STUCK: a job did not stop after apiBreak, so the agent no longer touches EDIABAS and every EDIABAS call fails. " +
-        "The user needs to restart Windows in the VM (a job stuck in the cable driver may not end with the agent's task).",
-    );
-  } else if (h.ediabas.heldOpen === true) {
-    lines.push("EDIABAS: held open after a failed apiEnd; the interface stays in use until the agent restarts (restart Windows or the scheduled task).");
-  } else if (h.ediabas.loaded === true) {
-    lines.push("EDIABAS: loaded now, so the next EDIABAS call starts straight away.");
-  } else if (h.ediabas.loaded === false) {
-    lines.push("EDIABAS: not loaded (released after idle); the next EDIABAS call loads it and takes about 10 s longer. That is normal, not a fault.");
-  }
-  lines.push(`Last cable use (bridge agent only; BMW tools are not counted): ${h.lastCableUseAt ? clean(h.lastCableUseAt) : "never (since the agent started)"}`);
-  lines.push(...policyLines(h, macPolicyVersion, macPolicySha256, macPolicyRevision, side, pinNotes));
-  lines.push(...telegramLines(h, macTelegramsSha256, side));
-  lines.push(...remoteShellLines(h));
-  return lines.join("\n");
 }
 
 /** Each engine field printed before the gate and latch warnings is cut to this, so they always fit. */
@@ -449,43 +223,9 @@ function diskVersionLines(mac: MacServerInfo): string[] {
   return [`WARNING: this Mac server is running ${mac.version}, but the server files on disk are ${mac.diskVersion}: quit Claude completely (Cmd+Q) and open it again.`];
 }
 
-const TITLE_MAX = 60;
-const PROCESS_MAX = 24;
-
-export function formatWindows(list: WindowList): string {
-  const ws = list.windows;
-  if (ws.length === 0) {
-    return "No visible windows with a title. (Is anyone logged in to Windows?)";
-  }
-  const header = ["Title", "Process", "PID", "Size", "Minimised"];
-  const rows = ws.map((w) => [
-    truncate(clean(w.title, "(untitled)"), TITLE_MAX),
-    truncate(clean(w.processName, "?"), PROCESS_MAX),
-    String(w.pid),
-    `${Math.round(w.bounds.width)}x${Math.round(w.bounds.height)}`,
-    w.minimized ? "yes" : "no",
-  ]);
-  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)));
-  const fmt = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join(" | ").trimEnd();
-  const n = ws.length;
-  return [
-    `${n} window${n === 1 ? "" : "s"} (front-most first):`,
-    fmt(header),
-    widths.map((w) => "-".repeat(w)).join("-+-"),
-    ...rows.map(fmt),
-  ].join("\n");
-}
-
 // ---------------------------------------------------------------------------
-// Screenshots and logs
+// Logs
 // ---------------------------------------------------------------------------
-
-export function formatCaptureCaption(c: Capture): string {
-  const title = c.title === null ? null : truncate(clean(c.title, ""), TITLE_MAX);
-  const what = title === null || title.toLowerCase() === "desktop" ? "Desktop" : `Window "${title}"${c.handle ? ` (${truncate(clean(c.handle), 20)})` : ""}`;
-  const size = c.width !== null && c.height !== null ? `${c.width}x${c.height}` : "size unknown";
-  return `${what}, ${size}, captured with ${c.method ? truncate(clean(c.method), 20) : "an unknown method"}.`;
-}
 
 function bytes(n: number): string {
   if (n < 1024) return `${n} B`;

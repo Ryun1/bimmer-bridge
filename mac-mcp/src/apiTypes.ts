@@ -1,10 +1,9 @@
-// The response shapes every backend shares (docs/api.md): the VM agent (agentClient.ts) and the
-// native engine (nativeClient.ts) answer the ediabas_* requests in these. Unknown extra properties
-// are ignored so a backend can add fields without breaking this server.
+// The response shapes of the ediabas_* requests (docs/api.md), as the native engine (nativeClient.ts)
+// answers them. Unknown extra properties are ignored so the engine can add fields without breaking this server.
 import { z } from "zod";
 
 // `details` may be absent (older agent) or null.
-export const ErrorInfoSchema = z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() });
+const ErrorInfoSchema = z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() });
 /**
  * An error as the agent or the engine sent it. `text` never comes from the wire (the schema drops
  * it): this server sets it when it has already described the error for the backend that answered,

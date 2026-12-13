@@ -61,13 +61,13 @@ export interface LogRead {
   text: string;
 }
 
-/** The largest range one read returns (bridge_logs_read and vm_logs_read). */
+/** The largest range one read returns (bridge_logs_read). */
 export const BRIDGE_LOG_MAX = 65_536;
-/** The tail read when no range is given (bridge_logs_read and vm_logs_read). */
+/** The tail read when no range is given (bridge_logs_read). */
 export const BRIDGE_LOG_TAIL = 16_384;
 export const VIN_NOTE = "NOTE: this file holds what the car answered, byte for byte, the VIN among it. Keep it in this conversation.";
 
-/** An ISO 8601 date or time, as `since` takes it (vm_logs_list's schema uses the same). */
+/** An ISO 8601 date or time, as bridge_logs_list's `since` takes it. */
 export const ISO_8601 = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
 const LIST_DEFAULT = 50;
@@ -75,7 +75,7 @@ const LIST_MAX = 200;
 const PATTERN_MAX = 200;
 const PATH_MAX = 1024;
 
-/** Either the end of the file or a range, as vm_logs_read and bridge_logs_read take it. */
+/** Either the end of the file or a range, as bridge_logs_read takes it. */
 export type LogRange = { tailBytes: number; offset?: undefined; length?: undefined } | { offset: number; length: number; tailBytes?: undefined };
 
 /**

@@ -16,12 +16,12 @@
 #                 15 more characters of the VIN alphabet (no I, O or Q), at least one a digit, all upper
 #                 or all lower case (mixed case is base64, as in package-lock.json's hashes), tried at
 #                 every start; or the same in hex-encoded bytes, with or without spaces, commas, dashes
-#                 or 0x. As dev/scrub-fixtures.ts, it may touch other letters: a field's text can run into it
+#                 or 0x. As the fixture scrubber did, it may touch other letters: a field's text can run into it
 #   owner-path    /Users/<name>, /home/<name> or C:\Users\<name> (one or two backslashes) outside
 #                 docs/history/, docs/superpowers/, docs/research/ and docs/native/, unless <name> is
 #                 one the tests use (TEST_USERS below)
 #   recording     a .json, .jsonl or .ndjson file under dev/ or mac-mcp/test/data/ with a key that names
-#                 a VIN, chassis or serial number (as dev/scrub-fixtures.ts's isIdentifierField) or an
+#                 a VIN, chassis or serial number (as the fixture scrubber's isIdentifierField did) or an
 #                 identification result (an ID_* key, as an IDENT job returns, but ID_SG_ADR: the
 #                 module's address); the hit names only the key's first part
 #   local-config  config.local.json, token.txt, .env, .env.<anything> or *.token
@@ -55,10 +55,7 @@ TEST_USERS="test test-home me o t suite synthuser user"
 IFS= read -r -d '' allow_list <<'ALLOW' || true
 # ALLOW-BEGIN
 bmw-file	vm-agent/EdiabasAgent/Ediabas/Api32.cs	the VM agent's C# wrapper for api32.dll, source not a BMW file; plan 11 task 6 removes it
-bmw-file	dev/coverage-vm/Api32Coverage.cs	corpus a through api32.dll, source not a BMW file; plan 11 task 5 removes dev/coverage-vm/
-vin	value:WBASYNTH0TEST1234	the scrubber's synthetic VIN, not a car's (dev/test/scrub.test.ts, which plan 11 task 5 removes; the publish plan; this list)
-recording	dev/fixtures/battery/20261123T195041136Z-0024-POST-ediabas_job-D_MOTOR-IDENT.json	the owner's DME IDENT (part numbers, dates; no VIN), recorded through the VM and scrubbed (fixtures-clean.test.ts); public since 2026-11-23; plan 11 task 5 removes dev/fixtures/; pending the owner's ruling
-recording	dev/fixtures/battery/20261123T195756313Z-0029-POST-ediabas_job-E60-IDENT_FUNKTIONAL.json	the owner's functional IDENT (part numbers, dates; SERIENNUMMER scrubbed), recorded through the VM (fixtures-clean.test.ts); public since 2026-11-23; plan 11 task 5 removes dev/fixtures/; pending the owner's ruling
+vin	value:WBASYNTH0TEST1234	the removed fixture scrubber's synthetic VIN, not a car's (dev/test/check-public-tree.test.ts; the publish plan; this list)
 # ALLOW-END
 ALLOW
 

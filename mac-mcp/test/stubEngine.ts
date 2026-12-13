@@ -12,7 +12,6 @@ import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import type { NativeHealth, SpawnFn } from "../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../src/policy.js";
-import { healthBody } from "./fixtures.js";
 
 export interface StubRequest {
   method: string;
@@ -74,8 +73,30 @@ export function agentErr(status: number, code: string, message: string, details?
   return { status, body: { error } };
 }
 
+/**
+ * The health answer the "GET /health" responder gives, in the agent's /health shape (docs/api.md),
+ * which the stub engine turns into the engine's: synthetic values only.
+ */
 export function phase2Health(o: Record<string, unknown> = {}): Record<string, unknown> {
-  return healthBody({ policyVersion: 8, capabilities: ["ediabas", "capture", "logs"], conflictingProcesses: [], ...o });
+  return {
+    agent: "ediabas-bridge-agent",
+    version: "0.1.0",
+    startedAt: "2026-11-21T15:04:05Z",
+    uptimeSeconds: 512,
+    os: { description: "Microsoft Windows 10.0.26100", osArchitecture: "Arm64", processArchitecture: "X86" },
+    user: "user",
+    elevated: false,
+    sessionId: 1,
+    bindAddress: "192.168.64.3",
+    port: 8765,
+    gateway: "192.168.64.1",
+    ediabas: { dllPath: "C:\\EDIABAS\\BIN\\api32.dll", dllFound: true },
+    lastCableUseAt: null,
+    policyVersion: 8,
+    capabilities: ["ediabas", "capture", "logs"],
+    conflictingProcesses: [],
+    ...o,
+  };
 }
 
 export function jobResult(ecu: string, job: string, sets: Record<string, unknown>[], o: Record<string, unknown> = {}): Record<string, unknown> {

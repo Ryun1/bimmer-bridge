@@ -275,8 +275,8 @@ export function kindLabel(kind: Comparison["kind"], labels: readonly [string, st
 
 /** One side of a run: its check before any job, and one job sent (a bridge error comes back as a response). */
 export interface RunSide {
-  /** On the native side an engine-lost code (ENGINE_LOST_CODES) stops the run. */
-  name: "vm" | "native";
+  /** The engine on this machine (the VM side was removed after 0.15.0); an engine-lost code (ENGINE_LOST_CODES) stops the run. */
+  name: "native";
   /** Throws if the side must not be sent a job; else the line to print. */
   check(): Promise<string>;
   send(job: JobSpec): Promise<Response>;
@@ -440,7 +440,7 @@ export async function runJobs(side: RunSide, jobs: JobSpec[], opts: RunOptions):
       log(`${jobs.length - done} jobs not sent. Do not run them again; tell Ryan what was refused (above). Written to ${out}`);
       return 3;
     }
-    if (side.name === "native" && failed !== null && ENGINE_LOST_CODES.has(failed.code)) {
+    if (failed !== null && ENGINE_LOST_CODES.has(failed.code)) {
       log(`STOPPED after job ${done} of ${jobs.length}: [${failed.code}] ${failed.message}`);
       log(`The engine was lost (no answer from the engine that was checked); nothing more was sent. ${jobs.length - done} jobs not sent. Do not run them again. Written to ${out}`);
       return 4;

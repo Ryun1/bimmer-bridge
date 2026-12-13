@@ -101,21 +101,13 @@ export const FINAL_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * These mean the request never reached the car (VM, agent or this Mac's side): the sweep stops,
- * not final, and the module stays to do.
+ * These mean the request never reached the car (the engine's or this Mac's side): the sweep
+ * stops, not final, and the module stays to do.
  */
 const NOT_SENT_CODES: ReadonlySet<string> = new Set([
-  "vm_not_running",
-  "agent_not_answering",
-  "unauthorized",
   "ediabas_busy",
   "policy_mismatch",
   "policy_unavailable",
-  "agent_outdated",
-  "local_network_blocked",
-  "forbidden",
-  "no_token",
-  "wrong_service",
   "config_error",
   // EDIABAS could not open the interface (IFH-0018): nothing went out on the cable.
   "cable_not_found",
@@ -146,7 +138,7 @@ function finalStop(e: BridgeError, req: Request, w: LoopWords): Stop {
 export function errorStop(e: BridgeError, req: Request, w: LoopWords = SWEEP_WORDS): Stop | null {
   if (FINAL_CODES.has(e.code)) return finalStop(e, req, w);
   if (NOT_SENT_CODES.has(e.code)) {
-    return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (vm_health, or bridge_health on native), then ${callAgain(w)}`, label: "stopped" };
+    return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (bridge_health), then ${callAgain(w)}`, label: "stopped" };
   }
   return null;
 }

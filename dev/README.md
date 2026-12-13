@@ -1,9 +1,9 @@
 # dev: tools for deploying and for testing without the car
 
-`serve.py` (the Mac-side deploy server), the replay agent, the recording server, the fixture
-scrubber and their tests. What each file is and how to run it:
+`serve.py` (the Mac-side deploy server), the native engine's desk tools (comparisons, the parity
+harness, MCP calls on a replay build) and their tests. What each file is and how to run it:
 [docs/development.md](../docs/development.md#the-dev-folder). The deploy server's contract:
-[docs/deploy.md](../docs/deploy.md). Recorded fixtures: [fixtures/README.md](fixtures/README.md).
+[docs/deploy.md](../docs/deploy.md).
 
 - `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the Mac
   server: `dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
@@ -14,34 +14,33 @@ scrubber and their tests. What each file is and how to run it:
   ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
   prints the build command.
 - `preflight-check.ts` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm`)
-  serves both backends, as the config's `backend` says: on native it asks the engine at
-  `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and opens no cable, and
-  its cache stamp is the engine's name and version, as the MCP server's is.
+  asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
+  opens no cable, and its cache stamp is the engine's name and version, as the MCP server's is. A
+  setting that asks for the VM backend (removed after 0.15.0) is refused as the server refuses it.
 
 ## Car comparison (`car-compare.ts`, M2)
 
-`run` sends a job list (`dev/m2/session-b.json`, `session-c.json`) through one side, each job
+`run` sends a job list (`dev/m2/session-b.json`, `session-c.json`) through `ediabasd`, each job
 alone and once, one JSON line per job (an empty list is an error: nothing is sent, exit 1). **It
 talks to the car**: only at the car, with Ryan's go for that session (M2 plan, tasks 8 and 9).
-Before the first job it checks the side: the VM agent answers and no BMW tool holds the cable, or
-`ediabasd`'s cable is `free`. An existing `--out` is never overwritten: before the side starts,
-nothing may be at `--out` (a dangling link included) and its folder must exist and be writable, as
-for `mcp-call.ts`. A job's line that still cannot be written (a full disk) is printed instead, with
-a line saying it is that job's only record, and the run stops after that job (exit 1; a refusal or a
-stop below keeps its own code). `compare` pairs two runs job by job (the same `ecu`, `job`, `args`
-and `results` at each index, else it stops with an error, exit 1: not the same job list): result
-sets per set by field name (type and value), system results and `durationMs` ignored, EdiabasLib's
-extra `GRUPPE`/`FAMILIE` ignored, `variant` and `jobStatus` compared, and a native
-`BIP-0007`/`BIP-0011` noted as the EDIABAS 7.7.3 emulation difference. It also counts IFH-0003 per
-side.
+Before the first job it checks the engine: its cable is `free`. The VM side (`--side vm`) was
+removed with the VM backend after 0.15.0 (release v0.15.0 has it); the VM runs it made still
+`compare`. An existing `--out` is never overwritten: before the side starts, nothing may be at
+`--out` (a dangling link included) and its folder must exist and be writable, as for `mcp-call.ts`.
+A job's line that still cannot be written (a full disk) is printed instead, with a line saying it is
+that job's only record, and the run stops after that job (exit 1; a refusal or a stop below keeps
+its own code). `compare` pairs two runs job by job (the same `ecu`, `job`, `args` and `results` at
+each index, else it stops with an error, exit 1: not the same job list): result sets per set by
+field name (type and value), system results and `durationMs` ignored, EdiabasLib's extra
+`GRUPPE`/`FAMILIE` ignored, `variant` and `jobStatus` compared, and a native `BIP-0007`/`BIP-0011`
+noted as the EDIABAS 7.7.3 emulation difference. It also counts IFH-0003 per side.
 
 ```sh
-node dev/car-compare.ts run --side vm --jobs dev/m2/session-c.json --out ~/m2/c-vm.jsonl
 node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl
 node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
 ```
 
-Needs `mac-mcp` built (`npm run build`) and, for native, `ediabasd`'s Release build. Outputs stay
+Needs `mac-mcp` built (`npm run build`) and `ediabasd`'s Release build. Outputs stay
 under `~/m2/`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
 
 Trip E's flags for `run` (the job loop is `runJobs` in `car-compare-lib.ts`, tested with a fake
@@ -103,12 +102,12 @@ exit 1.
 
 Exit codes: `run` 0 every job sent, 3 a refusal, 4 the engine lost or ended, or a failure the
 reference did not have, 1 any other error **including a usage error** (an unknown flag,
-`--engine`/`--rehearsal` with `--side vm`, `--must-pass` with `--expect`, `--must-pass`/`--expect`
-on the native side without `--engine`). On a Node without `import.meta.main` (before 24.2) the tool
-refuses to run, exit 1. Exit 1 is a stop either way, but read the lines: with no
-`STOPPED after job N` line (a usage error, `--out`, the job list, the reference, the side's start or
-its check) nothing was sent; after one (a send that threw, a line that could not be written) job N
-may have reached the car. `compare` 0 a pass, 1 not, **2 a usage error**.
+`--side vm`, `--must-pass` with `--expect`, `--must-pass`/`--expect` on the native side without
+`--engine`). On a Node without `import.meta.main` (before 24.2) the tool refuses to run, exit 1.
+Exit 1 is a stop either way, but read the lines: with no `STOPPED after job N` line (a usage error,
+`--out`, the job list, the reference, the side's start or its check) nothing was sent; after one (a
+send that threw, a line that could not be written) job N may have reached the car. `compare` 0 a
+pass, 1 not, **2 a usage error**.
 
 ## Gate screen (`gate-screen/`, M2)
 
@@ -423,35 +422,6 @@ $D run --project dev/coverage -- run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-e
 ediabasd/zig-out/dev/ediabasd-run run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-ecu/Ecu --interface replay \
   --strict-replay-dir ~/m3/e/derived --out ~/m3/e/zig-c.jsonl
 $D run --project dev/coverage -- compare ~/m3/e/net-c.jsonl ~/m3/e/zig-c.jsonl --labels net,zig --exact
-```
-
-## Describe comparison (`describe-diff.ts`)
-
-M1 acceptance: `describe` from `ediabasd` matches the VM agent's for every `.prg`. For each
-`.prg` (as `ediabasd ecus` lists them), it runs a list-mode describe with comments on both, and
-compares them with `describe-diff-lib.ts`: durations are ignored; `ecu`, `variant`, `jobCount`,
-job names in order, comments and verdicts are compared; when either side did not read a job's
-description (`not_checked`), only the name and the verdict's `allowed` and `rule` are. One
-JSON line per ECU goes to `--out` with its `kind` (`match`, `differ`, `verdict_only`, `vm_error`,
-`native_error`, `both_error`); a second run skips ECUs already there.
-
-**It runs EDIABAS in the VM** (and real EDIABAS runs each SGBD's INIT first), so it is a desk
-session: the cable unplugged from the car, Ryan's go-ahead. Build `engine/ediabasd-net` and
-`mac-mcp` (`npm ci && npm run build`) first: the tool loads the agent client from `mac-mcp/dist`.
-
-```sh
-node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out describe-diff.jsonl [--only NVE_65] [--limit 20]
-```
-
-**Sample mode** for jobs a list run could not check (the VM agent's 60 s budget ran out before
-their comments; issue #16): `--sample N --from FILE…` reads earlier `--out` files (a later
-file's row for an ECU replaces an earlier one's) and, for each `differ` row, sends single-job
-describes for N of the jobs whose comment only the VM lacked, spread over the SGBD. Each has its
-own budget. One line per job, with `kind` as above plus `not_checked` (the VM still did not read
-the description).
-
-```sh
-node dev/describe-diff.ts --ecu-path ~/ediabas-ecu/Ecu --out sample.jsonl --sample 3 --from full.jsonl --from recheck.jsonl
 ```
 
 ## Engine comparison (`engine-diff.ts`, M3)

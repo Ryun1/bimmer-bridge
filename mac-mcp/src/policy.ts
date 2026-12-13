@@ -39,9 +39,8 @@ export function loadDenyReasons(path: string = DEFAULT_DENY_REASONS_PATH, read: 
 }
 
 /**
- * policy/telegrams.json, the telegram rule the agent enforces on the bytes it sends. The Mac
- * never sees telegrams, so it does not parse the rule; it only compares the file's SHA-256 with
- * the one the agent reports, so vm_health can say when the two copies differ.
+ * policy/telegrams.json, the telegram rule the engine's frame gate is built from. The Mac compares
+ * the file's SHA-256 with the gate's list before every ediabas_* tool, and bridge_health shows both.
  */
 export const DEFAULT_TELEGRAMS_PATH = fileURLToPath(new URL("../../policy/telegrams.json", import.meta.url));
 
@@ -93,7 +92,7 @@ const ByteArgs = z.record(
 
 const PolicySchema = z.strictObject({
   version: z.number().int().min(1).max(INT32_MAX),
-  /** What the last changes to the file were (1 to 300 characters); vm_health prints it. */
+  /** What the last changes to the file were (1 to 300 characters); bridge_health prints it. */
   revision: z.string().min(1).max(300).optional(),
   namePattern: z.string().min(1),
   maxArgLength: z.number().int().nonnegative().max(INT32_MAX),

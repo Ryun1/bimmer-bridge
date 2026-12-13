@@ -14,19 +14,13 @@ import type { PolicyGuard, Verdict } from "./policy.js";
 const JOBS_MAX = 25;
 /** At most this many matching results print per job. */
 const RESULTS_MAX = 6;
-/** Said when the reader has no `detail`, so arguments and results were not searched; by backend. */
-const NOT_SEARCHED = {
-  vm: "results not searched: the agent in the VM is older than 0.12.0 (run the Update line)",
-  native: "results not searched: this ediabasd's describeFile has no detail (run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q))",
-} as const;
-/** Where the SGBD file was read, in the per-ECU line; by backend. */
-const READ_FROM = {
-  vm: "read from the SGBD file in the VM; nothing sent to the car",
-  native: "read from the SGBD file; nothing sent to the car",
-} as const;
+/** Said when the engine's reader has no `detail`, so arguments and results were not searched. */
+const NOT_SEARCHED = "results not searched: this ediabasd's describeFile has no detail (run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q))";
+/** Where the SGBD file was read, in the per-ECU line. */
+const READ_FROM = "read from the SGBD file; nothing sent to the car";
 
 export interface FindJobsDeps {
-  client: Pick<EdiabasBackend, "describeFileJobs" | "kind">;
+  client: Pick<EdiabasBackend, "describeFileJobs">;
   policy: Pick<PolicyGuard, "checkShape" | "evaluate">;
 }
 
@@ -139,9 +133,9 @@ export async function findJobs(deps: FindJobsDeps, ecus: string[], terms: string
     const dropped = matched - hits.length;
     out.push(
       `${cleanName(r.list.ecu)}: ${matched} of ${r.list.jobs.length} jobs match ${up.map((t) => cleanText(t, 40)).join(", ")}` +
-        `${allowedOnly ? ` (${dropped} refused hidden)` : ""} (${READ_FROM[deps.client.kind]}).`,
+        `${allowedOnly ? ` (${dropped} refused hidden)` : ""} (${READ_FROM}).`,
     );
-    if (!r.detail) out.push(`  ${NOT_SEARCHED[deps.client.kind]}`);
+    if (!r.detail) out.push(`  ${NOT_SEARCHED}`);
     for (const h of hits.slice(0, JOBS_MAX)) out.push(...jobLines(h, r.detail));
     if (hits.length > JOBS_MAX) out.push(`  … ${hits.length - JOBS_MAX} more; add a term or narrow ecus`);
     if (hits.length) out.push(`  ediabas_describe ${cleanName(ecu)} job=<JOB> shows what a job sends.`);
