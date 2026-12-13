@@ -615,7 +615,11 @@ function cutOffText(d: DescribeList): string | null {
     case "tool_started":
       return `(${what}: a BMW tool started in the VM during the request.)`;
     case "ediabas_stuck":
-      return `(${what}: an EDIABAS job did not stop; the agent needs a restart.)`;
+      // The .NET reference engine sends it, then exits 3; nativeClient.ts latches the bridge on that exit.
+      return (
+        `(${what}: an EDIABAS job did not stop, so the engine stopped after this answer and this Mac latches the bridge: every job is refused until the user clears the latch. ` +
+        "Do not retry; run bridge_health, which says how it is cleared, and tell the user.)"
+      );
     default:
       return `(${what}: ${cleanText(reason, 40)}.)`;
   }

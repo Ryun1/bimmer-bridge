@@ -9,6 +9,7 @@ import {
   formatDescribeFileJob,
   formatDescribeFileList,
   formatDescribeJob,
+  formatDescribeList,
   formatEcus,
   formatFileTable,
   formatFaultReport,
@@ -845,5 +846,14 @@ describe("listDetailNote (N14)", () => {
     const detailItem = { ok: true, result: { ecu: "KGM_60", job: "IS_LESEN_DETAIL", variant: "KGM_60", jobStatus: "OKAY", sets: [detail] } } as never;
     const text = formatFaultReport([{ ecu: "KGM_60", faults, infoDetails: [{ code: 37965, outcome: detailItem }], info: faults }], true);
     expect(text).toContain("the module sent status 00 in the list and 21 in the detail");
+  });
+});
+
+describe("a describe cut off because an EDIABAS job did not stop (M5)", () => {
+  it("says the engine stopped and this Mac latches the bridge, not to retry, and to run bridge_health", () => {
+    const d = { ecu: "NVE_65", variant: "NVE_65", jobCount: 1, jobs: [{ name: "STATUS_X", comment: null, verdict: { allowed: true, rule: "allow.global", review: "not_checked" } }], commentsCutOff: "ediabas_stuck" };
+    expect(formatDescribeList(d, undefined, () => ({ allowed: true, rule: "allow.global", review: "not_checked" }) as never).split("\n")[1]).toBe(
+      "(1 job not screened: an EDIABAS job did not stop, so the engine stopped after this answer and this Mac latches the bridge: every job is refused until the user clears the latch. Do not retry; run bridge_health, which says how it is cleared, and tell the user.)",
+    );
   });
 });
