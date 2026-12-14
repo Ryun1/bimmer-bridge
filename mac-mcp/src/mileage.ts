@@ -22,7 +22,7 @@ export function offsetFor(offsets: OdometerOffsets, ...names: (string | undefine
 export function mileageText(km: number, ecu: string | undefined, offsets: OdometerOffsets): string {
   const o = offsetFor(offsets, ecu);
   if (!o) return formatKm(km);
-  return `dash ${formatKm(km - o.km)}; module ${miles(km)} (offset ${group(o.km)} km from config.local.json)`;
+  return `dash ${formatKm(km - o.km)}; module ${miles(km)} (offset ${group(o.km)} km from the settings file)`;
 }
 
 /** All-ones raw km values (16, 19, 20 and 24 bits): a blank stamp, not a mileage. */
@@ -39,7 +39,7 @@ export function isNoStamp(km: number): boolean {
 export function stampText(km: number, ecu: string | undefined, offsets: OdometerOffsets, dashKm?: number): string {
   if (isNoStamp(km)) return `no stamp (raw ${km} = all ones)`;
   const o = offsetFor(offsets, ecu);
-  if (o?.km === 0) return `${formatKm(km)}; dash scale (config.local.json)`;
+  if (o?.km === 0) return `${formatKm(km)}; dash scale (the settings file)`;
   if (o) return mileageText(km, ecu, offsets);
   if (dashKm !== undefined && km > dashKm) return `${formatKm(km)} (above the dash's current ${miles(dashKm).replace(/ mi$/, "")} mi: not on the dash scale)`;
   return formatKm(km);

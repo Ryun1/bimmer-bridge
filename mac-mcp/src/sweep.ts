@@ -41,6 +41,8 @@ export interface SweepDeps {
   stopBelowVolts: number;
   /** The MCP client's cancel of this call (CarLoopDeps.signal); default none. */
   signal?: AbortSignal | undefined;
+  /** How messages name the settings file (Config.settingsName); default config.local.json. */
+  settingsName?: string | undefined;
 }
 
 export interface SweepOptions {

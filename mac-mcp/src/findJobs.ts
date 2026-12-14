@@ -57,8 +57,8 @@ function verdictText(mac: Verdict, agent: AgentVerdict): { text: string; refused
   const a = agentState(agent);
   const refused = !mac.allowed || !agent.allowed;
   if (!mac.allowed) return { text: m, refused };
-  // Mac allowed: say the agent's word when it is more than "allowed".
-  return { text: a === "allowed" ? m : `${m}; agent: ${a}`, refused };
+  // Mac allowed: say the engine's word when it is more than "allowed".
+  return { text: a === "allowed" ? m : `${m}; engine: ${a}`, refused };
 }
 
 function score(job: Job, terms: string[]): Hit["score"] {

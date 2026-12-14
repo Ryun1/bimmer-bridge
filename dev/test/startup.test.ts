@@ -115,7 +115,7 @@ describe("the first start of an installed bridge (task 10): no settings file and
         `[bimmer-bridge] settings: no file at ${bridge}, so every setting has its default. To change one, create that file as one JSON object (config.local.example.json lists the keys).`,
       );
       expect(r.stderr).toContain(
-        `[bimmer-bridge] engine config: no file at ${join(home, ".config", "bimmer-bridge", "config.json")}: the engine cannot start until it exists. Create it with at least "ecuPath", the folder of the SGBD files.`,
+        `[bimmer-bridge] engine config: no file at ${join(home, ".config", "bimmer-bridge", "config.json")}: the engine cannot start until it exists. Create it with at least "ecuPath", the folder of the SGBD files, and "stateDir", an absolute folder for its latch and audit log (every car tool refuses without it).`,
       );
       expect(r.left).toEqual([]);
     } finally {

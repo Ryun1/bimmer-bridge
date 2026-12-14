@@ -90,7 +90,7 @@ function obj(el: unknown, where: string, keys: string[]): Record<string, unknown
   if (typeof el !== "object" || el === null || Array.isArray(el)) throw new RuleFormatError(`${where} must be an object`);
   const o = el as Record<string, unknown>;
   for (const k of Object.keys(o)) {
-    if (!keys.includes(k)) throw new RuleFormatError(`${where} has an unknown key '${k}'; this agent does not understand it`);
+    if (!keys.includes(k)) throw new RuleFormatError(`${where} has an unknown key '${k}'; this bridge does not understand it`);
   }
   for (const k of keys) {
     if (!Object.hasOwn(o, k)) throw new RuleFormatError(`${where} is missing '${k}'`);
@@ -210,7 +210,7 @@ export class TelegramRule {
       throw new RuleFormatError("version must be a positive integer");
     }
     if (v !== SUPPORTED_VERSION) {
-      throw new RuleFormatError(`version ${v} is not supported; this agent implements version ${SUPPORTED_VERSION}`);
+      throw new RuleFormatError(`version ${v} is not supported; this bridge implements version ${SUPPORTED_VERSION}`);
     }
     const rule = new TelegramRule(null, v);
     const hex = (b: number): string => b.toString(16).toUpperCase().padStart(2, "0");

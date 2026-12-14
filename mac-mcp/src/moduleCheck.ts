@@ -16,6 +16,8 @@ export interface CheckInput {
   optionChecks?: readonly OptionCheck[];
   /** The copied fa.trc's order (vehicleOrder.file), compared with an order read from the car, or why it gave none; default none. */
   copiedOrder?: VehicleOrder | string | null | undefined;
+  /** How messages name the settings file (Config.settingsName); default config.local.json. */
+  settingsName?: string | undefined;
 }
 
 /**
@@ -81,7 +83,7 @@ export function moduleCheck(i: CheckInput): string {
   const configured = i.cfg && (i.cfg.always.length > 0 || Object.keys(i.cfg.byOption).length > 0);
   if (!configured) {
     return [
-      'expectedModules in config.local.json is empty: fill "always" and "byOption" first.',
+      `expectedModules in ${i.settingsName ?? "config.local.json"} is empty: fill "always" and "byOption" first.`,
       ...section("Answering", answeringOnly),
       ...optionLines(i.fa, i.optionChecks),
     ].join("\n");
@@ -114,7 +116,7 @@ export function moduleCheck(i: CheckInput): string {
   const unmapped = optionCodes.filter((o) => !cfg.byOption[o]);
 
   return [
-    orderLine(i.fa, mapped),
+    orderLine(i.fa, mapped, i.settingsName),
     ...copyDiffers(i.fa, i.copiedOrder),
     ...section("Expected and answering", answering),
     ...section("Expected but silent", silent),

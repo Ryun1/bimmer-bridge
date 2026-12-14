@@ -19,11 +19,11 @@ describe("mileageText", () => {
   });
 
   it("offset: dash first, module second", () => {
-    expect(mileageText(204627, "n62_tue", OFFSETS)).toBe("dash 122,353 mi (196,909 km); module 127,149 mi (offset 7,718 km from config.local.json)");
+    expect(mileageText(204627, "n62_tue", OFFSETS)).toBe("dash 122,353 mi (196,909 km); module 127,149 mi (offset 7,718 km from the settings file)");
   });
 
   it("negative offset", () => {
-    expect(mileageText(99500, "EWS", { EWS: { km: -500 } })).toBe("dash 62,137 mi (100,000 km); module 61,826 mi (offset -500 km from config.local.json)");
+    expect(mileageText(99500, "EWS", { EWS: { km: -500 } })).toBe("dash 62,137 mi (100,000 km); module 61,826 mi (offset -500 km from the settings file)");
   });
 });
 
@@ -76,7 +76,7 @@ describe("stampText", () => {
   });
 
   it("declared dash scale (offset km 0)", () => {
-    expect(stampText(150000, "TELE60_2", { TELE60_2: { km: 0 } })).toBe(`${formatKm(150000)}; dash scale (config.local.json)`);
+    expect(stampText(150000, "TELE60_2", { TELE60_2: { km: 0 } })).toBe(`${formatKm(150000)}; dash scale (the settings file)`);
   });
 
   it("above the dash, no entry: labelled", () => {

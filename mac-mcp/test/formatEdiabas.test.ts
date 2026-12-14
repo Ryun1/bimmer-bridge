@@ -663,7 +663,7 @@ describe("whole-car jobs", () => {
 describe("silentText", () => {
   const silent = [{ ecu: "PGS_65_2", reason: "fuse F36 pulled" }];
   const err = (code: number, text: string) => ({ code: "ediabas_error", message: "x", details: { errorCode: code, errorText: text } });
-  const line = "not answering, as expected: fuse F36 pulled (expectedSilent in config.local.json)";
+  const line = "not answering, as expected: fuse F36 pulled (expectedSilent in the settings file)";
 
   it("PGS_65_2 IFH-0009 prints as expected-silent", () => {
     expect(silentText("pgs_65_2", err(19, "IFH-0009: NO RESPONSE FROM CONTROLUNIT"), silent)).toBe(line);
@@ -704,7 +704,7 @@ describe("module odometer offsets", () => {
     );
 
   it("prints the dash scale first, then the module's, under the variant's offset", () => {
-    expect(report("N62_TUE", { N62_TUE: { km: 7718 } })).toContain("logged at (module odometer, 8 km steps): dash 122,353 mi (196,909 km); module 127,149 mi (offset 7,718 km from config.local.json)");
+    expect(report("N62_TUE", { N62_TUE: { km: 7718 } })).toContain("logged at (module odometer, 8 km steps): dash 122,353 mi (196,909 km); module 127,149 mi (offset 7,718 km from the settings file)");
   });
 
   it("falls back to the requested ECU's offset, and prints as before with none", () => {

@@ -1992,7 +1992,7 @@ describe("createAppServer", () => {
       const r = await quiet.call("ediabas_job", { ecu: "PGS_65_2", job: "FS_LESEN" });
       expect(quiet.methods(quiet.log())).toEqual(["health", "describeFile", "job"]);
       expect(r.isError).toBeFalsy();
-      expect(r.text.startsWith("not answering, as expected: fuse F36 pulled (expectedSilent in config.local.json)")).toBe(true);
+      expect(r.text.startsWith("not answering, as expected: fuse F36 pulled (expectedSilent in the settings file)")).toBe(true);
     } finally {
       quiet.close();
     }

@@ -154,13 +154,13 @@ export function orderWhere(r: FoundOrder): string {
   }
 }
 
-/** One line saying where the expectation comes from; `mapped` is how many options map to modules. */
-export function orderLine(r: FaRead, mapped: number): string {
+/** One line saying where the expectation comes from; `mapped` is how many options map to modules; `settingsName` names the settings file. */
+export function orderLine(r: FaRead, mapped: number, settingsName = "config.local.json"): string {
   if ("missing" in r) {
     // Without vehicleOrder.ecu there is no car read to suggest.
     const steps = [
       ...(r.ecu !== undefined ? [`read it from the car: ediabas_job ${cleanText(r.ecu, 64)} ${ORDER_JOB} with the ignition on`] : []),
-      "set vehicleOrder.file in config.local.json to a copy of fa.trc.",
+      `set vehicleOrder.file in ${settingsName} to a copy of fa.trc.`,
     ].join(", or ");
     return `No vehicle order (${r.missing}): only "always" modules are expected. ${steps.charAt(0).toUpperCase()}${steps.slice(1)}`;
   }

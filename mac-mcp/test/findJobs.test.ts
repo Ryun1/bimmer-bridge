@@ -83,7 +83,7 @@ describe("findJobs", () => {
     const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], true);
     expect(text).not.toContain("STEUERN_FBD_B");
     expect(text).toContain("STATUS_FBD_A  [1 term]  allowed (rule allow.prefix:STATUS_)");
-    expect(text).toContain("STATUS_FBD_C  [1 term]  allowed (rule allow.prefix:STATUS_); agent: needs review");
+    expect(text).toContain("STATUS_FBD_C  [1 term]  allowed (rule allow.prefix:STATUS_); engine: needs review");
   });
 
   it("caps at 25 per ECU with the more line", async () => {
