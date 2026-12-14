@@ -3,8 +3,8 @@
 // temp folder: a launcher that dies, and a stand-in MCP server (a few lines of node) that lacks a
 // tool or answers bridge_health without the engine's lines. The real staged server is checked by
 // release.sh and CI's "Release build" jobs, never built by a test.
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,8 +59,11 @@ function launcher(body: string) {
   chmodSync(path, 0o755);
 }
 
-/** A stand-in MCP server that answers with `tools` and a bridge_health of `healthText`. */
-function fakeServer(tools: string[], healthText: string) {
+/**
+ * A stand-in MCP server that answers with `tools` and a bridge_health of `healthText`. `o.stderr` is
+ * written to its stderr first; `o.isError` marks the health answer an error; `o.silent` answers nothing.
+ */
+function fakeServer(tools: string[], healthText: string, o: { stderr?: string; isError?: boolean; silent?: boolean } = {}) {
   const server = join(prefix, "fake-server.mjs");
   writeFileSync(
     server,
@@ -68,12 +71,14 @@ function fakeServer(tools: string[], healthText: string) {
 const tools = ${JSON.stringify(tools)};
 const health = ${JSON.stringify(healthText)};
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
-createInterface({ input: process.stdin }).on("line", (line) => {
+process.stderr.write(${JSON.stringify(o.stderr ?? "")});
+if (${JSON.stringify(o.silent ?? false)}) setInterval(() => {}, 1000);
+else createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
   if (m.id === undefined) return;
   if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake", version: "1" } } });
   else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: tools.map((name) => ({ name, inputSchema: { type: "object" } })) } });
-  else if (m.method === "tools/call" && m.params.name === "bridge_health") send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: health }] } });
+  else if (m.method === "tools/call" && m.params.name === "bridge_health") send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: health }], ...(${JSON.stringify(o.isError ?? false)} ? { isError: true } : {}) } });
   else send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "called " + m.params?.name } });
 });
 `,
@@ -81,8 +86,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   launcher(`exec node "${server}"`);
 }
 
-function check() {
-  const r = spawnSync(process.execPath, [script, prefix], { encoding: "utf8", timeout: 60_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CHECK_STAGED_TIMEOUT_MS: "20000" } });
+function check(limitMs = "20000") {
+  const r = spawnSync(process.execPath, [script, prefix], { encoding: "utf8", timeout: 60_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CHECK_STAGED_TIMEOUT_MS: limitMs } });
   return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
 }
 
@@ -119,6 +124,75 @@ describe("dev/check-staged-server.mjs, on fake prefixes", () => {
     const r = check();
     expect(r.status).toBe(1);
     expect(r.out).toContain(said);
+  });
+
+  it.each([
+    ["a version with more after it", GOOD_HEALTH.replace("ediabasd-zig 9.8.7,", "ediabasd-zig 9.8.7-dirty,")],
+    ["a version with a fourth part", GOOD_HEALTH.replace("ediabasd-zig 9.8.7,", "ediabasd-zig 9.8.7.1,")],
+    ["the version on a line that is not the engine's", GOOD_HEALTH.replace("Engine: ediabasd-zig 9.8.7,", "Engine: ediabasd-zig 1.0.0,").concat("\nNote: ediabasd-zig 9.8.7 was expected")],
+  ])("fails on %s", (_what, text) => {
+    fakeServer(ALL_TOOLS, text);
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("version 9.8.7");
+  });
+
+  it("fails when bridge_health answers with an error", () => {
+    fakeServer(ALL_TOOLS, GOOD_HEALTH, { isError: true });
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("bridge_health answered with an error");
+  });
+
+  it.each([
+    ["a policy file it could not read", "[bimmer-bridge] /x/policy/deny-reasons.json could not be read (ENOENT); refusals carry no reasons\n"],
+    ["its own warning", "[bimmer-bridge] warning: job policy not loaded\n"],
+  ])("fails when the server's stderr has %s", (_what, stderr) => {
+    fakeServer(ALL_TOOLS, GOOD_HEALTH, { stderr });
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(`the server's stderr says: ${stderr.trim()}`);
+  });
+
+  it("passes when only Node itself warns on stderr", () => {
+    fakeServer(ALL_TOOLS, GOOD_HEALTH, { stderr: "(node:4242) ExperimentalWarning: something is experimental\n(Use `node --trace-warnings ...` to show where the warning was created)\n" });
+    const r = check();
+    expect(r.status, r.out).toBe(0);
+  });
+
+  it("fails at its time limit when the server never answers, and removes its scratch folder", () => {
+    fakeServer(ALL_TOOLS, GOOD_HEALTH, { silent: true });
+    const tmp = mkdtempSync(join(tmpdir(), "check-staged-tmp-"));
+    try {
+      const r = spawnSync(process.execPath, [script, prefix], { encoding: "utf8", timeout: 60_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CHECK_STAGED_TIMEOUT_MS: "1500", TMPDIR: tmp } });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("no answer within 1.5 s");
+      expect(readdirSync(tmp)).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["SIGTERM", "SIGINT"] as const)("on %s it stops the server, removes its scratch folder and exits non-zero", async (signal) => {
+    fakeServer(ALL_TOOLS, GOOD_HEALTH, { silent: true });
+    const tmp = mkdtempSync(join(tmpdir(), "check-staged-tmp-"));
+    try {
+      const child = spawn(process.execPath, [script, prefix], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", CHECK_STAGED_TIMEOUT_MS: "30000", TMPDIR: tmp }, stdio: ["ignore", "pipe", "pipe"] });
+      let err = "";
+      child.stderr.on("data", (d) => (err += d));
+      // Wait until its scratch folder exists (the server is starting), then signal it.
+      for (let i = 0; i < 200 && readdirSync(tmp).length === 0; i++) await new Promise((r) => setTimeout(r, 25));
+      expect(readdirSync(tmp).length).toBe(1);
+      await new Promise((r) => setTimeout(r, 200));
+      child.kill(signal);
+      const code = await new Promise<number | null>((r) => child.on("exit", (c) => r(c)));
+      expect(code, err).not.toBe(0);
+      expect(code).not.toBeNull();
+      expect(err).toContain(signal);
+      expect(readdirSync(tmp)).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("is a usage error without a prefix, and fails on a folder that is not a staged tree", () => {

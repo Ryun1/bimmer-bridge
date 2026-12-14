@@ -329,18 +329,19 @@ rest of this section is rewritten with the docs (plan 11, task 12).
    tool must be there) and `bridge_health` only, never an `ediabas_*` tool, and requires the
    engine `ediabasd-zig` at this `VERSION`, its frame gate and job policy matching the staged
    `policy/` files, no `WARNING` line and no file the server could not read;
-7. writes the source archive `release/bimmer-bridge-VERSION.tar.gz` (`git archive` of `HEAD`,
-   under the folder `bimmer-bridge-VERSION/`) and its SHA-256 in a `.sha256` file beside it: the
-   SHA-256 is what the Homebrew formula needs. A run that is not a release (`--no-reference`, a
+7. writes the source archive `release/bimmer-bridge-VERSION.tar.gz` with
+   `dev/make-source-archive.sh` (`git archive` of `HEAD`, under the folder
+   `bimmer-bridge-VERSION/`; the release workflow makes the release's own archive with the same
+   script) and its SHA-256 in a `.sha256` file beside it. A run that is not a release (`--no-reference`, a
    tree that is not clean) names both `bimmer-bridge-VERSION-not-a-release.tar.gz`. The root `.gitattributes` marks `export-ignore`
    what a release does not hold: `vm-watch/`, `vm-agent/`, `vm-setup/`, `dev/serve.py`,
    `dev/test_serve.py`, and every `*.cs`, `*.csproj`, `*.sln`, `Directory.Build.props` and
-   `global.json` (the submodule's files are never in a `git archive`). `release.sh` lists the
-   archive and stops if it holds a `.cs`, `.csproj`, `.sln` or `.ps1`, a path that starts `vm-`,
+   `global.json` (the submodule's files are never in a `git archive`). The script lists the
+   archive and removes it and stops if it holds a `.cs`, `.csproj`, `.sln` or `.ps1`, a path that starts `vm-`,
    `serve.py`, `test_serve.py`, `global.json`, `Directory.Build.props`, an assembly, a BMW file or
-   the submodule's files. The archive still builds with no .NET and no submodule: CI's "Release
-   build" jobs build it, stage it, and run the staged engine's `health` and
-   `dev/check-staged-server.mjs` on every push;
+   the submodule's files, or a path outside `bimmer-bridge-VERSION/`. The archive still builds
+   with no .NET and no submodule: CI's "Release build" jobs make a tarball from it with
+   `dev/make-tarball.sh` on every push (below);
 8. prints the suites' counts, the archive with its SHA-256 and what it leaves out, the staged
    tree with its size and the engine's health, each `.skill` file with its SHA-256, and "Nothing
    was pushed, tagged or deployed". `release/` is git-ignored.
@@ -351,18 +352,19 @@ side's own: `vm-agent/build.sh`, `dev/serve.py` and CI's "VM watch" job.
 
 ### The installed layout
 
-`dev/stage-install.sh --prefix DIR [--absolute]` copies an already built tree into `DIR` (a new or
-empty folder) and builds nothing; the release tarball and the Homebrew formula use the same layout:
+`dev/stage-install.sh --prefix DIR [--absolute] [--node PATH]` copies an already built tree into
+`DIR` (a new or empty folder) and builds nothing; the release tarball and the Homebrew formula use
+the same layout:
 
 ```
 <prefix>/bin/ediabasd                   the Zig engine, ReleaseSafe
 <prefix>/bin/kline                      the cable CLI (probe)
-<prefix>/bin/bimmer-bridge-mcp          launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG when unset, then execs node
+<prefix>/bin/bimmer-bridge-mcp          launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG when unset, then execs node (or --node)
 <prefix>/libexec/bimmer-bridge/VERSION
 <prefix>/libexec/bimmer-bridge/policy/  policy.json, deny-reasons.json, telegrams.json
 <prefix>/libexec/bimmer-bridge/mac-mcp/ dist/, package.json, node_modules/ (runtime packages only)
 <prefix>/share/bimmer-bridge/           config.local.example.json, skills/*.skill
-<prefix>/share/doc/bimmer-bridge/       LICENSE, NOTICE.md (when the tree has it), README.md
+<prefix>/share/doc/bimmer-bridge/       LICENSE, NOTICE.md, README.md
 ```
 
 `libexec/bimmer-bridge/` keeps the checkout's shape, so the server finds `policy/` and its
@@ -372,14 +374,20 @@ absolute path), else under `~/.config/bimmer-bridge/`, the folder the engine's o
 in: outside the prefix, so an upgrade never replaces the owner's settings. A value already set wins.
 Without `--absolute` the launcher finds the prefix from its own path through any symlinks, so the
 tree can be unpacked anywhere; with `--absolute` the prefix is written in (Homebrew's symlinked
-`bin/`). With no `node` on `PATH` the launcher says so in one line and exits 127.
+`bin/`). With no `node` on `PATH` the launcher says so in one line and exits 127. With
+`--node PATH` (an absolute path to an executable file, checked when staging) the launcher runs that
+node instead and needs none on `PATH`: the formula gives it Homebrew's `node`, since Claude starts
+the launcher with a `PATH` that usually lacks Homebrew's `bin/`; if that node is gone when the
+launcher runs, it names it and exits 127.
 
-The script refuses a `mac-mcp/dist` that holds a `.js` with no `.ts` under `mac-mcp/src` (a stale
-build), and stops if the staged tree holds a .NET assembly, a BMW file, a golden file, recording
+The script refuses a `mac-mcp/dist` that holds a file that is not what `tsc` makes of a `.ts` under
+`mac-mcp/src` (a `.js`, `.js.map`, `.d.ts` or `.d.ts.map` of a removed source, or any other file: a
+stale build), stops if a folder cannot be listed whole, and stops if the staged tree holds a .NET assembly, a BMW file, a golden file, recording
 or fixture, anything of `third_party/`, a build cache or the watch side, an owner file or a dev
 package (case-insensitive; inside `node_modules/` only the name `fixtures` is allowed, since
 runtime packages carry their own tests). `dev/stage-install.sh --check-only DIR` runs that check
-alone on a staged tree; it is the one definition, which CI and the tests use.
+alone on a staged tree, and `--check-list` on a listing read from stdin (a tarball's `tar -tzf`);
+it is the one definition, which CI, the release workflow and the tests use.
 
 The server reads `EDIABAS_LOCAL_CONFIG` only as an absolute path (anything else is a `config_error`
 naming it, and no settings file is read). On a first start with no `bridge.json` it uses the
@@ -390,10 +398,71 @@ Messages about a setting name the settings file in use (`bridge.json`'s path) ra
 `Engine pin: not pinned (<prefix>/bin/ediabasd is not the checkout's build)`, since only the
 checkout's `ediabasd/zig-out/bin/ediabasd` is held to `engine-pin.json`.
 
-To publish: tag `vX.Y.Z` on the commit `release.sh` built and push the tag, then create a GitHub
-release from it with the archive, its `.sha256` and each `skills/dist/*.skill` attached, and notes
-from the README's [Status](../README.md#status) section. The `.sha256` checks that the download is
-intact, not who made it.
+### The release workflow, the tarballs and the Homebrew formula
+
+A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`, and only a pushed `v*` tag
+does. It reads the repository only, but in its last job, and makes a **draft** release; it never
+publishes one, and if a release of that tag already exists (a draft included) its last job fails
+and changes nothing. Every job first runs `dev/check-release-tag.sh "$GITHUB_REF"`, which fails
+unless the ref is `refs/tags/v` + `VERSION`. The jobs:
+1. the source archive (`dev/make-source-archive.sh`) and the `.skill` files;
+2. on `ubuntu-latest` and `ubuntu-24.04-arm`, from that very archive, the tarballs
+   `bimmer-bridge-VERSION-linux-x86_64.tar.gz` and `…-linux-aarch64.tar.gz` with
+   `dev/make-tarball.sh --source ARCHIVE --out DIR`: it unpacks the archive in a temp folder, builds
+   `kline/` and `ediabasd/` in ReleaseSafe (the tests run first, their skipped counts held to the
+   `kline-archive` and `ediabasd-archive` pins), the MCP server and the skill files, stages them
+   with the archive's `dev/stage-install.sh` under `bimmer-bridge-VERSION-OS-ARCH/`, packs it,
+   holds its `tar -tzf` listing to `--check-list`, unpacks it in another folder and checks that
+   tree: every path of the layout, `--check-only`, the engine's `health` (`ediabasd-zig`, this
+   version, its gate matching) and `dev/check-staged-server.mjs`. A tarball that fails is removed;
+3. `SHA256SUMS` over every file (`dev/write-sha256sums.sh`), then
+   `gh release create TAG --draft --verify-tag` with the archive, both tarballs, each `.skill` file
+   and `SHA256SUMS`. Only this job has `contents: write`, through the workflow's own
+   `GITHUB_TOKEN`.
+
+CI's "Release build" jobs run `dev/make-source-archive.sh`, `dev/make-tarball.sh` (on Linux
+x86_64, and on macOS, whose tarball is not released) and `dev/write-sha256sums.sh` on every push,
+so the lines of the release workflow that only a tag runs are the tag check's call, the artifacts
+moved between its jobs and `gh release create`. The aarch64 tarball is built on a tag only: no CI
+job runs on `ubuntu-24.04-arm`. A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
+path and runs the `node` on `PATH`.
+
+**The Homebrew formula** is `Formula/bimmer-bridge.rb` in this repository, which is its tap
+(`brew tap Ryun1/bimmer-bridge https://github.com/Ryun1/bimmer-bridge`). It builds from the release's
+source archive, never GitHub's own tag tarball (whose bytes are not the archive's), with
+`license "GPL-3.0-only"`, `depends_on "node"` and Zig 0.16.0 as a resource for each platform, its
+tarball URL and SHA-256 from <https://ziglang.org/download/index.json>, not Homebrew's `zig`, which
+moves on. Its `install` checks that Zig is 0.16.0, builds `kline/` and `ediabasd/` with
+`zig build -Doptimize=ReleaseSafe` (tests first; the archive has no submodule, so the tests that
+read upstream's test SGBDs skip), runs `npm ci` and `npm run build` in `mac-mcp/` and
+`skills/install.sh --no-link`, then `dev/stage-install.sh --prefix #{prefix} --absolute --node
+<Homebrew's node>`. Its `test` runs `ediabasd health` on a config that names no device (engine
+`ediabasd-zig`, the formula's version) and sends the launcher MCP's `initialize` with no `node` on
+`PATH`. Its caveats give what a user must do: the engine's `config.json` with their own `ecuPath`
+and a `stateDir`, the cable's switch on K-line, and the `claude mcp add` line for
+`#{opt_bin}/bimmer-bridge-mcp`; the bridge's own `bridge.json` is optional.
+
+A formula cannot hold the hash of the tag that holds it, so on `main` its `url` names the release
+asset `…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz` and its `sha256` is set only after
+that release is published. Until the first release made by the workflow, `sha256` is 64 zeros:
+`brew install` stops at the download (no such asset) or at the checksum, before anything is built
+or installed. CI's "Homebrew formula" job proves the formula on every push without a release:
+`dev/formula-for-archive.mjs` writes a copy whose `url` is the commit's source archive
+(`file://`) and whose `sha256` is its SHA-256 into a scratch tap, then `brew install
+--build-from-source` and `brew test` run on it, and the installed tree is held to `--check-only`
+and `dev/check-staged-server.mjs`.
+
+What stays the owner's:
+1. bump `VERSION` (and `mac-mcp`'s two files), run `./release.sh`, and push the tag `vX.Y.Z` on that
+   commit;
+2. read the draft the workflow made, write its notes from the README's
+   [Status](../README.md#status) section, and publish it;
+3. the follow-up commit on `main` that sets the formula's `url` to that release's
+   `bimmer-bridge-X.Y.Z.tar.gz` and its `sha256` to that file's line in the release's
+   `SHA256SUMS` (not `release.sh`'s local archive, which another git version may pack into other
+   bytes).
+
+`SHA256SUMS` checks that a download is intact, not who made it.
 
 To run one part by hand:
 
@@ -402,6 +471,8 @@ To run one part by hand:
 (cd mac-mcp && npm run test:dev)
 dev/stage-install.sh --prefix /tmp/bb-stage   # after the builds
 node dev/check-staged-server.mjs /tmp/bb-stage
+dev/make-source-archive.sh --out /tmp/bb-dist
+dev/make-tarball.sh --source /tmp/bb-dist/bimmer-bridge-$(cat VERSION).tar.gz --out /tmp/bb-dist
 ```
 
 `serve.py` also prints a **Discovery** line: it runs `vm-setup/discover.ps1`, which only reads,
