@@ -196,8 +196,10 @@ need Node 24+ (they run through type stripping).
 The engine from a checkout. (The heading keeps the name the MCP server's messages use; the bridge
 has one backend.) The MCP server started from a checkout runs the Zig `ediabasd` it builds
 (`ediabasd/zig-out/bin/ediabasd`). To use it from Claude, with the cable on this machine (on a Mac
-that also runs the VM, unticked in UTM's USB menu once nothing in the VM is flashing or coding with
-it: an interrupted flash can leave a module unusable):
+that also runs the VM, first make sure nothing in the VM is flashing or coding with the cable
+(WinKFP, NCS Expert): if something is, or you are not sure, leave the cable and the VM alone until
+it has finished, as an interrupted flash can leave a module unusable; then untick it in UTM's USB
+menu):
 
 1. Build it: `dev/update-mac.sh` (it builds `kline/`, then `ediabasd/`, each with
    `zig build -Doptimize=ReleaseSafe`, then the Mac server, and pins the engine it built; it
@@ -437,7 +439,8 @@ the runner's platform from ziglang.org and checks its SHA-256 before unpacking i
 fails the job before anything is built). `dev/zig-pin.json` is the one place Zig 0.16.0's URLs
 and SHA-256 values are pinned: `dev/linux-suite.sh` and `dev/make-tarball.sh` read it, and a dev
 test holds the formula's resources to it. Elsewhere in CI, `mlugg/setup-zig` is pinned to a full
-commit SHA (the test refuses a tag for any action outside `actions/*`). The jobs:
+commit SHA (the test refuses a tag for any action outside `actions/*`, in the workflows and in
+any composite action under `.github/actions/`). The jobs:
 1. the source archive (`dev/make-source-archive.sh`) and the `.skill` files, one per skill
    (`dev/make-skill-files.sh --out DIR`, which copies each skill's file by name from
    `skills/dist/`, never a stale one), each with a `.sha256` beside it
@@ -456,8 +459,8 @@ commit SHA (the test refuses a tag for any action outside `actions/*`). The jobs
    aarch64 leg's skipped tests are held to the `kline-archive` and `ediabasd-archive` Linux pins,
    which were measured on x86_64: unproven until a tag runs it;
 3. `dev/check-release-assets.sh DIR`, which checks every download against its `.sha256` and the
-   exact set of names (the archive, both tarballs, one `.skill` per skill; a missing or extra file
-   is named) and then removes the `.sha256` files; `SHA256SUMS` over every file
+   exact set of names (the archive, both tarballs, one `.skill` per skill; a missing, extra or
+   empty (0 bytes) file is named) and then removes the `.sha256` files; `SHA256SUMS` over every file
    (`dev/write-sha256sums.sh DIR`); then
    `gh release create TAG --draft --verify-tag` with the archive, both tarballs, each `.skill` file
    and `SHA256SUMS`. Only this job has `contents: write`, through the workflow's own
@@ -490,8 +493,9 @@ do the same) and `npm run build` in `mac-mcp/` and
 <Homebrew's node>`. Its `test` runs `ediabasd health` on a config that names no device (engine
 `ediabasd-zig`, the formula's version) and sends the launcher MCP's `initialize` with no `node` on
 `PATH`. Its caveats give what a user must do: the engine's `config.json` with their own `ecuPath`
-and a `stateDir`, the cable's switch on K-line, and the `claude mcp add` line for
-`#{opt_bin}/bimmer-bridge-mcp`; the bridge's own `bridge.json` is optional.
+and a `stateDir`, the cable's switch on K-line, the `claude mcp add` line for
+`#{opt_bin}/bimmer-bridge-mcp`, and the `unzip` lines that put the skills into Claude Code (as
+[install.md](install.md#the-skills) gives them); the bridge's own `bridge.json` is optional.
 
 A formula cannot hold the hash of the tag that holds it, so on `main` its `url` names the release
 asset `…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz` and its `sha256` is set only after

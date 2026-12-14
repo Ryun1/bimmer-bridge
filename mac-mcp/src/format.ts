@@ -6,6 +6,7 @@ import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
 import { localTime } from "./formatCommon.js";
 import { gateMatches, type NativeHealth } from "./nativeClient.js";
 import { refusedCause } from "./macLatch.js";
+import { FLASH_CHECK } from "./errors.js";
 
 /** Strip control characters from text that came from the engine or a file. */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -77,8 +78,8 @@ function cableLine(c: NativeHealth["cable"]): string {
       return `cable: locked (${port ?? "port unknown"}): another session on this Mac holds it (another ediabasd or a kline command). It must be closed before a read.`;
     case "absent":
       return (
-        `cable: absent${port ? ` (${port})` : ""}: the K+DCAN cable is not on this Mac. If the Windows VM has it, untick it in UTM's USB menu ` +
-        "so the Mac gets it back; otherwise plug it in. Every read fails with [cable_not_found] until then."
+        `cable: absent${port ? ` (${port})` : ""}: the K+DCAN cable is not on this Mac. ${FLASH_CHECK} ` +
+        "Only then, if the VM has it, untick it in UTM's USB menu so the Mac gets it back; if not, plug it in. Every read fails with [cable_not_found] until then."
       );
     case "several":
       return "cable: several FTDI cables are plugged in; set port in ediabasd's config to the one to use.";
@@ -99,7 +100,7 @@ function frameGateLines(gate: NativeHealth["gate"], macTelegramsSha256: string |
   ];
   if (!gateMatches(gate, macTelegramsSha256)) {
     lines.push(
-      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd).",
+      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh).",
     );
   }
   return lines;
@@ -138,7 +139,9 @@ function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string
 
 /** The engine could not list the cable's holders: a job's own check refuses with [cable_in_use] then too, so a warning as a holder is. */
 const HOLDERS_UNKNOWN_WARNING =
-  "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. Quit any other program that may hold the cable (if the Windows VM has it, untick it in UTM's USB menu), then run bridge_health again; if this stays, restart Claude.";
+  "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. " +
+  `${FLASH_CHECK} Only then, if the VM has it, untick it in UTM's USB menu, and quit any other program on this Mac that may hold the cable. ` +
+  "Then run bridge_health again; if this stays, restart Claude.";
 
 /** One warning per other program holding the cable, at most HOLDERS_SHOWN, then how many more. */
 function holderLines(holders: { pid: number; name: string }[]): string[] {
@@ -172,7 +175,7 @@ export function formatBridgeHealth(
   const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
   const engine = field(h.engine);
   const lines = [
-    `Mac server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
+    `MCP server ${mac.version}, started ${localTime(mac.startedAt)}; backend: native`,
     ...diskVersionLines(mac),
     `Engine: ${engine} ${field(h.version)}, libkline ${field(h.kline)}`,
     ...(engine === DEFAULT_ENGINE
@@ -194,18 +197,18 @@ export function formatBridgeHealth(
   const macText = macPolicyVersion === null ? "could not be loaded, so every EDIABAS tool refuses" : `version ${macPolicyVersion}${sha(macPolicySha256)}`;
   if (engine === DEFAULT_ENGINE && h.version.trim() !== mac.version) {
     lines.push(
-      `WARNING: the engine is ${field(h.version)} but this Mac server is ${mac.version}: run dev/update-mac.sh, then quit Claude completely (Cmd+Q) and open it again.`,
+      `WARNING: the engine is ${field(h.version)} but this Mac server is ${mac.version}: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then quit Claude completely (Cmd+Q) and open it again.`,
     );
   }
   lines.push(`Job policy: engine ${engineV === null ? "does not report one" : `version ${engineV}`}${sha(engineSha)}; Mac ${macText}.`);
   if (macPolicyRevision !== null) lines.push(`Policy revision: ${clean(macPolicyRevision)}`);
   if (engineSha === null) {
     lines.push(
-      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then restart Claude.",
     );
   } else if (macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
     lines.push(
-      `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), or restart Claude.`,
+      `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or restart Claude.`,
     );
   }
   if (checks) lines.push(...sendCheckLines(h, checks));
@@ -244,7 +247,7 @@ function sendCheckLines(h: NativeHealth, c: SendChecks): string[] {
   }
   if (h.sentLog !== 1) {
     out.push(
-      "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+      "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then restart Claude.",
     );
   } else if (c.telegramRuleError === null) out.push("Second check: on (engine sent log v1).");
   const mode = c.preflightMode === "warn" ? "warn (a job it says would latch is still sent, with a warning first)" : "enforce";

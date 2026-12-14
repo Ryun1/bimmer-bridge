@@ -246,9 +246,11 @@ terminal, and they do not pass all of them.
     break for 25 ms. A break on the K-line is the start of a wake-up pattern, so `probe` is for a
     desk with the cable unplugged from the car: [install.md](install.md#the-cable) and the
     command's own usage say so, and nothing in the program checks it.
-  - `kline loopback <device> --bench` opens the port and writes `0x55` (`U`), 100 times by
-    default (`--count N`), at 115200 8N1. It refuses to run without `--bench`, which is for a bench
-    12 V supply on OBD pin 16 and never a car; nothing in the program can tell a bench from a car.
+  - `kline loopback <device> --bench` opens the port, sets 115200 8N1 and the FTDI latency timer
+    (`--latency 1|16`, default 1 ms, which lasts until the cable is replugged), purges the port's
+    buffers, and writes `0x55` (`U`), 100 times by default (`--count N`). It refuses to run
+    without `--bench`, which is for a bench 12 V supply on OBD pin 16 and never a car; nothing in
+    the program can tell a bench from a car.
 - **`ediabasd` run from a terminal** (`ediabasd job`, `ediabasd serve`, `ediabasd/src/cli.zig`)
   goes through `Front.handle`, so it gets every layer of the engine and libkline: the job policy,
   the description screen, the latch, the gate's identity, the holder check and the frame gate. It
@@ -480,9 +482,9 @@ Steps:
 
 1. Run `ediabas_describe` on the job (with `job`). Under the description it prints
    `Description hash: <hash>`, and for a job that needs review the exact line to paste:
-   `To approve this job as it is described now, the user adds "ECU:JOB@<hash>" to reviewedJobs in ediabasd's config on this Mac (bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.`
-   The engine's config is the file `bridge_health` and [install.md](install.md#the-engines-config)
-   name: `$XDG_CONFIG_HOME/bimmer-bridge/config.json` when `XDG_CONFIG_HOME` is set, else
+   `To approve this job as it is described now, the user adds "ECU:JOB@<hash>" to reviewedJobs in ediabasd's config on this Mac (bridge_health shows the Ecu folder; the config is {config}). No restart needed.`
+   `{config}` is the engine's config, the file the server starts it with, as
+   [install.md](install.md#the-engines-config) names it: `$XDG_CONFIG_HOME/bimmer-bridge/config.json` when `XDG_CONFIG_HOME` is an absolute path, else
    `~/.config/bimmer-bridge/config.json`, or the file `ediabasdConfig` names.
 2. Open that file in an editor. Any program the owner's user runs can edit it too, so the Mac
    shows the approvals in `bridge_health` and flags a change (below).

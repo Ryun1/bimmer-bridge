@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { JobResult } from "./apiTypes.js";
 import { runModules, type LoopWords } from "./carLoop.js";
 import { cleanText } from "./errors.js";
@@ -179,16 +179,17 @@ function columnText(fields: Record<string, string>, i: number): string {
 }
 
 /**
- * The census as a table (module → the SGBD's ID_* fields; labels from config.local.json beside
- * them, never compared), a line of who answered, then the changes since `prev`.
+ * The census as a table (module → the SGBD's ID_* fields; labels from the settings file beside
+ * them, never compared: the rows name the settings file, and a path `settingsName` is given once
+ * under the table), a line of who answered, then the changes since `prev`.
  */
-export function formatCensus(cur: CensusRecord, prev: CensusRecord | null, labels: Record<string, string>): string {
+export function formatCensus(cur: CensusRecord, prev: CensusRecord | null, labels: Record<string, string>, settingsName = "config.local.json"): string {
   const out: string[] = [];
   out.push(`| Module | ${COLUMNS.map((c) => c.head).join(" | ")} | other |`);
   out.push(`|${" --- |".repeat(COLUMNS.length + 2)}`);
   const label = (ecu: string) => {
     const l = labels[up(ecu)];
-    return l === undefined ? [] : [`label ${cell(l)} (config.local.json)`];
+    return l === undefined ? [] : [`label ${cell(l)} (${cell(basename(settingsName))})`];
   };
   for (const [ecu, e] of Object.entries(cur)) {
     const notes: string[] = [];
@@ -203,6 +204,9 @@ export function formatCensus(cur: CensusRecord, prev: CensusRecord | null, label
     }
     notes.push(...label(ecu));
     out.push(`| ${[cell(ecu), ...cols, notes.join("; ")].join(" | ")} |`);
+  }
+  if (settingsName !== basename(settingsName) && Object.keys(cur).some((ecu) => labels[up(ecu)] !== undefined)) {
+    out.push("", `Labels from ${cleanText(settingsName, 300)}.`);
   }
 
   const all = Object.keys(cur);

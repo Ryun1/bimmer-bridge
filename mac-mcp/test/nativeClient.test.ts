@@ -289,7 +289,7 @@ describe("NativeClient", () => {
     const e = await rejection(c.health());
     expect(e.message).toBe(
       "The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78. Nothing reached the car. " +
-        "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh; run bridge_health. Do not retry in a loop.",
+        "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of dev/reference-engine.sh runs the .NET reference engine; run bridge_health. Do not retry in a loop.",
     );
   });
 
@@ -300,7 +300,7 @@ describe("NativeClient", () => {
     expect(e.code).toBe("engine_unavailable");
     expect(e.message).toBe(
       `The native engine (ediabasd at /fake/ediabasd) is not available: ediabasd exited with code 78 (its last line on stderr: ${said} [2J). Nothing reached the car. ` +
-        "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh; run bridge_health. Do not retry in a loop.",
+        "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of dev/reference-engine.sh runs the .NET reference engine; run bridge_health. Do not retry in a loop.",
     );
   });
 
@@ -326,7 +326,7 @@ describe("NativeClient", () => {
     const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
     expect(e.code).toBe("engine_unavailable");
     expect(e.message).toContain(join(dir, "no-such-ediabasd"));
-    expect(e.message).toMatch(/Run dev\/update-mac\.sh \(it builds ediabasd\).*dev\/reference-engine\.sh/);
+    expect(e.message).toMatch(/Rebuild or reinstall the bridge .*\(from a source checkout: dev\/update-mac\.sh\).*dev\/reference-engine\.sh/);
   });
 
   it("a binary verifyBinary refuses is engine_unavailable with its message, and nothing is spawned", async () => {

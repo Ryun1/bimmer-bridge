@@ -19,7 +19,7 @@ How the pieces fit: [architecture.md](architecture.md). What it refuses and why:
 - **A Mac** (tested on Apple Silicon, at the car), or Linux (below: it has never been on a cable).
 - Claude Code or the Claude desktop app.
 
-**On Linux.** The suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker
+**On Linux.** The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker
 container at the desk (`dev/linux-suite.sh`, [m3-results](native/m3-results.md)); the aarch64
 tarball leg has never run (it runs only on a tag). No Linux machine
 has ever been on a cable. The cable needs a udev rule so that your user can open it without root:
@@ -82,9 +82,11 @@ that a download is intact, not who made it.
 
 ### From source
 
-This is the way to install today. You need git, Node 24 (as CI uses) and Zig 0.16.0 exactly
+This is the way to install today. You need git, Node 24 (as CI uses), Zig 0.16.0 exactly
 (`zig version`; a newer Homebrew `zig` is refused by the scripts below, and
-[ziglang.org](https://ziglang.org/download/) keeps 0.16.0).
+[ziglang.org](https://ziglang.org/download/) keeps 0.16.0), and `zip` and `unzip` (the skills
+step packs the `.skill` files with `zip`, and [the skills](#the-skills) are unpacked with
+`unzip`; a minimal Linux may lack both).
 
 ```sh
 git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
@@ -103,7 +105,8 @@ config does not exist yet ([next section](#the-engines-config)), so the engine's
 `unknown (health: …)` until it does; that is expected. It never edits a config. The tests
 that need the git submodule `third_party/ediabaslib` skip without it; nothing else needs it.
 
-`skills/install.sh --no-link` builds the two `.skill` files into `skills/dist/`. Last,
+`skills/install.sh --no-link` builds the two `.skill` files into `skills/dist/` (without them
+`dev/stage-install.sh` stages no skills and says so on stderr). Last,
 `dev/stage-install.sh` copies what was built into `<prefix>`, the same layout as a tarball: give
 it an absolute folder that does not exist yet, or an empty one (for example
 `"$HOME/.local/opt/bimmer-bridge"`). It builds nothing and prints `Staged <version> in <prefix>`.
@@ -238,7 +241,7 @@ Start a new Claude Code session (in Claude Code, `/mcp` shows whether `bimmer-br
 connected) or a new chat in the desktop app, with the cable plugged into this machine and not
 into the car. Ask "is the bridge up?". Claude should call `bridge_health` and report:
 
-- `Mac server <version>, started <time>; backend: native`;
+- `MCP server <version>, started <time>; backend: native`;
 - `Engine: ediabasd-zig <version>, libkline …`, the same version as the server's;
 - the `Engine pin:` line ([the engine pin](#the-engine-pin));
 - the Ecu folder; `cable: free (<port>, latency not applied yet (no session since the engine

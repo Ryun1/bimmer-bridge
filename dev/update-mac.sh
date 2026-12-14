@@ -2,15 +2,18 @@
 # Brings this Mac's bridge up to date in one step. In this order:
 #   1. pull (unless --no-pull);
 #   2. the native engine: kline/, then ediabasd/, each `zig build -Doptimize=ReleaseSafe`, which runs
-#      its tests first and installs nothing if one fails (skipped with --no-engine: a VM-only setup
-#      needs no Zig); then pins the ediabasd it built in engine-pin.json at the repo root (git-ignored:
-#      its real path, SHA-256 and commit), which the Mac server checks before each engine start;
+#      its tests first and installs nothing if one fails (skipped with --no-engine, which rebuilds
+#      only the Mac server beside the engine built before); then pins the ediabasd it built in
+#      engine-pin.json at the repo root (git-ignored: its real path, SHA-256 and commit), which the
+#      Mac server checks before each engine start;
 #   3. the Mac server: install, typecheck, test, build mac-mcp/dist (skipped with --engine-only);
 #   4. prints the version the engine's `health` reports beside the Mac server's (mac-mcp/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
 # Usage: dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]
-# Never edits any config; it prints what Claude Desktop must run.
+# Never edits any config; it prints how Claude Desktop runs the bridge from this checkout, and that a
+# staged install (docs/install.md: skills/install.sh --no-link, then dev/stage-install.sh) registers
+# its launcher instead.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,7 +47,7 @@ fi
 
 if [ "$engine" = 1 ]; then
   if ! command -v zig >/dev/null 2>&1; then
-    echo "update-mac.sh: zig not found. The native engine needs Zig $zig_wanted (brew install zig), or pass --no-engine for a VM-only setup." >&2
+    echo "update-mac.sh: zig not found. The engine needs Zig $zig_wanted exactly on PATH (https://ziglang.org/download/ keeps it), or pass --no-engine to rebuild only the Mac server." >&2
     exit 1
   fi
   zig_version="$(zig version)"
@@ -103,7 +106,9 @@ if [ "$server" = 1 ]; then
 
   echo
   echo "Built: $repo/mac-mcp/dist/index.js"
-  echo "Quit Claude (Cmd+Q) and open it again; Claude Desktop must start \`node $repo/mac-mcp/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge)."
+  echo "To run the bridge from this checkout, Claude Desktop starts \`node $repo/mac-mcp/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge; docs/development.md)."
+  echo "To stage an install instead (docs/install.md), run skills/install.sh --no-link, then dev/stage-install.sh, and register its launcher, <prefix>/bin/bimmer-bridge-mcp."
+  echo "Then quit Claude (Cmd+Q) and open it again."
 fi
 
 # The engine's own version (embedded from VERSION when it was built), from `health` on this Mac's

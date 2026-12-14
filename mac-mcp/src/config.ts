@@ -175,6 +175,8 @@ export interface Config {
   trendCodes: TrendCode[];
   /** Hand-kept labels (e.g. the part number on the sticker) by upper-cased ECU; ediabas_census prints them beside the ident, never compares them (config.local.json only). */
   moduleLabels: Record<string, string>;
+  /** How messages name the settings file: its path when EDIABAS_LOCAL_CONFIG named it (an installed bridge's bridge.json), else config.local.json. */
+  settingsName: string;
   /** Options ediabas_module_check answers from fa.trc, as the owner named them (config.local.json only). */
   optionChecks: OptionCheck[];
   /** Where the vehicle order comes from (config.local.json only); undefined when nothing is set. */
@@ -829,6 +831,7 @@ export function loadConfig(
       preflightExceptions: local.preflightExceptions ?? [],
       trendCodes: local.trendCodes ?? [],
       moduleLabels: local.moduleLabels ?? {},
+      settingsName,
       optionChecks: local.optionChecks ?? [],
       vehicleOrder:
         local.vehicleOrder === undefined

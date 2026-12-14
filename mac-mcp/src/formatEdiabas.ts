@@ -627,8 +627,11 @@ function paramLines(ps: DescribeJob["arguments"]): string[] {
   return ps.map((p) => `  ${cleanName(p.name)}${p.type ? ` (${cleanText(p.type, 30)})` : ""}${p.comment ? ` — ${cleanText(p.comment, 200)}` : ""}`);
 }
 
-/** The description hash, and for a job that needs review the reviewedJobs entry that pins it in ediabasd's config. */
-function hashLines(d: DescribeJob): string[] {
+/**
+ * The description hash, and for a job that needs review the reviewedJobs entry that pins it in
+ * ediabasd's config: `engineConfig`, the path the server starts the engine with (--config), when it has one.
+ */
+function hashLines(d: DescribeJob, engineConfig: string | undefined): string[] {
   const review = cleanText(d.verdict.review, 30);
   // Only the shape the engine's config accepts: anything else would make a line that approves nothing.
   const hash = d.descriptionHash && /^[0-9a-f]{12}$/.test(d.descriptionHash) ? d.descriptionHash : "";
@@ -638,19 +641,19 @@ function hashLines(d: DescribeJob): string[] {
     const entry = `${cleanName(d.ecu)}:${cleanName(d.job)}@${hash}`;
     out.push(
       `To approve this job as it is described now, the user adds "${entry}" to reviewedJobs in ediabasd's config on this Mac ` +
-        "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.",
+        `(bridge_health shows the Ecu folder; the config is ${engineConfig ?? "the file ediabasdConfig names, else $XDG_CONFIG_HOME/bimmer-bridge/config.json when XDG_CONFIG_HOME is an absolute path, else ~/.config/bimmer-bridge/config.json"}). No restart needed.`,
     );
   }
   return out;
 }
 
 /** A job ediabasd on this Mac described; the approval line names its config. */
-export function formatDescribeJob(d: DescribeJob, mac: Verdict | null): string {
+export function formatDescribeJob(d: DescribeJob, mac: Verdict | null, engineConfig?: string): string {
   const v = verdictText(d.verdict, mac);
   const variant = d.variant && d.variant.toUpperCase() !== d.ecu.toUpperCase() ? ` (variant ${valueText(d.variant, 64)})` : "";
   const out = [`${cleanName(d.ecu)}${variant} ${cleanName(d.job)}: ${v.text}`];
   out.push(`Description: ${d.comment ? cleanText(d.comment, 600) : "(none)"}`);
-  out.push(...hashLines(d));
+  out.push(...hashLines(d, engineConfig));
   out.push(d.arguments.length ? "Arguments:" : "Arguments: none");
   out.push(...paramLines(d.arguments));
   out.push(d.results.length ? "Results:" : "Results: none listed");
@@ -693,8 +696,8 @@ export function formatDescribeFileList(d: DescribeFileList, filter: string | und
   return out.join("\n");
 }
 
-export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null): string {
-  const [head, desc, ...rest] = formatDescribeJob(d, mac).split("\n");
+export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null, engineConfig?: string): string {
+  const [head, desc, ...rest] = formatDescribeJob(d, mac, engineConfig).split("\n");
   const s = sendsText(d.code);
   const what = s.text.replace(/^sends:? /, "");
   const line = `Sends: ${s.flagged ? "! " : ""}${what}${s.flagged ? ": more than a read" : ""} ${SENDS_NOTE.replace("each job's", "the job's")}`;

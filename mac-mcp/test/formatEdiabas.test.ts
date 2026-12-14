@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { LogRead } from "../src/bridgeLogs.js";
 import { DescribeJobSchema, EcusSchema, JobResultSchema } from "../src/apiTypes.js";
 import { formatLogList, formatLogRead } from "../src/format.js";
+import { loadConfig } from "../src/config.js";
 import {
   formatDescribeFileJob,
   formatDescribeFileList,
@@ -373,7 +374,20 @@ describe("describe / ecus", () => {
     const mac = { allowed: true, rule: "allow.pattern", screen: true };
     const approve =
       'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
-      "(bridge_health shows the Ecu folder; the config is ~/.config/bimmer-bridge/config.json unless ediabasdConfig says otherwise). No restart needed.";
+      "(bridge_health shows the Ecu folder; the config is the file ediabasdConfig names, else $XDG_CONFIG_HOME/bimmer-bridge/config.json when XDG_CONFIG_HOME is an absolute path, else ~/.config/bimmer-bridge/config.json). No restart needed.";
+    const approveAt = (config: string) =>
+      'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
+      `(bridge_health shows the Ecu folder; the config is ${config}). No restart needed.`;
+
+    it("the approval line names the config the server starts the engine with, as loadConfig gives it with XDG_CONFIG_HOME set and unset", () => {
+      const job = DescribeJobSchema.parse(body("needs_review", "0123456789ab"));
+      const withXdg = loadConfig({ XDG_CONFIG_HOME: "/xdg" }, "/h").config.ediabasdConfig;
+      const withoutXdg = loadConfig({}, "/h").config.ediabasdConfig;
+      expect(formatDescribeJob(job, mac, withXdg).split("\n")).toContain(approveAt("/xdg/bimmer-bridge/config.json"));
+      expect(formatDescribeJob(job, mac, withoutXdg).split("\n")).toContain(approveAt("/h/.config/bimmer-bridge/config.json"));
+      // With ediabasdConfig set, that path is the one the engine is started with, and the one named.
+      expect(formatDescribeJob(job, mac, "/m2/e.json").split("\n")).toContain(approveAt("/m2/e.json"));
+    });
 
     it("needs_review: the hash and the line to paste, directly under the description", () => {
       const lines = formatDescribeJob(DescribeJobSchema.parse(body("needs_review", "0123456789ab")), mac).split("\n");
@@ -568,6 +582,9 @@ describe("native cable errors in a batch item", () => {
     const t = itemErrorText({ code: "cable_not_found", message: "No K+DCAN cable was found.", details: { errorCode: 9001, errorText: "no_device" } });
     expect(t).toMatch(/^\[cable_not_found\]/);
     expect(t).toMatch(/untick it in UTM's USB menu/);
+    // The flash check comes before the advice to take the cable back.
+    expect(t.indexOf("flashing or coding")).toBeGreaterThan(-1);
+    expect(t.indexOf("flashing or coding")).toBeLessThan(t.indexOf("untick"));
     expect(t).not.toMatch(/pass it through/);
   });
 

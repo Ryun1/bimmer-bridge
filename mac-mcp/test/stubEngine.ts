@@ -1,7 +1,9 @@
 // A scripted stand-in for `ediabasd serve`, made in the test's own process, for driving the
 // ediabas_* tools through createAppServer and NativeClient. It speaks the stdio contract
-// (docs/api.md, "`ediabasd` stdio") and hands each request to a Responder table in the agent's
-// HTTP shape (docs/api.md), so the tools' tests read as they did on the VM agent's stub. Every
+// (docs/api.md, "`ediabasd` stdio") and hands each request to a Responder table keyed by the HTTP
+// method and path the VM agent used for it (its `/ediabas/*` routes, removed with the VM backend after
+// release 0.15.0: that release's docs/api.md has them; ROUTES below maps each stdio method), so the
+// tools' tests read as they did on the VM agent's stub. Every
 // response here is synthetic test data, not a recording of a real ECU.
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -74,7 +76,7 @@ export function agentErr(status: number, code: string, message: string, details?
 }
 
 /**
- * The health answer the "GET /health" responder gives, in the agent's /health shape (docs/api.md),
+ * The health answer the "GET /health" responder gives, in the 0.15.0 agent's /health shape (that release's docs/api.md),
  * which the stub engine turns into the engine's: synthetic values only.
  */
 export function phase2Health(o: Record<string, unknown> = {}): Record<string, unknown> {

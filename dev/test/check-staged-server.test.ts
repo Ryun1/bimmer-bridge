@@ -34,7 +34,7 @@ const ALL_TOOLS = [
   "ediabas_watch",
 ];
 const GOOD_HEALTH = [
-  "Mac server 9.8.7, started 2026-12-14 02:47:31; backend: native",
+  "MCP server 9.8.7, started 2026-12-14 02:47:31; backend: native",
   "Engine: ediabasd-zig 9.8.7, libkline 0.1.0",
   "Frame gate: rule v2, list 5582f713aa89; Mac list 5582f713aa89.",
   "Job policy: engine version 8 (sha256 5248f2d593ea); Mac version 8 (sha256 5248f2d593ea).",

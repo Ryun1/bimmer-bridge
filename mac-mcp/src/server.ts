@@ -156,6 +156,8 @@ export interface ServerParts {
   trendCodes?: TrendCode[] | undefined;
   /** Hand-kept labels by upper-case ECU (config.local.json moduleLabels), printed beside the census idents; default none. */
   moduleLabels?: Record<string, string> | undefined;
+  /** How the census names the settings file the labels come from (Config.settingsName); default config.local.json. */
+  settingsName?: string | undefined;
   /** Options ediabas_module_check answers from the vehicle order (config.local.json optionChecks); default none. */
   optionChecks?: { code: string; label: string }[] | undefined;
   /** A copy of fa.trc on this Mac (config.local.json vehicleOrder.file), read when there is no order read from the car; default none. */
@@ -290,7 +292,7 @@ function engineBeforeStateDir(engine: string, version: string, stateDir: string 
   const line = stateDir !== null ? `"stateDir": "${stateDir}"` : `"stateDir" (an absolute folder for its latch)`;
   return (
     `This engine (${engine} ${version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net, the Zig engine with dev/update-mac.sh; ` +
+    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with dev/update-mac.sh; ` +
     `docs/development.md, "The native backend"), then add ${line} to ${config} and restart Claude.`
   );
 }
@@ -474,7 +476,7 @@ const LOG_ROOT_NAMES = ["state", "trace", "record"] as const;
 
 const NO_LOG_FOLDERS =
   "The engine is older than this Mac server: this ediabasd does not report its folders, so its log files cannot be listed or read: " +
-  "run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q). Nothing was read.";
+  "rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q). Nothing was read.";
 
 const NO_LOG_FOLDER_SET = "The engine reports no state, trace or record folder (bridge_logs_list shows them as not reported), so there is no log file to read. Nothing was read.";
 
@@ -829,7 +831,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const mac = (job: string) => policy.evaluate({ ecu: a.ecu, job });
           /** Through the engine's own describe. */
           const describeByBackend = async (): Promise<string> => {
-            if (a.job !== undefined) return formatDescribeJob(await ediabas.describeJob({ ecu: a.ecu, job: a.job }), mac(a.job));
+            if (a.job !== undefined) return formatDescribeJob(await ediabas.describeJob({ ecu: a.ecu, job: a.job }), mac(a.job), parts.engineConfigPath);
             const namesOnly = a.namesOnly === true;
             const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
             let d = await ask();
@@ -849,7 +851,7 @@ export function buildServer(parts: ServerParts): McpServer {
           if (a.fromFile === false) return describeByBackend();
           if (a.table !== undefined) return formatFileTable(await ediabas.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
           try {
-            if (a.job !== undefined) return formatDescribeFileJob(await ediabas.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job));
+            if (a.job !== undefined) return formatDescribeFileJob(await ediabas.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job), parts.engineConfigPath);
             const text = formatDescribeFileList(await ediabas.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac);
             if (a.namesOnly !== true) return text;
             const [head, ...rest] = text.split("\n");
@@ -1567,7 +1569,7 @@ export function buildServer(parts: ServerParts): McpServer {
               const record = censusRecord(res.state);
               const prev = censuses.latest(finishedAt);
               const path = censuses.save(finishedAt, record);
-              out.push("", formatCensus(record, prev, parts.moduleLabels ?? {}), "", path === null ? "This census could not be stored (see the server log); the next one is compared with an older one." : `Stored: ${path}`);
+              out.push("", formatCensus(record, prev, parts.moduleLabels ?? {}, parts.settingsName), "", path === null ? "This census could not be stored (see the server log); the next one is compared with an older one." : `Stored: ${path}`);
             }
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
@@ -1760,6 +1762,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     dataDir: config.dataDir,
     trendCodes: config.trendCodes,
     moduleLabels: config.moduleLabels,
+    settingsName: config.settingsName,
     optionChecks: config.optionChecks,
     vehicleOrderFile: config.vehicleOrder?.file,
     vehicleOrderEcu: config.vehicleOrder?.ecu,
