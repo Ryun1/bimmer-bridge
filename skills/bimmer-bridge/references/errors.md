@@ -57,13 +57,15 @@ on the path to the car.
 
 ## The cable
 
-- **`[cable_not_found]`**: the cable is not on this machine. If the Windows VM in UTM has it, ask
-  the user to untick it in UTM's USB menu; otherwise to plug it in. Then call `bridge_health` once.
+- **`[cable_not_found]`**: the cable is not on this machine. If the Windows VM in UTM may have it,
+  first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu; otherwise ask them to plug it in. Then call `bridge_health` once.
 - **`[cable_in_use]`**: another program holds the cable (another `ediabasd` or `kline` session,
   or a program `bridge_health` lists), or the engine could not check who has it open
   (`bridge_health` warns). Name what the message names, ask the user to close it, then ask again
-  once. If it is a BMW tool in the VM with the cable (WinKFP or NCS Expert), say it must not be
-  closed or killed mid-flash or mid-coding: an interrupted flash can brick an ECU.
+  once. A program in the VM cannot cause this code (the cable is then not on this machine at all:
+  `[cable_not_found]`). Whatever holds it, never ask the user to close or kill something in the
+  middle of a job that writes to the car: an interrupted flash or coding can leave a module
+  unusable.
 - **`[cable_unsupported]`, `[cable_permission]`**: the device is not an FTDI FT232R, or this user
   may not open it (on Linux, the udev rule in the repo's `kline/README.md`). Relay the message; do
   not retry until the user has fixed it.
@@ -203,10 +205,11 @@ on the path to the car.
 - **`[needs_car]`**: `ediabas_describe` of a group file whose variant is not known yet. A job on it,
   with the ignition on, finds the variant; ask the user first.
 
-## The watch server (`vm_*` tools)
+## `bimmer-vm-watch`'s errors (the `vm_*` tools)
 
-The five `vm_*` tools come from a second, optional MCP server, `bimmer-vm-watch`, which only watches
-the Windows VM. Its errors (`vm_not_running`, `local_network_blocked`, `no_token`, `unauthorized`,
+These appear only when the optional second server `bimmer-vm-watch` is registered: the five
+`vm_*` tools are its, and it only watches the Windows VM. Its errors (`vm-watch/src/errors.ts` in
+the repo) (`vm_not_running`, `local_network_blocked`, `no_token`, `unauthorized`,
 `wrong_service`, `agent_outdated`, `window_minimized`, …) never concern the car or the bridge's
 latch: relay the fix the message gives, and carry on with the car tools if the user wants.
 

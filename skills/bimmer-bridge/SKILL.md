@@ -55,7 +55,7 @@ is a decision, not an obstacle. Report it.
 
 **`bridge_health` and the logs.** Call `bridge_health` first and read it before any other tool:
 any `WARNING` line in it means no read until the user has dealt with it. If it says the cable is
-absent, the Windows VM may still have it: ask the user to untick it in UTM's USB menu. A read the
+absent, the Windows VM may still have it: first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu. A read the
 cable layer refuses is `[frame_refused]`: final, like any refusal, and it ends the session: the
 bridge is latched until the user clears it, so tell them and stop. `[telegram_not_allowed]` and
 `[telegram_check_unavailable]` after a job come from the MCP server's own check of what the engine
@@ -115,9 +115,8 @@ turns it on.
    message. If it warns that the versions differ, tell the user before reading the car. If it
    names another program that has the cable open, or says `cable: locked`, `ediabas_*` calls that
    reach the car are refused (`cable_in_use`): name it, ask the user to close it when they have
-   finished with it, and make no such call until they say it is closed. If it is WinKFP or NCS
-   Expert in the VM, add that it must never be closed mid-flash or mid-coding: an interrupted
-   flash can brick an ECU. `vm_*` tools are fine while a BMW tool runs (that is how watching mode
+   finished with it, and make no such call until they say it is closed. If it says `cable: absent`
+   and the VM may have the cable, first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu. `vm_*` tools are fine while a BMW tool runs (that is how watching mode
    in `bmw-standard-tools` works). Do not poll. Any `WARNING` line (a latch, the frame gate, the
    job policy, the engine pin, who holds the cable) means no read from the car until the user has
    dealt with it: tell them the line, and never work around it.
@@ -199,8 +198,8 @@ refused by the gate, which would latch the bridge. Do not ask the user to approv
 "which modules, which part numbers": like the sweep, `ediabas_vehicle_status` first, then call
 it again until done; the same stops and `restart: true` rule. While a sweep runs a census is
 refused, and the other way round: finish one first. A module with `no answer` is **not
-"absent"**: it may be asleep, unpowered or slow; say "did not answer". A `label … (config.local.json)` (or the settings file's name)
-beside an ident is the owner's sticker number, a different numbering scheme: never compare them.
+"absent"**: it may be asleep, unpowered or slow; say "did not answer". A `label … (config.local.json)`
+beside an ident (the label says `config.local.json` whichever settings file holds it) is the owner's sticker number, a different numbering scheme: never compare them.
 
 **The vehicle order (`optionChecks` in `ediabas_module_check`).** `in the vehicle order` /
 `not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA,
@@ -285,10 +284,15 @@ where the message is not enough. The ones that need judgement here:
   runs the `ediabasd unlatch` command the message (and `bridge_health`) names, in a terminal.
   Tell the user exactly what was refused (frame, concept, reason, as given); never retry, never
   look for another job or route, stop using the tools that read the car, and never run the
-  command yourself.
-- **`[cable_in_use]`** — another program has the cable; see step 1. **`[cable_not_found]`** — the
-  cable is not on this computer: if the VM has it, ask the user to untick it in UTM's USB menu;
-  otherwise to plug it in.
+  command yourself. Two forms of `[telegram_check_unavailable]` latch nothing and need no
+  unlatch: "This Mac's own telegram rule … did not load" (nothing was sent; the user restores
+  `policy/telegrams.json` and restarts Claude) and the engine's reason `gate_mismatch` (its
+  libkline is not its own; the user updates the bridge and restarts Claude). Relay those as
+  `references/errors.md` says.
+- **`[cable_in_use]`** — another program on this computer has the cable (another `ediabasd` or
+  `kline` session, or a program `bridge_health` names); see step 1. **`[cable_not_found]`** — the
+  cable is not on this computer: if the VM may have it, first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu; otherwise ask them to plug
+  it in.
 - **`[ecu_not_found]`, `[job_not_found]`, `[table_not_found]`** — the name was wrong; go back to the lookup tools.
 - **`[sgbd_unreadable]`** — the engine could not read that file (the message gives the reason;
   `table` on a group file is one). Nothing was sent; report it, do not retry.

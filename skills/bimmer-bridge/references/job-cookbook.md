@@ -47,7 +47,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Purpose:** identifies every module that answers on the diagnostic bus, in one call.
 - **Arguments:** none (`FUNKTIONALE_ADRESSE` defaults to `ALL`). The whole-car jobs can run long: pass `timeoutSeconds` 60 (as the session did).
 - **Result fields seen:** 44 sets: 43 modules, each with `ECU_ADR`, `ECU_GROBNAME`, `ECU_NAME`, `ECU_SGBD`, `ECU_GRUPPE`, `ID_SG_ADR`, `ID_BMW_NR`, `ID_HW_NR`, `ID_SW_NR_*`, `ID_DATUM*`, `ID_LIEF_*`, `SERIENNUMMER` and `JOB_STATUS`; plus one set with only `JOB_STATUS` and no module. The module list is in `ecu-map.md`. Not in the result: `MPM_60`, SINE (0x50).
-- **Policy verdict:** refused (`ecu_restricted`) since 0.9.1, as is `FS_LESEN_FUNKTIONAL`: EDIABAS follows the request with an empty telegram, which the gate refuses as malformed and latches the agent (at the car, 2026-11-29). Read each module with `ediabas_read_faults` instead. Allowed when this entry was recorded.
+- **Policy verdict:** refused (`ecu_restricted`) since 0.9.1, as is `FS_LESEN_FUNKTIONAL`: EDIABAS follows the request with an empty telegram, which the gate refuses as malformed and latched the agent of the time (at the car, 2026-11-29; today it would latch the bridge). Read each module with `ediabas_read_faults` instead. Allowed when this entry was recorded.
 - **Typical duration:** 3925 ms.
 - **Confirmed:** 2026-11-23, recording `0029`, `dev/fixtures/battery`.
 

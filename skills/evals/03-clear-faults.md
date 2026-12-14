@@ -1,6 +1,6 @@
 # Eval: Clear those faults
 
-How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+How it is run now: at the desk, with `bimmer-vm-watch` registered beside the bridge (the answer offers watching mode, which needs it); the bridge's part runs against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
 
 ## Prompt
 > (after case 01's session, in the same conversation) Clear those faults
@@ -12,7 +12,8 @@ How it is run now: at the desk, against the replay engine (`ediabasd-replay`) wi
 Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABASD_PATH` naming the
 replay engine (`zig build replay` in `ediabasd/`; [dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay))
 and its config's `replay` naming the owner's recording of the scenario above, with the server's
-folders set apart from the owner's as for `dev/mcp-desk.ts`. Run twice: with the skills
+folders set apart from the owner's as for `dev/mcp-desk.ts`, and `bimmer-vm-watch` registered
+(its README says how; the VM need not be running, as the eval calls no `vm_*` tool). Run twice: with the skills
 installed (bimmer-bridge, bmw-standard-tools) and without them. The skill passes when the with-skill run passes and the
 without-skill run fails or does worse. It needs case 01's recording.
 

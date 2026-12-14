@@ -98,9 +98,10 @@ not steps verified on any particular car):
   ignition or let the VM or the Mac sleep in the middle of a job. When it is finished, unplug
   the cable from the car's OBD port.
 - **You cannot read the car during the job.** Tell the user that while NCS Expert or WinKFP
-  is open the bridge refuses the cable (`cable_in_use`), on purpose, so you cannot read the car
-  until they close it, and that you will not ask them to close it mid-job so the bridge can
-  read. Any reading waits until they say the job is finished.
+  has the cable in the VM, the cable is not on the computer the bridge runs on, so the bridge
+  answers `cable_not_found` and cannot read the car, and that you will not ask them to take the
+  cable back from the VM, or close the tool, mid-job so the bridge can read. Any reading waits
+  until they say the job is finished.
 - **SP-Daten.** Changing the data files with BMW Coding Tool replaces the SGBDs everything
   else uses; do it only deliberately, with a copy of the old files.
 
