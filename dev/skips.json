@@ -1,0 +1,138 @@
+{
+  "kline": {
+    "macos": {
+      "count": 3,
+      "sites": [
+        { "at": "kline/src/sys/linux.zig:124", "why": "Linux only: its constants against the Linux kernel headers" },
+        { "at": "kline/src/sys/linux.zig:183", "why": "Linux only: the termios2 flag bits against the Linux kernel headers" },
+        { "at": "kline/src/port.zig:632", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
+      ]
+    },
+    "linux": {
+      "count": 4,
+      "sites": [
+        { "at": "kline/src/sys/darwin.zig:105", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:162", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:199", "why": "macOS only: the libproc constants against the macOS SDK headers" },
+        { "at": "kline/src/port.zig:604", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
+      ]
+    }
+  },
+  "gate": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "ediabasd": {
+    "macos": {
+      "count": 11,
+      "sites": [
+        { "at": "ediabasd/src/describe.zig:1012", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
+        { "at": "ediabasd/src/dev/run_main.zig:1595", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:644", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:658", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:673", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:687", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:797", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/container.zig:737", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/files.zig:457", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/ops_files.zig:422", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/ops_tables.zig:707", "why": "needs a case-sensitive folder; a Mac's volume is not" }
+      ]
+    },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "kline-archive": {
+    "macos": {
+      "count": 3,
+      "sites": [
+        { "at": "kline/src/sys/linux.zig:124", "why": "Linux only: its constants against the Linux kernel headers" },
+        { "at": "kline/src/sys/linux.zig:183", "why": "Linux only: the termios2 flag bits against the Linux kernel headers" },
+        { "at": "kline/src/port.zig:632", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
+      ]
+    },
+    "linux": {
+      "count": 4,
+      "sites": [
+        { "at": "kline/src/sys/darwin.zig:105", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:162", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:199", "why": "macOS only: the libproc constants against the macOS SDK headers" },
+        { "at": "kline/src/port.zig:604", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
+      ]
+    }
+  },
+  "ediabasd-archive": {
+    "macos": {
+      "count": 32,
+      "sites": [
+        { "at": "ediabasd/src/testing/ecu.zig:20", "why": "the source archive has no submodule, so the 22 core tests that read upstream's test SGBDs skip (the suites run them, with -Drequire_test_ecu=true)" },
+        { "at": "ediabasd/src/describe.zig:1012", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:644", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:658", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:673", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:687", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:797", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/container.zig:737", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/files.zig:457", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/ops_files.zig:422", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/ops_tables.zig:707", "why": "needs a case-sensitive folder; a Mac's volume is not" }
+      ]
+    },
+    "linux": {
+      "count": 22,
+      "sites": [
+        { "at": "ediabasd/src/testing/ecu.zig:20", "why": "the source archive has no submodule, so the 22 core tests that read upstream's test SGBDs skip (the suites run them, with -Drequire_test_ecu=true)" }
+      ]
+    }
+  },
+  "mcp": {
+    "macos": {
+      "count": 1,
+      "sites": [
+        { "at": "mac-mcp/test/valueMeanings.test.ts:91", "why": "needs the owner's Ecu folder (~/ediabas-ecu/Ecu), which no CI runner has: always skipped in CI" }
+      ]
+    },
+    "linux": {
+      "count": 2,
+      "sites": [
+        { "at": "mac-mcp/test/valueMeanings.test.ts:91", "why": "needs the owner's Ecu folder (~/ediabas-ecu/Ecu), which no CI runner has: always skipped in CI" },
+        { "at": "mac-mcp/test/enginePin.test.ts:105", "why": "needs a case-insensitive volume (a path that differs only by case finds the binary); Linux's is not" }
+      ]
+    }
+  },
+  "dev": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "core": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "native": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "ediabasd-net": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "coverage": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "census": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "agent": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "vm-watch": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  },
+  "serve": {
+    "macos": { "count": 0, "sites": [] },
+    "linux": { "count": 0, "sites": [] }
+  }
+}

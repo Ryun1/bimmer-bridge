@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeTempRepo, type TempRepo } from "./tempRepo.ts";
 
 // The script runs from a copy in a scratch git repo ({tmp}/dev/check-public-tree.sh), so the tree it
 // checks is the scratch repo's. Offending values are built at run time: written out in this file, a
@@ -20,30 +20,14 @@ const OWNER_PATH = ["", "Users", "alice", "projects", "x"].join("/");
 // The scrubber's synthetic VIN, which the script's allow list passes by value.
 const SYNTH_VIN = ["WBASYNTH", "0TEST1234"].join("");
 
-// Git with no global or system settings (no signing, no hooks of the owner's).
-const gitEnv = (home: string) => ({
-  HOME: home,
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "t",
-  GIT_AUTHOR_EMAIL: "t@example.invalid",
-  GIT_COMMITTER_NAME: "t",
-  GIT_COMMITTER_EMAIL: "t@example.invalid",
-});
-
+// The scratch repo comes from tempRepo.ts: git with no inherited GIT_ variable (a hook's GIT_DIR would
+// otherwise send it to the checkout being pushed), no global or system settings (no signing, no hooks
+// of the owner's), and only PATH and HOME (the repo) from this process. The script gets the same.
+let repo: TempRepo;
 let tmp = "";
 
-function git(...args: string[]): string {
-  const r = spawnSync("git", args, { cwd: tmp, encoding: "utf8", env: gitEnv(tmp) });
-  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
-function put(path: string, content: string | Buffer): void {
-  mkdirSync(dirname(join(tmp, path)), { recursive: true });
-  writeFileSync(join(tmp, path), content);
-}
+const git = (...args: string[]): string => repo.git(...args);
+const put = (path: string, content: string | Buffer): void => repo.put(path, content);
 
 function commit(message: string, ...paths: string[]): void {
   git("add", "--", ...paths);
@@ -55,7 +39,7 @@ function check(args: string[] = [], cwd = tmp) {
     cwd,
     encoding: "utf8",
     timeout: 30_000,
-    env: gitEnv(tmp),
+    env: repo.env,
   });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
@@ -65,8 +49,8 @@ const lines = (s: string) => s.split("\n").filter((l) => l !== "");
 const notTheScript = (l: string) => !l.startsWith(`allowed: vin: dev/${SCRIPT}:`);
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "public-tree-")));
-  git("init", "-q", "-b", "main");
+  repo = makeTempRepo("public-tree-", { parentEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, extraEnv: (dir) => ({ HOME: dir }) });
+  tmp = repo.dir;
   mkdirSync(join(tmp, "dev"));
   copyFileSync(join(devDir, SCRIPT), join(tmp, "dev", SCRIPT));
   put("README.md", "A clean tree.\n");

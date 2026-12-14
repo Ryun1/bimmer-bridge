@@ -84,6 +84,17 @@ class ServerTestCase(unittest.TestCase):
         finally:
             conn.close()
 
+    def wait_for_log(self, text, limit=5.0):
+        """The log once it holds text. The server writes a request's line after it has answered
+        (a file after its body is sent), so a test that has its answer may not have the line yet;
+        on a slow CI runner it did not. Fails with the log's content after limit seconds."""
+        deadline = time.monotonic() + limit
+        while text not in self.log.getvalue():
+            if time.monotonic() >= deadline:
+                self.fail("%r not in the log after %.0f s; the log: %r" % (text, limit, self.log.getvalue()))
+            time.sleep(0.005)
+        return self.log.getvalue()
+
     def uploads(self):
         if not self.discovery_dir.exists():
             return []
@@ -133,10 +144,7 @@ class GetRoutes(ServerTestCase):
     def test_request_logged(self):
         self.request("GET", "/discover.ps1")
         # A file is logged after its body is sent, so the client can finish first: wait for it.
-        deadline = time.monotonic() + 2
-        while not self.log.getvalue().strip() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        line = self.log.getvalue().strip().splitlines()[-1]
+        line = self.wait_for_log("GET /discover.ps1 200").strip().splitlines()[-1]
         size = (self.setup_dir / "discover.ps1").stat().st_size
         self.assertRegex(line, r"^\S+Z 127\.0\.0\.1 GET /discover\.ps1 200 %d$" % size)
 
@@ -256,7 +264,8 @@ class TokenDisabled(ServerTestCase):
         status, _, _ = self.request("PUT", "/token", body=GOOD_TOKEN.encode())
         self.assertEqual(status, 403)
         self.assertEqual(self.stored, [])
-        self.assertNotIn(GOOD_TOKEN, self.log.getvalue())
+        # The refusal's own line first, so the check below reads the whole log.
+        self.assertNotIn(GOOD_TOKEN, self.wait_for_log("PUT /token 403"))
 
 
 class TokenEnabled(ServerTestCase):
@@ -290,7 +299,9 @@ class TokenEnabled(ServerTestCase):
     def test_token_never_logged_or_written(self):
         self.request("PUT", "/token", body=GOOD_TOKEN.encode())
         self.request("PUT", "/token", body=SECOND_TOKEN.encode())
-        log = self.log.getvalue()
+        # Both lines first (each is written after its answer), so the checks read the whole log.
+        self.wait_for_log("token stored")
+        log = self.wait_for_log("token rejected")
         self.assertNotIn(GOOD_TOKEN, log)
         self.assertNotIn(SECOND_TOKEN, log)
         self.assertIn("token stored", log)

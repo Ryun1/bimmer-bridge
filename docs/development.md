@@ -25,13 +25,13 @@ to the VM: [install.md](install.md#updating).
 | agent | `(cd vm-agent && dotnet test EdiabasAgent.Tests)` | xUnit tests of `EdiabasAgent.Core` against fakes: config, policy (every shared case), description screen, path rules, conflict matching, EDIABAS service against a fake API, result shaping, audit lines |
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub agent, policy (every shared case), VM lookup, token, formatting (km to miles), audit |
 | deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
-| watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client). Not run by CI or `release.sh` yet: run it by hand, or let the pre-push hook run it |
+| watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client). CI runs it in the "VM watch" job; `release.sh` does not |
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `dev/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `dev/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
-| telegram gate | `(cd gate && zig build test --summary all)` | `XGate32.dll`'s rule and handler, every case in `policy/telegram-cases.json` |
+| telegram gate | `(cd gate && zig build test --summary all)` | the telegram rule libkline's frame gate is built from, every case in `policy/telegram-cases.json` |
 | Zig suites on Linux | `dev/linux-suite.sh [kline\|gate\|ediabasd]` (needs Docker) | the cable layer, Zig engine and telegram gate suites above, run on Linux (Debian, aarch64 by default, `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64) in a container with no network and no device, as an ordinary user; the ediabasd suite may skip nothing there, so its case-sensitive folder tests run. `zig build check-linux` in `kline/` and `ediabasd/` only compiles the Linux tests from the Mac ([dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)) |
-| native engine | `$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
+| reference engine | `$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
 | parity harness | `$D test dev/coverage.Tests && $D test dev/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
 | everything | `./release.sh --no-build` | the four VM-side suites above (agent, MCP server, deploy server, dev tools) plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
 
@@ -45,15 +45,17 @@ does not run them. For `dotnet` by hand:
 (cd kline && zig build check-linux) && (cd ediabasd && zig build check-linux)
 dev/linux-suite.sh   # needs Docker
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
-$D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
+$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
 dev/check-no-bmw-files.sh && dev/check-public-tree.sh
 python3 -m unittest dev/test_serve.py
 ```
 
 `-Drequire_test_ecu=true` makes a missing `third_party/ediabaslib` submodule a failure. Without
-it, the one test that reads upstream's test SGBDs is skipped, which suits a build made only to
-install. `$D test dev/coverage.Tests` and `$D test dev/census.Tests` run `zig build fixtures` in
+it, the tests that read upstream's test SGBDs (`ediabasd/src/testing/ecu.zig`) are skipped, which
+suits a build made only to install: from `git archive` output on a Mac, `zig build
+-Doptimize=ReleaseSafe` in `ediabasd/` ran 997 tests with 32 skipped (22 of them for the
+submodule, 10 for a case-sensitive folder). `$D test dev/coverage.Tests` and `$D test dev/census.Tests` run `zig build fixtures` in
 `ediabasd/` first, which runs the ediabasd Zig tests (all but the dev runner's CLI tests).
 Under `BIMMER_WRITE_FIXTURES=1` they pass `-Dfixtures_untested=true`, which skips those tests, so
 that a changed fixture can get its new golden trace ([dev/golden/README.md](../dev/golden/README.md)).
@@ -86,13 +88,48 @@ that were cut): a change there needs a reader who checks the other copy.
 
 ### CI and git hooks
 
-CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` and the watch server
-on each push to `main` and each pull request, as parallel jobs. The MCP server, dev tools and
-deploy server suites run on Linux. The Zig suites, the agent with the native engine, and the parity harness each run
-in their own macOS job, with the submodule checked out. One more job runs the Zig suites on Linux
-through `dev/linux-suite.sh` on x86_64; it fails if any ediabasd test is skipped. A second
-workflow, `.github/workflows/fuzz.yml`, fuzzes the Zig engine's SGBD reader and interpreter on
-Linux weekly and by hand; no pull request waits for it
+CI (`.github/workflows/ci.yml`) runs every suite above except `release.sh` on each push to
+`main` and each pull request, as parallel jobs. No job reads a BMW file, the owner's Ecu folder
+or a trip folder: the suites run on corpora a and f (upstream's test SGBDs and the fixtures),
+fakes and replay recordings.
+
+| Job | Runs on | What |
+|---|---|---|
+| MCP server, dev tools | Linux | the BMW-file and public-tree checks; `zig build replay fixtures` in `ediabasd/` (so `dev/test/mcp-session.test.ts` runs, not skips); the MCP server's and the dev tools' typecheck and tests |
+| Zig (kline, gate, ediabasd) | macOS | the three Zig suites, with the submodule and `-Drequire_test_ecu=true` |
+| Zig on Linux (kline, gate, ediabasd) | Linux | the same through `dev/linux-suite.sh` on x86_64 (Debian, uid 1000, a case-sensitive folder); it fails if any ediabasd test is skipped |
+| Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
+| Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
+| Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
+| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
+| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci && npm run build` in `mac-mcp/`, and `ediabasd health` on a config that names no device |
+
+**Skip pins.** Each suite's summary line goes through `dev/check-skips.sh SUITE OS`, which fails
+when the number of tests the suite skipped differs from its pin in `dev/skips.json` (per suite,
+`macos` and `linux`, each skip with its file, line and reason). A test that starts skipping, or a
+skip that stops, fails the run as a failing test does; a pin changes only with its sites and
+reasons. At the desk: `(cd kline && zig build test --summary all) 2>&1 | tee /tmp/kline.log;
+dev/check-skips.sh kline macos < /tmp/kline.log`. The pins are CI's: on a Mac with
+`~/ediabas-ecu/Ecu` the MCP server's suite runs the test that needs it and skips one test fewer.
+The deploy server's suite is pinned too (`serve`, Python's unittest summary).
+
+Two tests run on no CI job: `mac-mcp/test/valueMeanings.test.ts:91` needs the owner's Ecu folder
+(by design), and `mac-mcp/test/enginePin.test.ts:105` needs a case-insensitive volume, which the
+MCP server's suite has only on a Mac, while CI runs that suite on Linux. Both run at the desk.
+
+**The golden rewrite check** ends the parity job. The five .NET suites that write golden files
+run again under `BIMMER_WRITE_FIXTURES=1` (`dev/coverage.Tests`, `dev/census.Tests`,
+`engine/EdiabasLib.Native.Tests`, `engine/Core.Tests`, `engine/ediabasd-net.Tests`), and git must
+then `dev/check-golden-rewrite.sh` holds every file under `dev/golden/` and `policy/` to the
+commit: byte for byte, but a `.gz` by its unpacked text, and no new or missing file. The `.gz`
+files are unpacked because their bytes depend on the machine: the writer (`GZipStream` at
+`SmallestSize`, no time stamp, no name) is deterministic on one machine, yet the .NET runtime's
+zlib on a CI runner packed the same seven traces into other bytes (first CI run, 2026-12-14), so a
+byte comparison fails for no reason. This proves the committed files say what the writers write
+today; the ordinary run compares what they say too, but not that a rewrite adds or drops nothing.
+
+A second workflow, `.github/workflows/fuzz.yml`, fuzzes the Zig engine's SGBD reader and
+interpreter on Linux weekly and by hand; no pull request waits for it
 ([ediabasd/README.md](../ediabasd/README.md#mutation-and-fuzzing)).
 
 The hooks in `.githooks/` are turned on once per clone with
