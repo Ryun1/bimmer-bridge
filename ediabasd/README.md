@@ -37,8 +37,8 @@ zig build replay # every test, then zig-out/dev/ediabasd-replay: the dev build o
 runner. The whole suite runs on Linux through `dev/linux-suite.sh` (in a Docker container, aarch64
 at the desk and x86_64 in CI; [dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)),
 where none of its tests may be skipped. What that proves: the suites pass on Linux x86_64 in CI,
-and the Zig suites on Linux aarch64 in a Docker container at the desk; the aarch64 tarball leg has never run
-(it runs only on a tag); no Linux machine has ever been on a cable; the udev rule and group are
+and the Zig suites on Linux aarch64 in a Docker container at the desk; CI builds and checks both Linux
+tarballs (x86_64 and aarch64) on every change; no Linux machine has ever been on a cable; the udev rule and group are
 written from documentation and have never been tried on a machine (plan 9's bench was dropped on
 2026-12-11 and is not planned).
 

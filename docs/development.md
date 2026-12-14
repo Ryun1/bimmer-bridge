@@ -433,7 +433,11 @@ A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`, and only a
 does. It reads the repository only, but in its last job, and makes a **draft** release; it never
 publishes one, and if a release of that tag already exists (a draft included) its last job fails
 and changes nothing. Every job first runs `dev/check-release-tag.sh "$GITHUB_REF"`, which fails
-unless the ref is `refs/tags/v` + `VERSION`. It uses no action outside GitHub's own `actions/*`:
+unless the ref is `refs/tags/v` + `VERSION` and the tag's commit is `origin/main`'s last commit or
+one before it: a tag on a commit `main` never got builds nothing. The check reads the checkout
+only, so every job's checkout fetches the whole history (`fetch-depth: 0`); in a shallow checkout
+it fails. It does not ask whether CI passed on the commit: that is step 1 of "What stays the
+owner's" below. The workflow uses no action outside GitHub's own `actions/*`:
 Zig comes from `dev/fetch-zig.sh DIR`, which downloads the tarball `dev/zig-pin.json` names for
 the runner's platform from ziglang.org and checks its SHA-256 before unpacking it (a mismatch
 fails the job before anything is built). `dev/zig-pin.json` is the one place Zig 0.16.0's URLs
@@ -455,9 +459,9 @@ any composite action under `.github/actions/`). The jobs:
    tree: every path of the layout, `--check-only`, the engine's `health` (`ediabasd-zig`, this
    version, its gate matching) and `dev/check-staged-server.mjs`. A tarball that fails is removed.
    The job first checks the archive it downloaded against its `.sha256`
-   (`dev/write-sha256sums.sh --check-each`) and writes a `.sha256` beside its tarball. The
-   aarch64 leg's skipped tests are held to the `kline-archive` and `ediabasd-archive` Linux pins,
-   which were measured on x86_64: unproven until a tag runs it;
+   (`dev/write-sha256sums.sh --check-each`) and writes a `.sha256` beside its tarball. Both
+   legs' skipped tests are held to the `kline-archive` and `ediabasd-archive` Linux pins, as in
+   CI's "Release build" jobs on the same two runners;
 3. `dev/check-release-assets.sh DIR`, which checks every download against its `.sha256` and the
    exact set of names (the archive, both tarballs, one `.skill` per skill; a missing, extra or
    empty (0 bytes) file is named) and then removes the `.sha256` files; `SHA256SUMS` over every file
@@ -468,13 +472,11 @@ any composite action under `.github/actions/`). The jobs:
 
 Every step of the release workflow but the draft-release step runs one script under `dev/` (a
 dev test holds it so). CI's "Release build" jobs run `dev/fetch-zig.sh`,
-`dev/make-source-archive.sh`, `dev/make-skill-files.sh`, `dev/make-tarball.sh` (on Linux x86_64,
-and on macOS, whose tarball is not released) and every mode of `dev/write-sha256sums.sh` on every
+`dev/make-source-archive.sh`, `dev/make-skill-files.sh`, `dev/make-tarball.sh` (on Linux x86_64 and
+aarch64, the two runners the workflow uses, and on macOS, whose tarball is not released) and every mode of `dev/write-sha256sums.sh` on every
 push, and `dev/check-release-tag.sh` and `dev/check-release-assets.sh` have their tests. What only
-a tag runs: those scripts' calls in the workflow, the artifacts moved between its jobs, the aarch64
-leg, and the draft-release step (the check that no release of the tag exists, then
-`gh release create`). The aarch64 tarball is built on a tag only: no CI job runs on
-`ubuntu-24.04-arm`. A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
+a tag runs: those scripts' calls in the workflow, the artifacts moved between its jobs, and the
+draft-release step (the check that no release of the tag exists, then `gh release create`). A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
 path and runs the `node` on `PATH`.
 
 **The Homebrew formula** is `Formula/bimmer-bridge.rb` in this repository. Which tap serves it is
@@ -508,8 +510,10 @@ or installed. CI's "Homebrew formula" job proves the formula on every push witho
 and `dev/check-staged-server.mjs`.
 
 What stays the owner's:
-1. bump `VERSION` (and `mac-mcp`'s two files), run `./release.sh`, and push the tag `vX.Y.Z` on that
-   commit;
+1. bump `VERSION` (and `mac-mcp`'s two files), merge that to `main`, run `./release.sh` on that
+   commit of `main`, and push the tag `vX.Y.Z` on it (the workflow refuses a tag whose commit is
+   not on `main`; that `release.sh` and CI passed on it is not checked by anything but this
+   order);
 2. read the draft the workflow made, write its notes from the README's
    [Status](../README.md#status) section, and publish it;
 3. the follow-up commit on `main` that sets the formula's `url` to that release's

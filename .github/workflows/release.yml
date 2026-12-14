@@ -3,21 +3,26 @@
 # the draft are the owner's; nothing here publishes, and a release that already exists for the tag
 # (a draft included) is never touched: the last job fails instead.
 #
+# Every job first holds the ref to the tag v + VERSION and the tag's commit to main
+# (dev/check-release-tag.sh; it needs the whole history, so every checkout has fetch-depth: 0): a
+# tag on a commit main never got builds nothing. It does not ask whether CI passed on the commit.
+#
 # Every step but the last job's draft-release step runs one script under dev/, and each script is
 # run by CI on every change before it is merged (ci.yml's "Release build" runs make-source-archive,
-# make-skill-files, make-tarball, fetch-zig and write-sha256sums with the same arguments) or by its
-# tests (dev/test/packaging.test.ts: check-release-tag, check-release-assets and every mode of
-# write-sha256sums). What only a tag runs: those scripts' calls here, the artifact upload and
-# download between jobs, the aarch64 leg, and the draft-release step (the check that no release of
-# the tag exists, then `gh release create --draft`). dev/test/packaging.test.ts holds this list
-# true: a run: that is not one dev/ script call fails it, but for that one step.
+# make-skill-files, make-tarball, fetch-zig and write-sha256sums with the same arguments, on
+# x86_64 and on aarch64 Linux) or by its tests (dev/test/packaging.test.ts: check-release-tag,
+# check-release-assets and every mode of write-sha256sums). What only a tag runs: those scripts'
+# calls here, the artifact upload and download between jobs, and the draft-release step (the check
+# that no release of the tag exists, then `gh release create --draft`). dev/test/packaging.test.ts
+# holds this list true: a run: that is not one dev/ script call fails it, but for that one step.
 #
 # Each build job writes a .sha256 beside every file it uploads; the linux job checks the source
 # archive it downloads against its .sha256, and the last job checks every download and the exact
 # set of names (dev/check-release-assets.sh) before it writes SHA256SUMS.
 #
-# The ubuntu-24.04-arm runner builds the aarch64 tarball; no change runs on it before a tag does,
-# and its skipped tests are held to pins measured on x86_64 Linux (dev/skips.json's notes).
+# The ubuntu-24.04-arm runner builds the aarch64 tarball, as ci.yml's "Release build (Linux
+# aarch64)" does on every change; its skipped tests are held to the same pins as x86_64 Linux
+# (dev/skips.json has one "linux" pin per suite).
 # Only first-party actions/* steps are used (dev/test/packaging.test.ts holds it): Zig comes from
 # dev/fetch-zig.sh, which checks the tarball's pinned SHA-256.
 name: Release
@@ -46,6 +51,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: The tag is v + VERSION
         run: dev/check-release-tag.sh "$GITHUB_REF"
       - name: Source archive (git archive of the tag, checked)
@@ -80,6 +86,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: The tag is v + VERSION
         run: dev/check-release-tag.sh "$GITHUB_REF"
       - uses: actions/setup-node@v5
@@ -117,6 +124,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: The tag is v + VERSION
         run: dev/check-release-tag.sh "$GITHUB_REF"
       - uses: actions/download-artifact@v4

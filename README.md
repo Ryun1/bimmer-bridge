@@ -60,7 +60,7 @@ No BMW software, SGBD files or headers are stored in this repo: you need your ow
 | Car | one 2005 E61 550i | | every other car is untested |
 | Protocol | BMW-FAST (concept `0x010F`) | KWP2000\* (`0x010D`): tried at the car by one SGBD, no module answered it | DS2 (`0x0006`) and KWP2000 BMW (`0x010C`) are refused by the gate; D-CAN (`0x0110`) answers `IFH-0014` |
 | Cable | FTDI FT232R K+DCAN (`0403:6001`) | | any other adapter, ENET, ICOM, Bluetooth |
-| System | macOS on Apple Silicon (trips BC and D with the .NET reference engine over libkline; trips E and F with the Zig engine that ships) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk, the aarch64 tarball leg has never run (it runs only on a tag), and the udev rule and group are written from documentation and have never been tried on a machine |
+| System | macOS on Apple Silicon (trips BC and D with the .NET reference engine over libkline; trips E and F with the Zig engine that ships) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk, CI builds and checks the x86_64 and the aarch64 tarball on every change, and the udev rule and group are written from documentation and have never been tried on a machine |
 
 Nothing in the code is chassis-specific; Claude finds a car's modules and jobs with
 `ediabas_list_ecus` and `ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`,
@@ -122,8 +122,8 @@ release v0.15.0.
   reads its settings from `bridge.json` ([install.md](docs/install.md)). The tap is not decided.
 - **Linux.** The engine and the MCP server build on Linux (XDG paths, `systemd-inhibit`, a udev
   rule for the cable). The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at
-  the desk (`dev/linux-suite.sh`); the aarch64 tarball leg has never run; no Linux machine has ever been on
-  a cable.
+  the desk (`dev/linux-suite.sh`); CI builds and checks both Linux tarballs (x86_64 and aarch64) on every
+  change; no Linux machine has ever been on a cable.
 - **Checks.** A fresh engine process is checked before its first job, as at the start of each
   tool; `bridge_health` warns when the engine could not check who holds the cable
   (`cable.holdersFailed`); a second sweep or census while one runs answers `ediabas_busy`; a call

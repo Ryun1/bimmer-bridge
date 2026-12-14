@@ -254,9 +254,10 @@ jobs:
     # layout, the engine's `health` as ediabasd-zig, and the MCP server started through a relative
     # link (dev/check-staged-server.mjs). The archive and the skill files each get a .sha256 that is
     # checked (dev/write-sha256sums.sh --each, --check-each); SHA256SUMS lists the tarball only, which
-    # also gets its own checked .sha256. The Linux leg is the x86_64 tarball a tag releases; the
-    # aarch64 one (ubuntu-24.04-arm) runs only on a tag. The macOS tarball is not released: the
-    # Homebrew formula builds from source.
+    # also gets its own checked .sha256. The two Linux legs are the x86_64 and the aarch64
+    # (ubuntu-24.04-arm) tarballs a tag releases, built here on every change so that a tag is not
+    # the first run on either runner. The macOS tarball is not released: the Homebrew formula
+    # builds from source.
     name: Release build (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -268,6 +269,8 @@ jobs:
             runner: macos-latest
           - os: Linux
             runner: ubuntu-latest
+          - os: Linux aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
