@@ -63,7 +63,8 @@ die() { echo "stage-install.sh: $*" >&2; exit 1; }
 
 # What a release must not hold (Global Constraints), case-insensitive: no .NET assembly or symbols,
 # no BMW file, no recording or golden file, nothing of third_party/, a build cache or the watch
-# side, no owner file, no dev package, and no fixture: inside node_modules/ the name "fixtures"
+# side, no owner file, no dev package, no test-run cache in node_modules/ (.vite, .vite-temp,
+# .vitest-cache, .cache), and no fixture: inside node_modules/ the name "fixtures"
 # alone is allowed, since runtime packages (fast-uri, json-schema-traverse) carry their own tests.
 # forbidden_paths prints each path of its stdin (relative paths, one per line) that breaks it.
 forbidden_paths() {
@@ -71,7 +72,7 @@ forbidden_paths() {
   paths="$(cat)"
   {
     printf '%s\n' "$paths" \
-      | grep -Ei '\.(dll|exe|prg|grp|lib|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|vm-(watch|agent|setup)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/'
+      | grep -Ei '\.(dll|exe|prg|grp|lib|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|vm-(watch|agent|setup)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/|node_modules/\.(vite|vite-temp|vitest-cache|cache)/'
     printf '%s\n' "$paths" | grep -v '/node_modules/' | grep -Ei 'fixtures'
   } || true
 }
@@ -205,8 +206,9 @@ cp "$repo/mac-mcp/package.json" "$repo/mac-mcp/package-lock.json" "$lib/mac-mcp/
 cp -R "$repo/mac-mcp/node_modules" "$lib/mac-mcp/node_modules"
 (cd "$lib/mac-mcp" && npm prune --omit=dev --ignore-scripts --offline --no-audit --no-fund >/dev/null)
 rm -f "$lib/mac-mcp/package-lock.json"
-# Caches a test run leaves in node_modules (vitest's results under .vite), never shipped.
-rm -rf "$lib/mac-mcp/node_modules/.vite" "$lib/mac-mcp/node_modules/.cache"
+# Caches a test run leaves in node_modules (vitest's results under .vite and .vitest-cache, vite's
+# bundled config under .vite-temp), never shipped.
+rm -rf "$lib/mac-mcp/node_modules/.vite" "$lib/mac-mcp/node_modules/.vite-temp" "$lib/mac-mcp/node_modules/.vitest-cache" "$lib/mac-mcp/node_modules/.cache"
 # The scope folders prune leaves behind empty (@types, @vitest, ...).
 find "$lib/mac-mcp/node_modules" -mindepth 1 -type d -empty -delete
 
@@ -224,7 +226,10 @@ cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 
 # The launcher. EDIABAS_LOCAL_CONFIG is bridge.json under XDG_CONFIG_HOME when that is an absolute
 # path, else under ~/.config: outside the prefix, so an upgrade never replaces the owner's settings.
-# With neither absolute it is left unset (the server then stops on the HOME check, B6).
+# With neither absolute it is left unset: a HOME that is set but relative then stops the server at
+# its HOME check (B6); with HOME unset or empty, Node takes the home folder from the user database,
+# nothing stops, and the server reads its default config.local.json under libexec/bimmer-bridge/
+# (an edge case: Claude always passes HOME).
 launcher="$prefix/bin/bimmer-bridge-mcp"
 {
   echo '#!/bin/sh'
