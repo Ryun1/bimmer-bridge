@@ -93,6 +93,8 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
     why: "the gate's Windows DLL (task 7)",
     allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "vm-agent/README.md"],
   })),
+  // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
+  ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
 ];
 // History and plans keep their wording; so does the changelog a skill carries.
 const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];

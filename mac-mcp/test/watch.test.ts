@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
-import { BridgeError } from "../src/errors.js";
+import { BridgeError, callCancelled } from "../src/errors.js";
 import { isHistoryJobName } from "../src/historyStore.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, watchJob } from "../src/watch.js";
 
@@ -173,5 +173,58 @@ describe("isHistoryJobName", () => {
     expect(isHistoryJobName("STATUS_SYSTEMCHECK_PM_INFO_1")).toBe(true);
     expect(isHistoryJobName("STATUS_IBS_MESSWERTE")).toBe(false);
     expect(isHistoryJobName("STATUS_TASTE")).toBe(false);
+  });
+});
+
+describe("watchJob when the client cancels the call (B20)", () => {
+  it("the engine's refusal after a cancel (code cancelled) is the same stop line, and that run did not happen (fix round 3)", async () => {
+    const f = fakeTime();
+    const w = await watchJob(
+      {
+        runOnce: f.timed((i) => {
+          if (i === 2) throw callCancelled(true);
+          return result([{ STAT_TASTE: i, JOB_STATUS: "OKAY" }]);
+        }),
+        sleep: f.sleep,
+        now: f.now,
+      },
+      { intervalSeconds: 2, durationSeconds: 12 },
+    );
+    expect(w.runs).toBe(2);
+    expect(w.stopped).toBe("Stopped at +00:04: the client cancelled this call; nothing more was sent.");
+    expect(w.errorCode).toBeNull();
+  });
+
+  it("a cancel that arrived before the first run sends nothing and says so", async () => {
+    const f = fakeTime();
+    let ran = 0;
+    const w = await watchJob(
+      { runOnce: f.timed(() => (ran++, result([{ JOB_STATUS: "OKAY" }]))), sleep: f.sleep, now: f.now, cancelled: () => true },
+      { intervalSeconds: 2, durationSeconds: 12 },
+    );
+    expect(ran).toBe(0);
+    expect(w.runs).toBe(0);
+    expect(w.stopped).toBe("Stopped at +00:00: the client cancelled this call; nothing was sent.");
+    expect(w.lines).toEqual(["Stopped at +00:00: the client cancelled this call; nothing was sent.", "Ran 0 times in 0 s."]);
+  });
+
+  it("stops between runs: the run in flight finishes, no further run is sent", async () => {
+    const f = fakeTime();
+    let cancelled = false;
+    const w = await watchJob(
+      {
+        runOnce: f.timed((i) => {
+          if (i === 1) cancelled = true;
+          return result([{ STAT_TASTE: i, JOB_STATUS: "OKAY" }]);
+        }),
+        sleep: f.sleep,
+        now: f.now,
+        cancelled: () => cancelled,
+      },
+      { intervalSeconds: 2, durationSeconds: 12 },
+    );
+    expect(w.runs).toBe(2);
+    expect(w.stopped).toBe("Stopped at +00:04: the client cancelled this call; nothing more was sent.");
+    expect(w.lines.slice(-2)).toEqual(["Stopped at +00:04: the client cancelled this call; nothing more was sent.", "Ran 2 times in 4 s."]);
   });
 });

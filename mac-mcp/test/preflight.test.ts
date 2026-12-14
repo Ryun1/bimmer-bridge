@@ -468,7 +468,7 @@ describe("wouldLatchError", () => {
     expect(e.message).toMatch(/^not sent: /);
     expect(e.message).toContain("CAS STATUS_CAS_DIAGNOSE");
     expect(e.message).toContain("KGM_60 STEUERN_X");
-    expect(e.message).toMatch(/would refuse this request and latch until restart/);
+    expect(e.message).toMatch(/The engine's frame gate would refuse this request and latch until the owner clears it \(ediabasd unlatch\)\.$/);
   });
 });
 

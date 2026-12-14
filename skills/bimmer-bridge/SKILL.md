@@ -47,7 +47,7 @@ is a decision, not an obstacle. Report it.
 | `ediabas_find_jobs` | keyword search over the job names, descriptions, arguments and results of 1–10 SGBDs, from the files: no car, nothing sent. The SGBD's words are mostly German, so search in German (see below); it shows the policy verdict of each hit |
 | `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the Mac's own snapshots; nothing is sent |
 | `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
-| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. "a sweep call is still running" means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with. With `vehicleOrder.ecu` set, the first job of a fresh run is the vehicle order read from that module (`Vehicle order stored: …` or `Vehicle order not refreshed: …`) |
+| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. `[ediabas_busy] Another ediabas_sweep call is still running on this Mac` (or `ediabas_census`: the two never run at once) means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with. With `vehicleOrder.ecu` set, the first job of a fresh run is the vehicle order read from that module (`Vehicle order stored: …` or `Vehicle order not refreshed: …`) |
 | `ediabas_census` | `IDENT` of every module in the expected list (after the vehicle order read of a fresh run, as the sweep), one module at a time, on the sweep's loop and rules (budget, 10 min, low battery, final stops need `restart: true`); call `ediabas_vehicle_status` first, then repeat until done. When done: part number, HW, SW and date per module, then what changed since the previous census. Run it once after the clear-down, not every session. A sweep and a census never run at once |
 | `ediabas_trend` | one row per stored read, oldest first: dash miles, `Q SOC (Ah)`, `SOC fit`, sleep cycles, IBS volts, new KGM wake-up rows, the owner's watched codes (`trend.codes`), plus hand-kept rows marked `hand:` from `trend-seed.json`. For "is the fix holding?" in one call. Nothing is sent |
 | `ediabas_fault_history` | one fault code's (or one module's) timeline across the stored car sessions and the hand-kept seed: in memory with frequency and dash miles, or not in memory at that read; a session where the module was not read is no row. Nothing is sent to the car |
@@ -283,8 +283,8 @@ where the message is not enough. The ones that need judgement here:
   (`STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`, …) are refused for good: never
   suggest INPA, Tool32 or another route to read them.
 - **`[job_would_latch]`** — nothing was sent: the Mac read the job's code from its SGBD file and
-  found a request the agent's telegram gate would refuse, which would have shut the agent until
-  it restarts (on native: the engine's frame gate, latched until the owner runs `ediabasd unlatch`). In a batch the whole call was refused (the message names each job); re-send the
+  found a request the engine's frame gate would refuse, which would have latched the bridge until
+  the owner runs `ediabasd unlatch`. In a batch the whole call was refused (the message names each job); re-send the
   batch without those jobs only if the user wants the rest. The sweep and census mark that module
   and go on. Never retry it, never look for another job or route, and never suggest
   `preflightExceptions` or `"preflight": "warn"` to get it run: those are the owner's, for a
@@ -324,8 +324,9 @@ where the message is not enough. The ones that need judgement here:
 - **`[ediabas_request_lost]`** — the job may have run. Do not repeat it unless the user asks.
   On native it also latches the bridge (the message ends "This Mac has latched the bridge"):
   every job is refused until the user clears it; tell them, and do not run the command yourself.
-- **`[ediabas_busy]`** — another EDIABAS call was still running; this one was not sent. Wait
-  for the other answer, then ask again once.
+- **`[ediabas_busy]`** — another EDIABAS call, or another call of the same car tool (a sweep and a
+  census count as one), was still running; this one was not sent. Wait for the other answer, then
+  ask again once.
 Never retry in a loop: call `vm_health` once more after the user says they have fixed something.
 Never fill in a result that was not returned; say what could not be read and why.
 

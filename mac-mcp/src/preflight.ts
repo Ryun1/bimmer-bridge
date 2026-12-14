@@ -418,17 +418,12 @@ export class Preflight {
   }
 }
 
-/**
- * The refusal for jobs the pre-flight found would latch the gate (the agent's telegram gate, or on
- * native the engine's frame gate); it names every one. Nothing was sent.
- */
-export function wouldLatchError(items: { ecu: string; job: string; detail: string }[], native = false): BridgeError {
+/** The refusal for jobs the pre-flight found would latch the engine's frame gate; it names every one. Nothing was sent. */
+export function wouldLatchError(items: { ecu: string; job: string; detail: string }[]): BridgeError {
   const what = items.map((i) => `${cleanText(i.ecu, 80)} ${cleanText(i.job, 80)} ${i.detail}`).join("; ");
   return new BridgeError(
     "job_would_latch",
-    native
-      ? `not sent: ${what}. The engine's frame gate would refuse this request and latch until the owner clears it (ediabasd unlatch).`
-      : `not sent: ${what}. The agent's telegram gate would refuse this request and latch until restart.`,
+    `not sent: ${what}. The engine's frame gate would refuse this request and latch until the owner clears it (ediabasd unlatch).`,
   );
 }
 
@@ -436,8 +431,6 @@ export function wouldLatchError(items: { ecu: string; job: string; detail: strin
 export interface PreflightConfig {
   mode: "enforce" | "warn";
   exceptions: { job: string; reason: string }[];
-  /** The native backend: the refusal names the engine's frame gate. Default false (the VM). */
-  native?: boolean | undefined;
 }
 
 /**
@@ -499,7 +492,7 @@ export async function preflightOrThrow(
     if (d.block) blocked.push({ ecu: i.ecu, job: i.job, detail: v.detail });
     else if (d.warning !== null) warnings.push(d.warning);
   }
-  if (blocked.length) throw wouldLatchError(blocked, cfg.native === true);
+  if (blocked.length) throw wouldLatchError(blocked);
   return warnings;
 }
 

@@ -72,7 +72,8 @@ never look for another tool, job or route (and never computer use on the VM wind
   not retry. **`[telegram_check_unavailable]`** on native is the engine's own version of this: it
   found its libkline is not its own. Tell the user to run `dev/update-mac.sh` and restart Claude
   (Cmd+Q); nothing can be read until then.
-- **`[frame_refused]`**: the cable layer refused a telegram that could write. It is a refusal,
+- **`[frame_refused]`**: the cable layer refused a telegram that could write (or, "could not record a
+  send, so it refused it (not_recorded)", one it could not log before writing). It is a refusal,
   and it ends the session: the bridge is latched from then on, and every job is refused until the
   owner runs `ediabasd unlatch` in a terminal (`bridge_health` shows the latch and the exact
   command). Never run that command yourself. Earlier jobs in the same request may already have

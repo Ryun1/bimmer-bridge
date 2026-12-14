@@ -36,18 +36,18 @@ function isPinned(e: string): boolean {
 }
 
 /**
- * Notices when the agent's approved-jobs list (`reviewedJobs`) changes while this server runs.
- * With UAC off any program in the VM can edit it, so the Mac says so, and names what was added
+ * Notices when the engine's approved-jobs list (`reviewedJobs`) changes while this server runs.
+ * Any program running as the user can edit its config, so the Mac says so, and names what was added
  * and removed. In memory only: the first observation after a start is the baseline.
  */
 export class ApprovalWatch {
   private hash: string | undefined;
   private entries: string[] = [];
   private seenAt: Date | undefined;
-  /** Where reviewedJobs lives, as the notice says it: "in the VM", or ediabasd's config on native. */
+  /** Where reviewedJobs lives, as the notice says it (the server: "in ediabasd's config on this Mac"). */
   private readonly where: string;
 
-  constructor(where = "in the VM") {
+  constructor(where: string) {
     this.where = where;
   }
 

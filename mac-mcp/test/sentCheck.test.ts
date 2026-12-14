@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { judgeSent, SentLogSchema } from "../src/sentCheck.js";
+import { createHash } from "node:crypto";
+import { framesDigest, judgeSent, SentLogSchema, sentFrames } from "../src/sentCheck.js";
 import { REASON_UNAVAILABLE, TelegramRule } from "../src/telegramRule.js";
 
 const CASES_PATH = fileURLToPath(new URL("../../policy/telegram-cases.json", import.meta.url));
@@ -182,5 +183,30 @@ describe("judgeSent: the record", () => {
 
   it("nothing when a request that was not live lists no frame", () => {
     expect(judgeSent(rule, record([], { live: false }))).toBeNull();
+  });
+});
+
+describe("sentFrames and framesDigest: what the audit line counts and hashes (B17 fix round 1)", () => {
+  const rec = (frames: { hex: string; status: string }[]) => ({ live: true, complete: true, frames: frames.map((f) => ({ concept: 1, ...f })) });
+
+  it("only frames with status sent are counted as sent; failed and cancelled ones are counted apart", () => {
+    const got = sentFrames(rec([{ hex: "82 12 F1", status: "sent" }, { hex: "82 12 F2", status: "failed" }, { hex: "82 12 F3", status: "cancelled" }]));
+    expect(got?.sent.map((b) => Buffer.from(b).toString("hex"))).toEqual(["8212f1"]);
+    expect(got?.failed).toBe(2);
+    expect(sentFrames({ live: true })).toBeNull();
+    // A frame judgeSent cannot read (empty, or not spaced hex) makes the count unknown (fix round 2).
+    expect(sentFrames(rec([{ hex: "82 12 F1", status: "sent" }, { hex: "", status: "sent" }]))).toBeNull();
+    expect(sentFrames(rec([{ hex: "zz", status: "failed" }]))).toBeNull();
+  });
+
+  it("the hash keeps frame boundaries: two frame lists with the same bytes hash differently", () => {
+    const h = (frames: number[][]) => {
+      const hash = createHash("sha256");
+      for (const f of frames) framesDigest(hash, Uint8Array.from(f));
+      return hash.digest("hex");
+    };
+    expect(h([[0x82, 0x12], [0xf1]])).not.toBe(h([[0x82], [0x12, 0xf1]]));
+    // Each frame is its 2-byte big-endian length, then its bytes.
+    expect(h([[0x82, 0x12]])).toBe(createHash("sha256").update(Uint8Array.from([0, 2, 0x82, 0x12])).digest("hex"));
   });
 });

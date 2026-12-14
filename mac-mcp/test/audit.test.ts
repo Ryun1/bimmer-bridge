@@ -49,6 +49,19 @@ describe("audit log", () => {
     expect(line).toBe("1970-01-01T00:00:00.000Z\tediabas_job\tjob_not_allowed\t2\tecu=NVE_65\tjob=FS_LOESCHENX\trule=deny.substring:LOESCH\n");
   });
 
+  it("adds frames= and framesSha= (B17) after rule and before approvals_changed", () => {
+    const line = formatAuditLine({ time: new Date(0), tool: "ediabas_job", outcome: "ok", durationMs: 2, ecu: "NVE_65", job: "IDENT", frames: 2, framesSha: "0123456789ab", approvalsChanged: true });
+    expect(line).toBe("1970-01-01T00:00:00.000Z\tediabas_job\tok\t2\tecu=NVE_65\tjob=IDENT\tframes=2\tframesSha=0123456789ab\tapprovals_changed=1\n");
+    expect(formatAuditLine({ time: new Date(0), tool: "ediabas_job", outcome: "ok", durationMs: 2, frames: 0 })).toBe("1970-01-01T00:00:00.000Z\tediabas_job\tok\t2\tframes=0\n");
+  });
+
+  it("frames=? for a record it could not read, and framesFailed= after framesSha (B17 fix round 1)", () => {
+    expect(formatAuditLine({ time: new Date(0), tool: "ediabas_job", outcome: "telegram_check_unavailable", durationMs: 2, frames: "?" })).toBe("1970-01-01T00:00:00.000Z\tediabas_job\ttelegram_check_unavailable\t2\tframes=?\n");
+    expect(formatAuditLine({ time: new Date(0), tool: "ediabas_job", outcome: "ok", durationMs: 2, frames: 1, framesSha: "0123456789ab", framesFailed: 2, approvalsChanged: true })).toBe(
+      "1970-01-01T00:00:00.000Z\tediabas_job\tok\t2\tframes=1\tframesSha=0123456789ab\tframesFailed=2\tapprovals_changed=1\n",
+    );
+  });
+
   it("creates the directory and appends", async () => {
     const path = join(dir, "nested", "deeper", "audit.log");
     const log = new AuditLog(path, { warn: vi.fn() });

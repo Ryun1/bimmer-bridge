@@ -39,6 +39,8 @@ export const LOCAL_ERROR_CODES = [
   "telegram_not_allowed",
   "telegram_check_unavailable",
   "internal_error",
+  // The MCP client cancelled the call before a job line was written (server.ts, NativeClient beforeJobWrite).
+  "cancelled",
 ] as const;
 
 export type LocalErrorCode = (typeof LOCAL_ERROR_CODES)[number];
@@ -240,6 +242,16 @@ function describeEngineError(code: string, message: string | undefined, details:
       if (detailsObject(details)?.latched === true) {
         return `${engineSaid(message, 'The bridge has stopped: every job is refused until the owner runs "ediabasd unlatch" in a terminal.')} Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself.`;
       }
+      // libkline could not log or record a send, so it did not write it: a refusal of its own, latched as the gate's
+      // (macLatch.ts refusedCause). Both engines' first answer carries it only at the end of errorText, after code 9005
+      // (ediabasd engine_runner.zig end(), error_map.zig failure; ediabasd-net NativeEdiabasApi.WithReason).
+      if (detailString(details, "errorText")?.trimEnd().endsWith(ENGINE_NOT_RECORDED_SUFFIX) === true) {
+        return (
+          "The cable layer could not record a send, so it refused it (not_recorded). Nothing more was sent, and the bridge has stopped: " +
+          'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+          "Do not retry, and do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself."
+        );
+      }
       return (
         "The cable layer's frame gate refused a telegram that could write to the car or reconfigure the cable. Nothing more was sent, and the bridge has stopped: " +
         'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
@@ -290,6 +302,27 @@ export function engineItemErrorText(code: string | undefined, message: string | 
   if (code !== "variant_changed") return engineError(code, message, details, true).message;
   const said = message?.replace(/[:.]?\s*run the same call once more\.?/gi, ".");
   return `${engineSaid(said, "The group's variant changed since this job was screened, so it was not run.")} ${VARIANT_CHANGED_ITEM}`;
+}
+
+/**
+ * The end of both engines' errorText for a send libkline could not record: the Zig engine's
+ * request-end literal and its withReason over kline's Reason tag (ediabasd engine_runner.zig),
+ * the reference's WithReason and Snake (engine/ediabasd-net/NativeEdiabasApi.cs).
+ * dev/test/not-recorded-tie.test.ts reads those sources and fails if either words it otherwise.
+ */
+export const ENGINE_NOT_RECORDED_SUFFIX = "(libkline: not_recorded)";
+
+/**
+ * The refusal of a job line once the MCP client has cancelled the call: `sentBefore` when an
+ * earlier request of the same call was written (its answer stands), else nothing was sent.
+ */
+export function callCancelled(sentBefore: boolean): BridgeError {
+  return new BridgeError(
+    "cancelled",
+    sentBefore
+      ? "The client cancelled this call before this request: it was not sent, and nothing after it was sent. The requests before it ran."
+      : "The client cancelled this call before its first request; nothing was sent.",
+  );
 }
 
 /** An EDIABAS request waited too long behind another one on this Mac and was never sent. */

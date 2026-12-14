@@ -77,3 +77,28 @@ export function judgeSent(rule: TelegramRule, sent: unknown): SentFinding | null
   }
   return null;
 }
+
+/**
+ * For the audit line: the bytes of every frame a record lists as `sent`, in order, and how many
+ * it lists as `failed` or `cancelled`; null when the record cannot be read (judgeSent then
+ * reports it). Nothing here is written anywhere.
+ */
+export function sentFrames(sent: unknown): { sent: Uint8Array[]; failed: number } | null {
+  const parsed = SentLogSchema.safeParse(sent);
+  if (!parsed.success) return null;
+  const out: { sent: Uint8Array[]; failed: number } = { sent: [], failed: 0 };
+  for (const f of parsed.data.frames) {
+    const bytes = parseHex(f.hex);
+    // As judgeSent: a frame that is not spaced hex, or empty, cannot be read, so neither can the count.
+    if (bytes === null || bytes.length === 0) return null;
+    if (f.status === "sent") out.sent.push(bytes);
+    else out.failed++;
+  }
+  return out;
+}
+
+/** Adds one frame to the audit line's hash: its 2-byte big-endian length, then its bytes, so frame boundaries count. */
+export function framesDigest(hash: { update(b: Uint8Array): unknown }, frame: Uint8Array): void {
+  hash.update(Uint8Array.from([(frame.length >> 8) & 0xff, frame.length & 0xff]));
+  hash.update(frame);
+}

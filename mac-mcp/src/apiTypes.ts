@@ -52,8 +52,8 @@ export const DescribeListSchema = z.object({
   jobCount: z.number().int().nullable().optional(),
   jobs: z.array(z.object({ name: z.string(), comment: z.string().nullable().optional(), verdict: VerdictSchema })),
   durationMs: z.number().nullable().optional(),
-  // Why the agent stopped reading descriptions before the end (time_limit, tool_started,
-  // ediabas_stuck, abandoned); null when it read them all. Older agents omit it.
+  // Why the engine stopped reading descriptions before the end (the .NET reference engine:
+  // time_limit, ediabas_stuck, abandoned; the Zig engine always null); null when it read them all.
   commentsCutOff: z.string().nullable().optional(),
 });
 export type DescribeList = z.infer<typeof DescribeListSchema>;

@@ -167,6 +167,7 @@ export function formatBridgeHealth(
   pinNotes: Record<string, string> = {},
   macMemoryLatch: string | null = null,
   enginePin: string | null = null,
+  checks: SendChecks | null | undefined = null,
 ): string {
   const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
   const engine = field(h.engine);
@@ -207,6 +208,7 @@ export function formatBridgeHealth(
       `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Run dev/update-mac.sh (it rebuilds ediabasd), or restart Claude.`,
     );
   }
+  if (checks) lines.push(...sendCheckLines(h, checks));
   if (h.approvalsProblem) {
     lines.push(
       `WARNING: ediabasd could not re-read its config (${truncate(clean(h.approvalsProblem), APPROVALS_PROBLEM_MAX)}). The approved jobs below are the last good list; ` +
@@ -215,6 +217,40 @@ export function formatBridgeHealth(
   }
   if (h.approvals) lines.push(...approvedJobLines(h.approvals, { entries: NOTICE_ENTRIES_MAX, entry: NOTICE_ENTRY_MAX }, pinNotes));
   return lines.join("\n");
+}
+
+/** What bridge_health says about the checks before and after a send (server.ts passes them). */
+export interface SendChecks {
+  /** config.local.json preflight. */
+  preflightMode: "enforce" | "warn";
+  /** How many entries config.local.json preflightExceptions has. */
+  preflightExceptions: number;
+  /** Why this Mac's telegram rule did not load; null when it loaded. */
+  telegramRuleError: string | null;
+}
+
+/**
+ * The second check (the Mac's own rule on what the engine reports it sent) and the pre-flight. A
+ * WARNING only where checkEngineHealth (server.ts) then refuses every car tool: no sent log v1, or
+ * a rule that did not load.
+ */
+// The WARNINGs name no code: a latched bridge, or an earlier check of checkEngineHealth, refuses first with its own.
+function sendCheckLines(h: NativeHealth, c: SendChecks): string[] {
+  const out: string[] = [];
+  if (c.telegramRuleError !== null) {
+    out.push(
+      `WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load (${truncate(clean(c.telegramRuleError), 200)}), so every car tool is refused. Put the file back as the checkout has it, then restart Claude.`,
+    );
+  }
+  if (h.sentLog !== 1) {
+    out.push(
+      "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Run dev/update-mac.sh (it rebuilds ediabasd), then restart Claude.",
+    );
+  } else if (c.telegramRuleError === null) out.push("Second check: on (engine sent log v1).");
+  const mode = c.preflightMode === "warn" ? "warn (a job it says would latch is still sent, with a warning first)" : "enforce";
+  const n = c.preflightExceptions;
+  out.push(`Pre-flight: ${mode}; ${n === 0 ? "no exceptions." : `${n} exception${n === 1 ? "" : "s"} (preflightExceptions in config.local.json).`}`);
+  return out;
 }
 
 /**
@@ -246,18 +282,13 @@ function bytes(n: number): string {
 const PATH_MAX = 260;
 
 /**
- * A log listing. `rootNames` is for the engine's folders (bridge_logs_list): each folder is named
+ * A listing of the engine's folders (bridge_logs_list): each folder is named by `rootNames`
  * (`[1] trace: …`), one the engine reports as null (listed with path "") says `not reported`, and
- * one that is not used says why it may not be. Without it, the VM agent's listing as before.
+ * one that is not used says why it may not be.
  */
-export function formatLogList(l: LogList, rootNames?: readonly string[]): string {
+export function formatLogList(l: LogList, rootNames: readonly string[]): string {
   const out = ["Log folders:"];
-  if (l.roots.length === 0) out.push("  none configured in the agent");
   for (const r of l.roots) {
-    if (rootNames === undefined) {
-      out.push(`  [${r.index}] ${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (does not exist)"}`);
-      continue;
-    }
     const name = rootNames[r.index] ?? "folder";
     const shown = r.path === "" ? "not reported" : `${truncate(clean(r.path), PATH_MAX)}${r.exists ? "" : " (not read: missing, not a folder, a link, or not a plain absolute path)"}`;
     out.push(`  [${r.index}] ${name}: ${shown}`);

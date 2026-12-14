@@ -36,6 +36,8 @@ export interface CarLoopDeps {
   now: () => number;
   sessionStartedAt: () => number | null;
   stopBelowVolts: number;
+  /** The MCP client's cancel of this call: once aborted, the loop sends nothing more (a request already written finishes). */
+  signal?: AbortSignal | undefined;
 }
 
 /** How the loop's messages name the run and its tool (default: the sweep). */
@@ -90,6 +92,8 @@ export interface CarLoop {
   reads: JobResult[];
   /** errorStop in this loop's words. */
   errorStop(e: BridgeError, req: Request): Stop | null;
+  /** The code of the first request through `send` that failed with a final-class error (FINAL_CODES), else null. */
+  firstFinalCode(): string | null;
 }
 
 /**
@@ -133,6 +137,18 @@ const NOT_SENT_CODES: ReadonlySet<string> = new Set([
 ]);
 
 const callAgain = (w: LoopWords) => `call ${w.tool} again.`;
+
+/**
+ * The stop for the client's cancel, one for both ways it is seen: the loop's own check between
+ * requests, and the engine's refusal of a request whose line was not yet written when the cancel
+ * came (code `cancelled`, NativeClient beforeJobWrite: it waited in the queue or for a fresh
+ * engine's health). Either way that request did not reach the car: not final, its module stays to
+ * do, and the stop is saved so the next call goes on from it.
+ */
+const cancelStop = (w: LoopWords): Stop => ({ reason: "the client cancelled this call", final: false, advice: callAgain(w), label: "cancelled" });
+
+/** The code of NativeClient's refusal of a job line after the client's cancel (errors.ts callCancelled). */
+const CANCELLED = "cancelled";
 const IGNITION_OFF = "ignition off; resume another day or after charging.";
 const restartAdvice = (w: LoopWords) => `final: the ${w.noun} must be restarted (restart: true) once the cause is dealt with.`;
 
@@ -149,6 +165,8 @@ function finalStop(e: BridgeError, req: Request, w: LoopWords): Stop {
 /** The stop an error forces (final, or not-sent), or null when the loop carries on. */
 export function errorStop(e: BridgeError, req: Request, w: LoopWords = SWEEP_WORDS): Stop | null {
   if (FINAL_CODES.has(e.code)) return finalStop(e, req, w);
+  // Not sent, as NOT_SENT_CODES are, but in the cancel's own words (guardedCarSend turns it into this stop first).
+  if (e.code === CANCELLED) return cancelStop(w);
   if (NOT_SENT_CODES.has(e.code)) {
     return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (bridge_health), then ${callAgain(w)}`, label: "stopped" };
   }
@@ -167,6 +185,37 @@ function voltsOf(r: JobResult): number | null {
   return null;
 }
 
+/** What one guarded send needs: the pre-flight, the run's limits (CarLoop.check), the job, and where a pre-flight warning goes. */
+export interface GuardedSendDeps {
+  preflight: CarLoopDeps["preflight"];
+  runJob: CarLoopDeps["runJob"];
+  check: () => Stop | null;
+  warn: (req: Request, warning: string) => void;
+}
+
+/**
+ * The one sequence every car request of a sweep or census goes through, the module loop's and the
+ * vehicle order read's (readOrderFirst) alike: the pre-flight of the job (a would-latch job is not
+ * sent: its detail), then the run's limits (car session, budget: the stop), then the job (its
+ * result, or its error, never thrown). The job policy is checked by each caller before, in its
+ * own words; the engine's health once per call, before the first.
+ */
+export async function guardedCarSend(g: GuardedSendDeps, req: Request, w: LoopWords = SWEEP_WORDS): Promise<Sent> {
+  const v = await g.preflight({ ecu: req.ecu, job: req.job });
+  if (v.verdict === "would_latch") return { latched: cleanText(v.detail, 300) };
+  if (v.warning) g.warn(req, v.warning);
+  const s = g.check();
+  if (s) return { stop: s };
+  try {
+    return { result: await g.runJob(req) };
+  } catch (e) {
+    const err = toBridgeError(e);
+    // The cancel came after the check above, while the request waited: nothing was written, so it is the same stop.
+    if (err.code === CANCELLED) return { stop: cancelStop(w) };
+    return { error: err };
+  }
+}
+
 export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const w = o.words ?? SWEEP_WORDS;
   const notStarted = `The ${w.noun} did not start`;
@@ -177,6 +226,8 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const reads: JobResult[] = [];
 
   const check = (): Stop | null => {
+    // Between requests only: a request already written to the engine is never broken off.
+    if (deps.signal?.aborted === true) return cancelStop(w);
     const t = deps.now();
     const s = deps.sessionStartedAt();
     if (s === null) return { reason: "no car session (no read from the car in the last 5 min)", final: false, advice: `run ediabas_vehicle_status, then ${callAgain(w)}`, label: "no car session" };
@@ -185,32 +236,21 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     return null;
   };
 
-  /** The pre-flight of a job about to be sent: its detail when it would latch the gate (not to be sent), else null; prints a warning. */
+  // A pre-flight warning is printed once per job: the details of one module share it.
   const warned = new Set<string>();
-  const latches = async (req: Request): Promise<string | null> => {
-    const v = await deps.preflight({ ecu: req.ecu, job: req.job });
-    if (v.verdict === "would_latch") return cleanText(v.detail, 300);
-    // Once per job: the details of one module share it.
+  const warn = (req: Request, warning: string) => {
     const key = `${up(req.ecu)}:${up(req.job)}`;
-    if (v.warning && !warned.has(key)) {
-      warned.add(key);
-      lines.push(v.warning);
-    }
-    return null;
+    if (warned.has(key)) return;
+    warned.add(key);
+    lines.push(warning);
   };
 
+  let firstFinal: string | null = null;
   const send = async (req: Request): Promise<Sent> => {
-    const latch = await latches(req);
-    if (latch !== null) return { latched: latch };
-    const s = check();
-    if (s) return { stop: s };
-    try {
-      const r = await deps.runJob(req);
-      reads.push(r);
-      return { result: r };
-    } catch (e) {
-      return { error: toBridgeError(e) };
-    }
+    const out = await guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check, warn }, req, w);
+    if ("result" in out) reads.push(out.result);
+    if ("error" in out && firstFinal === null && FINAL_CODES.has(out.error.code)) firstFinal = out.error.code;
+    return out;
   };
 
   const gate = async (first: boolean, onFinal: (reason: string) => void): Promise<Stop | null> => {
@@ -255,7 +295,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     return null;
   };
 
-  return { check, send, gate, lines, reads, errorStop: (e, req) => errorStop(e, req, w) };
+  return { check, send, gate, lines, reads, errorStop: (e, req) => errorStop(e, req, w), firstFinalCode: () => firstFinal };
 }
 
 /** The voltage is read again after this many modules sent. */
@@ -304,6 +344,8 @@ export interface ModuleRunResult {
   finished: boolean;
   /** Every successful read, the voltage reads included. */
   reads: JobResult[];
+  /** The code of the first final-class error of this call's requests (CarLoop.firstFinalCode), for the audit line; null when none. */
+  finalCode: string | null;
 }
 
 /** True when a job error is EDIABAS's "no answer" (IFH-0009): the module is silent. */
@@ -455,5 +497,5 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   deps.store.save(state);
   lines.push(spec.progress(done, total));
   lines.push(finished ? spec.finishedLine : `Stopped: ${stop!.reason} — ${stop!.advice}`);
-  return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads };
+  return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads, finalCode: loop.firstFinalCode() };
 }
