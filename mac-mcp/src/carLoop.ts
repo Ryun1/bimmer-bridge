@@ -137,6 +137,18 @@ const NOT_SENT_CODES: ReadonlySet<string> = new Set([
 ]);
 
 const callAgain = (w: LoopWords) => `call ${w.tool} again.`;
+
+/**
+ * The stop for the client's cancel, one for both ways it is seen: the loop's own check between
+ * requests, and the engine's refusal of a request whose line was not yet written when the cancel
+ * came (code `cancelled`, NativeClient beforeJobWrite: it waited in the queue or for a fresh
+ * engine's health). Either way that request did not reach the car: not final, its module stays to
+ * do, and the stop is saved so the next call goes on from it.
+ */
+const cancelStop = (w: LoopWords): Stop => ({ reason: "the client cancelled this call", final: false, advice: callAgain(w), label: "cancelled" });
+
+/** The code of NativeClient's refusal of a job line after the client's cancel (errors.ts callCancelled). */
+const CANCELLED = "cancelled";
 const IGNITION_OFF = "ignition off; resume another day or after charging.";
 const restartAdvice = (w: LoopWords) => `final: the ${w.noun} must be restarted (restart: true) once the cause is dealt with.`;
 
@@ -153,6 +165,8 @@ function finalStop(e: BridgeError, req: Request, w: LoopWords): Stop {
 /** The stop an error forces (final, or not-sent), or null when the loop carries on. */
 export function errorStop(e: BridgeError, req: Request, w: LoopWords = SWEEP_WORDS): Stop | null {
   if (FINAL_CODES.has(e.code)) return finalStop(e, req, w);
+  // Not sent, as NOT_SENT_CODES are, but in the cancel's own words (guardedCarSend turns it into this stop first).
+  if (e.code === CANCELLED) return cancelStop(w);
   if (NOT_SENT_CODES.has(e.code)) {
     return { reason: `${errorText(e.code, cleanText(e.message, 300))} (${cleanName(req.ecu)} ${req.job}; it did not reach the car)`, final: false, advice: `deal with the cause (bridge_health), then ${callAgain(w)}`, label: "stopped" };
   }
@@ -186,7 +200,7 @@ export interface GuardedSendDeps {
  * result, or its error, never thrown). The job policy is checked by each caller before, in its
  * own words; the engine's health once per call, before the first.
  */
-export async function guardedCarSend(g: GuardedSendDeps, req: Request): Promise<Sent> {
+export async function guardedCarSend(g: GuardedSendDeps, req: Request, w: LoopWords = SWEEP_WORDS): Promise<Sent> {
   const v = await g.preflight({ ecu: req.ecu, job: req.job });
   if (v.verdict === "would_latch") return { latched: cleanText(v.detail, 300) };
   if (v.warning) g.warn(req, v.warning);
@@ -195,7 +209,10 @@ export async function guardedCarSend(g: GuardedSendDeps, req: Request): Promise<
   try {
     return { result: await g.runJob(req) };
   } catch (e) {
-    return { error: toBridgeError(e) };
+    const err = toBridgeError(e);
+    // The cancel came after the check above, while the request waited: nothing was written, so it is the same stop.
+    if (err.code === CANCELLED) return { stop: cancelStop(w) };
+    return { error: err };
   }
 }
 
@@ -210,7 +227,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
 
   const check = (): Stop | null => {
     // Between requests only: a request already written to the engine is never broken off.
-    if (deps.signal?.aborted === true) return { reason: "the client cancelled this call", final: false, advice: callAgain(w), label: "cancelled" };
+    if (deps.signal?.aborted === true) return cancelStop(w);
     const t = deps.now();
     const s = deps.sessionStartedAt();
     if (s === null) return { reason: "no car session (no read from the car in the last 5 min)", final: false, advice: `run ediabas_vehicle_status, then ${callAgain(w)}`, label: "no car session" };
@@ -230,7 +247,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
 
   let firstFinal: string | null = null;
   const send = async (req: Request): Promise<Sent> => {
-    const out = await guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check, warn }, req);
+    const out = await guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check, warn }, req, w);
     if ("result" in out) reads.push(out.result);
     if ("error" in out && firstFinal === null && FINAL_CODES.has(out.error.code)) firstFinal = out.error.code;
     return out;

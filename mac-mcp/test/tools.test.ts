@@ -3326,6 +3326,96 @@ describe("one call per car tool at a time, and the client's cancel (B20)", () =>
     expect(toolRequests().filter((r) => r.path === "/ediabas/jobs")).toHaveLength(1);
   });
 
+  /**
+   * Fix round 3: the client's cancel lands while a car request of the run waits in the engine
+   * queue, after the loop's own check passed: the describe-file read of `ecu job` (the pre-flight,
+   * the last step before the job) is held while another call's health is queued, then released;
+   * the run's job waits behind that health, which is held while the client cancels.
+   */
+  async function cancelWhileQueued(call: (tool: string, args?: Record<string, unknown>) => Promise<unknown>, start: (signal: AbortSignal) => Promise<unknown>, ecu: string, job: string): Promise<void> {
+    let phase = 0;
+    let enteredA!: () => void;
+    const reachedA = new Promise<void>((res) => (enteredA = res));
+    let releaseA!: () => void;
+    const heldA = new Promise<void>((res) => (releaseA = res));
+    let enteredB!: () => void;
+    const reachedB = new Promise<void>((res) => (enteredB = res));
+    let releaseB!: () => void;
+    const heldB = new Promise<void>((res) => (releaseB = res));
+    agent.beforeAnswer((r) => {
+      if (phase === 0 && r.path === "/ediabas/describe-file") {
+        if (r.query.get("ecu") !== ecu || r.query.get("job") !== job) return;
+        phase = 1;
+        enteredA();
+        return heldA;
+      }
+      if (phase === 1 && r.path === "/health") {
+        phase = 2;
+        enteredB();
+        return heldB;
+      }
+    });
+    const ac = new AbortController();
+    const run = start(ac.signal);
+    await reachedA;
+    const other = call("ediabas_list_ecus");
+    await new Promise((r) => setTimeout(r, 50));
+    releaseA();
+    await reachedB;
+    // The run's job is now queued behind the other call's health.
+    await new Promise((r) => setTimeout(r, 50));
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    releaseB();
+    expect(await run).toBeInstanceOf(Error);
+    await other;
+  }
+
+  it.each([
+    ["ediabas_sweep", "sweep", "FS_LESEN", "Swept 2 of 2 (0 left)."],
+    ["ediabas_census", "census", "IDENT", "Census: 2 of 2 (0 left)."],
+  ] as const)("%s: a cancel while a module's request waits in the queue leaves that module to do, and the next call reads it (fix round 3)", async (tool, noun, job, finished) => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    agent.setResponders({
+      "POST /ediabas/job": (r) => {
+        const b = r.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    const dataDir = join(dir, "data");
+    const { client, call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: dataDir }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await cancelWhileQueued(call, (signal) => client.callTool({ name: tool, arguments: {} }, undefined, { signal }).catch((e: unknown) => e), "CAS", job);
+    for (let i = 0; i < 200 && !(await auditLines()).at(-1)!.includes(`\t${tool}\t`); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toEqual(["NVE_65 IDENT", "N62_TUE STATUS_IBS_MESSWERTE"]);
+    const state = JSON.parse(await readFile(join(dataDir, `${noun}.json`), "utf8")) as { done: Record<string, unknown>; stopped: { reason: string; final: boolean } };
+    expect(Object.keys(state.done)).toEqual([]);
+    expect(state.stopped).toMatchObject({ reason: "the client cancelled this call", final: false });
+    const next = await call(tool);
+    expect(next.text).toContain(finished);
+    expect(jobPosts().slice(2).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", `CAS ${job}`, `CDC_E65 ${job}`]);
+  });
+
+  it("ediabas_sweep: a cancel while the vehicle order read waits in the queue sends and saves nothing, so the next call reads the order first (fix round 3)", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    agent.setResponders({
+      "POST /ediabas/job": (r) => {
+        const b = r.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    const dataDir = join(dir, "data");
+    const { client, call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: dataDir }, expectedModules: { always: ["CAS"], byOption: {} }, vehicleOrderEcu: "CAS" });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await cancelWhileQueued(call, (signal) => client.callTool({ name: "ediabas_sweep", arguments: {} }, undefined, { signal }).catch((e: unknown) => e), "CAS", "C_FA_LESEN");
+    for (let i = 0; i < 200 && !(await auditLines()).at(-1)!.includes("\tediabas_sweep\t"); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toEqual(["NVE_65 IDENT"]);
+    await call("ediabas_sweep");
+    expect(jobPosts()[1]).toMatchObject({ ecu: "CAS", job: "C_FA_LESEN" });
+  });
+
   it("a sweep the client cancels stops before its next request: the job in flight finishes and is kept, nothing more is sent", async () => {
     const NOW = Date.parse("2026-12-02T10:00:00Z");
     agent.setResponders({

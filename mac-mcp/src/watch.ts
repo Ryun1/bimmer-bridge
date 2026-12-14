@@ -68,6 +68,11 @@ function changes(prev: JobResult, cur: JobResult): string[] {
   return out;
 }
 
+/** The stop line for the client's cancel, one text however it was seen: "nothing more" only after a run. */
+function cancelledAt(ms: number, runs: number): string {
+  return `Stopped at ${stamp(ms)}: the client cancelled this call; nothing ${runs > 0 ? "more " : ""}was sent.`;
+}
+
 /**
  * Runs the job at t = 0, interval, 2·interval … (run start to run start; a run that takes longer
  * than the interval is followed at once, never overlapped) while t < duration and fewer than
@@ -100,7 +105,7 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
     // Before every run, the first included; never during one.
     if (deps.cancelled?.() === true) {
       flush();
-      stopped = `Stopped at ${stamp(start - t0)}: the client cancelled this call; nothing ${runs > 0 ? "more " : ""}was sent.`;
+      stopped = cancelledAt(start - t0, runs);
       lines.push(stopped);
       break;
     }
@@ -110,6 +115,15 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
     try {
       r = await deps.runOnce();
     } catch (e) {
+      // The client cancelled while this run's request waited to be written (NativeClient
+      // beforeJobWrite): the run did not happen, the same stop as the check above.
+      if (toBridgeError(e).code === "cancelled") {
+        runs--;
+        flush();
+        stopped = cancelledAt(start - t0, runs);
+        lines.push(stopped);
+        break;
+      }
       if (prev === null) throw e;
       const err = toBridgeError(e);
       errorCode = err.code;

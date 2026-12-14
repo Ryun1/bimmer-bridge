@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
-import { BridgeError } from "../src/errors.js";
+import { BridgeError, callCancelled } from "../src/errors.js";
 import { isHistoryJobName } from "../src/historyStore.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, watchJob } from "../src/watch.js";
 
@@ -177,6 +177,24 @@ describe("isHistoryJobName", () => {
 });
 
 describe("watchJob when the client cancels the call (B20)", () => {
+  it("the engine's refusal after a cancel (code cancelled) is the same stop line, and that run did not happen (fix round 3)", async () => {
+    const f = fakeTime();
+    const w = await watchJob(
+      {
+        runOnce: f.timed((i) => {
+          if (i === 2) throw callCancelled(true);
+          return result([{ STAT_TASTE: i, JOB_STATUS: "OKAY" }]);
+        }),
+        sleep: f.sleep,
+        now: f.now,
+      },
+      { intervalSeconds: 2, durationSeconds: 12 },
+    );
+    expect(w.runs).toBe(2);
+    expect(w.stopped).toBe("Stopped at +00:04: the client cancelled this call; nothing more was sent.");
+    expect(w.errorCode).toBeNull();
+  });
+
   it("a cancel that arrived before the first run sends nothing and says so", async () => {
     const f = fakeTime();
     let ran = 0;

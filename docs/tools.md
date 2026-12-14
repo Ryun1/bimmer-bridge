@@ -222,8 +222,11 @@ environment overrides it), which sets `DOTNET_ROOT` itself
   is written (code `cancelled`; "nothing was sent" when it was the call's first request, else that
   the requests before it ran), so `ediabas_job` sends nothing, `ediabas_jobs` sends no vehicle
   order decoder after its batch, and `ediabas_vehicle_status` no voltage-source request after its
-  fixed readings. A call that answered after a cancel is audited `cancelled` (or with the
-  final-class code its run ended in).
+  fixed readings. A request refused there (it was waiting in the queue, or for a fresh engine's
+  health) reads exactly as the stop between requests: in a sweep or census its module stays to
+  do and the stop is saved, and a vehicle order read not sent leaves the next call fresh. A call
+  that answered after a cancel is audited `cancelled` (or with the final-class code its run ended
+  in).
 - A connect timeout counts as never sent: the VM's address is looked up again and the call is
   sent once more. Any other failure after a call that runs a job may have reached the agent is
   `ediabas_request_lost`, and the call is never sent a second time.

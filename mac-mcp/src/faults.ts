@@ -181,6 +181,13 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
         continue;
       } catch (e) {
         const err = toBridgeError(e);
+        // The client cancelled while this request waited to be written (NativeClient beforeJobWrite):
+        // nothing of it was sent, the same as the check above.
+        if (err.code === "cancelled") {
+          stoppedByCancel = true;
+          for (let i = 0; i < chunk.length; i++) results.push({ error: CANCELLED_ITEM });
+          continue;
+        }
         if (start === 0) throw err;
         deps.onError?.(err.code);
         failure = err;
@@ -198,7 +205,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   // A request of this call failed as a whole (the engine may have been replaced, the bridge may be
   // latched, the cable taken): nothing more is sent, as the sweep stops (carLoop.ts errorStop).
   if (details && !failure && cancelled()) stoppedByCancel = true;
-  const notSent = details && failure
+  let notSent = details && failure
     ? `Details not read: a request of this call failed as a whole ([${failure.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`
     : details && stoppedByCancel
       ? results.some((r) => !("error" in r && r.error === CANCELLED_ITEM))
@@ -229,23 +236,31 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     }
     if (items.length) {
       checkAll(deps.policy, items);
-      let outcomes: ItemOutcome[];
+      let outcomes: ItemOutcome[] | null;
       try {
         const got = (await runChunk(deps, items)).items;
         for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
         outcomes = got;
       } catch (e) {
         const err = toBridgeError(e);
-        deps.onError?.(err.code);
-        outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
+        if (err.code === "cancelled") {
+          // The client cancelled while the details request waited to be written: as the check above.
+          outcomes = null;
+          notSent = "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.";
+        } else {
+          deps.onError?.(err.code);
+          outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
+        }
       }
-      const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));
-      for (const r of reports) {
-        const pick = (job: string) => items.filter((it) => it.ecu === r.ecu && it.job === job).map((it) => ({ code: Number(it.args), outcome: outcomeOf.get(it)! }));
-        const mine = pick("FS_LESEN_DETAIL");
-        if (mine.length) r.details = mine;
-        const info = pick("IS_LESEN_DETAIL");
-        if (info.length) r.infoDetails = info;
+      if (outcomes !== null) {
+        const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));
+        for (const r of reports) {
+          const pick = (job: string) => items.filter((it) => it.ecu === r.ecu && it.job === job).map((it) => ({ code: Number(it.args), outcome: outcomeOf.get(it)! }));
+          const mine = pick("FS_LESEN_DETAIL");
+          if (mine.length) r.details = mine;
+          const info = pick("IS_LESEN_DETAIL");
+          if (info.length) r.infoDetails = info;
+        }
       }
     }
   }
