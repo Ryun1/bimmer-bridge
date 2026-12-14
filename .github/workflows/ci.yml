@@ -246,8 +246,10 @@ jobs:
     # .NET (a dotnet stub first on PATH fails any call), no owner file. Each install runs its tests
     # first, and their counts are pinned (kline-archive, ediabasd-archive: the Zig test steps are
     # run again on every build, a warm cache included, so the summary always has its count).
-    # Task 10 of plan 11 adds dev/stage-install.sh into a temp prefix here, and runs
-    # `<prefix>/bin/ediabasd health`.
+    # The archive's own dev/stage-install.sh then lays the build out in a temp prefix (the installed
+    # layout of the tarball and the formula), the staged tree is held to what a release must not
+    # hold, the staged engine answers `health` as ediabasd-zig, and the staged MCP server, started
+    # through a relative link, lists its tools and answers bridge_health (dev/check-staged-server.mjs).
     name: Release build (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -318,13 +320,41 @@ jobs:
           (cd "$SRC/mac-mcp" && npm ci && npm run build)
           test -x "$SRC/ediabasd/zig-out/bin/ediabasd"
           test -f "$SRC/mac-mcp/dist/index.js"
-      - name: ediabasd health on a config that names no device
+      # npm prune (in the copy under the prefix) takes the dev packages out offline; the stub
+      # dotnet is still first on PATH.
+      - name: Stage the installed layout from the archive's build
+        run: |
+          set -euo pipefail
+          "$SRC/dev/stage-install.sh" --prefix "$RUNNER_TEMP/stage"
+          (cd "$RUNNER_TEMP/stage" && find . -type f -o -type l) | sed 's|^\./||' | sort > "$RUNNER_TEMP/staged.txt"
+          wc -l < "$RUNNER_TEMP/staged.txt"
+          du -sh "$RUNNER_TEMP/stage"
+          for f in bin/ediabasd bin/kline bin/bimmer-bridge-mcp libexec/bimmer-bridge/VERSION libexec/bimmer-bridge/policy/policy.json \
+            libexec/bimmer-bridge/policy/deny-reasons.json libexec/bimmer-bridge/policy/telegrams.json \
+            libexec/bimmer-bridge/mac-mcp/dist/index.js libexec/bimmer-bridge/mac-mcp/package.json \
+            share/bimmer-bridge/config.local.example.json share/doc/bimmer-bridge/LICENSE share/doc/bimmer-bridge/README.md; do
+            grep -qx "$f" "$RUNNER_TEMP/staged.txt" || { echo "the staged tree has no $f" >&2; exit 1; }
+          done
+          # Ships nothing it must not: the patterns are defined once, in the script (its own stage ran
+          # them already; this holds the tree as CI sees it).
+          "$SRC/dev/stage-install.sh" --check-only "$RUNNER_TEMP/stage"
+      - name: The staged ediabasd's health on a config that names no device
         run: |
           set -euo pipefail
           h="$RUNNER_TEMP/health"
           mkdir -p "$h/Ecu" "$h/state" "$h/config"
           printf '{"ecuPath": "%s/Ecu", "port": "/dev/does-not-exist-ediabasd", "stateDir": "%s/state"}\n' "$h" "$h" > "$h/config.json"
           env -i PATH=/usr/bin:/bin HOME="$h" XDG_CONFIG_HOME="$h/config" XDG_STATE_HOME="$h/state" \
-            "$SRC/ediabasd/zig-out/bin/ediabasd" health --config "$h/config.json" > "$h/health.json"
+            "$RUNNER_TEMP/stage/bin/ediabasd" health --config "$h/config.json" > "$h/health.json"
           cat "$h/health.json"
-          node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$h/health.json"
+          node -e '
+            const h = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const version = require("node:fs").readFileSync(process.argv[2], "utf8").trim();
+            if (h.engine !== "ediabasd-zig") throw new Error(`engine ${h.engine}, not ediabasd-zig`);
+            if (h.version !== version) throw new Error(`version ${h.version}, not ${version}`);
+            if (h.gate?.matches !== true) throw new Error(`gate ${JSON.stringify(h.gate)}`);
+          ' "$h/health.json" "$RUNNER_TEMP/stage/libexec/bimmer-bridge/VERSION"
+      # The staged server as a user starts it: through a relative link from another folder, with real
+      # node and a scratch HOME, over MCP (initialize, tools/list, bridge_health; no ediabas_* tool).
+      - name: The staged MCP server answers bridge_health
+        run: node "$SRC/dev/check-staged-server.mjs" "$RUNNER_TEMP/stage"

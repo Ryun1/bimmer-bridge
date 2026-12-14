@@ -64,7 +64,7 @@ async function start(env: Record<string, string>) {
   clearTimeout(timer);
   running.delete(child);
   expect(killed, `the server did not exit within ${START_LIMIT_MS / 1000} s; stderr: ${stderr}`).toBe(false);
-  return { status, stderr, left: readdirSync(folder) };
+  return { status, stderr, left: readdirSync(folder), settings: join(config, "config.local.json") };
 }
 
 describe("the server's start with a HOME that is not an absolute path", () => {
@@ -75,7 +75,8 @@ describe("the server's start with a HOME that is not an absolute path", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toBe(
       `[bimmer-bridge] fatal: HOME ${home === "" ? "is empty" : 'is "rel"'}, not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ` +
-        "set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in config.local.json (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set. " +
+        // The settings file is named by its path: EDIABAS_LOCAL_CONFIG named it.
+        `set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in ${r.settings} (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set. ` +
         "Then restart Claude. The server did not start.",
     );
     expect(r.left).toEqual([]);
@@ -97,6 +98,28 @@ describe("the server's start with a HOME that is not an absolute path", () => {
       expect(r.left).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the first start of an installed bridge (task 10): no settings file and no engine config yet", () => {
+  it("starts on the defaults and says what to create, and where", { timeout: TEST_LIMIT_MS }, async () => {
+    const home = mkdtempSync(join(tmpdir(), "startup-home-"));
+    try {
+      const bridge = join(home, ".config", "bimmer-bridge", "bridge.json");
+      const r = await start({ HOME: home, EDIABAS_LOCAL_CONFIG: bridge });
+      expect(r.status).toBe(0);
+      expect(r.stderr).toContain("started (stdio)");
+      expect(r.stderr).not.toContain("fatal");
+      expect(r.stderr).toContain(
+        `[bimmer-bridge] settings: no file at ${bridge}, so every setting has its default. To change one, create that file as one JSON object (config.local.example.json lists the keys).`,
+      );
+      expect(r.stderr).toContain(
+        `[bimmer-bridge] engine config: no file at ${join(home, ".config", "bimmer-bridge", "config.json")}: the engine cannot start until it exists. Create it with at least "ecuPath", the folder of the SGBD files.`,
+      );
+      expect(r.left).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

@@ -5,7 +5,8 @@
  * All diagnostics go to stderr.
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "./config.js";
+import { existsSync } from "node:fs";
+import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, localConfigFile } from "./config.js";
 import { createAppServer, stderrLog } from "./server.js";
 import { defaultDeps } from "./deps.js";
 
@@ -14,12 +15,21 @@ console.log = (...args: unknown[]) => console.error(...args);
 console.info = (...args: unknown[]) => console.error(...args);
 
 async function main(): Promise<void> {
-  // EDIABAS_LOCAL_CONFIG names another config.local.json than the checkout's (dev/test/startup.test.ts).
-  const localConfig = process.env.EDIABAS_LOCAL_CONFIG?.trim() || DEFAULT_LOCAL_CONFIG_PATH;
-  const { config, warnings, fatal } = loadConfig(process.env, undefined, localConfig, hostPathStyle());
+  // EDIABAS_LOCAL_CONFIG names another settings file than the checkout's config.local.json: an
+  // installed bridge's bridge.json (its launcher sets it), or a test's (dev/test/startup.test.ts).
+  const { config, warnings, fatal } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   // Before anything is written or started (a HOME that is not absolute, with a path left to it).
   if (fatal !== undefined) throw new Error(`${fatal} Then restart Claude. The server did not start.`);
   for (const w of warnings) stderrLog(`warning: ${w}`);
+  // A first start (an installed bridge before its owner wrote anything): what to create, and where.
+  // Neither is an error: the settings are optional, and the engine says the same when it is asked.
+  const settings = localConfigFile(process.env, DEFAULT_LOCAL_CONFIG_PATH).path;
+  if (settings !== undefined && !existsSync(settings)) {
+    stderrLog(`settings: no file at ${settings}, so every setting has its default. To change one, create that file as one JSON object (config.local.example.json lists the keys).`);
+  }
+  if (config.backendError === undefined && config.ediabasdConfig !== undefined && !existsSync(config.ediabasdConfig)) {
+    stderrLog(`engine config: no file at ${config.ediabasdConfig}: the engine cannot start until it exists. Create it with at least "ecuPath", the folder of the SGBD files.`);
+  }
 
   const server = createAppServer(config, defaultDeps());
 

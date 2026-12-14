@@ -33,10 +33,10 @@ to the VM: [install.md](install.md#updating).
 | Zig suites on Linux | `dev/linux-suite.sh [kline\|gate\|ediabasd]` (needs Docker) | the cable layer, Zig engine and telegram gate suites above, run on Linux (Debian, aarch64 by default, `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64) in a container with no network and no device, as an ordinary user; the ediabasd suite may skip nothing there, so its case-sensitive folder tests run. `zig build check-linux` in `kline/` and `ediabasd/` only compiles the Linux tests from the Mac ([dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)) |
 | reference engine | `$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
 | parity harness | `$D test dev/coverage.Tests && $D test dev/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
-| everything | `./release.sh --no-build` | the four VM-side suites above (agent, MCP server, deploy server, dev tools) plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and, when `pwsh` is installed, a parse check of the `vm-setup/*.ps1` scripts |
+| everything | `./release.sh --no-build` | every suite above but the watch side's (watch server, agent, deploy server), each skipped count held to its pin (`dev/check-skips.sh`), plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and the Zig version check ([Releasing](#releasing)) |
 
 The native suites need Zig 0.16 (`/opt/homebrew/bin/zig`) and the .NET 10 SDK; `release.sh`
-does not run them. For `dotnet` by hand:
+runs them too. For `dotnet` by hand:
 
 ```sh
 (cd kline && zig build test --summary all)
@@ -281,54 +281,127 @@ rest of this section is rewritten with the docs (plan 11, task 12).
 
 ```sh
 ./release.sh                 # everything
-./release.sh --no-build      # versions and tests only
-./release.sh --skip-dotnet   # without the .NET tests and agent build (not a release)
-./release.sh --dry-run       # check the versions and the git tree, and print the steps
+./release.sh --no-build      # versions and suites only: no build, no stage, no archive
+./release.sh --no-reference  # without the .NET reference's suites (not a release)
+./release.sh --dry-run       # check the versions, the git tree and Zig, and print every step
 ./release.sh --allow-dirty   # build from a tree that is not clean (not a release)
 ```
 
-`release.sh`:
-1. checks that these versions are the same and are `x.y.z`: `VERSION`, `<Version>` in
-   `vm-agent/Directory.Build.props`, and `version` in `mac-mcp/package.json` and
-   `mac-mcp/package-lock.json`. To bump a version, change all of them (for the lock file,
-   `npm --prefix mac-mcp version <x.y.z> --no-git-tag-version` updates both `mac-mcp` files);
-2. refuses a git tree that is not clean unless `--allow-dirty` is given (the zip's
-   `commit.txt` then ends in `-dirty`, and it ends with "Checks passed, but this is NOT a
-   release: … the git tree is not clean."). Not clean means a tracked file with uncommitted
-   changes anywhere, or an untracked file that `.gitignore` does not cover under a release
-   input: `VERSION`, `global.json`, `vm-agent/`, `policy/`, `mac-mcp/`, `vm-setup/`, `dev/` or `skills/` (the
-   .NET build compiles every `.cs` it finds, so an untracked one would ship in an exe that the
-   commit cannot rebuild). The message names the untracked files. Untracked scratch elsewhere,
-   such as notes under `docs/`, does not count. `vm-agent/build.sh` checks the tree the same
-   way, with the same list;
-3. if `pwsh` is installed, checks that the four `.ps1` files parse (syntax only; skipped
-   otherwise, with a note);
-4. runs the agent tests (`dotnet test vm-agent/EdiabasAgent.Tests`), the MCP server's
-   typecheck and tests, the deploy server's tests (`python3 -m unittest dev/test_serve.py`) and
-   the dev tools' typecheck and tests;
-5. builds `release/EdiabasAgent.zip` and `release/EdiabasAgent.zip.sha256`
-   (`vm-agent/build.sh`), one `.skill` file per skill in `skills/dist/` (`skills/install.sh --no-link`,
-   which does not touch `~/.claude/skills`) and `mac-mcp/dist` (`npm --prefix mac-mcp run build`);
-6. checks that the zip's `version.txt` is the release version, that it holds `commit.txt` and
-   that the `.sha256` file matches the zip, then prints the commit, the SHA-256 and the Update
-   line, and lists each `skills/dist/*.skill` with its SHA-256. The summary prints the zip's
-   version and commit.
+`release.sh` stops at the first failure and:
+1. checks that these versions are the same and are `x.y.z`: `VERSION`, and `version` in
+   `mac-mcp/package.json` and both fields of `mac-mcp/package-lock.json`. To bump, change all of
+   them (`npm --prefix mac-mcp version <x.y.z> --no-git-tag-version` updates both `mac-mcp`
+   files). `ediabasd` embeds `VERSION` when it is built; libkline's own version
+   (`kline/src/root.zig`) is printed, not compared. The watch side (`vm-watch/`, the agent in the
+   VM) has versions of its own and is not compared;
+2. refuses a git tree that is not clean unless `--allow-dirty` is given (the build and the stage
+   then hold the changes, the archive, which is `HEAD`, does not; not a release). Not clean means a
+   tracked file with uncommitted changes anywhere, or an untracked file that `.gitignore` does not
+   cover under a release input: `VERSION`, `global.json`, `policy/`, `gate/`, `kline/`,
+   `ediabasd/`, `mac-mcp/`, `dev/`, `skills/` or `engine/`. The message names the untracked
+   files;
+3. refuses any Zig but 0.16.0, naming the version it found: a newer Homebrew `zig` must not
+   silently build a different engine;
+4. runs every suite of [Test suites](#test-suites) but the watch side's (which CI's "VM watch"
+   job runs): kline, gate and ediabasd (`-Drequire_test_ecu=true`), the reference's five .NET
+   suites (`--no-reference` leaves them out), the MCP server's and the dev tools' typecheck and
+   tests (after `npm ci` in `mac-mcp/`, so the packages tested are the ones built and staged),
+   `dev/check-no-bmw-files.sh` and `dev/check-public-tree.sh`. Each suite runs in its own
+   `bash -e -o pipefail`, its output is kept in `release/logs/` and its skipped count held to its
+   pin in `dev/skips.json` (`dev/check-skips.sh`). The MCP server's suite runs with a scratch
+   `HOME` under `release/`, as on a CI runner: one of its tests reads the SGBDs in `~/ediabas-ecu`
+   when they are there, so a release run reads none of the owner's files and the test is the
+   suite's one pinned skip. The golden rewrite check (`dev/check-golden-rewrite.sh`) needs the
+   golden writers run in write mode, which `release.sh` does not do: CI's "Parity harness" job
+   runs it;
+5. builds `kline/` and `ediabasd/` with `zig build -Doptimize=ReleaseSafe` (each runs its tests
+   first and installs nothing if one fails), the MCP server from nothing (`mac-mcp/dist` is
+   deleted first: `tsc` never clears it, so a removed source's output would be staged) and one
+   `.skill` file per skill in `skills/dist/` (`skills/install.sh --no-link`,
+   which does not touch `~/.claude/skills`);
+6. lays the build out under `release/stage` with `dev/stage-install.sh` (below), and runs the
+   staged `bin/ediabasd health` on a scratch config that names no device (health never opens the
+   cable): it must report the engine `ediabasd-zig`, this `VERSION` and a `gate` whose `matches`
+   is true. Then `dev/check-staged-server.mjs` starts the staged MCP server as a user would:
+   through a relative link to `bin/bimmer-bridge-mcp` in another folder, from a third, with the
+   real `node`, a scratch `HOME` (so the launcher's own `bridge.json` default, absent) and a
+   scratch engine config that names no device. Over MCP it sends `initialize`, `tools/list` (every
+   tool must be there) and `bridge_health` only, never an `ediabas_*` tool, and requires the
+   engine `ediabasd-zig` at this `VERSION`, its frame gate and job policy matching the staged
+   `policy/` files, no `WARNING` line and no file the server could not read;
+7. writes the source archive `release/bimmer-bridge-VERSION.tar.gz` (`git archive` of `HEAD`,
+   under the folder `bimmer-bridge-VERSION/`) and its SHA-256 in a `.sha256` file beside it: the
+   SHA-256 is what the Homebrew formula needs. A run that is not a release (`--no-reference`, a
+   tree that is not clean) names both `bimmer-bridge-VERSION-not-a-release.tar.gz`. The root `.gitattributes` marks `export-ignore`
+   what a release does not hold: `vm-watch/`, `vm-agent/`, `vm-setup/`, `dev/serve.py`,
+   `dev/test_serve.py`, and every `*.cs`, `*.csproj`, `*.sln`, `Directory.Build.props` and
+   `global.json` (the submodule's files are never in a `git archive`). `release.sh` lists the
+   archive and stops if it holds a `.cs`, `.csproj`, `.sln` or `.ps1`, a path that starts `vm-`,
+   `serve.py`, `test_serve.py`, `global.json`, `Directory.Build.props`, an assembly, a BMW file or
+   the submodule's files. The archive still builds with no .NET and no submodule: CI's "Release
+   build" jobs build it, stage it, and run the staged engine's `health` and
+   `dev/check-staged-server.mjs` on every push;
+8. prints the suites' counts, the archive with its SHA-256 and what it leaves out, the staged
+   tree with its size and the engine's health, each `.skill` file with its SHA-256, and "Nothing
+   was pushed, tagged or deployed". `release/` is git-ignored.
 
-It stops at the first failure and never pushes, tags or deploys anything.
+It never pushes, tags, uploads or deploys anything, never touches the VM, and runs `ediabasd` only
+for that `health` and the staged server's `bridge_health`. The agent in the VM (its zip, the `.ps1` parse, the Update line) is the watch
+side's own: `vm-agent/build.sh`, `dev/serve.py` and CI's "VM watch" job.
 
-To publish: tag `vX.Y.Z` on the commit `release.sh` built and push the tag, then create a
-GitHub release from it with the files `release.sh` printed attached (`release/EdiabasAgent.zip`,
-`release/EdiabasAgent.zip.sha256` and each `skills/dist/*.skill`) and notes from the README's
-[Status](../README.md#status) section. The `.sha256` checks that the download is intact, not who made it.
+### The installed layout
+
+`dev/stage-install.sh --prefix DIR [--absolute]` copies an already built tree into `DIR` (a new or
+empty folder) and builds nothing; the release tarball and the Homebrew formula use the same layout:
+
+```
+<prefix>/bin/ediabasd                   the Zig engine, ReleaseSafe
+<prefix>/bin/kline                      the cable CLI (probe)
+<prefix>/bin/bimmer-bridge-mcp          launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG when unset, then execs node
+<prefix>/libexec/bimmer-bridge/VERSION
+<prefix>/libexec/bimmer-bridge/policy/  policy.json, deny-reasons.json, telegrams.json
+<prefix>/libexec/bimmer-bridge/mac-mcp/ dist/, package.json, node_modules/ (runtime packages only)
+<prefix>/share/bimmer-bridge/           config.local.example.json, skills/*.skill
+<prefix>/share/doc/bimmer-bridge/       LICENSE, NOTICE.md (when the tree has it), README.md
+```
+
+`libexec/bimmer-bridge/` keeps the checkout's shape, so the server finds `policy/` and its
+`package.json` as it does in a checkout. The launcher sets `EDIABASD_PATH` to `<prefix>/bin/ediabasd`
+and `EDIABAS_LOCAL_CONFIG` to `bridge.json` under `$XDG_CONFIG_HOME/bimmer-bridge/` (when that is an
+absolute path), else under `~/.config/bimmer-bridge/`, the folder the engine's own `config.json` is
+in: outside the prefix, so an upgrade never replaces the owner's settings. A value already set wins.
+Without `--absolute` the launcher finds the prefix from its own path through any symlinks, so the
+tree can be unpacked anywhere; with `--absolute` the prefix is written in (Homebrew's symlinked
+`bin/`). With no `node` on `PATH` the launcher says so in one line and exits 127.
+
+The script refuses a `mac-mcp/dist` that holds a `.js` with no `.ts` under `mac-mcp/src` (a stale
+build), and stops if the staged tree holds a .NET assembly, a BMW file, a golden file, recording
+or fixture, anything of `third_party/`, a build cache or the watch side, an owner file or a dev
+package (case-insensitive; inside `node_modules/` only the name `fixtures` is allowed, since
+runtime packages carry their own tests). `dev/stage-install.sh --check-only DIR` runs that check
+alone on a staged tree; it is the one definition, which CI and the tests use.
+
+The server reads `EDIABAS_LOCAL_CONFIG` only as an absolute path (anything else is a `config_error`
+naming it, and no settings file is read). On a first start with no `bridge.json` it uses the
+defaults and says on stderr where the file goes; with no engine config either, it says that too,
+and `bridge_health` gives the engine's own message (create `config.json` with at least `ecuPath`).
+Messages about a setting name the settings file in use (`bridge.json`'s path) rather than
+`config.local.json`. An installed engine runs unpinned: `bridge_health` shows
+`Engine pin: not pinned (<prefix>/bin/ediabasd is not the checkout's build)`, since only the
+checkout's `ediabasd/zig-out/bin/ediabasd` is held to `engine-pin.json`.
+
+To publish: tag `vX.Y.Z` on the commit `release.sh` built and push the tag, then create a GitHub
+release from it with the archive, its `.sha256` and each `skills/dist/*.skill` attached, and notes
+from the README's [Status](../README.md#status) section. The `.sha256` checks that the download is
+intact, not who made it.
 
 To run one part by hand:
 
 ```sh
-(cd vm-agent && dotnet test EdiabasAgent.Tests)
-vm-agent/build.sh
 (cd mac-mcp && npm test && npm run build)
-python3 -m unittest dev/test_serve.py
 (cd mac-mcp && npm run test:dev)
+dev/stage-install.sh --prefix /tmp/bb-stage   # after the builds
+node dev/check-staged-server.mjs /tmp/bb-stage
 ```
 
 `serve.py` also prints a **Discovery** line: it runs `vm-setup/discover.ps1`, which only reads,
