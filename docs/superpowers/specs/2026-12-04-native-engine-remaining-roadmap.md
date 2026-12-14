@@ -28,7 +28,7 @@ differ from the first.
 | M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside |
 | M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
 | Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; task 14's screen of the owner's files passed on 2026-12-09 (m3-results, part 6). Task 15 (the device opener, `ediabasd/src/service/device.zig`) was held until trip E had passed; it did on 2026-12-11 (Ryan's verdict), and the opener merged as PR #98 that day: the installed binary runs `job` and `jobs` on the cable. It is the default engine since plan 7 merged as PR #83 on 2026-12-11. The desk gate: task 18 steps 1 to 4 and task 19 merged as PR #77 on 2026-12-07; task 20's write-up is [m3-results, part 6](../../native/m3-results.md#part-6-the-job-service-and-the-desk-gate), merged as PR #84 on 2026-12-09 | table in phase 4; "Amendments from plan 5" below |
-| M4 publish | **built**: [plan 11](../plans/2026-12-05-publish.md) (task 9 as PR #78 on 2026-12-07; tasks 2, 3 and 13's check as PRs #89 and #88 on 2026-12-09; tasks 1, 4 to 8 and 10 to 12 as PRs #116, #120, #121, #123, #125, #126 and #127 on 2026-12-13 and 2026-12-14; the follow-up #128 on 2026-12-14; task 13's write-up, m4-results.md, after them). The VM backend is removed; the Zig engine is the only one. **No release yet**: `VERSION` is 0.15.0, the last release with the VM backend, and the version, the tags and the release are Ryan's (decisions 1 and 6 of the plan). See "Amendments from plan 11" below | [m4-results.md](../../native/m4-results.md); CI (`.github/workflows/ci.yml`), `release.sh`, `Formula/bimmer-bridge.rb`, `.github/workflows/release.yml` |
+| M4 publish | **built**: [plan 11](../plans/2026-12-05-publish.md) (task 9 as PR #78 on 2026-12-07; tasks 2, 3 and 13's check as PRs #89 and #88 on 2026-12-09; tasks 1, 4 to 8 and 10 to 12 as PRs #116, #120, #121, #123, #125, #126 and #127 on 2026-12-13 and 2026-12-14; the follow-up #128 on 2026-12-14; task 13's write-up, m4-results.md, after them). The VM backend is removed; the Zig engine is the only one. **No release yet**: `VERSION` is 0.15.0, the last release with the VM backend, and the version is Ryan's (the plan's decision 1, open); the tags, the release and the formula are done by Claude, each on Ryan's word (decision 6, 2026-12-07). See "Amendments from plan 11" below | [m4-results.md](../../native/m4-results.md); CI (`.github/workflows/ci.yml`), `release.sh`, `Formula/bimmer-bridge.rb`, `.github/workflows/release.yml` |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
 Facts that shape the plan:
@@ -1446,11 +1446,17 @@ Not in the plan's list, found while building:
   gate identity is byte for byte the same (task 7).
 - **A test wrote to the real repository** through the pre-push hook's `GIT_DIR`, on 2026-12-14;
   nothing was pushed. Tests make git repositories only through `dev/test/tempRepo.ts` now, and
-  the hook unsets git's variables (m4-results, section 10).
-- **Open for Ryan**, listed in m4-results, section 13: the plan's decisions 1 to 5, 8 and 9; the
-  engine pin for installs; `mac-mcp/test/data/fa.trc`; the `kline` tool outside the gate; the
-  licence wording of `gate/README.md` and `NOTICE.md`; two engine texts pinned by golden files;
-  the release itself.
+  the hook unsets git's variables (m4-results, section 11).
+- **The final review** (2026-12-14; m4-results, section 10): the engine half found nothing since
+  0.15.0 that changes what is sent or when, and one change in whether (B31, fails closed); the
+  product half's one Important (messages naming `config.local.json` in an install) was fixed with
+  the stage's test caches in `7eaf947`, `ddf9728` and `ebc6feb`.
+- **Open for Ryan**, all listed in m4-results, section 14; among them: the plan's decisions 1 to
+  5, 8 and 9; the engine pin for installs; `mac-mcp/test/data/fa.trc`; the `kline` tool outside
+  the gate; the licence wording of `gate/README.md` and `NOTICE.md`; the engine texts pinned by
+  golden files; the engine changed since the last car session; the Homebrew-sandbox skip; the
+  watch agent never run; the release workflow's trust in the tagged commit; B23's residue; the
+  release's longer fuzz run; the release itself.
 
 ## Left to the builder
 

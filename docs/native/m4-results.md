@@ -7,16 +7,22 @@ server starts, and adds what a release without the VM needs: CI for one backend,
 counts, a `release.sh` that runs every suite and stages an installed layout, a Homebrew formula,
 Linux tarballs from a tag, and the docs and skills for one backend.
 
-**Where it stands (2026-12-14).** Tasks 1 to 12 and task 13's check are on `main`; this write-up is task 13's last part. No release has been made from it:
-`VERSION` is still `0.15.0`, no tag was pushed, and the formula's `url` and `sha256` are
-placeholders until a release exists. Release 0.15.0 (`v0.15.0`, commit `99cc0ad`) is the last with
-the VM backend; the local tag `vm-backend-final` marks the same commit and has not been pushed.
-Nothing in this plan talked to a car, opened a device or ran anything in the VM.
+**Where it stands (2026-12-14).** Tasks 1 to 12 and task 13's check are on `main`; this write-up
+is task 13's last part, and it merges with pull request #129 together with the final review's
+fixes (section 10). No release has been made from it: `VERSION` is still `0.15.0`, no tag was
+pushed by this plan, and the formula's `url` and `sha256` are placeholders until a release
+exists. Release 0.15.0 (`v0.15.0`, commit `99cc0ad`) is the last with the VM backend; the tag
+`vm-backend-final` marks the same commit in the local clone (`git tag --points-at 99cc0ad`). That
+it is not on the remote rests on one read of the remote made during this task, against the house
+rule (section 11). Nothing in this plan talked to a car, opened a device or ran anything in the
+VM.
 
 Every number below comes from a file or a command named beside it: the plan's ledger and task
 reports (the controller's workspace, not tracked in the repository), `git` on this repository, or the
 `./release.sh` run of section 9. Where a number was asked for and is in none of them, it says
-"not recorded" and where it was looked for.
+"not recorded" and where it was looked for. Counts are as of the commit each one names; the page's
+own pull request, #129, adds this page and the final fix wave's three commits (section 10) on top
+of `5ff4a0f`.
 
 ## 1. What was merged
 
@@ -31,18 +37,19 @@ merges by their PR number):
 | #116 | 2026-12-13 | `3e099d6` | tasks 1, 4 and 5: the start gate and the tombstone; the MCP server without the VM backend; the dev tools without the VM |
 | #120 | 2026-12-13 | `d434d65` | task 6: the agent without its EDIABAS path; `EdiabasAgent.Core` split |
 | #121 | 2026-12-13 | `bc23c73` | task 7: `gate/` without the DLL |
-| #123 | 2026-12-14 | `a5f9903` | task 8: CI for one backend, the skip pins, the golden rewrite check, the release build from the source archive; the fix for the incident of section 10 |
+| #123 | 2026-12-14 | `a5f9903` | task 8: CI for one backend, the skip pins, the golden rewrite check, the release build from the source archive; the fix for the incident of section 11 |
 | #125 | 2026-12-14 | `ee18159` | task 10: the installed layout and `release.sh` |
 | #126 | 2026-12-14 | `78ed0f8` | task 11: the formula, the tarballs, `release.yml`, `NOTICE.md` |
 | #127 | 2026-12-14 | `93a80dd` | task 12: the docs, the skills, the README and the support table |
 | #128 | 2026-12-14 | `5ff4a0f` | the follow-up "messages and minors" (the flash check before every take-back message, texts and small fixes from task 12's reviews) |
+| #129 | not yet merged | | task 13's write-up (this page and the roadmap), and the final review's fixes `7eaf947`, `ddf9728`, `ebc6feb` (section 10) |
 
 Merged in the same window but not plan 11: the review follow-ups #114 (docs), #115 (engine
 tests), #117 (dev tools), #118 (engine hygiene), #119 and #124 (MCP server), #122 (the
-cable-holder lookup in `health`). They change engine source (section 12).
+cable-holder lookup in `health`). Of them, #115, #118 and #122 change engine source (section 14).
 
-`git diff --shortstat 99cc0ad 5ff4a0f`, all of the above together: 399 files changed, 17,577
-insertions, 33,550 deletions, in 138 commits that are not merges.
+`git diff --shortstat 99cc0ad 5ff4a0f`, all of the above but #129 together: 399 files changed,
+17,577 insertions, 33,550 deletions, in 138 commits that are not merges.
 
 ## 2. The inventory as removed
 
@@ -51,7 +58,7 @@ measured the same and got the same numbers). Every file in every row is absent a
 
 | Row | Files | Lines | Plan said | Task | Commit |
 |---|---|---|---|---|---|
-| `vm-agent/EdiabasAgent/Ediabas/Api32.cs`, `EdiabasRunner.cs`, `TraceFiles.cs`, `EdiabasEndpoints.cs` | 4 | 1,289 | 4 / 1,289 | 6 | `5861140` |
+| `vm-agent/EdiabasAgent/Ediabas/Api32.cs`, `Ediabas/EdiabasRunner.cs`, `Ediabas/TraceFiles.cs`, `vm-agent/EdiabasAgent/EdiabasEndpoints.cs` | 4 | 1,289 | 4 / 1,289 | 6 | `5861140` |
 | `vm-agent/EdiabasAgent.Core/`: `TelegramCheck`, `GateLog`, `GateState`, `EdiabasIni`, `IfhTrace`, `DllProbeSkip` | 6 | 1,162 | 6 / 1,162 | 6 | `9cd7b59` |
 | `vm-agent/EdiabasAgent.Tests/`: five test files and `Fixtures/` (one IFH trace and its `.gitattributes`) | 7 | 2,991 | 7 / 2,991 | 6 | `9cd7b59` (`AgentConfigGateTests.cs` came back under `engine/Core.Tests/` in `a844e3e`) |
 | `dev/fixtures/` | 43 | 7,638 | 43 / 7,639 | 5 | `87f25a3` |
@@ -129,7 +136,7 @@ Where the build disagreed with the plan's classes (task 6's report, "Deviations"
   instead, so no R type stays on the agent's side.
 - **The reference's `AgentConfig`** keeps every member, not only the plan's list: its
   `ApprovalReloader` re-reads the whole file, so cutting a key would change which files the
-  reference accepts (a ruling, section 12). Its copy drops `LogRootWarnings` and the bind-address
+  reference accepts (a ruling, section 13). Its copy drops `LogRootWarnings` and the bind-address
   check, which name agent types.
 - **The agent's `RequestParsing`** has no job-body parsers, and its `AgentConfig` no reviewed-job
   warnings: they named R types.
@@ -154,7 +161,7 @@ fails a run whose count differs. The pins (each site's reason is in the file):
 | `kline-archive` | 3 | 4 | as `kline`, built from the source archive |
 | `ediabasd-archive` | 32 | 22 | 22 that read upstream's test SGBDs (no submodule in the archive), and on macOS the 10 case-sensitive ones |
 | `mcp` | 1 | 2 | `valueMeanings.test.ts:91` (the owner's Ecu folder); on Linux also `enginePin.test.ts:105` (a case-insensitive volume) |
-| `dev`, `core`, `native`, `ediabasd-net`, `coverage`, `census`, the agent, `vm-watch` | 0 | 0 | |
+| `dev`, `core`, `native`, `ediabasd-net`, `coverage`, `census`, `agent`, `vm-watch`, `serve` | 0 | 0 | |
 
 One skip is outside the counts on purpose: `kline/src/cable_state.zig:113` skips only when the
 chmod on a pty's device node is refused, which happens inside Homebrew's build sandbox (CI's
@@ -184,10 +191,32 @@ Task 9 (PR #78, 2026-12-07; `ediabasd/README.md`, "Mutation and fuzzing"; commit
   weekly and by hand, not required for a pull request.
 - **Its first run hung for 94 minutes**: the cause was the test harness (Zig 0.16's
   `std.Io.failing` folder listing never ends), not the engine.
+- **The searches at the desk** (2026-12-07, Zig 0.16.0, macOS arm64, ReleaseSafe, one target at a
+  time; `ediabasd/README.md`): no finding. `fuzz sgbd.parse` about 276,000 runs in about 14
+  minutes (past the 5-minute cap, section 11), `fuzz container.open` about 250,000 in 95 s,
+  `fuzz every job` about 64,000 in 106 s; a later check of the rates added 106,000, 107,000 and
+  33,000 runs, also with no finding. All short runs.
 
-Not recorded: any result of `fuzz.yml` on GitHub since it merged. Looked for in the ledger, the
-reports, the archive of the follow-up ledgers and `docs/`; reading the Actions history needs
-`gh`, which this write-up did not run.
+**The release's longer run.** The plan's task 9, step 6, asks for one longer run for the release
+(10M runs or 30 minutes per target) and its record here: the Zig version, the limit, the run time
+and the number of findings. It was not run at the desk: the controller ruled (2026-12-14, 15:25)
+that the machine's rule caps a stress run at 5 minutes and 8 busy processes, so the repo's own
+workflow ran it instead, on GitHub's runner:
+
+- `.github/workflows/fuzz.yml`, started once by the controller (`workflow_dispatch`), run id
+  49231248935, on `main` at `5ff4a0f`, 2026-12-14. It had not run before.
+- Zig 0.16.0 (`mlugg/setup-zig`, pinned to a full SHA), `ubuntu-latest`, ReleaseSafe,
+  `-Drequire_test_ecu=true`, one job per target.
+- Targets and limits: `fuzz sgbd.parse` 1M runs, `fuzz container.open` 1M runs, `fuzz every job`
+  150K runs; each search inside `timeout 30m`, each job inside 40 minutes. A finding's lines, a
+  timeout or a run without the fuzzing report fail the job.
+- That is about 2.15M runs in all, not the plan's 30M (ruling, section 13).
+
+**Result of run 49231248935: PENDING. This line is filled in when the run's result is given.**
+
+Not recorded: any other result of `fuzz.yml` on GitHub (its weekly runs). Looked for in the
+ledger, the reports, the archive of the follow-up ledgers and `docs/`; reading the Actions history
+needs `gh`, which this write-up did not run.
 
 ## 7. What the formula and the tarballs hold
 
@@ -213,21 +242,25 @@ from the commit's own source archive, in a scratch tap and Homebrew's sandbox, t
 | `bin/bimmer-bridge-mcp` | the launcher (1,488 bytes), a shell script that starts the MCP server with its `node` |
 | `bin/ediabasd` | the Zig engine, ReleaseSafe (1,599,288 bytes) |
 | `bin/kline` | the cable tool, ReleaseSafe (534,040 bytes) |
-| `libexec/bimmer-bridge/mac-mcp/` | `package.json`, `dist/` (the built server) and `node_modules/` (91 production packages, `.bin`, `.package-lock.json`, and a `.vitest-cache` folder: see below) |
+| `libexec/bimmer-bridge/mac-mcp/` | `package.json`, `dist/` (the built server) and `node_modules/` (91 production packages, `.bin`, `.package-lock.json`, and at `5ff4a0f` a `.vitest-cache` folder, removed since: see below) |
 | `libexec/bimmer-bridge/policy/` | `policy.json`, `telegrams.json`, `deny-reasons.json` |
 | `libexec/bimmer-bridge/VERSION` | `0.15.0` |
 | `share/bimmer-bridge/` | `config.local.example.json`; `skills/bimmer-bridge.skill`, `skills/bmw-standard-tools.skill` |
 | `share/doc/bimmer-bridge/` | `LICENSE`, `NOTICE.md`, `README.md` |
 
 3,882 files, 35 MB (`libexec` 33 MB, `bin` 2.0 MB, `share` 148 KB), from `find` and `du` on
-`release/stage`; a `find` there found no `.dll`, `.prg` or `.grp` file. (`make-tarball.sh` holds
-a tarball's listing to the list of what a release must not hold, `dev/stage-install.sh
---check-list`.) Found here:
-`release.sh` stages after it has run the MCP server's tests in the same checkout, and the stage
-copies `node_modules/.vitest-cache` (vitest's cache of that run) into
-`libexec/bimmer-bridge/mac-mcp/node_modules/`. It is a test cache in an installed tree; what it
-holds was not examined. The formula and `make-tarball.sh` build from an unpacked archive and run no
-vitest, so they should not hold it; not checked here, and not changed (open, section 13).
+`release/stage` at `5ff4a0f`; a `find` there found no `.dll`, `.prg` or `.grp` file.
+(`make-tarball.sh` holds a tarball's listing to the list of what a release must not hold,
+`dev/stage-install.sh --check-list`.)
+
+Found by this task and fixed since: at `5ff4a0f` the stage copied `node_modules/.vitest-cache`
+(vitest's cache from the suites that ran in the same checkout) into
+`libexec/bimmer-bridge/mac-mcp/node_modules/`. The product review (section 10) found it in every
+source install too (`dev/update-mac.sh` runs the tests, then stages), not in the tarball or the
+formula (they run no vitest), and decoded its 105 source maps: no VIN-shaped run and no owner
+home path, so junk, not a leak. `ddf9728` removes `.vitest-cache` and `.vite-temp` from the stage
+and adds them to the forbidden patterns, with tests. So the stage listed above is the one of
+`5ff4a0f`; a scratch stage made after `ddf9728` held neither folder (the fix wave's report).
 
 **The source archive** (`release/bimmer-bridge-0.15.0.tar.gz`, `git archive` with
 `.gitattributes`' exclusions):
@@ -255,8 +288,10 @@ aarch64 leg has never run.
 ## 8. The history scan
 
 `dev/check-public-tree.sh --history`, run once on 2026-12-14 at `5ff4a0f`, over every blob
-reachable from any ref of this clone (69 refs, local branches and the stash included) and every
-path any commit held. Exit 1, 19 hit lines. Every commit named below is reachable from
+reachable from any ref of this clone (local branches included) and every path any commit held.
+`git for-each-ref | wc -l`, run in the same command as the scan, printed 69; it prints 70 now. The
+scan's output file holds no ref count. Whether a `refs/stash` existed then was not checked (the
+first version of this page said "the stash included" without checking); there is none now. Exit 1, 19 hit lines. Every commit named below is reachable from
 `origin/main`: the repository is public, so each hit is a disclosure that has already happened.
 Nothing was rewritten, no ref, tag or stash was touched, and no value is quoted here.
 
@@ -264,7 +299,7 @@ Nothing was rewritten, no ref, tag or stash was touched, and no value is quoted 
 |---|---|---|---|---|
 | bmw-file | 1 | `dev/coverage-vm/Api32Coverage.cs` | `6146056`, 2026-11-22 | C# source of this repo's coverage runner, named after `api32.dll`. Not a BMW file: a false positive of the name rule. Removed from the tree in task 5 |
 | bmw-file | 1 | `vm-agent/EdiabasAgent/Ediabas/Api32.cs` | `de1ce35`, 2026-11-21 | C# source of the agent's wrapper around `api32.dll`. Not a BMW file: a false positive. Removed in task 6 |
-| recording | 2 | `dev/fixtures/battery/…-D_MOTOR-IDENT.json` and `…-E60-IDENT_FUNKTIONAL.json` | `562ec58`, 2026-11-23 | Two recorded `IDENT` answers from the owner's car (the engine module, and the functional `IDENT` through `E60`): identification results (part, hardware and software numbers, supplier, manufacture date, coding, diagnosis and variant indexes; the engine module's also has an `ID_EWS_SS` field). The VIN rule reports no hit in them, nor anywhere in the history. Removed from the tree in task 5 (`87f25a3`, 2026-12-13). Known before the scan; the owner's decision 5 |
+| recording | 2 | `dev/fixtures/battery/…-D_MOTOR-IDENT.json` and `…-E60-IDENT_FUNKTIONAL.json` | `562ec58`, 2026-11-23 | Two recorded `IDENT` answers from the owner's car: the engine module's own, and the functional `IDENT` through `E60`, which holds the identification of 43 modules. In full below. Removed from the tree in task 5 (`87f25a3`, 2026-12-13). Known before the scan; the owner's decision 5 |
 | owner-path | 6 | `docs/plan-review-fixes.md` | `0990239`, 2026-11-22 | The owner's macOS user name, in paths to the owner's home folder. The file moved to `docs/history/` the same day (`789653a`), where the rule does not look |
 | owner-path | 1 | `docs/plan-review-fixes.md` (line 248) | `0990239`, 2026-11-22 | A Windows example path whose user part is the placeholder word "name": a false positive |
 | owner-path | 8 | `vm-agent/EdiabasAgent.Tests/LogServiceTests.cs` (two lines, in four versions) | `fcb86bd`, `42a4c70` (2026-11-21); `4bdf771`, `4d8bbf5` (2026-11-22) | The owner's user name in Windows test paths. Replaced by `user` in `fb8c6a4` (2026-11-22) |
@@ -273,6 +308,27 @@ By rule: bmw-file 2, recording 2, owner-path 15 (19 lines). By kind: 3 false pos
 file names, one placeholder path); 14 lines that carry the owner's user name, in two files; 2
 files that hold identification data from the owner's car. No hit under the vin, local-config or
 local-doc rules.
+
+**The two IDENT recordings, by kind and count.** Counted on 2026-12-14 from the blobs at
+`562ec58` (`git show` into a script that prints only key names, counts and whether a value is
+blank; no value was printed or copied):
+
+| | `D_MOTOR` `IDENT` | `E60` `IDENT_FUNKTIONAL` |
+|---|---|---|
+| Result sets | 1 (the engine module) | 44: 43 modules (43 different `ECU_NAME`s, every module that answered) and one closing set |
+| Part number (`ID_BMW_NR`) | yes, 1 | yes, 43 (the engine module's is one of them, compared by hash) |
+| Hardware number (`ID_HW_NR`) | yes, 1 | yes, 43 keys, 41 not blank |
+| Software numbers (`ID_SW_NR_FSV`, `_MCV`, `_OSV`, `_RES`) | yes | yes, in all 43 |
+| Supplier (`ID_LIEF_NR`, `ID_LIEF_TEXT`), manufacture date (`ID_DATUM` and its parts), coding, diagnosis and variant indexes, the module's address | yes | yes, in all 43; also each module's name, group, SGBD name and address (`ECU_*`) |
+| `ID_EWS_SS` (an immobiliser-related field; what its value means was not checked) | yes, 1 | no |
+| A serial-number key (`SERIENNUMMER`) | no | yes, in all 43, and blank in all 43 (empty, or only zeros, dashes or spaces) |
+| The raw telegrams (`_TEL_ANTWORT`, the module's answer bytes, which carry the same identification) | yes | yes, 43 |
+| A VIN-like field | no: no key named VIN, FG, FAHRGESTELL or chassis, and the VIN rule, which also reads hex-encoded bytes such as the raw telegrams, reports nothing in either file | no, the same |
+| Other | the battery voltage and ignition state of the job (`UBATT*`, `IGNITION*`), the request, the time it was recorded | the same |
+
+So the history discloses, for one car: the part, hardware and software numbers, supplier, build
+dates and coding indexes of 43 modules (the engine module twice), and no VIN and no non-blank
+serial number.
 
 Known and not found by any rule: `mac-mcp/test/data/fa.trc` (265 bytes, added `656881f`,
 2026-12-02, in the tree today) is the owner's real vehicle order as NCS Expert wrote it, with no
@@ -283,8 +339,8 @@ key). The owner's user name is also in five files under `docs/research/` and
 `docs/superpowers/` today, which the rule leaves out by design.
 
 What to do about the history, rewrite it or leave it and rotate what can be rotated, is the
-owner's decision 5 (section 11). Nothing here can be rotated: a user name, two modules' part
-numbers and a vehicle order are not secrets that expire.
+owner's decision 5 (section 12). Nothing here can be rotated: a user name, the identification of
+43 modules of one car and a vehicle order are not secrets that expire.
 
 ## 9. The release build
 
@@ -319,7 +375,66 @@ Nothing was pushed, tagged or deployed.
 The watch side (`vm-watch/`, the agent's tests, `dev/test_serve.py`) is not part of a release
 run; CI's "VM watch" job runs it.
 
-## 10. What went wrong while building this
+A second full run at `02a05ec` (this page's first commit) gave the same counts and the same last
+lines. The final review's fixes changed the stage (`ddf9728`), so a further full run on the pull
+request's final commit is recorded in pull request #129: a page cannot hold a run of its own
+commit.
+
+## 10. The final review
+
+Three reviews ran on 2026-12-14 over `99cc0ad..02a05ec`, each read-only (nothing built or run by
+the reviewers):
+
+- **This page** (task 13's review): spec not met, three Important findings (the IDENT disclosure
+  understated, the release fuzz run missing from section 6, section 11 incomplete), nine Minor.
+  No leak on the page; every hash, total, pin and count checked out. This version answers them.
+- **Engines, cable library, tests and CI**: ready, no Critical, no Important. Asked whether
+  anything changed since release 0.15.0 changes what is sent, when, or whether a refusal refuses,
+  it found:
+  - **No code change** since `99cc0ad` in the files on the path from a `job` request to a byte on
+    the cable: `ediabasd/src/front.zig`, `main.zig`, `config.zig`, `link/live.zig`,
+    `ediabasd/build.zig`, `kline/src/port.zig`, `capi.zig`, `identity.zig`; `kline/src/session.zig`
+    has one test added and `link/obd.zig` only had its tests moved out.
+  - **The rule's inputs byte-identical** (blob ids compared): `gate/src/rule.zig`,
+    `gate/tools/gen_allowlist.zig`, `policy/telegrams.json`, `policy/policy.json` and the two case
+    tests. WHAT is sent: no change. WHEN: no delay, timeout, retry, settle, break, baud or line
+    setting changed.
+  - **One WHETHER change**, B31 (`5d55129`): a symbolic link at the recording file's guessable
+    name makes the recording's create fail, so the session records nothing and refuses every send
+    `not_recorded`. It fails closed, and was intended.
+  - Every refusal still refuses, in the same order; the parity and golden checks are real; no CI
+    suite was lost; no exit code is hidden.
+  - One fix now (a stale comment in `.githooks/pre-push`, done in `ddf9728`), seven Minor, and a
+    triage of the deferred minors (14 left, 9 the owner's), agreeing with every earlier ruling.
+    It adds to B23's residue: with the non-blocking open, a link in the Ecu folder to a
+    `/dev/tty.*` node now opens without waiting for carrier (section 14).
+  - Not verified by it: that the tree builds and the suites pass (taken from CI), and B31 at the
+    real device open (shown on a pty only).
+- **Product, packaging, documents and skills**: ready with fixes, no Critical, one Important, ten
+  Minor. **I1**: about 15 messages named `config.local.json`, a file an installed bridge never
+  reads (it reads `bridge.json`); the worst was every new install's first sweep or census,
+  refused with "battery.sweepStopBelowVolts is not set in config.local.json"; and no page told a
+  checkout user to copy that file to `bridge.json` when staging.
+
+The fix wave (all three commits on the branch of pull request #129):
+
+- `7eaf947`: every message that tells the user to set or fix a key names the settings file in
+  use; three labels printed beside a reading say "the settings file" (the name is not in reach
+  there); the first-start hint names `stateDir` as well as `ecuPath`; no message says "agent" for
+  the engine.
+- `ddf9728`: the stage leaves out and refuses `.vitest-cache` and `.vite-temp` (section 7); the
+  HOME comment in `stage-install.sh` and the pre-push comment are corrected.
+- `ebc6feb`: the docs tell a checkout user to copy `config.local.json` to `bridge.json`, say how to
+  clear a 0.15.0 checkout's stale `mac-mcp/dist`, note the tarball's `node` and `PATH`, and the
+  example settings file fits both ways of installing.
+
+Left by the fix wave, with its reason: `npm ci --ignore-scripts` in one build command
+(`dev/update-mac.sh`; a behaviour change, not wording); `dev/check-staged-server.mjs` does not
+notice an extra tool (a check change); and the release workflow's trust in the tagged commit,
+the owner's (Minor 10). All three are in section 14. Sources: the review files and the fix wave's
+report in the controller's workspace; `git log` for the commits.
+
+## 11. What went wrong while building this
 
 **A test wrote to the real repository (2026-12-14, about 00:40).** Task 8's first fix round
 (`084f8ba`) added `dev/test/check-golden-rewrite.test.ts`, which made a scratch git repository
@@ -342,28 +457,75 @@ no remote). The fix, in the second fix round (`148fa43`, in PR #123):
 - `dev/test/tempRepo.ts`: every scratch repository is made with every inherited `GIT_*` variable
   removed, no global or system config, `GIT_CEILING_DIRECTORIES` above it, the identity passed
   through `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (no `git config` write), and a check that git
-  resolves `<scratch>/.git` before any write. Both tests that make repositories use it; the
+  resolves `<scratch>/.git` before any write. Both tests that made repositories then used it, and
+  four do now (`release`, `packaging`, `check-public-tree`, `check-golden-rewrite`); the
   controller's rule R13 makes it the only way a test may run `git init`, `config`, `add` or
-  `commit`.
+  `commit`. An audit of every other test that spawns git found one write outside the helper,
+  `dev/update-mac.sh`'s `git pull`, which no hook or CI step runs (ledger, 01:20 and 01:35).
 - `.githooks/pre-push` unsets `$(git rev-parse --local-env-vars)` before any suite.
 
 The controller then pushed through the hook and checked that the shared config's checksum, `HEAD`
 and the tracked-file count were unchanged. Sources: the ledger's entries of 00:50 and 01:20 on
 2026-12-14; `dev/test/tempRepo.ts`; `.githooks/pre-push`.
 
-**Found by CI, not by the suites run locally:**
+**Found by CI, not by the suites run locally (each needed a fix round):**
 
 - PR #116: a .NET test of the agent (`ScreenTermsV4Tests.RecordedDescribeFixtures_FlipExactlyThese`)
-  read `dev/fixtures/`, which task 5 had deleted; the pre-push hook runs no .NET suite. The test
-  went with its data (a ruling). After that, every task that deleted files ran CI's .NET suites
-  too.
-- PR #123: the golden `.gz` files differ in bytes on the runner though their text is the same,
-  so the golden rewrite check compares unpacked text (a ruling); the "Release build (Linux)" job
-  dropped `/usr/bin` with its filter for `dotnet`; a deploy-server test read the log before the
-  handler wrote it (a test race, fixed in the test).
-- PR #126: Homebrew's build sandbox refuses a chmod one `kline` test needs (section 5).
+  read `dev/fixtures/`, which task 5 had deleted; the pre-push hook runs no .NET suite and task 5's
+  review missed the reader. The test went with its data (a ruling). After that, every task that
+  deleted files ran CI's .NET suites too.
+- PR #123 (task 8) took three CI runs. Run 1: the "Release build (Linux)" job dropped `/usr/bin`
+  and `/bin` with its filter for `dotnet` (`spawn sh ENOENT`), and the golden `.gz` files differed
+  in bytes on the runner though their text is the same, so the check now compares unpacked text
+  (a ruling). Run 2: a deploy-server test read the log before the handler wrote it (a test race,
+  fixed in the test). Run 3 passed.
+- PR #126 (task 11): the "Homebrew formula" job failed in the first Zig build, because Homebrew's
+  build sandbox refuses a chmod one `kline` test needs (section 5). Run 2 passed.
 
-## 11. The owner's decisions
+**Wrong statements, caught later:**
+
+- The controller wrote that Linux aarch64 had "only been built". The record (`m3-results.md`)
+  shows the Zig suites were run on Linux aarch64 in a Docker container at the desk; the pages
+  followed the record, and the ledger and the final report were corrected (ledger, 11:05).
+- Task 12's first draft of the README and `docs/at-the-car.md` said "the engine" read the car on
+  four trips, though trips BC and D ran the .NET reference, not the Zig engine. Its review caught
+  it (ledger, 10:05); the pages now say which engine ran which trip.
+- This page's first version understated the IDENT disclosure ("two modules' part numbers"; it is
+  43 modules) and wrote "the stash included" without checking (section 8). Its review caught both.
+
+**Rules broken:**
+
+- 2026-12-07, task 9: the first `fuzz sgbd.parse` search ran about 14 minutes, past the plan's 5
+  minutes per target and the machine's 5-minute cap on a stress run, because the wall-clock cap
+  used did not stop the `zig` process; it was stopped by hand (`ediabasd/README.md`).
+- 2026-12-14, this task: one `git ls-remote --tags origin`, a read of the remote, against the
+  rule that a task touches no remote; nothing was written. The page's statement that
+  `vm-backend-final` is not on the remote rests on it.
+- 2026-12-14, this task: during the first release run, this page's draft sat untracked in the
+  worktree for a few minutes, while the .NET suites ran; it was moved out before the MCP and dev
+  suites, and the run's clean-tree check had passed at its start.
+
+**Under load:** the pre-push hook's `test:dev` failed when it ran beside the other suites and
+passed alone (ledger, 04:00, task 6's push); rerun alone, as the house rule asks.
+
+**Caught in review, before merging** (each fixed in a fix round):
+
+- Task 1: the tombstone's assertion as the plan wrote it passed without checking anything for a
+  folder entry or a word ending in `/`.
+- Task 4: tests deleted while their code stayed ("stores no car sessions", "no captures folder"),
+  and commits with no record of the suites they deleted.
+- Task 6: `AgentConfigGateTests.cs` (36 tests) deleted as the VM's, though the reference keeps the
+  code it tests; and an empty last commit, dropped by the controller.
+- Task 7: the kept page's "removed" notice was invisible, and `gate/README.md` said the licence
+  was MIT, which is false (the repository is GPL-3.0-only).
+- Task 10: `release.sh` could stage a stale `mac-mcp/dist` (the main checkout's still held the
+  removed VM client), and nothing started the staged server.
+- Task 12: nine Important across three reviews, among them the four trips above, the flash check
+  missing before every "take the cable back" instruction, and the `kline` tool not said to be
+  outside the safety layers.
+- The final product review's I1 (section 10).
+
+## 12. The owner's decisions
 
 The plan's "Decisions for Ryan", each with its state today. "Decided" only where a file records
 the owner's word.
@@ -380,7 +542,7 @@ the owner's word.
 | 8 | When the agent in the VM is updated | **Open.** The 0.16.0 agent has never run; nothing needs the update |
 | 9 | Linux in the release with no cable run there | **Open** (the roadmap, "Decisions of 2026-12-11"). Built as proposed by R1: Linux CI and release-build checks, two tarballs and an install section, each saying no cable has been run on Linux |
 
-## 12. Rulings made while building (for the owner to confirm or overturn)
+## 13. Rulings made while building (for the owner to confirm or overturn)
 
 These are the controller's, not the owner's. Each line: the ruling, then what it costs if wrong.
 
@@ -425,13 +587,13 @@ These are the controller's, not the owner's. Each line: the ruling, then what it
   source. If wrong: nothing (a stricter build).
 - `release.sh` and CI start the staged MCP server and call `bridge_health`. If wrong: nothing.
 - The engine pin is not checked for an installed engine (`enginePin.ts` checks the checkout's
-  path only); the docs say so. If wrong: an installed bridge runs an unpinned engine (section 13).
+  path only); the docs say so. If wrong: an installed bridge runs an unpinned engine (section 14).
 - `release.yml` uses no third-party action; `ci.yml` and `fuzz.yml` pin `mlugg/setup-zig` to a
   full SHA. If wrong: nothing.
 - The `kline` cable-state test skips when Homebrew's sandbox refuses its chmod. If wrong: one
   test does not run in a Homebrew build (it runs everywhere else).
 - The `kline` command-line tool is documented as outside the safety layers, not changed. If
-  wrong: a cable test that writes to the port outside the gate ships in every install (section 13).
+  wrong: a cable test that writes to the port outside the gate ships in every install (section 14).
 - A source install ends by staging into a prefix, so all three ways of installing share the
   launcher. If wrong: one section of `docs/install.md`.
 - The check for a running flash or coding comes before every instruction to take the cable back
@@ -439,18 +601,47 @@ These are the controller's, not the owner's. Each line: the ruling, then what it
 - `vm-watch/README.md`'s false lines were fixed though the plan limited it to links. If wrong:
   nothing.
 - Task 12's doc-and-code mismatches, its reviews' minors and task 11's three minors went into one
-  follow-up (PR #128); the two engine texts pinned by golden files were left (section 13). If
+  follow-up (PR #128); the two engine texts pinned by golden files were left (section 14). If
   wrong: two texts stay as they are.
+- `main`'s docs were let describe a removed backend between the first and the docs pull request
+  (#116 to #127), because no release was cut in between (the pre-flight scan). If wrong: a reader
+  of `main` on 2026-12-13 and 14 met stale pages; nothing was released with them.
+- Task 3 was also asked to make the tool tests pass with a built but unpinned engine in the
+  checkout (done as follow-up B1, `9d4221f`). If wrong: nothing in the product; the tests pass
+  their own pin check.
+- Task 1's review minors (a folder in `allowedIn`, a phrase across a line wrap) rode its fix round.
+  If wrong: nothing (process).
+- The watch server's errors stay in the skill's `errors.md`, under their own heading. If wrong:
+  one section of a skill file to move.
+- The tombstone's exception for the words "VM backend" is narrowed to the section or line that
+  needs them, not whole files. If wrong: nothing (a stricter check).
+- The release's longer fuzz run is not run at the desk (the 5-minute, 8-process cap on stress
+  runs) but by `fuzz.yml` on GitHub's runner, once, on `main` at `5ff4a0f` (section 6). If wrong:
+  the release's fuzz evidence is about 2.15M runs on CI instead of 30M at the desk; the owner can
+  run the longer one by hand.
+- The final review's fixes were made by two implementers in turn (the one who wrote the code,
+  then the one who wrote this page), not one fixer. If wrong: one extra hand-over.
 
-From the follow-ups' ledger (the review follow-ups merged in the same window): the engine-source
-group (#118) was built under the owner's goal of 2026-12-13, with no change to bytes on the wire,
-timing, retries or the order of cable calls; a missing or relative `HOME` stops the MCP server at
-start unless every path it would derive is set; `EDIABAS_LOCAL_CONFIG` was accepted as a new
-setting (#119). If wrong: a revert of one pull request each.
+From the follow-ups' ledger (the review follow-ups merged in the same window), among them:
 
-## 13. Open for the owner
+- The engine-source group (#118) was built under the owner's goal of 2026-12-13, with no change
+  to bytes on the wire, timing, retries or the order of cable calls. If wrong: a revert of #118.
+- What was not built and was reported to the owner: B21 (a stdio cancel on the cable's abort
+  path), B29, B38, B44, B46; B24's latch `what` part (on the link's open path); B23's residue (see
+  section 14); the NEEDS-RYAN items N1 to N14, untouched. If wrong: each is a later piece of work.
+- A missing or relative `HOME` stops the MCP server at start unless every path it would derive is
+  set. If wrong: an edge case fails at start instead of answering `config_error`.
+- The VM texts behind `native: false` were dead code and went, with the flag and their tests. If
+  wrong: nothing (no caller could reach them).
+- `EDIABAS_LOCAL_CONFIG` was accepted as a new setting (#119). If wrong: a three-line revert and
+  a test that injects the path.
+- A cancel that has already arrived stops every car tool (`job`, `jobs` and `vehicle_status`
+  included) before its first request, never mid-request; a second running sweep or census
+  answers `ediabas_busy`. If wrong: one more refusal path; no send is added.
 
-- **Decisions 1, 2, 3, 4, 5, 8 and 9** (section 11).
+## 14. Open for the owner
+
+- **Decisions 1, 2, 3, 4, 5, 8 and 9** (section 12).
 - **Whether installed bridges get an engine pin.** An install shows "Engine pin: not pinned" in
   `bridge_health`; only `dev/update-mac.sh` pins, and only the checkout's build.
 - **`mac-mcp/test/data/fa.trc`**, the owner's vehicle order, public since 2026-12-02 (section 8):
@@ -459,19 +650,39 @@ setting (#119). If wrong: a revert of one pull request each.
   `probe` toggles the line settings and DTR and holds a 25 ms break, `loopback` (only with
   `--bench`) writes bytes. The MCP server never runs it. `docs/safety.md` says so.
 - **The licence wording** of `gate/README.md` and `NOTICE.md`.
-- **Two engine texts pinned by golden files**: "the agent config" in the engine's refusal texts,
-  and `cable_not_found` texts that mention the VM. Changing them rewrites `dev/golden/`
-  (follow-up PR #128 left them).
+- **"Agent" wording that remains in the engines' texts, pinned by golden files**: "the agent
+  config" and "the agent must be restarted" in the engines' refusal texts, and `cable_not_found`
+  texts that mention the VM. Changing them rewrites `dev/golden/` (follow-up PR #128 and the
+  final fix wave left them; the MCP server's own texts no longer say "agent" for the engine).
+- **Three labels say "the settings file" without its name** (the odometer offset, the dash-scale
+  stamp and expected-silent, printed beside a reading where the name is not in reach; `7eaf947`).
+- **The release workflow trusts the tagged commit**: `release.yml` builds from any tag equal to
+  `v` + `VERSION`, with no check that the commit is on `main` or passed CI, and the tag pipeline
+  runs only the Zig suites (inside the builds), never the MCP server's or the dev tools' suites,
+  the BMW-file check or the public-tree check. `release.sh` runs those at the desk; the order
+  "`release.sh` green, then tag that commit" is written only in `docs/development.md` (the
+  product review's Minor 10).
+- **B23's residue, with the engine review's addition**: a link in the Ecu folder swapped in to a
+  tty node is opened before it is refused (DTR and RTS toggle; no K-line byte; it needs write
+  access to the Ecu folder), and with the non-blocking open a link to a `/dev/tty.*` node now
+  opens without waiting for carrier.
+- **Two checks the fix wave left**: `dev/update-mac.sh` runs `npm ci` without `--ignore-scripts`
+  (the other three builds pass it; only one package has a script), and
+  `dev/check-staged-server.mjs` catches a missing tool, not an extra one.
+- **The engine review's other owner items**: the recording file opened without `O_EXCL`; a job
+  that still ends IFH-0018 through `link/live.zig` (B37); B21, B24's `what` part, `port.zig`'s
+  `statx`, B28's golden, B35's dead branches; and the follow-ups' NEEDS-RYAN N1 to N14.
+- **The release's longer fuzz run** at the plan's size (10M runs or 30 minutes per target) has not
+  been run; the CI run of section 6 is about 2.15M runs.
 - **The cable-state test that skips inside Homebrew's sandbox** (section 5).
 - **The watch agent 0.16.0 has never run in the VM** (decision 8): its Update, its `--selftest`
   output and its warnings for the removed keys are unproven.
 - **The engine has changed since the last car session.** Since `v0.15.0`, 37 files under
-  `ediabasd/src/` outside `testing/` changed (`git diff --shortstat 99cc0ad 5ff4a0f`), mostly the
-  review follow-ups (#115, #118, #122) and comment rewording in plan 11; `gate/src/rule.zig`,
-  `policy/policy.json` and `policy/telegrams.json` are unchanged. No step of this plan or the
-  follow-ups ran at the car.
-- **A vitest cache in `release.sh`'s stage** (section 7): the stage should leave out
-  `node_modules/.vitest-cache`, or `release.sh` should clear it before staging.
+  `ediabasd/src/` outside `testing/` changed (`git diff --shortstat 99cc0ad 5ff4a0f --
+  ediabasd/src ':!ediabasd/src/testing'`), mostly the review follow-ups (#115, #118, #122) and
+  comment rewording in plan 11; `gate/src/rule.zig`, `policy/policy.json` and
+  `policy/telegrams.json` are unchanged, and the engine review found nothing that changes what is
+  sent or when (section 10). No step of this plan or the follow-ups ran at the car.
 - **Linux**: the suites pass on Linux x86_64 in CI and in a container, the Zig suites on Linux
   aarch64 in a Docker container at the desk ([m3-results.md](m3-results.md)); the aarch64 tarball
   leg of `release.yml` has never run; no Linux machine has been on a cable.
