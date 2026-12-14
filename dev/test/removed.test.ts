@@ -62,6 +62,8 @@ export const REMOVED_PATHS: string[] = [
   "policy/xgate-ini-cases.json",
 ];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
+/** The bridge's own documents (task 12); NOT_SCANNED keeps docs/history/, docs/spikes/ and the other records out. */
+const DOCS = ["docs/", "README.md", "skills/bimmer-bridge/"];
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
   // Task 4.
   { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/"] },
@@ -81,10 +83,12 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
     word: "reviewedJobs",
     why: "the VM agent's EDIABAS path (task 6)",
     under: ["vm-agent/", "vm-setup/"],
-    allowedIn: ["vm-agent/EdiabasAgent.Core/AgentConfig.cs", "vm-agent/EdiabasAgent.Tests/AgentConfigTests.cs"],
+    // vm-agent/README.md lists the removed keys an old agent config may still hold (task 12).
+    allowedIn: ["vm-agent/EdiabasAgent.Core/AgentConfig.cs", "vm-agent/EdiabasAgent.Tests/AgentConfigTests.cs", "vm-agent/README.md"],
   },
-  // The reference and the engine name engine/Core now; the deploy server still serves the agent.
-  { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py"] },
+  // The reference and the engine name engine/Core now; the deploy server still serves the agent,
+  // and dev/README.md links its contract, vm-agent/deploy.md (task 12).
+  { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py", "dev/README.md"] },
   // Task 7. The two shared case files keep their text (each names the implementations that run it);
   // vm-agent/README.md tells the owner what the removed DLL leaves in the VM.
   // "XGate" also finds XGate.ini and XGate.log; XGate32 needs its own entry (see the helper tests).
@@ -104,12 +108,19 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   })),
   // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
   ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
+  // Task 12: the bridge's documents and its skill describe one backend. vm-agent/, vm-setup/ and
+  // vm-watch/ are not under these entries: they are where the VM is still written about. The last
+  // section of docs/install.md and the README's status line say the VM backend was removed.
+  ...["update.ps1", "EdiabasAgent.zip", "telegramCheck", "requireGate"].map((word) => ({
+    word,
+    why: "the VM backend's setup, in the bridge's documents (task 12)",
+    under: DOCS,
+  })),
+  { word: "VM backend", why: "the bridge has one backend (task 12)", under: DOCS, allowedIn: ["docs/install.md", "README.md"] },
 ];
-// History and plans keep their wording; so does the changelog a skill carries.
+// History, plans, trip results and spikes are the record of what was true then and keep their
+// wording; so does the changelog a skill carries. Every other document is scanned (task 12).
 const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
-// Until task 12 rewrites the docs and the skills, they still name what tasks 4 to 7 removed, so the
-// word scan leaves out every Markdown file and everything under skills/. Task 12 deletes this list.
-const DOCS_UNTIL_TASK_12 = { suffix: ".md", folders: ["skills/"] };
 
 let trackedFiles: string[] | undefined;
 /** `git ls-files`, run once. */
@@ -180,15 +191,11 @@ export function pathLeft(p: string, files: string[]): string[] {
   return files.filter((f) => within(f, entry));
 }
 
-/**
- * The files of `files` that are scanned for `w`: under `w.under`, not under NOT_SCANNED, not a
- * Markdown file or under skills/ (DOCS_UNTIL_TASK_12), not in `w.allowedIn`.
- */
+/** The files of `files` that are scanned for `w`: under `w.under`, not under NOT_SCANNED, not in `w.allowedIn`. */
 export function scannedFor(w: RemovedWord, files: string[]): string[] {
   return files
     .filter((f) => w.under === undefined || w.under.some((u) => within(f, u)))
     .filter((f) => !NOT_SCANNED.some((n) => within(f, n)))
-    .filter((f) => !f.endsWith(DOCS_UNTIL_TASK_12.suffix) && !DOCS_UNTIL_TASK_12.folders.some((d) => within(f, d)))
     .filter((f) => !(w.allowedIn ?? []).some((a) => within(f, a)));
 }
 
@@ -231,10 +238,16 @@ describe("the tombstone's helpers, on synthetic input", () => {
   it("refuses a word that is empty, blank, or has space at either end, rather than trimming it", () => {
     for (const w of ["", " ", "\n", " vm_health", "vm_health ", "VM backend\n"]) expect(() => says(w, "call vm_health first"), JSON.stringify(w)).toThrow(/not a word to look for/);
   });
-  it("leaves out every Markdown file and skills/ until task 12, and only those", () => {
+  it("scans the documents and the skills, but not the records under docs/ (history, plans, results, spikes)", () => {
     const w = { word: "x", why: "t" };
-    const files = ["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.yaml", "skills-old/a.ts", "mac-mcp/src/a.ts", "docs/md.ts"];
-    expect(scannedFor(w, files)).toEqual(["skills-old/a.ts", "mac-mcp/src/a.ts", "docs/md.ts"]);
+    const files = ["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md", "docs/history/PLAN.md", "docs/spikes/a.md", "docs/superpowers/plans/a.md", "docs/native/m3-results.md"];
+    expect(scannedFor(w, files)).toEqual(["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md"]);
+  });
+  it("scopes the documents' words to docs/, the README and the bridge's skill, and keeps the watch side out", () => {
+    const w = REMOVED_WORDS.find((r) => r.word === "VM backend");
+    expect(w).toBeDefined();
+    const files = ["docs/safety.md", "README.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md", "vm-agent/README.md", "vm-watch/README.md", "skills/bmw-standard-tools/SKILL.md", "docs/history/PLAN.md"];
+    expect(scannedFor(w!, files)).toEqual(["docs/safety.md", "skills/bimmer-bridge/SKILL.md"]);
   });
   it("allows a whole folder named in allowedIn, and only that folder", () => {
     const w = { word: "x", why: "t", allowedIn: ["vm-agent/", "dev/serve.py"] };
