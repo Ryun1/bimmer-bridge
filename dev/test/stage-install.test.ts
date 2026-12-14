@@ -142,7 +142,7 @@ describe("dev/stage-install.sh", () => {
   it("ships nothing it must not", () => {
     stageOk(prefix);
     const all = walk(prefix);
-    expect(all.filter((f) => /\.(dll|exe|prg|grp|pdb|jsonl|gz)$/i.test(f) || /third_party|\.zig-cache|golden|fixtures|vm-watch|vm-agent|vm-setup|config\.local\.json$|engine-pin/.test(f))).toEqual([]);
+    expect(all.filter((f) => /\.(dll|exe|prg|grp|pdb|jsonl|gz)$/i.test(f) || /third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin/.test(f))).toEqual([]);
     expect(all.filter((f) => /node_modules\/(vitest|typescript|@types)\//.test(f))).toEqual([]);
     expect(all.filter((f) => /policy-cases|mac-mcp\/src\//.test(f))).toEqual([]);
   });

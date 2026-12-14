@@ -154,7 +154,7 @@ chmod 755 "$launcher"
 # Nothing a release must not hold (Global Constraints): no .NET assembly, no BMW file, no golden
 # file, recording or fixture, nothing of third_party/ or the watch side, no owner file, no dev package.
 forbidden="$(cd "$prefix" && find . \( -type f -o -type l \) | sed 's|^\./||' \
-  | grep -Ei '\.(dll|exe|prg|grp|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|fixtures|vm-watch|vm-agent|vm-setup|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/' || true)"
+  | grep -Ei '\.(dll|exe|prg|grp|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/' || true)"
 [ -z "$forbidden" ] || die "the staged tree holds what a release must not: $(printf '%s\n' "$forbidden" | head -n 5 | paste -sd ' ' -)"
 
 echo "Staged $(tr -d '[:space:]' < "$lib/VERSION") in $prefix$([ "$absolute" -eq 1 ] && echo ' (launcher with the prefix written in)')"

@@ -335,7 +335,7 @@ jobs:
             grep -qx "$f" "$RUNNER_TEMP/staged.txt" || { echo "the staged tree has no $f" >&2; exit 1; }
           done
           # Ships nothing it must not (dev/test/stage-install.test.ts holds the same patterns).
-          if grep -Ei '\.(dll|exe|prg|grp|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|fixtures|vm-watch|vm-agent|vm-setup|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/' "$RUNNER_TEMP/staged.txt"; then
+          if grep -Ei '\.(dll|exe|prg|grp|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/' "$RUNNER_TEMP/staged.txt"; then
             echo "the staged tree holds what a release must not (above)" >&2
             exit 1
           fi
