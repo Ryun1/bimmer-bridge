@@ -484,7 +484,7 @@ Steps:
    `Description hash: <hash>`, and for a job that needs review the exact line to paste:
    `To approve this job as it is described now, the user adds "ECU:JOB@<hash>" to reviewedJobs in ediabasd's config on this Mac (bridge_health shows the Ecu folder; the config is {config}). No restart needed.`
    `{config}` is the engine's config, the file the server starts it with, as
-   [install.md](install.md#the-engines-config) names it: `$XDG_CONFIG_HOME/bimmer-bridge/config.json` when `XDG_CONFIG_HOME` is set, else
+   [install.md](install.md#the-engines-config) names it: `$XDG_CONFIG_HOME/bimmer-bridge/config.json` when `XDG_CONFIG_HOME` is an absolute path, else
    `~/.config/bimmer-bridge/config.json`, or the file `ediabasdConfig` names.
 2. Open that file in an editor. Any program the owner's user runs can edit it too, so the Mac
    shows the approvals in `bridge_health` and flags a change (below).

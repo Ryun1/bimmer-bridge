@@ -321,7 +321,7 @@ describe("formatBridgeHealth", () => {
 
   it("bridge_health warns when the engine could not check which programs hold the cable", () => {
     const line =
-      "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. Quit any other program that may hold the cable. If the Windows VM has it: first, if a tool there may be flashing or coding with it (WinKFP, NCS Expert), leave the cable and the VM alone until it has finished (interrupting a flash can leave a module unusable); then untick it in UTM's USB menu. Then run bridge_health again; if this stays, restart Claude.";
+      "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable. Only then, if the VM has it, untick it in UTM's USB menu, and quit any other program on this Mac that may hold the cable. Then run bridge_health again; if this stays, restart Claude.";
     const failed = formatBridgeHealth({ ...base, cable: { ...base.cable, holders: [], holdersFailed: true } }, 5, mac, sha, tsha).split("\n");
     expect(failed.filter((l) => l.includes("could not check which programs"))).toEqual([line]);
     // A lookup that worked (false, or absent as from an engine before the field) says nothing.

@@ -641,7 +641,7 @@ function hashLines(d: DescribeJob, engineConfig: string | undefined): string[] {
     const entry = `${cleanName(d.ecu)}:${cleanName(d.job)}@${hash}`;
     out.push(
       `To approve this job as it is described now, the user adds "${entry}" to reviewedJobs in ediabasd's config on this Mac ` +
-        `(bridge_health shows the Ecu folder; the config is ${engineConfig ?? "the file ediabasdConfig names, else $XDG_CONFIG_HOME/bimmer-bridge/config.json or ~/.config/bimmer-bridge/config.json"}). No restart needed.`,
+        `(bridge_health shows the Ecu folder; the config is ${engineConfig ?? "the file ediabasdConfig names, else $XDG_CONFIG_HOME/bimmer-bridge/config.json when XDG_CONFIG_HOME is an absolute path, else ~/.config/bimmer-bridge/config.json"}). No restart needed.`,
     );
   }
   return out;

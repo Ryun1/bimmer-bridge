@@ -227,13 +227,21 @@ export function isGroupFile(e: unknown): boolean {
   return e instanceof BridgeError && e.code === "sgbd_unreadable" && detailString(e.details, "reason") === "group_file";
 }
 
+/**
+ * The check before any advice to take the cable back from the VM, in every message that gives that
+ * advice (bridge_health's cable lines, cable_not_found, dev/car-compare-lib.ts): one wording.
+ */
+export const FLASH_CHECK =
+  "If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: " +
+  "if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable.";
+
 function describeEngineError(code: string, message: string | undefined, details: unknown): string | null {
   const said = message ? ` The engine said: "${cleanText(message, 200)}".` : "";
   switch (code) {
     case "cable_not_found":
       return (
-        "No K+DCAN cable is attached to this Mac. If a tool in the Windows VM may be flashing or coding with it (WinKFP, NCS Expert), the user must leave the cable and the VM alone until it has finished: " +
-        "interrupting a flash can leave a module unusable. Otherwise, if the VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; if not, to plug it in. " +
+        `No K+DCAN cable is attached to this Mac. ${FLASH_CHECK} ` +
+        "Only then, if the VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; if not, to plug it in. " +
         "Run bridge_health to check (it says absent until then). Do not retry until the user says it is connected."
       );
     case "cable_in_use":

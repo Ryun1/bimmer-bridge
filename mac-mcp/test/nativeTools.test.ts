@@ -324,7 +324,7 @@ describe("bridge_health", () => {
     expect(r.text).toMatch(/not on this Mac/);
     expect(r.text).toMatch(/untick it in UTM's USB menu/);
     // The flash check comes before the advice to take the cable back.
-    expect(r.text).toMatch(/flashing or coding with it \(WinKFP, NCS Expert\), leave the cable and the VM alone until it has finished: interrupting a flash can leave a module unusable\. Otherwise, if the VM has it, untick/);
+    expect(r.text).toContain("not on this Mac. If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable. Only then, if the VM has it, untick it in UTM's USB menu");
   });
 
   it("an engine that will not start is its error", async () => {
@@ -943,8 +943,8 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
 
   it("cable_not_found on native says the cable is not on this Mac, and the VM may hold it", () => {
     expect(engineError("cable_not_found", "No K+DCAN cable was found.", { errorCode: 9001, errorText: "no_device" }).message).toBe(
-      "No K+DCAN cable is attached to this Mac. If a tool in the Windows VM may be flashing or coding with it (WinKFP, NCS Expert), the user must leave the cable and the VM alone until it has finished: " +
-        "interrupting a flash can leave a module unusable. Otherwise, if the VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; if not, to plug it in. " +
+      "No K+DCAN cable is attached to this Mac. If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable. " +
+        "Only then, if the VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; if not, to plug it in. " +
         "Run bridge_health to check (it says absent until then). Do not retry until the user says it is connected.",
     );
   });

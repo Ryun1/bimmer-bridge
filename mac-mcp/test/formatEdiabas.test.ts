@@ -374,7 +374,7 @@ describe("describe / ecus", () => {
     const mac = { allowed: true, rule: "allow.pattern", screen: true };
     const approve =
       'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
-      "(bridge_health shows the Ecu folder; the config is the file ediabasdConfig names, else $XDG_CONFIG_HOME/bimmer-bridge/config.json or ~/.config/bimmer-bridge/config.json). No restart needed.";
+      "(bridge_health shows the Ecu folder; the config is the file ediabasdConfig names, else $XDG_CONFIG_HOME/bimmer-bridge/config.json when XDG_CONFIG_HOME is an absolute path, else ~/.config/bimmer-bridge/config.json). No restart needed.";
     const approveAt = (config: string) =>
       'To approve this job as it is described now, the user adds "NVE_65:STATUS_X@0123456789ab" to reviewedJobs in ediabasd\'s config on this Mac ' +
       `(bridge_health shows the Ecu folder; the config is ${config}). No restart needed.`;

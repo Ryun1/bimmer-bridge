@@ -174,7 +174,14 @@ describe("formatCensus", () => {
     expect(t).toContain("| MPM |  |  |  |  |  | no answer |");
     expect(t).toContain("Answered 2 of 3 expected modules; no answer: MPM.");
     // An installed bridge's settings file (EDIABAS_LOCAL_CONFIG) is named as config.ts names it.
-    expect(formatCensus(cur, null, { HKL_65_2: "x" }, "/u/.config/bimmer-bridge/bridge.json")).toContain("label x (/u/.config/bimmer-bridge/bridge.json) |");
+    // The rows name the file; its path is given once, under the table. A census without labels names no file.
+    const installed = formatCensus(cur, null, { HKL_65_2: "x", CAS: "y" }, "/u/.config/bimmer-bridge/bridge.json");
+    expect(installed).toContain("label x (bridge.json) |");
+    expect(installed).toContain("label y (bridge.json) |");
+    expect(installed.split("/u/.config/bimmer-bridge/bridge.json")).toHaveLength(2);
+    expect(installed).toContain("\n\nLabels from /u/.config/bimmer-bridge/bridge.json.\n");
+    expect(formatCensus(cur, null, {}, "/u/.config/bimmer-bridge/bridge.json")).not.toContain("bridge.json");
+    expect(t).not.toContain("Labels from");
     expect(t).toContain("no earlier census stored");
     expect(t).not.toMatch(/absent|not fitted/i);
   });

@@ -50,7 +50,8 @@ on the path to the car.
   rebuilds `ediabasd`) and restarts Claude (Cmd+Q). Then stop; do not look for another way.
 - **`[gate_mismatch]`**: the engine's frame gate (libkline) is not built from the MCP server's
   `policy/telegrams.json`, or does not report its allow-list. Nothing was sent. Tell the user to
-  update the bridge (`dev/update-mac.sh` rebuilds `ediabasd`) and restart Claude; `bridge_health`
+  rebuild or reinstall the bridge so the server and the engine come from the same build
+  (`dev/update-mac.sh` from a checkout) and restart Claude; `bridge_health`
   shows both lists. Do not retry. **`[telegram_check_unavailable]` with reason `gate_mismatch`** is
   the engine's own version of this: it found its libkline is not its own. The same fix; nothing
   can be read until then.

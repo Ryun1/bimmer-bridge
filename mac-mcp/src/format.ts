@@ -6,6 +6,7 @@ import { NOTICE_ENTRIES_MAX, NOTICE_ENTRY_MAX } from "./approvalWatch.js";
 import { localTime } from "./formatCommon.js";
 import { gateMatches, type NativeHealth } from "./nativeClient.js";
 import { refusedCause } from "./macLatch.js";
+import { FLASH_CHECK } from "./errors.js";
 
 /** Strip control characters from text that came from the engine or a file. */
 function clean(s: string | null | undefined, fallback = "unknown"): string {
@@ -77,9 +78,8 @@ function cableLine(c: NativeHealth["cable"]): string {
       return `cable: locked (${port ?? "port unknown"}): another session on this Mac holds it (another ediabasd or a kline command). It must be closed before a read.`;
     case "absent":
       return (
-        `cable: absent${port ? ` (${port})` : ""}: the K+DCAN cable is not on this Mac. If a tool in the Windows VM may be flashing or coding with it (WinKFP, NCS Expert), ` +
-        "leave the cable and the VM alone until it has finished: interrupting a flash can leave a module unusable. " +
-        "Otherwise, if the VM has it, untick it in UTM's USB menu so the Mac gets it back; if not, plug it in. Every read fails with [cable_not_found] until then."
+        `cable: absent${port ? ` (${port})` : ""}: the K+DCAN cable is not on this Mac. ${FLASH_CHECK} ` +
+        "Only then, if the VM has it, untick it in UTM's USB menu so the Mac gets it back; if not, plug it in. Every read fails with [cable_not_found] until then."
       );
     case "several":
       return "cable: several FTDI cables are plugged in; set port in ediabasd's config to the one to use.";
@@ -139,7 +139,9 @@ function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string
 
 /** The engine could not list the cable's holders: a job's own check refuses with [cable_in_use] then too, so a warning as a holder is. */
 const HOLDERS_UNKNOWN_WARNING =
-  "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. Quit any other program that may hold the cable. If the Windows VM has it: first, if a tool there may be flashing or coding with it (WinKFP, NCS Expert), leave the cable and the VM alone until it has finished (interrupting a flash can leave a module unusable); then untick it in UTM's USB menu. Then run bridge_health again; if this stays, restart Claude.";
+  "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. " +
+  `${FLASH_CHECK} Only then, if the VM has it, untick it in UTM's USB menu, and quit any other program on this Mac that may hold the cable. ` +
+  "Then run bridge_health again; if this stays, restart Claude.";
 
 /** One warning per other program holding the cable, at most HOLDERS_SHOWN, then how many more. */
 function holderLines(holders: { pid: number; name: string }[]): string[] {
