@@ -102,13 +102,16 @@ fakes and replay recordings.
 | Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
 | VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
-| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci && npm run build` in `mac-mcp/`, and `ediabasd health` on a config that names no device |
+| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device |
 
 **Skip pins.** Each suite's summary line goes through `dev/check-skips.sh SUITE OS`, which fails
 when the number of tests the suite skipped differs from its pin in `dev/skips.json` (per suite,
 `macos` and `linux`, each skip with its file, line and reason). A test that starts skipping, or a
 skip that stops, fails the run as a failing test does; a pin changes only with its sites and
-reasons. At the desk: `(cd kline && zig build test --summary all) 2>&1 | tee /tmp/kline.log;
+reasons. A `conditional` site skips only where no pinned run goes (kline's chmod test inside
+Homebrew's build sandbox, which runs no skip check) and is not counted; a `note` says how far a pin
+is proven (the archive pins' Linux counts, measured on x86_64, also hold the aarch64 release leg,
+unproven until a tag). At the desk: `(cd kline && zig build test --summary all) 2>&1 | tee /tmp/kline.log;
 dev/check-skips.sh kline macos < /tmp/kline.log`. The pins are CI's: on a Mac with
 `~/ediabas-ecu/Ecu` the MCP server's suite runs the test that needs it and skips one test fewer.
 The deploy server's suite is pinned too (`serve`, Python's unittest summary).
@@ -411,7 +414,10 @@ fails the job before anything is built). `dev/zig-pin.json` is the one place Zig
 and SHA-256 values are pinned: `dev/linux-suite.sh` and `dev/make-tarball.sh` read it, and a dev
 test holds the formula's resources to it. Elsewhere in CI, `mlugg/setup-zig` is pinned to a full
 commit SHA (the test refuses a tag for any action outside `actions/*`). The jobs:
-1. the source archive (`dev/make-source-archive.sh`) and the `.skill` files;
+1. the source archive (`dev/make-source-archive.sh`) and the `.skill` files, one per skill
+   (`dev/make-skill-files.sh --out DIR`, which copies each skill's file by name from
+   `skills/dist/`, never a stale one), each with a `.sha256` beside it
+   (`dev/write-sha256sums.sh --each DIR`);
 2. on `ubuntu-latest` and `ubuntu-24.04-arm`, from that very archive, the tarballs
    `bimmer-bridge-VERSION-linux-x86_64.tar.gz` and `…-linux-aarch64.tar.gz` with
    `dev/make-tarball.sh --source ARCHIVE --out DIR`: it unpacks the archive in a temp folder, builds
@@ -420,17 +426,28 @@ commit SHA (the test refuses a tag for any action outside `actions/*`). The jobs
    with the archive's `dev/stage-install.sh` under `bimmer-bridge-VERSION-OS-ARCH/`, packs it,
    holds its `tar -tzf` listing to `--check-list`, unpacks it in another folder and checks that
    tree: every path of the layout, `--check-only`, the engine's `health` (`ediabasd-zig`, this
-   version, its gate matching) and `dev/check-staged-server.mjs`. A tarball that fails is removed;
-3. `SHA256SUMS` over every file (`dev/write-sha256sums.sh`), then
+   version, its gate matching) and `dev/check-staged-server.mjs`. A tarball that fails is removed.
+   The job first checks the archive it downloaded against its `.sha256`
+   (`dev/write-sha256sums.sh --check-each`) and writes a `.sha256` beside its tarball. The
+   aarch64 leg's skipped tests are held to the `kline-archive` and `ediabasd-archive` Linux pins,
+   which were measured on x86_64: unproven until a tag runs it;
+3. `dev/check-release-assets.sh DIR`, which checks every download against its `.sha256` and the
+   exact set of names (the archive, both tarballs, one `.skill` per skill; a missing or extra file
+   is named) and then removes the `.sha256` files; `SHA256SUMS` over every file
+   (`dev/write-sha256sums.sh DIR`); then
    `gh release create TAG --draft --verify-tag` with the archive, both tarballs, each `.skill` file
    and `SHA256SUMS`. Only this job has `contents: write`, through the workflow's own
    `GITHUB_TOKEN`.
 
-CI's "Release build" jobs run `dev/fetch-zig.sh`, `dev/make-source-archive.sh`, `dev/make-tarball.sh` (on Linux
-x86_64, and on macOS, whose tarball is not released) and `dev/write-sha256sums.sh` on every push,
-so the lines of the release workflow that only a tag runs are the tag check's call, the artifacts
-moved between its jobs and `gh release create`. The aarch64 tarball is built on a tag only: no CI
-job runs on `ubuntu-24.04-arm`. A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
+Every step of the release workflow but the draft-release step runs one script under `dev/` (a
+dev test holds it so). CI's "Release build" jobs run `dev/fetch-zig.sh`,
+`dev/make-source-archive.sh`, `dev/make-skill-files.sh`, `dev/make-tarball.sh` (on Linux x86_64,
+and on macOS, whose tarball is not released) and every mode of `dev/write-sha256sums.sh` on every
+push, and `dev/check-release-tag.sh` and `dev/check-release-assets.sh` have their tests. What only
+a tag runs: those scripts' calls in the workflow, the artifacts moved between its jobs, the aarch64
+leg, and the draft-release step (the check that no release of the tag exists, then
+`gh release create`). The aarch64 tarball is built on a tag only: no CI job runs on
+`ubuntu-24.04-arm`. A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
 path and runs the `node` on `PATH`.
 
 **The Homebrew formula** is `Formula/bimmer-bridge.rb` in this repository, which is its tap
@@ -440,7 +457,11 @@ source archive, never GitHub's own tag tarball (whose bytes are not the archive'
 tarball URL and SHA-256 those of `dev/zig-pin.json` (from <https://ziglang.org/download/index.json>),
 not Homebrew's `zig`, which moves on. Its `install` checks that Zig is 0.16.0, builds `kline/` and `ediabasd/` with
 `zig build -Doptimize=ReleaseSafe` (tests first; the archive has no submodule, so the tests that
-read upstream's test SGBDs skip), runs `npm ci` and `npm run build` in `mac-mcp/` and
+read upstream's test SGBDs skip; on macOS, Homebrew's build sandbox refuses a chmod on a pty, so
+kline's "checking the state does not open the device" skips too, a site `dev/skips.json` lists as
+conditional and does not count), runs `npm ci --ignore-scripts` (the one package with an install
+script is fsevents, a dev package that ships its binary; `release.sh` and `dev/make-tarball.sh`
+do the same) and `npm run build` in `mac-mcp/` and
 `skills/install.sh --no-link`, then `dev/stage-install.sh --prefix #{prefix} --absolute --node
 <Homebrew's node>`. Its `test` runs `ediabasd health` on a config that names no device (engine
 `ediabasd-zig`, the formula's version) and sends the launcher MCP's `initialize` with no `node` on

@@ -6,8 +6,9 @@
 # this way (no third-party action), and so does CI's "Release build" job on every change.
 #
 # Usage: dev/fetch-zig.sh DIR
-# Needs curl, tar with xz, node (to read the pin) and sha256sum or shasum. ZIG_PIN_JSON names
-# another pin file (the tests use it).
+# Needs curl, tar with xz, node (to read the pin) and sha256sum or shasum. It reads only the
+# zig-pin.json beside it: nothing on the command line or in the environment names another (the
+# tests run a copy beside a stand-in pin).
 # Exit 0 with the folder printed; 1 on an unknown platform, a failed download, a checksum
 # mismatch or a zig that does not report the pinned version; 2 on a usage error.
 set -euo pipefail
@@ -16,7 +17,7 @@ set -euo pipefail
 die() { echo "fetch-zig.sh: $*" >&2; exit 1; }
 unset CDPATH
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-pin="${ZIG_PIN_JSON:-$here/zig-pin.json}"
+pin="$here/zig-pin.json"
 
 case "$(uname -s)" in
   Linux) os=linux ;;

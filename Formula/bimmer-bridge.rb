@@ -2,7 +2,7 @@
 # and sha256 is all zeros, so `brew install` stops at the download or its checksum, before any build.
 # After the first such release is published, a follow-up commit sets url and sha256 from its SHA256SUMS.
 class BimmerBridge < Formula
-  desc "Read-only BMW diagnostics: an EDIABAS engine for a K+DCAN cable, as an MCP server"
+  desc "Read-only BMW diagnostics: EDIABAS engine for a K+DCAN cable, as an MCP server"
   homepage "https://github.com/Ryun1/bimmer-bridge"
   url "https://github.com/Ryun1/bimmer-bridge/releases/download/v0.15.0/bimmer-bridge-0.15.0.tar.gz"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
@@ -52,18 +52,23 @@ class BimmerBridge < Formula
     ENV["ZIG_GLOBAL_CACHE_DIR"] = (buildpath/"zig-global-cache").to_s
 
     # Each install runs its tests first and installs nothing if one fails. The archive has no
-    # submodule, so the tests that read upstream's test SGBDs skip (no -Drequire_test_ecu).
+    # submodule, so the tests that read upstream's test SGBDs skip (no -Drequire_test_ecu). On
+    # macOS one more kline test skips here: Homebrew's build sandbox refuses the chmod on a pty
+    # that "checking the state does not open the device" needs (dev/skips.json, "conditional").
     cd("kline") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     cd("ediabasd") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     cd "mac-mcp" do
-      system "npm", "ci", "--no-audit", "--no-fund", "--cache=#{HOMEBREW_CACHE}/npm_cache"
+      # No package's install script runs: the one package that has one is fsevents, a dev package
+      # that ships its binary.
+      system "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--cache=#{HOMEBREW_CACHE}/npm_cache"
       system "npm", "run", "build"
     end
     system "bash", "skills/install.sh", "--no-link"
 
-    # The installed layout (docs/development.md, "The installed layout"); the stage takes the dev
-    # packages out of its own copy of node_modules. --node: Claude starts the launcher with a PATH
-    # that usually lacks Homebrew's bin/, so it runs this node by its path.
+    # The installed layout (docs/development.md, "The installed layout"). The stage prunes the dev
+    # packages from its own copy of node_modules (npm prune --omit=dev there), not from the
+    # buildpath's, so no separate prune step is needed here. --node: Claude starts the launcher with
+    # a PATH that usually lacks Homebrew's bin/, so it runs this node by its path.
     system "bash", "dev/stage-install.sh", "--prefix", prefix, "--absolute",
            "--node", Formula["node"].opt_bin/"node"
   end
@@ -95,7 +100,7 @@ class BimmerBridge < Formula
       #{desktop.chomp}
 
       The bridge's own settings are optional: the launcher sets EDIABAS_LOCAL_CONFIG, when it is
-      unset, to bridge.json in that same folder. Its keys: #{pkgshare}/config.local.example.json
+      unset, to bridge.json in that same folder. Its keys: #{opt_pkgshare}/config.local.example.json
     EOS
   end
 

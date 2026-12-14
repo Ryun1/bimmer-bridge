@@ -90,7 +90,7 @@ describe("release.sh --dry-run", () => {
       "dev/check-skips.sh ediabasd",
       "dotnet test engine/Core.Tests",
       "dev/check-skips.sh census",
-      "(cd mac-mcp && npm ci)",
+      "(cd mac-mcp && npm ci --ignore-scripts)",
       'HOME="$PWD/release/home" npm --prefix mac-mcp test',
       "npm --prefix mac-mcp run test:dev",
       "dev/check-no-bmw-files.sh",

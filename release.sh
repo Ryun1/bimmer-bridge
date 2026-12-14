@@ -201,8 +201,10 @@ if [ "$NO_REFERENCE" -eq 0 ]; then
 fi
 
 step "MCP server and dev tools: typecheck and tests"
-# npm ci first, so the packages tested are the ones built and staged (package-lock.json's).
-run_line "(cd mac-mcp && npm ci)"
+# npm ci first, so the packages tested are the ones built and staged (package-lock.json's). No
+# package's install script runs: the one package that has one is fsevents, a dev package that
+# ships its binary.
+run_line "(cd mac-mcp && npm ci --ignore-scripts)"
 run npm --prefix mac-mcp run typecheck
 # With a scratch HOME under release/, as on a CI runner: one test reads the SGBDs in ~/ediabas-ecu
 # when they are there, and a release run reads none of the owner's files (it is the suite's one

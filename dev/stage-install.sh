@@ -109,7 +109,12 @@ if [ -n "$node_path" ]; then
     *) die "--node $node_path is not an absolute path" ;;
   esac
   [ -f "$node_path" ] && [ -x "$node_path" ] || die "--node $node_path is not an executable file"
+  # The path is written into the launcher between single quotes: no quote, and no newline, tab or
+  # other control character, which could end that line or hide what follows.
   case "$node_path" in *"'"*) die "--node $node_path holds a single quote, which the launcher cannot hold" ;; esac
+  if LC_ALL=C printf '%s' "$node_path" | LC_ALL=C grep -q '[[:cntrl:]]' || [[ "$node_path" == *$'\n'* ]]; then
+    die "--node's path holds a newline, tab or other control character, which the launcher cannot hold"
+  fi
 fi
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -223,7 +228,7 @@ launcher="$prefix/bin/bimmer-bridge-mcp"
   echo '#!/bin/sh'
   echo '# bimmer-bridge MCP server (stdio), as installed by dev/stage-install.sh. Sets EDIABASD_PATH and'
   if [ -n "$node_path" ]; then
-    echo "# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node at $node_path."
+    echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node named below.'
   else
     echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node on PATH.'
   fi

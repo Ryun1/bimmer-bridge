@@ -242,6 +242,42 @@ describe("dev/stage-install.sh", () => {
     expect(existsSync(prefix)).toBe(false);
   });
 
+  it("writes --node's path into the launcher on the node= line only, never into a comment", () => {
+    stageOk(prefix, "--node", join(fakeBin, "node"));
+    const lines = readFileSync(join(prefix, "bin/bimmer-bridge-mcp"), "utf8").split("\n");
+    expect(lines.filter((l) => l.includes(join(fakeBin, "node")))).toEqual([`node='${join(fakeBin, "node")}'`]);
+  });
+
+  it.each([
+    ["a single quote", "it's"],
+    ["a newline", "a\nb"],
+    ["a tab", "a\tb"],
+    ["a control character", "a\u0001b"],
+    ["a DEL", "a\u007fb"],
+  ])("refuses --node whose path holds %s, though it is an executable file, and writes nothing", (_what, folder) => {
+    const node = join(tmp, folder, "node");
+    mkdirSync(dirname(node));
+    copyFileSync(join(fakeBin, "node"), node);
+    chmodSync(node, 0o755);
+    const r = stage(prefix, "--node", node);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("--node");
+    expect(existsSync(prefix)).toBe(false);
+  });
+
+  it("--node with --check-only or --check-list is a usage error", () => {
+    const dir = join(tmp, "listed");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "a.txt"), "x");
+    const script = join(tree, "dev", "stage-install.sh");
+    const only = spawnSync("bash", [script, "--check-only", dir, "--node", join(fakeBin, "node")], { encoding: "utf8", env: baseEnv() });
+    expect(only.status).toBe(2);
+    expect(only.stderr).toContain("usage:");
+    const list = spawnSync("bash", [script, "--node", join(fakeBin, "node"), "--check-list"], { input: "a.txt\n", encoding: "utf8", env: baseEnv() });
+    expect(list.status).toBe(2);
+    expect(list.stderr).toContain("usage:");
+  });
+
   it("a prefix folder that was there, empty, is kept and emptied again when the stage fails", () => {
     mkdirSync(prefix);
     put("mac-mcp/node_modules/dep/data/x.jsonl", "{}\n");

@@ -296,8 +296,16 @@ jobs:
           chmod +x "$stub/dotnet"
           echo "$stub" >> "$GITHUB_PATH"
           echo "NO_DOTNET=$stub/dotnet" >> "$GITHUB_ENV"
+      # The same script lines as release.yml's jobs: the source archive and the skill files, each
+      # with its .sha256, checked as the linux job checks its download.
       - name: The source archive
         run: dev/make-source-archive.sh --out "$RUNNER_TEMP/dist"
+      - name: The skill files
+        run: dev/make-skill-files.sh --out "$RUNNER_TEMP/dist"
+      - name: A .sha256 beside each
+        run: dev/write-sha256sums.sh --each "$RUNNER_TEMP/dist"
+      - name: Each checked against its .sha256
+        run: dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/dist"
       - name: The tarball from the archive, with no .NET, unpacked elsewhere and checked
         env:
           DOTNET_ROOT: ""
@@ -307,9 +315,14 @@ jobs:
             echo "dotnet is $(command -v dotnet), not the stub $NO_DOTNET" >&2
             exit 1
           fi
-          dev/make-tarball.sh --source "$RUNNER_TEMP/dist/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" --out "$RUNNER_TEMP/dist"
-      - name: SHA256SUMS of both
-        run: dev/write-sha256sums.sh "$RUNNER_TEMP/dist"
+          dev/make-tarball.sh --source "$RUNNER_TEMP/dist/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" --out "$RUNNER_TEMP/tarball"
+      - name: SHA256SUMS of the tarball
+        run: dev/write-sha256sums.sh "$RUNNER_TEMP/tarball"
+      - name: A .sha256 beside the tarball, checked
+        run: |
+          set -euo pipefail
+          dev/write-sha256sums.sh --each "$RUNNER_TEMP/tarball"
+          dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/tarball"
 
   formula:
     # Formula/bimmer-bridge.rb, built from source as `brew install` builds it, from this commit's

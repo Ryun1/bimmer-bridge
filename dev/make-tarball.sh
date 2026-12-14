@@ -8,7 +8,7 @@
 # In a temp folder it unpacks the archive (no submodule, no .NET, no owner file), builds kline/ and
 # ediabasd/ with `zig build -Doptimize=ReleaseSafe` (each runs its tests first and installs nothing
 # if one fails; the skipped counts are held to the kline-archive and ediabasd-archive pins of
-# dev/skips.json), the MCP server (npm ci, npm run build) and the skill files, lays them out with
+# dev/skips.json), the MCP server (npm ci --ignore-scripts, npm run build) and the skill files, lays them out with
 # the archive's dev/stage-install.sh under bimmer-bridge-VERSION-OS-ARCH/ and packs that folder.
 # Then it holds the tarball's listing (tar -tzf) to what a release must not hold (stage-install.sh
 # --check-list), unpacks it in another folder and checks the unpacked tree: every path of the
@@ -97,7 +97,8 @@ for component in kline ediabasd; do
 done
 
 step "Building the MCP server and the skill files"
-(cd "$src/mac-mcp" && npm ci --no-audit --no-fund && npm run build)
+# No package's install script runs (only fsevents, a dev package, has one; release.sh's npm ci too).
+(cd "$src/mac-mcp" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 bash "$src/skills/install.sh" --no-link
 
 step "Staging $name"
