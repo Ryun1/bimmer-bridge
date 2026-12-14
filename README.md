@@ -60,7 +60,7 @@ No BMW software, SGBD files or headers are stored in this repo: you need your ow
 | Car | one 2005 E61 550i | | every other car is untested |
 | Protocol | BMW-FAST (concept `0x010F`) | KWP2000\* (`0x010D`): tried at the car by one SGBD, no module answered it | DS2 (`0x0006`) and KWP2000 BMW (`0x010C`) are refused by the gate; D-CAN (`0x0110`) answers `IFH-0014` |
 | Cable | FTDI FT232R K+DCAN (`0403:6001`) | | any other adapter, ENET, ICOM, Bluetooth |
-| System | macOS on Apple Silicon (trips BC and D with the .NET reference engine over libkline; trips E and F with the Zig engine that ships) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker container at the desk, the aarch64 tarball leg has never run (it runs only on a tag), and the udev rule and group are written from documentation and have never been tried on a machine |
+| System | macOS on Apple Silicon (trips BC and D with the .NET reference engine over libkline; trips E and F with the Zig engine that ships) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk, the aarch64 tarball leg has never run (it runs only on a tag), and the udev rule and group are written from documentation and have never been tried on a machine |
 
 Nothing in the code is chassis-specific; Claude finds a car's modules and jobs with
 `ediabas_list_ecus` and `ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`,
@@ -119,7 +119,7 @@ release v0.15.0.
   Homebrew formula and Linux tarballs for the first release after 0.15.0; an installed bridge
   reads its settings from `bridge.json` ([install.md](docs/install.md)). The tap is not decided.
 - **Linux.** The engine and the MCP server build on Linux (XDG paths, `systemd-inhibit`, a udev
-  rule for the cable). The suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker container at
+  rule for the cable). The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at
   the desk (`dev/linux-suite.sh`); the aarch64 tarball leg has never run; no Linux machine has ever been on
   a cable.
 - **Checks.** A fresh engine process is checked before its first job, as at the start of each
@@ -154,7 +154,9 @@ below). The telegram rule (version 2) is unchanged.
 
 To use the native backend, see [development.md](docs/development.md#the-native-backend): the
 engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `ecuPath` and
-`stateDir`), and the cable unticked in UTM so that the Mac has it.
+`stateDir`), and the cable on the Mac: first make sure nothing in the VM is flashing or coding with
+it (if something is, or you are not sure, leave the cable and the VM alone until it has finished),
+then untick it in UTM so that the Mac has it.
 
 - **Native backend, the default.** With no `backend` key the `ediabas_*` tools go to
   `ediabasd`, a child process of the Mac server that reads the SGBD files and drives the K+DCAN

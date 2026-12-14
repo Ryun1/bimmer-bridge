@@ -246,9 +246,11 @@ terminal, and they do not pass all of them.
     break for 25 ms. A break on the K-line is the start of a wake-up pattern, so `probe` is for a
     desk with the cable unplugged from the car: [install.md](install.md#the-cable) and the
     command's own usage say so, and nothing in the program checks it.
-  - `kline loopback <device> --bench` opens the port and writes `0x55` (`U`), 100 times by
-    default (`--count N`), at 115200 8N1. It refuses to run without `--bench`, which is for a bench
-    12 V supply on OBD pin 16 and never a car; nothing in the program can tell a bench from a car.
+  - `kline loopback <device> --bench` opens the port, sets 115200 8N1 and the FTDI latency timer
+    (`--latency 1|16`, default 1 ms, which lasts until the cable is replugged), purges the port's
+    buffers, and writes `0x55` (`U`), 100 times by default (`--count N`). It refuses to run
+    without `--bench`, which is for a bench 12 V supply on OBD pin 16 and never a car; nothing in
+    the program can tell a bench from a car.
 - **`ediabasd` run from a terminal** (`ediabasd job`, `ediabasd serve`, `ediabasd/src/cli.zig`)
   goes through `Front.handle`, so it gets every layer of the engine and libkline: the job policy,
   the description screen, the latch, the gate's identity, the holder check and the frame gate. It

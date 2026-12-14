@@ -30,7 +30,10 @@ remove the bounds and overflow checks of the frame gate and of the parsers of ca
 
 One line per `/dev/cu.usbserial-*` (macOS) or `/dev/ttyUSB*` (Linux), with the USB `VID:PID`
 and `ftdi` or `other`. With no cable it prints nothing and exits 0. On macOS, a cable passed
-through to the UTM VM is absent here; detach it from the VM first.
+through to the UTM VM is absent here. Before taking it back, make sure nothing in the VM is
+flashing or coding with it (WinKFP, NCS Expert): if something is, or you are not sure, leave the
+cable and the VM alone until it has finished, as interrupting a flash can leave a module unusable.
+Then detach it from the VM.
 
 ### `kline probe <device>`
 
@@ -64,7 +67,7 @@ run without `--bench`.
 ## Linux permissions
 
 This rule is written from documentation and has never been tried on a machine: no Linux machine
-has ever been on a cable. (The suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker
+has ever been on a cable. (The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker
 container at the desk, `dev/linux-suite.sh`; the aarch64 tarball leg has never run.) Install a udev rule so the logged-in user can open the cable
 without root, then replug it:
 
