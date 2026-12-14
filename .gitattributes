@@ -1,0 +1,15 @@
+# What a source archive (git archive, release.sh) leaves out: the watch side, which has its own
+# life outside the release (the watch server, the agent in the VM, its installer and its deploy
+# server), and the .NET reference's sources and build files. The archive still builds the engines
+# and the MCP server with no .NET (CI's "Release build" jobs). dev/golden and dev/coverage stay:
+# ediabasd/build.zig reads them.
+/vm-watch export-ignore
+/vm-agent export-ignore
+/vm-setup export-ignore
+/dev/serve.py export-ignore
+/dev/test_serve.py export-ignore
+*.cs export-ignore
+*.csproj export-ignore
+*.sln export-ignore
+Directory.Build.props export-ignore
+global.json export-ignore

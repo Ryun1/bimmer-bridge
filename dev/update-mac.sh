@@ -5,7 +5,8 @@
 #      its tests first and installs nothing if one fails (skipped with --no-engine: a VM-only setup
 #      needs no Zig); then pins the ediabasd it built in engine-pin.json at the repo root (git-ignored:
 #      its real path, SHA-256 and commit), which the Mac server checks before each engine start;
-#   3. the Mac server: install, typecheck, test, build mac-mcp/dist (skipped with --engine-only).
+#   3. the Mac server: install, typecheck, test, build mac-mcp/dist (skipped with --engine-only);
+#   4. prints the version the engine's `health` reports beside the Mac server's (mac-mcp/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
 # Usage: dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]
@@ -104,3 +105,18 @@ if [ "$server" = 1 ]; then
   echo "Built: $repo/mac-mcp/dist/index.js"
   echo "Quit Claude (Cmd+Q) and open it again; Claude Desktop must start \`node $repo/mac-mcp/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge)."
 fi
+
+# The engine's own version (embedded from VERSION when it was built), from `health` on this Mac's
+# engine config (health never opens the cable), beside the Mac server's.
+engine_bin="$repo/ediabasd/zig-out/bin/ediabasd"
+server_version="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$repo/mac-mcp/package.json" 2>/dev/null | head -n 1 || true)"
+if [ ! -x "$engine_bin" ]; then
+  engine_version="not built"
+elif health="$("$engine_bin" health 2>&1)"; then
+  engine_version="$(printf '%s' "$health" | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n 1)"
+  engine_version="${engine_version:-unknown}"
+else
+  engine_version="unknown (health: $(printf '%s\n' "$health" | head -n 1))"
+fi
+echo
+echo "Versions: engine ${engine_version} (ediabasd health), Mac server ${server_version:-unknown} (mac-mcp/package.json)"

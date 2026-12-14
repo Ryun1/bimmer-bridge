@@ -93,6 +93,15 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
     why: "the gate's Windows DLL (task 7)",
     allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "vm-agent/README.md"],
   })),
+  // Task 10: release.sh builds the native release only. The agent's zip, the .ps1 parse, the Update
+  // line and the agent's version are the watch side's own (vm-agent/build.sh, dev/serve.py, CI's
+  // "VM watch" job), so only release.sh (and, for the flag, the workflows) is scanned.
+  { word: "--skip-dotnet", why: "release.sh's old flag; --no-reference leaves out the reference (task 10)", under: ["release.sh", ".github/"] },
+  ...["Update line", "EdiabasAgent.zip", "vm-agent/build.sh", "Directory.Build.props", "pwsh"].map((word) => ({
+    word,
+    why: "the watch side's release steps, out of release.sh (task 10)",
+    under: ["release.sh"],
+  })),
   // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
   ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
 ];

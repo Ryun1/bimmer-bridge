@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, voltageSourceErrors } from "../src/config.js";
+import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, localConfigFile, voltageSourceErrors } from "../src/config.js";
 import { PINNED_ENGINE_PATH } from "../src/enginePin.js";
 import { PolicyGuard } from "../src/policy.js";
 import { LAST_VM_RELEASE, vmSettingRefusal } from "../src/removed.js";
@@ -280,6 +280,48 @@ describe("config.local.json", () => {
     expect(loadConfig({}, "/h", join(dir, "nope.json")).warnings).toEqual([]);
     write("{ not json");
     expect(loadConfig({}, "/h").warnings).toEqual([]);
+  });
+
+  describe("EDIABAS_LOCAL_CONFIG names the settings file (an installed bridge's bridge.json)", () => {
+    it("an absolute path is read in place of the file given", () => {
+      const bridge = join(dir, "bridge.json");
+      writeFileSync(bridge, JSON.stringify({ ediabasdPath: "/opt/installed/ediabasd" }));
+      write({ ediabasdPath: "/opt/checkout/ediabasd" });
+      const { config, warnings } = loadConfig({ EDIABAS_LOCAL_CONFIG: bridge }, "/h", path);
+      expect(warnings).toEqual([]);
+      expect(config.backendError).toBeUndefined();
+      expect(config.ediabasdPath).toBe("/opt/installed/ediabasd");
+      expect(localConfigFile({ EDIABAS_LOCAL_CONFIG: ` ${bridge} ` }, path)).toEqual({ path: bridge });
+      expect(localConfigFile({ EDIABAS_LOCAL_CONFIG: "" }, path)).toEqual({ path });
+      expect(localConfigFile({}, path)).toEqual({ path });
+    });
+
+    it.each([["bridge.json"], ["./bridge.json"], ["~/bridge.json"]])("%j, not an absolute path, is a config error naming the variable, and no settings file is read", (value) => {
+      write({ ediabasdPath: "/opt/checkout/ediabasd" });
+      const { config, warnings } = loadConfig({ EDIABAS_LOCAL_CONFIG: value }, "/h", path);
+      const problem = `EDIABAS_LOCAL_CONFIG is "${value}"; it must be an absolute path, so no settings file was read and the native engine is not started. Fix it and restart the MCP server (restart Claude).`;
+      expect(config.backendError).toBe(problem);
+      expect(warnings).toEqual([`${problem} Every ediabas_* tool and bridge_health will report this until it is fixed.`]);
+      expect(config.ediabasdPath).toBe(DEFAULT_EDIABASD_PATH);
+    });
+
+    it("a refused VM setting is still named first", () => {
+      const { config } = loadConfig({ EDIABAS_LOCAL_CONFIG: "rel.json", EDIABAS_BACKEND: "vm" }, "/h", path);
+      expect(config.backendError).toBe(vmSettingRefusal("EDIABAS_BACKEND=vm"));
+    });
+
+    it("a file that is not there is the same as a missing config.local.json: the defaults, no warning", () => {
+      const { config, warnings } = loadConfig({ EDIABAS_LOCAL_CONFIG: join(dir, "nope", "bridge.json") }, "/h", path);
+      expect(warnings).toEqual([]);
+      expect(config).toEqual(loadConfig({}, "/h").config);
+    });
+
+    it("is not read when no settings file is read at all (no path given)", () => {
+      const bridge = join(dir, "bridge.json");
+      writeFileSync(bridge, JSON.stringify({ ediabasdPath: "/opt/installed/ediabasd" }));
+      expect(loadConfig({ EDIABAS_LOCAL_CONFIG: bridge }, "/h").config.ediabasdPath).toBe(DEFAULT_EDIABASD_PATH);
+      expect(loadConfig({ EDIABAS_LOCAL_CONFIG: "rel.json" }, "/h").config.backendError).toBeUndefined();
+    });
   });
 
   it("invalid JSON is a warning, not a crash", () => {
