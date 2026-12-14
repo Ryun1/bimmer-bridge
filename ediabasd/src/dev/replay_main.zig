@@ -811,6 +811,16 @@ test "ediabasd-replay holds no device open, and this test binary neither" {
     try symbols.expectNoDeviceOpenInSelf(testing.io, a);
 }
 
+test "ediabasd-replay and this test binary call libSystem's memset on macOS" {
+    // src/libc_memset.zig's memset in place of compiler_rt's byte loop (src/testing/symbols.zig).
+    const symbols = ediabasd.testing.symbols;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try symbols.expectLibcMemset(testing.io, a, opts.exe_path);
+    try symbols.expectLibcMemset(testing.io, a, try std.process.executablePathAlloc(testing.io, a));
+}
+
 test "the installed executable's needles for this build each match this build's binary" {
     // src/main.zig's symbol check refuses these names in the installed ediabasd; here each is
     // found in the binary they name, so a needle that could never match would fail.

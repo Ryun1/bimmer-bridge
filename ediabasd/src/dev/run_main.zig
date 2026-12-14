@@ -1751,6 +1751,20 @@ test "the CLI's test binary and the fixtures executable hold no device open" {
     try symbols.expectNoDeviceOpen(testing.io, a, opts.fixtures_exe, "fixtures.main");
 }
 
+test "the installed ediabasd, ediabasd-run, the fixtures executable and this test binary call libSystem's memset on macOS" {
+    // src/libc_memset.zig's strong memset in place of compiler_rt's byte loop, read from each
+    // binary's symbol table by address (src/testing/symbols.zig). It is linked where the engine
+    // module's root (src/root.zig) is: not in the CLI's test binary, whose tests run the built
+    // executable and which holds no code of the engine module, so it keeps compiler_rt's.
+    const symbols = ediabasd.testing.symbols;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const opts = @import("cli_options");
+    for ([_][]const u8{ opts.ediabasd_exe, opts.exe_path, opts.fixtures_exe, try std.process.executablePathAlloc(testing.io, a) }) |path|
+        try symbols.expectLibcMemset(testing.io, a, path);
+}
+
 // ---- run on a recording (plan 4, task 9) ---------------------------------------------------
 
 /// concept-cases.json's "0x010F, 7 values" strict list: what the BMW-FAST setter asks of the

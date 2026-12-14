@@ -69,6 +69,23 @@ needles that name a test helper or dev tool by its module (`scripted_runner`, `l
 name no `noinline` function, and a helper inlined whole would leave none of its names. The
 binaries must keep their symbol table: a stripped build fails the checks.
 
+`memset` on macOS: Zig 0.16 links its compiler_rt into every executable, and once the linker
+takes it for a routine libSystem lacks (f128 arithmetic such as `__divtf3`, which std.json's
+number parsing reaches), compiler_rt's weak `memset`, a loop that stores one byte a turn, wins
+over libSystem's. Debug and ReleaseSafe fill every allocation with 0xAA through it, so a
+describe of a 5 MB SGBD spent a sixth of its time there. `src/libc_memset.zig` exports a strong
+`memset` (hidden, macOS only) that calls libSystem's `bzero` and `memset_pattern16`;
+`src/root.zig` references it, so every binary built on the engine module links it, and
+"... call libSystem's memset on macOS" (`src/dev/run_main.zig`, `src/dev/replay_main.zig`, and
+`src/testing/symbols.zig` for the root test binary) reads each binary's symbol table and holds
+the address of `_memset` to that of `_ediabasd_memset`, the function's second exported name (a
+ReleaseSafe build drops its own). The CLI's test binary holds no engine code and keeps
+compiler_rt's. `memcpy` and `memmove` stay compiler_rt's (16 bytes
+a turn, as fast as libSystem's here). On Linux compiler_rt's byte-loop `memset` wins over
+glibc's too (seen in a cross-compiled binary), and is left as it is: no fix has been run there.
+Turning compiler_rt off (`bundle_compiler_rt = false`) is not a fix: libSystem has no f128
+routines, and the link fails (`undefined symbol: ___divtf3`).
+
 `-Dtest-filter=TEXT` (repeatable) runs only the tests whose names contain TEXT, in every test
 root. An install waits for every test, so with a filter no install is wired: `zig build`,
 `zig build fixtures`, `runner` and `replay` then do nothing and say nothing, and whatever an
