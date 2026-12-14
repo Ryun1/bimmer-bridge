@@ -1,6 +1,6 @@
 # engine
 
-This is the reference engine, not what the Mac server starts: the native backend starts the Zig
+This is the reference engine, not what the MCP server starts: the server starts the Zig
 `ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built by `dev/update-mac.sh`). To run this one from
 Claude instead, build it in Release (`dotnet build -c Release engine/ediabasd-net`, below) and set
 `ediabasdPath` in `config.local.json` to `dev/reference-engine.sh` (an `EDIABASD_PATH` in the
@@ -80,7 +80,7 @@ must load, and it chooses the latch file when it has `stateDir`. Without `stateD
 directory comes from `XDG_STATE_HOME` (an absolute path), else an absolute `HOME`; with neither it
 is a config error (exit 78), never a directory relative to the current one. Without `stateDir`,
 run it with those as the server's child has them (the Mac server passes its own `XDG_STATE_HOME` and
-`HOME` to the child). On the native backend `bridge_health` prints the command with the
+`HOME` to the child). `bridge_health` prints the command with the
 server's `ediabasd` and `--config`, not its environment. A run that looks at another directory
 prints `not latched (<path>)` and the latch stays, so compare the path it prints.
 

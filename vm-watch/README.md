@@ -2,27 +2,26 @@
 
 A second, small MCP server for Claude Code and the Claude desktop app, named `bimmer-vm-watch`.
 It only watches the Windows VM: it offers the five `vm_*` tools and nothing else. It reads no
-car, runs no EDIABAS job, has no job policy and never touches the cable. It is for the native
-backend, where the bridge's own server runs its engine on the Mac and offers no `vm_*` tools,
-so that watching mode (Claude reads a screenshot of INPA, the user presses the keys) and the
-VM's trace files are still there.
+car, runs no EDIABAS job, has no job policy and never touches the cable. The bridge's own
+server runs its engine on this computer and offers no `vm_*` tools; this server is how watching mode (Claude reads a screenshot of INPA, the user presses the keys) and the
+VM's trace files are still available.
 
 Everything it does is read-only; it has no way to click, type or change anything in the VM.
 
 ## When to add it
 
-Add it when the bridge runs on the native backend (the default; `EDIABAS_BACKEND=vm` or
-`"backend": "vm"` in `config.local.json` selects the VM). On the VM backend the bridge already has the five tools with
-the same names and arguments, and this server adds nothing.
+Add it when you want watching mode or the VM's trace files beside the bridge. The bridge has no
+`vm_*` tools of its own (`EDIABAS_BACKEND=vm` or `"backend": "vm"` now makes the bridge answer
+`config_error`; [docs/install.md](../docs/install.md#if-you-used-the-vm-backend)).
 
-It needs the VM agent installed and running in the VM, as for the VM backend
-([docs/install.md](../docs/install.md#3-install-the-agent-in-the-vm)), and the agent's token in
+It needs the watch agent installed and running in the VM
+([vm-agent/README.md](../vm-agent/README.md#install-in-the-vm)), and the agent's token in
 the Keychain on the Mac.
 
 ## Tools
 
-All read-only (`readOnlyHint: true`). Same names, arguments and output as the bridge's
-([docs/tools.md](../docs/tools.md)), with one difference: `vm_health` shows only the agent.
+All read-only (`readOnlyHint: true`). The bridge has no `vm_*` tools; these are the five it had
+until 0.15.0, with the same names and arguments, and `vm_health` shows only the agent.
 
 | Tool | What it does |
 |---|---|
@@ -33,7 +32,7 @@ All read-only (`readOnlyHint: true`). Same names, arguments and output as the br
 | `vm_logs_read` | part of one of them (`tailBytes`, or `offset` and `length`; at most 65,536 bytes; `grep`). The file's text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call, so text in a file cannot end the block or pass for the server's own words |
 
 The server asks the agent for six paths, all with GET and no body: `/hello`, `/health`,
-`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([docs/api.md](../docs/api.md)). It
+`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([vm-agent/api.md](../vm-agent/api.md)). It
 asks for none of the agent's EDIABAS paths.
 
 ## What it shares with the bridge
@@ -41,10 +40,12 @@ asks for none of the agent's EDIABAS paths.
 - **Settings:** `config.local.json` at the repo root, the same file the bridge reads. This
   server reads three keys from it, `vmName`, `vmMac` and `agentPort`, and passes over every
   other key in silence (they are the bridge's). A key that differs from one of these three only
-  by case is a warning on stderr. The environment variables `EDIABAS_AGENT_URL`,
-  `EDIABAS_AGENT_PORT`, `EDIABAS_VM_NAME`, `EDIABAS_VM_MAC` and `EDIABAS_AGENT_TOKEN` mean what
-  they mean for the bridge (the Environment table in the bridge's server README) and win over
-  the file.
+  by case is a warning on stderr. The environment variables win over the file:
+  `EDIABAS_AGENT_URL` (the agent's full base URL; skips finding the VM, the `/hello` proof still
+  applies), `EDIABAS_AGENT_PORT` (default 8765), `EDIABAS_VM_NAME` (default `Windows`, the VM's
+  name in UTM), `EDIABAS_VM_MAC` (else `vmMac`, else UTM's config for the VM) and
+  `EDIABAS_AGENT_TOKEN` (below). They are this server's only: set them in its registration, not
+  the bridge's, where `EDIABAS_AGENT_URL` makes the bridge refuse with `config_error`.
 - **The token:** the agent's token in the Keychain (service `ediabas-bridge`, account `agent`),
   read on first use, with `EDIABAS_AGENT_TOKEN` as the fallback. With `EDIABAS_AGENT_URL` set,
   only `EDIABAS_AGENT_TOKEN` is used and the Keychain is never read.
@@ -53,10 +54,10 @@ asks for none of the agent's EDIABAS paths.
   bridge's server, and its boundary test fails if it does (below). It writes no audit file: the
   agent in the VM audits every request it answers. It logs to stderr only.
 
-The VM is found as the bridge finds it: the VM's MAC from `EDIABAS_VM_MAC`, `vmMac` or UTM's
+The VM is found this way: the VM's MAC from `EDIABAS_VM_MAC`, `vmMac` or UTM's
 config for the VM, then the newest DHCP lease for that MAC on a `bridge1NN` interface, and the
 token is sent only to an address that proves it holds the same token with `GET /hello`
-([docs/architecture.md](../docs/architecture.md#the-request-path)).
+([docs/architecture.md](../docs/architecture.md#the-watch-server)).
 
 ## Install
 
@@ -87,7 +88,7 @@ every other key in the file as it is. `<repo>` is the absolute path of this repo
 ```
 
 Start the app again. If the tools report `local_network_blocked`, allow `node` on the local
-network ([docs/install.md, Troubleshooting](../docs/install.md#troubleshooting)).
+network ([vm-agent/README.md, Troubleshooting](../vm-agent/README.md#troubleshooting)).
 
 To update it, pull and run the build line again, then restart Claude (Cmd+Q in the desktop
 app). To remove it: `claude mcp remove --scope user bimmer-vm-watch`, and delete the

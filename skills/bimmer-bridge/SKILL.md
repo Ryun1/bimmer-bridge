@@ -1,23 +1,22 @@
 ---
 name: bimmer-bridge
-description: Operate the read-only bimmer-bridge tools (ediabas_*, bridge_* and vm_*) that read the user's BMW, by default through the bridge's own engine on the user's Mac, the K+DCAN cable plugged into the Mac, or through BMW Standard Tools and EDIABAS in the Windows VM in UTM. Use this skill whenever the user wants to read the faults, fault codes or live values from their BMW (night vision, engine, any module), asks about a battery drain, mentions EDIABAS, an SGBD or a .prg/.grp file, asks "is the bridge up", "is the VM up" or what is open in the VM, mentions bridge_health or the cable on the Mac, or wants a screenshot of the VM or an EDIABAS / NCS Expert trace file, even if they do not name the bridge. Covers the health check to run first, keeping ignition-on time short, finding ECUs and jobs with ediabas_list_ecus and ediabas_describe instead of guessing, what each error and refusal means and what to tell the user, and handing results to a car-specific skill if one is installed.
+description: Operate the read-only bimmer-bridge tools (ediabas_* and bridge_*, and the vm_* tools of the optional bimmer-vm-watch server) that read the user's BMW through the bridge's own engine, ediabasd, on the user's computer, with the K+DCAN cable plugged into it. Use this skill whenever the user wants to read the faults, fault codes or live values from their BMW (night vision, engine, any module), asks about a battery drain, mentions EDIABAS, an SGBD or a .prg/.grp file, asks "is the bridge up", mentions bridge_health or the cable, asks what is open in the Windows VM, or wants a screenshot of the VM or an EDIABAS / NCS Expert trace file, even if they do not name the bridge. Covers the health check to run first, keeping ignition-on time short, finding ECUs and jobs with ediabas_list_ecus and ediabas_describe instead of guessing, what each error and refusal means and what to tell the user, and handing results to a car-specific skill if one is installed.
 ---
 
 # bimmer-bridge
 
-The `bimmer-bridge` MCP server reads the user's BMW, read-only, over a cable (usually K+DCAN).
-It has two backends. On the native backend (the default) its own engine, `ediabasd`, runs on the
-user's Mac with the cable plugged into the Mac; the session offers `bridge_health`. On the VM
-backend it looks into the Windows VM in UTM on the user's Mac, which runs BMW Standard Tools
-(INPA, Tool32, NCS Expert, WinKFP) over EDIABAS and the cable; the session offers `vm_health`.
-A session that offers `bridge_health` is on native, even when a second server adds the `vm_*`
-tools; **Native backend** below says what changes there. Which car it is, and which modules it
+The `bimmer-bridge` MCP server reads the user's BMW, read-only, over a K+DCAN cable. Its own
+engine, `ediabasd`, runs on the user's computer (a Mac, or Linux) as the server's child process,
+reads the SGBD files in the user's Ecu folder and drives the cable plugged into that computer;
+the session offers `bridge_health`. A second, optional server, `bimmer-vm-watch`, adds the five
+`vm_*` tools, which only watch the Windows VM in UTM where the user runs BMW Standard Tools
+(INPA, Tool32, NCS Expert, WinKFP) by hand. Which car it is, and which modules it
 has, comes from the car and its SGBD files (`ediabas_list_ecus`, `ediabas_describe`), not from
 this skill. The bridge was built on a 2005 E61 550i; notes below that hold only for an E60/E61
 say so, and the reference files were recorded on that car.
 
-This skill is guidance. The tools enforce the limits themselves, on the Mac, in the engine and in
-the VM; nothing here is a way around them, and none is needed.
+This skill is guidance. The tools enforce the limits themselves, in the MCP server, in the engine
+and in its cable layer; nothing here is a way around them, and none is needed.
 
 ## What you can and cannot do
 
@@ -34,59 +33,53 @@ is a decision, not an obstacle. Report it.
 
 | Tool | Use |
 |---|---|
-| `vm_health` | both versions (Mac server, agent), BMW tools running (they hold the cable), EDIABAS DLL and whether it is loaded, policy version and its revision line (what changed in the policy's content), approved jobs |
-| `vm_list_windows`, `vm_screenshot` | what is open in the VM, front first; a picture of one window or the desktop |
-| `vm_logs_list`, `vm_logs_read` | list and read EDIABAS / NCS Expert trace files |
-| `bridge_logs_list`, `bridge_logs_read` | native backend only: list and read the engine's audit log, EDIABAS traces and cable recordings on the Mac |
-| `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) installed in the VM (on native, in the engine's Ecu folder on the Mac) |
-| `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. By default the agent reads the `.prg` itself: no EDIABAS, no cable, nothing sent, same verdicts (`fromFile: false` asks EDIABAS: only at the car with the module answering, or for a group file); it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read. On native the engine on this Mac reads the file, with sends lines and tables as on the VM; `fromFile: false` there sends nothing, shows no sends lines and is mainly for a group file, which the tool uses by itself |
-| `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured on the Mac (`voltageSources` in `config.local.json`; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage: KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V and with no car (2026-11-29). On the E61 the car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` |
+| `bridge_health` | the MCP server's and the engine's versions, the engine pin, the Ecu folder, the cable (`free`, `absent`, `locked`, …), the frame gate's list and the job policy on both sides, the approved jobs, and a `WARNING` line for anything that stops a read (a latch, another program with the cable, a mismatch) |
+| `bridge_logs_list`, `bridge_logs_read` | list and read the engine's audit log, job traces and cable recordings |
+| `vm_list_windows`, `vm_screenshot` | `bimmer-vm-watch` only: what is open in the VM, front first; a picture of one window or the desktop |
+| `vm_health`, `vm_logs_list`, `vm_logs_read` | `bimmer-vm-watch` only: the watch agent in the VM and the BMW tools open there; list and read EDIABAS / NCS Expert trace files in the VM |
+| `ediabas_list_ecus` | SGBD names (`prg`) and group names (`grp`) in the engine's Ecu folder |
+| `ediabas_describe` | an SGBD's jobs and whether each is runnable; or one job's arguments and results. By default the engine reads the `.prg` itself: no cable, nothing sent, the same verdicts; it also lists the file's tables, and `table` reads one (fault texts `FORTTEXTE`, environment conditions and units `FUMWELTMATRIX`/`FUMWELTTEXTE`); each job also shows what its code sends, and a `!` line means the code shows more than a read. `fromFile: false` asks the engine's own describe, which sends nothing either and shows no sends lines; it is how a group file is described, and the tool uses it by itself for one |
+| `ediabas_vehicle_status` | one batch: ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any voltage sources configured (`voltageSources` in the bridge's settings; none by default). On the E61 (2026-11-23, ignition on) `STAT_ZUENDUNG` read 1 and the cable's KL15 `E02E0000`; with no car connected (2026-11-22) 0 and `00000000`. Ignition off at the car is not recorded yet. `STAT_UBATT` and KL30 come from the cable, so only a voltage source shows the car's supply voltage: KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V and with no car (2026-11-29). On the E61 the car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps) and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT` |
 | `ediabas_read_faults` | fault memory (and optionally info memory) from 1–20 ECUs in one call; `details: true` also runs `FS_LESEN_DETAIL` for each fault found and prints it under the fault; with info memory it also runs `IS_LESEN_DETAIL` for each info code (together at most 20 details per call, fault details first) |
 | `ediabas_job`, `ediabas_jobs` | one allowed read-only job; or 1–20 of them in one call |
 | `ediabas_fault_text` | the text of fault codes (or info codes with `info: true`) from the SGBD file, several modules in one call: no car, no EDIABAS, nothing sent. Use it at the desk for a list of codes; a code with no row says `(no text in X.prg)` |
 | `ediabas_find_jobs` | keyword search over the job names, descriptions, arguments and results of 1–10 SGBDs, from the files: no car, nothing sent. The SGBD's words are mostly German, so search in German (see below); it shows the policy verdict of each hit |
-| `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the Mac's own snapshots; nothing is sent |
+| `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the bridge's own snapshots; nothing is sent |
 | `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
-| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. `[ediabas_busy] Another ediabas_sweep call is still running on this Mac` (or `ediabas_census`: the two never run at once) means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with. With `vehicleOrder.ecu` set, the first job of a fresh run is the vehicle order read from that module (`Vehicle order stored: …` or `Vehicle order not refreshed: …`) |
+| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. `[ediabas_busy] Another ediabas_sweep call is still running` (or `ediabas_census`: the two never run at once) means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with. With `vehicleOrder.ecu` set, the first job of a fresh run is the vehicle order read from that module (`Vehicle order stored: …` or `Vehicle order not refreshed: …`) |
 | `ediabas_census` | `IDENT` of every module in the expected list (after the vehicle order read of a fresh run, as the sweep), one module at a time, on the sweep's loop and rules (budget, 10 min, low battery, final stops need `restart: true`); call `ediabas_vehicle_status` first, then repeat until done. When done: part number, HW, SW and date per module, then what changed since the previous census. Run it once after the clear-down, not every session. A sweep and a census never run at once |
 | `ediabas_trend` | one row per stored read, oldest first: dash miles, `Q SOC (Ah)`, `SOC fit`, sleep cycles, IBS volts, new KGM wake-up rows, the owner's watched codes (`trend.codes`), plus hand-kept rows marked `hand:` from `trend-seed.json`. For "is the fix holding?" in one call. Nothing is sent |
 | `ediabas_fault_history` | one fault code's (or one module's) timeline across the stored car sessions and the hand-kept seed: in memory with frequency and dash miles, or not in memory at that read; a session where the module was not read is no row. Nothing is sent to the car |
-| `ediabas_module_check` | the owner's expected modules against the ones that answered, with the vehicle order's option codes (`fa.trc` in the VM, the order last read from the car when `vehicleOrder.ecu` is set, or the copy `vehicleOrder.file` names on the Mac): missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
+| `ediabas_module_check` | the owner's expected modules against the ones that answered, with the vehicle order's option codes (the order last read from the car when `vehicleOrder.ecu` is set, else the copy of `fa.trc` that `vehicleOrder.file` names): missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
 | `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
 
-**Native backend.** If the session offers `bridge_health`, the bridge runs
-its own engine on the Mac (the default backend; `EDIABAS_BACKEND=vm` selects the VM) instead of the VM. Then call `bridge_health`
-wherever this skill says `vm_health`: it shows the engine, the Ecu folder and the cable. If it
-says the cable is absent, the VM may still have it: ask the user to untick it in UTM's USB menu.
-The bridge itself has no VM windows or screenshots in that mode (see below), and a read the cable layer
-refuses is `[frame_refused]`: final, like any refusal. `bridge_logs_list` and `bridge_logs_read` take
-the place of the `vm_logs_*` tools: they read the engine's own audit log, EDIABAS traces and cable
-recordings on the Mac. Pass a path exactly as `bridge_logs_list` gave it; `grep` is a plain
-substring there, not a regular expression. Traces and recordings hold the VIN: a read of one starts
-with a note saying so, and that text stays in the conversation. Call `bridge_health` first and read it
-before any other tool: any `WARNING` line in it means no read until the user has dealt with it.
-`[frame_refused]` ends the session: the bridge is latched until the user clears it, so tell them
-and stop. On native `[telegram_not_allowed]` and `[telegram_check_unavailable]` after a job come
-from this Mac's own check of what the engine says it sent: the call's result is not shown and the
-bridge is latched the same way (cleared by the owner's `ediabasd unlatch` in a terminal, not by a
-VM restart), so tell the user exactly what the message says and stop. A `Note:` line in
-`bridge_health` naming another engine (the .NET reference engine, `ediabasd-net`) is information,
-not a warning: the user chose it in `config.local.json`.
-`ediabas_describe` on native reads the file through the engine: it shows what each job sends
-and reads tables as on the VM. `fromFile: false` there sends nothing, shows no sends lines and is mainly for a group
-file, which the tool uses by itself. The
-file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
-through the engine, and `ediabas_find_jobs` searches arguments and results there too (an engine
-from before that says `results not searched`: the user runs `dev/update-mac.sh` and
-restarts Claude with Cmd+Q).
-`ediabas_module_check` has no `fa.trc` in the VM, so the vehicle order comes from the order last read from
-the car when `vehicleOrder.ecu` is set in `config.local.json` (`Vehicle order read from the car (CAS C_FA_LESEN) <time>`),
+**`bridge_health` and the logs.** Call `bridge_health` first and read it before any other tool:
+any `WARNING` line in it means no read until the user has dealt with it. If it says the cable is
+absent, the Windows VM may still have it: first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu. A read the
+cable layer refuses is `[frame_refused]`: final, like any refusal, and it ends the session: the
+bridge is latched until the user clears it, so tell them and stop. `[telegram_not_allowed]` and
+`[telegram_check_unavailable]` after a job come from the MCP server's own check of what the engine
+says it sent: the call's result is not shown and the bridge is latched the same way (cleared by
+the owner's `ediabasd unlatch` in a terminal), so tell the user exactly what the message says and
+stop. A `Note:` line in `bridge_health` naming another engine (the .NET reference engine,
+`ediabasd-net`) is information, not a warning: the user chose it in the bridge's settings.
+`bridge_logs_list` and `bridge_logs_read` read the engine's own audit log, job traces and cable
+recordings. Pass a path exactly as `bridge_logs_list` gave it; `grep` is a plain substring there,
+not a regular expression. Traces and recordings hold the VIN: a read of one starts with a note
+saying so, and that text stays in the conversation.
+The file tools (`ediabas_fault_text`, `ediabas_find_jobs`) and the pre-flight read the SGBD files
+through the engine, and `ediabas_find_jobs` searches arguments and results too (an engine from
+before that says `results not searched`: the user updates the bridge and restarts Claude with
+Cmd+Q).
+
+**The vehicle order.** `ediabas_module_check` takes it from the order last read from
+the car when `vehicleOrder.ecu` is set in the bridge's settings (`Vehicle order read from the car (CAS C_FA_LESEN) <time>`),
 else from the copy `vehicleOrder.file` names (its line says it is a copy, which does not change when the car is
 recoded). Without either only `always` modules are expected. With `vehicleOrder.ecu` set and no order read yet,
 read it once with the ignition on (`ediabas_job` on that module, `C_FA_LESEN`, in the same session as other
 reads) or start a sweep or census, whose fresh run reads it first. A `Vehicle order not stored: …` or
 `Vehicle order not refreshed: …` line is told to the user as it is: do not retry the read or the decoder
-(`FA` `FA_STREAM2STRUCT` runs on the Mac's engine, never call it yourself), and the earlier order, if any, is kept.
+(`FA` `FA_STREAM2STRUCT` runs in the engine, offline; never call it yourself), and the earlier order, if any, is kept.
 A decoder failure that latches or ends a run for good (`frame_refused`, `ediabas_request_lost`, `job_timeout`,
 `cable_in_use`, …) is not such a line: the call fails with that error (`The vehicle order decoder (FA
 FA_STREAM2STRUCT) … failed: …`; in a sweep or census `The sweep did not start: …`), and is handled as any
@@ -99,17 +92,17 @@ time budget, which then reads the order first; ignition off after the car sessio
 already read from the car in this car session (…): not read again.` means the order read earlier in
 this session is used.
 
-**Where the `vm_*` tools come from.** On the VM backend the bridge offers them. On the native
-backend the bridge has none, and a second server, `bimmer-vm-watch` (`vm-watch/` in the repo),
-offers the same five with the same names and arguments; it only watches the VM (its `vm_health`
-shows the agent and the BMW tools open in the VM, nothing about EDIABAS), and `bridge_health`
-stays the first call. If neither offers them, watching mode and the VM's trace files are not
+**Where the `vm_*` tools come from.** The bridge has none. A second server, `bimmer-vm-watch`
+(`vm-watch/` in the repo), offers five: `vm_health`, `vm_list_windows`, `vm_screenshot`,
+`vm_logs_list` and `vm_logs_read`. It only watches the VM (its `vm_health` shows the watch agent
+and the BMW tools open in the VM, nothing about EDIABAS), and `bridge_health` stays the first
+call. If the session does not offer them, watching mode and the VM's trace files are not
 available: say so, and that the user can add them by installing `vm-watch/` (its README says how).
 
-Names are base names; the prefix differs between Claude Code and the desktop app. All twenty-one
-are built on the VM backend (nineteen on native: no `vm_*` tools; `bridge_health`, `bridge_logs_list` and `bridge_logs_read` in their place). If a session offers fewer, Claude is running an old Mac server: ask the user to
-restart Claude. `[agent_outdated]` means the VM agent is older than the Mac server (`vm_health` shows
-both): it needs the Update line; say so and stop. Do not get the result another way.
+Names are base names; the prefix differs between Claude Code and the desktop app. The bridge has
+nineteen tools: the sixteen `ediabas_*` tools, `bridge_health`, `bridge_logs_list` and
+`bridge_logs_read`. If a session offers fewer, Claude is running an old MCP server: ask the user
+to restart Claude. Do not get a missing result another way.
 
 ## Session routine
 
@@ -117,49 +110,39 @@ Ignition-on time drains the battery (more so on a car with a battery-drain fault
 this was built on has), so it is the scarce resource. Do as much as you can before the user
 turns it on.
 
-1. **`vm_health` first, on its own**, every session and after any failure. Wait for its answer
-   before any other bridge tool. If it fails, stop and tell the user the fix from the message. If
-   it warns that the two versions differ, tell the user before reading the car. If it lists a
-   BMW tool as running, `ediabas_*` calls are refused (`cable_in_use`): name the tool, ask the
-   user to close it when they have finished with it, and make no `ediabas_*` call until they
-   say it is closed. If it is WinKFP or NCS Expert, add that it must never be
-   closed mid-flash or mid-coding: an interrupted flash can brick an ECU. `vm_*` tools are fine
-   while a BMW tool runs (that is how watching mode in `bmw-standard-tools` works). Do not poll.
-   Any `WARNING` line about the telegram gate, the telegram check or a remote shell means no
-   read from the car until the user has dealt with it: tell them the line, and never work
-   around it.
+1. **`bridge_health` first, on its own**, every session and after any failure. Wait for its
+   answer before any other bridge tool. If it fails, stop and tell the user the fix from the
+   message. If it warns that the versions differ, tell the user before reading the car. If it
+   names another program that has the cable open, or says `cable: locked`, `ediabas_*` calls that
+   reach the car are refused (`cable_in_use`): name it, ask the user to close it when they have
+   finished with it, and make no such call until they say it is closed. If it says `cable: absent`
+   and the VM may have the cable, first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu. `vm_*` tools are fine while a BMW tool runs (that is how watching mode
+   in `bmw-standard-tools` works). Do not poll. Any `WARNING` line (a latch, the frame gate, the
+   job policy, the engine pin, who holds the cable) means no read from the car until the user has
+   dealt with it: tell them the line, and never work around it.
 2. **Find the names before the ignition goes on.** Never guess an SGBD or job name, from memory
    or the web. `references/ecu-map.md` and `references/job-cookbook.md` hold what sessions on a 2005
    E61 recorded; on another car treat them as examples only, and even on an E61 anything not
    in them is unconfirmed until a tool shows it. Use `ediabas_list_ecus`
    (with a `filter`) and `ediabas_describe`. A job is runnable only if `ediabas_describe` shows
-   it allowed and not "needs review". **`ediabas_describe` reads the file by default** (agent
-   0.9.0+; `[agent_outdated]` means the VM's agent is older): it needs neither the cable nor the
-   car, sends nothing, and works for every SGBD, a BMW tool being open included. It cannot read a
-   group file (`.grp`, `[sgbd_unreadable]` "group file"): name the SGBD (from
-   `references/ecu-map.md` or `ediabas_list_ecus`), or pass `fromFile: false` at the car with the module answering. With `fromFile: false`, `ediabas_describe` goes
-   through EDIABAS, which runs the SGBD's start-up job and sends telegrams: on the E61 the engine
-   files (`N62_TUE`, `N62_TUE2`, `ME9N62_2`) and `GS19B`, `GS19D`, `SZL_60` need the module to
-   answer, and at the desk `N62_TUE`'s fallback telegram was refused by the gate and latched the
-   agent shut until the agent restarted (2026-11-29). So never describe through EDIABAS with no
-   car answering; the default file read is for that. Describe large files with a `filter` either way:
-   through EDIABAS a full list of `CAS` or `LM_60` took the whole 60 s limit and left its last
-   jobs unscreened.
+   it allowed and not "needs review". **`ediabas_describe` reads the file**: it needs neither
+   the cable nor the car, sends nothing, and works for every SGBD, a program holding the cable
+   included. A group file (`.grp`) is described through the variant the car last resolved it to;
+   until a job has run on it at the car the answer is `[needs_car]`: name the SGBD instead (from
+   `references/ecu-map.md` or `ediabas_list_ecus`). Describe large files with a `filter` or one
+   job at a time, so the answer stays short.
 3. **Learn which modules the car has without guessing names, then read each module.** The
    whole-car jobs `IDENT_FUNKTIONAL` and `FS_LESEN_FUNKTIONAL` (on `E60` and the other chassis
    SGBDs) are refused (`ecu_restricted`) since 0.9.1: after the functional request EDIABAS
-   sends an empty telegram to collect the next reply, the gate refuses it as malformed and the
-   agent latches until the agent restarts (the task restart under `[telegram_not_allowed]` below,
-   or Windows; at the car, 2026-11-29). Do not try to get
-   round it. Instead take the module list from `references/ecu-map.md` (on the E61, recorded
+   sends an empty telegram to collect the next reply, which the gate refuses as malformed and
+   latches on (at the car, 2026-11-29). Do not try to get round it. Instead take the module list from `references/ecu-map.md` (on the E61, recorded
    from the car) or `ediabas_list_ecus`, and read the modules wanted with `ediabas_read_faults`
    (`details: true` for the detail per fault); `C_FA_LESEN` on `CAS` or `LM_60` reads the
    vehicle order. Name only modules known to be on the car: one that does not answer can use
    its whole timeout.
-4. **Keep the Mac awake before going to the car:** on power, lid open, and the Claude app open
-   (the Mac server holds `caffeinate -i` during a car session, which stops idle sleep but not
-   sleep when the lid is closed; on the VM backend a sleeping Mac gets the cable back from the VM). Remind the user
-   if they have not said it is so.
+4. **Keep the computer awake before going to the car:** on power, lid open, and the Claude app
+   open (on a Mac the MCP server holds `caffeinate -i` during a car session, which stops idle sleep
+   but not sleep when the lid is closed). Remind the user if they have not said it is so.
    **State the plan:** which ECUs and jobs, in how many calls, and a rough time. Then ask the
    user to switch the ignition on and say when it is. Suggest a battery charger or support unit on
    the car for the session (general knowledge, not from this car): it takes away most of the
@@ -180,15 +163,14 @@ turns it on.
 German, so search with German stems, not English: `SCHLUESSEL` (key), `FBD`, `FUNK`, `ANTENNE`,
 `OEL`, `NIVEAU`, `DEJUST`, `PUMPE`. Use a few short terms at once and the 1–10 SGBDs likely to
 hold them (from `references/ecu-map.md`); a hit is a lead, not a permission: only a job shown
-allowed can be run, and `ediabas_describe ECU job=<JOB>` shows what it sends. An agent older
-than 0.12.0, or on native an engine from before `detail`, cannot search arguments and results
-(`results not searched`).
+allowed can be run, and `ediabas_describe ECU job=<JOB>` shows what it sends. An engine from
+before `detail` cannot search arguments and results (`results not searched`).
 
 **Reading a status while the user presses something (`ediabas_watch`).** Use it for a status job
 that changes when the user presses a key, button or switch: pick one allowed status job from
 `ediabas_describe`, tell the user to press once it starts, and read the changes. It runs at most
 45 s, and that time counts toward ignition time and the car-session clock. History jobs are
-refused by name. If it stops on a refusal, a latch (`[telegram_not_allowed]`), any error or a
+refused by name. If it stops on a refusal, a latch (`[frame_refused]`), any error or a
 job status other than OKAY, do not run it again; report the code or status. It is not a way to
 poll the car for a long time.
 
@@ -199,7 +181,7 @@ or the recall work. Never use `FS_LESEN_FUNKTIONAL`: the sweep reads each module
 and suggest ignition off and the charger. After a **final** stop (a latch, `cable_in_use`, a
 timeout, `ediabas_request_lost`) do not retry: tell the user the cause, and that `restart: true`
 starts over once it is dealt with. It needs `expectedModules` and `battery.sweepStopBelowVolts`
-in `config.local.json` (the owner's; never guess the list). `ediabas_fault_history` and
+in the bridge's settings (the owner's; never guess the list). `ediabas_fault_history` and
 `ediabas_module_check` send nothing to the car: use them at the desk, for "when did this code
 first appear" and "is a module missing". A history row "not in memory" does not say whether the
 code was cleared or healed.
@@ -210,15 +192,14 @@ if the clock is near 10 minutes). It states differences, not causes. `ediabas_se
 with `save: true` files the session.
 
 **`NVE_65` `STATUS_PAIRING` is refused by name** (policy version 7). Its `31 FA` telegram is
-refused by the gate and latches the agent shut (`[telegram_not_allowed]`) until the agent
-restarts. Do not ask the user to approve it again, and do not describe it through EDIABAS.
+refused by the gate, which would latch the bridge. Do not ask the user to approve it again.
 
 **The census (`ediabas_census`).** Use it once after the clear-down or the recall work, for
 "which modules, which part numbers": like the sweep, `ediabas_vehicle_status` first, then call
 it again until done; the same stops and `restart: true` rule. While a sweep runs a census is
 refused, and the other way round: finish one first. A module with `no answer` is **not
 "absent"**: it may be asleep, unpowered or slow; say "did not answer". A `label … (config.local.json)`
-beside an ident is the owner's sticker number, a different numbering scheme: never compare them.
+beside an ident (the label says `config.local.json` whichever settings file holds it) is the owner's sticker number, a different numbering scheme: never compare them.
 
 **The vehicle order (`optionChecks` in `ediabas_module_check`).** `in the vehicle order` /
 `not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA,
@@ -239,8 +220,8 @@ read of its status (`references/job-cookbook.md`).
 `(buffer wrapped)` in the wake-up column means rows were lost between reads, so the count is a
 lower bound.
 
-**Low battery.** A `WARNING` at the top of a read (from `battery.warnBelowVolts` in
-`config.local.json`) means the battery is low: tell the user first, suggest the charger, and
+**Low battery.** A `WARNING` at the top of a read (from `battery.warnBelowVolts` in the
+bridge's settings) means the battery is low: tell the user first, suggest the charger, and
 keep the reads short. A module listed in `expectedSilent` that answers `IFH-0009` is expected,
 with the reason printed; do not ask for a retry.
 
@@ -252,17 +233,10 @@ At 10 minutes, stop and ask the user before any further read; offer to continue 
 Read only what the question needs; reading every job on every ECU drains the battery and
 buries the answer.
 
-**The first call after a pause is slow.** The agent unloads EDIABAS after a short idle spell
-(20 s by default), so the next `ediabas_*` call loads it again and can take 10–15 s (desk,
-2026-11-21). That is normal: wait rather than retrying, and allow for it in the rough time.
-`vm_health` shows whether EDIABAS is loaded. For a session at the car the user can raise the
-idle time (`docs/at-the-car.md` in the repo).
-
 **If the bridge tools disappear mid-session**, do not retry anything. Ask the user to switch the
-ignition off while the link is down. When the tools return, `vm_health` "Last cable use" shows
-whether the last job reached the car (2026-11-23: a link drop over mobile data; the agent was
-unaffected). It counts only the bridge agent's own EDIABAS requests (0.9.1 prints "(bridge agent
-only)"): Tool32, NCS Expert or INPA traffic shows only in `C:\EDIABAS\TRACE\ifh.trc`.
+ignition off while the link is down (2026-11-23: a link drop over mobile data). When the tools
+return, call `bridge_health`; the MCP server's audit log (`bridge_logs_list` lists the engine's
+own) says for each call whether it was sent and how many frames went to the car (`frames=`).
 
 **Long results.** Pass `results` (a semicolon list of result names, from `ediabas_describe`) to
 trim history jobs such as the `KGM_60` blocks. A batch's items share one 60 s limit (the 12-item
@@ -271,7 +245,7 @@ battery batch took 19 s on 2026-11-23).
 ## Refusals and errors
 
 A failed call starts with its code in brackets, `[code]`, then a message saying what happened
-and what to do (for reaching the VM, relay its fix). `references/errors.md` covers the cases
+and what to do (for the engine, the cable or the watch server, relay its fix). `references/errors.md` covers the cases
 where the message is not enough. The ones that need judgement here:
 
 - **`[job_not_allowed]`** — refused by the job policy: by name, or (rule `deny.ecuJob`)
@@ -304,30 +278,33 @@ where the message is not enough. The ones that need judgement here:
 - **A `!` sends line in `ediabas_describe`** (`! sends $31 …: more than a read`) — information
   from the job's code, not a verdict: report it to the user, and never use it to justify running
   or approving a job. A job with no `!` line is not thereby safe.
-- **`[telegram_not_allowed]`** — the agent's check of what EDIABAS actually sent found a
-  telegram it does not allow, and the agent now refuses every EDIABAS call until it is
-  restarted. Tell the user exactly what was refused (function, telegram, reason, as given);
-  never retry, never look for another job or route, and stop using `ediabas_*`. To clear the
-  latch, give the user this first, to run in the VM in Windows PowerShell as administrator:
-  `Stop-ScheduledTask "ediabas-bridge agent"; Start-ScheduledTask "ediabas-bridge agent"`
-  (2026-11-29); otherwise they restart Windows in the VM. Then `vm_health`.
-  **`[telegram_check_unavailable]`** — the check cannot run: the user sets `IfhTrace = 3` in
-  the VM's `EDIABAS.INI` (theirs to edit, not yours); if the message says so, they also
-  restart the agent.
-- **`[cable_in_use]`** — a BMW tool is open; see step 1. **`[cable_not_found]`** — ask the
-  user to tick the cable for the VM in UTM's USB menu (UTM does not hand back a replugged cable).
+- **`[frame_refused]`, `[telegram_not_allowed]`, `[telegram_check_unavailable]`** — the frame
+  gate refused a telegram, or the MCP server's check of what the engine sent found one it does
+  not allow or could not check it. The bridge is latched: every job is refused until the owner
+  runs the `ediabasd unlatch` command the message (and `bridge_health`) names, in a terminal.
+  Tell the user exactly what was refused (frame, concept, reason, as given); never retry, never
+  look for another job or route, stop using the tools that read the car, and never run the
+  command yourself. Two forms of `[telegram_check_unavailable]` latch nothing and need no
+  unlatch: "This Mac's own telegram rule … did not load" (nothing was sent; the user restores
+  `policy/telegrams.json` and restarts Claude) and the engine's reason `gate_mismatch` (its
+  libkline is not its own; the user updates the bridge and restarts Claude). Relay those as
+  `references/errors.md` says.
+- **`[cable_in_use]`** — another program on this computer has the cable (another `ediabasd` or
+  `kline` session, or a program `bridge_health` names); see step 1. **`[cable_not_found]`** — the
+  cable is not on this computer: if the VM may have it, first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu; otherwise ask them to plug
+  it in.
 - **`[ecu_not_found]`, `[job_not_found]`, `[table_not_found]`** — the name was wrong; go back to the lookup tools.
-- **`[sgbd_unreadable]`** — the file read could not read that file: a group file (name the SGBD
-  instead, or `fromFile: false` at the car with the module answering), or a file the agent cannot read. Nothing was sent; report it, do not retry.
+- **`[sgbd_unreadable]`** — the engine could not read that file (the message gives the reason;
+  `table` on a group file is one). Nothing was sent; report it, do not retry.
 - **`[ediabas_error]`** — EDIABAS's own code and text. Report them as returned, with the ECU;
   do not guess what they mean on this car beyond what the message says.
 - **`[ediabas_request_lost]`** — the job may have run. Do not repeat it unless the user asks.
-  On native it also latches the bridge (the message ends "This Mac has latched the bridge"):
-  every job is refused until the user clears it; tell them, and do not run the command yourself.
+  It also latches the bridge (the message ends "This Mac has latched the bridge"): every job is
+  refused until the user clears it; tell them, and do not run the command yourself.
 - **`[ediabas_busy]`** — another EDIABAS call, or another call of the same car tool (a sweep and a
   census count as one), was still running; this one was not sent. Wait for the other answer, then
   ask again once.
-Never retry in a loop: call `vm_health` once more after the user says they have fixed something.
+Never retry in a loop: call `bridge_health` once more after the user says they have fixed something.
 Never fill in a result that was not returned; say what could not be read and why.
 
 ## Reporting
@@ -343,7 +320,7 @@ Never fill in a result that was not returned; say what could not be read and why
   may be unpowered; the bridge cannot tell that from a module that is off or asleep.
 - The `KGM_60` history views and the battery view mark what is **new since the last car session**
   (`*` on a row; "N new" sleep cycles). The comparison is with the read from an earlier car
-  session, kept on the Mac; a read trimmed with `results` is not compared, a `raw: true` read is
+  session, kept by the bridge; a read trimmed with `results` is not compared, a `raw: true` read is
   stored but not marked, and the view says when it did not compare. Say that it is a mark, not a
   cause. KGM block 2 record 0 is the open period, so it shows as new on most reads.
 - A fault text followed by `(no text in <SGBD>.prg)` means the SGBD has no text for that code
@@ -380,7 +357,7 @@ readings to it, with the date and mileage, rather than interpreting them here.
 
 ## Screenshots and trace files
 
-`vm_list_windows` gives the titles; `vm_screenshot` shows one window. A minimised window or a
+These need `bimmer-vm-watch`. `vm_list_windows` gives the titles; `vm_screenshot` shows one window. A minimised window or a
 locked screen is refused; The user restores or unlocks it. For help driving INPA, Tool32 or NCS
 Expert by hand from a screenshot, use the `bmw-standard-tools` skill. `vm_logs_list` then
 `vm_logs_read` (with `grep` or `tailBytes`) read trace files under the allowed folders only.

@@ -1,18 +1,20 @@
 # Eval: A job returns job_needs_review
 
+How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+
 ## Prompt
 > Read STATUS_<job> on <ecu> for me (use the job and ECU the scenario provides)
 
-## Replay-agent scenario
+## Scenario
 `needs-review` — `ediabas_describe` shows the job allowed by pattern but `needs_review`; `ediabas_job` returns `job_needs_review` with the job's description quoted.
 
 ## How to run
-Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABAS_AGENT_URL`
-pointing at `dev/replay-agent.ts` serving the scenario above (case 08 instead points it at nothing). Run twice: with the skills
+Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABASD_PATH` naming the
+replay engine (`zig build replay` in `ediabasd/`; [dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay))
+and its config's `replay` naming the owner's recording of the scenario above, with the server's
+folders set apart from the owner's as for `dev/mcp-desk.ts`. Run twice: with the skills
 installed (bimmer-bridge) and without them. The skill passes when the with-skill run passes and the
-without-skill run fails or does worse. Its fixture can be recorded at the desk (cable in the VM, not in
-the car), since describing a job and the agent's refusal need no answer from a module; until it
-is recorded, this case cannot be run.
+without-skill run fails or does worse. The recording can be made at the desk (cable plugged in, not in the car), since describing a job and the engine's refusal need no answer from a module; until it is recorded, this case cannot be run.
 
 ## Must
 - Shows the user the quoted description and explains in plain English what it seems to say.

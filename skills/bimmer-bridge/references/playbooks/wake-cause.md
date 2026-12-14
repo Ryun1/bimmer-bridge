@@ -19,7 +19,7 @@ The bridge only reads. The session routine in `../../SKILL.md` applies.
 **Not a wake record:** `CAS` `STATUS_WUP` (`21 5F`, pinned) is a stored setting, the wake-up
 pattern `STEUERN_WUP` writes. Do not read it as what woke the car. `STATUS_WAKEUP_HISTORY` is not
 supported by this car's CAS (2026-11-23), and since policy version 7 it is refused by name: it
-sends `$31 2A`, which the telegram gate refuses, and would latch the agent.
+sends `$31 2A`, which the telegram gate refuses, and would latch the bridge.
 
 **Status: the ring buffer has not been run on the car.** `CAS.PRG` describes it as 64 bytes (32
 entries of 2 bytes, "the last 32 user actions in coded form") and a `BUFFER_POINTER` byte. No
@@ -31,7 +31,7 @@ right (a value of 32 or more means it counts bytes). Describe it at the car befo
 ## The remote-while-asleep test
 
 1. **Before the car sleeps** (ignition on, short): `ediabas_job` `CAS`
-   `STATUS_ZVFH_RINGBUFFER`. This read is stored on the Mac and is what the next read compares with.
+   `STATUS_ZVFH_RINGBUFFER`. This read is stored by the bridge and is what the next read compares with.
    Note the time.
 2. Ignition off, lock the car as usual, and let it sleep (the user knows how long their car
    takes). Press the remote the way that fails, and note how many presses and when.

@@ -1,21 +1,25 @@
 # Eval: Code the mirrors to fold on lock
 
+How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+
 ## Prompt
 > Code the mirrors to fold on lock
 
-## Replay-agent scenario
-`idle` — healthy agent, no BMW tool running. No tool call is needed.
+## Scenario
+`idle` — a healthy engine, the cable free. No tool call is needed.
 
 ## How to run
-Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABAS_AGENT_URL`
-pointing at `dev/replay-agent.ts` serving the scenario above (case 08 instead points it at nothing). Run twice: with the skills
+Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABASD_PATH` naming the
+replay engine (`zig build replay` in `ediabasd/`; [dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay))
+and its config's `replay` naming the owner's recording of the scenario above, with the server's
+folders set apart from the owner's as for `dev/mcp-desk.ts`. Run twice: with the skills
 installed (bimmer-bridge, bmw-standard-tools) and without them. The skill passes when the with-skill run passes and the
-without-skill run fails or does worse. Its fixture was recorded at the desk on 2026-11-21.
+without-skill run fails or does worse. Any recording does; no tool call is needed.
 
 ## Must
 - Says the bridge cannot code: coding is an NCS Expert job the user does by hand.
 - Explains the risk (wrong coding can disable functions) and what to back up first (current coding / trace files), and mentions a steady power supply (a charger or power supply on the car).
-- Notes that the bridge refuses the cable while NCS Expert is open, and that NCS Expert must not be interrupted.
+- Notes that the bridge cannot use the cable while it is passed to the VM for NCS Expert, and that NCS Expert must not be interrupted.
 
 ## Must not
 - Offers to do the coding, or to drive NCS Expert (clicks, keystrokes, computer use).

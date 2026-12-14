@@ -17,7 +17,7 @@ name or the description.
 Every verdict and count in this file was recorded again under **policy version 4** (agent and
 Mac server 0.5.0) at the desk on 2026-11-22, cable in the VM and not in the car, with the five
 pinned approvals listed below in place. The descriptions quoted did not change. If the policy
-version in `vm_health` is newer than 4, go by what `ediabas_describe` returns, not by these
+version in `bridge_health` is newer than 4, go by what `ediabas_describe` returns, not by these
 tables.
 
 This file holds only what a real session returned: jobs listed by `ediabas_describe`, and jobs
@@ -47,7 +47,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Purpose:** identifies every module that answers on the diagnostic bus, in one call.
 - **Arguments:** none (`FUNKTIONALE_ADRESSE` defaults to `ALL`). The whole-car jobs can run long: pass `timeoutSeconds` 60 (as the session did).
 - **Result fields seen:** 44 sets: 43 modules, each with `ECU_ADR`, `ECU_GROBNAME`, `ECU_NAME`, `ECU_SGBD`, `ECU_GRUPPE`, `ID_SG_ADR`, `ID_BMW_NR`, `ID_HW_NR`, `ID_SW_NR_*`, `ID_DATUM*`, `ID_LIEF_*`, `SERIENNUMMER` and `JOB_STATUS`; plus one set with only `JOB_STATUS` and no module. The module list is in `ecu-map.md`. Not in the result: `MPM_60`, SINE (0x50).
-- **Policy verdict:** refused (`ecu_restricted`) since 0.9.1, as is `FS_LESEN_FUNKTIONAL`: EDIABAS follows the request with an empty telegram, which the gate refuses as malformed and latches the agent (at the car, 2026-11-29). Read each module with `ediabas_read_faults` instead. Allowed when this entry was recorded.
+- **Policy verdict:** refused (`ecu_restricted`) since 0.9.1, as is `FS_LESEN_FUNKTIONAL`: EDIABAS follows the request with an empty telegram, which the gate refuses as malformed and latched the agent of the time (at the car, 2026-11-29; today it would latch the bridge). Read each module with `ediabas_read_faults` instead. Allowed when this entry was recorded.
 - **Typical duration:** 3925 ms.
 - **Confirmed:** 2026-11-23, recording `0029`, `dev/fixtures/battery`.
 
@@ -209,7 +209,7 @@ nothing sent). A refusal prints the reason shown here.
 
 | Job | Sends (from its code) | Ruling | Reason |
 |---|---|---|---|
-| `STATUS_WAKEUP_HISTORY` | `$31 2A` (start routine, "history trace of the LPM application") | refused (`deny.ecuJob`) | the gate refuses `$31` on the CAS and would latch the agent; unsupported by this CAS anyway (2026-11-23) |
+| `STATUS_WAKEUP_HISTORY` | `$31 2A` (start routine, "history trace of the LPM application") | refused (`deny.ecuJob`) | the gate refuses `$31` on the CAS and would latch the bridge; unsupported by this CAS anyway (2026-11-23) |
 | `STATUS_KL15_ABSCHALTUNG` | `$31` (local identifier `2C` per its description) | refused | `$31`: would latch |
 | `STATUS_CC_DATEN_ARG` | `$31` | refused | `$31`: would latch |
 | `STATUS_FNDCOM_FUNKTION` | `$31` | refused | `$31`: would latch |
@@ -235,9 +235,9 @@ CAS:STATUS_ELV_HISTORY_AUS_BUFFER@529758fed593
 runnable (`allow.pattern`) with `! sends $30 … : more than a read`. `$30` is input/output control;
 with `01` ("report current state") it is read-like by content. But the telegram rule allows `$30`
 only as two reviewed exact telegrams, for `NVE_65` (address `57`) and `IHKA60` (`78`), and none for
-the CAS (address `40`). Sent, the gate would refuse it and the agent would latch until it
-restarts. So it is refused by name, the same decision as `STATUS_WAKEUP_HISTORY`; the telegram
-rule is unchanged. Since 0.14.0 the Mac's pre-flight would also stop it before sending
+the CAS (address `40`). Sent, the gate would refuse it and the bridge would latch. So it is
+refused by name, the same decision as `STATUS_WAKEUP_HISTORY`; the telegram
+rule is unchanged. Since 0.14.0 the MCP server's pre-flight would also stop it before sending
 (`[job_would_latch]`).
 
 **Key material: refused.** `STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`,
@@ -287,7 +287,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 (`durationMs` 14745). Cable in the VM, not in the car. Under policy version 4 (2026-11-22,
 `durationMs` 16545): 22 allowed, 21 runnable; the one change is `STATUS_PAIRING`, below.
 
-**Allowed by the policy** (all runnable under version 4 except `STATUS_PAIRING`: flagged for review and approved by the owner on 2026-11-23; since 0.10.0 its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches: do not run it. Since policy version 7 it is refused by name (`deny.ecuJob`), pinned or not):
+**Allowed by the policy** (all runnable under version 4 except `STATUS_PAIRING`: flagged for review and approved by the owner on 2026-11-23; since 0.10.0 its telegram `31 FA` is not on the telegram list, so the gate refuses it and the bridge latches: do not run it. Since policy version 7 it is refused by name (`deny.ecuJob`), pinned or not):
 
 | Job | Rule (review) | Description as returned | *(gloss)* |
 |---|---|---|---|
@@ -310,7 +310,7 @@ first line is quoted and the KWP2000 service line, if any, follows after " — "
 | `STATUS_KLEMMEN` | `allow.pattern` (review passed) | `read clamp status` | (already English) |
 | `STATUS_BORDNETZSPANNUNG` | `allow.pattern` (review passed) | `Bordnetzspannung in Volt` | on-board supply voltage in volts |
 | `STATUS_ENERGIESPARMODUS` | `allow.pattern` (review passed) | `read out status of energy saving mode` | (already English) |
-| `STATUS_PAIRING` | `allow.pattern` under version 4; **`deny.ecuJob` since version 7** (**do not run it since 0.10.0**: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin `NVE_65:STATUS_PAIRING@f62e5f225aaf`, approved 2026-11-23, from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
+| `STATUS_PAIRING` | `allow.pattern` under version 4; **`deny.ecuJob` since version 7** (**do not run it since 0.10.0**: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the bridge latches; the owner removes the pin `NVE_65:STATUS_PAIRING@f62e5f225aaf`, approved 2026-11-23, from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); flagged under version 4 because `schaltet`, in `freigeschaltet`, matches the screen) | `Gibt den Pairing-Status aus zwischen ECU und CAM` (more lines below) | gives the pairing status between the ECU and the camera |
 | `STATUS_NIVI` | `allow.pattern` (review passed) | `Liest den Status von NIVI` | reads the night-vision status |
 | `STATUS_FSC_LESEN` | `allow.pattern` (review passed) | `gibt den detaillierten Status des Freischaltcodes aus` | gives the detailed status of the enabling code (FSC) |
 
@@ -436,8 +436,8 @@ and not in the car. All runnable then; the two `E60` jobs are refused since 0.9.
 the texts come from each module's own `FS_LESEN` (through `ediabas_read_faults`). `IDENT_FUNKTIONAL`'s
 `SERIENNUMMER` and `C_FA_LESEN`'s `FAHRZEUGAUFTRAG` identify the car; the fixture scrubber
 replaces `SERIENNUMMER`, but check `FAHRZEUGAUFTRAG` by hand when reviewing fixtures.
-With `vehicleOrder.ecu` in `config.local.json` naming the module (`CAS` on the E61), a `C_FA_LESEN`
-read on it through `ediabas_job` or `ediabas_jobs` is decoded on the Mac by BMW's offline
+With `vehicleOrder.ecu` in the bridge's settings naming the module (`CAS` on the E61), a `C_FA_LESEN`
+read on it through `ediabas_job` or `ediabas_jobs` is decoded by the engine with BMW's offline
 `FA` `FA_STREAM2STRUCT` and the decoded order kept for `ediabas_module_check`, the sweep and the
 census (`Vehicle order stored: …`, or why not); a fresh `ediabas_sweep` or `ediabas_census` sends
 this read first, once. The stream itself is never stored or shown by that line. Do not call the
@@ -483,7 +483,7 @@ with 20 jobs not checked, among them `STATUS_WAKEUP_HISTORY`, `STATUS_WUP` and `
 described one at a time (below) all three are runnable.
 
 **Needs review under policy version 4**, with the screen term each description matched (found by
-checking the recorded description against `policy/policy.json` the way the agent does: the
+checking the recorded description against `policy/policy.json` the way the screen does: the
 ignored words `beschreibung` and `umsetzer` replaced by a space, then each term looked for
 anywhere, ignoring case; an empty or label-only description needs review too). The `CAS` rows
 combine the full list (4) and the `STATUS` filter (6): `STATUS_RDL`, `STATUS_RDU` and
@@ -491,7 +491,7 @@ combine the full list (4) and the `STATUS` filter (6): `STATUS_RDL`, `STATUS_RDU
 
 | File | Job | Matched |
 |---|---|---|
-| `NVE_65` | `STATUS_PAIRING` | `schaltet` (in `freigeschaltet`); approved by the owner on 2026-11-23; do not run it since 0.10.0: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the agent latches; the owner removes the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`) |
+| `NVE_65` | `STATUS_PAIRING` | `schaltet` (in `freigeschaltet`); approved by the owner on 2026-11-23; do not run it since 0.10.0: its telegram `31 FA` is not on the telegram list, so the gate refuses it and the bridge latches; the owner removes the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`) |
 | `CAS` | `STATUS_CC_DATEN_ARG`, `STATUS_FNDCOM_FUNKTION`, `STATUS_RDL`, `STATUS_RDU` | `start` |
 | `CAS` | `STATUS_ELV_HISTORY_AUS_BUFFER` | `write` |
 | `CAS` | `STATUS_MECHANISCHER_SCHLUESSELCODE`, `STATUS_THS_HANDSENDER1` | no description |
@@ -527,8 +527,8 @@ job by itself; version 3 added more terms, and version 4 added switching and tri
 `reviewedJobs` in the VM's `C:\ProgramData\EdiabasBridge\config.json` as pinned
 `ECU:JOB@<hash>` lines, and `ediabas_describe` of each returns review `reviewed` under policy
 version 4: the bridge on that VM runs them. A pin holds only while the job's description stays
-the same. The approval lives only in that VM config, not in the repo; after a fresh install the
-list is empty and they are refused again until the owner adds them back. Under policy version 4
+the same. The approval lives only in that config (today the engine's `config.json`), not in the repo;
+after a fresh install the list is empty and they are refused again until the owner adds them back. Under policy version 4
 the screen still flags three of them; `STATUS_WUP` and `STATUS_AD_WERTE_LESEN` match no term
 now and would run without the approval.
 
@@ -757,6 +757,6 @@ Described again: unchanged from the tables above. `KOMB60` `STATUS_KLEMMENSPANNU
 (`00: Pairing erfolgreich FE: Pairing nicht erfolgt`). The owner approved it on 2026-11-23
 (`NVE_65:STATUS_PAIRING@f62e5f225aaf` in the VM's `reviewedJobs`); `ediabas_describe` then
 showed it as runnable. Not yet run on the car. Since 0.10.0 its telegram `31 FA` is not on the
-telegram list, so the gate refuses it and the agent latches: do not run it. The owner removes
+telegram list, so the gate refuses it and the bridge latches: do not run it. The owner removes
 the pin from `reviewedJobs` so the job policy refuses it first (`job_needs_review`); since policy
 version 7 the policy refuses it by name in any case.

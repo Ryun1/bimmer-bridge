@@ -41,11 +41,10 @@ car, and the person at the car needs to be the one deciding.
 
 When the user wants help with a screen ("what do I press", "what does this show"). It uses only
 `vm_list_windows` and `vm_screenshot`, which work while INPA is open; only the bridge's
-`ediabas_*` calls are refused while a BMW tool holds the cable.
+`ediabas_*` calls cannot reach the car while the cable is passed to the VM for a BMW tool.
 
-The `vm_*` tools come from the `bimmer-bridge` server when it runs on the VM backend, and from
-the `bimmer-vm-watch` server when the bridge runs natively on the Mac: same names, same
-arguments. If neither offers them, watching mode is not available: say so, and that the user can
+The `vm_*` tools come from the `bimmer-vm-watch` server, a second MCP server beside the bridge
+that only watches the VM. If the session does not offer them, watching mode is not available: say so, and that the user can
 add it by installing `vm-watch/` from the bridge's repo (its README says how). Then help from
 what the user describes, and do not use computer use or screen control instead.
 
@@ -99,9 +98,10 @@ not steps verified on any particular car):
   ignition or let the VM or the Mac sleep in the middle of a job. When it is finished, unplug
   the cable from the car's OBD port.
 - **You cannot read the car during the job.** Tell the user that while NCS Expert or WinKFP
-  is open the bridge refuses the cable (`cable_in_use`), on purpose, so you cannot read the car
-  until they close it, and that you will not ask them to close it mid-job so the bridge can
-  read. Any reading waits until they say the job is finished.
+  has the cable in the VM, the cable is not on the computer the bridge runs on, so the bridge
+  answers `cable_not_found` and cannot read the car, and that you will not ask them to take the
+  cable back from the VM, or close the tool, mid-job so the bridge can read. Any reading waits
+  until they say the job is finished.
 - **SP-Daten.** Changing the data files with BMW Coding Tool replaces the SGBDs everything
   else uses; do it only deliberately, with a copy of the old files.
 

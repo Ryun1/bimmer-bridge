@@ -2,13 +2,13 @@
 
 | File | What |
 |---|---|
-| `policy.json` | the default-deny job policy, version 8 (adds the optional `allow.byteArgs`: the restricted ECU jobs that may take a Windows-1252 byte argument, and how long it may be; today only `FA` `FA_STREAM2STRUCT`, 400 characters). The agent and the Zig engine embed it at build time; the Mac server reads it at start-up |
+| `policy.json` | the default-deny job policy, version 8 (adds the optional `allow.byteArgs`: the restricted ECU jobs that may take a Windows-1252 byte argument, and how long it may be; today only `FA` `FA_STREAM2STRUCT`, 400 characters). The Zig engine embeds it at build time (as the .NET reference engine does); the MCP server reads it at start-up |
 | `policy-cases.json` | ECU/job pairs with the expected verdict (`allowed`, `rule`, `screen`) |
 | `policy-parse-cases.json` | whole policy texts each parser must accept or refuse |
-| `telegrams.json` | the telegram rule, version 2: which bytes may be sent ([docs/api.md "Telegram rule"](../docs/api.md#telegram-rule)). The agent embeds it and checks every telegram in EDIABAS's interface trace with it; the Mac only compares its SHA-256 in `vm_health` |
+| `telegrams.json` | the telegram rule, version 2: which bytes may be sent ([docs/api.md "Telegram rule"](../docs/api.md#telegram-rule)). libkline's frame gate is built from it (`gate/`'s generator turns it into Zig source); the MCP server reads it at start-up for its pre-flight and its check of the frames sent, and `bridge_health` compares the gate's list with it |
 | `telegram-cases.json` | concept and telegram with the expected `allowed` and `reason`; run by `engine/Core.Tests/TelegramRuleTests.cs` (and by `gate/`'s tests and the native engine) |
 | `win1252-cases.json` | each Windows-1252 byte as .NET sees it: its character, invariant upper and lower case, and `char.IsLower`, `IsLetterOrDigit` and `IsWhiteSpace`. Written and checked by `engine/Core.Tests/Win1252CasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` rewrites it); the Zig engine's table (`ediabasd/src/win1252.zig`) is checked against it |
-| `screen-cases.json` | the description screen, description hash and `reviewedJobs` approvals list, judged with `policy.json`: hand-written descriptions and entries, with what the agent gives for each (`passed` and `matched`, `hash`, the pinned and ignored counts, entries, their hash and each lookup's pinned hashes). Checked by `engine/Core.Tests/ScreenCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` fills in the computed fields, keeping the inputs and notes) and `ediabasd/src/screen.zig` |
+| `screen-cases.json` | the description screen, description hash and `reviewedJobs` approvals list, judged with `policy.json`: hand-written descriptions and entries, with what the engine gives for each (`passed` and `matched`, `hash`, the pinned and ignored counts, entries, their hash and each lookup's pinned hashes). Checked by `engine/Core.Tests/ScreenCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` fills in the computed fields, keeping the inputs and notes) and `ediabasd/src/screen.zig` |
 
 The three parsers' tests (`engine/Core.Tests/JobPolicyTests.cs`,
 `mac-mcp/test/policy.test.ts` and the tests in `ediabasd/src/policy.zig`; also
@@ -22,9 +22,8 @@ Changing the policy:
    first, raise `version`, and change all three parsers: `mac-mcp/src/policy.ts`,
    `engine/Core/JobPolicy.cs` and `ediabasd/src/policy.zig`. Change `revision`
    too, and the tests that pin the version and the revision's start.
-3. Run `./release.sh`, deploy with the Update line and restart Claude, so that both sides run the
-   same version (`vm_health` warns when they differ). On the native backend the Zig engine
-   embeds the file and is pinned: run `dev/update-mac.sh` and restart Claude, or every
+3. The Zig engine embeds the file and is pinned: run `dev/update-mac.sh` and restart Claude, so
+   that the MCP server and the engine run the same version (`bridge_health` shows both), or every
    `ediabas_*` tool answers `[policy_mismatch]`.
 
 Jobs that look like reads but write: the name rules and the description screen trust the

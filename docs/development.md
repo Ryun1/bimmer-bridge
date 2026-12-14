@@ -1,19 +1,24 @@
 # Development
 
-How to build, test and release the bridge on the Mac with no VM and no car. Deploying a build
-to the VM: [install.md](install.md#updating).
+How to build, test and release the bridge with no car. Installing and updating a build:
+[install.md](install.md). The watch side (the watch server, the agent in the VM, its scripts and
+its deploy server) is built and tested apart and is not part of a release: its suites are listed
+below, its setup is [vm-agent/README.md](../vm-agent/README.md).
 
 ## Prerequisites
 
 - **Node 24 or later** (`brew install node`). The MCP server itself needs Node 20+, but the dev
   tools (`dev/car-compare.ts`, `dev/mcp-call.ts`, `dev/preflight-check.ts`) are run directly by Node through type
   stripping, which needs 24+.
-- **.NET 10 SDK** (`brew install dotnet@10`). It is keg-only; `release.sh` and
-  `vm-agent/build.sh` use it from the Homebrew folder by themselves, ahead of any other `dotnet`
-  on `PATH`. `global.json` pins the SDK to 10.0.x (any 10.0 feature band), so a newer major is
-  refused, not silently used. To run `dotnet` by hand, see
-  [install.md](install.md#1-prerequisites-on-the-mac).
-- **Python 3** (the macOS one is enough), for `dev/serve.py` and its tests.
+- **Zig 0.16.0**, for the engine, the cable layer and the telegram gate. `dev/fetch-zig.sh DIR`
+  fetches the pinned build (`dev/zig-pin.json`), checks its SHA-256 and prints the folder that
+  holds `zig`.
+- **.NET 10 SDK** (`brew install dotnet@10`), for the reference engine, the parity harness and the
+  watch agent only. It is keg-only; `release.sh` and `vm-agent/build.sh` use it from the Homebrew
+  folder by themselves, ahead of any other `dotnet` on `PATH`. `global.json` pins the SDK to
+  10.0.x (any 10.0 feature band), so a newer major is refused, not silently used. For `dotnet` by
+  hand, see below.
+- **Python 3** (the macOS one is enough), for `dev/serve.py` and its tests (the watch side).
 - The MCP server's dependencies, once: `(cd mac-mcp && npm ci)`. `dev/` has none of its own; its
   tests run from `mac-mcp` and use its packages. The watch server (`vm-watch/`) has its own:
   `(cd vm-watch && npm ci)`.
@@ -22,10 +27,7 @@ to the VM: [install.md](install.md#updating).
 
 | Suite | Command (from the repo root) | Covers |
 |---|---|---|
-| agent | `(cd vm-agent && dotnet test EdiabasAgent.Tests)` | xUnit tests of `EdiabasAgent.Core` against fakes: config, policy (every shared case), description screen, path rules, conflict matching, EDIABAS service against a fake API, result shaping, audit lines |
-| MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub agent, policy (every shared case), VM lookup, token, formatting (km to miles), audit |
-| deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
-| watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client). CI runs it in the "VM watch" job; `release.sh` does not |
+| MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub engine and a fake `ediabasd` process, policy (every shared case), the pre-flight, the second check and the Mac's latch, the engine client, formatting (km to miles), audit |
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `dev/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `dev/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
@@ -33,10 +35,18 @@ to the VM: [install.md](install.md#updating).
 | Zig suites on Linux | `dev/linux-suite.sh [kline\|gate\|ediabasd]` (needs Docker) | the cable layer, Zig engine and telegram gate suites above, run on Linux (Debian, aarch64 by default, `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64) in a container with no network and no device, as an ordinary user; the ediabasd suite may skip nothing there, so its case-sensitive folder tests run. `zig build check-linux` in `kline/` and `ediabasd/` only compiles the Linux tests from the Mac ([dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)) |
 | reference engine | `$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
 | parity harness | `$D test dev/coverage.Tests && $D test dev/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
-| everything | `./release.sh --no-build` | every suite above but the watch side's (watch server, agent, deploy server), each skipped count held to its pin (`dev/check-skips.sh`), plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and the Zig version check ([Releasing](#releasing)) |
+| everything | `./release.sh --no-build` | every suite above, each skipped count held to its pin (`dev/check-skips.sh`), plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and the Zig version check ([Releasing](#releasing)) |
 
-The native suites need Zig 0.16 (`/opt/homebrew/bin/zig`) and the .NET 10 SDK; `release.sh`
-runs them too. For `dotnet` by hand:
+The watch side's suites, which `release.sh` does not run (CI runs them in the "VM watch" job):
+
+| Suite | Command (from the repo root) | Covers |
+|---|---|---|
+| watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client) |
+| watch agent | `(cd vm-agent && dotnet test EdiabasAgent.Tests)` | xUnit tests of the agent's `EdiabasAgent.Core` against fakes: config, token and hello proof, bind address and firewall rules, path rules and log reading, capture rules, process matching, remote shells, the watchdog, audit lines |
+| deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
+
+The Zig suites need Zig 0.16 (`/opt/homebrew/bin/zig`), the reference and parity suites the .NET
+10 SDK; `release.sh` runs them too. For `dotnet` by hand:
 
 ```sh
 (cd kline && zig build test --summary all)
@@ -62,29 +72,28 @@ that a changed fixture can get its new golden trace ([dev/golden/README.md](../d
 
 ### The watch server's copies
 
-`vm-watch/src` holds cut copies of the MCP server's VM code, not imports of it, so the watch
-server stays its own package. Until the VM side leaves `mac-mcp/` (plan 11) both are live, and a
-change to the shared part of one is made in both: the proof before the token is sent, the token
-reader, the VM finder and the file-text fence above all. Each source's first comment line names
-its copy; files in `vm-watch/` cannot name the other package (its boundary test refuses the
-name), so this table is the way back.
+`vm-watch/src` holds cut copies of parts of the MCP server's code, not imports of it, so the
+watch server stays its own package. The VM client, the token reader and the VM finder left the MCP
+server after 0.15.0: `vm-watch/src/client.ts`, `token.ts` and `locate.ts` are
+the only copies now. For the rest, a change to the shared part of one is made in both. Each source's
+first comment line names its copy; files in `vm-watch/` cannot name the other package (its boundary
+test refuses the name), so this table is the way back.
 
 | `vm-watch/src/` | Cut from `mac-mcp/src/` | What was kept |
 |---|---|---|
-| `client.ts` | `agentClient.ts` | the `/hello` proof, the request and the six watch paths; no EDIABAS path, no queue |
-| `locate.ts` | `vmAddress.ts` | all of it, with the config type renamed |
-| `token.ts` | `token.ts` | all of it, with the finder's module renamed |
+| `client.ts` | (none left) | the `/hello` proof, the request and the six watch paths; no EDIABAS path, no queue |
+| `locate.ts` | (none left) | the VM finder |
+| `token.ts` | (none left) | the token reader |
 | `config.ts` | `config.ts` | `vmName`, `vmMac`, `agentPort`, the five environment variables and the Keychain item; other keys are passed over |
 | `errors.ts` | `errors.ts` | the errors the client, the finder, the token reader and the server can raise |
-| `format.ts` | `format.ts`, `textBudget.ts` | the agent lines of `formatHealth`, the windows, caption and log formatters (the VM's), the file-text fence (`fileTextTag`, `formatLogRead`), and `fitText` |
+| `format.ts` | `format.ts`, `textBudget.ts` | the agent lines of the health view, the windows, caption and log formatters, the file-text fence (`fileTextTag`, `formatLogRead`), and `fitText` |
 | `server.ts` | `server.ts`, `bridgeLogs.ts` | the five `vm_*` tools and `run()`, without audit, notice or footer; `logRange` |
 | `index.ts` | `index.ts`, `deps.ts` | the stdio start-up and `execFile`, with no shell |
 
-`dev/test/vm-watch-copies.test.ts` checks that each source names its copy, that `token.ts` and
-the VM finder are the same file but for one name, and that the proof functions
-(`helloProof`, `proofMatches`, `definedQuery`), the text cleaning, the fence and `fitText` are the
-same functions in both. It does not compare the rest (the client's class methods, the formatters
-that were cut): a change there needs a reader who checks the other copy.
+`dev/test/vm-watch-copies.test.ts` checks that each source names its copy, and that the text
+cleaning (`clean`, `cleanLogText`), the fence (`fileTextTag`, `formatLogRead`) and `fitText` are the
+same functions in both. It does not compare the rest: a change there needs a reader who checks
+the other copy.
 
 ### CI and git hooks
 
@@ -102,7 +111,8 @@ fakes and replay recordings.
 | Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
 | VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
-| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device |
+| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`dev/make-tarball.sh`: built, staged with `dev/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `dev/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The Linux leg is the x86_64 tarball a tag releases; the macOS tarball is not released |
+| Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`dev/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
 
 **Skip pins.** Each suite's summary line goes through `dev/check-skips.sh SUITE OS`, which fails
 when the number of tests the suite skipped differs from its pin in `dev/skips.json` (per suite,
@@ -149,20 +159,18 @@ building `engine/` runs it, so a failing kline test fails the engine build too. 
 engine) only if they pass. It does not build the dev runner: `zig build runner` runs every test
 and installs `ediabasd/zig-out/dev/ediabasd-run` ([dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner)).
 
-The agent tests cover only `EdiabasAgent.Core`, which has no Windows dependencies. The Windows
-host (`vm-agent/EdiabasAgent/`: Kestrel, P/Invoke into `api32.dll`, window capture, file
-handles) is built by `vm-agent/build.sh` but can only be exercised in the VM, by
-`EdiabasAgent.exe --selftest` and the desk checks recorded in
-[history/phase-results.md](history/phase-results.md).
+The watch agent's tests cover only its `EdiabasAgent.Core`, which has no Windows dependencies.
+The Windows host (`vm-agent/EdiabasAgent/`: Kestrel, window capture, file handles) is built by
+`vm-agent/build.sh` but can only be exercised in the VM, by `EdiabasAgent.exe --selftest`.
 
 ## The `dev/` folder
 
 | File | What |
 |---|---|
-| `serve.py` | the Mac-side deploy server: serves `vm-setup/*.ps1` and `release/EdiabasAgent.zip` to the VM's address only, takes the agent token into the Keychain with `--accept-token` (and then puts `$SendToken=$true` on the Install line), prints the hash-checked lines to paste. Contract: [deploy.md](deploy.md) |
+| `serve.py` | the Mac-side deploy server: serves `vm-setup/*.ps1` and the agent's zip to the VM's address only, takes the agent token into the Keychain with `--accept-token` (and then puts `$SendToken=$true` on the Install line), prints the hash-checked lines to paste (the watch side). Contract: [vm-agent/deploy.md](../vm-agent/deploy.md) |
 | `test_serve.py` | its tests: `python3 -m unittest dev/test_serve.py` |
 | `ts-resolve.mjs` | lets Node run a dev entry point that imports `mac-mcp/src` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts`) |
-| `sgbd-sweep.ts` | reads copies of the VM's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
+| `sgbd-sweep.ts` | reads copies of the owner's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
 | `coverage/`, `coverage.Tests/`, `golden/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its tests, and the golden files: [dev/README.md](../dev/README.md#parity-harness-m3) |
 | `census/`, `census.Tests/` | offline surveys of an SGBD folder (`census concepts`, `opcodes`), and upstream BESTDIS's listing of an SGBD and its hash per file (`listing`, `listing-hashes`), the reference for the Zig decoder: [dev/README.md](../dev/README.md#census-listing-and-listing-hashes) |
 | `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([dev/README.md](../dev/README.md#trace-diffts)) |
@@ -175,7 +183,7 @@ python3 dev/serve.py [--accept-token] [--client <VM IPv4>] [--bind <Mac IPv4>] [
 
 `serve.py` needs only Python 3's standard library. It refuses to start without the VM running
 (no UTM bridge address) or without a DHCP lease for the VM's MAC (or pass `--client`). It finds
-the MAC as the MCP server does: `EDIABAS_VM_MAC`, else `vmMac` in `config.local.json` at the repo
+the MAC as the watch server does: `EDIABAS_VM_MAC`, else `vmMac` in `config.local.json` at the repo
 root (git-ignored; see `config.local.example.json`), else the first network card in UTM's
 `~/Library/Containers/com.utmapp.UTM/Data/Documents/<name>.utm/config.plist`, where the name is
 `EDIABAS_VM_NAME`, else `vmName` in `config.local.json`, else `Windows`. With no MAC from any of
@@ -185,9 +193,11 @@ need Node 24+ (they run through type stripping).
 
 ## The native backend
 
-Native is the default backend, and the engine it starts is the Zig `ediabasd`
-(`ediabasd/zig-out/bin/ediabasd`). To use it from Claude, with the cable on the Mac (unticked in
-UTM's USB menu):
+The engine from a checkout. (The heading keeps the name the MCP server's messages use; the bridge
+has one backend.) The MCP server started from a checkout runs the Zig `ediabasd` it builds
+(`ediabasd/zig-out/bin/ediabasd`). To use it from Claude, with the cable on this machine (on a Mac
+that also runs the VM, unticked in UTM's USB menu once nothing in the VM is flashing or coding with
+it: an interrupted flash can leave a module unusable):
 
 1. Build it: `dev/update-mac.sh` (it builds `kline/`, then `ediabasd/`, each with
    `zig build -Doptimize=ReleaseSafe`, then the Mac server, and pins the engine it built; it
@@ -201,13 +211,20 @@ UTM's USB menu):
    config as strict JSON (decision D6): a comment or a trailing comma stops it. It then exits 78
    at start, with the reason in `engine_unavailable`, or, while running, keeps its previous
    `reviewedJobs` and says why in `bridge_health`.
-3. In `config.local.json`: `ediabasdPath` / `ediabasdConfig` if they are not the defaults. For the
-   VM instead, `"backend": "vm"` (or `EDIABAS_BACKEND=vm` in the MCP server's environment); a
-   server with `EDIABAS_AGENT_URL` set uses the VM unless a backend is named. Keys left from the .NET
-   engine are a start-up warning each until removed ([tools.md](tools.md), "Retired settings").
-4. Restart Claude. `bridge_health` replaces `vm_health`; there are no `vm_*` tools. It shows
-   `Engine: ediabasd-zig {version}`, an `Engine pin:` line, and a `WARNING` when that version is
-   not the Mac server's.
+3. In `config.local.json`: `ediabasdPath` / `ediabasdConfig` if they are not the defaults
+   ([install.md](install.md#the-bridges-settings)). A setting that asks for the VM is refused
+   ([install.md](install.md#if-you-used-the-vm-backend)). Keys left from the .NET engine are a
+   start-up warning each until removed ([tools.md](tools.md), "Retired settings").
+4. Register the checkout's server in place of a staged launcher, with the absolute path of a
+   `node` that stays where it is (`command -v node` prints the one on `PATH`; not one inside an
+   nvm version folder), from the repo root:
+   `claude mcp add --scope user bimmer-bridge -- "$(command -v node)" "$PWD/mac-mcp/dist/index.js"`.
+   For the desktop app, the same two absolute paths as `"command"` and `"args"`. The server must
+   stay at `mac-mcp/dist/index.js` inside the checkout: it loads `policy/policy.json` from two
+   folders up.
+5. Restart Claude. `bridge_health` shows `Engine: ediabasd-zig {version}`, an `Engine pin:` line
+   (`matches` for the checkout's pinned build), and a `WARNING` when that version is not the MCP
+   server's.
 
 **Upgrading a setup from before `stateDir`.** An engine built before the key refuses it as an
 unknown key and exits 78 at start, so every `ediabas_*` tool and `bridge_health` answer
@@ -225,8 +242,7 @@ stops on it the same way until it is rebuilt.
 
 The pre-flight cache is stamped with the engine's name and version, so it empties after a change of
 engine (or a new version): refill it with `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm`
-([dev/README.md](../dev/README.md)), which on native asks the engine to read SGBD files and opens no
-cable.
+([dev/README.md](../dev/README.md)), which asks the engine to read SGBD files and opens no cable.
 
 **Going back to the .NET engine.** The .NET engine (`engine/ediabasd-net`) is kept as the reference.
 Build it with the command `dev/reference-engine.sh` prints when it is not built
@@ -249,36 +265,44 @@ server's `ediabasd` and `--config` and it clears the same latch from any termina
 prints `not latched (<path>)` looked at another directory ([engine/README.md](../engine/README.md#the-latch-and-the-state-files)).
 
 The frame gate enforces the shared telegram rule ([api.md "Telegram rule"](api.md#telegram-rule)):
-a `$30`/`$31` read runs natively only once its exact telegram is on `policy/telegrams.json`
+a `$30`/`$31` read runs only once its exact telegram is on `policy/telegrams.json`
 (`NVE_65 STATUS_BORDNETZSPANNUNG` and `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` are; `NVE_65
-STATUS_PAIRING` was from 2026-11-24 and was taken off on 2026-11-29). The others stay on the VM backend; `dev/m2/gate-refused.json`
-lists the refused first telegrams (regenerated with policy version 5 and the new rule:
+STATUS_PAIRING` was from 2026-11-24 and was taken off on 2026-11-29). The others are refused;
+`dev/m2/gate-refused.json` lists the refused first telegrams (regenerated with policy version 5 and the new rule:
 253 pairs). The M1 results ([m1-results.md](native/m1-results.md), section 2) record the
 earlier deny-list gate.
 
 ## Policy fixtures: both sides must agree
 
-`policy/policy.json` is read by two parsers and two evaluators, one in C# and one in
-TypeScript. Two shared files keep them identical:
+`policy/policy.json` is read by three parsers and evaluators: the engine's in Zig
+(`ediabasd/src/policy.zig`), the MCP server's in TypeScript (`mac-mcp/src/policy.ts`) and the .NET
+reference's in C# (`engine/Core/JobPolicy.cs`). Two shared files keep them identical:
 
-- `policy/policy-cases.json`: ECU, job, and the expected `allowed`, `rule` and `screen`. Both
-  `vm-agent/EdiabasAgent.Tests/JobPolicyTests.cs` and `mac-mcp/test/policy.test.ts` run every
-  case.
+- `policy/policy-cases.json`: ECU, job, and the expected `allowed`, `rule` and `screen`.
+  `ediabasd/src/policy.zig`'s tests, `mac-mcp/test/policy.test.ts` and
+  `engine/Core.Tests/JobPolicyTests.cs` run every case.
 - `policy/policy-parse-cases.json`: whole policy texts each parser must accept or refuse
   (unknown or duplicate keys, bad `descriptionScreen.ignore`, ...).
 
 Change `policy.json` and the cases in the same commit; a policy change without a case change
 is a bug. If the file's meaning changes, raise its `version`, and update
-[api.md "Job policy"](api.md#job-policy) first: both sides are built against it. See
+[api.md "Job policy"](api.md#job-policy) first: every side is built against it. See
 [policy/README.md](../policy/README.md).
 
 ## Skills and evals
 
 The skills are instruction files with their own rules (see [skills/README.md](../skills/README.md)).
-The evals in `skills/evals/` are documents, run by hand in a fresh Claude Code session at the
-desk, once with the skills and once without, against the replay engine (`ediabasd-replay`) on a
-recording of the owner's: no recording made at the car is committed (plan 11, decision 4). The
-rest of this section is rewritten with the docs (plan 11, task 12).
+`skills/install.sh` links each skill folder into `~/.claude/skills/` for Claude Code and builds one
+`.skill` file per skill (a zip archive) into `skills/dist/` (git-ignored) for upload to claude.ai;
+`--no-link` skips the links. `dev/make-skill-files.sh --out DIR` runs it with `--no-link` and copies
+the files a release uploads.
+
+The evals in `skills/evals/` are eight documents, each a prompt, what a good session does and what
+counts as a failure. They are run by hand in a fresh Claude Code session at the desk, once with the
+skills and once without, against the replay engine (`ediabasd-replay`) on a recording of the
+owner's: no recording made at the car is committed (plan 11, decision 4), so none can run in CI.
+The three that use watching mode (02, 03 and 07) also need `bimmer-vm-watch` registered. Nothing in CI runs
+them.
 
 ## Releasing
 
@@ -450,8 +474,8 @@ leg, and the draft-release step (the check that no release of the tag exists, th
 `ubuntu-24.04-arm`. A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
 path and runs the `node` on `PATH`.
 
-**The Homebrew formula** is `Formula/bimmer-bridge.rb` in this repository, which is its tap
-(`brew tap Ryun1/bimmer-bridge https://github.com/Ryun1/bimmer-bridge`). It builds from the release's
+**The Homebrew formula** is `Formula/bimmer-bridge.rb` in this repository. Which tap serves it is
+the owner's open decision: no tap exists yet, so the install page writes it as `<tap>`. It builds from the release's
 source archive, never GitHub's own tag tarball (whose bytes are not the archive's), with
 `license "GPL-3.0-only"`, `depends_on "node"` and Zig 0.16.0 as a resource for each platform, its
 tarball URL and SHA-256 those of `dev/zig-pin.json` (from <https://ziglang.org/download/index.json>),
@@ -502,9 +526,9 @@ dev/make-source-archive.sh --out /tmp/bb-dist
 dev/make-tarball.sh --source /tmp/bb-dist/bimmer-bridge-$(cat VERSION).tar.gz --out /tmp/bb-dist
 ```
 
-`serve.py` also prints a **Discovery** line: it runs `vm-setup/discover.ps1`, which only reads,
-and uploads its report into `discovery/` (git-ignored). It was used once, for Phase 0
-([history/phase-results.md](history/phase-results.md)).
+`serve.py` also prints a **Discovery** line for the watch side: it runs `vm-setup/discover.ps1`,
+which only reads, and uploads its report into `discovery/` (git-ignored). It was used once, for
+Phase 0 ([history/phase-results.md](history/phase-results.md)).
 
 ## Working rules
 

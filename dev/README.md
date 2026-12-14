@@ -1,13 +1,13 @@
 # dev: tools for deploying and for testing without the car
 
-`serve.py` (the Mac-side deploy server), the native engine's desk tools (comparisons, the parity
+`serve.py` (the deploy server for the watch agent in the VM), the engine's desk tools (comparisons, the parity
 harness, MCP calls on a replay build) and their tests. What each file is and how to run it:
 [docs/development.md](../docs/development.md#the-dev-folder). The deploy server's contract:
-[docs/deploy.md](../docs/deploy.md).
+[vm-agent/deploy.md](../vm-agent/deploy.md).
 
-- `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the Mac
+- `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the MCP
   server: `dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
-  ([docs/install.md](../docs/install.md#updating-the-mac-side)).
+  ([docs/install.md](../docs/install.md#updating)).
 - `reference-engine.sh` is a value for `ediabasdPath` (or `EDIABASD_PATH`, which wins): it starts
   the .NET reference engine (`engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set (from
   Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine

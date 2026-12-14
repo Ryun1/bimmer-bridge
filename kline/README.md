@@ -63,7 +63,10 @@ run without `--bench`.
 
 ## Linux permissions
 
-Install a udev rule so the logged-in user can open the cable without root, then replug it:
+This rule is written from documentation and has never been tried on a machine: no Linux machine
+has ever been on a cable. (The suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker
+container at the desk, `dev/linux-suite.sh`; the aarch64 tarball leg has never run.) Install a udev rule so the logged-in user can open the cable
+without root, then replug it:
 
 ```
 # /etc/udev/rules.d/70-kline.rules
@@ -105,8 +108,9 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   with `kline_set_concept`, against the shared telegram rule ([docs/api.md "Telegram
   rule"](../docs/api.md#telegram-rule), version 2): read services by service ID, anything else
   only as an exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1`
-  adapter commands only as the FA/FD/FE reads. It is the same rule and embedded list as the VM's
-  `XGate32.dll` (`gate/`, built in from `gate/src/policy.zig` by `build.zig`). It fails closed:
+  adapter commands only as the FA/FD/FE reads. The rule (`gate/src/rule.zig`) and its
+  list are built in: `build.zig` turns `policy/telegrams.json` into Zig source at build time with
+  `gate/`'s generator, and nothing is read at run time. It fails closed:
   no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
   concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
   `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is

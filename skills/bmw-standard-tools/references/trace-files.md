@@ -38,9 +38,9 @@ routine step; coding is covered in `../SKILL.md`.
 With tracing on, EDIABAS writes API and interface traces of every job it runs. They help
 diagnose communication failures. On this install only the interface trace is known to be on
 (`IfhTrace = 3`, see above).
-Since the bridge's telegram check needs `IfhTrace = 3`, `C:\EDIABAS\TRACE\ifh.trc` records every
-tool's traffic: Tool32, NCS Expert and INPA show only there. `vm_health` "Last cable use" counts
-only the bridge agent's own requests (0.9.1 prints "(bridge agent only)"; 2026-11-29).
+With `IfhTrace = 3`, `C:\EDIABAS\TRACE\ifh.trc` records the traffic of every tool in the VM:
+Tool32, NCS Expert and INPA show only there. (Until 0.15.0 the bridge's own check needed that
+setting; the bridge no longer runs EDIABAS in the VM, so it is the user's choice now.)
 
 ## Entries confirmed on this install
 
