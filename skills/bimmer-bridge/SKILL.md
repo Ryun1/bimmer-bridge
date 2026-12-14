@@ -198,8 +198,8 @@ refused by the gate, which would latch the bridge. Do not ask the user to approv
 "which modules, which part numbers": like the sweep, `ediabas_vehicle_status` first, then call
 it again until done; the same stops and `restart: true` rule. While a sweep runs a census is
 refused, and the other way round: finish one first. A module with `no answer` is **not
-"absent"**: it may be asleep, unpowered or slow; say "did not answer". A `label … (config.local.json)`
-beside an ident (the label says `config.local.json` whichever settings file holds it) is the owner's sticker number, a different numbering scheme: never compare them.
+"absent"**: it may be asleep, unpowered or slow; say "did not answer". A `label … (<settings file>)`
+beside an ident (`config.local.json`, or an installed bridge's `bridge.json` path) is the owner's sticker number, a different numbering scheme: never compare them.
 
 **The vehicle order (`optionChecks` in `ediabas_module_check`).** `in the vehicle order` /
 `not in the vehicle order` comes from `fa.trc`, which holds the same order as the dealer's FA,

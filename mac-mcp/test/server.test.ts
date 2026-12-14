@@ -133,7 +133,7 @@ describe("MCP server", () => {
     const { client } = await connect();
     const r = (await client.callTool({ name: "bridge_health", arguments: {} })) as { isError?: boolean; content: { text: string }[] };
     expect(r.isError).toBeFalsy();
-    expect(r.content.map((c) => c.text).join("\n")).toMatch(/^Mac server .*; backend: native$/m);
+    expect(r.content.map((c) => c.text).join("\n")).toMatch(/^MCP server .*; backend: native$/m);
   });
 
   it("writes one audit line per tool call", async () => {

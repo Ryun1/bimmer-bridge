@@ -249,7 +249,7 @@ export function nativeReady(h: { engine: string; cable: { state: string; port?: 
   const state = h.cable.state;
   if (want.rehearsal && state !== "replay") return `--rehearsal needs a replay build, and this engine's cable is ${state}`;
   if (!want.rehearsal && state === "replay") return "this is a replay build: it never runs at the car";
-  if (!want.rehearsal && state !== "free") return `the cable is ${state}${h.cable.port ? ` (${h.cable.port})` : ""}, not free; untick it in UTM's USB menu if the VM has it`;
+  if (!want.rehearsal && state !== "free") return `the cable is ${state}${h.cable.port ? ` (${h.cable.port})` : ""}, not free; if the VM has it, leave it while a tool there may be flashing or coding with it (WinKFP, NCS Expert), then untick it in UTM's USB menu`;
   return null;
 }
 

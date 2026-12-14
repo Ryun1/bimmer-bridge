@@ -28,6 +28,7 @@ describe("loadConfig", () => {
       preflightExceptions: [],
       trendCodes: [],
       moduleLabels: {},
+      settingsName: "config.local.json",
       optionChecks: [],
     });
     expect(warnings).toEqual([]);
@@ -313,13 +314,17 @@ describe("config.local.json", () => {
     it("a file that is not there is the same as a missing config.local.json: the defaults, no warning", () => {
       const { config, warnings } = loadConfig({ EDIABAS_LOCAL_CONFIG: join(dir, "nope", "bridge.json") }, "/h", path);
       expect(warnings).toEqual([]);
-      expect(config).toEqual(loadConfig({}, "/h").config);
+      // Only the name messages give the file differs: the one EDIABAS_LOCAL_CONFIG named.
+      expect(config.settingsName).toBe(join(dir, "nope", "bridge.json"));
+      expect({ ...config, settingsName: "config.local.json" }).toEqual(loadConfig({}, "/h").config);
     });
 
     it("messages about a setting name the file in use, not config.local.json", () => {
       const bridge = join(dir, "bridge.json");
       const env = { EDIABAS_LOCAL_CONFIG: bridge };
       writeFileSync(bridge, JSON.stringify({ ediabasdPath: "rel/ediabasd" }));
+      expect(loadConfig(env, "/h", path).config.settingsName).toBe(bridge);
+      expect(loadConfig({}, "/h", path).config.settingsName).toBe("config.local.json");
       expect(loadConfig(env, "/h", path).config.backendError).toBe(
         `${bridge} ediabasdPath is "rel/ediabasd"; it must be an absolute path or start with ~/, so the native engine is not started. Fix it and restart the MCP server (restart Claude).`,
       );

@@ -65,7 +65,7 @@ export function enginePolicyMismatch(engine: string, engineSha256: string, macSh
   return new BridgeError(
     "policy_mismatch",
     `The engine's (${cleanText(engine, 40)}) job policy (sha256 ${cleanText(engineSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
-      "They must carry the same policy/policy.json: run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q).",
+      "They must carry the same policy/policy.json: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q).",
   );
 }
 
@@ -75,7 +75,7 @@ export function engineWithoutPolicy(engine: string, version: string): BridgeErro
     "policy_mismatch",
     `The engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac ` +
       "(an engine whose built-in policy did not load reports none). Nothing was sent. " +
-      "Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); do not retry.",
+      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q); do not retry.",
   );
 }
 
@@ -87,7 +87,7 @@ export function gateMismatch(engineList: string | null, macList: string | null):
   return new BridgeError(
     "gate_mismatch",
     `The engine's frame gate (list ${engineList ? cleanText(engineList, 40) : "not reported"}) is not built from this Mac's policy/telegrams.json ` +
-      `(list ${macList ?? "unreadable"}). Nothing was sent. Run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude. Do not retry.`,
+      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude. Do not retry.`,
   );
 }
 
@@ -149,13 +149,13 @@ export function telegramRuleUnavailable(loadError: string): BridgeError {
 export function engineWithoutSentLog(engine: string, version: string): BridgeError {
   return configError(
     `This engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) does not report what it sends, so this Mac cannot check it. Nothing was sent. ` +
-      "Tell the user to update the engine (dev/update-mac.sh) and restart Claude.",
+      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude.",
   );
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
 export const ENGINE_UNAVAILABLE_HINT =
-  "Run dev/update-mac.sh (it builds ediabasd), or check ediabasdPath in config.local.json (or EDIABASD_PATH); to go back to the .NET reference engine, ediabasdPath names dev/reference-engine.sh;";
+  "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of dev/reference-engine.sh runs the .NET reference engine;";
 
 /**
  * The native engine could not be started, or failed a request that cannot reach the car; the
@@ -232,8 +232,9 @@ function describeEngineError(code: string, message: string | undefined, details:
   switch (code) {
     case "cable_not_found":
       return (
-        "No K+DCAN cable is attached to this Mac. If the Windows VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; " +
-        "otherwise to plug it in. Run bridge_health to check (it says absent until then). Do not retry until the user says it is connected."
+        "No K+DCAN cable is attached to this Mac. If a tool in the Windows VM may be flashing or coding with it (WinKFP, NCS Expert), the user must leave the cable and the VM alone until it has finished: " +
+        "interrupting a flash can leave a module unusable. Otherwise, if the VM has it, ask the user to untick it in UTM's USB menu so the Mac gets it back; if not, to plug it in. " +
+        "Run bridge_health to check (it says absent until then). Do not retry until the user says it is connected."
       );
     case "cable_in_use":
       return `Another program on this Mac holds the cable (another ediabasd or kline session).${said} Ask the user to close it, then ask again once. Do not retry in a loop.`;
@@ -277,7 +278,7 @@ function describeEngineError(code: string, message: string | undefined, details:
     }
     case "telegram_check_unavailable":
       // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
-      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to run dev/update-mac.sh (it rebuilds ediabasd) and restart Claude (Cmd+Q); nothing can be read until then.`;
+      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then.`;
     default:
       return null;
   }
@@ -562,7 +563,7 @@ export function describeAgentError(code: string, message: string | undefined, de
         // A Zig engine built before it had the interpreter answers job and jobs so (docs/api.md, D1).
         return (
           "The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. " +
-          "The user runs dev/update-mac.sh and restarts Claude (Cmd+Q). Tell the user; do not retry."
+          "The user rebuilds or reinstalls the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restarts Claude (Cmd+Q). Tell the user; do not retry."
         );
       }
       return (

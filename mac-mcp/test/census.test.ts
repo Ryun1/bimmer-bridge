@@ -173,6 +173,8 @@ describe("formatCensus", () => {
     expect(t).toContain("| HKL_65_2 | 7188111 | 02 | MCV 12, FSV 3 | KW 23, JAHR 04 | NR 5 | other: ID_COD_INDEX 01; label 6135 6983205-01 (sticker) (config.local.json) |");
     expect(t).toContain("| MPM |  |  |  |  |  | no answer |");
     expect(t).toContain("Answered 2 of 3 expected modules; no answer: MPM.");
+    // An installed bridge's settings file (EDIABAS_LOCAL_CONFIG) is named as config.ts names it.
+    expect(formatCensus(cur, null, { HKL_65_2: "x" }, "/u/.config/bimmer-bridge/bridge.json")).toContain("label x (/u/.config/bimmer-bridge/bridge.json) |");
     expect(t).toContain("no earlier census stored");
     expect(t).not.toMatch(/absent|not fitted/i);
   });

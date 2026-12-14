@@ -182,7 +182,7 @@ describe("trip E: nativeCheckLine", () => {
   it("a refusal is nativeReady's text and says nothing was sent", () => {
     expect(() => nativeCheckLine(health("ediabasd-net", "free"), { engine: "ediabasd-zig", rehearsal: false })).toThrow("the engine is ediabasd-net, not ediabasd-zig; nothing was sent");
     expect(() => nativeCheckLine(health("ediabasd-zig", "busy"), { rehearsal: false })).toThrow(
-      "the cable is busy (/dev/cu.x), not free; untick it in UTM's USB menu if the VM has it; nothing was sent",
+      "the cable is busy (/dev/cu.x), not free; if the VM has it, leave it while a tool there may be flashing or coding with it (WinKFP, NCS Expert), then untick it in UTM's USB menu; nothing was sent",
     );
   });
 });

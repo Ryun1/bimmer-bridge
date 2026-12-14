@@ -238,7 +238,7 @@ Start a new Claude Code session (in Claude Code, `/mcp` shows whether `bimmer-br
 connected) or a new chat in the desktop app, with the cable plugged into this machine and not
 into the car. Ask "is the bridge up?". Claude should call `bridge_health` and report:
 
-- `Mac server <version>, started <time>; backend: native`;
+- `MCP server <version>, started <time>; backend: native`;
 - `Engine: ediabasd-zig <version>, libkline …`, the same version as the server's;
 - the `Engine pin:` line ([the engine pin](#the-engine-pin));
 - the Ecu folder; `cable: free (<port>, latency not applied yet (no session since the engine

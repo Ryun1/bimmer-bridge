@@ -179,16 +179,16 @@ function columnText(fields: Record<string, string>, i: number): string {
 }
 
 /**
- * The census as a table (module → the SGBD's ID_* fields; labels from config.local.json beside
- * them, never compared), a line of who answered, then the changes since `prev`.
+ * The census as a table (module → the SGBD's ID_* fields; labels from the settings file beside
+ * them, never compared, named as `settingsName`), a line of who answered, then the changes since `prev`.
  */
-export function formatCensus(cur: CensusRecord, prev: CensusRecord | null, labels: Record<string, string>): string {
+export function formatCensus(cur: CensusRecord, prev: CensusRecord | null, labels: Record<string, string>, settingsName = "config.local.json"): string {
   const out: string[] = [];
   out.push(`| Module | ${COLUMNS.map((c) => c.head).join(" | ")} | other |`);
   out.push(`|${" --- |".repeat(COLUMNS.length + 2)}`);
   const label = (ecu: string) => {
     const l = labels[up(ecu)];
-    return l === undefined ? [] : [`label ${cell(l)} (config.local.json)`];
+    return l === undefined ? [] : [`label ${cell(l)} (${cell(settingsName)})`];
   };
   for (const [ecu, e] of Object.entries(cur)) {
     const notes: string[] = [];
