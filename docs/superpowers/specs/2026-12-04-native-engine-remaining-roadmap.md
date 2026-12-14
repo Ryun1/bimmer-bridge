@@ -1447,8 +1447,10 @@ Not in the plan's list, found while building:
 - **A test wrote to the real repository** through the pre-push hook's `GIT_DIR`, on 2026-12-14;
   nothing was pushed. Tests make git repositories only through `dev/test/tempRepo.ts` now, and
   the hook unsets git's variables (m4-results, section 11).
-- **The final review** (2026-12-14; m4-results, section 10): the engine half found nothing since
-  0.15.0 that changes what is sent or when, and one change in whether (B31, fails closed); the
+- **The final review** (2026-12-14; m4-results, section 10): the engine half, read from the diffs and
+  the source with nothing built or run, found nothing since 0.15.0 that changes what is sent or
+  when, and one change in whether (B31: a link at the recording's name refuses every send, so it
+  fails closed); the
   product half's one Important (messages naming `config.local.json` in an install) was fixed with
   the stage's test caches in `7eaf947`, `ddf9728` and `ebc6feb`.
 - **Open for Ryan**, all listed in m4-results, section 14; among them: the plan's decisions 1 to
@@ -1456,7 +1458,8 @@ Not in the plan's list, found while building:
   the gate; the licence wording of `gate/README.md` and `NOTICE.md`; the engine texts pinned by
   golden files; the engine changed since the last car session; the Homebrew-sandbox skip; the
   watch agent never run; the release workflow's trust in the tagged commit; B23's residue; the
-  release's longer fuzz run; the release itself.
+  release's fuzz run, where one target gave no result on Linux (run 49231248935, cause open); the
+  release itself.
 
 ## Left to the builder
 

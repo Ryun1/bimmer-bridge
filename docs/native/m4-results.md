@@ -212,7 +212,46 @@ workflow ran it instead, on GitHub's runner:
   timeout or a run without the fuzzing report fail the job.
 - That is about 2.15M runs in all, not the plan's 30M (ruling, section 13).
 
-**Result of run 49231248935: PENDING. This line is filled in when the run's result is given.**
+**Result of run 49231248935: failure. Two targets ran clean and one gave no result.** As the
+controller read it from the run (GitHub's Linux x86_64 runner):
+
+| Target | Runs asked | Ended | Coverage | Findings | Job time (build included) |
+|---|---|---|---|---|---|
+| `fuzz sgbd.parse` | 1M | the fuzzing report printed | 1877 of 17985 (10.44%) | 0 | 13 min |
+| `fuzz every job` | 150K | the fuzzing report printed | 5073 of 17985 (28.21%) | 0 | 17 min |
+| `fuzz container.open` | 1M | **killed by `timeout 30m`**, having printed nothing; its `fuzz.log` artifact is empty (no finding line, no report) | not known | not known | 30 min (the timeout) |
+
+So the release's fuzz run did **not** pass. The workflow could not tell an input that hangs from
+a fuzzer too slow for 1M runs, and it kept no input.
+
+**The investigation, the same day, at the desk** (read-only; three runs on the dev Mac, macOS
+arm64, ReleaseSafe, `-j4`, each stopped at 4 minutes at most):
+
+- `--fuzz=250K` finished in 158 s with its report: coverage 2003 of 17018, 313,011 runs, no
+  finding.
+- Two `--fuzz=1M` runs (one with `--seed 0x5eed1234`) were stopped at the 4-minute cap with the
+  run counter still moving. About 1.7M runs in all, steady at about 3,000 runs a second, no
+  finding and no stall.
+- The code: each run of this target parses and opens bytes in memory only, with no file, pty or
+  device work (`ediabasd/src/testing/mutate.zig:66-92`, the target's stages; `:142-154`, a loader
+  that answers every name with the same bytes). Each loop `container.zig` adds is bounded by the
+  file's length (`interp/container.zig:293` the uses count, `:321` the job count, `:228-236` the
+  used files). The worst case meets the 64 MiB per-input budget, which is a finding, not a hang.
+  Since the desk searches of 2026-12-07 one commit touched `container.zig` (`d749124`, 2026-12-09):
+  it changes the folder loader's error mapping, which this target does not use.
+- The other two targets ran 1.5 to 2.1 times slower on the runner than on the Mac. To miss 30
+  minutes, this one would have to be at least 3.7 times slower.
+- Linux was not tried at the desk: Docker was not running, and it was not started.
+
+**Verdict: unknown.** The hang did not reproduce on macOS. From the code, an engine hang in
+`container.open` looks unlikely, and from the rates a merely slow runner looks unlikely. What
+remains is something on Linux only: the harness, Zig's standard library or its fuzzer, or engine
+code outside `container.zig`. Until an input is in hand, nobody can say whether a hang could be
+reached from a user's own SGBD file.
+
+The workflow now says more (pull request #129): every 60 seconds it prints the fuzzer's run
+counter. On a timeout it says whether the counter froze or was still moving. A failed run uploads
+each fuzz process's input file (`f/in*`). Section 14 lists the re-run.
 
 Not recorded: any other result of `fuzz.yml` on GitHub (its weekly runs). Looked for in the
 ledger, the reports, the archive of the follow-up ledgers and `docs/`; reading the Actions history
@@ -382,8 +421,8 @@ commit.
 
 ## 10. The final review
 
-Three reviews ran on 2026-12-14 over `99cc0ad..02a05ec`, each read-only (nothing built or run by
-the reviewers):
+Three reviews ran on 2026-12-14, each read-only (nothing built or run by the reviewers): the two
+whole-plan reviews over `99cc0ad..02a05ec`, and this page's review over `5ff4a0f..02a05ec`.
 
 - **This page** (task 13's review): spec not met, three Important findings (the IDENT disclosure
   understated, the release fuzz run missing from section 6, section 11 incomplete), nine Minor.
@@ -420,8 +459,9 @@ The fix wave (all three commits on the branch of pull request #129):
 
 - `7eaf947`: every message that tells the user to set or fix a key names the settings file in
   use; three labels printed beside a reading say "the settings file" (the name is not in reach
-  there); the first-start hint names `stateDir` as well as `ecuPath`; no message says "agent" for
-  the engine.
+  there); the first-start hint names `stateDir` as well as `ecuPath`; no tool answer says "agent"
+  for the engine. One log line on stderr still does: `mac-mcp/src/preflight.ts:382`, "saved for
+  another agent or telegram rule".
 - `ddf9728`: the stage leaves out and refuses `.vitest-cache` and `.vite-temp` (section 7); the
   HOME comment in `stage-install.sh` and the pre-push comment are corrected.
 - `ebc6feb`: the docs tell a checkout user to copy `config.local.json` to `bridge.json`, say how to
@@ -472,8 +512,10 @@ and the tracked-file count were unchanged. Sources: the ledger's entries of 00:5
 
 - PR #116: a .NET test of the agent (`ScreenTermsV4Tests.RecordedDescribeFixtures_FlipExactlyThese`)
   read `dev/fixtures/`, which task 5 had deleted; the pre-push hook runs no .NET suite and task 5's
-  review missed the reader. The test went with its data (a ruling). After that, every task that
-  deleted files ran CI's .NET suites too.
+  review missed the reader. The test went with its data (a ruling). The ledger then wrote, as a
+  lesson for later tasks, that every task that deletes files was to run CI's .NET suites too
+  (ledger, 23:58 on 2026-12-13). Task 6's report records those suites run (ledger, 02:05).
+  Whether each later task ran them is not recorded.
 - PR #123 (task 8) took three CI runs. Run 1: the "Release build (Linux)" job dropped `/usr/bin`
   and `/bin` with its filter for `dotnet` (`spawn sh ENOENT`), and the golden `.gz` files differed
   in bytes on the runner though their text is the same, so the check now compares unpacked text
@@ -621,6 +663,14 @@ These are the controller's, not the owner's. Each line: the ruling, then what it
   run the longer one by hand.
 - The final review's fixes were made by two implementers in turn (the one who wrote the code,
   then the one who wrote this page), not one fixer. If wrong: one extra hand-over.
+- No second fix wave after the re-review of the fixes. Its inaccuracies on this page were
+  corrected here, and its N1 (the `HOME` comment) and N2 (two stale quotes) are parked and listed
+  in section 14 (ledger, 17:15). If wrong: a comment and two doc quotes stay wrong until a later
+  change.
+- The release's fuzz run is recorded as it ended (two targets clean, one with no result, cause
+  unknown: not "passed"). `fuzz.yml` gains diagnostics in pull request #129, and the controller
+  re-runs it once on that branch, with the result in the pull request, not on this page (ledger,
+  17:35). If wrong: a weekly workflow that blocks nothing prints a wrong counter.
 
 From the follow-ups' ledger (the review follow-ups merged in the same window), among them:
 
@@ -672,8 +722,19 @@ From the follow-ups' ledger (the review follow-ups merged in the same window), a
 - **The engine review's other owner items**: the recording file opened without `O_EXCL`; a job
   that still ends IFH-0018 through `link/live.zig` (B37); B21, B24's `what` part, `port.zig`'s
   `statx`, B28's golden, B35's dead branches; and the follow-ups' NEEDS-RYAN N1 to N14.
-- **The release's longer fuzz run** at the plan's size (10M runs or 30 minutes per target) has not
-  been run; the CI run of section 6 is about 2.15M runs.
+- **One fuzz target has no result on Linux**: in run 49231248935, `fuzz container.open` printed
+  nothing in 30 minutes and was stopped (section 6). The cause is open. The workflow's diagnostics
+  are in place: the run counter every 60 seconds, "frozen since" or "still moving" on a timeout,
+  and the inputs uploaded. A diagnostic re-run on this pull request's branch is recorded in pull
+  request #129, not on this page. The plan's longer run (10M runs or 30 minutes per target) has
+  not been run either.
+- **The stage's comment about `HOME`** (`dev/stage-install.sh:229-232`) says that with `HOME`
+  unset or empty, Node takes the home folder from the user database. Only an unset `HOME` does
+  that. An empty one stops the server at its `HOME` check. Comment only (the re-review's N1,
+  parked).
+- **Two pages quote old message texts**: `docs/install.md:289` (`dash scale (config.local.json)`,
+  now `dash scale (the settings file)`) and `docs/development.md:258` (the old engine-path note).
+  This is the re-review's N2, parked.
 - **The cable-state test that skips inside Homebrew's sandbox** (section 5).
 - **The watch agent 0.16.0 has never run in the VM** (decision 8): its Update, its `--selftest`
   output and its warnings for the removed keys are unproven.
@@ -681,8 +742,10 @@ From the follow-ups' ledger (the review follow-ups merged in the same window), a
   `ediabasd/src/` outside `testing/` changed (`git diff --shortstat 99cc0ad 5ff4a0f --
   ediabasd/src ':!ediabasd/src/testing'`), mostly the review follow-ups (#115, #118, #122) and
   comment rewording in plan 11; `gate/src/rule.zig`, `policy/policy.json` and
-  `policy/telegrams.json` are unchanged, and the engine review found nothing that changes what is
-  sent or when (section 10). No step of this plan or the follow-ups ran at the car.
+  `policy/telegrams.json` are unchanged. The engine review, which read the diffs and the source
+  and built or ran nothing, found nothing that changes what is sent or when. It found one change
+  in whether a send happens: B31 refuses every send when a link sits at the recording's name
+  (section 10). No step of this plan or the follow-ups ran at the car.
 - **Linux**: the suites pass on Linux x86_64 in CI and in a container, the Zig suites on Linux
   aarch64 in a Docker container at the desk ([m3-results.md](m3-results.md)); the aarch64 tarball
   leg of `release.yml` has never run; no Linux machine has been on a cable.
