@@ -54,7 +54,6 @@ TEST_USERS="test test-home me o t suite synthuser user"
 # read, not $(cat <<...): bash 3.2 (macOS) misreads an apostrophe in a here-document inside $(...).
 IFS= read -r -d '' allow_list <<'ALLOW' || true
 # ALLOW-BEGIN
-bmw-file	vm-agent/EdiabasAgent/Ediabas/Api32.cs	the VM agent's C# wrapper for api32.dll, source not a BMW file; plan 11 task 6 removes it
 vin	value:WBASYNTH0TEST1234	the removed fixture scrubber's synthetic VIN, not a car's (dev/test/check-public-tree.test.ts; the publish plan; this list)
 # ALLOW-END
 ALLOW

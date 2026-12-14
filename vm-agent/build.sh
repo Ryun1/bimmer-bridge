@@ -49,8 +49,9 @@ COMMIT="$(git -C "$REPO" rev-parse --short HEAD)" || die "could not read the git
 # Dirty: a tracked file anywhere has uncommitted changes, or an untracked file that .gitignore
 # does not cover sits under a release input (the build compiles every .cs under vm-agent/, so an
 # untracked one would ship in an exe that the commit cannot rebuild). Untracked scratch elsewhere
-# does not count. Keep RELEASE_INPUTS and this check the same as in release.sh.
-RELEASE_INPUTS=(VERSION global.json vm-agent policy mac-mcp vm-setup dev skills)
+# does not count. RELEASE_INPUTS is what the agent is built from: the SDK pin, its own source,
+# and the scripts that install it.
+RELEASE_INPUTS=(global.json vm-agent vm-setup)
 CHANGED="$(git -C "$REPO" status --porcelain --untracked-files=no)" || die "git status failed"
 UNTRACKED="$(git -C "$REPO" status --porcelain --untracked-files=normal -- "${RELEASE_INPUTS[@]}" | sed -n 's/^?? //p')" \
   || die "git status failed"

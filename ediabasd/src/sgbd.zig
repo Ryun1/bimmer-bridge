@@ -1,7 +1,7 @@
 //! Reads an EDIABAS object file (BEST/2 SGBD, a `.prg` or a group `.grp`) without EDIABAS: the
 //! job names, their descriptions, arguments and results, and the tables. Nothing here runs code
 //! from the file or touches the cable; it only reads bytes. A port of
-//! vm-agent/EdiabasAgent.Core/SgbdFile.cs, with its limits, its order of checks and its messages.
+//! engine/Core/SgbdFile.cs, with its limits, its order of checks and its messages.
 //!
 //! Layout (docs/api.md "Describe from the file"): the file starts with `@EDIABAS OBJECT`; the
 //! header is plain, and from 0xA0 on every byte is XOR 0xF7. Three header fields hold offsets:
@@ -613,7 +613,7 @@ const Reader = struct {
     }
 };
 
-// Tests: a port of vm-agent/EdiabasAgent.Tests/SgbdFileTests.cs, and more.
+// Tests: a port of engine/Core.Tests/SgbdFileTests.cs, and more.
 
 const testing = std.testing;
 const SgbdBuilder = @import("testing/sgbd_builder.zig").SgbdBuilder;

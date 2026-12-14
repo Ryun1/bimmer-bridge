@@ -846,7 +846,6 @@ class Startup(unittest.TestCase):
         self.assertNotIn("Replace($newPath, $ConfigPath, $null)", text)
         self.assertNotIn("Add-Member", text)
         merge = text.split("function Merge-ConflictDefaults", 1)[1].split("\n    }\n", 1)[0]
-        self.assertLess(merge.index("'reviewedJobs has '"), merge.index("WriteAllText"))
         self.assertLess(merge.index("'the key '"), merge.index("WriteAllText"))
         self.assertLess(merge.index("'conflictProcesses is not an array'"), merge.index("WriteAllText"))
         self.assertIn("$configMerged = Merge-ConflictDefaults", text)

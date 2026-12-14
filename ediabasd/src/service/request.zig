@@ -1,4 +1,4 @@
-//! Job and jobs request bodies, parsed as vm-agent/EdiabasAgent.Core/RequestParsing.cs parses
+//! Job and jobs request bodies, parsed as engine/Core/RequestParsing.cs parses
 //! them (ParseJob, ParseJobs and the helpers they call), and a job's argument text turned into
 //! the bytes engine/ediabasd-net/NativeEdiabasApi.cs gives the job (Win1252.Encoding.GetBytes).
 //!

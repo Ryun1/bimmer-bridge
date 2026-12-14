@@ -35,6 +35,31 @@ export const REMOVED_PATHS: string[] = [
   "dev/describe-diff-lib.ts",
   "dev/test/describe-diff.test.ts",
   "dev/coverage-vm/",
+  // Task 6: the VM agent's EDIABAS path (api32.dll, the runner, the /ediabas/* handlers, the
+  // telegram check and the gate's state) and its tests.
+  "vm-agent/EdiabasAgent/Ediabas/",
+  "vm-agent/EdiabasAgent/EdiabasEndpoints.cs",
+  "vm-agent/EdiabasAgent.Core/TelegramCheck.cs",
+  "vm-agent/EdiabasAgent.Core/GateLog.cs",
+  "vm-agent/EdiabasAgent.Core/GateState.cs",
+  "vm-agent/EdiabasAgent.Core/EdiabasIni.cs",
+  "vm-agent/EdiabasAgent.Core/IfhTrace.cs",
+  "vm-agent/EdiabasAgent.Core/DllProbeSkip.cs",
+  "vm-agent/EdiabasAgent.Tests/TelegramCheckTests.cs",
+  "vm-agent/EdiabasAgent.Tests/GateLogTests.cs",
+  "vm-agent/EdiabasAgent.Tests/AgentConfigGateTests.cs",
+  "vm-agent/EdiabasAgent.Tests/IfhTraceTests.cs",
+  "vm-agent/EdiabasAgent.Tests/DllProbeSkipTests.cs",
+  "vm-agent/EdiabasAgent.Tests/Fixtures/",
+  // Task 7: the gate's Windows DLL (XGate32.dll), its interface handler, its ini file and its export check.
+  "gate/src/dll.zig",
+  "gate/src/gate.zig",
+  "gate/src/gate_test.zig",
+  "gate/src/ini.zig",
+  "gate/src/ini_cases_test.zig",
+  "gate/tools/check_exports.zig",
+  "gate/XGate.ini.example",
+  "policy/xgate-ini-cases.json",
 ];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
@@ -49,6 +74,25 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
   // Task 5.
   { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
+  // Task 6.
+  ...["/ediabas/", "apiJob", "apiInit", "TelegramCheck", "JobPolicy"].map((word) => ({ word, why: "the VM agent's EDIABAS path (task 6)", under: ["vm-agent/", "vm-setup/"] })),
+  // The agent's AgentConfig.cs and its test name the removed key only to warn about it.
+  {
+    word: "reviewedJobs",
+    why: "the VM agent's EDIABAS path (task 6)",
+    under: ["vm-agent/", "vm-setup/"],
+    allowedIn: ["vm-agent/EdiabasAgent.Core/AgentConfig.cs", "vm-agent/EdiabasAgent.Tests/AgentConfigTests.cs"],
+  },
+  // The reference and the engine name engine/Core now; the deploy server still serves the agent.
+  { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py"] },
+  // Task 7. The two shared case files keep their text (each names the implementations that run it);
+  // vm-agent/README.md tells the owner what the removed DLL leaves in the VM.
+  // "XGate" also finds XGate.ini and XGate.log; XGate32 needs its own entry (see the helper tests).
+  ...["XGate32", "XGate"].map((word) => ({
+    word,
+    why: "the gate's Windows DLL (task 7)",
+    allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "vm-agent/README.md"],
+  })),
   // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
   ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
 ];
@@ -153,6 +197,12 @@ describe("the tombstone's helpers, on synthetic input", () => {
     expect(says("XGate", "XGate.ini")).toBe(true);
     expect(says("vm_health", "xvm_health2")).toBe(false);
     expect(says("vm_health", "call vm_health first")).toBe(true);
+  });
+  it("finds every spelling of the removed DLL with two words: XGate and XGate32", () => {
+    expect(says("XGate", "C:\\EDIABAS\\BIN\\XGate.ini")).toBe(true);
+    expect(says("XGate", "XGate.log.1")).toBe(true);
+    expect(says("XGate", "XGate32.dll")).toBe(false);
+    expect(says("XGate32", "XGate32.dll")).toBe(true);
   });
   it("matches a phrase across a line break or a run of spaces", () => {
     expect(says("VM backend", "the VM\nbackend")).toBe(true);

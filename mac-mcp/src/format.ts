@@ -136,6 +136,10 @@ function latchLine(l: NonNullable<NativeHealth["latch"]>, unlatchCommand: string
   );
 }
 
+/** The engine could not list the cable's holders: a job's own check refuses with [cable_in_use] then too, so a warning as a holder is. */
+const HOLDERS_UNKNOWN_WARNING =
+  "WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. Quit any other program that may hold the cable (if the Windows VM has it, untick it in UTM's USB menu), then run bridge_health again; if this stays, restart Claude.";
+
 /** One warning per other program holding the cable, at most HOLDERS_SHOWN, then how many more. */
 function holderLines(holders: { pid: number; name: string }[]): string[] {
   const lines = holders
@@ -183,6 +187,7 @@ export function formatBridgeHealth(
   if (h.latch) lines.push(latchLine(h.latch, unlatchCommand, h.latchPath));
   if (macMemoryLatch !== null) lines.push(macMemoryLatch);
   lines.push(...holderLines(h.cable.holders ?? []));
+  if (h.cable.holdersFailed === true) lines.push(HOLDERS_UNKNOWN_WARNING);
   const engineV = h.policyVersion ?? null;
   const engineSha = h.policySha256 ? clean(h.policySha256) : null;
   const sha = (x: string | null) => (x ? ` (sha256 ${x.slice(0, 12)})` : "");

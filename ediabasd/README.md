@@ -171,7 +171,7 @@ origin where the .NET engine writes `stdio` or `cli`, so the two can be told apa
 ## The job service
 
 `src/service/` ports what a native `job` or `jobs` request goes through in the .NET engine:
-`vm-agent/EdiabasAgent.Core/EdiabasService.cs` and the files beside it, and
+`engine/Core/EdiabasService.cs` and the files beside it, and
 `engine/ediabasd-net/NativeEdiabasApi.cs` under them (plan 5, tasks 1 to 11). Each file's doc
 comment names what it ports.
 

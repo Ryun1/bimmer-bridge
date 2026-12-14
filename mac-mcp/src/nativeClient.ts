@@ -42,6 +42,8 @@ export const NativeHealthSchema = z.object({
     latency: z.string().nullable().optional(),
     /** The current user's other processes that have the cable open. */
     holders: z.array(z.object({ pid: z.number().int(), name: z.string() })).optional(),
+    /** True when the engine's holder lookup failed (holders is then empty and says nothing); absent from an engine before it, and when the lookup answered. */
+    holdersFailed: z.boolean().optional(),
   }),
   policyVersion: z.number().int().nullable().optional(),
   policySha256: z.string().nullable().optional(),
