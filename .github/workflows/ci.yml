@@ -50,7 +50,7 @@ jobs:
         run: dev/check-no-bmw-files.sh
       - name: Nothing private in the tree (BMW files, VINs, owner paths, car recordings, local config)
         run: dev/check-public-tree.sh
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
           cache-key: mcp
@@ -81,7 +81,7 @@ jobs:
 
   zig-linux:
     # The Zig suites on Linux x86_64, through dev/linux-suite.sh as at the desk (there aarch64), so
-    # the Zig version and its SHA-256 are pinned in that script alone. It runs them in a Debian
+    # the Zig version and its SHA-256 are dev/zig-pin.json's, as for the release. It runs them in a Debian
     # container on a case-sensitive folder, where the ediabasd tests that skip on macOS run, as
     # uid 1000 (root would read the latch test's mode-0 file), and fails if an ediabasd test is
     # skipped. Each suite's result line (its Build Summary) is then held to its Linux pin.
@@ -169,7 +169,7 @@ jobs:
         with:
           # upstream's test SGBDs, which -Drequire_test_ecu=true and the engine tests read
           submodules: true
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
           cache-key: ${{ matrix.key }}
@@ -268,15 +268,15 @@ jobs:
             runner: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
-          cache-key: release
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: mac-mcp/package-lock.json
+      # As .github/workflows/release.yml gets it: from ziglang.org, its SHA-256 checked against
+      # dev/zig-pin.json before it is unpacked.
+      - name: Zig, pinned (dev/zig-pin.json), its SHA-256 checked
+        run: dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       # The runners have .NET installed, in folders (/usr/bin on Linux) that hold the rest of the
       # system too, so it is shadowed, not removed: a dotnet first on PATH that says it was called
       # and fails, for the steps after it. (The health check runs ediabasd with a bare

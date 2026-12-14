@@ -45,9 +45,12 @@ case "$base" in bimmer-bridge-*.tar.gz) ;; *) version="" ;; esac
 printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
   || die "$source_archive is not named bimmer-bridge-x.y.z.tar.gz (dev/make-source-archive.sh names it so)"
 
-# Homebrew's zig moves on; a newer one must not silently build a different engine.
+# Homebrew's zig moves on; a newer one must not silently build a different engine. The version is
+# dev/zig-pin.json's (dev/fetch-zig.sh fetches that Zig and checks its SHA-256).
+zig_wanted="$(sed -n 's/^  "version": "\([^"]*\)",$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/zig-pin.json")"
+[ -n "$zig_wanted" ] || die "no version in dev/zig-pin.json"
 zig_found="$(zig version 2>/dev/null || echo "not found")"
-[ "$zig_found" = "0.16.0" ] || die "zig is $zig_found; the release needs 0.16.0"
+[ "$zig_found" = "$zig_wanted" ] || die "zig is $zig_found; the release needs $zig_wanted"
 for tool in node npm tar zip; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
 done

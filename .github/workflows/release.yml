@@ -6,9 +6,11 @@
 # Every file uploaded is made by a script under dev/ that CI runs on every change before it is
 # merged (dev/make-source-archive.sh, dev/make-tarball.sh, dev/write-sha256sums.sh, and
 # dev/check-release-tag.sh's tests). The lines only a tag runs are the tag check's call, the
-# artifact upload and download between jobs, and `gh release create --draft`.
+# artifact upload and download between jobs, the aarch64 leg, and `gh release create --draft`.
 #
 # The ubuntu-24.04-arm runner builds the aarch64 tarball; no change runs on it before a tag does.
+# Only first-party actions/* steps are used (dev/test/packaging.test.ts holds it): Zig comes from
+# dev/fetch-zig.sh, which checks the tarball's pinned SHA-256.
 name: Release
 
 on:
@@ -73,13 +75,13 @@ jobs:
           persist-credentials: false
       - name: The tag is v + VERSION
         run: dev/check-release-tag.sh "$GITHUB_REF"
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
-          use-cache: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      # No third-party action in this workflow: Zig comes from ziglang.org, its SHA-256 checked
+      # against dev/zig-pin.json before it is unpacked.
+      - name: Zig, pinned (dev/zig-pin.json), its SHA-256 checked
+        run: dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
           name: source

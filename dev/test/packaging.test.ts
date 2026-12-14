@@ -247,14 +247,14 @@ describe("Formula/bimmer-bridge.rb", () => {
       ["aarch64-linux", "aarch64-macos", "x86_64-linux", "x86_64-macos"].map((p) => `https://ziglang.org/download/0.16.0/zig-${p}-0.16.0.tar.xz`),
     );
   });
-  it("pins the same Linux Zig tarballs as dev/linux-suite.sh", () => {
-    const suite = read("dev/linux-suite.sh");
-    for (const arch of ["x86_64", "aarch64"]) {
-      const inSuite = new RegExp(`zig_arch="${arch}"; zig_sha256="([0-9a-f]{64})"`).exec(suite)?.[1];
-      const inFormula = new RegExp(`zig-${arch}-linux-0\\.16\\.0\\.tar\\.xz"\\n\\s+sha256 "([0-9a-f]{64})"`).exec(formula)?.[1];
-      expect(inSuite, arch).toBeDefined();
-      expect(inFormula, arch).toBe(inSuite);
-    }
+  it("holds exactly the Zig tarballs and SHA-256 values of dev/zig-pin.json, the one place they are pinned", () => {
+    const pin = JSON.parse(read("dev/zig-pin.json")) as { version: string; tarballs: Record<string, { url: string; sha256: string }> };
+    expect(pin.version).toBe("0.16.0");
+    const inFormula = [...formula.matchAll(/url "(https:\/\/ziglang\.org\/[^"]+)"\n\s+sha256 "([0-9a-f]{64})"/g)].map((m) => `${m[1]} ${m[2]}`).sort();
+    expect(inFormula).toEqual(Object.values(pin.tarballs).map((t) => `${t.url} ${t.sha256}`).sort());
+    // dev/linux-suite.sh reads the pin rather than holding a copy.
+    expect(read("dev/linux-suite.sh")).not.toMatch(/[0-9a-f]{64}/);
+    expect(read("dev/linux-suite.sh")).toContain("dev/zig-pin.json");
   });
   it("stages with the prefix written in and Homebrew's node by its path", () => {
     expect(formula).toMatch(/"dev\/stage-install\.sh", "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);
@@ -300,12 +300,12 @@ describe(".github/workflows/release.yml", () => {
     expect(yml).not.toMatch(/gh release (edit|upload|delete)|--draft=false|--latest|--clobber/);
     expect([...yml.matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1])).toEqual(["GITHUB_TOKEN"]);
   });
-  it("builds the aarch64 tarball on ubuntu-24.04-arm and pins actions by major version, as ci.yml does", () => {
+  it("builds the aarch64 tarball on ubuntu-24.04-arm, and gets its Zig from dev/fetch-zig.sh", () => {
     expect(yml).toContain("ubuntu-24.04-arm");
-    for (const m of yml.matchAll(/uses: (\S+)/g)) expect(m[1]).toMatch(/^[\w.-]+\/[\w.-]+@v\d+$/);
+    expect(yml).toContain('dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"');
   });
   it("makes every file it uploads with a script a pull request runs", () => {
-    for (const s of ["dev/make-source-archive.sh", "dev/make-tarball.sh", "dev/write-sha256sums.sh"]) {
+    for (const s of ["dev/make-source-archive.sh", "dev/make-tarball.sh", "dev/write-sha256sums.sh", "dev/fetch-zig.sh"]) {
       expect(yml, s).toContain(s);
       expect(read(".github/workflows/ci.yml"), s).toContain(s);
     }
@@ -332,5 +332,71 @@ describe("NOTICE.md", () => {
     const pinned = run("git", ["ls-tree", "HEAD", "third_party/ediabaslib"], { cwd: root }).stdout.split(/\s+/)[2];
     expect(pinned).toMatch(/^[0-9a-f]{40}$/);
     expect(notice).toContain(pinned);
+  });
+});
+
+describe("the actions every workflow uses", () => {
+  const workflows = run("git", ["ls-files", ".github/workflows/"], { cwd: root }).stdout.split("\n").filter((f) => /\.ya?ml$/.test(f));
+  const uses = (file: string) => [...read(file).matchAll(/^\s*(?:- )?uses: (\S+)/gm)].map((m) => m[1] ?? "");
+  it("reads the workflows", () => {
+    expect(workflows).toContain(".github/workflows/ci.yml");
+    expect(workflows).toContain(".github/workflows/release.yml");
+  });
+  it("pins every action outside actions/* to a full commit SHA, never a tag", () => {
+    for (const file of workflows)
+      for (const u of uses(file).filter((u) => !u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
+  });
+  it("pins the first-party actions/* by major version, as before", () => {
+    for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+@v\d+$/);
+  });
+  it("release.yml uses no action outside actions/* at all", () => {
+    const all = uses(".github/workflows/release.yml");
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.filter((u) => !u.startsWith("actions/"))).toEqual([]);
+  });
+});
+
+describe("dev/fetch-zig.sh, on a local stand-in tarball (file://)", () => {
+  const script = join(root, "dev/fetch-zig.sh");
+  const platform = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "macos" : "linux"}`;
+  /** A tarball holding zig-<platform>-9.9.9/zig, which reports `reports`; and a pin naming it with `sha`. */
+  function standIn(o: { reports?: string; sha?: string } = {}) {
+    const src = join(tmp, "src");
+    const stem = `zig-${platform}-9.9.9`;
+    mkdirSync(join(src, stem), { recursive: true });
+    writeFileSync(join(src, stem, "zig"), `#!/bin/sh\n[ "$1" = version ] && echo ${o.reports ?? "9.9.9"}\n`);
+    chmodSync(join(src, stem, "zig"), 0o755);
+    const tarball = join(tmp, `${stem}.tar.xz`);
+    const t = run("tar", ["-cJf", tarball, "-C", src, stem]);
+    expect(t.status, t.out).toBe(0);
+    const tarballs = { [platform]: { url: `file://${tarball}`, sha256: o.sha ?? sha256(readFileSync(tarball)) } };
+    writeFileSync(join(tmp, "pin.json"), JSON.stringify({ version: "9.9.9", tarballs }));
+    return { PATH: process.env.PATH ?? "/usr/bin:/bin", ZIG_PIN_JSON: join(tmp, "pin.json") };
+  }
+  it("unpacks the pinned tarball after its SHA-256 checks, and prints the folder of zig", () => {
+    const r = run("bash", [script, join(tmp, "zig")], { env: standIn() });
+    expect(r.status, r.out).toBe(0);
+    const dir = join(tmp, "zig", `zig-${platform}-9.9.9`);
+    expect(r.stdout).toBe(`${dir}\n`);
+    expect(existsSync(join(dir, "zig"))).toBe(true);
+    expect(existsSync(join(tmp, "zig", `zig-${platform}-9.9.9.tar.xz`))).toBe(false);
+  });
+  it("fails on a SHA-256 that is not the pin's, unpacking nothing", () => {
+    const r = run("bash", [script, join(tmp, "zig")], { env: standIn({ sha: "0".repeat(64) }) });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("nothing was unpacked");
+    expect(existsSync(join(tmp, "zig", `zig-${platform}-9.9.9`))).toBe(false);
+    expect(r.stdout).toBe("");
+  });
+  it("fails when the zig it unpacked reports another version", () => {
+    const r = run("bash", [script, join(tmp, "zig")], { env: standIn({ reports: "9.9.8" }) });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("reports 9.9.8, not 9.9.9");
+  });
+  it("fails on a pin with nothing for this platform, and is a usage error without a folder", () => {
+    writeFileSync(join(tmp, "pin.json"), JSON.stringify({ version: "9.9.9", tarballs: {} }));
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", ZIG_PIN_JSON: join(tmp, "pin.json") };
+    expect(run("bash", [script, join(tmp, "zig")], { env }).status).toBe(1);
+    expect(run("bash", [script], { env }).status).toBe(2);
   });
 });

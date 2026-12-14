@@ -404,7 +404,13 @@ A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`, and only a
 does. It reads the repository only, but in its last job, and makes a **draft** release; it never
 publishes one, and if a release of that tag already exists (a draft included) its last job fails
 and changes nothing. Every job first runs `dev/check-release-tag.sh "$GITHUB_REF"`, which fails
-unless the ref is `refs/tags/v` + `VERSION`. The jobs:
+unless the ref is `refs/tags/v` + `VERSION`. It uses no action outside GitHub's own `actions/*`:
+Zig comes from `dev/fetch-zig.sh DIR`, which downloads the tarball `dev/zig-pin.json` names for
+the runner's platform from ziglang.org and checks its SHA-256 before unpacking it (a mismatch
+fails the job before anything is built). `dev/zig-pin.json` is the one place Zig 0.16.0's URLs
+and SHA-256 values are pinned: `dev/linux-suite.sh` and `dev/make-tarball.sh` read it, and a dev
+test holds the formula's resources to it. Elsewhere in CI, `mlugg/setup-zig` is pinned to a full
+commit SHA (the test refuses a tag for any action outside `actions/*`). The jobs:
 1. the source archive (`dev/make-source-archive.sh`) and the `.skill` files;
 2. on `ubuntu-latest` and `ubuntu-24.04-arm`, from that very archive, the tarballs
    `bimmer-bridge-VERSION-linux-x86_64.tar.gz` and `…-linux-aarch64.tar.gz` with
@@ -420,7 +426,7 @@ unless the ref is `refs/tags/v` + `VERSION`. The jobs:
    and `SHA256SUMS`. Only this job has `contents: write`, through the workflow's own
    `GITHUB_TOKEN`.
 
-CI's "Release build" jobs run `dev/make-source-archive.sh`, `dev/make-tarball.sh` (on Linux
+CI's "Release build" jobs run `dev/fetch-zig.sh`, `dev/make-source-archive.sh`, `dev/make-tarball.sh` (on Linux
 x86_64, and on macOS, whose tarball is not released) and `dev/write-sha256sums.sh` on every push,
 so the lines of the release workflow that only a tag runs are the tag check's call, the artifacts
 moved between its jobs and `gh release create`. The aarch64 tarball is built on a tag only: no CI
@@ -431,8 +437,8 @@ path and runs the `node` on `PATH`.
 (`brew tap Ryun1/bimmer-bridge https://github.com/Ryun1/bimmer-bridge`). It builds from the release's
 source archive, never GitHub's own tag tarball (whose bytes are not the archive's), with
 `license "GPL-3.0-only"`, `depends_on "node"` and Zig 0.16.0 as a resource for each platform, its
-tarball URL and SHA-256 from <https://ziglang.org/download/index.json>, not Homebrew's `zig`, which
-moves on. Its `install` checks that Zig is 0.16.0, builds `kline/` and `ediabasd/` with
+tarball URL and SHA-256 those of `dev/zig-pin.json` (from <https://ziglang.org/download/index.json>),
+not Homebrew's `zig`, which moves on. Its `install` checks that Zig is 0.16.0, builds `kline/` and `ediabasd/` with
 `zig build -Doptimize=ReleaseSafe` (tests first; the archive has no submodule, so the tests that
 read upstream's test SGBDs skip), runs `npm ci` and `npm run build` in `mac-mcp/` and
 `skills/install.sh --no-link`, then `dev/stage-install.sh --prefix #{prefix} --absolute --node

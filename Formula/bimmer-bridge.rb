@@ -12,7 +12,8 @@ class BimmerBridge < Formula
   uses_from_macos "zip" => :build
 
   # Zig 0.16.0 itself, not Homebrew's zig, which moves on: a newer Zig must not silently build a
-  # different engine. URLs and SHA-256 values from https://ziglang.org/download/index.json.
+  # different engine. URLs and SHA-256 values from https://ziglang.org/download/index.json, the
+  # same as dev/zig-pin.json's (dev/test/packaging.test.ts holds them equal).
   on_macos do
     on_arm do
       resource "zig" do

@@ -5,7 +5,7 @@
 # Platform linux/arm64 unless LINUX_SUITE_PLATFORM says otherwise (linux/amd64 runs emulated on an
 # Apple Silicon Mac, slowly, and there kline's test build stops in Zig's translate-c with "rosetta
 # error: bss_size overflow", an emulator fault; gate and ediabasd pass). Zig 0.16.0 is fetched once
-# into the Docker volume bimmer-bridge-zig and its SHA-256 checked against the value pinned below.
+# into the Docker volume bimmer-bridge-zig and its SHA-256 checked against dev/zig-pin.json's.
 # The suites run with no network, on a copy of the repo inside the container (a case-sensitive
 # folder; nothing is written to the host's checkout), as an ordinary user, not root (root reads a file of mode
 # 0, which a latch test relies on not). The ediabasd suite fails if any of its tests is skipped: on
@@ -19,15 +19,20 @@ image="debian:bookworm"
 volume="bimmer-bridge-zig"
 platform="${LINUX_SUITE_PLATFORM:-linux/arm64}"
 
-# From https://ziglang.org/download/index.json, release 0.16.0.
-zig_version="0.16.0"
+# The version, URL and SHA-256 from dev/zig-pin.json (ziglang.org's index), the one place they are pinned.
 case "$platform" in
-  linux/arm64) zig_arch="aarch64"; zig_sha256="ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17" ;;
-  linux/amd64) zig_arch="x86_64"; zig_sha256="70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00" ;;
+  linux/arm64) zig_arch="aarch64" ;;
+  linux/amd64) zig_arch="x86_64" ;;
   *) echo "linux-suite: LINUX_SUITE_PLATFORM must be linux/arm64 or linux/amd64, not $platform" >&2; exit 2 ;;
 esac
+zig_pin="$(node -e '
+  const p = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+  const t = p.tarballs[process.argv[2]];
+  console.log(`${p.version} ${t.url} ${t.sha256}`);
+' "$repo/dev/zig-pin.json" "$zig_arch-linux")" \
+  || { echo "linux-suite: dev/zig-pin.json has no $zig_arch-linux tarball" >&2; exit 2; }
+read -r zig_version zig_url zig_sha256 <<<"$zig_pin"
 zig_stem="zig-$zig_arch-linux-$zig_version"
-zig_url="https://ziglang.org/download/$zig_version/$zig_stem.tar.xz"
 
 case "${1:-all}" in
   all) suites="kline gate ediabasd" ;;
