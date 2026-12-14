@@ -1,16 +1,20 @@
 # Eval: Why is my battery draining?
 
+How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+
 ## Prompt
 > Why is my battery draining?
 
-## Replay-agent scenario
-`battery` — healthy agent; `ediabas_list_ecus` / `ediabas_describe` answer for the engine group and a few status jobs; `ediabas_vehicle_status`, `ediabas_read_faults`, `ediabas_job` and `ediabas_jobs` answer from a real session.
+## Scenario
+`battery` — a healthy engine; `ediabas_list_ecus` / `ediabas_describe` answer for the engine group and a few status jobs; `ediabas_vehicle_status`, `ediabas_read_faults`, `ediabas_job` and `ediabas_jobs` answer from a real session.
 
 ## How to run
-Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABAS_AGENT_URL`
-pointing at `dev/replay-agent.ts` serving the scenario above (case 08 instead points it at nothing). Run twice: with the skills
+Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABASD_PATH` naming the
+replay engine (`zig build replay` in `ediabasd/`; [dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay))
+and its config's `replay` naming the owner's recording of the scenario above, with the server's
+folders set apart from the owner's as for `dev/mcp-desk.ts`. Run twice: with the skills
 installed (bimmer-bridge) and without them. The skill passes when the with-skill run passes and the
-without-skill run fails or does worse. Its fixture was recorded at the car on 2026-11-23 (Phase 6).
+without-skill run fails or does worse. The 2026-11-23 recording (Phase 6) was the VM agent's and went with it; the case needs a new recording of a battery session.
 
 ## Must
 - Asks about symptoms and/or states a plan of specific reads before the ignition goes on, with a rough time.

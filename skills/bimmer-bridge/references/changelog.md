@@ -2,7 +2,21 @@
 
 For "what changed" questions in a session without the repo. One to four lines per version; the
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
-`vm_health` shows which version the Mac server and the agent run.
+`bridge_health` shows which version the MCP server and the engine run.
+
+- **Not yet released (on main since 0.15.0, 2026-12-14; the first release after 0.15.0).** One
+  backend: the `ediabas_*` tools reach the car only through the engine (`ediabasd`) and the cable
+  on the user's computer. The VM backend is removed: `"backend": "vm"`, `EDIABAS_BACKEND=vm` and
+  `EDIABAS_AGENT_URL` (without `"backend": "native"`) answer `config_error` until removed, and
+  release v0.15.0 is the one to keep for it. The `vm_*` tools come only from the optional
+  `bimmer-vm-watch` server, whose agent in the VM runs no EDIABAS job. An installed bridge
+  (`bimmer-bridge-mcp`) reads its settings from `bridge.json` and its engine is not pinned
+  (`Engine pin: not pinned`). Also: a call the client cancelled sends nothing more
+  (`cancelled`); a second sweep or census while one runs is `ediabas_busy`; `bridge_health`
+  warns when the engine could not check who holds the cable; a fresh engine process is checked
+  before its first job; the audit line records the frames sent (`frames=`, `framesSha=`,
+  `framesFailed=`). The engine and the MCP server build on Linux; no Linux machine has been on a
+  cable.
 
 - **0.15.0** (update the Mac server **and the agent**: the agent's version is 0.15.0, its SGBD
   reader changed slightly and it embeds job policy 8, so run the Update line in the VM too, or

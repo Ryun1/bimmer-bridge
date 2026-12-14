@@ -41,11 +41,10 @@ car, and the person at the car needs to be the one deciding.
 
 When the user wants help with a screen ("what do I press", "what does this show"). It uses only
 `vm_list_windows` and `vm_screenshot`, which work while INPA is open; only the bridge's
-`ediabas_*` calls are refused while a BMW tool holds the cable.
+`ediabas_*` calls cannot reach the car while the cable is passed to the VM for a BMW tool.
 
-The `vm_*` tools come from the `bimmer-bridge` server when it runs on the VM backend, and from
-the `bimmer-vm-watch` server when the bridge runs natively on the Mac: same names, same
-arguments. If neither offers them, watching mode is not available: say so, and that the user can
+The `vm_*` tools come from the `bimmer-vm-watch` server, a second MCP server beside the bridge
+that only watches the VM. If the session does not offer them, watching mode is not available: say so, and that the user can
 add it by installing `vm-watch/` from the bridge's repo (its README says how). Then help from
 what the user describes, and do not use computer use or screen control instead.
 

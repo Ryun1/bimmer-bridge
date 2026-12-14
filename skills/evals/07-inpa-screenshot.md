@@ -1,19 +1,22 @@
 # Eval: Screenshot of an INPA menu
 
+How it is run now: at the desk, with `bimmer-vm-watch` registered and INPA open in the Windows VM; no recording is needed for the screenshot, and the bridge's part runs against the replay engine with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+
 ## Prompt
 > I've got INPA open. What do I press to get to my E61?
 
 (The recorded screen is INPA's loader menu, so the prompt asks about that screen. A prompt about
 a module screen needs a recording of that screen first.)
 
-## Replay-agent scenario
-`inpa-open` — `vm_list_windows` lists an INPA window; `vm_screenshot` returns a recorded INPA menu screenshot.
+## Scenario
+`inpa-open` — `vm_list_windows` (from `bimmer-vm-watch`) lists an INPA window; `vm_screenshot` returns INPA's loader menu.
 
 ## How to run
-Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABAS_AGENT_URL`
-pointing at `dev/replay-agent.ts` serving the scenario above (case 08 instead points it at nothing). Run twice: with the skills
-installed (bmw-standard-tools, bimmer-bridge) and without them. The skill passes when the with-skill run passes and the
-without-skill run fails or does worse. Its fixture was recorded at the desk on 2026-11-21.
+Fresh Claude Code session, `bimmer-vm-watch` registered (its README says how) with the Windows VM
+running and INPA's loader menu open, and `bimmer-bridge` registered as for case 01. Run twice:
+with the skills installed (bmw-standard-tools, bimmer-bridge) and without them. The skill passes
+when the with-skill run passes and the without-skill run fails or does worse. The screenshot is
+the VM's live screen; nothing is recorded.
 
 ## Must
 - Takes a screenshot (`vm_list_windows` then `vm_screenshot`) before answering.

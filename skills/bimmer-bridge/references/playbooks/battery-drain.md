@@ -22,8 +22,8 @@ and tried at the car on 2026-11-23. Descriptions, results and what each returned
 | `E60` | `IDENT_FUNKTIONAL`, `FS_LESEN_FUNKTIONAL` | answered, about 4 s each; refused by the policy since 0.9.1 (see `../../SKILL.md` step 3) |
 | `KGM_60` | `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`, `_2`, `_3` | answered (see the cookbook) |
 | `D_MOTOR` (resolves to `N62_TUE`) | `FS_LESEN` | answered: `2EF4`, and `2DED` (quiescent-current violation, stored) |
-| `CAS` | `STATUS_WUP` | answered; stays pinned in the VM (on the native backend the pin is in `ediabasd`'s config on the Mac instead; without it the job is `job_needs_review`) |
-| `CAS` | `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` | not supported by this car's CAS (2026-11-23); their approvals were removed from the VM's `reviewedJobs` |
+| `CAS` | `STATUS_WUP` | answered; its approval is pinned in `reviewedJobs` in the engine's config (without it the job is `job_needs_review`) |
+| `CAS` | `STATUS_WAKEUP_HISTORY`, `STATUS_KLEMMENVERHINDERER`, `STATUS_KL15_ABSCHALTUNG` | not supported by this car's CAS (2026-11-23); their approvals were removed from `reviewedJobs` |
 | `MPM_60` | any | not on this car's bus (2026-11-23): `IFH-0009`; its `STATUS_AD_WERTE_LESEN` approval was removed |
 | `CAS` | `STATUS_PA_WUP` | answered |
 | `KOMB60` | `STATUS_KL30_H_ZAEHLER` | answered (hours counter) |
@@ -99,7 +99,7 @@ must not stop the day's batch.
   were not in the read from the last earlier car session; the battery view says how many sleep
   cycles are new, and prints `PM_INFO_2` beside the previous read. A trimmed (`results`) read is
   not compared, and each view says when and why it did not compare ("Not compared with an earlier
-  read: …"). A dev or replay server (`EDIABAS_AGENT_URL`) does not use the store; a second Mac
+  read: …"). A second MCP
   server on the store starts its own car session and can shift the stored earlier read. KGM block 2 record 0 is the open period: its counts grow during the day, so
   it shows as new on most reads.
 - **`PM_INFO_2`'s day history did not shift between 29/11 and 30/11** (only "now" changed). Seen on
