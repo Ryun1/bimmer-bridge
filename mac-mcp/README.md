@@ -21,7 +21,7 @@ marked idempotent. The contract, with every argument and error code, is
 | `ediabas_list_ecus`, `ediabas_describe` | SGBD (`prg`) and group (`grp`) names; an SGBD's jobs with whether each is runnable, or one job's description, hash, arguments, results and what it sends |
 | `ediabas_vehicle_status` | ignition, battery and cable voltage readings, and voltages from `voltageSources` in the settings when configured |
 | `ediabas_job`, `ediabas_jobs` | one allowed job, or 1–20 in one request, result sets as text (or the engine's JSON with `raw: true`); `timeoutSeconds` 1–60 |
-| `ediabas_read_faults`, `ediabas_watch`, `ediabas_sweep`, `ediabas_census` | fault memory of 1–20 ECUs; one status job watched for changes; `FS_LESEN` or `IDENT` of every expected module, a few at a time |
+| `ediabas_read_faults`, `ediabas_watch`, `ediabas_sweep`, `ediabas_census` | fault memory of 1–20 ECUs; one status job watched for changes; `FS_LESEN` or `IDENT` of every expected module, one module at a time, over several calls |
 | `ediabas_fault_text`, `ediabas_find_jobs`, `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_module_check`, `ediabas_trend` | read SGBD files or the stored sessions only; nothing is sent to the car |
 
 **Job policy.** `src/policy.ts` loads `policy/policy.json` from the repo root (two levels above

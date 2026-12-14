@@ -64,8 +64,8 @@ run without `--bench`.
 ## Linux permissions
 
 This rule is written from documentation and has never been tried on a machine: no Linux machine
-has ever been on a cable. (The suites pass on Linux x86_64 in CI and in a container; aarch64 has
-only been built in a container.) Install a udev rule so the logged-in user can open the cable
+has ever been on a cable. (The suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker
+container at the desk, `dev/linux-suite.sh`; the aarch64 tarball leg has never run.) Install a udev rule so the logged-in user can open the cable
 without root, then replug it:
 
 ```

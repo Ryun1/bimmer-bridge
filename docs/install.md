@@ -2,7 +2,7 @@
 
 Setting the bridge up, keeping it up to date, removing it, and what to do when something goes
 wrong. The bridge is one chain of programs on one machine: Claude starts the MCP server
-(`bimmer-bridge-mcp`, or `mac-mcp/dist/index.js` in a source checkout), the server starts the
+(`bimmer-bridge-mcp`), the server starts the
 engine (`ediabasd`), and the engine drives the K+DCAN cable through its cable layer (libkline).
 How the pieces fit: [architecture.md](architecture.md). What it refuses and why:
 [safety.md](safety.md).
@@ -13,13 +13,15 @@ How the pieces fit: [architecture.md](architecture.md). What it refuses and why:
   supported (no ENET, ICOM or Bluetooth adapter).
 - **Your own EDIABAS `Ecu` folder**: the SGBD files (`.prg`, `.grp`) for your car, from your own
   copy of BMW Standard Tools. This project holds no BMW file and cannot give you one.
-- **Node.js 20 or later** for the MCP server (`brew install node` on a Mac). Building from source
-  and the dev tools want Node 24 or later.
+- **Node.js** for the MCP server (`brew install node` on a Mac). Two facts: the server's
+  `package.json` asks for Node 20 or later (`"engines": { "node": ">=20" }`), and CI builds and
+  tests it on Node 24, as the dev tools need (they run TypeScript directly).
 - **A Mac** (tested on Apple Silicon, at the car), or Linux (below: it has never been on a cable).
 - Claude Code or the Claude desktop app.
 
-**On Linux.** The suites pass on Linux x86_64 in CI and in a container; aarch64 has only been
-built in a container, and its tarball leg has never run (it runs only on a tag). No Linux machine
+**On Linux.** The suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker
+container at the desk (`dev/linux-suite.sh`, [m3-results](native/m3-results.md)); the aarch64
+tarball leg has never run (it runs only on a tag). No Linux machine
 has ever been on a cable. The cable needs a udev rule so that your user can open it without root:
 the rule is in [kline/README.md](../kline/README.md#linux-permissions) (it tags the cable
 `uaccess`; where that does not reach your session, membership of the group that owns serial
@@ -29,8 +31,11 @@ answers `cable_permission`.
 
 ## Install
 
-Three ways, in this order of ease. Each ends with the same three programs: the launcher (or, from
-source, the server itself), `ediabasd` and `kline`.
+Three ways, in this order of ease. Each ends with the same layout under a folder, `<prefix>`:
+`bin/` holds the launcher `bimmer-bridge-mcp`, the engine `ediabasd` and the cable test `kline`,
+and `share/bimmer-bridge/` holds `config.local.example.json` and the two `.skill` files. Below,
+`<prefix>` is `$(brew --prefix)/opt/bimmer-bridge` for Homebrew, the unpacked folder for a
+tarball, and the folder you staged into from source.
 
 ### With Homebrew
 
@@ -77,13 +82,15 @@ that a download is intact, not who made it.
 
 ### From source
 
-This is the way to install today. You need git, Node 24 or later and Zig 0.16.0 exactly
+This is the way to install today. You need git, Node 24 (as CI uses) and Zig 0.16.0 exactly
 (`zig version`; a newer Homebrew `zig` is refused by the scripts below, and
 [ziglang.org](https://ziglang.org/download/) keeps 0.16.0).
 
 ```sh
 git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
 dev/update-mac.sh --no-pull
+skills/install.sh --no-link
+dev/stage-install.sh --prefix <prefix> --node "$(command -v node)"
 ```
 
 `dev/update-mac.sh` builds the cable layer (`kline/`), then the engine (`ediabasd/`), each with
@@ -91,12 +98,24 @@ dev/update-mac.sh --no-pull
 (`Built: <repo>/ediabasd/zig-out/bin/ediabasd`). It then pins the engine it built
 ([the engine pin](#the-engine-pin)): `Pinned: <path> (sha256 <first 12 digits>)`. Last it installs,
 typechecks, tests and builds the MCP server (`Built: <repo>/mac-mcp/dist/index.js`) and prints the
-engine's and the server's versions, which must be the same. It never edits a config. The tests
+engine's and the server's versions, which must be the same. On a first install the engine's
+config does not exist yet ([next section](#the-engines-config)), so the engine's version reads
+`unknown (health: …)` until it does; that is expected. It never edits a config. The tests
 that need the git submodule `third_party/ediabaslib` skip without it; nothing else needs it.
 
-A checkout's server reads its settings from `config.local.json` at the repo root (git-ignored)
-and starts `ediabasd/zig-out/bin/ediabasd`. The server must stay at `mac-mcp/dist/index.js`
-inside the checkout: it loads `policy/policy.json` from two folders up.
+`skills/install.sh --no-link` builds the two `.skill` files into `skills/dist/`. Last,
+`dev/stage-install.sh` copies what was built into `<prefix>`, the same layout as a tarball: give
+it an absolute folder that does not exist yet, or an empty one (for example
+`"$HOME/.local/opt/bimmer-bridge"`). It builds nothing and prints `Staged <version> in <prefix>`.
+`--node` writes into the launcher the absolute path of the `node` it runs, since Claude starts the
+launcher with a short `PATH`; `command -v node` prints the one on your `PATH`. Pick a `node` that
+stays where it is: one inside an nvm version folder breaks when that version is removed, so give
+another node's absolute path in that case. From here on a source install is used as a tarball
+is: the launcher `<prefix>/bin/bimmer-bridge-mcp`, settings in `bridge.json`, and its engine is
+a copy, so `bridge_health` says `Engine pin: not pinned` ([the engine pin](#the-engine-pin)).
+
+To run the checkout's own server without staging (when working on the bridge), see
+[development.md](development.md#the-native-backend).
 
 ## The engine's config
 
@@ -122,10 +141,9 @@ It is strict JSON: a comment or a trailing comma stops the engine, with a messag
 | `reviewedJobs` | jobs the owner approved one by one ([safety.md](safety.md#approving-one-job)); none by default |
 | `traceDir`, `recordDir` | optional folders for EDIABAS-style job traces and for recordings of every byte on the cable. Both hold the VIN; `bridge_logs_read` reads them |
 
-Check it without the cable in the car: `ediabasd health`
-(`$(brew --prefix)/opt/bimmer-bridge/bin/ediabasd health`, `<folder>/bin/ediabasd health` from a
-tarball, `ediabasd/zig-out/bin/ediabasd health` in a
-checkout; `--config PATH` for another file). It prints one JSON object: `ecuPath` your folder,
+Check it without the cable in the car: `<prefix>/bin/ediabasd health` (with Homebrew also plain
+`ediabasd health`; in a checkout `ediabasd/zig-out/bin/ediabasd health`; `--config PATH` for
+another file). It prints one JSON object: `ecuPath` your folder,
 `stateDirFrom` `config`, `gate.matches` true. A config error is printed instead, with exit code 78.
 
 ## The cable
@@ -136,43 +154,43 @@ engine speaks BMW-FAST and KWP2000\* on the K-line, and D-CAN (concept `0x0110`)
 
 **`kline probe`, at a desk, never in the car.** `probe` toggles DTR and holds a 25 ms break on
 the K-line, which is how a wake-up starts, so run it only with the cable unplugged from the car.
-`kline list` prints the cables it sees; `kline probe <device>` opens one and prints one `ok` or
+`<prefix>/bin/kline list` (with Homebrew also plain `kline list`; in a checkout
+`kline/zig-out/bin/kline list`) prints the cables it sees and sends nothing;
+`<prefix>/bin/kline probe <device>` opens one and prints one `ok` or
 `FAIL` line per check (identity `0403:6001`, the lock, three line settings, latency, DTR, DSR and
 the break) and exits 0 only when identity, lock and the line settings pass
 ([kline/README.md](../kline/README.md#kline-probe-device)). On a Mac a cable passed through to a
-UTM virtual machine is not on the Mac: untick it in UTM's USB menu first.
+UTM virtual machine is not on the Mac. Before you take it back from the VM, make sure nothing in
+the VM is flashing or coding with it (WinKFP, NCS Expert, any progress bar): if something is, or
+you are not sure, leave the cable and the VM alone until it has finished, since interrupting a
+flash can leave a module unusable. Then untick the cable in UTM's USB menu. What `probe` drives on
+the line: [safety.md](safety.md#what-is-outside-these-layers).
 
 ## Register the MCP server
 
-The command Claude runs is the launcher of an install, or `node` on the server of a checkout:
-
-| Install | Command |
-|---|---|
-| Homebrew | `$(brew --prefix)/opt/bimmer-bridge/bin/bimmer-bridge-mcp` |
-| Tarball | `<folder>/bin/bimmer-bridge-mcp` |
-| Source | `/opt/homebrew/bin/node <repo>/mac-mcp/dist/index.js` (a stable Node path, not one inside an nvm folder, so a Node upgrade does not break it) |
+The command Claude runs is the launcher, `<prefix>/bin/bimmer-bridge-mcp`, the same for all three
+ways (an absolute path; with Homebrew, `"$(brew --prefix)/opt/bimmer-bridge/bin/bimmer-bridge-mcp"`).
 
 **Claude Code** (all projects):
 
 ```sh
-claude mcp add --scope user bimmer-bridge -- "$(brew --prefix)/opt/bimmer-bridge/bin/bimmer-bridge-mcp"   # Homebrew
-claude mcp add --scope user bimmer-bridge -- /opt/homebrew/bin/node "$PWD/mac-mcp/dist/index.js"       # source, from the repo root
+claude mcp add --scope user bimmer-bridge -- <prefix>/bin/bimmer-bridge-mcp
 ```
 
 **Claude desktop app (macOS):** quit the app, then add a `bimmer-bridge` entry under `mcpServers`
 in `~/Library/Application Support/Claude/claude_desktop_config.json`, keeping every other key as
-it is (create `mcpServers` if it is not there). Homebrew on Apple Silicon:
+it is (create `mcpServers` if it is not there). The path must be absolute, written out (no `~`,
+no `$(…)`):
 
 ```json
 {
   "mcpServers": {
-    "bimmer-bridge": { "command": "/opt/homebrew/opt/bimmer-bridge/bin/bimmer-bridge-mcp" }
+    "bimmer-bridge": { "command": "<prefix>/bin/bimmer-bridge-mcp" }
   }
 }
 ```
 
-From source, `"command": "/opt/homebrew/bin/node"` with `"args": ["<repo>/mac-mcp/dist/index.js"]`,
-where `<repo>` is the checkout's absolute path. Start the app again.
+Start the app again.
 
 ### Watching the VM (optional)
 
@@ -182,21 +200,33 @@ windows, the VM's log and trace files (the `vm_*` tools). It has no job, no poli
 it talks only to a small agent installed in the VM, and it is not part of a release: it is built
 from a checkout. Setup: [vm-watch/README.md](../vm-watch/README.md) (the server) and
 [vm-agent/README.md](../vm-agent/README.md) (the agent in the VM). The cable cannot be in the VM
-and on the Mac at once: give it to the VM only while a BMW tool there uses it.
+and on the Mac at once: give it to the VM only while a BMW tool there uses it, and before you take
+it back, first make sure nothing in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar): if something is, or you are not sure, leave the cable and the VM alone until it has finished, since interrupting a flash can leave a module unusable.
 
 ## The skills
 
 Two skills come with the bridge: `bimmer-bridge` (how to read the car with these tools) and
 `bmw-standard-tools` (driving INPA, Tool32 and NCS Expert by hand in the VM, with `bimmer-vm-watch`).
 
+The files are `<prefix>/share/bimmer-bridge/skills/bimmer-bridge.skill` and
+`bmw-standard-tools.skill` (with Homebrew,
+`$(brew --prefix)/opt/bimmer-bridge/share/bimmer-bridge/skills/`). A `.skill` file is a zip whose
+top folder is the skill's name.
+
 - **Claude desktop app and cloud sessions:** upload each `.skill` file on claude.ai (Plugins,
-  then Add). An install has them in `share/bimmer-bridge/skills/`; a checkout builds them with
-  `skills/install.sh` into `skills/dist/`. A `.skill` file is a zip, under the extension
-  claude.ai's upload accepts.
-- **Claude Code, from a checkout:** `skills/install.sh` links each skill into
-  `~/.claude/skills/`, so edits in the repo take effect at once. It refuses, and leaves alone,
-  anything already there under the same name that is not its own link. `--no-link` only builds
-  the files.
+  then Add).
+- **Claude Code:** unpack each into your skills folder:
+
+  ```sh
+  mkdir -p ~/.claude/skills
+  unzip -o <prefix>/share/bimmer-bridge/skills/bimmer-bridge.skill -d ~/.claude/skills
+  unzip -o <prefix>/share/bimmer-bridge/skills/bmw-standard-tools.skill -d ~/.claude/skills
+  ```
+
+  `-o` replaces the files of an earlier unpack; run it again after an update. When working in a
+  checkout, `skills/install.sh` links each skill folder into `~/.claude/skills/` instead, so edits
+  in the repo take effect at once (it refuses, and leaves alone, anything already there under the
+  same name that is not its own link).
 
 Optional: if you keep a car-specific skill of your own (one that interprets fault codes and keeps
 a fault log), [skills/bmw-e61-skill-addition.md](../skills/bmw-e61-skill-addition.md) is a short
@@ -211,7 +241,8 @@ into the car. Ask "is the bridge up?". Claude should call `bridge_health` and re
 - `Mac server <version>, started <time>; backend: native`;
 - `Engine: ediabasd-zig <version>, libkline …`, the same version as the server's;
 - the `Engine pin:` line ([the engine pin](#the-engine-pin));
-- the Ecu folder; `cable: free (<port>, latency 1ms)`;
+- the Ecu folder; `cable: free (<port>, latency not applied yet (no session since the engine
+  started))` on a fresh engine, `latency 1ms` after its first session;
 - `Frame gate: rule v2, list <12 hex digits>; Mac list <the same 12 hex digits>.`;
 - the job policy on both sides, the same;
 - **no `WARNING` line.** A `WARNING` says what to fix before any read.
@@ -223,8 +254,9 @@ has the common cases.
 
 <a id="optional-keys-in-configlocaljson-0120-to-0150"></a>
 
-All optional. In a checkout they are in `config.local.json` at the repo root; an installed
-bridge's launcher points the server at `bridge.json` in the engine's config folder
+All optional. The checkout's own server ([development.md](development.md#the-native-backend))
+reads `config.local.json` at the repo root; the launcher of every install (a staged source install
+included) points the server at `bridge.json` in the engine's config folder
 (`~/.config/bimmer-bridge/bridge.json`, or under `$XDG_CONFIG_HOME/bimmer-bridge/`), through
 `EDIABAS_LOCAL_CONFIG`, so an upgrade never replaces it. `EDIABAS_LOCAL_CONFIG` set by hand must be
 an absolute path: a relative one is a `config_error`, and no file is read. A missing file means
@@ -235,7 +267,7 @@ still loads. Restart Claude after editing. `config.local.example.json` (in an in
 
 | Key | What it does |
 |---|---|
-| `ediabasdPath`, `ediabasdConfig` | the engine to start and its config file, each absolute or `~/…`. The defaults are the launcher's `ediabasd` (an install) or this checkout's `ediabasd/zig-out/bin/ediabasd` (source), and the engine's own default config path; `EDIABASD_PATH` wins over `ediabasdPath`. A relative path is a `config_error` and no engine is started |
+| `ediabasdPath`, `ediabasdConfig` | the engine to start and its config file, each absolute or `~/…`. The defaults are the launcher's `ediabasd` (an install) or this checkout's `ediabasd/zig-out/bin/ediabasd` (the checkout's own server), and the engine's own default config path. `EDIABASD_PATH` wins over `ediabasdPath`, and the launcher always sets `EDIABASD_PATH` (to its own `ediabasd`) unless it is already set, so under the launcher `ediabasdPath` takes no effect: set `EDIABASD_PATH` in the registration instead. A relative path is a `config_error` and no engine is started |
 | `odometerOffsets` | `{ "<SGBD>": { "km": n, "note"?: "…" } }`: module minus dash, in km (the module reads this much higher than the dash; negative allowed), e.g. after a cluster swap; mileage prints the dash scale first with the module's own beside it. `km: 0` declares the module dash-scale: its stamps print `dash scale (config.local.json)` |
 | `battery` | `warnBelowVolts` (10 to 14): reads that carry the battery voltage start with a WARNING below it; `ignitionOnAmps` (0.1 to 100): the assumed current draw with the ignition on, used only for the Ah estimate on the car-session line; `sweepStopBelowVolts` (10 to 14): `ediabas_sweep` and `ediabas_census` stop below this `N62_TUE` `STAT_UBATT_IBS_WERT`, and refuse to run without it |
 | `voltageSources` | up to 16 `{ "ecu", "job" }`: extra voltage readings `ediabas_vehicle_status` runs; an entry the job policy refuses makes that tool refuse until it is fixed |
@@ -271,12 +303,14 @@ written) unless every path it would derive from `HOME` is set absolutely.
 - **Homebrew:** `brew upgrade bimmer-bridge` (from the first release after 0.15.0).
 - **Tarball:** unpack the new one beside the old, point the registration at its launcher, and
   remove the old folder.
-- **Source:** `dev/update-mac.sh` in the checkout. It pulls (it refuses on a tree with
-  uncommitted changes; `--no-pull` skips the pull), builds and pins the engine, then builds the
-  server, last on purpose, so a failed engine build never leaves a new server beside an old
-  engine. `--no-engine` skips the engine and leaves the pin as it is; `--engine-only` builds only
-  the engine; the two together are a usage error. With no `zig`, or one that is not 0.16.0, it
-  stops before building anything.
+- **Source:** in the checkout, `dev/update-mac.sh`, then `skills/install.sh --no-link`, then
+  stage again into an empty `<prefix>` (`dev/stage-install.sh` refuses a folder that is not
+  empty): remove the old `<prefix>` and run the same `dev/stage-install.sh` line as at install.
+  `dev/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips the
+  pull), builds and pins the engine, then builds the server, last on purpose, so a failed engine
+  build never leaves a new server beside an old engine. `--no-engine` skips the engine and leaves
+  the pin as it is; `--engine-only` builds only the engine; the two together are a usage error.
+  With no `zig`, or one that is not 0.16.0, it stops before building anything.
 
 Then **restart Claude** so it starts the new server: quit the desktop app with Cmd+Q and open it
 again, and start a new Claude Code session. A server that was not restarted keeps the old code,
@@ -295,9 +329,11 @@ start of the engine the server checks that binary against it: a pinned binary th
 differently, or the checkout's build with no pin for it, is refused with `engine_unavailable` and
 nothing starts. So any other `zig build` in `ediabasd/` (a test build, a branch you checked out)
 makes the bridge refuse until you run `dev/update-mac.sh` again and restart Claude.
-`bridge_health` shows `Engine pin: matches (commit …, pinned …)`. Only a checkout's build is
-pinned: an engine at any other path runs unpinned, and an installed bridge (Homebrew or tarball)
-shows `Engine pin: not pinned (<path> is not the checkout's build)`.
+`bridge_health` shows `Engine pin: matches (commit …, pinned …)` when Claude runs the checkout's
+own server ([development.md](development.md#the-native-backend)). Only a checkout's build is
+pinned: an engine at any other path runs unpinned, and an installed or staged bridge (Homebrew,
+tarball, or a source install staged into `<prefix>`) shows
+`Engine pin: not pinned (<path> is not the checkout's build)`.
 
 ## The latch and `ediabasd unlatch`
 
@@ -324,13 +360,13 @@ quick fix. When the server could not write its latch to disk it holds it in memo
 
 - **Homebrew:** `brew uninstall bimmer-bridge` (and `brew untap <tap>`).
 - **Tarball:** remove the folder.
-- **Source:** remove the checkout.
+- **Source:** remove `<prefix>` and the checkout.
 
 Then:
 
 ```sh
 claude mcp remove --scope user bimmer-bridge     # Claude Code
-rm ~/.claude/skills/bimmer-bridge ~/.claude/skills/bmw-standard-tools   # the skill links of a checkout, if you made them
+rm -r ~/.claude/skills/bimmer-bridge ~/.claude/skills/bmw-standard-tools   # the unpacked skills, or a checkout's links
 ```
 
 For the desktop app, delete the `bimmer-bridge` entry from `mcpServers` in
@@ -352,9 +388,9 @@ code is listed in [tools.md](tools.md#errors).
 | **engine_unavailable** with any other `config:` line | the engine's config is not valid (strict JSON, the keys above) | Fix what the line names; `ediabasd health` shows the same message |
 | **engine_unavailable**: "… is not the build dev/update-mac.sh pinned" or "… there is no pin for it" | a checkout's engine was rebuilt outside `dev/update-mac.sh` | `dev/update-mac.sh`, then restart Claude ([the engine pin](#the-engine-pin)) |
 | **config_error** naming `stateDir` | the engine's config has no `stateDir` | Add the line the message gives, then restart Claude |
-| **config_error**: "… asks for the VM backend, which was removed after 0.15.0" | a setting left from the VM | [If you used the VM backend](#if-you-used-the-vm-backend) |
+| **config_error** naming a setting that asks for the VM, "… which was removed after 0.15.0" | a setting left from the VM | [the last section](#if-you-used-the-vm-backend) |
 | **policy_mismatch** or **gate_mismatch** | the engine and the server were built from different `policy/` files | Update so both come from one build ([Updating](#updating)), then restart Claude |
-| `bridge_health`: `cable: absent` / **cable_not_found** | the cable is not plugged into this machine, or a UTM virtual machine has it | Plug it in; on a Mac untick it in UTM's USB menu |
+| `bridge_health`: `cable: absent` / **cable_not_found** | the cable is not plugged into this machine, or a UTM virtual machine has it | Plug it in. If the VM has it, first make sure nothing in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar): if something is, or you are not sure, leave the cable and the VM alone until it has finished, since interrupting a flash can leave a module unusable; then untick it in UTM's USB menu |
 | **cable_in_use**, or `WARNING: <name> (pid <n>) has the cable open` | another program holds the cable: another `ediabasd`, a `kline` command, a terminal, another Claude session | Close it, then ask once more. Do not retry in a loop |
 | **cable_permission** | Linux: no udev rule or group for the cable | [On Linux](#what-you-need) |
 | **cable_unsupported** | the adapter is not an FTDI FT232R | Only that cable is supported |
@@ -370,7 +406,7 @@ code is listed in [tools.md](tools.md#errors).
 
 | File | What |
 |---|---|
-| `~/Library/Logs/ediabas-bridge/audit.log` (Linux: `~/.local/state/ediabas-bridge/audit.log`) | the server's: one line per tool call (tool, outcome, duration, ECU and job, and the frames the second check saw) |
+| `~/Library/Logs/ediabas-bridge/audit.log` (Linux: `$XDG_STATE_HOME/ediabas-bridge/audit.log`, else `~/.local/state/ediabas-bridge/audit.log`) | the server's: one line per tool call (tool, outcome, duration, ECU and job, and the frames the second check saw) |
 | `<stateDir>/audit.log` | the engine's: one line per request |
 | `<stateDir>/latch.json` | the latch, while the bridge is latched |
 | `traceDir`, `recordDir` | job traces and cable recordings, when the engine's config names them (they hold the VIN) |
@@ -397,6 +433,10 @@ passes over them. Nothing here touches the VM: the agent installed there, EDIABA
 NCS Expert and the rest of BMW Standard Tools are as you left them, and you can still use them by
 hand (with `bimmer-vm-watch` if you like). To keep using the VM backend itself, install release
 v0.15.0.
+
+The bridge now needs, on this machine, what the VM had: the engine's config with your Ecu folder
+([The engine's config](#the-engines-config)) and the cable plugged in here
+([The cable](#the-cable)).
 
 <a id="upgrading-to-060"></a><a id="upgrading-to-050"></a>The notes on updating an agent of
 0.4.x or 0.5.x, and the VM agent's own setup as it was, are in release v0.15.0's `docs/install.md`.

@@ -111,7 +111,8 @@ fakes and replay recordings.
 | Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
 | VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
-| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device |
+| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`dev/make-tarball.sh`: built, staged with `dev/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `dev/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The Linux leg is the x86_64 tarball a tag releases; the macOS tarball is not released |
+| Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`dev/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
 
 **Skip pins.** Each suite's summary line goes through `dev/check-skips.sh SUITE OS`, which fails
 when the number of tests the suite skipped differs from its pin in `dev/skips.json` (per suite,
@@ -195,7 +196,8 @@ need Node 24+ (they run through type stripping).
 The engine from a checkout. (The heading keeps the name the MCP server's messages use; the bridge
 has one backend.) The MCP server started from a checkout runs the Zig `ediabasd` it builds
 (`ediabasd/zig-out/bin/ediabasd`). To use it from Claude, with the cable on this machine (on a Mac
-that also runs the VM, unticked in UTM's USB menu):
+that also runs the VM, unticked in UTM's USB menu once nothing in the VM is flashing or coding with
+it: an interrupted flash can leave a module unusable):
 
 1. Build it: `dev/update-mac.sh` (it builds `kline/`, then `ediabasd/`, each with
    `zig build -Doptimize=ReleaseSafe`, then the Mac server, and pins the engine it built; it
@@ -213,8 +215,16 @@ that also runs the VM, unticked in UTM's USB menu):
    ([install.md](install.md#the-bridges-settings)). A setting that asks for the VM is refused
    ([install.md](install.md#if-you-used-the-vm-backend)). Keys left from the .NET engine are a
    start-up warning each until removed ([tools.md](tools.md), "Retired settings").
-4. Restart Claude. `bridge_health` shows `Engine: ediabasd-zig {version}`, an `Engine pin:` line,
-   and a `WARNING` when that version is not the MCP server's.
+4. Register the checkout's server in place of a staged launcher, with the absolute path of a
+   `node` that stays where it is (`command -v node` prints the one on `PATH`; not one inside an
+   nvm version folder), from the repo root:
+   `claude mcp add --scope user bimmer-bridge -- "$(command -v node)" "$PWD/mac-mcp/dist/index.js"`.
+   For the desktop app, the same two absolute paths as `"command"` and `"args"`. The server must
+   stay at `mac-mcp/dist/index.js` inside the checkout: it loads `policy/policy.json` from two
+   folders up.
+5. Restart Claude. `bridge_health` shows `Engine: ediabasd-zig {version}`, an `Engine pin:` line
+   (`matches` for the checkout's pinned build), and a `WARNING` when that version is not the MCP
+   server's.
 
 **Upgrading a setup from before `stateDir`.** An engine built before the key refuses it as an
 unknown key and exits 78 at start, so every `ediabas_*` tool and `bridge_health` answer
@@ -291,7 +301,7 @@ The evals in `skills/evals/` are eight documents, each a prompt, what a good ses
 counts as a failure. They are run by hand in a fresh Claude Code session at the desk, once with the
 skills and once without, against the replay engine (`ediabasd-replay`) on a recording of the
 owner's: no recording made at the car is committed (plan 11, decision 4), so none can run in CI.
-The two about watching mode (02 and 07) also need `bimmer-vm-watch` registered. Nothing in CI runs
+The three that use watching mode (02, 03 and 07) also need `bimmer-vm-watch` registered. Nothing in CI runs
 them.
 
 ## Releasing

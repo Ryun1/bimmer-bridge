@@ -60,7 +60,7 @@ No BMW software, SGBD files or headers are stored in this repo: you need your ow
 | Car | one 2005 E61 550i | | every other car is untested |
 | Protocol | BMW-FAST (concept `0x010F`) | KWP2000\* (`0x010D`): tried at the car by one SGBD, no module answered it | DS2 (`0x0006`) and KWP2000 BMW (`0x010C`) are refused by the gate; D-CAN (`0x0110`) answers `IFH-0014` |
 | Cable | FTDI FT232R K+DCAN (`0403:6001`) | | any other adapter, ENET, ICOM, Bluetooth |
-| System | macOS on Apple Silicon (trips BC, D, E and F) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI and in a container, aarch64 has only been built in a container and its tarball leg has never run (it runs only on a tag), and the udev rule and group are written from documentation and have never been tried on a machine |
+| System | macOS on Apple Silicon (trips BC and D with the .NET reference engine over libkline; trips E and F with the Zig engine that ships) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker container at the desk, the aarch64 tarball leg has never run (it runs only on a tag), and the udev rule and group are written from documentation and have never been tried on a machine |
 
 Nothing in the code is chassis-specific; Claude finds a car's modules and jobs with
 `ediabas_list_ecus` and `ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`,
@@ -69,27 +69,32 @@ Nothing in the code is chassis-specific; Claude finds a car's modules and jobs w
 
 **At the car so far:** the first session was 2026-11-23 (0.6.2, through EDIABAS in a Windows VM:
 fault reads, identification, vehicle status;
-[results](docs/history/changes.md#phase-6-at-the-car-2026-11-23)). The engine has read the same
-car with the cable on the Mac on four trips: BC and D (2026-12-04), E (2026-12-11: two `IDENT`
-reads, 20 module reads and one fault read through the MCP server, run from a script;
+[results](docs/history/changes.md#phase-6-at-the-car-2026-11-23)). The Zig engine that ships has read the same
+car with the cable on the Mac on two trips, E (2026-12-11: two `IDENT` reads, 20 module reads and
+one fault read through the MCP server, run from a script;
 [results](docs/native/m3-results.md#60-result)) and F (2026-12-13, the same reads again with
-nothing refused; [results](docs/native/m3-results.md#part-8-trip-f)).
+nothing refused; [results](docs/native/m3-results.md#part-8-trip-f)). Before it, trips BC and D
+(2026-12-04) read the car through the same cable layer, libkline, with the .NET reference engine
+([results](docs/native/m2-results.md)).
 
 ## Quick start
 
 On a Mac or Linux machine with the K+DCAN cable and your car's SGBD files in a folder. Full
 steps: [docs/install.md](docs/install.md).
 
-1. Install. Today that means from source: Zig 0.16.0 and Node 24, then
-   `git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge && dev/update-mac.sh --no-pull`.
+1. Install. Today that means from source: Zig 0.16.0 and Node 24, then build and stage into a
+   folder of your choice, `<prefix>`:
+   `git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge && dev/update-mac.sh --no-pull && skills/install.sh --no-link && dev/stage-install.sh --prefix <prefix> --node "$(command -v node)"`.
    Homebrew and the Linux tarballs apply from the first release after 0.15.0
    ([install.md](docs/install.md#install)).
 2. Give the engine a config, `~/.config/bimmer-bridge/config.json`, with at least `"ecuPath"`
    (the SGBD folder) and `"stateDir"` (an absolute folder for the latch and audit log), and check
-   it with `ediabasd health` ([install.md](docs/install.md#the-engines-config)).
-3. Plug the cable in, its switch on K-line. On a Mac that runs the VM, untick it in UTM's USB menu.
-4. Register the MCP server with Claude Code or the desktop app, and install the skills
-   ([install.md](docs/install.md#register-the-mcp-server)).
+   it with `<prefix>/bin/ediabasd health` ([install.md](docs/install.md#the-engines-config)).
+3. Plug the cable in, its switch on K-line. On a Mac that runs the VM, if the VM has the cable,
+   first make sure nothing there is flashing or coding with it (WinKFP, NCS Expert): interrupting
+   a flash can leave a module unusable. Then untick it in UTM's USB menu.
+4. Register the launcher `<prefix>/bin/bimmer-bridge-mcp` with Claude Code or the desktop app,
+   and install the skills ([install.md](docs/install.md#register-the-mcp-server)).
 5. In a new Claude session, ask "is the bridge up?": Claude calls `bridge_health`.
 
 <!-- STATUS: maintained by the coordinator -->
@@ -114,8 +119,8 @@ release v0.15.0.
   Homebrew formula and Linux tarballs for the first release after 0.15.0; an installed bridge
   reads its settings from `bridge.json` ([install.md](docs/install.md)). The tap is not decided.
 - **Linux.** The engine and the MCP server build on Linux (XDG paths, `systemd-inhibit`, a udev
-  rule for the cable). The suites pass on Linux x86_64 in CI and in a container; aarch64 has only
-  been built in a container and its tarball leg has never run; no Linux machine has ever been on
+  rule for the cable). The suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker container at
+  the desk (`dev/linux-suite.sh`); the aarch64 tarball leg has never run; no Linux machine has ever been on
   a cable.
 - **Checks.** A fresh engine process is checked before its first job, as at the start of each
   tool; `bridge_health` warns when the engine could not check who holds the cable
@@ -127,7 +132,7 @@ release v0.15.0.
 
 The native backend: the bridge's own engine on the Mac, with the cable plugged into the Mac
 and no VM in the path. It is new in this release, it is the default, and it runs on the Zig
-`ediabasd`. The VM backend is still there and unchanged in what it does. The job policy is
+`ediabasd`. Reading through EDIABAS in the VM is still there and unchanged in what it does. The job policy is
 now version 8 (one addition, for reading the vehicle order from the car; "Vehicle order"
 below). The telegram rule (version 2) is unchanged.
 **Update the Mac server and the agent**, in this order:
@@ -138,11 +143,11 @@ below). The telegram rule (version 2) is unchanged.
    names its agent with `EDIABAS_AGENT_URL` stays on the VM without the key.
 2. `dev/update-mac.sh` on the Mac. It now builds the native engine too and needs Zig 0.16.0
    (`brew install zig`); a VM-only setup runs `dev/update-mac.sh --no-engine` and needs no Zig.
-3. The Update line in the VM ([install.md "Updating"](docs/install.md#updating)). The agent's
+3. The Update line in the VM (release v0.15.0's `docs/install.md`, "Updating"). The agent's
    code changed a little (an SGBD file with no info section now reads as jobs without
    descriptions instead of failing), its version is 0.15.0 and it embeds job policy 8, so
    without the Update line `vm_health` warns that the versions differ and every `ediabas_*`
-   call on the VM backend is refused (`policy_mismatch`).
+   call that goes to the VM is refused (`policy_mismatch`).
 4. Quit Claude Desktop (Cmd+Q) and reopen it, then warm the pre-flight cache at the desk
    ([at-the-car.md](docs/at-the-car.md#before-going-to-the-car)): a new version empties it.
 5. Skills: run `skills/install.sh` again and upload the new `.skill` files on claude.ai.
@@ -179,11 +184,11 @@ engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `e
 - **`ediabas_describe` and `ediabas_find_jobs` on native** read the SGBD file through the
   engine: `ediabas_describe` shows what each job sends and the file's tables, and
   `ediabas_find_jobs` searches arguments and results.
-- **Vehicle order.** On the VM backend the Mac's read of `fa.trc` always failed, so
+- **Vehicle order.** Reading through the VM, the Mac's read of `fa.trc` always failed, so
   `ediabas_sweep`, `ediabas_census` and `ediabas_module_check` used only the `always` modules
   and the option checks said there was no `fa.trc`; that is fixed. New key `vehicleOrder`
-  (`{ "file": "~/car/fa.trc" }`): a copy of the order on the Mac, used after the VM's own on
-  the VM backend and, on native, the source when no order read from the car is in use (below)
+  (`{ "file": "~/car/fa.trc" }`): a copy of the order on the Mac, used after the VM's own when
+  reading through the VM and, on native, the source when no order read from the car is in use (below)
   ([install.md](docs/install.md#optional-keys-in-configlocaljson-0120-to-0150)).
 - **Vehicle order from the car (job policy 8).** With `"vehicleOrder": { "ecu": "CAS" }` a
   `C_FA_LESEN` read on that module (`ediabas_job`, `ediabas_jobs`, or the first job of a fresh
@@ -248,7 +253,7 @@ the file's tables. The way back to the .NET engine is in
 
 Safety for the CAS reads, a pre-flight telegram check, and better reading of stored sessions.
 **Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
-Desktop and reopen; the Update line in the VM ([install.md "Updating"](docs/install.md#updating)).
+Desktop and reopen; the Update line in the VM (release v0.15.0's `docs/install.md`, "Updating"; today's watch agent: [vm-agent/README.md](vm-agent/README.md#updating)).
 The agent's code is unchanged, but it embeds the job policy, which is now version 7: without
 the Update line `vm_health` warns that the policy versions differ and every `ediabas_*` call is
 refused (`policy_mismatch`). The telegram rule and the gate are unchanged. After the update, warm
@@ -290,7 +295,7 @@ the pre-flight cache at the desk ([at-the-car.md](docs/at-the-car.md#before-goin
 
 Whole-car sweep, fault history and expected-module check, plus the wake and fault-state reads
 below. **Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
-Desktop and reopen; the Update line in the VM ([install.md "Updating"](docs/install.md#updating)).
+Desktop and reopen; the Update line in the VM (release v0.15.0's `docs/install.md`, "Updating"; today's watch agent: [vm-agent/README.md](vm-agent/README.md#updating)).
 The agent's code is unchanged, but its version is 0.13.0, so without the Update line `vm_health`
 warns that the versions differ. The policy and the telegram rule are unchanged.
 

@@ -14,15 +14,18 @@ cable is plugged into this machine. `bridge_health` is the first call of every s
 session runs in Claude Desktop, its MCP config is its own file
 ([install.md](install.md#register-the-mcp-server)).
 
-The first session at the car was 2026-11-23 (version 0.6.2, through the VM); the trips since
-(BC, D, E and F, 2026-12-04 to 2026-12-13) ran the engine on the Mac. Details:
+The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Trips BC and D
+(2026-12-04) ran the .NET reference engine on the Mac over libkline; trips E (2026-12-11) and F
+(2026-12-13) ran the Zig engine that ships. Details:
 [history/changes.md](history/changes.md#phase-6-at-the-car-2026-11-23) and
 [native/](native/).
 
 ## Before going to the car
 
-- [ ] The bridge is the build meant for the session, and Claude runs it. Installed: the package
-      manager's last upgrade ([install.md](install.md#updating)). From a checkout:
+- [ ] The bridge is the build meant for the session, and Claude runs it. Installed (Homebrew,
+      tarball, or a source install staged into `<prefix>`): the last update as
+      [install.md](install.md#updating) says, a staged one staged again after `dev/update-mac.sh`.
+      The checkout's own server ([development.md](development.md#the-native-backend)):
       `dev/update-mac.sh` on the commit for the session, which builds the engine and the MCP server
       and pins the engine it built (`Pinned: <path> (sha256 …)`). Then quit Claude Desktop with
       Cmd+Q and open it again; a server that was not restarted after an update shows
@@ -31,8 +34,8 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM); the
 - [ ] With the cable plugged in, ask Claude "is the bridge up?". `bridge_health` must show:
   - `Engine: ediabasd-zig <version>, libkline …`, the version the same as the `Mac server` line's
     (otherwise `WARNING: the engine is … but this Mac server is …`);
-  - `Engine pin: matches (commit …, pinned …)` from a checkout, with the commit you meant to
-    install (`Engine pin: not pinned (…)` for an installed bridge). A
+  - `Engine pin: matches (commit …, pinned …)` for the checkout's own server, with the commit you
+    meant to install (`Engine pin: not pinned (…)` for an installed or staged bridge). A
     `WARNING: engine pin: the next start of the engine is refused: …` means the binary changed
     after it was pinned (another `zig build` in `ediabasd/`): run `dev/update-mac.sh` again and
     restart Claude;
@@ -57,7 +60,7 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM); the
       `cable: locked (…)` when another session holds it, and warns when it could not check who has
       the cable open (`cable.holdersFailed`): then a job's own check refuses with `cable_in_use`
       too. On a Mac that also runs the Windows VM, the cable must not be ticked for the VM in UTM's
-      USB menu, and no BMW tool in the VM can have it.
+      USB menu. If it is, first make sure nothing in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar): if something is, or you are not sure, leave the cable and the VM alone until it has finished, since interrupting a flash can leave a module unusable; then untick it.
 - [ ] Warm the pre-flight cache at the desk, after any update (a new engine version empties it):
       from a checkout, `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm` from the
       repo root. It asks the engine to read SGBD files and opens no cable. It reads the modules of
@@ -81,8 +84,8 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM); the
       and avoids communication errors from low voltage.
 - [ ] Plug the K+DCAN cable into the computer and the car, its switch on K-line.
       `bridge_health` says, when the cable is not there: `cable: absent …`; every read then fails
-      with `[cable_not_found]`. On a Mac that runs the VM, untick the cable in UTM's USB menu so
-      the Mac has it.
+      with `[cable_not_found]`. On a Mac that runs the VM, if the VM has the cable,
+      first make sure nothing in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar): if something is, or you are not sure, leave the cable and the VM alone until it has finished, since interrupting a flash can leave a module unusable; then untick the cable in UTM's USB menu so the Mac has it.
 - [ ] Keep the computer awake for the whole session: on power, lid open, and the Claude app open
       (the MCP server holds `caffeinate -i` on a Mac while a car session is open, which stops idle
       sleep but not sleep when the lid is closed).
