@@ -60,7 +60,7 @@ No BMW software, SGBD files or headers are stored in this repo: you need your ow
 | Car | one 2005 E61 550i | | every other car is untested |
 | Protocol | BMW-FAST (concept `0x010F`) | KWP2000\* (`0x010D`): tried at the car by one SGBD, no module answered it | DS2 (`0x0006`) and KWP2000 BMW (`0x010C`) are refused by the gate; D-CAN (`0x0110`) answers `IFH-0014` |
 | Cable | FTDI FT232R K+DCAN (`0403:6001`) | | any other adapter, ENET, ICOM, Bluetooth |
-| System | macOS on Apple Silicon (trips BC and D with the .NET reference engine over libkline; trips E and F with the Zig engine that ships) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk, the aarch64 tarball leg has never run (it runs only on a tag), and the udev rule and group are written from documentation and have never been tried on a machine |
+| System | macOS on Apple Silicon (trips BC and D with the .NET reference engine over libkline; trips E and F with the Zig engine that ships) | | Windows. Linux (x86_64 and aarch64) has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk, CI builds and checks the x86_64 and the aarch64 tarball on every change, and the udev rule and group are written from documentation and have never been tried on a machine |
 
 Nothing in the code is chassis-specific; Claude finds a car's modules and jobs with
 `ediabas_list_ecus` and `ediabas_describe`. Whole-car jobs (`IDENT_FUNKTIONAL`,
@@ -85,7 +85,7 @@ steps: [docs/install.md](docs/install.md).
 1. Install. Today that means from source: Zig 0.16.0 and Node 24, then build and stage into a
    folder of your choice, `<prefix>`:
    `git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge && dev/update-mac.sh --no-pull && skills/install.sh --no-link && dev/stage-install.sh --prefix <prefix> --node "$(command -v node)"`.
-   Homebrew and the Linux tarballs apply from the first release after 0.15.0
+   Homebrew (once the formula has the release's checksum) and the Linux tarballs are there from release 0.16.0
    ([install.md](docs/install.md#install)). If you already ran the checkout's own server, copy its
    `config.local.json` to `~/.config/bimmer-bridge/bridge.json`: an install reads only that file
    ([install.md](docs/install.md#from-source)).
@@ -102,13 +102,31 @@ steps: [docs/install.md](docs/install.md).
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Release 0.15.0 is the latest: job policy version 8, telegram rule version 2, and two backends
-(the engine on the Mac by default, or EDIABAS in the Windows VM). `main` holds the bridge with one
-backend, not yet released: the VM backend is removed, and a setting that asks for it is refused
-([install.md](docs/install.md#if-you-used-the-vm-backend)); to keep using the VM backend, install
-release v0.15.0.
+Release 0.16.0 is the latest: job policy version 8, telegram rule version 2, and one backend,
+the bridge's own engine on this machine. The VM backend is removed, and a setting that asks for
+it is refused ([install.md](docs/install.md#if-you-used-the-vm-backend)); to keep using the VM
+backend, install release v0.15.0, the last that has it.
 
-### On main since 0.15.0 (not yet released)
+### What changed in 0.16.0
+
+The first release with one backend (reading through EDIABAS in the Windows VM is gone), and the
+first that can be installed without a checkout.
+The job policy (version 8), the telegram rule (version 2) and the frame gate's list are unchanged
+from 0.15.0. Nothing in this release was run at the car: the last car session was trip F, on
+0.15.0's engine, and the engine's source has changed since (review follow-ups; a review of the
+changes, which read them and ran nothing, found none that changes what is sent or when).
+**Update the Mac server**, in this order:
+
+1. Remove `"backend": "vm"`, `EDIABAS_BACKEND=vm` and `EDIABAS_AGENT_URL` if you set one: each
+   is refused with `config_error` until it is gone.
+2. `dev/update-mac.sh` in the checkout (it builds and pins the engine, then the server).
+3. Quit Claude Desktop (Cmd+Q) and reopen it, then warm the pre-flight cache at the desk
+   ([at-the-car.md](docs/at-the-car.md#before-going-to-the-car)): a new version empties it.
+4. Skills: run `skills/install.sh` again and upload the new `.skill` files on claude.ai.
+
+The agent in the VM needs no update for this release: the `ediabas_*` tools no longer reach it.
+Only `bimmer-vm-watch` talks to it, and the agent of 0.14.0 or 0.15.0 goes on serving that
+([vm-agent/README.md](vm-agent/README.md#updating) for its own Update, when you want it).
 
 - **One backend.** The `ediabas_*` tools reach the car only through the engine and the cable on
   this machine. `"backend": "vm"`, `EDIABAS_BACKEND=vm` and an `EDIABAS_AGENT_URL` without
@@ -118,12 +136,13 @@ release v0.15.0.
   ([vm-agent/README.md](vm-agent/README.md)). Its suites run in CI's "VM watch" job, not in a
   release.
 - **Installing.** A layout an installer can use (`bimmer-bridge-mcp`, `ediabasd`, `kline`), a
-  Homebrew formula and Linux tarballs for the first release after 0.15.0; an installed bridge
-  reads its settings from `bridge.json` ([install.md](docs/install.md)). The tap is not decided.
+  Homebrew formula and Linux tarballs; an installed bridge reads its settings from `bridge.json`
+  ([install.md](docs/install.md)). The formula is tapped from this repository by its URL; it gets
+  a release's checksum in a commit after that release is published.
 - **Linux.** The engine and the MCP server build on Linux (XDG paths, `systemd-inhibit`, a udev
   rule for the cable). The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at
-  the desk (`dev/linux-suite.sh`); the aarch64 tarball leg has never run; no Linux machine has ever been on
-  a cable.
+  the desk (`dev/linux-suite.sh`); CI builds and checks both Linux tarballs (x86_64 and aarch64) on every
+  change; no Linux machine has ever been on a cable.
 - **Checks.** A fresh engine process is checked before its first job, as at the start of each
   tool; `bridge_health` warns when the engine could not check who holds the cable
   (`cable.holdersFailed`); a second sweep or census while one runs answers `ediabas_busy`; a call
@@ -235,7 +254,7 @@ then untick it in UTM so that the Mac has it.
   late again (four of six first reads after a plug-in or a hand-over so far); the recording
   shows the echo and the module's answer arriving together about 230 ms after the request,
   which points at the Mac's receive path. What holds them there is not known.
-- **Linux.** Not in 0.15.0; see [On main since 0.15.0](#on-main-since-0150-not-yet-released).
+- **Linux.** Not in 0.15.0; see [What changed in 0.16.0](#what-changed-in-0160).
 
 **Coming from the .NET engine** (a checkout of `main` between 0.14.0 and this release):
 the native backend now starts the Zig `ediabasd` (`ediabasd/zig-out/bin/ediabasd`) in place of

@@ -57,7 +57,7 @@
       ]
     },
     "linux": {
-      "note": "measured on x86_64 Linux (CI's Release build); .github/workflows/release.yml also holds the aarch64 tarball's build (ubuntu-24.04-arm) to it, unproven until a tag",
+      "note": "one pin for both Linux legs of CI's Release build, x86_64 (ubuntu-latest) and aarch64 (ubuntu-24.04-arm); .github/workflows/release.yml holds its two tarball builds to it too",
       "count": 4,
       "sites": [
         { "at": "kline/src/sys/darwin.zig:105", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
@@ -85,7 +85,7 @@
       ]
     },
     "linux": {
-      "note": "measured on x86_64 Linux (CI's Release build); .github/workflows/release.yml also holds the aarch64 tarball's build (ubuntu-24.04-arm) to it, unproven until a tag",
+      "note": "one pin for both Linux legs of CI's Release build, x86_64 (ubuntu-latest) and aarch64 (ubuntu-24.04-arm); .github/workflows/release.yml holds its two tarball builds to it too",
       "count": 22,
       "sites": [
         { "at": "ediabasd/src/testing/ecu.zig:20", "why": "the source archive has no submodule, so the 22 core tests that read upstream's test SGBDs skip (the suites run them, with -Drequire_test_ecu=true)" }

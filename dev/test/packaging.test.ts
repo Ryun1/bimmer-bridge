@@ -31,16 +31,41 @@ function run(cmd: string, args: string[], o: { cwd?: string; env?: Record<string
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", out: (r.stdout ?? "") + (r.stderr ?? "") };
 }
 
-describe("dev/check-release-tag.sh: the tag a release is made from is v + VERSION", () => {
-  function tagCheck(ref: string, version = "1.2.3") {
-    const tree = join(tmp, "tree");
-    mkdirSync(join(tree, "dev"), { recursive: true });
-    copyFileSync(join(root, "dev/check-release-tag.sh"), join(tree, "dev/check-release-tag.sh"));
-    writeFileSync(join(tree, "VERSION"), `${version}\n`);
-    return run("bash", [join(tree, "dev/check-release-tag.sh"), ref]);
+describe("dev/check-release-tag.sh: the tag a release is made from is v + VERSION, on a commit of main", () => {
+  // A repository as release.yml's checkout leaves it (fetch-depth: 0): the script and VERSION in
+  // one commit on main, refs/remotes/origin/main at it, and the tag v1.2.3 on it.
+  let repo: TempRepo;
+  const script = () => join(repo.dir, "dev/check-release-tag.sh");
+  const check = (ref: string) => run("bash", [script(), ref], { env: repo.env });
+  const commit = (subject: string) => {
+    repo.git("commit", "-q", "--allow-empty", "-m", subject);
+    return repo.git("rev-parse", "HEAD");
+  };
+  function start(version = "1.2.3") {
+    repo = makeTempRepo("release-tag-");
+    mkdirSync(join(repo.dir, "dev"));
+    copyFileSync(join(root, "dev/check-release-tag.sh"), script());
+    repo.put("VERSION", `${version}\n`);
+    repo.git("add", "VERSION", "dev/check-release-tag.sh");
+    const first = commit("first");
+    repo.git("update-ref", "refs/remotes/origin/main", first);
+    return first;
   }
-  it("passes refs/tags/v1.2.3 for VERSION 1.2.3", () => {
-    const r = tagCheck("refs/tags/v1.2.3");
+  afterEach(() => {
+    rmSync(repo.dir, { recursive: true, force: true });
+  });
+
+  it("passes refs/tags/v1.2.3 for VERSION 1.2.3 when the tag is on origin/main's last commit", () => {
+    const first = start();
+    repo.git("tag", "v1.2.3", first);
+    const r = check("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(0);
+  });
+  it("passes an annotated tag on an older commit of origin/main", () => {
+    const first = start();
+    repo.git("tag", "-a", "-m", "the release", "v1.2.3", first);
+    repo.git("update-ref", "refs/remotes/origin/main", commit("main went on"));
+    const r = check("refs/tags/v1.2.3");
     expect(r.status, r.out).toBe(0);
   });
   it.each([
@@ -51,12 +76,81 @@ describe("dev/check-release-tag.sh: the tag a release is made from is v + VERSIO
     ["a bare name", "v1.2.3"],
     ["nothing", ""],
   ])("fails on %s, naming what it wanted", (_what, ref) => {
-    const r = tagCheck(ref);
+    // Every one of these refs exists, on main: the name alone is refused.
+    const first = start();
+    for (const tag of ["v1.2.3", "v1.2.4", "1.2.3", "v1.2.3-rc1"]) repo.git("tag", tag, first);
+    repo.git("branch", "v1.2.3", first);
+    const r = check(ref);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("refs/tags/v1.2.3");
   });
   it("fails when VERSION is not x.y.z", () => {
-    expect(tagCheck("refs/tags/v1.2", "1.2").status).toBe(1);
+    const first = start("1.2");
+    repo.git("tag", "v1.2", first);
+    const r = check("refs/tags/v1.2");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("VERSION is not x.y.z");
+  });
+  it("fails when the tag's commit is not on origin/main, naming the commit and main", () => {
+    start();
+    // A commit main never got: made after origin/main was set, and origin/main is not moved.
+    const side = commit("never merged");
+    repo.git("tag", "v1.2.3", side);
+    const r = check("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain(side.slice(0, 12));
+    expect(r.stderr).toContain("is not on origin/main");
+  });
+  it("fails when the tag's commit reached main only inside a merged branch: main never pointed at it", () => {
+    start();
+    repo.git("checkout", "-q", "-b", "side");
+    const side = commit("on the branch");
+    repo.git("checkout", "-q", "main");
+    commit("main went on meanwhile");
+    repo.git("merge", "-q", "--no-ff", "-m", "merge side", "side");
+    repo.git("update-ref", "refs/remotes/origin/main", repo.git("rev-parse", "HEAD"));
+    repo.git("tag", "v1.2.3", side);
+    const r = check("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain(side.slice(0, 12));
+    expect(r.stderr).toContain("is not on origin/main");
+    // The merge commit itself is a commit of main.
+    repo.git("tag", "-f", "v1.2.3", "HEAD");
+    expect(check("refs/tags/v1.2.3").status).toBe(0);
+  });
+  it("fails when main has been rewound to before the tag's commit", () => {
+    const first = start();
+    repo.git("tag", "v1.2.3", commit("the release"));
+    repo.git("update-ref", "refs/remotes/origin/main", first);
+    const r = check("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain("is not on origin/main");
+  });
+  it("fails when the checkout has no origin/main, saying what the checkout must fetch", () => {
+    const first = start();
+    repo.git("tag", "v1.2.3", first);
+    repo.git("update-ref", "-d", "refs/remotes/origin/main");
+    const r = check("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain("refs/remotes/origin/main");
+    expect(r.stderr).toContain("fetch-depth: 0");
+  });
+  it("fails when the tag is not in the checkout", () => {
+    start();
+    const r = check("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain("refs/tags/v1.2.3 is not in this checkout");
+  });
+  it("fails outside a git repository", () => {
+    start();
+    const bare = join(tmp, "tree");
+    mkdirSync(join(bare, "dev"), { recursive: true });
+    copyFileSync(script(), join(bare, "dev/check-release-tag.sh"));
+    writeFileSync(join(bare, "VERSION"), "1.2.3\n");
+    // GIT_CEILING_DIRECTORIES keeps git from finding a repository above the temp folder.
+    const r = run("bash", [join(bare, "dev/check-release-tag.sh"), "refs/tags/v1.2.3"], { env: { ...repo.env, GIT_CEILING_DIRECTORIES: tmp } });
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain("is not a git checkout");
   });
 });
 
@@ -479,6 +573,13 @@ describe(".github/workflows/release.yml", () => {
       expect(firstRun, name).toBe('dev/check-release-tag.sh "$GITHUB_REF"');
     }
   });
+  it("checks out the whole history in every job, which the tag check's look at origin/main needs", () => {
+    for (const name of jobNames) {
+      const body = job(name);
+      const steps = body.slice(body.indexOf("steps:"));
+      expect(steps.slice(0, steps.indexOf("run:")), name).toMatch(/- uses: actions\/checkout@v\d+\n\s+with:\n(?:\s+[a-z-]+: .*\n)*?\s+fetch-depth: 0\n/);
+    }
+  });
   it("creates a draft, never published and never over an existing release, with no secret but its own token", () => {
     expect(yml).toMatch(/gh release create [^\n]*--draft/);
     expect(yml).not.toMatch(/gh release (edit|upload|delete)|--draft=false|--latest|--clobber/);
@@ -487,6 +588,13 @@ describe(".github/workflows/release.yml", () => {
   it("builds the aarch64 tarball on ubuntu-24.04-arm, and gets its Zig from dev/fetch-zig.sh", () => {
     expect(yml).toContain("ubuntu-24.04-arm");
     expect(yml).toContain('dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"');
+  });
+  it("has its aarch64 tarball's build run on every change too: CI's Release build has a leg on the same runner", () => {
+    const ci = read(".github/workflows/ci.yml");
+    const releaseJob = ci.slice(ci.indexOf("\n  release:\n"), ci.indexOf("\n  formula:\n"));
+    expect(releaseJob).toMatch(/- os: Linux aarch64\n\s+runner: ubuntu-24\.04-arm\n/);
+    expect(releaseJob).toMatch(/- os: Linux\n\s+runner: ubuntu-latest\n/);
+    expect(releaseJob).toContain("dev/make-tarball.sh --source");
   });
   it("makes every file it uploads with a script a pull request runs", () => {
     for (const s of ["dev/make-source-archive.sh", "dev/make-skill-files.sh", "dev/make-tarball.sh", "dev/write-sha256sums.sh", "dev/fetch-zig.sh"]) {

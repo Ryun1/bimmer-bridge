@@ -4,7 +4,7 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
 `bridge_health` shows which version the MCP server and the engine run.
 
-- **Not yet released (on main since 0.15.0, 2026-12-14; the first release after 0.15.0).** One
+- **0.16.0** (update the Mac server only; the agent in the VM needs no update). One
   backend: the `ediabas_*` tools reach the car only through the engine (`ediabasd`) and the cable
   on the user's computer. The VM backend is removed: `"backend": "vm"`, `EDIABAS_BACKEND=vm` and
   `EDIABAS_AGENT_URL` (without `"backend": "native"`) answer `config_error` until removed, and

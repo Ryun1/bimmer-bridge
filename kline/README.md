@@ -68,7 +68,7 @@ run without `--bench`.
 
 This rule is written from documentation and has never been tried on a machine: no Linux machine
 has ever been on a cable. (The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker
-container at the desk, `dev/linux-suite.sh`; the aarch64 tarball leg has never run.) Install a udev rule so the logged-in user can open the cable
+container at the desk, `dev/linux-suite.sh`; CI builds and checks both Linux tarballs, x86_64 and aarch64, on every change.) Install a udev rule so the logged-in user can open the cable
 without root, then replug it:
 
 ```

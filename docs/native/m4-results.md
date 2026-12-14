@@ -322,7 +322,7 @@ release's own archive is made by `release.yml` from the tag).
 layout as the stage above, under `bimmer-bridge-VERSION-linux-ARCH/`, its listing held to the
 list of what a release must not hold. No tag has been pushed, so no tarball exists. CI's
 "Release build" jobs run `make-tarball.sh` on every pull request on Linux x86_64 and macOS; the
-aarch64 leg has never run.
+aarch64 leg has never run. (Since 2026-12-14 CI has an aarch64 leg too: section 15.)
 
 ## 8. The history scan
 
@@ -574,15 +574,15 @@ the owner's word.
 
 | | Decision | State |
 |---|---|---|
-| 1 | The version of the first release without the VM backend | **Open.** `VERSION` stays `0.15.0` (ruling R2); the docs say "the next release" |
-| 2 | Keep or retire the .NET reference | **Open.** Built as proposed (kept, under `engine/`), by the controller's ruling R1 |
-| 3 | Where the tap lives | **Open.** Built as proposed (`Formula/` in this repo), by R1; `docs/install.md` and the README say the tap is not decided |
-| 4 | The skill evals | **Open.** Built as proposed (documents, run at the desk), by R1 |
-| 5 | A hit in the public history | **Open.** Section 8 lists the hits; nothing was rewritten |
+| 1 | The version of the first release without the VM backend | **Decided 2026-12-14** (section 15): 0.16.0. Open when this page was written (`VERSION` stayed `0.15.0`, ruling R2) |
+| 2 | Keep or retire the .NET reference | **Decided 2026-12-14** (section 15): kept, as built (under `engine/`, ruling R1), until DS2 is done |
+| 3 | Where the tap lives | **Decided 2026-12-14** (section 15): `Formula/` in this repo, tapped by its URL, as built (R1) |
+| 4 | The skill evals | **Decided 2026-12-14** (section 15): documents, run at the desk, as built (R1) |
+| 5 | A hit in the public history | **Decided 2026-12-14** (section 15): the history is left as it is. Section 8 lists the hits; nothing was rewritten |
 | 6 | Everything outward (tags, the release, the formula, the public tree) | **Decided 2026-12-07:** Claude does each outward step, each on the owner's word at the time (the plan's decision 6; the roadmap, "Decisions of 2026-12-07"). None has been asked for yet |
 | 7 | Where the watch side lives | **Decided 2026-12-07** for `vm-watch/`: in this repo, outside the release inputs (plan 8's decision 4; the roadmap, "Decisions of 2026-12-07"). That `vm-agent/`, `vm-setup/` and `dev/serve.py` stay with it is the plan's main line, built by R1 |
-| 8 | When the agent in the VM is updated | **Open.** The 0.16.0 agent has never run; nothing needs the update |
-| 9 | Linux in the release with no cable run there | **Open** (the roadmap, "Decisions of 2026-12-11"). Built as proposed by R1: Linux CI and release-build checks, two tarballs and an install section, each saying no cable has been run on Linux |
+| 8 | When the agent in the VM is updated | **Decided 2026-12-14** (section 15): when the owner next wants the watch side; the release does not wait for it. The 0.16.0 agent has never run |
+| 9 | Linux in the release with no cable run there | **Decided 2026-12-14** (section 15): in the release, as built. Was open (the roadmap, "Decisions of 2026-12-11"); built as proposed by R1: Linux CI and release-build checks, two tarballs and an install section, each saying no cable has been run on Linux |
 
 ## 13. Rulings made while building (for the owner to confirm or overturn)
 
@@ -691,6 +691,8 @@ From the follow-ups' ledger (the review follow-ups merged in the same window), a
 
 ## 14. Open for the owner
 
+*Section 15 records what the owner decided on 2026-12-14; the list below is as it stood before.*
+
 - **Decisions 1, 2, 3, 4, 5, 8 and 9** (section 12).
 - **Whether installed bridges get an engine pin.** An install shows "Engine pin: not pinned" in
   `bridge_health`; only `dev/update-mac.sh` pins, and only the checkout's build.
@@ -752,3 +754,44 @@ From the follow-ups' ledger (the review follow-ups merged in the same window), a
 - **The release itself**: the version bump, the tag, pushing `vm-backend-final`, publishing the
   draft release and setting the formula's `url` and `sha256` are the owner's, one at a time
   (decision 6).
+
+## 15. The owner's decisions of 2026-12-14
+
+Put to the owner as a list with a recommendation each, after this page was merged; his answer was
+"all as recommended, release on the desk evidence". So each line below is the recommendation he
+took, not a wording of his own.
+
+- **Decision 1, the version:** 0.16.0.
+- **Decision 2, the .NET reference:** kept until DS2 is done. The follow-ups that hang on it (N5,
+  N6, N7 of the triage) stay as they are.
+- **Decision 3, the tap:** `Formula/` in this repository, tapped by its URL. No second repository.
+- **Decision 4, the skill evals:** documents, run at the desk.
+- **Decision 5, the hits in the public history:** left. Nothing is rewritten. What weighed: the
+  owner's user name in the old paths is the first name that is on every commit; the two `IDENT`
+  recordings hold no VIN and no serial number that is not blank; a rewrite breaks every tag, the
+  published release assets and the pull requests' links, and does not reach a clone already made.
+  `mac-mcp/test/data/fa.trc` stays in the tree.
+- **Decision 8, the agent in the VM:** updated when the owner next wants the watch side. Nothing
+  waits for it.
+- **Decision 9, Linux in the release:** the two tarballs and the install section stay, each
+  saying that no cable has been run on Linux. With it, so that a tag is not the aarch64 build's
+  first run: CI's "Release build" gets a leg on `ubuntu-24.04-arm` (recommended to him as a manual
+  trigger on `release.yml`; built as a CI leg instead, which runs on every change and leaves
+  `release.yml` run by a tag only).
+- **The release workflow's trust in the tag:** `dev/check-release-tag.sh` also refuses a tag
+  whose commit is not on `main`. That CI and `./release.sh` passed on the commit stays the order
+  at the desk; nothing checks it.
+- **The engine pin of an installed bridge:** left unpinned.
+- **The `kline` command-line tool:** stays in every install, as `docs/safety.md` describes it.
+- **The licence wording:** GPL-3.0-only for `gate/` as for the rest.
+- **The release on the desk evidence:** 0.16.0 is released without a car session on its build.
+  The last car session is trip F, on 0.15.0's engine; what has changed in the engine since is in
+  section 14 ("The engine has changed since the last car session"), and the README's notes for
+  0.16.0 say so. Each outward step (the tag, publishing the draft, the formula's follow-up
+  commit) is still done on his word at the time (decision 6).
+
+Checked at the desk the same day, before these were put to him: the owner's checkout updated to
+`20a2078` with `dev/update-mac.sh` (the engine built in ReleaseSafe after its tests and pinned;
+the MCP server's 2,374 tests), and `bridge_health` from that build with the cable absent: 19
+tools, `ediabasd-zig`, the pin matching, the frame gate's list and job policy 8 the same on both
+sides, no `WARNING` line.

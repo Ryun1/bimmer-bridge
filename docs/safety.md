@@ -183,8 +183,7 @@ pin for it, starts nothing and answers `engine_unavailable`. So any other `zig b
 `ediabasd/` makes the bridge refuse until `dev/update-mac.sh` runs again. Every other engine path is
 not pinned and runs, an installed bridge's engine among them: its `bridge_health` says
 `Engine pin: not pinned (<path> is not the checkout's build)`, and the engine is the one the
-package manager or the tarball put there (from the first release after 0.15.0; no release has
-been made that way yet). The pin guards against a build nobody meant to install, not against
+package manager or the tarball put there (from release 0.16.0). The pin guards against a build nobody meant to install, not against
 someone who can write the checkout.
 
 **The reference engine.** The .NET engine (`engine/ediabasd-net`) stays in the checkout as the
