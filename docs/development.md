@@ -305,31 +305,48 @@ rest of this section is rewritten with the docs (plan 11, task 12).
 4. runs every suite of [Test suites](#test-suites) but the watch side's (which CI's "VM watch"
    job runs): kline, gate and ediabasd (`-Drequire_test_ecu=true`), the reference's five .NET
    suites (`--no-reference` leaves them out), the MCP server's and the dev tools' typecheck and
-   tests, and `dev/check-no-bmw-files.sh`. Each suite's output is kept in `release/logs/` and its
-   skipped count held to its pin in `dev/skips.json` (`dev/check-skips.sh`);
+   tests (after `npm ci` in `mac-mcp/`, so the packages tested are the ones built and staged),
+   `dev/check-no-bmw-files.sh` and `dev/check-public-tree.sh`. Each suite runs in its own
+   `bash -e -o pipefail`, its output is kept in `release/logs/` and its skipped count held to its
+   pin in `dev/skips.json` (`dev/check-skips.sh`). The MCP server's suite runs with a scratch
+   `HOME` under `release/`, as on a CI runner: one of its tests reads the SGBDs in `~/ediabas-ecu`
+   when they are there, so a release run reads none of the owner's files and the test is the
+   suite's one pinned skip. The golden rewrite check (`dev/check-golden-rewrite.sh`) needs the
+   golden writers run in write mode, which `release.sh` does not do: CI's "Parity harness" job
+   runs it;
 5. builds `kline/` and `ediabasd/` with `zig build -Doptimize=ReleaseSafe` (each runs its tests
-   first and installs nothing if one fails), the MCP server (`npm ci && npm run build` in
-   `mac-mcp/`) and one `.skill` file per skill in `skills/dist/` (`skills/install.sh --no-link`,
+   first and installs nothing if one fails), the MCP server from nothing (`mac-mcp/dist` is
+   deleted first: `tsc` never clears it, so a removed source's output would be staged) and one
+   `.skill` file per skill in `skills/dist/` (`skills/install.sh --no-link`,
    which does not touch `~/.claude/skills`);
 6. lays the build out under `release/stage` with `dev/stage-install.sh` (below), and runs the
    staged `bin/ediabasd health` on a scratch config that names no device (health never opens the
    cable): it must report the engine `ediabasd-zig`, this `VERSION` and a `gate` whose `matches`
-   is true;
+   is true. Then `dev/check-staged-server.mjs` starts the staged MCP server as a user would:
+   through a relative link to `bin/bimmer-bridge-mcp` in another folder, from a third, with the
+   real `node`, a scratch `HOME` (so the launcher's own `bridge.json` default, absent) and a
+   scratch engine config that names no device. Over MCP it sends `initialize`, `tools/list` (every
+   tool must be there) and `bridge_health` only, never an `ediabas_*` tool, and requires the
+   engine `ediabasd-zig` at this `VERSION`, its frame gate and job policy matching the staged
+   `policy/` files, no `WARNING` line and no file the server could not read;
 7. writes the source archive `release/bimmer-bridge-VERSION.tar.gz` (`git archive` of `HEAD`,
    under the folder `bimmer-bridge-VERSION/`) and its SHA-256 in a `.sha256` file beside it: the
-   SHA-256 is what the Homebrew formula needs. The root `.gitattributes` marks `export-ignore`
+   SHA-256 is what the Homebrew formula needs. A run that is not a release (`--no-reference`, a
+   tree that is not clean) names both `bimmer-bridge-VERSION-not-a-release.tar.gz`. The root `.gitattributes` marks `export-ignore`
    what a release does not hold: `vm-watch/`, `vm-agent/`, `vm-setup/`, `dev/serve.py`,
    `dev/test_serve.py`, and every `*.cs`, `*.csproj`, `*.sln`, `Directory.Build.props` and
    `global.json` (the submodule's files are never in a `git archive`). `release.sh` lists the
-   archive and stops if it holds a `.cs`, a `.ps1` or a path that starts `vm-`. The archive still
-   builds with no .NET and no submodule: CI's "Release build" jobs build it, stage it and run the
-   staged engine's `health` on every push;
+   archive and stops if it holds a `.cs`, `.csproj`, `.sln` or `.ps1`, a path that starts `vm-`,
+   `serve.py`, `test_serve.py`, `global.json`, `Directory.Build.props`, an assembly, a BMW file or
+   the submodule's files. The archive still builds with no .NET and no submodule: CI's "Release
+   build" jobs build it, stage it, and run the staged engine's `health` and
+   `dev/check-staged-server.mjs` on every push;
 8. prints the suites' counts, the archive with its SHA-256 and what it leaves out, the staged
    tree with its size and the engine's health, each `.skill` file with its SHA-256, and "Nothing
    was pushed, tagged or deployed". `release/` is git-ignored.
 
 It never pushes, tags, uploads or deploys anything, never touches the VM, and runs `ediabasd` only
-for that `health`. The agent in the VM (its zip, the `.ps1` parse, the Update line) is the watch
+for that `health` and the staged server's `bridge_health`. The agent in the VM (its zip, the `.ps1` parse, the Update line) is the watch
 side's own: `vm-agent/build.sh`, `dev/serve.py` and CI's "VM watch" job.
 
 ### The installed layout
@@ -355,13 +372,23 @@ absolute path), else under `~/.config/bimmer-bridge/`, the folder the engine's o
 in: outside the prefix, so an upgrade never replaces the owner's settings. A value already set wins.
 Without `--absolute` the launcher finds the prefix from its own path through any symlinks, so the
 tree can be unpacked anywhere; with `--absolute` the prefix is written in (Homebrew's symlinked
-`bin/`). The script stops if the staged tree holds a .NET assembly, a BMW file, a golden file,
-recording or fixture, anything of `third_party/` or the watch side, an owner file or a dev package.
+`bin/`). With no `node` on `PATH` the launcher says so in one line and exits 127.
+
+The script refuses a `mac-mcp/dist` that holds a `.js` with no `.ts` under `mac-mcp/src` (a stale
+build), and stops if the staged tree holds a .NET assembly, a BMW file, a golden file, recording
+or fixture, anything of `third_party/`, a build cache or the watch side, an owner file or a dev
+package (case-insensitive; inside `node_modules/` only the name `fixtures` is allowed, since
+runtime packages carry their own tests). `dev/stage-install.sh --check-only DIR` runs that check
+alone on a staged tree; it is the one definition, which CI and the tests use.
 
 The server reads `EDIABAS_LOCAL_CONFIG` only as an absolute path (anything else is a `config_error`
 naming it, and no settings file is read). On a first start with no `bridge.json` it uses the
 defaults and says on stderr where the file goes; with no engine config either, it says that too,
 and `bridge_health` gives the engine's own message (create `config.json` with at least `ecuPath`).
+Messages about a setting name the settings file in use (`bridge.json`'s path) rather than
+`config.local.json`. An installed engine runs unpinned: `bridge_health` shows
+`Engine pin: not pinned (<prefix>/bin/ediabasd is not the checkout's build)`, since only the
+checkout's `ediabasd/zig-out/bin/ediabasd` is held to `engine-pin.json`.
 
 To publish: tag `vX.Y.Z` on the commit `release.sh` built and push the tag, then create a GitHub
 release from it with the archive, its `.sha256` and each `skills/dist/*.skill` attached, and notes
@@ -374,6 +401,7 @@ To run one part by hand:
 (cd mac-mcp && npm test && npm run build)
 (cd mac-mcp && npm run test:dev)
 dev/stage-install.sh --prefix /tmp/bb-stage   # after the builds
+node dev/check-staged-server.mjs /tmp/bb-stage
 ```
 
 `serve.py` also prints a **Discovery** line: it runs `vm-setup/discover.ps1`, which only reads,

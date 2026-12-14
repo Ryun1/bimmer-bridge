@@ -113,7 +113,11 @@ server_version="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$repo/mac-mcp/pac
 if [ ! -x "$engine_bin" ]; then
   engine_version="not built"
 elif health="$("$engine_bin" health 2>&1)"; then
-  engine_version="$(printf '%s' "$health" | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n 1)"
+  # The top-level "version" of the JSON answer, read as JSON (stderr lines, if any, come first).
+  engine_version="$(printf '%s\n' "$health" | node -e '
+    const text = require("node:fs").readFileSync(0, "utf8");
+    try { const v = JSON.parse(text.slice(text.indexOf("{"))).version; process.stdout.write(typeof v === "string" ? v : ""); } catch {}
+  ' 2>/dev/null || true)"
   engine_version="${engine_version:-unknown}"
 else
   engine_version="unknown (health: $(printf '%s\n' "$health" | head -n 1))"

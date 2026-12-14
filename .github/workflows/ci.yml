@@ -248,7 +248,8 @@ jobs:
     # run again on every build, a warm cache included, so the summary always has its count).
     # The archive's own dev/stage-install.sh then lays the build out in a temp prefix (the installed
     # layout of the tarball and the formula), the staged tree is held to what a release must not
-    # hold, and the staged engine answers `health` as ediabasd-zig.
+    # hold, the staged engine answers `health` as ediabasd-zig, and the staged MCP server, started
+    # through a relative link, lists its tools and answers bridge_health (dev/check-staged-server.mjs).
     name: Release build (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -334,13 +335,9 @@ jobs:
             share/bimmer-bridge/config.local.example.json share/doc/bimmer-bridge/LICENSE share/doc/bimmer-bridge/README.md; do
             grep -qx "$f" "$RUNNER_TEMP/staged.txt" || { echo "the staged tree has no $f" >&2; exit 1; }
           done
-          # Ships nothing it must not (dev/test/stage-install.test.ts holds the same patterns).
-          # The names outside node_modules/ only: a runtime package's own test fixtures are not ours.
-          if grep -Ei '\.(dll|exe|prg|grp|pdb|jsonl|gz)$|node_modules/(vitest|typescript|@types)/' "$RUNNER_TEMP/staged.txt" \
-            || grep -v '/node_modules/' "$RUNNER_TEMP/staged.txt" | grep -Ei 'third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin'; then
-            echo "the staged tree holds what a release must not (above)" >&2
-            exit 1
-          fi
+          # Ships nothing it must not: the patterns are defined once, in the script (its own stage ran
+          # them already; this holds the tree as CI sees it).
+          "$SRC/dev/stage-install.sh" --check-only "$RUNNER_TEMP/stage"
       - name: The staged ediabasd's health on a config that names no device
         run: |
           set -euo pipefail
@@ -357,3 +354,7 @@ jobs:
             if (h.version !== version) throw new Error(`version ${h.version}, not ${version}`);
             if (h.gate?.matches !== true) throw new Error(`gate ${JSON.stringify(h.gate)}`);
           ' "$h/health.json" "$RUNNER_TEMP/stage/libexec/bimmer-bridge/VERSION"
+      # The staged server as a user starts it: through a relative link from another folder, with real
+      # node and a scratch HOME, over MCP (initialize, tools/list, bridge_health; no ediabas_* tool).
+      - name: The staged MCP server answers bridge_health
+        run: node "$SRC/dev/check-staged-server.mjs" "$RUNNER_TEMP/stage"

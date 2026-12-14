@@ -87,6 +87,11 @@ function stage(dir: string, ...extra: string[]) {
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
+function check(dir: string) {
+  const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--check-only", dir], { encoding: "utf8", timeout: 20_000, env: baseEnv() });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
 function stageOk(dir: string, ...extra: string[]) {
   const r = stage(dir, ...extra);
   expect(r.status, r.stderr).toBe(0);
@@ -144,11 +149,27 @@ describe("dev/stage-install.sh", () => {
   it("ships nothing it must not", () => {
     stageOk(prefix);
     const all = walk(prefix);
-    // Outside node_modules/ for the names: a runtime package's own test fixtures are not ours.
-    expect(all.filter((f) => /\.(dll|exe|prg|grp|pdb|jsonl|gz)$/i.test(f) || (!f.includes("/node_modules/") && /third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin/.test(f)))).toEqual([]);
+    // The patterns themselves are defined once, in the script (--check-only): its tests are below.
+    expect(check(prefix).status).toBe(0);
     expect(all).toContain("libexec/bimmer-bridge/mac-mcp/node_modules/dep/test/fixtures/case.json");
     expect(all.filter((f) => /node_modules\/(vitest|typescript|@types)\//.test(f))).toEqual([]);
-    expect(all.filter((f) => /policy-cases|mac-mcp\/src\//.test(f))).toEqual([]);
+    expect(all.filter((f) => /policy-cases|mac-mcp\/src\/|node_modules\/\.vite\//.test(f))).toEqual([]);
+  });
+
+  it("refuses a stale build: a .js in mac-mcp/dist with no source under mac-mcp/src, by name, and leaves no prefix", () => {
+    put("mac-mcp/dist/extra.js", "// the output of a removed source\n");
+    const r = stage(prefix);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("mac-mcp/dist/extra.js");
+    expect(r.stderr).not.toContain("mac-mcp/dist/index.js");
+    expect(existsSync(prefix)).toBe(false);
+  });
+
+  it("a prefix folder that was there, empty, is kept and emptied again when the stage fails", () => {
+    mkdirSync(prefix);
+    put("mac-mcp/node_modules/dep/data/x.jsonl", "{}\n");
+    expect(stage(prefix).status).toBe(1);
+    expect(readdirSync(prefix)).toEqual([]);
   });
 
   it("stops, and leaves no prefix, when the tree would ship a recording or an assembly, even inside node_modules/", () => {
@@ -178,6 +199,32 @@ describe("dev/stage-install.sh", () => {
     expect(usage.status).toBe(2);
     const unknown = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--prefix", join(tmp, "p2"), "--frob"], { encoding: "utf8", env: baseEnv() });
     expect(unknown.status).toBe(2);
+  });
+
+  it("the launcher finds its prefix through a relative symlink, as Homebrew links bin/", () => {
+    stageOk(prefix);
+    const links = join(tmp, "links", "bin");
+    mkdirSync(links, { recursive: true });
+    symlinkSync(relative(links, join(prefix, "bin/bimmer-bridge-mcp")), join(links, "bimmer-bridge-mcp"));
+    const env = runWithFakeNode(join(links, "bimmer-bridge-mcp"), { cwd: tmpdir() });
+    expect(env.EDIABASD_PATH).toBe(join(realpathSync(prefix), "bin/ediabasd"));
+    expect(env.argv[0]).toBe(join(realpathSync(prefix), "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+  });
+
+  it("with no node on PATH the launcher says what to install, exit 127", () => {
+    stageOk(prefix);
+    // Only what the launcher itself needs besides node.
+    const tools = join(tmp, "tools");
+    mkdirSync(tools);
+    for (const t of ["dirname", "readlink"]) {
+      const at = spawnSync("sh", ["-c", `command -v ${t}`], { encoding: "utf8" }).stdout.trim();
+      symlinkSync(at, join(tools, t));
+    }
+    const r = spawnSync(join(prefix, "bin/bimmer-bridge-mcp"), [], { encoding: "utf8", env: { PATH: tools, HOME: "/test-home" } });
+    expect(r.status).toBe(127);
+    expect(r.stderr.trim().split("\n")).toEqual([
+      "bimmer-bridge-mcp: node was not found on PATH, so the bimmer-bridge MCP server did not start: install Node.js 20 or later (brew install node), or start it with node's folder on PATH.",
+    ]);
   });
 
   it("the launcher finds its prefix through a symlink and from another directory", () => {
@@ -215,5 +262,47 @@ describe("dev/stage-install.sh", () => {
     const env = runWithFakeNode(copy);
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
     expect(env.argv[0]).toBe(join(prefix, "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+  });
+
+  it("--absolute holds a prefix with a space in it", () => {
+    const spaced = join(tmp, "Application Support", "bimmer bridge");
+    stageOk(spaced, "--absolute");
+    const env = runWithFakeNode(join(spaced, "bin/bimmer-bridge-mcp"));
+    expect(env.EDIABASD_PATH).toBe(join(spaced, "bin/ediabasd"));
+    expect(env.argv[0]).toBe(join(spaced, "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+  });
+});
+
+describe("dev/stage-install.sh --check-only: what a release must not hold, defined once", () => {
+  function treeWith(...files: string[]) {
+    const dir = join(tmp, "checked");
+    for (const f of files) {
+      mkdirSync(dirname(join(dir, f)), { recursive: true });
+      writeFileSync(join(dir, f), "x");
+    }
+    return dir;
+  }
+  it("passes a clean tree, and a runtime package's own fixtures inside node_modules/", () => {
+    const r = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/mac-mcp/node_modules/fast-uri/test/fixtures/a.json"));
+    expect(r.status, r.stderr).toBe(0);
+  });
+  it.each([
+    ["share/golden/job-cases.json"],
+    ["share/FIXTURES/a.json"],
+    ["third_party/ediabaslib/a.txt"],
+    ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/third_party/a.js"],
+    ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/golden/a.js"],
+    ["share/vm-setup/x"],
+    ["share/config.local.json"],
+    ["engine-pin.json"],
+    ["ecu/X.PRG"],
+    ["bin/EdiabasAgent.EXE"],
+    ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/rec.jsonl"],
+    ["libexec/bimmer-bridge/mac-mcp/node_modules/vitest/index.js"],
+    ["ediabasd/.zig-cache/o/x"],
+  ])("refuses %s, naming it", (bad) => {
+    const r = check(treeWith("bin/ediabasd", bad));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(bad);
   });
 });

@@ -3,7 +3,7 @@
 // a scratch copy in a throwaway repository (tempRepo.ts), so its git checks read that repository
 // and nothing it might write lands in the checkout. A fake `zig` first on PATH prints $ZIG_VERSION.
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -49,6 +49,33 @@ function release(args: string[], zigVersion = "0.16.0") {
   return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
 }
 
+/** The scratch copy's release.sh with its first suite line replaced by `line`, committed (the tree stays clean). */
+function withFirstSuite(line: string) {
+  const path = join(repo.dir, "release.sh");
+  const text = readFileSync(path, "utf8");
+  const first = 'suite kline "(cd kline && zig build test --summary all)"';
+  expect(text).toContain(first);
+  writeFileSync(path, text.replace(first, line));
+  repo.git("commit", "-q", "-am", "a failing first suite");
+}
+
+describe("release.sh on a scratch copy, stopping at its first suite (nothing is built)", () => {
+  it("a suite line of two commands whose first fails fails the suite", () => {
+    withFirstSuite('suite kline "false; echo after-the-failure"');
+    const r = release([]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("the kline suite failed");
+    expect(r.out).not.toMatch(/^after-the-failure$/m);
+  });
+  it("so does a run_line of two commands", () => {
+    withFirstSuite('run_line "false; echo after-the-failure"');
+    const r = release([]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("FAILED: false; echo after-the-failure");
+    expect(r.out).not.toMatch(/^after-the-failure$/m);
+  });
+});
+
 describe("release.sh --dry-run", () => {
   it("exits 0 on a clean tree and prints every step, running none", () => {
     const r = release(["--dry-run"]);
@@ -63,12 +90,18 @@ describe("release.sh --dry-run", () => {
       "dev/check-skips.sh ediabasd",
       "dotnet test engine/Core.Tests",
       "dev/check-skips.sh census",
+      "(cd mac-mcp && npm ci)",
+      'HOME="$PWD/release/home" npm --prefix mac-mcp test',
       "npm --prefix mac-mcp run test:dev",
       "dev/check-no-bmw-files.sh",
+      "dev/check-public-tree.sh",
+      `rm -rf ${repo.dir}/mac-mcp/dist`,
+      "(cd mac-mcp && npm run build)",
       "(cd ediabasd && zig build -Doptimize=ReleaseSafe)",
       "skills/install.sh --no-link",
       "dev/stage-install.sh --prefix release/stage",
       "release/stage/bin/ediabasd health",
+      "node dev/check-staged-server.mjs release/stage",
       "git archive --format=tar.gz --prefix=bimmer-bridge-1.2.3/ -o release/bimmer-bridge-1.2.3.tar.gz HEAD",
       "Nothing was pushed, tagged or deployed",
     ])
@@ -81,6 +114,15 @@ describe("release.sh --dry-run", () => {
     expect(r.status, r.out).toBe(0);
     expect(r.out).not.toContain("dotnet test");
     expect(r.out).toContain("NOT a release");
+    // A run that is not a release writes no file named like one.
+    expect(r.out).toContain("-o release/bimmer-bridge-1.2.3-not-a-release.tar.gz HEAD");
+  });
+
+  it("--allow-dirty on a dirty tree names its archive as not a release too", () => {
+    repo.put("VERSION", "1.2.3 \n");
+    const r = release(["--dry-run", "--allow-dirty"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("-o release/bimmer-bridge-1.2.3-not-a-release.tar.gz HEAD");
   });
 
   it("with VERSION changed, exits 1 and names each file that differs", () => {

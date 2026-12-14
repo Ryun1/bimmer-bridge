@@ -48,11 +48,13 @@ run() {
   if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
   "$@"
 }
-# The same for a command line with a cd in it, shown as written and run in a subshell.
+# The same for a command line (a cd in it, or several commands), shown as written. It runs in its
+# own bash with -e and pipefail, so a failing command anywhere in the line fails it: the caller's
+# `|| die` would switch set -e off inside an eval.
 run_line() {
   echo "+ $1"
   if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
-  ( eval "$1" ) || die "$1"
+  bash -e -o pipefail -c "$1" || die "$1"
 }
 
 for tool in node npm git tar; do
@@ -164,7 +166,8 @@ suite() {
   echo "+ dev/check-skips.sh $name $PINS_OS < $log"
   if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
   mkdir -p release/logs
-  if ! ( eval "$line" ) 2>&1 | tee "$log"; then die "the $name suite failed (its output: $log)"; fi
+  # Its own bash with -e and pipefail, as run_line: `if !` would switch set -e off inside an eval.
+  if ! bash -e -o pipefail -c "$line" 2>&1 | tee "$log"; then die "the $name suite failed (its output: $log)"; fi
   dev/check-skips.sh "$name" "$PINS_OS" < "$log" || die "the $name suite's skipped count is not its pin (dev/skips.json)"
   SUITES_RUN+=("$name")
 }
@@ -196,10 +199,9 @@ if [ "$NO_REFERENCE" -eq 0 ]; then
   suite census "dotnet test dev/census.Tests"
 fi
 
-if [ "$DRY_RUN" -eq 0 ] && [ ! -d mac-mcp/node_modules ]; then
-  die "mac-mcp/node_modules is missing: run (cd mac-mcp && npm ci) first"
-fi
 step "MCP server and dev tools: typecheck and tests"
+# npm ci first, so the packages tested are the ones built and staged (package-lock.json's).
+run_line "(cd mac-mcp && npm ci)"
 run npm --prefix mac-mcp run typecheck
 # With a scratch HOME under release/, as on a CI runner: one test reads the SGBDs in ~/ediabas-ecu
 # when they are there, and a release run reads none of the owner's files (it is the suite's one
@@ -209,9 +211,17 @@ suite mcp "HOME=\"\$PWD/release/home\" npm --prefix mac-mcp test"
 run npm --prefix mac-mcp run typecheck:dev
 suite dev "npm --prefix mac-mcp run test:dev"
 run dev/check-no-bmw-files.sh
+run dev/check-public-tree.sh
+# The golden rewrite check (dev/check-golden-rewrite.sh) needs the five golden writers run in write
+# mode (BIMMER_WRITE_FIXTURES=1), which this script does not do: CI's "Parity harness" job runs both.
 
 # ------------------------------------------------------------------------------ build
-ARCHIVE="release/bimmer-bridge-$VERSION.tar.gz"
+NOT_RELEASE=""
+if [ "$NO_BUILD" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-build"; fi
+if [ "$NO_REFERENCE" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-reference"; fi
+if [ -n "$DIRTY" ]; then NOT_RELEASE="$NOT_RELEASE the git tree is not clean"; fi
+# A run that is not a release writes no file named like one.
+ARCHIVE="release/bimmer-bridge-$VERSION$([ -n "$NOT_RELEASE" ] && echo '-not-a-release' || true).tar.gz"
 STAGE="release/stage"
 HEALTH_DIR="release/health"
 if [ "$NO_BUILD" -eq 0 ]; then
@@ -219,8 +229,12 @@ if [ "$NO_BUILD" -eq 0 ]; then
   run_line "(cd kline && zig build -Doptimize=ReleaseSafe)"
   run_line "(cd ediabasd && zig build -Doptimize=ReleaseSafe)"
 
-  step "Building the MCP server (mac-mcp/dist)"
-  run_line "(cd mac-mcp && npm ci && npm run build)"
+  # tsc never clears dist/, so the output of a removed source would be staged: it is built afresh.
+  # The path is the script's own root, never an argument (REPO is this script's folder, checked).
+  step "Building the MCP server (mac-mcp/dist, from nothing)"
+  [ -n "$REPO" ] && [ -f "$REPO/mac-mcp/package.json" ] || die "no mac-mcp/package.json under '$REPO'"
+  run rm -rf "$REPO/mac-mcp/dist"
+  run_line "(cd mac-mcp && npm run build)"
 
   # --no-link: build skills/dist/*.skill only; never touch ~/.claude/skills. install.sh never
   # clears skills/dist/, so a file for a renamed or removed skill would be listed.
@@ -256,13 +270,19 @@ if [ "$NO_BUILD" -eq 0 ]; then
     echo "  $HEALTH_LINE"
   fi
 
+  # The staged server as a user starts it: through a relative link from another folder, with a
+  # scratch HOME, over MCP: initialize, tools/list and bridge_health only (no ediabas_* tool).
+  step "The staged MCP server (its tools, and bridge_health on a config that names no device)"
+  run node dev/check-staged-server.mjs "$STAGE"
+
   step "The source archive ($ARCHIVE)"
   run git archive --format=tar.gz "--prefix=bimmer-bridge-$VERSION/" -o "$ARCHIVE" HEAD
   if [ "$DRY_RUN" -eq 0 ]; then
     # .gitattributes marks export-ignore what a release does not hold; this is the proof.
     LISTING="$(tar -tzf "$ARCHIVE")" || die "$ARCHIVE does not list"
-    BAD="$(printf '%s\n' "$LISTING" | sed "s|^bimmer-bridge-$VERSION/||" | grep -E '\.cs$|\.ps1$|^vm-' || true)"
-    [ -z "$BAD" ] || die "$ARCHIVE holds what a release must not (a .cs, a .ps1 or a vm- path): $(printf '%s\n' "$BAD" | head -n 5 | paste -sd ' ' -)"
+    BAD="$(printf '%s\n' "$LISTING" | sed "s|^bimmer-bridge-$VERSION/||" \
+      | grep -Ei '\.(cs|csproj|sln|ps1|dll|exe|prg|grp)$|^vm-|(^|/)(serve\.py|test_serve\.py|global\.json|Directory\.Build\.props)$|^third_party/[^/]+/.' || true)"
+    [ -z "$BAD" ] || die "$ARCHIVE holds what a release must not (the watch side, .NET sources or build files, a BMW file or the submodule's files): $(printf '%s\n' "$BAD" | head -n 5 | paste -sd ' ' -)"
     ARCHIVE_SHA="$(sha256 "$ARCHIVE")"
     printf '%s\n' "$ARCHIVE_SHA" > "$ARCHIVE.sha256"
     IN_ARCHIVE="$(printf '%s\n' "$LISTING" | grep -vc '/$' || true)"
@@ -272,10 +292,6 @@ fi
 
 # ------------------------------------------------------------------------------ summary
 step "Release $VERSION"
-NOT_RELEASE=""
-if [ "$NO_BUILD" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-build"; fi
-if [ "$NO_REFERENCE" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-reference"; fi
-if [ -n "$DIRTY" ]; then NOT_RELEASE="$NOT_RELEASE the git tree is not clean"; fi
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "Dry run: nothing was run after the version, tree and Zig checks."
   if [ -n "$NOT_RELEASE" ]; then echo "A real run would be NOT a release:$NOT_RELEASE."; fi
@@ -299,9 +315,11 @@ if [ "$NO_BUILD" -eq 0 ]; then
   echo "SHA-256:        $ARCHIVE_SHA (also in $ARCHIVE.sha256)"
   echo "It holds $IN_ARCHIVE files of the $TRACKED git tracks; .gitattributes leaves out:"
   sed -n 's/^\([^#[:space:]][^[:space:]]*\)[[:space:]]\{1,\}export-ignore.*/\1/p' .gitattributes | paste -sd ' ' - | sed 's/^/  /'
-  echo "  (and the submodule's files: git archive never holds them). No .cs, .ps1 or vm- path, checked."
+  echo "  (and the submodule's files: git archive never holds them). Checked: no .cs, .csproj, .sln, .ps1,"
+  echo "  vm- path, serve.py, global.json, MSBuild props file, assembly or BMW file."
   echo
   echo "Staged tree:    $STAGE ($(du -sh "$STAGE" | awk '{print $1}')), engine $HEALTH_LINE"
+  echo "Staged server:  started through a relative link, every tool listed, bridge_health matching (above)"
 fi
 
 SKILL_FILES=()
