@@ -795,3 +795,30 @@ Checked at the desk the same day, before these were put to him: the owner's chec
 the MCP server's 2,374 tests), and `bridge_health` from that build with the cable absent: 19
 tools, `ediabasd-zig`, the pin matching, the frame gate's list and job policy 8 the same on both
 sides, no `WARNING` line.
+
+## 16. The release of 0.16.0 (2026-12-14)
+
+Done by Claude on the owner's word of the day ("you do these remaining steps": the merge, the
+release run, the tag, the draft's check and its publishing). Times are UTC.
+
+| Step | What happened |
+|---|---|
+| Pull request #130 | Merged as `c1f6306` with all eleven checks passed, among them "Release build (Linux aarch64)", new in it. CI on `main` at `c1f6306` passed too (run 49272053576) |
+| `./release.sh`, first run | In a clean worktree at `c1f6306`. **Stopped** at "the dev suite's skipped count is not its pin": 1 skipped, pinned 0. `dev/test/mcp-session.test.ts` needs ediabasd's replay build and the fixture SGBDs, which CI builds first and `release.sh` did not; the earlier runs on this page passed in a worktree that already held them. Every suite before it had passed |
+| `./release.sh`, second run | After `(cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)`, CI's own line, with the tree checked clean at `c1f6306`. Exit 0, "Release 0.16.0 built and tested": kline 166/169 (3 skipped), gate 14/14, ediabasd 1063/1074 (11 skipped), the reference's 1261, 55 and 236, coverage 136, census 89, the MCP server 2373 passed and 1 skipped, the dev tools 790 passed; each skipped count as pinned. The staged server: 19 tools, `ediabasd-zig 0.16.0`, the gate's list and job policy 8 the same on both sides |
+| The tag | `v0.16.0`, annotated, on `c1f6306`, pushed from that worktree (its pre-push suites passed) |
+| `release.yml` | Run 49277477262: all four jobs passed, the aarch64 tarball among them, and made the draft |
+| The draft, checked | Every asset against `SHA256SUMS`. The source archive has the SHA-256 of the desk build's (`b0759a2d…9af245`) and its tree is `git archive` of the tag (483 files). Both tarballs' listings pass `dev/stage-install.sh --check-list`, and each holds `VERSION` 0.16.0. Both `.skill` files hold the same files as the desk build's (their zip bytes differ) |
+| Published | 11:43, as the latest release, its notes the README's "What changed in 0.16.0" with links made absolute to the tag. The archive downloaded from its public URL has the same SHA-256 |
+
+Assets: `bimmer-bridge-0.16.0.tar.gz`, `bimmer-bridge-0.16.0-linux-x86_64.tar.gz`,
+`bimmer-bridge-0.16.0-linux-aarch64.tar.gz`, `bimmer-bridge.skill`, `bmw-standard-tools.skill`,
+`SHA256SUMS`.
+
+Since then, in the pull request that adds this section: the formula's `sha256` is the archive's,
+and `release.sh` builds the replay engine and the fixtures before the dev suite.
+
+Not done, and not part of this release: no `brew install` or `brew tap` has been run by anyone
+against the published formula (CI's "Homebrew formula" job installs a copy from the commit's own
+archive); the tag `vm-backend-final` (`99cc0ad`) is still local only; the skills on claude.ai and
+the agent in the VM are as they were; nothing of 0.16.0 has run at the car.

@@ -1,11 +1,12 @@
-# No release built by .github/workflows/release.yml exists yet: url names an asset no release holds
-# and sha256 is all zeros, so `brew install` stops at the download or its checksum, before any build.
-# After the first such release is published, a follow-up commit sets url and sha256 from its SHA256SUMS.
+# url and sha256 name the source archive of release v0.16.0, the sha256 from that release's
+# SHA256SUMS. A version bump changes url; sha256 follows in a commit after the release is
+# published, and between the two `brew install` stops at the download or its checksum, before any
+# build (docs/development.md, "The release workflow, the tarballs and the Homebrew formula").
 class BimmerBridge < Formula
   desc "Read-only BMW diagnostics: EDIABAS engine for a K+DCAN cable, as an MCP server"
   homepage "https://github.com/Ryun1/bimmer-bridge"
   url "https://github.com/Ryun1/bimmer-bridge/releases/download/v0.16.0/bimmer-bridge-0.16.0.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "b0759a2d2cf1158c626c3b0c19ee5abac654dd20e25e374e592fc6f5cb9af245"
   license "GPL-3.0-only"
 
   depends_on "node"

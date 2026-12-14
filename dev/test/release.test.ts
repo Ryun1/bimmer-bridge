@@ -109,6 +109,14 @@ describe("release.sh --dry-run", () => {
     expect(existsSync(join(repo.dir, "release")), "a dry run writes no release/").toBe(false);
   });
 
+  it("builds the replay engine and the fixture SGBDs before the dev suite, whose MCP session test skips without them (pin: 0)", () => {
+    const r = release(["--dry-run"]);
+    expect(r.status, r.out).toBe(0);
+    const build = r.out.indexOf("+ (cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)");
+    expect(build, r.out).toBeGreaterThan(0);
+    expect(build).toBeLessThan(r.out.indexOf("+ npm --prefix mac-mcp run test:dev"));
+  });
+
   it("--no-reference leaves out the .NET suites", () => {
     const r = release(["--dry-run", "--no-reference"]);
     expect(r.status, r.out).toBe(0);
