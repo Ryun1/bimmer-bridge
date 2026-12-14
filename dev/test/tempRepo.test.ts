@@ -56,7 +56,8 @@ describe("makeTempRepo", () => {
   });
 
   it("hands the commands and the script under test no inherited GIT_ variable, no global or system config", () => {
-    const t = repo("env-", { parentEnv: { ...process.env, GIT_DIR: "/nowhere", GIT_SOMETHING_NEW: "x", HOME: "a-home-of-the-test" } });
+    const decoy = repo("decoy-");
+    const t = repo("env-", { parentEnv: { ...process.env, GIT_DIR: join(decoy.dir, ".git"), GIT_SOMETHING_NEW: "x", HOME: "a-home-of-the-test" } });
     const inherited = Object.keys(t.env).filter((k) => k.startsWith("GIT_"));
     expect(inherited.sort()).toEqual(
       ["GIT_AUTHOR_EMAIL", "GIT_AUTHOR_NAME", "GIT_CEILING_DIRECTORIES", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"].sort(),
@@ -66,7 +67,8 @@ describe("makeTempRepo", () => {
   });
 
   it("refuses an extra GIT_ variable from the caller", () => {
-    expect(() => makeTempRepo("refuse-", { extraEnv: () => ({ GIT_DIR: "/nowhere" }) })).toThrow(/GIT_DIR/);
+    const decoy = repo("decoy-");
+    expect(() => makeTempRepo("refuse-", { extraEnv: () => ({ GIT_DIR: join(decoy.dir, ".git") }) })).toThrow(/GIT_DIR/);
   });
 
   it("assertOwnGitDir throws when git would use another repository (a read, nothing written)", () => {

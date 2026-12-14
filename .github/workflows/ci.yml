@@ -285,7 +285,10 @@ jobs:
           echo "SRC=$src" >> "$GITHUB_ENV"
       # The runners have .NET installed, in folders (/usr/bin on Linux) that hold the rest of the
       # system too, so it is shadowed, not removed: a dotnet first on PATH that says it was called
-      # and fails, for this step and every later one.
+      # and fails, for the build step after it. (The health step runs ediabasd with a bare
+      # environment, env -i and PATH=/usr/bin:/bin, so it proves the binary needs nothing from
+      # the runner's environment; the stub's folder is not on that PATH, and ediabasd runs no
+      # dotnet.)
       - name: A dotnet that fails, first on PATH
         run: |
           set -euo pipefail
