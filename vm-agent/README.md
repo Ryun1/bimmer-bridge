@@ -82,6 +82,11 @@ whatever its value, and the agent starts:
 
 ## After the bridge went native
 
+**Not yet seen in a VM.** The agent of this version (its own version 0.16.0, not a release of
+the bridge) and the `install.ps1` and `update.ps1` beside it have not yet been installed or run
+in a VM. What follows is what the code and the scripts are written to print, read from them and
+their tests, not output anyone has seen; report anything that differs.
+
 For the owner of a VM that ran an agent of 0.15.0 or before.
 
 **What an Update changes.** The Update line from `python3 dev/serve.py` replaces the agent's
@@ -89,7 +94,7 @@ exe and restarts it. `config.json` is kept as it is, so the EDIABAS keys above s
 each becomes one warning in `agent.log` and in the self-test's config line; delete them when
 convenient, nothing depends on them.
 
-**What `--selftest` should print.** One line per check, PASS, SKIP or FAIL; SKIP is not a
+**What `--selftest` is written to print.** One line per check, PASS, SKIP or FAIL; SKIP is not a
 failure, and the exit code is 0 unless a line is FAIL.
 
 - `config`: PASS `<path> loads and validates`, with the count of warnings (one per EDIABAS
@@ -124,6 +129,11 @@ gate's files is the owner's choice. The trace setting is worth keeping: those tr
 
 ## Install in the VM
 
+**Not yet seen in a VM.** The agent of this version (its own version 0.16.0, not a release of
+the bridge) and the `install.ps1` and `update.ps1` beside it have not yet been installed or run
+in a VM. What follows is what the code and the scripts are written to print, read from them and
+their tests, not output anyone has seen; report anything that differs.
+
 The agent is only needed for watching mode, with `bimmer-vm-watch` registered on the Mac
 ([vm-watch/README.md](../vm-watch/README.md)). It needs a checkout of this repository on the Mac
 (the deploy server and the zip are not in a release), the .NET 10 SDK to build the zip, and a
@@ -150,7 +160,7 @@ Windows VM in UTM on the shared network.
    are those of the files at start-up.
 4. In the VM, open **Windows PowerShell** (not PowerShell 7) with **Run as administrator**, and
    paste the **Install** line (copy it from the terminal, do not type it).
-5. Success looks like this (blue `==>` lines, no red `ERROR:`): `SHA-256 OK: ...`;
+5. What the script is written to print on success (blue `==>` lines, no red `ERROR:`): `SHA-256 OK: ...`;
    `Generating a new token` (first install) or `token.txt already exists; keeping it`;
    `Firewall: inbound TCP 8765 from <gateway> only`; `Agent is up.`, usually with the note that it
    answered 403 because the request came from the VM itself (expected: it proves the listener
@@ -172,10 +182,12 @@ Optional check in the VM (elevated Windows PowerShell), with the agent running:
 Get-Content 'C:\ProgramData\EdiabasBridge\logs\selftest.txt'
 ```
 
-What each line should say is under [After the bridge went native](#after-the-bridge-went-native).
+What each line is written to say is under [After the bridge went native](#after-the-bridge-went-native).
 It sends no network traffic and does not use the cable.
 
 ## Updating
+
+**Not yet seen in a VM** (as under Install). What the Update line is written to print, below, has not been seen.
 
 1. On the Mac: `vm-agent/build.sh`. It prints the new SHA-256.
 2. Start the VM and log in if it is not running, then on the Mac: `python3 dev/serve.py` (no

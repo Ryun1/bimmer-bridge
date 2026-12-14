@@ -3,7 +3,8 @@
 The contract between the engine, `ediabasd`, and the MCP server (`mac-mcp`) that starts it. Both
 sides are built against this file. Change it here first. The MCP tools built on it are
 [tools.md](tools.md). <a id="get-health-additions"></a>The watch agent in the Windows VM, which has no EDIABAS path, has its own
-HTTP contract: [vm-agent/api.md](../vm-agent/api.md).
+HTTP contract: [vm-agent/api.md](../vm-agent/api.md) (the VM's `/health` fields, `remoteShells`
+among them, are there).
 
 The request and response lines, the methods and `health` are under
 [`ediabasd` stdio](#ediabasd-stdio-native-engine); what each method's `result` holds is under
@@ -182,6 +183,8 @@ For a pinned job the engine reads `_JOBCOMMENTS`; a matching pin takes the place
 description screen only. A call with arguments then goes through the argument screen as for any
 screened job (`_ARGUMENTS`, then the job); a call without arguments runs the job. A pin that no
 longer holds is `job_needs_review`:
+(These texts are the engine's own words: "the agent config" in them means the engine's
+`config.json`, where `reviewedJobs` is; the code keeps the older name.)
 - "The description of {JOB} has changed since it was approved (now {hash}). The user can approve
   it again in the agent config."
 - "{JOB} has no description now, so its approval cannot be checked. The user can approve it again
@@ -252,7 +255,7 @@ What each method answers in `result`, method by method.
 substring of the name, optional.
 
 ```json
-{ "ecuPath": "C:\\EDIABAS\\ECU", "count": 2, "truncated": false,
+{ "ecuPath": "/Users/<you>/ediabas/Ecu", "count": 2, "truncated": false,
   "files": [ { "name": "NVE_65", "type": "prg" }, { "name": "D_MOTOR", "type": "grp" } ] }
 ```
 Sorted by name. At most 5000 entries; `truncated` says whether more matched.

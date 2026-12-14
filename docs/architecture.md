@@ -38,7 +38,7 @@ optional watch server reads the VM ([below](#the-watch-server)).
 
 | Component | Where it runs | What it is |
 |---|---|---|
-| MCP server (`mac-mcp/`) | the Mac or the Linux machine, started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Offers the nineteen tools, holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `mac-mcp/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
+| MCP server (`mac-mcp/`) | the Mac or the Linux machine (Linux has never been on a cable: the suites pass on Linux x86_64 in CI and on Linux aarch64 in a Docker container at the desk), started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Offers the nineteen tools, holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `mac-mcp/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
 | engine (`ediabasd/`) | a child process of the MCP server | Zig 0.16. Reads SGBD files itself, interprets their jobs, applies the job policy and the description screen, and drives the cable through libkline. Answers JSON lines on stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)); also a command line (`health`, `unlatch`, `job`, …) |
 | cable layer (`kline/`) | linked into `ediabasd` as a Zig module | `libkline`: finds and opens the FTDI cable, sets the line, and judges every frame with the frame gate before it is written. Also a command-line tool, `kline` ([kline/README.md](../kline/README.md)) |
 | telegram rule (`gate/`, `policy/telegrams.json`) | built into libkline | which bytes may go to the car: read services, the default session, the adapter's own queries and reviewed exact telegrams ([api.md](api.md#telegram-rule)). Compiled in; changing it means rebuilding the engine |
@@ -127,9 +127,11 @@ sequenceDiagram
 9. The MCP server formats the result (fault tables, miles first), cuts it to the text budget,
    notes the car session, keeps the read if it is a history job, and writes its audit line.
 
-Tools that read only files (`ediabas_list_ecus`, `ediabas_describe`, `ediabas_fault_text`,
-`ediabas_find_jobs`, `ediabas_trend`, …) take steps 1 to 3 and answer from the Ecu folder or the
-server's own data, without opening the cable.
+Tools that read SGBD files (`ediabas_list_ecus`, `ediabas_describe`, `ediabas_fault_text`,
+`ediabas_find_jobs`) take steps 1 to 3 and answer through the engine from the Ecu folder, without
+opening the cable. The tools that read only the server's own stored sessions (`ediabas_changes`,
+`ediabas_session_report`, `ediabas_fault_history`, `ediabas_trend`, `ediabas_module_check`) take
+step 1 only: they never ask the engine.
 
 ## Where the policy is enforced
 
@@ -141,8 +143,8 @@ server's own data, without opening the cable.
 | Telegram rule | the pre-flight before a job, and the second check of what was sent | the frame gate, before each frame is written |
 
 The parsers run the same test cases (`policy/policy-cases.json`, `policy/policy-parse-cases.json`),
-so they cannot drift apart, and the Mac refuses every `ediabas_*` call when the engine's policy
-hash is not its own (`policy_mismatch`). Plain-words rules:
+so they cannot drift apart, and the Mac refuses every call that asks the engine when the
+engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
 [safety.md](safety.md#the-job-policy-in-plain-words).
 
 ## Logs and audit

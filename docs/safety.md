@@ -1,7 +1,10 @@
 # Safety: how read-only is enforced
 
-The bridge is read-only by construction. [The table below](#the-rules-and-what-enforces-them)
-is the list of rules and says which code enforces each one. They are enforced in code, in the
+The bridge, as Claude reaches it, is read-only by construction: every frame the engine sends
+passes the checks below. [The table below](#the-rules-and-what-enforces-them)
+is the list of rules and says which code enforces each one. Two programs of the install reach the
+cable without some of them; [What is outside these layers](#what-is-outside-these-layers) names
+them. They are enforced in code, in the
 engine (`ediabasd/`), its cable layer (`kline/`) and the MCP server (`mac-mcp/`), not only in tool
 descriptions or skills, which are guidance. Check any change against this list.
 
@@ -49,12 +52,12 @@ not drawn.
 |---|---|---|
 | 1 | No input route and no tool that is not a read | The MCP server registers only read-only tools, each marked `readOnlyHint: true` (`mac-mcp/src/server.ts`). The engine's methods are `ecus`, `describe`, `describeFile`, `job`, `jobs` and `health`, and `Front.dispatch` (`ediabasd/src/front.zig`) is the whole list; `unlatch` is a command line only (`ediabasd/src/cli.zig`, `unlatch`). `bridge_health` warns about this user's other processes that have the cable open (`kline/src/holders.zig` finds them). Any process of the owner's user (a shell, or a Claude Code session with a shell tool) is outside the bridge and goes around every rule here: it can remove `latch.json`, edit the config, or open the cable itself. Car sessions run in Claude Desktop, which has no shell |
 | 2 | No writes to the car: no clearing, coding, programming, activations or adaptations | No method for a write (`Front.dispatch`, `ediabasd/src/front.zig`); the job policy refuses them by name (rule 3); the frame gate refuses write services by their bytes (rule 3a) |
-| 3 | Jobs are default-deny | `policy/policy.json`, built into the engine and applied by `Policy.evaluate` (`ediabasd/src/policy.zig`) to every job, the screen's own `_JOBCOMMENTS` and `_ARGUMENTS` reads included; the description screen and approvals by `screen` and `ApprovalList` (`ediabasd/src/screen.zig`), and the run-time screen of a job by `ediabasd/src/service/job_screen.zig`, which reads the description from the SGBD file. The engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to as well, before the job runs (`Policy.ecuRule`, checked in `ediabasd/src/service/engine_runner.zig`; ediabasd/README.md D70). The Mac checks the policy before it asks the engine anything (`PolicyGuard.check`, `mac-mcp/src/policy.ts`), and refuses every `ediabas_*` tool with `policy_mismatch` when the engine's policy hash is not its own, or when the engine reports none (`checkEngineHealth`, `mac-mcp/src/server.ts`). `reviewedJobs` is re-read before every request (`Front.refreshApprovals`, `ediabasd/src/front.zig`). Both suites run every case in `policy/policy-cases.json` and `policy/policy-parse-cases.json`; a policy change without a case change is a bug |
-| 3a | What is sent is checked by its bytes, and the bridge stops after the first telegram the rule refuses | `policy/telegrams.json` (the telegram rule: read services by service ID, the default session, the adapter's own queries, and reviewed exact telegrams; [api.md](api.md#telegram-rule)), compiled into libkline. **Before a byte is written** the frame gate judges every whole frame with the concept the SGBD declared (`gate.check`, applied in `Session.send`, `kline/src/session.zig`), every concept when it is set (`gate.conceptRefusal` in `Session.setConcept`), every line setting (`gate.lineRefusal` in `Session.setLine`) and every break (`Session.setBreak`); the first refusal latches the session, and every later send, concept, line setting, DTR, RTS and break is refused without touching the port. The engine writes the refusal to `latch.json` (`Latch.set`, `ediabasd/src/latch.zig`, from `EngineRunner.latchFrom` in `ediabasd/src/service/engine_runner.zig`), and from then on refuses every `job` and `jobs` before anything else (`ediabasd/src/front.zig`) and opens no device (`Device.openFn`, `ediabasd/src/service/device.zig`) until the owner runs `ediabasd unlatch` ([The latch](#the-latch)). The engine refuses every job when libkline's rule is not its own (`gate_mismatch`, `ediabasd/src/front.zig`), and the Mac refuses every `ediabas_*` tool when the engine's gate is not built from the Mac's `policy/telegrams.json` (`gateMatches` in `mac-mcp/src/nativeClient.ts`, applied in `checkEngineHealth`). In front of the gate, the Mac's pre-flight (`preflightOrThrow`, `mac-mcp/src/preflight.ts`, with the rule ported in `mac-mcp/src/telegramRule.ts`) refuses a job whose code holds a request the rule refuses (`job_would_latch`, nothing sent; [below](#the-pre-flight-telegram-check)). After it, the Mac's second check (`judgeSent`, `mac-mcp/src/sentCheck.ts`, applied by `sentChecker` in `mac-mcp/src/server.ts`) judges every frame the engine reports having sent, and latches on a refusal or a record it cannot read ([The second check](#the-second-check)). Telegram rule version 2 |
+| 3 | Jobs are default-deny | `policy/policy.json`, built into the engine and applied by `Policy.evaluate` (`ediabasd/src/policy.zig`) to every job, the screen's own `_JOBCOMMENTS` and `_ARGUMENTS` reads included; the description screen and approvals by `screen` and `ApprovalList` (`ediabasd/src/screen.zig`), and the run-time screen of a job by `ediabasd/src/service/job_screen.zig`, which reads the description from the SGBD file. The engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to as well, before the job runs (`Policy.ecuRule`, checked in `ediabasd/src/service/engine_runner.zig`; ediabasd/README.md D70). The Mac checks the policy before it asks the engine anything (`PolicyGuard.check`, `mac-mcp/src/policy.ts`), and refuses every tool that asks the engine (the five that read only the bridge's stored sessions, `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`, never ask it) with `policy_mismatch` when the engine's policy hash is not its own, or when the engine reports none (`checkEngineHealth`, `mac-mcp/src/server.ts`; the compare is skipped when the Mac's own policy file has no hash, and then every job tool already answers `policy_unavailable`). `reviewedJobs` is re-read before every request (`Front.refreshApprovals`, `ediabasd/src/front.zig`). Both suites run every case in `policy/policy-cases.json` and `policy/policy-parse-cases.json`; a policy change without a case change is a bug |
+| 3a | What is sent is checked by its bytes, and the bridge stops after the first telegram the rule refuses | `policy/telegrams.json` (the telegram rule: read services by service ID, the default session, the adapter's own queries, and reviewed exact telegrams; [api.md](api.md#telegram-rule)), compiled into libkline. **Before a byte is written** the frame gate judges every whole frame the engine sends with the concept the SGBD declared (`gate.check`, applied in `Session.send`, `kline/src/session.zig`), every concept when it is set (`gate.conceptRefusal` in `Session.setConcept`), every line setting (`gate.lineRefusal` in `Session.setLine`) and every break (`Session.setBreak`), all through libkline's `Session` (the `kline` command line does not use it: [below](#what-is-outside-these-layers)); a parameter block longer than 1,024 elements is refused with IFH-0041 before it is parsed or declared (`setCommParameter` in `ediabasd/src/link/live.zig`, `obd.max_comm_parameters`); the first refusal latches the session, and every later send, concept, line setting, DTR, RTS and break is refused without touching the port. The engine writes the refusal to `latch.json` (`Latch.set`, `ediabasd/src/latch.zig`, from `EngineRunner.latchFrom` in `ediabasd/src/service/engine_runner.zig`), and from then on refuses every `job` and `jobs` before anything else (`ediabasd/src/front.zig`) and opens no device (`Device.openFn`, `ediabasd/src/service/device.zig`) until the owner runs `ediabasd unlatch` ([The latch](#the-latch)). The engine refuses every job when libkline's rule is not its own (`gate_mismatch`, `ediabasd/src/front.zig`), and the Mac refuses every tool that asks the engine when the engine's gate is not built from the Mac's `policy/telegrams.json` (`gateMatches` in `mac-mcp/src/nativeClient.ts`, applied in `checkEngineHealth`). In front of the gate, the Mac's pre-flight (`preflightOrThrow`, `mac-mcp/src/preflight.ts`, with the rule ported in `mac-mcp/src/telegramRule.ts`) refuses a job whose code holds a request the rule refuses (`job_would_latch`, nothing sent; [below](#the-pre-flight-telegram-check)). After it, the Mac's second check (`judgeSent`, `mac-mcp/src/sentCheck.ts`, applied by `sentChecker` in `mac-mcp/src/server.ts`) judges every frame the engine reports having sent, and latches on a refusal or a record it cannot read ([The second check](#the-second-check)). Telegram rule version 2 |
 | 4 | One user of the cable at a time; no override | `Port.open` in `kline/src/port.zig`: an `flock` on `/tmp/kline-<device>.lock` (`takeLock`) and exclusive open (`TIOCEXCL`). Before a request's first live job the engine asks which of this user's other processes have the cable open (`device.holders` in `ediabasd/src/service/device.zig`, asked from `ediabasd/src/service/engine_runner.zig`): one that does fails the job with `cable_in_use`, naming it, and a lookup that fails refuses too. `Device.openFn` asks again, on the path it is about to open, after the latch, the latch folder and the gate's identity |
 | 5 | Release the cable after each request | The engine runner opens the cable's session at a live job's first interface call and closes it after `ENDE` at the request's end (`EngineRunner.begin` and `end`, `ediabasd/src/service/engine_runner.zig`); `Port.close` releases a held break first (`kline/src/port.zig`). A job still busy 10 s after it was broken off (`break_grace_ms`, `ediabasd/src/service/service.zig`, also for `ENDE`) ends the process: `ediabasd` answers, latches any refusal, and exits with code 3 (`exit_stuck`, `ediabasd/src/stdio.zig`); the Mac starts a fresh one for the next request, and writes the latch itself ([The latch](#the-latch)) |
 | 6 | No network exposure | The engine has no listener: it is a child process that reads stdin and writes stdout. The child gets only a short list of environment variables (`CHILD_ENV_KEYS` in `mac-mcp/src/nativeClient.ts`) and is stopped when the MCP server closes. The watch server's network rules are its own ([below](#the-watch-server-optional-vm-watch)) |
-| 7 | Files: the engine reads its config and the Ecu folder and writes only its own state | `ediabasd` reads `ecuPath` and its config. It writes only the state folder (`audit.log`, `variants.json`, `latch.json`; the config's `stateDir`, else `$XDG_STATE_HOME/bimmer-bridge`, default `~/.local/state/bimmer-bridge`; paths from `ediabasd/src/config.zig`), `traceDir` (`ifh.trc`, 0600, at most 64 MiB a job), `recordDir` (libkline's recordings, 0600, `kline/src/recording.zig`) and libkline's lock file in `/tmp`. The state folder is made 0700 and its files 0600 (`Temp.create`, `ediabasd/src/state_files.zig`); `unlatch` removes `latch.json`. Each device open makes and removes one temp file (`.latch-<32 hex>.tmp`, 8 KiB) in the state folder, to prove it can be written. The MCP server makes one write there: its own latch into the engine's `latch.json` (`MacLatch.set`, `mac-mcp/src/macLatch.ts`: a temp file beside it, hard-linked to `latch.json` and removed, never replacing a file there), and a trial file of 8 KiB for its check that the folder can be written (`noPersistentLatchRefusal`). Otherwise it reads, and never writes, the three folders through `bridge_logs_list` and `bridge_logs_read` (`listBridgeLogs` and `readBridgeLog`, `mac-mcp/src/bridgeLogs.ts`), at the folders the engine's `health` reports: only the engine's own file names directly in each folder (`audit.log`, `variants.json`, `latch.json`; `*.trc`; `kline-*.jsonl`), by file name, following no link, at most 65,536 bytes a call. Traces and recordings are returned unmasked, with a note that they hold the VIN; a read's file text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call (`formatLogRead`, `mac-mcp/src/format.ts`). The lock file in `/tmp` is mode 0666 by design, so a run under another user meets the same lock |
+| 7 | Files: the engine reads its config and the Ecu folder and writes only its own state | `ediabasd` reads `ecuPath` and its config. It writes only the state folder (`audit.log`, `variants.json`, `latch.json`; the config's `stateDir`, else `$XDG_STATE_HOME/bimmer-bridge`, default `~/.local/state/bimmer-bridge`; paths from `ediabasd/src/config.zig`), `traceDir` (`ifh.trc`, 0600, at most 64 MiB a job), `recordDir` (libkline's recordings, 0600, `kline/src/recording.zig`) and libkline's lock file in `/tmp`. The state folder is made 0700 and its files 0600 (`Temp.create`, `ediabasd/src/state_files.zig`); `unlatch` removes `latch.json`. Each device open makes and removes one temp file (`.latch-<32 hex>.tmp`, 8 KiB) in the state folder, to prove it can be written. The MCP server writes there only for the latch: it makes the state folder if it is missing, writes its own latch into the engine's `latch.json` (`MacLatch.set`, `mac-mcp/src/macLatch.ts`: a temp file beside it, hard-linked to `latch.json` and removed, never replacing a file there), and a trial file of 8 KiB for its check that the folder can be written (`noPersistentLatchRefusal`). Otherwise it reads, and never writes, the three folders through `bridge_logs_list` and `bridge_logs_read` (`listBridgeLogs` and `readBridgeLog`, `mac-mcp/src/bridgeLogs.ts`), at the folders the engine's `health` reports: only the engine's own file names directly in each folder (`audit.log`, `variants.json`, `latch.json`; `*.trc`; `kline-*.jsonl`), by file name, following no link, at most 65,536 bytes a call. Traces and recordings are returned unmasked, with a note that they hold the VIN; a read's file text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call (`formatLogRead`, `mac-mcp/src/format.ts`). The lock file in `/tmp` is mode 0666 by design, so a run under another user meets the same lock |
 | 8 | Never change the engine's configuration | No setter in the protocol or the command line (`Front.dispatch`, `ediabasd/src/front.zig`; `ediabasd/src/cli.zig`); the config is the owner's file. An SGBD sets config values with `cfgis`; `cfgis "RetryComm", 0` stops the repeat of a failed transmission (`Props.retryComm`, `ediabasd/src/interp/props.zig`), and the live engine and its config are made new for each request (`ediabasd/src/service/engine_runner.zig`). It can only send less |
 | 9 | Audit trail | The engine: one line per request and per batch item (`audit.formatLine` and `audit.append`, `ediabasd/src/audit.zig`, called from `Front.handle`), `zig-stdio` or `zig-cli` as the origin, every byte outside printable ASCII as `_`. The MCP server: one line per tool call (`formatAuditLine` and `AuditLog`, `mac-mcp/src/audit.ts`). The latch file holds what was refused, the reason, the concept, the refused frame's first 64 bytes and its whole length. See [architecture.md](architecture.md#logs-and-audit) |
 | 10 | Never test against the car unattended | Not a code check: a working rule ([development.md](development.md#working-rules)), repeated in the skills. The owner runs everything at the car |
@@ -70,7 +73,8 @@ The first refusal stops the bridge until the owner clears it.
 - **Where it is.** `latch.json` in the engine's state folder (mode 0600), read and written by
   `ediabasd/src/latch.zig`. The engine writes it the moment the cable binding first meets a
   refusal, while the job is still running, so a kill before the job ends still leaves the file
-  (`EngineRunner.latchFrom` at the refusal, after the job and after `ENDE`); `ediabasd/src/stdio.zig`
+  (`EngineRunner.onRefused` at the refusal; `EngineRunner.latchFrom` after the job and after
+  `ENDE`); `ediabasd/src/stdio.zig`
   and `cli.zig` write it once more before a stuck exit. The first refusal is kept. A latch file
   that cannot be read counts as a latch.
 - **What it stops.** While the file exists, `job` and `jobs` answer `frame_refused` before
@@ -95,11 +99,21 @@ The first refusal stops the bridge until the owner clears it.
 - **Checked before every job.** Before any car tool sends, `checkEngineHealth`
   (`mac-mcp/src/server.ts`) refuses with `frame_refused`, nothing sent, while the engine reports
   a latch, while the Mac holds one in memory, or while a latch it wrote is still at a path the
-  engine no longer reports; with `config_error` when the engine reports no latch file, its state
-  folder does not come from its config, or the latch folder cannot be written by this user. The
-  same check runs on a fresh engine process before its first `job` or `jobs` line
-  (`onFreshChild` in `mac-mcp/src/nativeClient.ts`), so an engine started in the middle of a call
-  runs no job the first check would have refused.
+  engine no longer reports (its `stateDir` changed since); with `config_error` when the engine
+  reports no latch file, its state folder does not come from its config, or the latch folder
+  cannot be written by this user. The same check runs on a fresh engine process before its first
+  `job` or `jobs` line (`onFreshChild` in `mac-mcp/src/nativeClient.ts`), so an engine started in
+  the middle of a call runs no job the first check would have refused, and the Mac's own latch is
+  checked again just before each job line is written (`latched`, `mac-mcp/src/nativeClient.ts`).
+- **What a restart of the MCP server forgets.** Two of those refusals live only in the server's
+  memory (`MacLatch`, `mac-mcp/src/macLatch.ts`): a latch the Mac could not write to a file, and
+  the path of a latch it wrote where the engine no longer looks. Both end when the MCP server
+  restarts (Claude quits or is restarted): a latch held in memory is gone, and a latch file left at
+  an old `stateDir` is no longer read by anything, so jobs are sent again while it is still there.
+  The refusal says so: it tells the user to remove that file (or set `stateDir` back and run
+  unlatch) before restarting Claude. What holds across a restart is a `latch.json` at the path the
+  engine reads: the engine refuses every job while it exists, and the MCP server reads the
+  engine's latch from `health` before each car tool.
 - **Only the owner clears it.** No tool and no stdio method removes it; `ediabasd unlatch`, run in
   a terminal, does (`ediabasd/src/cli.zig`). The MCP server never runs it, and `bridge_health`
   says to run it by hand. Nothing stops another process of the same user from removing the file
@@ -169,7 +183,9 @@ pin for it, starts nothing and answers `engine_unavailable`. So any other `zig b
 `ediabasd/` makes the bridge refuse until `dev/update-mac.sh` runs again. Every other engine path is
 not pinned and runs, an installed bridge's engine among them: its `bridge_health` says
 `Engine pin: not pinned (<path> is not the checkout's build)`, and the engine is the one the
-package manager or the tarball put there.
+package manager or the tarball put there (from the first release after 0.15.0; no release has
+been made that way yet). The pin guards against a build nobody meant to install, not against
+someone who can write the checkout.
 
 **The reference engine.** The .NET engine (`engine/ediabasd-net`) stays in the checkout as the
 reference; it is never installed. The MCP server starts it only when the owner's own
@@ -183,10 +199,15 @@ setting the bridge writes leads to it. It enforces the same job policy and the s
 The bridge has no `vm_*` tools. A second MCP server, `bimmer-vm-watch`, offers the five
 ([vm-watch/README.md](../vm-watch/README.md)). It has no job, no policy and no cable: it asks the
 watch agent in the VM for `/hello`, `/health`, `/windows`, `/screen/capture`, `/logs` and
-`/logs/read`, all with GET. The agent has no EDIABAS path since its version 0.16.0: it never loads
+`/logs/read`, all with GET. The agent has no EDIABAS path since its version 0.16.0 (the agent's own version number,
+not a release of the bridge; that agent has not yet been installed or run in a VM): it never loads
 `api32.dll`, runs no job and has no route that clicks, types or writes to the car
 (`vm-agent/EdiabasAgent/Endpoints.cs`; [vm-agent/api.md](../vm-agent/api.md)), so there is nothing
-for the watch server to ask for. It keeps its own network rules: the agent binds one literal IPv4
+for the watch server to ask for. A capture never restores, focuses, moves or resizes a window; the
+only message it sends a window is `WM_NULL`, a no-op liveness probe
+(`vm-agent/EdiabasAgent/Capture/WindowCapture.cs`). `/logs` and `/logs/read` read only under the
+agent's configured log folders and refuse a path that leaves them
+([vm-agent/api.md](../vm-agent/api.md#logs)). It keeps its own network rules: the agent binds one literal IPv4
 address on UTM's network, its firewall rule and source check admit only the VM's gateway, and its
 token is compared in constant time; the watch server contacts only on-link addresses and sends the
 token only to an address that passed the `/hello` proof, with its own copy of that code, and
@@ -202,6 +223,38 @@ has none of Node's modules that open a connection; `fetch` outside the client; `
 `getBuiltinModule` or `globalThis[…]`; a program other than `/usr/bin/security` and
 `/usr/bin/plutil`). It does not catch code that builds a verb, a path, a module name or a program
 name at run time, so a change under `vm-watch/src` still needs a reviewer.
+
+## What is outside these layers
+
+The layers above are the path of a tool call from Claude. Two programs that come with every
+install (`bin/ediabasd` and `bin/kline`, `dev/stage-install.sh`) can also be run by a person in a
+terminal, and they do not pass all of them.
+
+- **The `kline` command line** (`kline/src/cli.zig`) is a cable test, run by hand. It writes to
+  the port through `Port` directly, not through libkline's `Session`, so the frame gate, the
+  latch, the holder check and the job policy do not apply to it; only the lock file and the
+  exclusive open do (`Port.open`). The MCP server never runs it: `node:child_process` is imported
+  in two files of `mac-mcp/src/` only, `nativeClient.ts` (the engine) and `deps.ts` (the
+  keep-awake command, `caffeinate` or `systemd-inhibit`, `keepAwake.ts`), and neither
+  starts `kline`. The install and at-the-car pages agree about it: run it by hand, at a desk
+  ([install.md](install.md#the-cable)), and close any terminal running a `kline` command before a
+  session at the car ([at-the-car.md](at-the-car.md#before-going-to-the-car)). Its subcommands:
+  - `kline list` sends nothing and opens no port: it lists `/dev/cu.usbserial-*` (macOS) or
+    `/dev/ttyUSB*` (Linux) and reads each one's USB identity.
+  - `kline probe <device>` opens the port and sends no byte, but it drives the line: it sets
+    9600 8E1, 115200 8N1 and 10400 8N1, the latency timer, toggles DTR on and off, and holds a
+    break for 25 ms. A break on the K-line is the start of a wake-up pattern, so `probe` is for a
+    desk with the cable unplugged from the car: [install.md](install.md#the-cable) and the
+    command's own usage say so, and nothing in the program checks it.
+  - `kline loopback <device> --bench` opens the port and writes `0x55` (`U`), 100 times by
+    default (`--count N`), at 115200 8N1. It refuses to run without `--bench`, which is for a bench
+    12 V supply on OBD pin 16 and never a car; nothing in the program can tell a bench from a car.
+- **`ediabasd` run from a terminal** (`ediabasd job`, `ediabasd serve`, `ediabasd/src/cli.zig`)
+  goes through `Front.handle`, so it gets every layer of the engine and libkline: the job policy,
+  the description screen, the latch, the gate's identity, the holder check and the frame gate. It
+  does not get the MCP server's: no pre-flight, no second check of what was sent, and no latch the
+  Mac holds only in memory. A latch file the Mac wrote at the engine's latch path does stop it.
+- Any other process of the owner's user can open the cable itself (rule 1).
 
 ## Limits, accepted
 
