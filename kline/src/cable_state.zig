@@ -107,7 +107,12 @@ test "checking the state does not open the device" {
     defer pty.close();
     var lock = try TmpDir.create();
     defer lock.cleanup();
-    try testing.expectEqual(@as(c_int, 0), chmod(pty.slave_path, 0));
+    if (chmod(pty.slave_path, 0) != 0) {
+        // Homebrew's build sandbox refuses a chmod on a device node (EPERM), so the test cannot
+        // make the device unopenable there; any other failure still fails the test.
+        if (libc.errno() == .PERM) return error.SkipZigTest;
+        return error.TestUnexpectedResult;
+    }
     // The device itself cannot be opened now (EACCES), yet the check still answers.
     const fd = std.c.open(pty.slave_path, .{ .ACCMODE = .RDWR, .NOCTTY = true, .NONBLOCK = true });
     if (fd >= 0) {
