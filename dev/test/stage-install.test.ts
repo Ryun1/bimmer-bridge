@@ -42,6 +42,8 @@ function fakeTree() {
   for (const d of ["vitest", "typescript", "@types/node"]) lockPackages[`node_modules/${d}`] = { version: "1.0.0", dev: true };
   put("mac-mcp/package-lock.json", JSON.stringify({ name: pkg.name, version: pkg.version, lockfileVersion: 3, requires: true, packages: lockPackages }));
   for (const d of ["dep", "vitest", "typescript", "@types/node"]) put(`mac-mcp/node_modules/${d}/package.json`, JSON.stringify({ name: d, version: "1.0.0" }));
+  // A runtime package's own test fixtures (as fast-uri and json-schema-traverse ship): kept.
+  put("mac-mcp/node_modules/dep/test/fixtures/case.json", "{}\n");
   put("mac-mcp/src/index.ts", "// source, not shipped\n");
   put("config.local.example.json", "{}\n");
   put("config.local.json", '{"_": "the owner\'s settings, never shipped"}\n');
@@ -142,9 +144,19 @@ describe("dev/stage-install.sh", () => {
   it("ships nothing it must not", () => {
     stageOk(prefix);
     const all = walk(prefix);
-    expect(all.filter((f) => /\.(dll|exe|prg|grp|pdb|jsonl|gz)$/i.test(f) || /third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin/.test(f))).toEqual([]);
+    // Outside node_modules/ for the names: a runtime package's own test fixtures are not ours.
+    expect(all.filter((f) => /\.(dll|exe|prg|grp|pdb|jsonl|gz)$/i.test(f) || (!f.includes("/node_modules/") && /third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin/.test(f)))).toEqual([]);
+    expect(all).toContain("libexec/bimmer-bridge/mac-mcp/node_modules/dep/test/fixtures/case.json");
     expect(all.filter((f) => /node_modules\/(vitest|typescript|@types)\//.test(f))).toEqual([]);
     expect(all.filter((f) => /policy-cases|mac-mcp\/src\//.test(f))).toEqual([]);
+  });
+
+  it("stops, and leaves no prefix, when the tree would ship a recording or an assembly, even inside node_modules/", () => {
+    put("mac-mcp/node_modules/dep/data/x.jsonl", "{}\n");
+    const r = stage(prefix);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("node_modules/dep/data/x.jsonl");
+    expect(existsSync(prefix)).toBe(false);
   });
 
   it("builds nothing: a tree that is not built stops it, naming what is missing, and leaves no prefix", () => {

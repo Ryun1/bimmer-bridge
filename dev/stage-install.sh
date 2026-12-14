@@ -94,6 +94,8 @@ cp "$repo/mac-mcp/package.json" "$repo/mac-mcp/package-lock.json" "$lib/mac-mcp/
 cp -R "$repo/mac-mcp/node_modules" "$lib/mac-mcp/node_modules"
 (cd "$lib/mac-mcp" && npm prune --omit=dev --ignore-scripts --offline --no-audit --no-fund >/dev/null)
 rm -f "$lib/mac-mcp/package-lock.json"
+# The scope folders prune leaves behind empty (@types, @vitest, ...).
+find "$lib/mac-mcp/node_modules" -mindepth 1 -type d -empty -delete
 
 cp "$repo/config.local.example.json" "$share/"
 shopt -s nullglob
@@ -151,10 +153,14 @@ REST
 } > "$launcher"
 chmod 755 "$launcher"
 
-# Nothing a release must not hold (Global Constraints): no .NET assembly, no BMW file, no golden
-# file, recording or fixture, nothing of third_party/ or the watch side, no owner file, no dev package.
-forbidden="$(cd "$prefix" && find . \( -type f -o -type l \) | sed 's|^\./||' \
-  | grep -Ei '\.(dll|exe|prg|grp|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/' || true)"
+# Nothing a release must not hold (Global Constraints): no .NET assembly, no BMW file, no recording
+# and no dev package anywhere; and outside node_modules/ (whose runtime packages carry their own
+# test fixtures, which are not ours) no golden file or fixture, nothing of third_party/ or the
+# watch side, and no owner file.
+staged="$(cd "$prefix" && find . \( -type f -o -type l \) | sed 's|^\./||')"
+forbidden="$( { printf '%s\n' "$staged" | grep -Ei '\.(dll|exe|prg|grp|pdb|jsonl|gz)$|node_modules/(vitest|typescript|@types)/'
+  printf '%s\n' "$staged" | grep -v '/node_modules/' \
+    | grep -Ei 'third_party|\.zig-cache|golden|fixtures|vm-(watch|agent|setup)|config\.local\.json$|engine-pin'; } || true)"
 [ -z "$forbidden" ] || die "the staged tree holds what a release must not: $(printf '%s\n' "$forbidden" | head -n 5 | paste -sd ' ' -)"
 
 echo "Staged $(tr -d '[:space:]' < "$lib/VERSION") in $prefix$([ "$absolute" -eq 1 ] && echo ' (launcher with the prefix written in)')"
