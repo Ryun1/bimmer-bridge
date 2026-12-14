@@ -259,6 +259,18 @@ describe("bridge_health", () => {
     expect(r.text).toContain(`version ${policy.version}`);
   });
 
+  it("names the second check and the pre-flight's mode and exceptions from this server's config (B16)", async () => {
+    const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), preflight: { mode: "warn", exceptions: [{ job: "X", reason: "synthetic" }] } });
+    const r = await call("bridge_health");
+    expect(r.text.split("\n")).toEqual(expect.arrayContaining(["Second check: on (engine sent log v1).", "Pre-flight: warn (a job it says would latch is still sent, with a warning first); 1 exception (preflightExceptions in config.local.json)."]));
+    const rule = TelegramRule.load("/nonexistent/telegrams.json");
+    expect(rule.loadError).toMatch(/^[\x20-\x7e]{1,200}$/);
+    const bad = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth(), telegramRule: rule });
+    expect((await bad.call("bridge_health")).text.split("\n")).toContain(
+      `WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load (${rule.loadError}), so every car tool is refused. Put the file back as the checkout has it, then restart Claude.`,
+    );
+  });
+
   it("bridge_health on the .NET reference engine answers, with the Note and no WARNING of its own", async () => {
     const { call } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => netHealth() });
     const r = await call("bridge_health");
@@ -756,6 +768,18 @@ describe("what the model is told on native", () => {
     expect(await jobError("frame_refused", "frame gate refused a send (service)", older)).toBe(`[frame_refused] ${REFUSED}`);
   });
 
+  it("a not_recorded refusal that did not latch before says the cable layer could not record a send, not that the gate refused a telegram (M6)", async () => {
+    // As both engines answer the first one (error_map.zig failure, EdiabasErrorMap.Failure): code 9005 and libkline's reason
+    // at the end of errorText (engine_runner.zig end(), NativeEdiabasApi.WithReason); what and reason come only with a latch.
+    const details = { errorCode: 9005, errorText: "IFH-0003 (libkline: not_recorded)" };
+    const said = "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003 (libkline: not_recorded))";
+    expect(await jobError("frame_refused", said, details)).toBe(
+      "[frame_refused] The cable layer could not record a send, so it refused it (not_recorded). Nothing more was sent, and the bridge has stopped: " +
+        'every job is now refused until the owner runs "ediabasd unlatch" in a terminal. Earlier jobs in this request may already have run. ' +
+        "Do not retry, and do not look for another job, ECU or tool; tell the user it was refused and what bridge_health shows. Do not run it yourself.",
+    );
+  });
+
   it("a latched frame_refused says not to retry", async () => {
     const said =
       'The bridge stopped using the cable at 2026-12-01T10:00:00Z: the frame gate refused a send during NVE_65 STATUS_X. Every job is refused until the owner runs "ediabasd unlatch" in a terminal.';
@@ -1074,6 +1098,39 @@ describe("ediabas_module_check on native", () => {
       expect(r.text).toContain("Expected, not read in this session (2): DME (always), XYZ ($1AA)");
       expect(backend.jobs).toEqual([]);
       expect(backend.batches).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("with an order read from the car and a copied fa.trc whose codes differ, one information line names the difference; nothing is sent (B19)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-order-"));
+    try {
+      const path = join(dir, "fa.trc");
+      // Made-up orders: no file or value from a real car.
+      writeFileSync(path, "E99_#0101&AAAA%0B00*ZZ11$1AA$3CC");
+      writeFileSync(join(dir, "vehicle-order.json"), JSON.stringify({ version: 1, ecu: "CAS", readAt: "2026-12-10T09:00:00.000Z", order: { chassis: "E99", typeKey: "ZZ11", options: ["1AA", "2BB"], eWords: [], hWords: [], unparsed: [] } }));
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, dataDir: dir, expectedModules: { always: ["DME"], byOption: {} }, vehicleOrderEcu: "CAS", vehicleOrderFile: path });
+      const r = await call("ediabas_module_check");
+      expect(r.text.split("\n")).toContain("Vehicle order: the car's order and the copied fa.trc differ: +2BB, -3CC");
+      expect(backend.jobs).toEqual([]);
+      expect(backend.batches).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("with an order read from the car and a copied fa.trc that cannot be read, one information line says it was not compared (B19 fix round 1)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-order-"));
+    try {
+      const path = join(dir, "missing-fa.trc");
+      writeFileSync(join(dir, "vehicle-order.json"), JSON.stringify({ version: 1, ecu: "CAS", readAt: "2026-12-10T09:00:00.000Z", order: { chassis: "E99", typeKey: "ZZ11", options: ["1AA", "2BB"], eWords: [], hWords: [], unparsed: [] } }));
+      const backend = new StubBackend();
+      const { call } = await connect({ ediabas: backend, dataDir: dir, expectedModules: { always: ["DME"], byOption: {} }, vehicleOrderEcu: "CAS", vehicleOrderFile: path });
+      const r = await call("ediabas_module_check");
+      expect(r.text.split("\n")).toContain(`Vehicle order: the copied fa.trc was not compared with the car's order: ${path} could not be read (ENOENT).`);
+      expect(backend.jobs).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2426,7 +2483,8 @@ describe("the Mac's latch at shutdown and between preflight and send (B4 review)
         return agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: false });
       },
     });
-    const [first, second] = await Promise.all([a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }), a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })]);
+    // Two tools: a second call of the same tool while one runs is refused before its preflight (B20).
+    const [first, second] = await Promise.all([a.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" }), a.call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] })]);
     chmodSync(state, 0o700);
     // Both preflights ran before the first job: the second passed its preflight with no latch.
     const order = a.engine.requests.map((q) => q.path.split("?")[0]);
@@ -2435,6 +2493,51 @@ describe("the Mac's latch at shutdown and between preflight and send (B4 review)
     expect(first.text).toMatch(/^\[frame_refused\]/);
     expect(second.text).toMatch(/^\[frame_refused\] The bridge is latched since \S+Z: the engine's frame gate refused a telegram\. The Mac could not write the latch to /);
     expect(a.jobsSent()).toBe(1);
+    expect(a.engine.requests.filter((q) => q.path === "/ediabas/jobs")).toHaveLength(0);
+  });
+});
+
+describe("a fresh engine's health is checked before its first job (B7)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "native-fresh-child-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("an engine replaced in the middle of a watch, now latched, gets no job: the watch stops on its latch", async () => {
+    mkdirSync(join(dir, "state"), { recursive: true });
+    const engine = startStubEngine({}, {}, { ecuFolder: join(dir, "ecu"), stateDir: join(dir, "state") });
+    const children: ChildProcess[] = [];
+    const spawn: SpawnFn = (c, a, o) => {
+      const p = engine.spawn(c, a, o);
+      children.push(p);
+      return p;
+    };
+    // After the first job's answer: another process latches the engine's state folder, and this engine exits (no latch of the Mac's own).
+    let jobs = 0;
+    engine.beforeAnswer((r) => {
+      if (r.path !== "/ediabas/job" || ++jobs !== 1) return;
+      setTimeout(() => {
+        writeFileSync(engine.latchPath, JSON.stringify({ at: "2026-12-13T10:00:00Z", ecu: "NVE_65", job: "IDENT", what: "gate", reason: "frame_refused", concept: null, frame: "", frameLength: 0 }));
+        children[0]!.kill("SIGKILL");
+      }, 0);
+    });
+    const { config } = loadConfig({ EDIABAS_BACKEND: "native", EDIABAS_AUDIT_LOG: join(dir, "audit.log"), EDIABASD_PATH: "/fake/ediabasd" }, dir);
+    const server = createAppServer({ ...config, ediabasdConfig: "/m2/e.json" }, { log: () => {}, spawnEdiabasd: spawn });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    onTestFinished(() => server.close());
+    const r = (await client.callTool({ name: "ediabas_watch", arguments: { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 2 } })) as { content: { text?: string }[] };
+    const text = r.content.map((c) => c.text ?? "").join("\n");
+    expect(children).toHaveLength(2);
+    expect(engine.requests.filter((q) => q.path === "/ediabas/job")).toHaveLength(1);
+    // The new engine answered one health, before the job it refused; the job was never written to it.
+    expect(engine.requests.map((q) => q.path.split("?")[0]).slice(-1)).toEqual(["/health"]);
+    expect(text).toMatch(/Stopped at \+00:0\d: \[frame_refused\] The bridge is latched since 2026-12-13T10:00:00Z/);
   });
 });
 

@@ -45,7 +45,21 @@ export interface BatchDeps {
   meanings?: ((ecu: string, job: string) => Promise<Map<string, Meaning>>) | undefined;
   /** Battery voltage under which a read carries a warning (config.local.json battery.warnBelowVolts); default none. */
   warnBelowVolts?: number | undefined;
+  /**
+   * The MCP client's cancel of this call (ediabas_read_faults): once aborted, no further request is
+   * sent; a request already written finishes and its answer is kept. Default none.
+   */
+  signal?: AbortSignal | undefined;
+  /**
+   * Called with the code of every error that ended an item or a whole request of
+   * ediabas_read_faults, in the order they came, the call's text unchanged (for the audit line's
+   * outcome). Default none.
+   */
+  onError?: ((code: string) => void) | undefined;
 }
+
+/** An item of ediabas_read_faults not sent because the client cancelled the call before its request. */
+const CANCELLED_ITEM = "not read: the client cancelled this call before this request; it was not sent.";
 
 export interface History {
   store: HistoryStore;
@@ -149,15 +163,33 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
 
   const results: ItemOutcome[] = [];
   let failure: BridgeError | null = null;
+  // The client's cancel is looked at before each request (the first included), never during one.
+  const cancelled = () => deps.signal?.aborted === true;
+  let stoppedByCancel = false;
   for (let start = 0; start < items.length; start += BATCH_MAX) {
     const chunk = items.slice(start, start + BATCH_MAX);
+    if (!failure && (stoppedByCancel || cancelled())) {
+      stoppedByCancel = true;
+      for (let i = 0; i < chunk.length; i++) results.push({ error: CANCELLED_ITEM });
+      continue;
+    }
     if (!failure) {
       try {
-        results.push(...(await runChunk(deps, chunk)).items);
+        const got = (await runChunk(deps, chunk)).items;
+        for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
+        results.push(...got);
         continue;
       } catch (e) {
         const err = toBridgeError(e);
+        // The client cancelled while this request waited to be written (NativeClient beforeJobWrite):
+        // nothing of it was sent, the same as the check above.
+        if (err.code === "cancelled") {
+          stoppedByCancel = true;
+          for (let i = 0; i < chunk.length; i++) results.push({ error: CANCELLED_ITEM });
+          continue;
+        }
         if (start === 0) throw err;
+        deps.onError?.(err.code);
         failure = err;
       }
     }
@@ -172,10 +204,15 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
 
   // A request of this call failed as a whole (the engine may have been replaced, the bridge may be
   // latched, the cable taken): nothing more is sent, as the sweep stops (carLoop.ts errorStop).
-  const notSent = details && failure
+  if (details && !failure && cancelled()) stoppedByCancel = true;
+  let notSent = details && failure
     ? `Details not read: a request of this call failed as a whole ([${failure.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`
-    : null;
-  if (details && !failure) {
+    : details && stoppedByCancel
+      ? results.some((r) => !("error" in r && r.error === CANCELLED_ITEM))
+        ? "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details."
+        : "Details not read: the client cancelled this call, so nothing was sent."
+      : null;
+  if (details && !failure && !stoppedByCancel) {
     // The codes of every FS_LESEN (then IS_LESEN) that read OKAY, each once per ECU, in report order:
     // all fault details first, then the info details, under one cap.
     const kinds = [
@@ -199,20 +236,31 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     }
     if (items.length) {
       checkAll(deps.policy, items);
-      let outcomes: ItemOutcome[];
+      let outcomes: ItemOutcome[] | null;
       try {
-        outcomes = (await runChunk(deps, items)).items;
+        const got = (await runChunk(deps, items)).items;
+        for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
+        outcomes = got;
       } catch (e) {
         const err = toBridgeError(e);
-        outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
+        if (err.code === "cancelled") {
+          // The client cancelled while the details request waited to be written: as the check above.
+          outcomes = null;
+          notSent = "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.";
+        } else {
+          deps.onError?.(err.code);
+          outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
+        }
       }
-      const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));
-      for (const r of reports) {
-        const pick = (job: string) => items.filter((it) => it.ecu === r.ecu && it.job === job).map((it) => ({ code: Number(it.args), outcome: outcomeOf.get(it)! }));
-        const mine = pick("FS_LESEN_DETAIL");
-        if (mine.length) r.details = mine;
-        const info = pick("IS_LESEN_DETAIL");
-        if (info.length) r.infoDetails = info;
+      if (outcomes !== null) {
+        const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));
+        for (const r of reports) {
+          const pick = (job: string) => items.filter((it) => it.ecu === r.ecu && it.job === job).map((it) => ({ code: Number(it.args), outcome: outcomeOf.get(it)! }));
+          const mine = pick("FS_LESEN_DETAIL");
+          if (mine.length) r.details = mine;
+          const info = pick("IS_LESEN_DETAIL");
+          if (info.length) r.infoDetails = info;
+        }
       }
     }
   }

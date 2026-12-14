@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/apiTypes.js";
-import { BridgeError, engineAnswerUnreadable, engineRequestLost } from "../src/errors.js";
+import { BridgeError, callCancelled, engineAnswerUnreadable, engineRequestLost } from "../src/errors.js";
 import { readFaults, runBatch } from "../src/faults.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
 
@@ -74,5 +74,67 @@ describe("an answer with another number of items than were sent", () => {
     const client = { runJobs: async (): Promise<JobsResponse> => ({ items: [{ ok: true, result: read("M00", "FS_LESEN") }] }) };
     const items = [{ ecu: "M00", job: "FS_LESEN" }, { ecu: "M01", job: "FS_LESEN" }];
     await expect(runBatch({ client, policy }, items)).rejects.toMatchObject({ code: "ediabas_request_lost", message: engineAnswerUnreadable("jobs").message });
+  });
+});
+
+describe("readFaults when the client cancels the call (B20)", () => {
+  it("stops between requests: the request in flight finishes, nothing after it is sent, and the answer says so", async () => {
+    const ac = new AbortController();
+    const b = backend(null);
+    const client = {
+      runJobs: async (items: JobRequest[]) => {
+        const r = await b.runJobs(items);
+        // The client cancels while the first request runs: it is answered, and kept.
+        ac.abort();
+        return r;
+      },
+    };
+    const text = await readFaults({ client, policy, signal: ac.signal }, ECUS, true, true);
+    expect(b.sent.map((r) => r.length)).toEqual([20]);
+    expect(text).toContain("M00");
+    expect(text).toContain("not read: the client cancelled this call before this request; it was not sent");
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
+  });
+
+  it("a cancel that arrived before the first request sends nothing, and every item says it was not sent", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const b = backend(null);
+    const text = await readFaults({ client: b, policy, signal: ac.signal }, ["M00", "M01"], true, true);
+    expect(b.sent).toEqual([]);
+    expect(text).not.toContain("OKAY");
+    expect(text.split("not read: the client cancelled this call before this request; it was not sent").length - 1).toBe(4);
+    // Nothing was sent at all, so not "nothing more" (fix round 2).
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing was sent.")).toBe(true);
+  });
+
+  it("a cancel after the last fault request sends no detail request", async () => {
+    const ac = new AbortController();
+    const b = backend(null);
+    const client = { runJobs: async (items: JobRequest[]) => ((await b.runJobs(items)), b.sent.length === 2 && ac.abort(), { items: items.map((i) => ({ ok: true, result: read(i.ecu, i.job) })) }) };
+    const text = await readFaults({ client, policy, signal: ac.signal }, ECUS, true, true);
+    expect(b.sent.map((r) => r.length)).toEqual([20, 4]);
+    expect(text).toContain("Details not read: the client cancelled this call");
+  });
+
+  it("the engine's refusal after a cancel (code cancelled: the request waited, nothing written) reads as the check's own stop (fix round 3)", async () => {
+    const b = backend(null);
+    // The second request and the details request are refused unwritten.
+    const client = { runJobs: async (items: JobRequest[]) => (b.sent.length >= 1 ? Promise.reject(callCancelled(true)) : b.runJobs(items)) };
+    const text = await readFaults({ client, policy }, ECUS, true, true);
+    expect(b.sent.map((r) => r.length)).toEqual([20]);
+    expect(text).toContain("not read: the client cancelled this call before this request; it was not sent");
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
+    // Refused before the first: as a cancel before any request.
+    const none = await readFaults({ client: { runJobs: () => Promise.reject(callCancelled(false)) }, policy }, ["M00"], false, true);
+    expect(none.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing was sent.")).toBe(true);
+  });
+
+  it("a details request refused after a cancel gives the same note, no per-detail error (fix round 3)", async () => {
+    const b = backend(null);
+    const client = { runJobs: async (items: JobRequest[]) => (items[0]!.job.endsWith("_DETAIL") ? Promise.reject(callCancelled(true)) : b.runJobs(items)) };
+    const text = await readFaults({ client, policy }, ECUS, true, true);
+    expect(text).not.toContain("[cancelled]");
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
   });
 });

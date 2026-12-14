@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -537,7 +538,7 @@ describe("ediabas_vehicle_status", () => {
       { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
     ]);
     expect(JSON.parse(sent[1]!.body).items).toEqual([{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }]);
-    expect((await auditLines())[0]).toMatch(/\tediabas_vehicle_status\tok\t\d+\tecu=UTILITY,UTILITY,NVE_65,TMODE,TMODE\tjob=STATUS_ZUENDUNG,STATUS_UBATT,STATUS_BORDNETZSPANNUNG,LESE_SPANNUNG_KL30,LESE_SPANNUNG_KL15$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_vehicle_status\tok\t\d+\tecu=UTILITY,UTILITY,NVE_65,TMODE,TMODE\tjob=STATUS_ZUENDUNG,STATUS_UBATT,STATUS_BORDNETZSPANNUNG,LESE_SPANNUNG_KL30,LESE_SPANNUNG_KL15\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("without voltage sources sends the four fixed readings and says none are configured", async () => {
@@ -636,7 +637,7 @@ describe("approval changes", () => {
     expect(second.text).toContain("D_MOTOR:IDENT@7b69322a754f");
     const lines = await auditLines();
     expect(lines[0]).not.toContain("approvals_changed");
-    expect(lines[1]).toMatch(/\tediabas_job\tok\t\d+\tecu=NVE_65\tjob=IDENT\tapprovals_changed=1$/);
+    expect(lines[1]).toMatch(/\tediabas_job\tok\t\d+\tecu=NVE_65\tjob=IDENT\tframes=\d+(\tframesSha=[0-9a-f]{12})?\tapprovals_changed=1$/);
     const third = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(third.text).not.toContain("[approvals changed]");
   });
@@ -689,7 +690,7 @@ describe("ediabas_job", () => {
     expect(r.text).toContain("NVE_65 IDENT: job status OKAY, variant NVE_65, 300 ms, 1 result set");
     expect(r.text).toContain("  KM_STAND=100,000 mi (160,935 km)");
     expect(JSON.parse(toolRequests()[0]!.body)).toEqual({ ecu: "nve_65", job: "ident", results: "ID_BMW_NR" });
-    expect((await auditLines())[0]).toMatch(/\tediabas_job\tok\t\d+\tecu=nve_65\tjob=ident$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_job\tok\t\d+\tecu=nve_65\tjob=ident\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("returns the agent's JSON with raw: true", async () => {
@@ -969,14 +970,15 @@ describe("timeoutSeconds and namesOnly", () => {
     });
 
     it("is not repeated for another reason", async () => {
+      // A reason this server has no words for (the engines send only time_limit and ediabas_stuck) is named as sent.
       override("GET /ediabas/describe", () => ({
         status: 200,
-        body: { ecu: "BIG", variant: "BIG", jobCount: 1, jobs: [job(0, false)], durationMs: 5, commentsCutOff: "tool_started" },
+        body: { ecu: "BIG", variant: "BIG", jobCount: 1, jobs: [job(0, false)], durationMs: 5, commentsCutOff: "abandoned" },
       }));
       const { call } = await connect();
       const r = await call("ediabas_describe", { ecu: "BIG", fromFile: false });
       expect(toolRequests()).toHaveLength(1);
-      expect(r.text).toContain("(1 job not screened: a BMW tool started in the VM during the request.)");
+      expect(r.text).toContain("(1 job not screened: abandoned.)");
     });
   });
 
@@ -1220,7 +1222,7 @@ describe("ediabas_jobs", () => {
     expect(r.text).toMatch(/^3 of 3 ran\.\n\nNVE_65 IDENT: job status OKAY/);
     expect(r.text.indexOf("D_MOTOR FS_LESEN:")).toBeGreaterThan(r.text.indexOf("NVE_65 IDENT:"));
     expect(r.text.indexOf("NVE_65 STATUS_X:")).toBeGreaterThan(r.text.indexOf("D_MOTOR FS_LESEN:"));
-    expect((await auditLines())[0]).toMatch(/\tediabas_jobs\tok\t\d+\tecu=NVE_65,D_MOTOR,NVE_65\tjob=IDENT,FS_LESEN,STATUS_X$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_jobs\tok\t\d+\tecu=NVE_65,D_MOTOR,NVE_65\tjob=IDENT,FS_LESEN,STATUS_X\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("shows a failed item as its [code] line and counts what ran", async () => {
@@ -1384,7 +1386,7 @@ describe("ediabas_read_faults", () => {
     expect(r.text).toContain('present/stored: "Fault currently present" (F_VORHANDEN 0x01, the module\'s words, not translated) | symptom: "Signal too low" (F_SYMPTOM 0x02) | frequency: 3 | logged at (module odometer): 100,000 mi (160,935 km)');
     expect(r.text).toContain("conditions: Engine speed = 820 1/min; Coolant temperature = 90 degC");
     expect(r.text).toContain("\n\nD_MOTOR\n  Fault memory: 2 entries");
-    expect((await auditLines())[0]).toMatch(/\tediabas_read_faults\tok\t\d+\tecu=NVE_65,D_MOTOR\tjob=FS_LESEN$/);
+    expect((await auditLines())[0]).toMatch(/\tediabas_read_faults\tok\t\d+\tecu=NVE_65,D_MOTOR\tjob=FS_LESEN\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("chunks 20 ECUs with info memory into two requests of 20 items", async () => {
@@ -1841,7 +1843,7 @@ describe("ediabas_watch", () => {
     const snap = JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { sets: unknown[] }> };
     expect(snap.reads["NVE_65:STATUS_TASTE"]!.sets).toEqual([{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }]);
     expect(spawned.length).toBeGreaterThan(0);
-    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE$/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("stops at the first error midway: what it had, the [code], and no further send", async () => {
@@ -2051,7 +2053,7 @@ describe("ediabas_sweep", () => {
     const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { sessions: string[]; stopped: { final: boolean } };
     expect(state.sessions).toEqual(["2026-12-02T10:00:00Z"]);
     expect(state.stopped.final).toBe(true);
-    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tok\t\d+\tjob=\(sweep\)$/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tok\t\d+\tjob=\(sweep\)\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("after a final stop on job_timeout, a plain call is refused (nothing sent); restart: true starts a new sweep", async () => {
@@ -2096,7 +2098,7 @@ describe("ediabas_sweep", () => {
     const posted = jobPosts().length;
     const second = await call("ediabas_sweep", { restart: true });
     expect(second.isError).toBe(true);
-    expect(second.text).toMatch(/^\[invalid_arguments\] a sweep call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(second.text).toMatch(/^\[ediabas_busy\] Another ediabas_sweep call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     expect(jobPosts()).toHaveLength(posted);
     release();
     const r = await first;
@@ -2792,7 +2794,7 @@ describe("ediabas_census", () => {
     expect(Object.keys(rec).sort()).toEqual(["CAS", "CDC_E65", "HKL_65_2"]);
     expect(rec.HKL_65_2!.fields).toEqual({ ID_BMW_NR: "7188110", ID_HW_NR: "02" });
     expect(second.text).toContain(`Stored: ${join(dataDir(), "census", files[0]!)}`);
-    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tok\t\d+\tjob=\(census\)$/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tok\t\d+\tjob=\(census\)\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
   it("refuses a second call while one is still running (nothing sent), and runs again once it has finished", async () => {
@@ -2805,9 +2807,9 @@ describe("ediabas_census", () => {
     const posted = jobPosts().length;
     const second = await call("ediabas_census", { restart: true });
     expect(second.isError).toBe(true);
-    expect(second.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(second.text).toMatch(/^\[ediabas_busy\] Another ediabas_census call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     const sweep = await call("ediabas_sweep");
-    expect(sweep.text).toMatch(/^\[invalid_arguments\] a census call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(sweep.text).toMatch(/^\[ediabas_busy\] Another ediabas_census call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     expect(jobPosts()).toHaveLength(posted);
     release();
     const r = await first;
@@ -2828,7 +2830,7 @@ describe("ediabas_census", () => {
     const posted = jobPosts().length;
     const census = await call("ediabas_census");
     expect(census.isError).toBe(true);
-    expect(census.text).toMatch(/^\[invalid_arguments\] a sweep call is still running; wait for it to finish, then call again\. Nothing was sent\./);
+    expect(census.text).toMatch(/^\[ediabas_busy\] Another ediabas_sweep call is still running on this Mac; nothing was sent for this one\. Wait for the other call's answer, then ask again once if the result is still needed\./);
     expect(jobPosts()).toHaveLength(posted);
     expect(jobPosts().some((p) => p.job === "IDENT" && p.ecu !== "NVE_65")).toBe(false);
     release();
@@ -3205,3 +3207,394 @@ describe("value meanings through the tools", () => {
   });
 });
 
+
+describe("one call per car tool at a time, and the client's cancel (B20)", () => {
+  const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job").map((r) => JSON.parse(r.body) as { ecu: string; job: string });
+
+  it.each(["ediabas_job", "ediabas_watch"])("a second %s while one runs answers ediabas_busy and sends nothing; once it has finished the tool runs again", async (tool) => {
+    const { reached, release } = holdJob((b) => b.ecu === "NVE_65" && b.job === "IDENT");
+    const { call, auditLines } = await connect();
+    const args = tool === "ediabas_watch" ? { ecu: "NVE_65", job: "IDENT", durationSeconds: 1 } : { ecu: "NVE_65", job: "IDENT" };
+    const first = call(tool, args);
+    await reached;
+    const before = agent.requests.length;
+    const second = await call(tool, args);
+    expect(second.isError).toBe(true);
+    expect(second.text.split("\n\n")[0]).toBe(
+      `[ediabas_busy] Another ${tool} call is still running on this Mac; nothing was sent for this one. Wait for the other call's answer, then ask again once if the result is still needed.`,
+    );
+    // Not even a health request.
+    expect(agent.requests).toHaveLength(before);
+    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\t${tool}\\tediabas_busy\\t`));
+    release();
+    expect((await first).isError).toBeFalsy();
+    expect((await call(tool, args)).isError).toBeFalsy();
+  });
+
+  it("another car tool is not held up by the guard", async () => {
+    const { reached, release } = holdJob((b) => b.ecu === "NVE_65" && b.job === "IDENT");
+    const { call } = await connect();
+    const first = call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await reached;
+    const other = call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+    release();
+    expect((await first).isError).toBeFalsy();
+    expect((await other).isError).toBeFalsy();
+  });
+
+  /** Holds the call's first request that sends no job (its health or a pre-flight file read), so the client can cancel before any job. */
+  function holdBeforeJobs(): { reached: Promise<string>; release: () => void } {
+    let entered!: (path: string) => void;
+    const reached = new Promise<string>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    let done = false;
+    agent.beforeAnswer((r) => {
+      if (done || r.path === "/ediabas/job" || r.path === "/ediabas/jobs") return;
+      done = true;
+      entered(r.path);
+      return held;
+    });
+    return { reached, release };
+  }
+
+  it.each([
+    ["ediabas_read_faults", { ecus: ["NVE_65", "CAS"], details: true }],
+    ["ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 3 }],
+  ] as const)("%s cancelled before its first request sends no job", async (tool, args) => {
+    const { client, auditLines } = await connect();
+    const sent = () => toolRequests().filter((r) => r.path === "/ediabas/job" || r.path === "/ediabas/jobs");
+    const { reached, release } = holdBeforeJobs();
+    const ac = new AbortController();
+    const answer = client.callTool({ name: tool, arguments: args }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await answer).toBeInstanceOf(Error);
+    const last = async () => (await auditLines().catch(() => [] as string[])).at(-1) ?? "";
+    for (let i = 0; i < 200 && !(await last()).includes(`\t${tool}\t`); i++) await new Promise((r) => setTimeout(r, 10));
+    expect((await auditLines()).at(-1)).toContain(`\t${tool}\t`);
+    expect(sent()).toEqual([]);
+    // The SDK drops a cancelled call's answer, so its text is pinned in faults.test.ts and watch.test.ts.
+  });
+
+  it.each([
+    ["ediabas_job", { ecu: "NVE_65", job: "IDENT" }],
+    ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
+    ["ediabas_vehicle_status", {}],
+  ] as const)("%s cancelled before its first request sends no job, and is audited cancelled (fix round 2)", async (tool, args) => {
+    const { client, auditLines } = await connect({ voltageSources: NVE_VOLTAGE });
+    const sent = () => toolRequests().filter((r) => r.path === "/ediabas/job" || r.path === "/ediabas/jobs");
+    const { reached, release } = holdBeforeJobs();
+    const ac = new AbortController();
+    const answer = client.callTool({ name: tool, arguments: args }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await answer).toBeInstanceOf(Error);
+    const last = async () => (await auditLines().catch(() => [] as string[])).at(-1) ?? "";
+    for (let i = 0; i < 200 && !(await last()).includes(`\t${tool}\t`); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await last()).toMatch(new RegExp(`\\t${tool}\\tcancelled\\t`));
+    expect(sent()).toEqual([]);
+  });
+
+  it("ediabas_vehicle_status cancelled while its first request runs sends no second request, and is audited cancelled (fix round 2)", async () => {
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    let done = false;
+    agent.beforeAnswer((r) => {
+      if (done || r.path !== "/ediabas/jobs") return;
+      done = true;
+      entered();
+      return held;
+    });
+    const { client, auditLines } = await connect({ voltageSources: NVE_VOLTAGE });
+    const ac = new AbortController();
+    const answer = client.callTool({ name: "ediabas_vehicle_status", arguments: {} }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await answer).toBeInstanceOf(Error);
+    const last = async () => (await auditLines().catch(() => [] as string[])).at(-1) ?? "";
+    for (let i = 0; i < 200 && !(await last()).includes("\tediabas_vehicle_status\t"); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await last()).toMatch(/\tediabas_vehicle_status\tcancelled\t/);
+    expect(toolRequests().filter((r) => r.path === "/ediabas/jobs")).toHaveLength(1);
+  });
+
+  /**
+   * Fix round 3: the client's cancel lands while a car request of the run waits in the engine
+   * queue, after the loop's own check passed: the describe-file read of `ecu job` (the pre-flight,
+   * the last step before the job) is held while another call's health is queued, then released;
+   * the run's job waits behind that health, which is held while the client cancels.
+   */
+  async function cancelWhileQueued(call: (tool: string, args?: Record<string, unknown>) => Promise<unknown>, start: (signal: AbortSignal) => Promise<unknown>, ecu: string, job: string): Promise<void> {
+    let phase = 0;
+    let enteredA!: () => void;
+    const reachedA = new Promise<void>((res) => (enteredA = res));
+    let releaseA!: () => void;
+    const heldA = new Promise<void>((res) => (releaseA = res));
+    let enteredB!: () => void;
+    const reachedB = new Promise<void>((res) => (enteredB = res));
+    let releaseB!: () => void;
+    const heldB = new Promise<void>((res) => (releaseB = res));
+    agent.beforeAnswer((r) => {
+      if (phase === 0 && r.path === "/ediabas/describe-file") {
+        if (r.query.get("ecu") !== ecu || r.query.get("job") !== job) return;
+        phase = 1;
+        enteredA();
+        return heldA;
+      }
+      if (phase === 1 && r.path === "/health") {
+        phase = 2;
+        enteredB();
+        return heldB;
+      }
+    });
+    const ac = new AbortController();
+    const run = start(ac.signal);
+    await reachedA;
+    const other = call("ediabas_list_ecus");
+    await new Promise((r) => setTimeout(r, 50));
+    releaseA();
+    await reachedB;
+    // The run's job is now queued behind the other call's health.
+    await new Promise((r) => setTimeout(r, 50));
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 50));
+    releaseB();
+    expect(await run).toBeInstanceOf(Error);
+    await other;
+  }
+
+  it.each([
+    ["ediabas_sweep", "sweep", "FS_LESEN", "Swept 2 of 2 (0 left)."],
+    ["ediabas_census", "census", "IDENT", "Census: 2 of 2 (0 left)."],
+  ] as const)("%s: a cancel while a module's request waits in the queue leaves that module to do, and the next call reads it (fix round 3)", async (tool, noun, job, finished) => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    agent.setResponders({
+      "POST /ediabas/job": (r) => {
+        const b = r.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    const dataDir = join(dir, "data");
+    const { client, call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: dataDir }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await cancelWhileQueued(call, (signal) => client.callTool({ name: tool, arguments: {} }, undefined, { signal }).catch((e: unknown) => e), "CAS", job);
+    for (let i = 0; i < 200 && !(await auditLines()).at(-1)!.includes(`\t${tool}\t`); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toEqual(["NVE_65 IDENT", "N62_TUE STATUS_IBS_MESSWERTE"]);
+    const state = JSON.parse(await readFile(join(dataDir, `${noun}.json`), "utf8")) as { done: Record<string, unknown>; stopped: { reason: string; final: boolean } };
+    expect(Object.keys(state.done)).toEqual([]);
+    expect(state.stopped).toMatchObject({ reason: "the client cancelled this call", final: false });
+    const next = await call(tool);
+    expect(next.text).toContain(finished);
+    expect(jobPosts().slice(2).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", `CAS ${job}`, `CDC_E65 ${job}`]);
+  });
+
+  it("ediabas_sweep: a cancel while the vehicle order read waits in the queue sends and saves nothing, so the next call reads the order first (fix round 3)", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    agent.setResponders({
+      "POST /ediabas/job": (r) => {
+        const b = r.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    const dataDir = join(dir, "data");
+    const { client, call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: dataDir }, expectedModules: { always: ["CAS"], byOption: {} }, vehicleOrderEcu: "CAS" });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    await cancelWhileQueued(call, (signal) => client.callTool({ name: "ediabas_sweep", arguments: {} }, undefined, { signal }).catch((e: unknown) => e), "CAS", "C_FA_LESEN");
+    for (let i = 0; i < 200 && !(await auditLines()).at(-1)!.includes("\tediabas_sweep\t"); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toEqual(["NVE_65 IDENT"]);
+    await call("ediabas_sweep");
+    expect(jobPosts()[1]).toMatchObject({ ecu: "CAS", job: "C_FA_LESEN" });
+  });
+
+  it("a sweep the client cancels stops before its next request: the job in flight finishes and is kept, nothing more is sent", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    agent.setResponders({
+      "POST /ediabas/job": (r) => {
+        const b = r.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    const { reached, release } = holdJob((b) => b.ecu === "CAS" && b.job === "FS_LESEN");
+    const dataDir = join(dir, "data");
+    const { client, call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: dataDir }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const ac = new AbortController();
+    const cancelled = client.callTool({ name: "ediabas_sweep", arguments: {} }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    // The cancel notification reaches the server before the held job is answered.
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await cancelled).toBeInstanceOf(Error);
+    for (let i = 0; i < 200 && !(await auditLines()).at(-1)!.includes("\tediabas_sweep\t"); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toEqual(["NVE_65 IDENT", "N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN"]);
+    const state = JSON.parse(await readFile(join(dataDir, "sweep.json"), "utf8")) as { done: Record<string, unknown>; stopped: { reason: string; final: boolean } };
+    expect(Object.keys(state.done)).toEqual(["CAS"]);
+    expect(state.stopped).toMatchObject({ reason: "the client cancelled this call", final: false });
+    // The next call resumes where it stopped.
+    const next = await call("ediabas_sweep");
+    expect(next.text).toContain("Swept 2 of 2 (0 left).");
+    expect(jobPosts().slice(3).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CDC_E65 FS_LESEN"]);
+  });
+});
+
+describe("the audit outcome of a call that ended in a final-class error part-way (B15)", () => {
+  it("a read-faults whose second request is refused by the frame gate is audited frame_refused; its text is unchanged", async () => {
+    const ok = jobsResponder();
+    let n = 0;
+    override("POST /ediabas/jobs", (q) => (++n === 2 ? agentErr(409, "frame_refused", "synthetic refusal", { what: "send", reason: "service", latched: true }) : ok(q)));
+    const { call, auditLines } = await connect();
+    const ecus = Array.from({ length: 12 }, (_, i) => `M${String(i).padStart(2, "0")}`);
+    const r = await call("ediabas_read_faults", { ecus, includeInfoMemory: true });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("[frame_refused]");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_read_faults\tframe_refused\t\d+\tecu=M00,M01/);
+  });
+
+  it("a read-faults whose items all read stays ok", async () => {
+    override("POST /ediabas/jobs", jobsResponder());
+    const { call, auditLines } = await connect();
+    await call("ediabas_read_faults", { ecus: ["NVE_65"] });
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_read_faults\tok\t/);
+  });
+
+  /** The stub's jobs answer with the items `fail` picks answered by the error `code` instead (fix round 1). */
+  const jobsFailing = (fail: (it: { ecu: string; job: string }) => boolean, code: string, details: unknown) => {
+    const ok = jobsResponder();
+    return (q: Parameters<Responder>[0]) => {
+      const r = ok(q) as { status: number; body: { items: unknown[] } };
+      const asked = (q.body as { items: { ecu: string; job: string }[] }).items;
+      return { ...r, body: { ...r.body, items: r.body.items.map((it, i) => (fail(asked[i]!) ? { ok: false, result: null, error: { code, message: "synthetic", details } } : it)) } };
+    };
+  };
+
+  it("an ediabas_jobs whose second item ended in a final-class error is audited with that code; another error stays ok (fix round 1)", async () => {
+    override("POST /ediabas/jobs", jobsFailing((it) => it.ecu === "CAS", "job_timeout", { timeoutSeconds: 10 }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }] });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("[job_timeout]");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_jobs\tjob_timeout\t/);
+    override("POST /ediabas/jobs", jobsFailing((it) => it.ecu === "CAS", "ediabas_error", { errorCode: 98, errorText: "SYS-0098: bad argument" }));
+    await call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }, { ecu: "CAS", job: "IDENT" }] });
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_jobs\tok\t/);
+  });
+
+  it("an ediabas_vehicle_status whose voltage source ended in a final-class error is audited with that code (fix round 1)", async () => {
+    override("POST /ediabas/jobs", jobsFailing((it) => it.ecu === "NVE_65", "job_timeout", { timeoutSeconds: 10 }));
+    const { call, auditLines } = await connect({ voltageSources: NVE_VOLTAGE });
+    const r = await call("ediabas_vehicle_status");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Ignition (UTILITY STATUS_ZUENDUNG): job status OKAY");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_vehicle_status\tjob_timeout\t/);
+  });
+
+  it("a census that stopped on a final-class error is audited with that code (fix round 1)", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    override("POST /ediabas/job", (q) => {
+      const b = q.body as { ecu: string; job: string };
+      if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      if (b.ecu === "CAS" && b.job === "IDENT") return agentErr(409, "cable_in_use", "INPA holds the cable.");
+      return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "1234567", JOB_STATUS: "OKAY" }]) };
+    });
+    const { call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_census");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("cable_in_use");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tcable_in_use\t/);
+  });
+
+  it("a watch stopped by a final-class error after its first read is audited with that code", async () => {
+    let n = 0;
+    override("POST /ediabas/job", (q) => (++n === 2 ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : { status: 200, body: jobResult(ecuOfBody(q), "IDENT", [{ JOB_STATUS: "OKAY" }]) }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 3 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("[job_timeout]");
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tjob_timeout\t/);
+  });
+
+  it("a sweep that stopped on a final-class error is audited with that code", async () => {
+    const NOW = Date.parse("2026-12-02T10:00:00Z");
+    override("POST /ediabas/job", (q) => {
+      const b = q.body as { ecu: string; job: string };
+      if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      if (b.ecu === "CAS" && b.job === "FS_LESEN") return agentErr(409, "cable_in_use", "INPA holds the cable.");
+      return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+    });
+    const { call, auditLines } = await connect({ now: () => NOW, battery: { sweepStopBelowVolts: 11.8 }, env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules: { always: ["CAS", "CDC_E65"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(/Stopped: .*cable_in_use.*restart: true/);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tcable_in_use\t\d+\tjob=\(sweep\)/);
+  });
+});
+
+const ecuOfBody = (q: { body: unknown }) => String((q.body as { ecu?: unknown }).ecu ?? "");
+
+describe("the audit line counts and hashes the frames the engine reported sent (B17)", () => {
+  const TWO = { live: true, complete: true, frames: [{ concept: 0x010f, hex: "82 12 F1 1A 80", status: "sent" }, { concept: 0x010f, hex: "82 12 F1 1A 81", status: "sent" }] };
+  /** The first 12 hex of SHA-256 over the frames in order, each its 2-byte big-endian length, then its bytes. */
+  const shaOf = (hex: string[]) => {
+    const h = createHash("sha256");
+    for (const f of hex) {
+      const b = Buffer.from(f.split(" ").map((x) => parseInt(x, 16)));
+      h.update(Uint8Array.from([b.length >> 8, b.length & 0xff])).update(b);
+    }
+    return h.digest("hex").slice(0, 12);
+  };
+
+  it("one ediabas_job whose record lists two frames writes frames=2 and their hash; no frame bytes", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent: TWO }));
+    const { call, auditLines } = await connect();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const line = (await auditLines()).at(-1)!;
+    expect(line).toMatch(new RegExp(`\\tediabas_job\\tok\\t\\d+\\tecu=NVE_65\\tjob=IDENT\\tframes=2\\tframesSha=${shaOf(["82 12 F1 1A 80", "82 12 F1 1A 81"])}$`));
+    expect(line).not.toMatch(/82 12|8212/i);
+  });
+
+  it("a request that wrote no frame writes frames=0 and no hash; a tool that sends no job writes neither", async () => {
+    const { call, auditLines } = await connect();
+    await call("ediabas_job", { ecu: "UTILITY", job: "STATUS_ZUENDUNG" });
+    expect((await auditLines()).at(-1)).toMatch(/\tjob=STATUS_ZUENDUNG\tframes=0$/);
+    await call("ediabas_list_ecus");
+    expect((await auditLines()).at(-1)).not.toContain("frames=");
+  });
+
+  it("a refused frame is counted too: the call fails and its record is in the line", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent: { live: true, complete: true, frames: [{ concept: 0x010f, hex: "82 12 F1 14 FF FF", status: "sent" }] } }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.text).toMatch(/^\[telegram_not_allowed\]/);
+    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\tediabas_job\\ttelegram_not_allowed\\t\\d+\\tecu=NVE_65\\tjob=IDENT\\tframes=1\\tframesSha=${shaOf(["82 12 F1 14 FF FF"])}$`));
+  });
+
+  it("failed and cancelled frames are not counted as sent: framesFailed= counts them, the hash is of the sent ones", async () => {
+    const sent = { live: true, complete: true, frames: [{ concept: 0x010f, hex: "82 12 F1 1A 80", status: "sent" }, { concept: 0x010f, hex: "82 12 F1 1A 81", status: "failed" }, { concept: 0x010f, hex: "82 12 F1 1A 82", status: "cancelled" }] };
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent }));
+    const { call, auditLines } = await connect();
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\tjob=IDENT\\tframes=1\\tframesSha=${shaOf(["82 12 F1 1A 80"])}\\tframesFailed=2$`));
+  });
+
+  it("a record this Mac cannot read writes frames=?", async () => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("NVE_65", "IDENT", [{ JOB_STATUS: "OKAY" }]), sent: { live: true, complete: true, frames: "x" } }));
+    const { call, auditLines } = await connect();
+    const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    expect(r.isError).toBe(true);
+    expect((await auditLines()).at(-1)).toMatch(/\tjob=IDENT\tframes=\?$/);
+  });
+});

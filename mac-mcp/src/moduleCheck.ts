@@ -2,6 +2,8 @@ import type { ExpectedModules, OptionCheck } from "./config.js";
 import { expectedList, type ExpectedModule } from "./faTrc.js";
 import type { SessionSnapshot } from "./snapshotStore.js";
 import type { SweepState } from "./sweepState.js";
+import type { VehicleOrder } from "./faTrc.js";
+import { cleanText } from "./errors.js";
 import { orderLine, orderWhere, type FaRead } from "./vehicleOrder.js";
 
 export interface CheckInput {
@@ -12,6 +14,27 @@ export interface CheckInput {
   expectedSilent: readonly { ecu: string; reason: string }[];
   /** Options asked about in config.local.json; answered from the vehicle order alone. */
   optionChecks?: readonly OptionCheck[];
+  /** The copied fa.trc's order (vehicleOrder.file), compared with an order read from the car, or why it gave none; default none. */
+  copiedOrder?: VehicleOrder | string | null | undefined;
+}
+
+/**
+ * Information, not a warning: when the order is the car's and the copied fa.trc's option codes
+ * differ, the codes only in the car's order (+) and only in the copy (-); when the copy gave no
+ * order, that it was not compared. Both are on this Mac
+ * already; nothing is read from the car.
+ */
+function copyDiffers(fa: FaRead, copied: VehicleOrder | string | null | undefined): string[] {
+  if (!("order" in fa) || fa.source !== "car" || !copied) return [];
+  // The owner set the file and would take it as compared: say that it was not, and why.
+  if (typeof copied === "string") return [`Vehicle order: the copied fa.trc was not compared with the car's order: ${cleanText(copied, 300)}.`];
+  const car = new Set(fa.order.options);
+  const file = new Set(copied.options);
+  const plus = [...car].filter((o) => !file.has(o)).sort();
+  const minus = [...file].filter((o) => !car.has(o)).sort();
+  if (plus.length === 0 && minus.length === 0) return [];
+  const parts = [...(plus.length ? [plus.map((o) => `+${o}`).join(" ")] : []), ...(minus.length ? [minus.map((o) => `-${o}`).join(" ")] : [])];
+  return [`Vehicle order: the car's order and the copied fa.trc differ: ${parts.join(", ")}`];
 }
 
 /** One line per option the owner asked about; the source is only the vehicle order, and with none the answer is "not checked". */
@@ -92,6 +115,7 @@ export function moduleCheck(i: CheckInput): string {
 
   return [
     orderLine(i.fa, mapped),
+    ...copyDiffers(i.fa, i.copiedOrder),
     ...section("Expected and answering", answering),
     ...section("Expected but silent", silent),
     ...section("Expected, not read in this session", notRead),

@@ -916,3 +916,80 @@ describe("NativeClient checkSent (C5: the Mac's second check of what the engine 
     expect(seen).toEqual([]);
   });
 });
+
+describe("NativeClient beforeJobWrite (fix round 2: the client's cancel, checked before every job line)", () => {
+  it("a throw refuses the job or jobs line: nothing is written; other requests are not asked", async () => {
+    let refuse = false;
+    const c = client([{ answer: { ok: true, result: jobResult } }, { answer: { ok: true, result: { engine: "ediabasd-zig", version: "0.1.0", kline: "0.1.0", ecuPath: "/ecu", cable: { state: "free", port: null, latency: null }, policySha256: "a".repeat(64) } } }], {
+      beforeJobWrite: () => {
+        if (refuse) throw new BridgeError("cancelled", "synthetic: cancelled");
+      },
+    });
+    await c.runJob({ ecu: "NVE_65", job: "IDENT" });
+    refuse = true;
+    expect((await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }))).code).toBe("cancelled");
+    expect((await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]))).code).toBe("cancelled");
+    await c.health();
+    expect(readLog().filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method)).toEqual(["job", "health"]);
+  });
+});
+
+describe("NativeClient onFreshChild (B7: a fresh engine's health is checked before its first job)", () => {
+  const health = { engine: "ediabasd-zig", version: "0.1.0", kline: "0.1.0", ecuPath: "/ecu", cable: { state: "free", port: null, latency: null }, policySha256: "a".repeat(64) };
+  const methods = () => readLog().filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method);
+
+  it("asks a child that has answered no health for one before its first job; a throw refuses the job and nothing is written", async () => {
+    const seen: unknown[] = [];
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: health } }], {
+      onFreshChild: (h) => {
+        seen.push(h.policySha256);
+        throw new BridgeError("frame_refused", "synthetic: latched");
+      },
+    });
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("frame_refused");
+    expect(e.message).toBe("synthetic: latched");
+    // Refused again on the same child: checked again, against its newest health, with no new request.
+    expect((await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]))).code).toBe("frame_refused");
+    expect(methods()).toEqual(["health"]);
+    expect(seen).toEqual(["a".repeat(64), "a".repeat(64)]);
+  });
+
+  it("uses the child's own newest health when it has one (no extra request), once per child", async () => {
+    let calls = 0;
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: jobResult } }, { answer: { ok: true, result: jobResult } }], { onFreshChild: () => void calls++ });
+    await c.health();
+    await c.runJob({ ecu: "NVE_65", job: "IDENT" });
+    await c.runJob({ ecu: "NVE_65", job: "IDENT" });
+    expect(methods()).toEqual(["health", "job", "job"]);
+    expect(calls).toBe(1);
+  });
+
+  it("a child started after the last one exited is checked again before its first job", async () => {
+    const latched = { ...health, latch: { at: "2026-12-13T10:00:00Z", what: "gate", reason: "frame_refused" } };
+    const c = client([{ answer: { ok: true, result: health } }, { answer: { ok: true, result: jobResult }, exitAfter: 1 }, { answer: { ok: true, result: latched } }], {
+      onFreshChild: (h) => {
+        if (h.latch) throw new BridgeError("frame_refused", "synthetic: the new child is latched");
+      },
+    });
+    await c.health();
+    await c.runJob({ ecu: "NVE_65", job: "IDENT" });
+    // The first child has exited before the next job (it exits right after its answer).
+    for (let i = 0; i < 400 && (c as unknown as { child: unknown }).child !== null; i++) await sleep(5);
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("frame_refused");
+    expect(e.message).toBe("synthetic: the new child is latched");
+    expect(methods()).toEqual(["health", "job", "health"]);
+    expect(new Set(readLog().filter((e) => e.kind === "req").map((e) => e.pid)).size).toBe(2);
+  });
+
+  it("this Mac's own latch keeps its text: checked before the fresh child's health", async () => {
+    let calls = 0;
+    const c = client([], { latched: () => "The bridge is latched (synthetic).", onFreshChild: () => void calls++ });
+    const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));
+    expect(e.code).toBe("frame_refused");
+    expect(e.message).toBe("The bridge is latched (synthetic).");
+    expect(calls).toBe(0);
+    expect(methods()).toEqual([]);
+  });
+});

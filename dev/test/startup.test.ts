@@ -3,7 +3,8 @@
 // source (dev/ts-resolve.mjs): with a HOME that is empty or relative it must not start, and must
 // write nothing, unless every path it keeps files at is set absolutely (B6). Its stdin is closed at
 // once, so a server that does start shuts down; no engine is started (that waits for a request).
-import { spawnSync } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,9 +13,21 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const repo = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
+/**
+ * How long one start may take before it is killed (SIGKILL): Node loading the server from source
+ * takes a few seconds, far more on a loaded machine. Each test's own limit is above it, so a slow
+ * start fails on its assertions with the child already gone, never on vitest's 5 s default.
+ */
+const START_LIMIT_MS = 60_000;
+const TEST_LIMIT_MS = START_LIMIT_MS + 15_000;
+
 let cwd: string | undefined;
 const configs: string[] = [];
+/** Children not yet seen to exit: killed after each test, so none outlives it. */
+const running = new Set<ChildProcess>();
 afterEach(() => {
+  for (const c of running) c.kill("SIGKILL");
+  running.clear();
   if (cwd !== undefined) rmSync(cwd, { recursive: true, force: true });
   cwd = undefined;
   for (const c of configs.splice(0)) rmSync(c, { recursive: true, force: true });
@@ -24,24 +37,39 @@ afterEach(() => {
  * Runs the entry point in a fresh empty folder with only `env` and PATH set, and an empty
  * config.local.json of its own (EDIABAS_LOCAL_CONFIG), so the checkout's own file is never read.
  */
-function start(env: Record<string, string>) {
-  cwd = mkdtempSync(join(tmpdir(), "startup-"));
+async function start(env: Record<string, string>) {
+  const folder = mkdtempSync(join(tmpdir(), "startup-"));
+  cwd = folder;
   const config = mkdtempSync(join(tmpdir(), "startup-config-"));
   configs.push(config);
   writeFileSync(join(config, "config.local.json"), "{}");
-  const r = spawnSync(process.execPath, ["--import", join(repo, "dev/ts-resolve.mjs"), join(repo, "mac-mcp/src/index.ts")], {
-    cwd,
+  // Not spawnSync: it would block vitest's own timers for as long as the start takes.
+  const child = spawn(process.execPath, ["--import", join(repo, "dev/ts-resolve.mjs"), join(repo, "mac-mcp/src/index.ts")], {
+    cwd: folder,
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", EDIABAS_LOCAL_CONFIG: join(config, "config.local.json"), ...env },
-    input: "",
-    encoding: "utf8",
-    timeout: 60_000,
+    stdio: ["pipe", "ignore", "pipe"],
   });
-  return { status: r.status, stderr: r.stderr, left: readdirSync(cwd) };
+  running.add(child);
+  let stderr = "";
+  child.stderr!.setEncoding("utf8");
+  child.stderr!.on("data", (d: string) => (stderr += d));
+  // Closed at once, as before: a server that does start shuts down.
+  child.stdin!.end();
+  let killed = false;
+  const timer = setTimeout(() => {
+    killed = true;
+    child.kill("SIGKILL");
+  }, START_LIMIT_MS);
+  const [status] = (await once(child, "close")) as [number | null, NodeJS.Signals | null];
+  clearTimeout(timer);
+  running.delete(child);
+  expect(killed, `the server did not exit within ${START_LIMIT_MS / 1000} s; stderr: ${stderr}`).toBe(false);
+  return { status, stderr, left: readdirSync(folder) };
 }
 
 describe("the server's start with a HOME that is not an absolute path", () => {
-  it.each([["rel"], [""]])("HOME %j: one fatal line naming HOME and the settings, a non-zero exit, nothing written", (home) => {
-    const r = start({ HOME: home });
+  it.each([["rel"], [""]])("HOME %j: one fatal line naming HOME and the settings, a non-zero exit, nothing written", { timeout: TEST_LIMIT_MS }, async (home) => {
+    const r = await start({ HOME: home });
     expect(r.status).toBe(1);
     const lines = r.stderr.split("\n").filter((l) => l.trim());
     expect(lines).toHaveLength(1);
@@ -53,10 +81,10 @@ describe("the server's start with a HOME that is not an absolute path", () => {
     expect(r.left).toEqual([]);
   });
 
-  it("HOME \"rel\" with every path set absolutely: it starts as today", () => {
+  it("HOME \"rel\" with every path set absolutely: it starts as today", { timeout: TEST_LIMIT_MS }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "startup-paths-"));
     try {
-      const r = start({
+      const r = await start({
         HOME: "rel",
         EDIABAS_DATA_DIR: join(dir, "data"),
         EDIABAS_AUDIT_LOG: join(dir, "audit.log"),

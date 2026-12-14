@@ -39,6 +39,8 @@ export interface SweepDeps {
   store: Pick<SweepStore, "save">;
   expectedSilent: readonly SilentEcu[];
   stopBelowVolts: number;
+  /** The MCP client's cancel of this call (CarLoopDeps.signal); default none. */
+  signal?: AbortSignal | undefined;
 }
 
 export interface SweepOptions {

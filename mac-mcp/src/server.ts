@@ -1,5 +1,7 @@
 // A cut copy of part of this file is vm-watch/src/server.ts (docs/development.md): a change to the shared part is made in both.
 import { lowVoltageWarning } from "./batteryGuard.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, type Hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -11,7 +13,7 @@ import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion } from "./versions.js";
-import { BridgeError, cleanText, configError, enginePolicyMismatch, engineWithoutPolicy, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
+import { BridgeError, callCancelled, cleanText, configError, enginePolicyMismatch, engineWithoutPolicy, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -21,7 +23,7 @@ import { expectedList, type ExpectedModule } from "./faTrc.js";
 import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
-import { captureOrder, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
+import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
@@ -38,7 +40,7 @@ import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, nativeHealthStamp, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig, type StampHealth } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
-import { judgeSent, type SentFinding } from "./sentCheck.js";
+import { framesDigest, judgeSent, sentFrames, type SentFinding } from "./sentCheck.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
@@ -125,6 +127,11 @@ export interface ServerParts {
   unlatchCommand?: string | undefined;
   /** Native: the config file the engine is started with (--config), named when a car tool is refused for its stateDir. */
   engineConfigPath?: string | undefined;
+  /**
+   * What checkEngineHealth compares with: createAppServer builds it once, for the pre-flight here and
+   * the engine's fresh-child check alike. Default: built from the parts above (tests).
+   */
+  engineChecks?: EngineChecks | undefined;
   /** Held awake while a car session is open; default none. */
   keepAwake?: KeepAwake | undefined;
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
@@ -176,6 +183,18 @@ export interface ServerParts {
 interface CallContext {
   /** The approvals watch's message: first in a result, after the text of an error. */
   notice: string | null;
+  /** The MCP client's cancel of this call (extra.signal); the car loops stop between requests once it is aborted. */
+  signal?: AbortSignal | undefined;
+  /**
+   * The audit line's outcome for a call whose answer is not an error but whose run ended in a
+   * final-class error part-way (FINAL_CODES: the first such code); unset means `ok`.
+   */
+  outcome?: string | undefined;
+}
+
+/** Keeps the first final-class code (FINAL_CODES) as the call's audit outcome. */
+function noteFinal(ctx: CallContext, code: string | null | undefined): void {
+  if (ctx.outcome === undefined && code != null && FINAL_CODES.has(code)) ctx.outcome = code;
 }
 
 type ToolOutput = string | { text: string; image: { data: string; mimeType: string } };
@@ -210,6 +229,22 @@ const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
 const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep", "ediabas_census"]);
+
+/**
+ * The car tools that run one call at a time each: a second call of the same tool while one runs
+ * (Claude Desktop gave up waiting and called again) is refused before anything, a health request
+ * included, is sent. The sweep and the census have their own guard (oneRun), shared between them,
+ * with the same refusal.
+ */
+const ONE_CALL_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
+
+/** The refusal of a second call of a car tool while one runs (ONE_CALL_TOOLS). */
+function toolBusy(tool: string): BridgeError {
+  return new BridgeError(
+    "ediabas_busy",
+    `Another ${tool} call is still running on this Mac; nothing was sent for this one. Wait for the other call's answer, then ask again once if the result is still needed.`,
+  );
+}
 
 /**
  * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
@@ -260,6 +295,59 @@ function engineBeforeStateDir(engine: string, version: string, stateDir: string 
   );
 }
 
+/** What an engine's health is checked against (checkEngineHealth). */
+export interface EngineChecks {
+  /** SHA-256 of this Mac's policy/policy.json; null when unreadable. */
+  policySha256: string | null;
+  /** SHA-256 of this Mac's policy/telegrams.json; null when unreadable. */
+  telegramsSha256: string | null;
+  /** The reads would go to the owner's own store (ServerParts.ownerStore). */
+  ownerStore: boolean;
+  macLatch: MacLatch;
+  unlatchCommand: string;
+  engineConfigPath: string | undefined;
+  /** The Mac's telegram rule, loaded once on first use. */
+  telegramRule: () => TelegramRule;
+}
+
+/**
+ * The checks of an engine's health before anything is sent: the one function the pre-flight of
+ * every ediabas_* tool and the check of a fresh engine before its first job (NativeClient
+ * onFreshChild) both apply. Throws the refusal (nothing sent). The policy and gate always; with
+ * `sendsJobs` (a car tool, or a job line) also the latch, the state folder and the second check's
+ * needs. Observes the engine's latch into this Mac's (macLatch.observe) on the way.
+ */
+export function checkEngineHealth(h: NativeHealth, c: EngineChecks, sendsJobs: boolean): { replay: boolean } {
+  // Compared whole, not by version: two files with the same version can still differ. An engine
+  // that reports no hash cannot be compared, so it is refused too.
+  const macSha = c.policySha256;
+  if (!h.policySha256) throw engineWithoutPolicy(h.engine, h.version);
+  if (macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
+  const macTelegrams = c.telegramsSha256;
+  if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
+  // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
+  const replay = h.cable.state === "replay";
+  if (replay && c.ownerStore) throw configError(REPLAY_OWNER_STORE);
+  // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
+  // always answers as latched), then where the state folder comes from, then that the latch can
+  // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
+  if (sendsJobs) {
+    c.macLatch.observe(h);
+    const latched = latchedRefusal(h.latch, c.macLatch, c.unlatchCommand);
+    if (latched !== null) throw new BridgeError("frame_refused", latched);
+    if (!replay && h.stateDirFrom === undefined)
+      throw configError(engineBeforeStateDir(cleanText(h.engine), cleanText(h.version), h.stateDir ? cleanText(h.stateDir) : null, c.engineConfigPath));
+    if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", c.engineConfigPath));
+    const noLatch = noPersistentLatchRefusal(h.latchPath, c.engineConfigPath);
+    if (noLatch !== null) throw configError(noLatch);
+    // The Mac's second check (C5) needs the engine's record of what it sent, and its own rule.
+    if (h.sentLog !== 1) throw engineWithoutSentLog(h.engine, h.version);
+    const rule = c.telegramRule();
+    if (rule.loadError !== null) throw telegramRuleUnavailable(rule.loadError);
+  }
+  return { replay };
+}
+
 /** S3's `{why}` for a record the second check could not use. */
 function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
   switch (f.kind) {
@@ -272,6 +360,56 @@ function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
   }
 }
 
+/** One tool call's tally of the frames the second check was shown (the audit line's frames= and framesSha=). */
+interface FrameTally {
+  /** Records read; records it could not read. */
+  records: number;
+  unreadable: number;
+  /** Frames listed as sent (hashed), and as failed or cancelled. */
+  frames: number;
+  failed: number;
+  hash: Hash;
+}
+
+/** One tool call, as the engine's hooks see it: run() opens one per call. */
+interface CallScope {
+  /** sentChecker adds to it. */
+  tally: FrameTally;
+  /** The MCP client's cancel of this call (extra.signal). */
+  signal: AbortSignal | undefined;
+  /** A job line of this call has been written. */
+  sentAny: boolean;
+}
+
+/** The scope of the tool call whose request is being written or answered. */
+const callScope = new AsyncLocalStorage<CallScope>();
+
+/**
+ * NativeClient beforeJobWrite: once the call's client has cancelled, no job line of it is written
+ * (callCancelled, code cancelled); a line already written runs to its answer. One place for
+ * every car tool, the loops' own checks between requests included.
+ */
+function callCancelledCheck(): void {
+  const scope = callScope.getStore();
+  if (scope === undefined) return;
+  if (scope.signal?.aborted === true) throw callCancelled(scope.sentAny);
+  scope.sentAny = true;
+}
+
+/**
+ * The audit line's frames=, framesSha= and framesFailed= for a tally: nothing when no record was
+ * judged; frames=? alone when one could not be read (its count is not known).
+ */
+function frameFields(t: FrameTally): { frames?: number | "?"; framesSha?: string; framesFailed?: number } {
+  if (t.unreadable > 0) return { frames: "?" };
+  if (t.records === 0) return {};
+  return {
+    frames: t.frames,
+    ...(t.frames > 0 ? { framesSha: t.hash.digest("hex").slice(0, 12) } : {}),
+    ...(t.failed > 0 ? { framesFailed: t.failed } : {}),
+  };
+}
+
 /**
  * The job engine's checkSent (C5): the Mac's own rule judges what the engine says it sent, for
  * every job or jobs answer, ok or not. A finding latches (S2) before it is returned, so nothing
@@ -279,6 +417,18 @@ function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
  */
 function sentChecker(rule: TelegramRule, macLatch: MacLatch, unlatch: string): NonNullable<NativeClientOptions["checkSent"]> {
   return (a) => {
+    // Counted whatever the verdict: a refused frame was sent too.
+    const tally = callScope.getStore()?.tally;
+    if (tally !== undefined) {
+      const frames = sentFrames(a.sent);
+      if (frames === null) tally.unreadable++;
+      else {
+        tally.records++;
+        tally.frames += frames.sent.length;
+        tally.failed += frames.failed;
+        for (const b of frames.sent) framesDigest(tally.hash, b);
+      }
+    }
     const f = judgeSent(rule, a.sent);
     if (f === null) return null;
     if (f.kind === "refused") {
@@ -362,7 +512,7 @@ export function buildServer(parts: ServerParts): McpServer {
   // The pre-flight telegram check (spec 1.3): one Preflight per engine version, telegrams.json
   // hash and the engine's Ecu folder, as its health gives them, so its saved cache is dropped when
   // any changes.
-  const preflightCfg: PreflightConfig = { ...(parts.preflight ?? { mode: "enforce", exceptions: [] }), native: true };
+  const preflightCfg: PreflightConfig = parts.preflight ?? { mode: "enforce", exceptions: [] };
   let telegramRule: TelegramRule | undefined = parts.telegramRule;
   let jobPreflight: { stamp: string; p: Preflight } | null = null;
   /** The newest health answer (every ediabas_* handler asks before it sends). */
@@ -444,6 +594,17 @@ export function buildServer(parts: ServerParts): McpServer {
   const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu), cachedOnly);
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
 
+  /** What checkEngineHealth compares an engine's health with, for the pre-flight below. */
+  const engineChecks: EngineChecks = parts.engineChecks ?? {
+    policySha256: policy.sha256,
+    telegramsSha256: parts.telegramsSha256 ?? null,
+    ownerStore: parts.ownerStore === true,
+    macLatch,
+    unlatchCommand: parts.unlatchCommand ?? "ediabasd unlatch",
+    engineConfigPath: parts.engineConfigPath,
+    telegramRule: () => (telegramRule ??= TelegramRule.load()),
+  };
+
   /**
    * Called by the ediabas_* handlers before their own request: one health round trip that feeds
    * the approvals watch. A failure throws, as the tool's own request would have. The engine's
@@ -453,34 +614,9 @@ export function buildServer(parts: ServerParts): McpServer {
    */
   async function preflight({ sendsJobs = false }: { sendsJobs?: boolean } = {}): Promise<{ notice: string | null }> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
-    // Compared whole, not by version: two files with the same version can still differ. An engine
-    // that reports no hash cannot be compared, so it is refused too.
-    const macSha = policy.sha256;
     const h = await nativeHealth();
-    if (!h.policySha256) throw engineWithoutPolicy(h.engine, h.version);
-    if (macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
     const macTelegrams = parts.telegramsSha256 ?? null;
-    if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
-    // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
-    const replay = h.cable.state === "replay";
-    if (replay && parts.ownerStore === true) throw configError(REPLAY_OWNER_STORE);
-    // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
-    // always answers as latched), then where the state folder comes from, then that the latch can
-    // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
-    if (sendsJobs) {
-      macLatch.observe(h);
-      const latched = latchedRefusal(h.latch, macLatch, parts.unlatchCommand ?? "ediabasd unlatch");
-      if (latched !== null) throw new BridgeError("frame_refused", latched);
-      if (!replay && h.stateDirFrom === undefined)
-        throw configError(engineBeforeStateDir(cleanText(h.engine), cleanText(h.version), h.stateDir ? cleanText(h.stateDir) : null, parts.engineConfigPath));
-      if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", parts.engineConfigPath));
-      const noLatch = noPersistentLatchRefusal(h.latchPath, parts.engineConfigPath);
-      if (noLatch !== null) throw configError(noLatch);
-      // The Mac's second check (C5) needs the engine's record of what it sent, and its own rule.
-      if (h.sentLog !== 1) throw engineWithoutSentLog(h.engine, h.version);
-      telegramRule ??= TelegramRule.load();
-      if (telegramRule.loadError !== null) throw telegramRuleUnavailable(telegramRule.loadError);
-    }
+    const { replay } = checkEngineHealth(h, engineChecks, sendsJobs);
     // The pre-flight's cache key: the engine's version, and the rule its gate was just shown to match.
     lastHealth = nativeHealthStamp(h, macTelegrams);
     // ediabasd re-reads reviewedJobs for every request, so a change is announced at the next call.
@@ -488,13 +624,19 @@ export function buildServer(parts: ServerParts): McpServer {
     return { notice: replay ? [REPLAY_NOTICE, approvals].filter((x) => x !== null).join("\n") : approvals };
   }
 
-  async function run(tool: string, body: (ctx: CallContext) => Promise<ToolOutput>, info?: AuditInfo): Promise<CallToolResult> {
+  /** The ONE_CALL_TOOLS with a call running now. */
+  const running = new Set<string>();
+
+  async function run(tool: string, body: (ctx: CallContext) => Promise<ToolOutput>, info?: AuditInfo, signal?: AbortSignal): Promise<CallToolResult> {
     const started = performance.now();
     let outcome = "ok";
     let rule: string | undefined;
     let result: CallToolResult;
     let footer: string | null = null;
-    const ctx: CallContext = { notice: null };
+    const ctx: CallContext = { notice: null, signal };
+    // This call holds its tool's place until it ends; a second one is refused (toolBusy).
+    const mine = ONE_CALL_TOOLS.has(tool) && !running.has(tool);
+    const tally: FrameTally = { records: 0, unreadable: 0, frames: 0, failed: 0, hash: createHash("sha256") };
     // The car-session line is added after the cut, so it is always the last line. The approvals
     // notice goes first, except on an error: the model keys on an error's leading [code], so there
     // the notice follows the error text.
@@ -506,7 +648,11 @@ export function buildServer(parts: ServerParts): McpServer {
       return (isError ? [t, notice, footer] : [notice, t, footer]).filter((x) => x !== null).join("\n\n");
     };
     try {
-      const out = await body(ctx);
+      if (ONE_CALL_TOOLS.has(tool) && !mine) throw toolBusy(tool);
+      if (mine) running.add(tool);
+      const out = await callScope.run({ tally, signal, sentAny: false }, () => body(ctx));
+      // A cancelled call that still answered (the loops stop between requests) is audited as cancelled.
+      outcome = ctx.outcome ?? (signal?.aborted === true ? "cancelled" : "ok");
       if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       if (typeof out === "string") {
         result = { content: [{ type: "text", text: fit(out) }] };
@@ -525,9 +671,11 @@ export function buildServer(parts: ServerParts): McpServer {
       if (err.code === "internal_error") parts.log(`${tool}: ${err.message}`);
       if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
       result = { isError: true, content: [{ type: "text", text: fit(errorText(err.code, err.message), true) }] };
+    } finally {
+      if (mine) running.delete(tool);
     }
     try {
-      await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, approvalsChanged: ctx.notice !== null && ctx.notice !== REPLAY_NOTICE });
+      await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, ...frameFields(tally), approvalsChanged: ctx.notice !== null && ctx.notice !== REPLAY_NOTICE });
     } catch (e) {
       parts.log(`warning: audit failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -554,7 +702,11 @@ export function buildServer(parts: ServerParts): McpServer {
         const h = await nativeHealth();
         // A reviewedJobs change is announced here, and at the next call of any other tool.
         ctx.notice = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
-        return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, parts.pinNotes, memoryLatchWarning(macLatch), parts.enginePinLine?.() ?? null);
+        return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, parts.pinNotes, memoryLatchWarning(macLatch), parts.enginePinLine?.() ?? null, {
+          preflightMode: preflightCfg.mode,
+          preflightExceptions: preflightCfg.exceptions.length,
+          telegramRuleError: engineChecks.telegramRule().loadError,
+        });
       }),
   );
 
@@ -677,7 +829,7 @@ export function buildServer(parts: ServerParts): McpServer {
           const mac = (job: string) => policy.evaluate({ ecu: a.ecu, job });
           /** Through the engine's own describe. */
           const describeByBackend = async (): Promise<string> => {
-            if (a.job !== undefined) return formatDescribeJob(await ediabas.describeJob({ ecu: a.ecu, job: a.job }), mac(a.job), { native: true });
+            if (a.job !== undefined) return formatDescribeJob(await ediabas.describeJob({ ecu: a.ecu, job: a.job }), mac(a.job));
             const namesOnly = a.namesOnly === true;
             const ask = () => ediabas.describeJobs({ ecu: a.ecu, filter: a.filter, comments: namesOnly ? false : undefined });
             let d = await ask();
@@ -695,10 +847,10 @@ export function buildServer(parts: ServerParts): McpServer {
             return [head, "(names only: not screened, verdicts by name)", ...rest].join("\n");
           };
           if (a.fromFile === false) return describeByBackend();
-          if (a.table !== undefined) return formatFileTable(await ediabas.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter, { native: true });
+          if (a.table !== undefined) return formatFileTable(await ediabas.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
           try {
-            if (a.job !== undefined) return formatDescribeFileJob(await ediabas.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job), { native: true });
-            const text = formatDescribeFileList(await ediabas.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac, { native: true });
+            if (a.job !== undefined) return formatDescribeFileJob(await ediabas.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job));
+            const text = formatDescribeFileList(await ediabas.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac);
             if (a.namesOnly !== true) return text;
             const [head, ...rest] = text.split("\n");
             return [head, "(namesOnly applies only with fromFile: false)", ...rest].join("\n");
@@ -741,7 +893,7 @@ export function buildServer(parts: ServerParts): McpServer {
       run("ediabas_fault_text", async (ctx) => {
         for (const l of a.lookups) policy.checkShape(l.ecu);
         ctx.notice = (await preflight()).notice;
-        return lookupFaultTexts({ client: ediabas, policy, native: true }, a.lookups);
+        return lookupFaultTexts({ client: ediabas, policy }, a.lookups);
       },
       { ecu: a.lookups.map((l) => l.ecu).join(","), job: "(fault text)" }),
   );
@@ -874,7 +1026,7 @@ export function buildServer(parts: ServerParts): McpServer {
           "only a configured voltage source (a module) shows the car is awake. Read-only.",
       annotations: { title: "Vehicle status", ...SENDS_JOBS },
     },
-    async () => {
+    async (extra) => {
       const items = vehicleBatch(voltageSources);
       return run(
         "ediabas_vehicle_status",
@@ -894,9 +1046,11 @@ export function buildServer(parts: ServerParts): McpServer {
           const deps = { client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent };
           // The sources in a request of their own, so a gate refusal cannot take the fixed readings with it.
           const r = await runVehicleSplit(deps, voltageSources);
+          for (const it of r.items) if (!it.ok) noteFinal(ctx, it.error?.code);
           return withWarnings(r.warnings, formatVehicle(r, voltageSources, expectedSilent, warnBelowVolts));
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
+        extra.signal,
       );
     },
   );
@@ -920,7 +1074,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Run one EDIABAS read job", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_job",
         async (ctx) => {
@@ -948,6 +1102,7 @@ export function buildServer(parts: ServerParts): McpServer {
           return order === null ? out : `${out}\n\n${order}`;
         },
         { ecu: a.ecu, job: a.job },
+        extra.signal,
       ),
   );
 
@@ -971,7 +1126,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Watch one EDIABAS status job", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_watch",
         async (ctx) => {
@@ -1000,10 +1155,12 @@ export function buildServer(parts: ServerParts): McpServer {
               },
               sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
               now: parts.now ?? Date.now,
+              cancelled: () => ctx.signal?.aborted === true,
               format: (r) => formatJobResult(r, meanings.size ? { offsets: odometerOffsets, meanings } : { offsets: odometerOffsets }),
             },
             { intervalSeconds: a.intervalSeconds ?? 2, durationSeconds: a.durationSeconds ?? 30 },
           );
+          noteFinal(ctx, w.errorCode);
           // One snapshot per watch: the last read stands for the session.
           const last = reads.at(-1);
           if (last) onResult(req, last);
@@ -1012,6 +1169,7 @@ export function buildServer(parts: ServerParts): McpServer {
           return withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
         },
         { ecu: a.ecu, job: a.job },
+        extra.signal,
       ),
   );
 
@@ -1042,19 +1200,21 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Run several EDIABAS read jobs", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_jobs",
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
           const r = await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds });
+          for (const it of r.items) if (!it.ok) noteFinal(ctx, it.error?.code);
           // Once per call: the last C_FA_LESEN on vehicleOrder.ecu that came back with a result.
           const last = r.items.findLastIndex((it, i) => it.ok && it.result && readsOrder(items[i]!));
           const order = last < 0 ? null : await captureAfter(items[last]!, r.items[last]!.result!);
           return order === null ? r.text : `${r.text}\n\n${order}`;
         },
         { ecu: a.jobs.map((j) => j.ecu).join(","), job: a.jobs.map((j) => j.job).join(",") },
+        extra.signal,
       ),
   );
 
@@ -1074,16 +1234,17 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Read fault memory", ...SENDS_JOBS },
     },
-    async (a) => {
+    async (a, extra) => {
       const includeInfo = a.includeInfoMemory === true;
       const jobs = includeInfo ? "FS_LESEN,IS_LESEN" : "FS_LESEN";
       return run(
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
-          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets, signal: ctx.signal, onError: (code) => noteFinal(ctx, code) }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
+        extra.signal,
       );
     },
   );
@@ -1135,7 +1296,8 @@ export function buildServer(parts: ServerParts): McpServer {
    * only when vehicleOrder.ecu is set, the run is not resumed and a car session is open (with none,
    * nothing is sent and the module loop refuses). One C_FA_LESEN through the job policy, the
    * pre-flight and the car loop's runJob (a car read: it extends the session and is kept in it),
-   * then the offline decode (captureParts). Returns the notes and whether the read was sent.
+   * then the offline decode (captureParts); the read goes through the loop's guardedCarSend, as every
+   * module job does. Returns the notes and whether the read was sent.
    * Like the module loop's jobs, it is not sent when it would take the car session past its limit
    * or the call past its budget (a note; the loop then stops for the same reason).
    * A failure whose code ends a run for good (FINAL_CODES: a latch, a lost or timed-out job, the
@@ -1144,7 +1306,7 @@ export function buildServer(parts: ServerParts): McpServer {
    * and a would-latch verdict (nothing sent), is one "Vehicle order not refreshed" note and the
    * run goes on with the order readVehicleOrder then gives.
    */
-  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number }): Promise<OrderFirst> => {
+  const readOrderFirst = async (w: LoopWords, p: PreparedRun, budget: { budgetSeconds: number; startedAt: number; signal: AbortSignal | undefined }): Promise<OrderFirst> => {
     const none = { notes: [], sent: false };
     if (vehicleOrderEcu === undefined) return none;
     const sessionStart = car.startedAt();
@@ -1160,14 +1322,15 @@ export function buildServer(parts: ServerParts): McpServer {
     const notRefreshed = (why: string) => ({ notes: [`Vehicle order not refreshed: ${why}`], sent: false });
     const verdict = policy.evaluate(req);
     if (!verdict.allowed) return notRefreshed(`${errorText("job_not_allowed", `${name} is not allowed by the job policy (rule ${cleanText(verdict.rule, 80)})`)}.`);
-    const deps = runDeps(p.store, p.stopBelowVolts);
-    const v = await deps.preflight(req);
-    if (v.verdict === "would_latch") return notRefreshed(`${errorText("job_would_latch", `not sent: ${name} ${cleanText(v.detail, 300)}`)}.`);
-    // A car job of this run: held to the module loop's own check (car-session limit, budget) before it is sent.
-    const limit = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS }).check();
+    const deps = runDeps(p.store, p.stopBelowVolts, budget.signal);
+    // A car job of this run: sent as the module loop sends (guardedCarSend: the pre-flight, then the
+    // loop's own check of the car-session limit and budget, then the job).
+    const loop = createCarLoop(deps, { words: w, ...budget, jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS, sessionLimitMs: SWEEP_SESSION_LIMIT_MS });
+    const out = await loop.send(req);
+    if ("latched" in out) return notRefreshed(`${errorText("job_would_latch", `not sent: ${name} ${out.latched}`)}.`);
     // PE-R30: the call ends here, before a run is made or saved, so the next call is still fresh and reads the order first.
-    if (limit !== null) return { notes: [`Vehicle order not read from the car: ${limit.reason}.`], sent: false, stop: limit };
-    const notes = v.warning ? [v.warning] : [];
+    if ("stop" in out) return { notes: [`Vehicle order not read from the car: ${out.stop.reason}.`], sent: false, stop: out.stop };
+    const notes = [...loop.lines];
     /**
      * PE-R28 (the read) and PE-R32 (its decoder): as after a final failure of the first voltage
      * read, the run is stopped for good and the next call is refused until restart: true.
@@ -1181,14 +1344,12 @@ export function buildServer(parts: ServerParts): McpServer {
       t.rule = err.rule;
       return t;
     };
-    let read: JobResult;
-    try {
-      read = await deps.runJob(req);
-    } catch (e) {
-      const err = toBridgeError(e);
+    if ("error" in out) {
+      const err = out.error;
       if (FINAL_CODES.has(err.code)) throw finalStop(err, `the vehicle order read, ${name}`, `the vehicle order read (${name})`);
       return { notes: [...notes, `Vehicle order not refreshed: ${errorText(err.code, cleanText(err.message, 300))} (${name}).`], sent: true };
     }
+    const read = out.result;
     const decoder = `${DECODER.ecu} ${DECODER.job}`;
     let c;
     try {
@@ -1244,7 +1405,7 @@ export function buildServer(parts: ServerParts): McpServer {
   const beginRun = async (w: LoopWords, restart: boolean, ctx: CallContext, budget: { budgetSeconds: number; startedAt: number }) => {
     const p = prepareRun(w, restart);
     ctx.notice = (await preflight({ sendsJobs: true })).notice;
-    const order = await readOrderFirst(w, p, budget);
+    const order = await readOrderFirst(w, p, { ...budget, signal: ctx.signal });
     // PE-R30: the read was skipped by the loop's own limits; the call ends with the loop's stop text and saves nothing.
     if (order.stop !== undefined) return { kind: "stopped" as const, text: [...order.notes, `Stopped: ${order.stop.reason} — ${order.stop.advice}`].join("\n") };
     try {
@@ -1273,7 +1434,7 @@ export function buildServer(parts: ServerParts): McpServer {
   };
 
   /** The car loop's dependencies for a sweep or census call: every job through the policy, the pre-flight and the session. */
-  const runDeps = (store: SweepStore, stopBelowVolts: number): SweepDeps => ({
+  const runDeps = (store: SweepStore, stopBelowVolts: number, signal: AbortSignal | undefined): SweepDeps => ({
     runJob: async (req) => {
       const r = await ediabas.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
       onOk(req.ecu);
@@ -1300,6 +1461,7 @@ export function buildServer(parts: ServerParts): McpServer {
     store,
     expectedSilent,
     stopBelowVolts,
+    signal,
   });
 
   /**
@@ -1307,7 +1469,8 @@ export function buildServer(parts: ServerParts): McpServer {
    * would send after the first one's stop and overwrite its state; the two share the car session.
    */
   const oneRun = async <T>(kind: "sweep" | "census", body: () => Promise<T>): Promise<T> => {
-    if (carRun !== null) throw invalidArguments(`a ${carRun} call is still running; wait for it to finish, then call again. Nothing was sent.`);
+    // The same code and text as every other car tool's second call (toolBusy), naming the one running.
+    if (carRun !== null) throw toolBusy(`ediabas_${carRun}`);
     carRun = kind;
     try {
       return await body();
@@ -1335,7 +1498,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Sweep every expected module's fault memory", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_sweep",
         async (ctx) => {
@@ -1345,7 +1508,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const begun = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             if (begun.kind === "stopped") return begun.text;
             const { cfg, fa, store, notes, state, stopBelowVolts, order } = begun;
-            const res = await sweepCall(runDeps(store, stopBelowVolts), state, {
+            const res = await sweepCall(runDeps(store, stopBelowVolts, ctx.signal), state, {
               details: a.details === true,
               includeInfoMemory: a.includeInfoMemory === true,
               budgetSeconds: a.budgetSeconds ?? 25,
@@ -1353,6 +1516,7 @@ export function buildServer(parts: ServerParts): McpServer {
             }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
+            noteFinal(ctx, res.finalCode);
             const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
               out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent }));
@@ -1363,6 +1527,7 @@ export function buildServer(parts: ServerParts): McpServer {
           });
         },
         { job: "(sweep)" },
+        extra.signal,
       ),
   );
 
@@ -1382,7 +1547,7 @@ export function buildServer(parts: ServerParts): McpServer {
       },
       annotations: { title: "Ask each expected module for its ident", ...SENDS_JOBS },
     },
-    async (a) =>
+    async (a, extra) =>
       run(
         "ediabas_census",
         async (ctx) => {
@@ -1391,9 +1556,10 @@ export function buildServer(parts: ServerParts): McpServer {
             const begun = await beginRun(CENSUS_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             if (begun.kind === "stopped") return begun.text;
             const { store, notes, state, stopBelowVolts, dataDir, order } = begun;
-            const res = await censusCall(runDeps(store, stopBelowVolts), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
+            const res = await censusCall(runDeps(store, stopBelowVolts, ctx.signal), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
+            noteFinal(ctx, res.finalCode);
             const out = [...notes, ...res.lines];
             if (res.finished) {
               const finishedAt = res.state.stopped!.at;
@@ -1409,6 +1575,7 @@ export function buildServer(parts: ServerParts): McpServer {
           });
         },
         { job: "(census)" },
+        extra.signal,
       ),
   );
 
@@ -1540,7 +1707,8 @@ export function buildServer(parts: ServerParts): McpServer {
             }
           }
           const fa = await readVehicleOrder({ store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
-          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks })}`;
+          const copiedOrder = await copiedOrderBeside(fa, { file: parts.vehicleOrderFile });
+          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks, copiedOrder })}`;
         },
         { job: "(module check)" },
       ),
@@ -1614,6 +1782,16 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   const macLatch = new MacLatch({ now: deps.now ?? Date.now, log });
   // One rule for the pre-flight and the second check of what the engine sent.
   const telegramRule = TelegramRule.load();
+  // One set of inputs for checkEngineHealth: the pre-flight (buildServer) and the fresh-child check below.
+  const engineChecks: EngineChecks = {
+    policySha256: policy.sha256,
+    telegramsSha256: telegramsSha256 ?? null,
+    ownerStore: common.ownerStore === true,
+    macLatch,
+    unlatchCommand,
+    engineConfigPath: config.ediabasdConfig,
+    telegramRule: () => telegramRule,
+  };
   const enginePin = deps.enginePin ?? ((binary: string) => checkEnginePin(binary));
   const verify = (binary: string) => () => {
     const r = enginePin(binary);
@@ -1630,6 +1808,9 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     checkSent: sentChecker(telegramRule, macLatch, unlatchCommand),
     checkStopped: () => bridgeStoppedSentence(macLatch, unlatchCommand),
     verifyBinary: verify(config.ediabasdPath),
+    // The pre-flight's own checks, with the same inputs (engineChecks), on a fresh engine before its first job.
+    onFreshChild: (h) => void checkEngineHealth(h, engineChecks, true),
+    beforeJobWrite: callCancelledCheck,
     log,
   });
   log(config.backendError === undefined ? `backend: native (ediabasd at ${config.ediabasdPath})` : `backend: native, no engine started: ${config.backendError}`);
@@ -1640,6 +1821,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     unlatchCommand,
     macLatch,
     telegramRule,
+    engineChecks,
     enginePinLine: () => enginePinLine(config.ediabasdPath, enginePin(config.ediabasdPath)),
     engineConfigPath: config.ediabasdConfig,
     backendError: config.backendError,

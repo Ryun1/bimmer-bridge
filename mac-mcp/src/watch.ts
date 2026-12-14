@@ -22,6 +22,8 @@ export interface WatchDeps {
   now: () => number;
   /** The view of the first read; default formatJobResult. */
   format?: (r: JobResult) => string;
+  /** True once the MCP client has cancelled the call: no further run is started (one running finishes). Default never. */
+  cancelled?: () => boolean;
 }
 
 export interface WatchResult {
@@ -30,6 +32,8 @@ export interface WatchResult {
   runs: number;
   /** The stop line when an error or a non-OKAY job status ended the watch; null when it ran to the end. */
   stopped: string | null;
+  /** The code of the error that ended the watch; null when none did. */
+  errorCode: string | null;
 }
 
 /** `+mm:ss` since the watch started. */
@@ -64,6 +68,11 @@ function changes(prev: JobResult, cur: JobResult): string[] {
   return out;
 }
 
+/** The stop line for the client's cancel, one text however it was seen: "nothing more" only after a run. */
+function cancelledAt(ms: number, runs: number): string {
+  return `Stopped at ${stamp(ms)}: the client cancelled this call; nothing ${runs > 0 ? "more " : ""}was sent.`;
+}
+
 /**
  * Runs the job at t = 0, interval, 2·interval … (run start to run start; a run that takes longer
  * than the interval is followed at once, never overlapped) while t < duration and fewer than
@@ -82,6 +91,7 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
   let prev: JobResult | null = null;
   let quiet = 0;
   let stopped: string | null = null;
+  let errorCode: string | null = null;
   let next = t0;
   const flush = () => {
     if (quiet) lines.push(`(${plural(quiet, "read")} without change)`);
@@ -92,14 +102,31 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
     if (wait > 0) await deps.sleep(wait);
     const start = deps.now();
     if (start - t0 >= durationMs) break;
+    // Before every run, the first included; never during one.
+    if (deps.cancelled?.() === true) {
+      flush();
+      stopped = cancelledAt(start - t0, runs);
+      lines.push(stopped);
+      break;
+    }
     runs++;
     next = start + intervalMs;
     let r: JobResult;
     try {
       r = await deps.runOnce();
     } catch (e) {
+      // The client cancelled while this run's request waited to be written (NativeClient
+      // beforeJobWrite): the run did not happen, the same stop as the check above.
+      if (toBridgeError(e).code === "cancelled") {
+        runs--;
+        flush();
+        stopped = cancelledAt(start - t0, runs);
+        lines.push(stopped);
+        break;
+      }
       if (prev === null) throw e;
       const err = toBridgeError(e);
+      errorCode = err.code;
       flush();
       stopped = `Stopped at ${stamp(start - t0)}: ${errorText(err.code, err.message)}`;
       lines.push(stopped);
@@ -125,5 +152,5 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
   }
   flush();
   lines.push(`Ran ${plural(runs, "time")} in ${Math.round((deps.now() - t0) / 1000)} s.`);
-  return { lines, runs, stopped };
+  return { lines, runs, stopped, errorCode };
 }
