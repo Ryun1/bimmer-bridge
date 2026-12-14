@@ -20,8 +20,8 @@ How the pieces fit: [architecture.md](architecture.md). What it refuses and why:
 - Claude Code or the Claude desktop app.
 
 **On Linux.** The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker
-container at the desk (`dev/linux-suite.sh`, [m3-results](native/m3-results.md)); the aarch64
-tarball leg has never run (it runs only on a tag). No Linux machine
+container at the desk (`dev/linux-suite.sh`, [m3-results](native/m3-results.md)); CI builds and
+checks both Linux tarballs (x86_64 and aarch64) on every change. No Linux machine
 has ever been on a cable. The cable needs a udev rule so that your user can open it without root:
 the rule is in [kline/README.md](../kline/README.md#linux-permissions) (it tags the cable
 `uaccess`; where that does not reach your session, membership of the group that owns serial

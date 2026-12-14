@@ -5,7 +5,7 @@
 #
 # Every job first holds the ref to the tag v + VERSION and the tag's commit to main
 # (dev/check-release-tag.sh; it needs the whole history, so every checkout has fetch-depth: 0): a
-# tag on a commit main never got builds nothing. It does not ask whether CI passed on the commit.
+# tag on a commit main never pointed at builds nothing. It does not ask whether CI passed on it.
 #
 # Every step but the last job's draft-release step runs one script under dev/, and each script is
 # run by CI on every change before it is merged (ci.yml's "Release build" runs make-source-archive,

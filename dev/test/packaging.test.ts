@@ -101,6 +101,23 @@ describe("dev/check-release-tag.sh: the tag a release is made from is v + VERSIO
     expect(r.stderr).toContain(side.slice(0, 12));
     expect(r.stderr).toContain("is not on origin/main");
   });
+  it("fails when the tag's commit reached main only inside a merged branch: main never pointed at it", () => {
+    start();
+    repo.git("checkout", "-q", "-b", "side");
+    const side = commit("on the branch");
+    repo.git("checkout", "-q", "main");
+    commit("main went on meanwhile");
+    repo.git("merge", "-q", "--no-ff", "-m", "merge side", "side");
+    repo.git("update-ref", "refs/remotes/origin/main", repo.git("rev-parse", "HEAD"));
+    repo.git("tag", "v1.2.3", side);
+    const r = check("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain(side.slice(0, 12));
+    expect(r.stderr).toContain("is not on origin/main");
+    // The merge commit itself is a commit of main.
+    repo.git("tag", "-f", "v1.2.3", "HEAD");
+    expect(check("refs/tags/v1.2.3").status).toBe(0);
+  });
   it("fails when main has been rewound to before the tag's commit", () => {
     const first = start();
     repo.git("tag", "v1.2.3", commit("the release"));
@@ -133,6 +150,7 @@ describe("dev/check-release-tag.sh: the tag a release is made from is v + VERSIO
     // GIT_CEILING_DIRECTORIES keeps git from finding a repository above the temp folder.
     const r = run("bash", [join(bare, "dev/check-release-tag.sh"), "refs/tags/v1.2.3"], { env: { ...repo.env, GIT_CEILING_DIRECTORIES: tmp } });
     expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain("is not a git checkout");
   });
 });
 

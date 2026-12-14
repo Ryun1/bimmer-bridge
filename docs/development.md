@@ -111,7 +111,7 @@ fakes and replay recordings.
 | Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
 | VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
-| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`dev/make-tarball.sh`: built, staged with `dev/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `dev/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The Linux leg is the x86_64 tarball a tag releases; the macOS tarball is not released |
+| Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`dev/make-tarball.sh`: built, staged with `dev/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `dev/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
 | Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`dev/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
 
 **Skip pins.** Each suite's summary line goes through `dev/check-skips.sh SUITE OS`, which fails
@@ -120,8 +120,8 @@ when the number of tests the suite skipped differs from its pin in `dev/skips.js
 skip that stops, fails the run as a failing test does; a pin changes only with its sites and
 reasons. A `conditional` site skips only where no pinned run goes (kline's chmod test inside
 Homebrew's build sandbox, which runs no skip check) and is not counted; a `note` says how far a pin
-is proven (the archive pins' Linux counts, measured on x86_64, also hold the aarch64 release leg,
-unproven until a tag). At the desk: `(cd kline && zig build test --summary all) 2>&1 | tee /tmp/kline.log;
+is proven (the archive pins' Linux counts hold both Linux legs of CI's Release build, x86_64 and
+aarch64, and the release's two tarball builds). At the desk: `(cd kline && zig build test --summary all) 2>&1 | tee /tmp/kline.log;
 dev/check-skips.sh kline macos < /tmp/kline.log`. The pins are CI's: on a Mac with
 `~/ediabas-ecu/Ecu` the MCP server's suite runs the test that needs it and skips one test fewer.
 The deploy server's suite is pinned too (`serve`, Python's unittest summary).
@@ -433,10 +433,11 @@ A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`, and only a
 does. It reads the repository only, but in its last job, and makes a **draft** release; it never
 publishes one, and if a release of that tag already exists (a draft included) its last job fails
 and changes nothing. Every job first runs `dev/check-release-tag.sh "$GITHUB_REF"`, which fails
-unless the ref is `refs/tags/v` + `VERSION` and the tag's commit is `origin/main`'s last commit or
-one before it: a tag on a commit `main` never got builds nothing. The check reads the checkout
-only, so every job's checkout fetches the whole history (`fetch-depth: 0`); in a shallow checkout
-it fails. It does not ask whether CI passed on the commit: that is step 1 of "What stays the
+unless the ref is `refs/tags/v` + `VERSION` and the tag's commit is one `origin/main` has pointed
+at: its last commit, or any before it on `main`'s own line (its first-parent history). A tag on a
+commit `main` never pointed at builds nothing, and that includes a commit that reached `main` only
+inside a merged branch: tag the merge commit. The check reads the checkout only, so every job's
+checkout fetches the whole history (`fetch-depth: 0`); in a shallow checkout it can fail. It does not ask whether CI passed on the commit: that is step 1 of "What stays the
 owner's" below. The workflow uses no action outside GitHub's own `actions/*`:
 Zig comes from `dev/fetch-zig.sh DIR`, which downloads the tarball `dev/zig-pin.json` names for
 the runner's platform from ziglang.org and checks its SHA-256 before unpacking it (a mismatch
@@ -511,15 +512,15 @@ or installed. CI's "Homebrew formula" job proves the formula on every push witho
 and `dev/check-staged-server.mjs`.
 
 What stays the owner's:
-1. bump `VERSION` (and `mac-mcp`'s two files), merge that to `main`, run `./release.sh` on that
-   commit of `main`, and push the tag `vX.Y.Z` on it (the workflow refuses a tag whose commit is
-   not on `main`; that `release.sh` and CI passed on it is not checked by anything but this
+1. bump `VERSION` (and `mac-mcp`'s two files, and the version in the formula's `url`), merge that to `main`, run `./release.sh` on that
+   commit of `main`, and push the tag `vX.Y.Z` on it (the workflow refuses a tag whose commit
+   `main` never pointed at; that `release.sh` and CI passed on it is not checked by anything but this
    order);
 2. read the draft the workflow made, write its notes from the README's
    [Status](../README.md#status) section, and publish it;
-3. the follow-up commit on `main` that sets the formula's `url` to that release's
-   `bimmer-bridge-X.Y.Z.tar.gz` and its `sha256` to that file's line in the release's
-   `SHA256SUMS` (not `release.sh`'s local archive, which another git version may pack into other
+3. the follow-up commit on `main` that sets the formula's `sha256` to the line of
+   `bimmer-bridge-X.Y.Z.tar.gz` in that release's `SHA256SUMS`, after checking that its `url`
+   names that file (not `release.sh`'s local archive, which another git version may pack into other
    bytes).
 
 `SHA256SUMS` checks that a download is intact, not who made it.

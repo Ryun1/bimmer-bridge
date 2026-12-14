@@ -322,7 +322,7 @@ release's own archive is made by `release.yml` from the tag).
 layout as the stage above, under `bimmer-bridge-VERSION-linux-ARCH/`, its listing held to the
 list of what a release must not hold. No tag has been pushed, so no tarball exists. CI's
 "Release build" jobs run `make-tarball.sh` on every pull request on Linux x86_64 and macOS; the
-aarch64 leg has never run.
+aarch64 leg has never run. (Since 2026-12-14 CI has an aarch64 leg too: section 15.)
 
 ## 8. The history scan
 
