@@ -9,6 +9,7 @@
 # Every other file is compared byte for byte. A file git does not track there (a writer wrote a
 # new one), or a committed file that is gone, fails too.
 # Exit 0 when every file matches; 1 naming each file that does not; 2 when it cannot run.
+# Read-only towards git: rev-parse, ls-files, diff and show only (no add, checkout, stash, reset).
 set -euo pipefail
 
 if [ "$#" -ne 0 ]; then

@@ -4,6 +4,13 @@
 # vm-watch's two, and the Zig and .NET suites too. Skip once with git push --no-verify.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# git runs this hook with its own variables exported (GIT_DIR above all, which beats a child's
+# working folder). The suites must not inherit them: a test that makes a scratch repository would
+# otherwise write into this checkout, and a test that reads this repository's files finds it by its
+# folder. So they are unset here, once, before any suite (the parallel runs and the retries below
+# all inherit this shell's environment). No test runs hooks, so this is checked by hand: a push.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
 dev/check-no-bmw-files.sh
 for pkg in mac-mcp vm-watch; do
   if [ ! -d "$pkg/node_modules" ]; then

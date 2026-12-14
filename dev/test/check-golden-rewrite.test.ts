@@ -3,40 +3,37 @@
 // golden files again, every file must say what the commit says. A .gz file is compared unpacked (the
 // compressor of another machine packs the same text into other bytes); every other file byte for byte.
 // A new untracked file, or a committed file that is gone, fails.
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+// The repository is made by tempRepo.ts, whose environment keeps git (and the script, which runs git)
+// away from any repository a hook's GIT_DIR names.
+import { spawnSync } from "node:child_process";
+import { rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeTempRepo, type TempRepo } from "./tempRepo.ts";
 
 const SCRIPT = join(resolve(fileURLToPath(new URL("../..", import.meta.url))), "dev/check-golden-rewrite.sh");
 const TEXT = "a trace line\nanother trace line\n".repeat(50);
 
+let t: TempRepo;
 let repo = "";
-const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
 
 beforeEach(() => {
-  repo = realpathSync(mkdtempSync(join(tmpdir(), "golden-rewrite-")));
-  git("init", "-q");
-  git("config", "user.email", "test@example.invalid");
-  git("config", "user.name", "test");
-  git("config", "commit.gpgsign", "false");
-  mkdirSync(join(repo, "dev/golden"), { recursive: true });
-  mkdirSync(join(repo, "policy"));
-  writeFileSync(join(repo, "dev/golden/trace.txt.gz"), gzipSync(TEXT, { level: 9 }));
-  writeFileSync(join(repo, "dev/golden/cases.json"), '{"a": 1}\n');
-  writeFileSync(join(repo, "policy/screen-cases.json"), '{"b": 2}\n');
-  git("add", ".");
-  git("commit", "-q", "-m", "golden");
+  t = makeTempRepo("golden-rewrite-");
+  repo = t.dir;
+  t.put("dev/golden/trace.txt.gz", gzipSync(TEXT, { level: 9 }));
+  t.put("dev/golden/cases.json", '{"a": 1}\n');
+  t.put("policy/screen-cases.json", '{"b": 2}\n');
+  t.git("add", ".");
+  t.git("commit", "-q", "-m", "golden");
 });
 
 afterEach(() => {
   rmSync(repo, { recursive: true, force: true });
 });
 
-const run = () => spawnSync("bash", [SCRIPT], { cwd: repo, encoding: "utf8", timeout: 20_000 });
+const run = () => spawnSync("bash", [SCRIPT], { cwd: repo, env: t.env, encoding: "utf8", timeout: 20_000 });
 
 describe("dev/check-golden-rewrite.sh", () => {
   it("passes when the writers wrote every file as committed", () => {
@@ -46,7 +43,7 @@ describe("dev/check-golden-rewrite.sh", () => {
   it("passes a .gz whose bytes differ but whose unpacked text is the same", () => {
     const other = gzipSync(TEXT, { level: 1 });
     writeFileSync(join(repo, "dev/golden/trace.txt.gz"), other);
-    expect(git("status", "--porcelain")).not.toBe("");
+    expect(t.git("status", "--porcelain")).not.toBe("");
     const r = run();
     expect(r.status, r.stderr).toBe(0);
   });
