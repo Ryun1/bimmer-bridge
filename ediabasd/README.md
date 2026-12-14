@@ -285,6 +285,16 @@ interpreter's interface table over them (`live.zig`). It calls libkline's `kline
 directly, with no comm thread. Every parameter block is declared to libkline before it is
 parsed, as the binding does, so the frame gate refuses and latches what the .NET engine's would;
 the latch and the refusal last for the interface's life, and nothing reaches the cable after them.
+One quirk is ported and then stopped by libkline: the 7-value KWP2000\* block (upstream reads
+its index 7 and throws, Obd:795) is declared to libkline, sets no line, and leaves the transmit
+function KWP2000\*'s, so a later job of the same request that runs `xsend` before any connect or
+setter would transmit on whatever line the port had (the tty's after open, or an earlier
+BMW-FAST block's 115200 8N1). libkline refuses that send (`what` `send`, reason
+`line_settings`: no line was set for the concept declared), so the job fails with the gate's
+refusal (`IFH-0003` in the link, `frame_refused` from the service) and the interface latches.
+The .NET engine drives the same libkline and is stopped the same way. Held by the tests
+"quirk: the 7-value KWP2000\* block's state lasts into a later job, …" (`src/link/live.zig`) and
+"quirk: after the 7-value KWP2000\* block threw, …" (`src/link/obd_test.zig`).
 A cancel from the cable is a cancelled job, never an IFH error (ruling P4-F2), so a recording
 event whose reason is `cancelled` replays here as a cancelled job, where the .NET binding takes
 it as the first failure and a failed call (`KlineTransport.Check`): a recording made while a .NET
