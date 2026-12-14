@@ -2,15 +2,15 @@
 
 How files move between the Mac and the VM. `dev/serve.py`, the `vm-setup/*.ps1` scripts and
 `vm-agent/build.sh` are all built against this file. What each script does in the VM, what it
-leaves there, and the steps to run them: [install.md](install.md#the-scripts-in-the-vm).
+leaves there, and the steps to run them: [README.md](README.md#the-scripts-in-the-vm).
 
 ## The Mac-side server: `dev/serve.py`
 - Listens on the Mac's UTM bridge address, port **8000**. Never `0.0.0.0`.
 - Serves **only the VM's address**; every request from any other address (another VM on the
   same UTM network included) is 403. The address is the one given with `--client <IPv4>`, or
-  else the newest DHCP lease for the VM's MAC, the address the MCP server uses (see
-  [Finding the agent](architecture.md#the-request-path)) except when that newest lease is off
-  UTM's network: the MCP server then takes the newest lease on it, while `serve.py` does not
+  else the newest DHCP lease for the VM's MAC, the address the watch server uses (see
+  [The watch server](../docs/architecture.md#the-watch-server)) except when that newest lease is
+  off UTM's network: the watch server then takes the newest lease on it, while `serve.py` does not
   start. No lease and no `--client`: it does not start. It must be a host address on the bind
   address's /24. It never trusts whoever
   connects first.
@@ -68,7 +68,7 @@ variables set earlier on the same pasted line.
 - `release/EdiabasAgent.zip` — `EdiabasAgent.exe`, `version.txt` and `commit.txt` at the zip
   root. `commit.txt` holds the short git commit hash, ending in `-dirty` when built with
   `--allow-dirty` from a tree with uncommitted changes or with untracked files under a release
-  input (see [development.md](development.md#releasing));
+  input;
 - `release/EdiabasAgent.zip.sha256` — the hex digest, one line.
 
 ## Token hand-off

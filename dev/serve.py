@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mac-side deploy/discovery server for bimmer-bridge.
 
-Implements the routes in docs/deploy.md and nothing else:
+Implements the routes in vm-agent/deploy.md and nothing else:
 
   GET /discover.ps1, /install.ps1, /update.ps1, /uninstall.ps1   files from vm-setup/
   GET /EdiabasAgent.zip                                           release/EdiabasAgent.zip

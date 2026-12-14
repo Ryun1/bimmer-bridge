@@ -16,7 +16,7 @@ Add it when the bridge runs on the native backend (the default; `EDIABAS_BACKEND
 the same names and arguments, and this server adds nothing.
 
 It needs the VM agent installed and running in the VM, as for the VM backend
-([docs/install.md](../docs/install.md#3-install-the-agent-in-the-vm)), and the agent's token in
+([vm-agent/README.md](../vm-agent/README.md#install-in-the-vm)), and the agent's token in
 the Keychain on the Mac.
 
 ## Tools
@@ -33,7 +33,7 @@ All read-only (`readOnlyHint: true`). Same names, arguments and output as the br
 | `vm_logs_read` | part of one of them (`tailBytes`, or `offset` and `length`; at most 65,536 bytes; `grep`). The file's text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call, so text in a file cannot end the block or pass for the server's own words |
 
 The server asks the agent for six paths, all with GET and no body: `/hello`, `/health`,
-`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([docs/api.md](../docs/api.md)). It
+`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([vm-agent/api.md](../vm-agent/api.md)). It
 asks for none of the agent's EDIABAS paths.
 
 ## What it shares with the bridge
@@ -56,7 +56,7 @@ asks for none of the agent's EDIABAS paths.
 The VM is found as the bridge finds it: the VM's MAC from `EDIABAS_VM_MAC`, `vmMac` or UTM's
 config for the VM, then the newest DHCP lease for that MAC on a `bridge1NN` interface, and the
 token is sent only to an address that proves it holds the same token with `GET /hello`
-([docs/architecture.md](../docs/architecture.md#the-request-path)).
+([docs/architecture.md](../docs/architecture.md#the-watch-server)).
 
 ## Install
 
@@ -87,7 +87,7 @@ every other key in the file as it is. `<repo>` is the absolute path of this repo
 ```
 
 Start the app again. If the tools report `local_network_blocked`, allow `node` on the local
-network ([docs/install.md, Troubleshooting](../docs/install.md#troubleshooting)).
+network ([vm-agent/README.md, Troubleshooting](../vm-agent/README.md#troubleshooting)).
 
 To update it, pull and run the build line again, then restart Claude (Cmd+Q in the desktop
 app). To remove it: `claude mcp remove --scope user bimmer-vm-watch`, and delete the
