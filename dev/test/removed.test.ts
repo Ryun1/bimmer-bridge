@@ -64,7 +64,13 @@ export const REMOVED_PATHS: string[] = [
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
 /** The bridge's own documents (task 12); NOT_SCANNED keeps docs/history/, docs/spikes/ and the other records out. */
 const DOCS = ["docs/", "README.md", "skills/bimmer-bridge/"];
-export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[] }[] = [
+/**
+ * A part of one file where a word may stay: from the first line that starts with `from` up to (not
+ * including) the next line that starts with one of `to`, or the end of the file.
+ */
+type AllowedSection = { file: string; from: string; to: string[] };
+
+export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[]; allowedInSection?: AllowedSection[] }[] = [
   // Task 4.
   { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/"] },
   ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/"] })),
@@ -110,13 +116,22 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
   // Task 12: the bridge's documents and its skill describe one backend. vm-agent/, vm-setup/ and
   // vm-watch/ are not under these entries: they are where the VM is still written about. The last
-  // section of docs/install.md and the README's status line say the VM backend was removed.
+  // section of docs/install.md and the README's status lines (the "## Status" paragraph, before its
+  // first "###") say the VM backend was removed; anywhere else in those two files it fails.
   ...["update.ps1", "EdiabasAgent.zip", "telegramCheck", "requireGate"].map((word) => ({
     word,
     why: "the VM backend's setup, in the bridge's documents (task 12)",
     under: DOCS,
   })),
-  { word: "VM backend", why: "the bridge has one backend (task 12)", under: DOCS, allowedIn: ["docs/install.md", "README.md"] },
+  {
+    word: "VM backend",
+    why: "the bridge has one backend (task 12)",
+    under: DOCS,
+    allowedInSection: [
+      { file: "docs/install.md", from: "## If you used the VM backend", to: ["## "] },
+      { file: "README.md", from: "## Status", to: ["#"] },
+    ],
+  },
 ];
 // History, plans, trip results and spikes are the record of what was true then and keep their
 // wording; so does the changelog a skill carries. Every other document is scanned (task 12).
@@ -199,9 +214,26 @@ export function scannedFor(w: RemovedWord, files: string[]): string[] {
     .filter((f) => !(w.allowedIn ?? []).some((a) => within(f, a)));
 }
 
-/** The scanned tracked files that say `w.word`. */
+/**
+ * `body` (the text of `path`) says `w.word` outside the sections `w.allowedInSection` allows in that
+ * file. Throws when an allowed section's heading is not in the file: the allowance would then be
+ * stale, and its text would be scanned anyway.
+ */
+export function saysOutsideAllowed(w: RemovedWord, path: string, body: string): boolean {
+  let lines = body.split("\n");
+  for (const sec of (w.allowedInSection ?? []).filter((x) => x.file === path)) {
+    const start = lines.findIndex((l) => l.startsWith(sec.from));
+    if (start < 0) throw new Error(`${path}: no heading ${JSON.stringify(sec.from)} for the allowed section of ${JSON.stringify(w.word)}`);
+    let end = lines.findIndex((l, i) => i > start && sec.to.some((t) => l.startsWith(t)));
+    if (end < 0) end = lines.length;
+    lines = [...lines.slice(0, start), ...lines.slice(end)];
+  }
+  return says(w.word, lines.join("\n"));
+}
+
+/** The scanned tracked files that say `w.word` outside its allowed sections. */
 function filesSaying(w: RemovedWord): string[] {
-  return scannedFor(w, tracked()).filter((f) => says(w.word, text(f) ?? ""));
+  return scannedFor(w, tracked()).filter((f) => saysOutsideAllowed(w, f, text(f) ?? ""));
 }
 
 describe("the tombstone's helpers, on synthetic input", () => {
@@ -247,7 +279,23 @@ describe("the tombstone's helpers, on synthetic input", () => {
     const w = REMOVED_WORDS.find((r) => r.word === "VM backend");
     expect(w).toBeDefined();
     const files = ["docs/safety.md", "README.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md", "vm-agent/README.md", "vm-watch/README.md", "skills/bmw-standard-tools/SKILL.md", "docs/history/PLAN.md"];
-    expect(scannedFor(w!, files)).toEqual(["docs/safety.md", "skills/bimmer-bridge/SKILL.md"]);
+    expect(scannedFor(w!, files)).toEqual(["docs/safety.md", "README.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md"]);
+  });
+  it("allows VM backend only in install.md's last section and the README's status lines", () => {
+    const w = REMOVED_WORDS.find((r) => r.word === "VM backend")!;
+    const install = "# Install\n\nintro\n\n## If you used the VM backend\n\nThe VM backend was removed.\n";
+    expect(saysOutsideAllowed(w, "docs/install.md", install)).toBe(false);
+    expect(saysOutsideAllowed(w, "docs/install.md", install.replace("intro", "the VM backend"))).toBe(true);
+    expect(saysOutsideAllowed(w, "docs/install.md", `${install}\n## Later\n\nthe VM backend\n`)).toBe(true);
+    const readme = "# R\n\n<!-- STATUS: x -->\n## Status\n\nThe VM backend is removed.\n\n### On main\n\n- the VM backend\n";
+    expect(saysOutsideAllowed(w, "README.md", readme)).toBe(true);
+    expect(saysOutsideAllowed(w, "README.md", readme.replace("- the VM backend", "- gone"))).toBe(false);
+    expect(saysOutsideAllowed(w, "README.md", readme.replace("# R", "# R, the VM backend"))).toBe(true);
+    expect(saysOutsideAllowed(w, "docs/safety.md", "## If you used the VM backend\n")).toBe(true);
+  });
+  it("refuses an allowed section whose heading the file does not have", () => {
+    const w = REMOVED_WORDS.find((r) => r.word === "VM backend")!;
+    expect(() => saysOutsideAllowed(w, "docs/install.md", "# Install\n\nnothing here\n")).toThrow(/heading/);
   });
   it("allows a whole folder named in allowedIn, and only that folder", () => {
     const w = { word: "x", why: "t", allowedIn: ["vm-agent/", "dev/serve.py"] };
