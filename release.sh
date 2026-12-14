@@ -212,6 +212,11 @@ run npm --prefix mac-mcp run typecheck
 if [ "$DRY_RUN" -eq 0 ]; then mkdir -p release/home; fi
 suite mcp "HOME=\"\$PWD/release/home\" npm --prefix mac-mcp test"
 run npm --prefix mac-mcp run typecheck:dev
+# dev/test/mcp-session.test.ts runs the real MCP server on ediabasd's replay build and the fixture
+# SGBDs, and skips without them, which the dev pin (0) refuses: a clean worktree has neither, so
+# both are built first, as CI's "MCP server, dev tools" job does. Each install waits for every
+# ediabasd test; neither is staged (zig-out/dev/ and the fixtures are not release inputs).
+run_line "(cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)"
 suite dev "npm --prefix mac-mcp run test:dev"
 run dev/check-no-bmw-files.sh
 run dev/check-public-tree.sh

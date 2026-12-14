@@ -335,7 +335,9 @@ them.
    job runs): kline, gate and ediabasd (`-Drequire_test_ecu=true`), the reference's five .NET
    suites (`--no-reference` leaves them out), the MCP server's and the dev tools' typecheck and
    tests (after `npm ci` in `mac-mcp/`, so the packages tested are the ones built and staged),
-   `dev/check-no-bmw-files.sh` and `dev/check-public-tree.sh`. Each suite runs in its own
+   `dev/check-no-bmw-files.sh` and `dev/check-public-tree.sh`. Before the dev tools' tests it
+   builds ediabasd's replay build and the fixture SGBDs (`zig build replay fixtures`), which one
+   of them needs and a clean worktree lacks. Each suite runs in its own
    `bash -e -o pipefail`, its output is kept in `release/logs/` and its skipped count held to its
    pin in `dev/skips.json` (`dev/check-skips.sh`). The MCP server's suite runs with a scratch
    `HOME` under `release/`, as on a CI runner: one of its tests reads the SGBDs in `~/ediabas-ecu`
