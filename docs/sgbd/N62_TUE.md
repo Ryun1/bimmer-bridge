@@ -213,6 +213,7 @@ Plan for the car (one call, a few seconds): `ediabas_job` `N62_TUE` `FS_LESEN_DE
 5. The agent read the gate's `REFUSED` line, failed the request with `telegram_not_allowed` and
    latched until restart.
 
-Sources: `C:\EDIABAS\TRACE\XGate.log` and `ifh.trc` (13:43:05), and `agent.log`. The same
+Sources: the gate's log in the VM's trace folder and `ifh.trc` (13:43:05), and `agent.log`. This was
+the VM's EDIABAS, before the bridge had one backend; the engine describes from the file. The same
 fallback was seen on 2026-11-25 with `ME9N62_2`, `N62_TUE2` and `GS19B` (gate README). With
 `fromFile` no telegram is sent, so this cannot happen.

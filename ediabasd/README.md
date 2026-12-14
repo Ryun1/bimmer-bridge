@@ -21,7 +21,7 @@ opens the device. `unlatch` removes a latch either engine wrote.
 Zig 0.16.0. To install it for the Mac server, run `dev/update-mac.sh` from the repo root: it builds
 `kline/` and then this folder with `zig build -Doptimize=ReleaseSafe` (each runs its tests first),
 then the Mac server, whose default `ediabasdPath` is `zig-out/bin/ediabasd` here
-([docs/install.md](../docs/install.md#updating-the-mac-side)). The commands below are for working
+([docs/install.md](../docs/install.md#updating)). The commands below are for working
 on the engine itself.
 
 ```sh
@@ -36,9 +36,11 @@ zig build replay # every test, then zig-out/dev/ediabasd-replay: the dev build o
 `health` reads `/proc`, `config` the XDG folders, and kline's), not those of the CLI and the dev
 runner. The whole suite runs on Linux through `dev/linux-suite.sh` (in a Docker container, aarch64
 at the desk and x86_64 in CI; [dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)),
-where none of its tests may be skipped. That container run is the engine's only test on Linux so
-far: nothing has run it on a Linux machine with the cable plugged in (plan 9's bench, dropped on
-2026-12-11 and not planned).
+where none of its tests may be skipped. What that proves: the suites pass on Linux x86_64 in CI
+and in a container; aarch64 has only been built in a container and its tarball leg has never run
+(it runs only on a tag); no Linux machine has ever been on a cable; the udev rule and group are
+written from documentation and have never been tried on a machine (plan 9's bench was dropped on
+2026-12-11 and is not planned).
 
 Some tests read upstream's test SGBDs in place from the submodule
 (`third_party/ediabaslib/EdiabasLib/Test/Ecu`, or the folder `-Dtest_ecu_dir=` names). Without
