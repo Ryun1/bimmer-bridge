@@ -99,8 +99,14 @@ class BimmerBridge < Formula
            claude mcp add --scope user bimmer-bridge -- #{opt_bin}/bimmer-bridge-mcp
       #{desktop.chomp}
 
+      4. Give Claude Code the skills (the Claude desktop app takes the same .skill files as an
+         upload on claude.ai, Plugins, then Add):
+           mkdir -p ~/.claude/skills
+           unzip -o #{opt_pkgshare}/skills/bimmer-bridge.skill -d ~/.claude/skills
+           unzip -o #{opt_pkgshare}/skills/bmw-standard-tools.skill -d ~/.claude/skills
+
       The bridge's own settings are optional: the launcher sets EDIABAS_LOCAL_CONFIG, when it is
-      unset, to bridge.json in that same folder. Its keys: #{opt_pkgshare}/config.local.example.json
+      unset, to bridge.json in the folder of step 1. Its keys: #{opt_pkgshare}/config.local.example.json
     EOS
   end
 

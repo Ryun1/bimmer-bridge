@@ -217,6 +217,8 @@ shopt -u nullglob
 if [ ${#skill_files[@]} -gt 0 ]; then
   mkdir -p "$share/skills"
   cp "${skill_files[@]}" "$share/skills/"
+else
+  echo "stage-install.sh: no .skill file in skills/dist, so no skills were staged; build them first with skills/install.sh --no-link." >&2
 fi
 cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 

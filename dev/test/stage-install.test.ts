@@ -146,6 +146,17 @@ describe("dev/stage-install.sh", () => {
     expect(readFileSync(join(prefix, "libexec/bimmer-bridge/VERSION"), "utf8").trim()).toBe("9.8.7");
   });
 
+  it("with no .skill file built, stages no skills, says so on stderr with how to build them, and still exits 0", () => {
+    rmSync(join(tree, "skills"), { recursive: true });
+    const r = stageOk(prefix);
+    expect(existsSync(join(prefix, "share/bimmer-bridge/skills"))).toBe(false);
+    expect(r.stderr).toContain("stage-install.sh: no .skill file in skills/dist, so no skills were staged; build them first with skills/install.sh --no-link.");
+    // With them built, nothing is said.
+    put("skills/dist/bimmer-bridge.skill", "zip");
+    const again = stageOk(join(tmp, "prefix2"));
+    expect(again.stderr).not.toContain("no skills were staged");
+  });
+
   it("ships nothing it must not", () => {
     stageOk(prefix);
     const all = walk(prefix);

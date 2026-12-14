@@ -312,6 +312,16 @@ describe("dev/check-release-assets.sh: the last job's downloads, checked before 
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("bimmer-bridge-1.2.3.tar.gz");
   });
+  it("fails on an empty asset even when its own .sha256 matches, naming it, and removes nothing", () => {
+    const { dir, check } = setUp();
+    writeFileSync(join(dir, "two.skill"), "");
+    writeFileSync(join(dir, "two.skill.sha256"), `${sha256("")}  two.skill\n`);
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("empty (0 bytes) in");
+    expect(r.stderr).toContain("two.skill");
+    expect(existsSync(join(dir, "one.skill.sha256"))).toBe(true);
+  });
   it("fails on an asset without its .sha256", () => {
     const { dir, check } = setUp();
     rmSync(join(dir, "two.skill.sha256"));
@@ -529,7 +539,11 @@ describe("NOTICE.md", () => {
 });
 
 describe("the actions every workflow uses", () => {
-  const workflows = run("git", ["ls-files", ".github/workflows/"], { cwd: root }).stdout.split("\n").filter((f) => /\.ya?ml$/.test(f));
+  /** What `git ls-files` is asked for: the workflows, and composite actions when .github/actions/ exists. */
+  const LS = ["ls-files", ".github/workflows/", ".github/actions/"];
+  /** The YAML files in a `git ls-files` listing. */
+  const actionFiles = (listing: string) => listing.split("\n").filter((f) => /\.ya?ml$/.test(f));
+  const workflows = actionFiles(run("git", LS, { cwd: root }).stdout);
   /** Every `uses:` value in a workflow's text, however spaced or quoted; a line with a `uses:` key
    *  outside a comment in a form this does not read (a flow mapping, say) fails the test. */
   const usesIn = (text: string) =>
@@ -541,6 +555,13 @@ describe("the actions every workflow uses", () => {
       return [m?.[3] ?? ""];
     });
   const uses = (file: string) => usesIn(read(file));
+  /** Each `uses:` outside actions/* that is not pinned to a full commit SHA, as `file: value`. */
+  const unpinned = (files: string[], readFile: (file: string) => string) =>
+    files.flatMap((file) =>
+      usesIn(readFile(file))
+        .filter((u) => !u.startsWith("actions/") && !/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/.test(u))
+        .map((u) => `${file}: ${u}`),
+    );
   it("reads uses: with any spacing, tabs, quotes and a comment after it", () => {
     const text = [
       "    - uses: a/b@v1",
@@ -560,8 +581,23 @@ describe("the actions every workflow uses", () => {
     expect(workflows).toContain(".github/workflows/release.yml");
   });
   it("pins every action outside actions/* to a full commit SHA, never a tag", () => {
-    for (const file of workflows)
-      for (const u of uses(file).filter((u) => !u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
+    expect(unpinned(workflows, read)).toEqual([]);
+  });
+  it("reads a composite action under .github/actions/ when that folder exists, and holds it to the same pin", () => {
+    const repo: TempRepo = makeTempRepo("actions-");
+    try {
+      repo.put(".github/workflows/ci.yml", "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n");
+      repo.put(".github/actions/setup/action.yml", "runs:\n  using: composite\n  steps:\n    - uses: someone/x@v3\n");
+      repo.git("add", ".github");
+      const files = actionFiles(repo.git(...LS));
+      expect(files).toContain(".github/actions/setup/action.yml");
+      expect(unpinned(files, (f) => readFileSync(join(repo.dir, f), "utf8"))).toEqual([".github/actions/setup/action.yml: someone/x@v3"]);
+      // With no .github/actions/ the listing is the workflows alone, and git does not fail on it.
+      repo.git("rm", "-r", "-q", "-f", ".github/actions");
+      expect(actionFiles(repo.git(...LS))).toEqual([".github/workflows/ci.yml"]);
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
   });
   it("pins the first-party actions/* by major version, as before", () => {
     for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+@v\d+$/);

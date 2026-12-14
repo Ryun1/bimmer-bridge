@@ -9,8 +9,8 @@
 #   NAME.skill                                     one per skill: each folder of skills/ with a
 #                                                  SKILL.md (dev/make-skill-files.sh)
 #
-# Each file is checked against its .sha256 (dev/write-sha256sums.sh --check-each); a missing or
-# extra file is named. When everything holds, the .sha256 files are removed, leaving only the
+# Each file is checked against its .sha256 (dev/write-sha256sums.sh --check-each); a missing,
+# extra or empty (0 bytes) file is named. When everything holds, the .sha256 files are removed, leaving only the
 # assets for dev/write-sha256sums.sh DIR. On a failure nothing is removed.
 #
 # Usage: dev/check-release-assets.sh DIR
@@ -47,6 +47,9 @@ missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$wanted") <(printf '%s\n' "$found"
 extra="$(LC_ALL=C comm -13 <(printf '%s\n' "$wanted") <(printf '%s\n' "$found"))"
 [ -z "$missing" ] || die "missing from $dir: $(printf '%s\n' "$missing" | paste -sd ' ' -)"
 [ -z "$extra" ] || die "not a release asset, in $dir: $(printf '%s\n' "$extra" | paste -sd ' ' -)"
+# A build job that wrote an empty file also wrote a .sha256 that matches it: refused here by name.
+empty="$(printf '%s\n' "$wanted" | while IFS= read -r f; do [ -s "$dir/$f" ] || printf '%s\n' "$f"; done)"
+[ -z "$empty" ] || die "empty (0 bytes) in $dir: $(printf '%s\n' "$empty" | paste -sd ' ' -)"
 
 printf '%s\n' "$wanted" | while IFS= read -r f; do
   rm -f "$dir/$f.sha256"

@@ -158,7 +158,7 @@ describe("dev/update-mac.sh --engine-only", () => {
   it("no zig on PATH says how to get it, and names --no-engine", () => {
     const r = run(["--no-pull", "--engine-only"], {}, { path: "/usr/bin:/bin" });
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("zig not found. The native engine needs Zig 0.16.0 (brew install zig), or pass --no-engine for a VM-only setup.");
+    expect(r.stderr).toContain("zig not found. The engine needs Zig 0.16.0 exactly on PATH (https://ziglang.org/download/ keeps it), or pass --no-engine to rebuild only the Mac server.");
   });
   it("a failing kline build stops before ediabasd, and before the Mac server", () => {
     const r = run(["--no-pull"], { ZIG_VERSION: "0.16.0", ZIG_EXIT: "1" });
