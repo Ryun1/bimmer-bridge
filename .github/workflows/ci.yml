@@ -5,7 +5,9 @@
 #
 # Each suite's summary goes through dev/check-skips.sh, which holds the number of tests it
 # skipped to its pin in dev/skips.json (per suite and OS, each skip with its site and reason): a
-# test that starts skipping fails the run as a failing test does.
+# test that starts skipping fails the run as a failing test does. The script runs node: the jobs
+# with no setup-node (the Zig ones, the .NET ones) use the node of the runner image, which any
+# version since 18 serves (it reads a file and matches lines); with no node at all it fails.
 #
 # The suites run as parallel jobs, so a run takes as long as its slowest job (the parity
 # harness), not the sum of them.
@@ -145,10 +147,11 @@ jobs:
               dev/check-skips.sh ediabasd-net macos < "$RUNNER_TEMP/ediabasd-net.log"
           - name: Parity harness
             key: parity
-            # Then the golden rewrite check: the five writers write every golden file again and
-            # git must see no change and no new file, so the committed bytes are exactly what the
-            # writers write today, gzip files included (the ordinary run compares only what the
-            # files say). health-folders.json and mac-latch.json are written by hand.
+            # Then the golden rewrite check: the five writers write every golden file again, and
+            # dev/check-golden-rewrite.sh holds every file under dev/golden and policy to the
+            # commit: a .gz by its unpacked text (another machine's zlib packs the same text into
+            # other bytes), every other file byte for byte, and no new file. health-folders.json
+            # and mac-latch.json are written by hand.
             run: |
               dotnet test dev/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
               dev/check-skips.sh coverage macos < "$RUNNER_TEMP/coverage.log"
@@ -160,8 +163,7 @@ jobs:
               BIMMER_WRITE_FIXTURES=1 dotnet test engine/Core.Tests
               BIMMER_WRITE_FIXTURES=1 dotnet test engine/ediabasd-net.Tests
               git status --short --untracked-files=all -- dev/golden policy
-              git diff --exit-code --stat -- dev/golden policy
-              test -z "$(git status --porcelain --untracked-files=all -- dev/golden policy)"
+              dev/check-golden-rewrite.sh
     steps:
       - uses: actions/checkout@v5
         with:
@@ -188,9 +190,9 @@ jobs:
   watch:
     # The watch side, which stays in this repo outside the release: bimmer-vm-watch (vm-watch/),
     # the agent in the VM it talks to (vm-agent/), the agent's installer (vm-setup/) and its
-    # deploy server (dev/serve.py). It builds no engine and runs nothing of policy/ or engine/;
-    # dev/test_serve.py reads mac-mcp/src/config.ts's key lists as text, to keep serve.py's copy
-    # of them equal. The agent tests need a case-insensitive file system, as in the VM and on a
+    # deploy server (dev/serve.py). It builds no engine and runs nothing of policy/, engine/ or
+    # mac-mcp/; it does read mac-mcp/src/config.ts, as text: dev/test_serve.py compares that file's
+    # key lists with serve.py's copy of them. The agent tests need a case-insensitive file system, as in the VM and on a
     # Mac, so they run here rather than on Linux.
     name: VM watch
     runs-on: macos-latest
@@ -225,7 +227,10 @@ jobs:
       - name: Agent build (win-x86, into the git-ignored release/)
         run: vm-agent/build.sh --allow-dirty
       - name: Deploy server
-        run: python3 -m unittest dev/test_serve.py
+        run: |
+          set -euo pipefail
+          python3 -m unittest dev/test_serve.py 2>&1 | tee "$RUNNER_TEMP/serve.log"
+          dev/check-skips.sh serve macos < "$RUNNER_TEMP/serve.log"
       # PowerShell 7 parses the scripts; they run in Windows PowerShell 5.1 in the VM, so this
       # catches syntax errors, not every 5.1 difference.
       - name: The vm-setup scripts parse
@@ -238,8 +243,11 @@ jobs:
   release:
     # A build with nothing but the source archive: `git archive` of the commit, no submodule (the
     # ediabasd tests that read upstream's test SGBDs skip, as -Drequire_test_ecu is not set), no
-    # .NET on PATH, no owner file. Each install runs its tests first. Task 10 of plan 11 adds
-    # dev/stage-install.sh into a temp prefix here, and runs `<prefix>/bin/ediabasd health`.
+    # .NET (a dotnet stub first on PATH fails any call), no owner file. Each install runs its tests
+    # first, and their counts are pinned (kline-archive, ediabasd-archive: the Zig test steps are
+    # run again on every build, a warm cache included, so the summary always has its count).
+    # Task 10 of plan 11 adds dev/stage-install.sh into a temp prefix here, and runs
+    # `<prefix>/bin/ediabasd health`.
     name: Release build (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -249,8 +257,10 @@ jobs:
         include:
           - os: macOS
             runner: macos-latest
+            pins: macos
           - os: Linux
             runner: ubuntu-latest
+            pins: linux
     steps:
       - uses: actions/checkout@v5
       - uses: mlugg/setup-zig@v2
@@ -273,26 +283,35 @@ jobs:
             exit 1
           fi
           echo "SRC=$src" >> "$GITHUB_ENV"
-      - name: Build from the archive, with no .NET on PATH
+      # The runners have .NET installed, in folders (/usr/bin on Linux) that hold the rest of the
+      # system too, so it is shadowed, not removed: a dotnet first on PATH that says it was called
+      # and fails, for this step and every later one.
+      - name: A dotnet that fails, first on PATH
         run: |
           set -euo pipefail
-          # Every PATH folder that holds a dotnet is left out (the runners have one).
-          keep=""
-          IFS=: read -r -a dirs <<< "$PATH"
-          for d in "${dirs[@]}"; do
-            if [ -n "$d" ] && [ ! -e "$d/dotnet" ]; then keep="${keep:+$keep:}$d"; fi
-          done
-          export PATH="$keep"
-          unset DOTNET_ROOT
-          if command -v dotnet >/dev/null 2>&1; then
-            echo "dotnet is still on PATH: $(command -v dotnet)" >&2
+          stub="$RUNNER_TEMP/no-dotnet"
+          mkdir "$stub"
+          cat > "$stub/dotnet" <<'STUB'
+          #!/bin/sh
+          echo "dotnet $*: called by the release build, which must not need .NET" >&2
+          exit 127
+          STUB
+          chmod +x "$stub/dotnet"
+          echo "$stub" >> "$GITHUB_PATH"
+          echo "NO_DOTNET=$stub/dotnet" >> "$GITHUB_ENV"
+      - name: Build from the archive, with no .NET
+        env:
+          DOTNET_ROOT: ""
+        run: |
+          set -euo pipefail
+          if [ "$(command -v dotnet)" != "$NO_DOTNET" ]; then
+            echo "dotnet is $(command -v dotnet), not the stub $NO_DOTNET" >&2
             exit 1
           fi
-          for tool in zig node npm; do
-            command -v "$tool" >/dev/null 2>&1 || { echo "$tool is not on PATH without the dotnet folders" >&2; exit 1; }
-          done
-          (cd "$SRC/kline" && zig build -Doptimize=ReleaseSafe --summary all)
-          (cd "$SRC/ediabasd" && zig build -Doptimize=ReleaseSafe --summary all)
+          (cd "$SRC/kline" && zig build -Doptimize=ReleaseSafe --summary all) 2>&1 | tee "$RUNNER_TEMP/kline.log"
+          dev/check-skips.sh kline-archive ${{ matrix.pins }} < "$RUNNER_TEMP/kline.log"
+          (cd "$SRC/ediabasd" && zig build -Doptimize=ReleaseSafe --summary all) 2>&1 | tee "$RUNNER_TEMP/ediabasd.log"
+          dev/check-skips.sh ediabasd-archive ${{ matrix.pins }} < "$RUNNER_TEMP/ediabasd.log"
           (cd "$SRC/mac-mcp" && npm ci && npm run build)
           test -x "$SRC/ediabasd/zig-out/bin/ediabasd"
           test -f "$SRC/mac-mcp/dist/index.js"

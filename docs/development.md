@@ -101,8 +101,8 @@ fakes and replay recordings.
 | Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
 | Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
-| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine; `dev/test_serve.py` reads `mac-mcp/src/config.ts`'s key lists as text, to keep `serve.py`'s copy equal |
-| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET on `PATH`: `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first; the ones that read upstream's test SGBDs skip), `npm ci && npm run build` in `mac-mcp/`, and `ediabasd health` on a config that names no device |
+| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
+| Release build (macOS), Release build (Linux) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci && npm run build` in `mac-mcp/`, and `ediabasd health` on a config that names no device |
 
 **Skip pins.** Each suite's summary line goes through `dev/check-skips.sh SUITE OS`, which fails
 when the number of tests the suite skipped differs from its pin in `dev/skips.json` (per suite,
@@ -111,13 +111,22 @@ skip that stops, fails the run as a failing test does; a pin changes only with i
 reasons. At the desk: `(cd kline && zig build test --summary all) 2>&1 | tee /tmp/kline.log;
 dev/check-skips.sh kline macos < /tmp/kline.log`. The pins are CI's: on a Mac with
 `~/ediabas-ecu/Ecu` the MCP server's suite runs the test that needs it and skips one test fewer.
+The deploy server's suite is pinned too (`serve`, Python's unittest summary).
+
+Two tests run on no CI job: `mac-mcp/test/valueMeanings.test.ts:91` needs the owner's Ecu folder
+(by design), and `mac-mcp/test/enginePin.test.ts:105` needs a case-insensitive volume, which the
+MCP server's suite has only on a Mac, while CI runs that suite on Linux. Both run at the desk.
 
 **The golden rewrite check** ends the parity job. The five .NET suites that write golden files
 run again under `BIMMER_WRITE_FIXTURES=1` (`dev/coverage.Tests`, `dev/census.Tests`,
 `engine/EdiabasLib.Native.Tests`, `engine/Core.Tests`, `engine/ediabasd-net.Tests`), and git must
-then see no change and no new file under `dev/golden/` and `policy/`. The ordinary run compares
-only what each file says; this proves the committed bytes are what the writers write today,
-gzip files included (written with no time stamp, at a fixed level).
+then `dev/check-golden-rewrite.sh` holds every file under `dev/golden/` and `policy/` to the
+commit: byte for byte, but a `.gz` by its unpacked text, and no new or missing file. The `.gz`
+files are unpacked because their bytes depend on the machine: the writer (`GZipStream` at
+`SmallestSize`, no time stamp, no name) is deterministic on one machine, yet the .NET runtime's
+zlib on a CI runner packed the same seven traces into other bytes (first CI run, 2026-12-14), so a
+byte comparison fails for no reason. This proves the committed files say what the writers write
+today; the ordinary run compares what they say too, but not that a rewrite adds or drops nothing.
 
 A second workflow, `.github/workflows/fuzz.yml`, fuzzes the Zig engine's SGBD reader and
 interpreter on Linux weekly and by hand; no pull request waits for it

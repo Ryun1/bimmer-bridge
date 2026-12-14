@@ -5,7 +5,9 @@
 # The text is the suite's output, or any part of it that holds its summary line: Zig's
 # `--summary all` "Build Summary" line (kline, gate, ediabasd), vitest's "Tests" line (mcp, dev,
 # vm-watch) or dotnet test's result lines, one per test assembly, added up (core, native,
-# ediabasd-net, coverage, census, agent). Exit 0 when the skipped count equals
+# ediabasd-net, coverage, census, agent), or python3 -m unittest's "Ran N tests" and the result
+# line after it (serve). kline-archive and ediabasd-archive are the Release build's installs from
+# the source archive, which run the tests first (Zig's summary). Exit 0 when the skipped count equals
 # dev/skips.json's [SUITE][OS].count; 1 when it differs (both numbers are printed), when the text
 # holds no summary the script can read, or none it can tell is the suite's (two), or there is no
 # pin; 2 on a usage error. It reads skips only: a failed test fails the suite's own step.
@@ -27,9 +29,10 @@ const { SUITE: suite, OS: os, PINS: pins } = process.env;
 const fail = (msg) => { process.stderr.write(`check-skips: ${suite} on ${os}: ${msg}\n`); process.exit(1); };
 
 const FORMAT = {
-  kline: "zig", gate: "zig", ediabasd: "zig",
+  kline: "zig", gate: "zig", ediabasd: "zig", "kline-archive": "zig", "ediabasd-archive": "zig",
   mcp: "vitest", dev: "vitest", "vm-watch": "vitest",
   core: "dotnet", native: "dotnet", "ediabasd-net": "dotnet", coverage: "dotnet", census: "dotnet", agent: "dotnet",
+  serve: "unittest",
 };
 const format = FORMAT[suite];
 if (format === undefined) fail(`no such suite (one of ${Object.keys(FORMAT).join(", ")})`);
@@ -58,6 +61,13 @@ if (format === "zig") {
   const found = lines.filter((l) => /^\s*Tests\s+\d+ \w+.*\(\d+\)\s*$/.test(l));
   if (found.length !== 1) fail(`${found.length === 0 ? "no" : found.length} vitest Tests line${found.length === 0 ? "" : "s"}`);
   skipped = skippedIn(found[0]);
+} else if (format === "unittest") {
+  // "Ran 82 tests in 2.262s", a blank line, then "OK", "OK (skipped=1)" or "FAILED (failures=1, skipped=1)"
+  const ran = lines.flatMap((l, i) => (/^Ran \d+ tests? in /.test(l) ? [i] : []));
+  if (ran.length !== 1) fail(`${ran.length === 0 ? "no" : ran.length} unittest result${ran.length === 0 ? "" : "s"} ("Ran N tests")`);
+  const result = lines.slice(ran[0] + 1).find((l) => l.trim() !== "");
+  if (result === undefined || !/^(OK|FAILED)\b/.test(result)) fail(`no unittest result line after "${lines[ran[0]]}"`);
+  skipped = Number(/skipped=(\d+)/.exec(result)?.[1] ?? 0);
 } else {
   // "Passed!  - Failed:     0, Passed:  1261, Skipped:     0, Total:  1261, Duration: 1 s - X.dll (net10.0)"
   const found = lines.map((l) => /^\s*(?:Passed|Failed)!\s+-\s+Failed:\s+\d+,\s+Passed:\s+\d+,\s+Skipped:\s+(\d+),\s+Total:\s+\d+/.exec(l)).filter(Boolean);
@@ -68,4 +78,8 @@ if (format === "zig") {
 if (skipped !== pin) fail(`${skipped} skipped, pinned ${pin}: change a pin in ${pins} only with each skip's site and reason`);
 process.stdout.write(`check-skips: ${suite} on ${os}: ${skipped} skipped, as pinned\n`);
 JS
+if [ -z "$reader" ]; then
+  echo "check-skips: the reader did not load" >&2
+  exit 2
+fi
 SUITE="$1" OS="$2" PINS="$pins" exec node -e "$reader"

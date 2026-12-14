@@ -13,7 +13,7 @@ const repo = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const SCRIPT = join(repo, "dev/check-skips.sh");
 const SKIPS = join(repo, "dev/skips.json");
 
-const SUITES = ["kline", "gate", "ediabasd", "mcp", "dev", "core", "native", "ediabasd-net", "coverage", "census", "agent", "vm-watch"];
+const SUITES = ["kline", "gate", "ediabasd", "kline-archive", "ediabasd-archive", "mcp", "dev", "core", "native", "ediabasd-net", "coverage", "census", "agent", "vm-watch", "serve"];
 const OSES = ["macos", "linux"];
 
 const tmp = mkdtempSync(join(tmpdir(), "check-skips-"));
@@ -41,6 +41,11 @@ const DOTNET_CORE = "Passed!  - Failed:     0, Passed:  1261, Skipped:     0, To
 const VITEST_MCP = "      Tests  2302 passed (2302)";
 const VITEST_SKIP = "      Tests  22 passed | 1 skipped (23)";
 const VITEST_DEV = "      Tests  539 passed (539)";
+// python3 -m unittest's last two lines (dev/test_serve.py: "Ran 82 tests in 2.262s", "OK"; the
+// skipped and failed forms from a scratch test file with the same Python 3.15).
+const UNITTEST_SERVE = "Ran 82 tests in 2.262s\n\nOK\n";
+const UNITTEST_SKIP = "Ran 3 tests in 0.000s\n\nOK (skipped=1)\n";
+const UNITTEST_FAILED = "Ran 3 tests in 0.000s\n\nFAILED (failures=1, skipped=1)\n";
 
 describe("dev/check-skips.sh", () => {
   it.each([
@@ -59,6 +64,17 @@ describe("dev/check-skips.sh", () => {
     ["no summary here", "kline", "macos", 3, 1],
     ["no summary here", "mcp", "linux", 0, 1],
     ["no summary here", "core", "macos", 0, 1],
+    ["", "kline", "macos", 0, 1],
+    ["", "mcp", "linux", 0, 1],
+    ["", "core", "macos", 0, 1],
+    ["", "serve", "macos", 0, 1],
+    // A build that failed before its tests ran: a Build Summary with no test count.
+    ["Build Summary: 3/5 steps succeeded; 1 failed", "kline", "macos", 0, 1],
+    [UNITTEST_SERVE, "serve", "macos", 0, 0],
+    [UNITTEST_SKIP, "serve", "macos", 1, 0],
+    [UNITTEST_SKIP, "serve", "macos", 0, 1],
+    [UNITTEST_FAILED, "serve", "linux", 1, 0],
+    ["Ran 82 tests in 2.262s\n", "serve", "macos", 0, 1],
   ])("%s for %s on %s with a pin of %i exits %i", (text, suite, os, pin, code) => {
     expect(run(text, suite, os, pinsWith(suite, os, pin)).status).toBe(code);
   });
@@ -103,6 +119,16 @@ describe("dev/check-skips.sh", () => {
   it("refuses two summaries where a suite prints one: it cannot tell which is the suite's", () => {
     expect(run(`${ZIG_KLINE}\n${ZIG_KLINE}\n`, "kline", "macos", pinsWith("kline", "macos", 3)).status).toBe(1);
     expect(run(`${VITEST_MCP}\n${VITEST_MCP}\n`, "mcp", "macos", pinsWith("mcp", "macos", 0)).status).toBe(1);
+  });
+
+  it("says why when the text holds no summary", () => {
+    expect(run("", "kline", "macos", pinsWith("kline", "macos", 0)).stderr).toContain("no Zig Build Summary line");
+    expect(run("Build Summary: 3/5 steps succeeded; 1 failed", "kline", "macos", pinsWith("kline", "macos", 0)).stderr).toContain("with a test count");
+    expect(run("", "serve", "macos", pinsWith("serve", "macos", 0)).stderr).toContain("no unittest result");
+  });
+
+  it("refuses two unittest results: it cannot tell which is the suite's", () => {
+    expect(run(`${UNITTEST_SERVE}${UNITTEST_SERVE}`, "serve", "macos", pinsWith("serve", "macos", 0)).status).toBe(1);
   });
 
   it("does not read another tool's summary for a suite: a vitest line is no Zig summary", () => {
