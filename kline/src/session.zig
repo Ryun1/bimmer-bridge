@@ -358,6 +358,11 @@ pub const Session = struct {
     last: Reason = .ok,
     interbyte_ms: u32 = 0,
     line: LineSettings = .{ .baud = 9600, .data_bits = 8, .parity = .none },
+    /// The concept the line in force was set for (setLine, which allows only that concept's own
+    /// line): set when a line setting succeeds, null before any and after one that fails. A send
+    /// under any other concept is refused as line_settings, so an allowed frame never goes out
+    /// at the tty's opening line or at the line of a concept declared before.
+    line_concept: ?u32 = null,
     cancelled: std.atomic.Value(bool) = .init(false),
     rec: ?recording.Writer = null,
     /// A record_dir was given to a device open and its recording could not be created: every
@@ -513,18 +518,27 @@ pub const Session = struct {
     /// Line settings, DTR and RTS reach the port until the gate latches; after that, nothing
     /// but releasing a break does. A line setting is judged first (gate.lineRefusal): with no
     /// concept declared, or not the declared concept's own line, it latches and reaches neither
-    /// the port nor the replay.
+    /// the port nor the replay. One that passes and succeeds makes the line the declared
+    /// concept's (`line_concept`), on a device and a replay alike; one that fails leaves no
+    /// concept's line in force, since what the port holds is then unknown.
     pub fn setLine(self: *Session, s: LineSettings) Reason {
         if (self.latched) return self.done(.gate_refused);
         if (gate.lineRefusal(self.concept, s)) |refusal| return self.latch(.line, refusal, self.concept, &.{});
         switch (self.device) {
-            .port => |*p| p.setLine(s) catch |e| return self.done(reasonOf(e)),
+            .port => |*p| p.setLine(s) catch |e| {
+                self.line_concept = null;
+                return self.done(reasonOf(e));
+            },
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .line, .baud = s.baud, .bits = s.data_bits, .parity = s.parity });
-                if (res != .ok) return self.done(res);
+                if (res != .ok) {
+                    self.line_concept = null;
+                    return self.done(res);
+                }
             },
         }
         self.line = s;
+        self.line_concept = self.concept;
         if (self.rec) |*w| w.event(.line, ",\"baud\":{d},\"bits\":{d},\"parity\":\"{s}\"", .{ s.baud, s.data_bits, @tagName(s.parity) });
         return .ok;
     }
@@ -630,6 +644,12 @@ pub const Session = struct {
     /// sent log and the recording, then the line: paced byte by byte when an inter-byte time is
     /// set, otherwise written whole. The cable's echo is the caller's.
     ///
+    /// The gate is the telegram rule, then the line: a frame the rule allows is still refused
+    /// (line_settings) unless the line in force was set for the concept now declared
+    /// (`line_concept`). The rule is asked first so a frame it refuses keeps the rule's reason
+    /// (no_concept, service, ...), which says more than the line would; either way the send
+    /// latches and nothing is written.
+    ///
     /// The frame is logged (sentFrames), with the concept in force, before any byte is written,
     /// and recorded (`send`, with `"concept"`) before it too. A send that cannot be logged, or
     /// whose recording was asked for and cannot be made, writes nothing: not_recorded. A write
@@ -638,6 +658,7 @@ pub const Session = struct {
     pub fn send(self: *Session, bytes: []const u8) Reason {
         if (self.latched) return self.done(.gate_refused);
         if (gate.check(self.concept, bytes)) |refusal| return self.latch(.send, refusal, self.concept, bytes);
+        if (self.line_concept == null or self.line_concept != self.concept) return self.latch(.send, .line_settings, self.concept, bytes);
         if (self.cancelled.load(.acquire)) return self.done(.cancelled);
         if (!self.logSend(bytes)) return self.done(.not_recorded);
         const entry = &self.sent.items[self.sent.items.len - 1];
@@ -1044,11 +1065,129 @@ test "allowed send reaches the line whole" {
     const s = try openPty(&pty, &lock, null);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident));
     var buf: [16]u8 = undefined;
     const n = readMaster(pty.master, &buf, 500);
     try testing.expectEqualSlices(u8, &ident, buf[0..n]);
     try testing.expectEqual(Reason.ok, s.lastError());
+}
+
+const fast_line: LineSettings = .{ .baud = 115200, .data_bits = 8, .parity = .none };
+const star_line: LineSettings = .{ .baud = 9600, .data_bits = 8, .parity = .even };
+const star_params = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 };
+/// A KWP2000* read (ReadECUIdentification 0x80, with its checksum) the telegram rule allows.
+const star_ident = [_]u8{ 0xB8, 0x12, 0xF1, 0x02, 0x1A, 0x80, 0xC3 };
+
+test "a send under a concept with no line set for it is refused as line_settings, latches, and is recorded with its frame" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var rec = try TmpDir.create();
+    defer rec.cleanup();
+    {
+        const s = try openPty(&pty, &lock, rec.path);
+        defer s.close();
+        try testing.expectEqual(Reason.ok, s.setConcept(&star_params));
+        // The frame alone is one the rule allows under KWP2000*.
+        try testing.expectEqual(@as(?gate.Refusal, null), gate.check(0x010D, &star_ident));
+        try testing.expectEqual(Reason.gate_refused, s.send(&star_ident));
+        const r = s.refusal.?;
+        try testing.expect(r.what == .send and r.reason == .line_settings and r.concept.? == 0x010D);
+        try testing.expectEqualSlices(u8, &star_ident, r.frame[0..r.frame_len]);
+        try testing.expectEqual(Reason.gate_refused, s.lastError());
+        try testing.expectEqual(@as(usize, 0), s.sentFrames().len);
+        // Latched as every refusal latches: the concept's own line, the concept, DTR, RTS, a
+        // break and the send are refused, and nothing reached the port.
+        try testing.expectEqual(Reason.gate_refused, s.setLine(star_line));
+        try testing.expectEqual(Reason.gate_refused, s.setConcept(&star_params));
+        try testing.expectEqual(Reason.gate_refused, s.setDtr(true));
+        try testing.expectEqual(Reason.gate_refused, s.setRts(true));
+        try testing.expectEqual(Reason.gate_refused, s.setBreak(true));
+        try testing.expectEqual(Reason.gate_refused, s.send(&star_ident));
+        try testing.expect(s.refusal.?.what == .send and s.refusal.?.reason == .line_settings);
+        var buf: [16]u8 = undefined;
+        try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
+    }
+    const path = (try onlyFile(rec.path)).?;
+    defer testing.allocator.free(path);
+    var r = try recording.load(testing.allocator, path);
+    defer r.deinit();
+    var ops: std.ArrayList(u8) = .empty;
+    defer ops.deinit(testing.allocator);
+    try testing.expectEqualStrings("open,concept,refused,close", try opsOf(&r, &ops));
+    try testing.expectEqualSlices(u8, &star_ident, r.events[2].bytes);
+    var text: [4096]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, try lineWith(path, &text, "\"op\":\"refused\""), "\"what\":\"send\",\"reason\":\"line_settings\",\"concept\":269") != null);
+}
+
+test "a send after the concept changed with no line set for the new one is refused as line_settings" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
+    try testing.expectEqual(Reason.ok, s.send(&ident));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(ident.len, readMaster(pty.master, &buf, 500));
+    // KWP2000* declared, the line still BMW-FAST's 115200 8N1: its read is not sent.
+    try testing.expectEqual(Reason.ok, s.setConcept(&star_params));
+    try testing.expectEqual(Reason.gate_refused, s.send(&star_ident));
+    const r = s.refusal.?;
+    try testing.expect(r.what == .send and r.reason == .line_settings and r.concept.? == 0x010D);
+    try testing.expectEqualSlices(u8, &star_ident, r.frame[0..r.frame_len]);
+    try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
+    try testing.expectEqual(@as(usize, 1), s.sentFrames().len);
+}
+
+test "the line stays the concept's own while that concept is declared again: A, A's line, B, then A again sends" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
+    // Declaring another concept, or clearing it, moves no line.
+    try testing.expectEqual(Reason.ok, s.setConcept(&star_params));
+    try testing.expectEqual(Reason.ok, s.setConcept(&.{}));
+    try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.send(&ident));
+    // The same concept with other parameters: still the one line BMW-FAST uses.
+    try testing.expectEqual(Reason.ok, s.setConcept(&.{ 0x010F, 9600 }));
+    try testing.expectEqual(Reason.ok, s.send(&ident));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(2 * ident.len, readMaster(pty.master, &buf, 500));
+    try testing.expect(s.refusal == null);
+}
+
+test "a replay judges a send with no line set for its concept the same way, using no event" {
+    var dir = try TmpDir.create();
+    defer dir.cleanup();
+    // A strict recording as the engine's 7-value KWP2000* path would have made it: the concept,
+    // then the send, and no line event.
+    const s = try openStrict(&dir,
+        \\{"t_us":1,"op":"concept","params":[269,9600,1200,20,10,5,2,5000]}
+        \\{"t_us":2,"op":"interbyte","ms":5}
+        \\{"t_us":3,"op":"purge"}
+        \\{"t_us":4,"op":"send","hex":"B812F1021A80C3","concept":269}
+        \\
+    );
+    defer s.close();
+    try testing.expectEqual(Reason.ok, s.setConcept(&star_params));
+    try testing.expectEqual(Reason.ok, s.setInterByte(5));
+    try testing.expectEqual(Reason.ok, s.purge());
+    try testing.expectEqual(Reason.gate_refused, s.send(&star_ident));
+    try testing.expect(s.refusal.?.what == .send and s.refusal.?.reason == .line_settings);
+    // The send event is still there: the gate refused before the replay.
+    try testing.expectEqual(@as(usize, 1), s.replayRemaining());
+    try testing.expect(s.replayMismatch() == null);
+    try testing.expectEqual(@as(usize, 0), s.sentFrames().len);
 }
 
 const Arrivals = struct {
@@ -1084,6 +1223,7 @@ test "inter-byte pacing" {
     // A 4-byte frame the telegram rule allows (TesterPresent under BMW-FAST); the gate no
     // longer lets DS2 through, and this test is about pacing, not the protocol.
     try testing.expectEqual(Reason.ok, s.setConcept(&.{ 0x010F, 9600 }));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.setInterByte(5));
     var arrivals = Arrivals{ .fd = pty.master };
     const t = try std.Thread.spawn(.{}, Arrivals.run, .{ &arrivals, 4 });
@@ -1162,6 +1302,7 @@ test "cancel interrupts a paced send during a long inter-byte time" {
     const s = try openPty(&pty, &lock, null);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.setInterByte(5000));
     var c = Canceller{ .s = s };
     const t = try std.Thread.spawn(.{}, Canceller.run, .{ &c, 50 });
@@ -1220,6 +1361,7 @@ test "a send while cancelled writes nothing, paced or not; a refused frame still
     const s = try openPty(&pty, &lock, null);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     s.cancel(true);
     try testing.expectEqual(Reason.cancelled, s.send(&ident));
     try testing.expectEqual(Reason.ok, s.setInterByte(5));
@@ -1448,6 +1590,7 @@ test "replay answers from the recording" {
     const s = try Session.openReplay(testing.allocator, path);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident));
     var a: [3]u8 = undefined;
     try testing.expectEqual(Reason.ok, s.receive(&a, 100, 50));
@@ -1465,6 +1608,7 @@ test "replay refuses a different send" {
     const s = try Session.openReplay(testing.allocator, path);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.replay_mismatch, s.send(&.{ 0x82, 0x12, 0xF1, 0x1A, 0x81, 0xA0 }));
     try testing.expectEqual(Reason.replay_mismatch, s.send(&ident));
     try testing.expectEqual(Reason.replay_mismatch, s.lastError());
@@ -1478,6 +1622,7 @@ test "replay runs out" {
     const s = try Session.openReplay(testing.allocator, path);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident));
     var all: [12]u8 = undefined;
     try testing.expectEqual(Reason.ok, s.receive(&all, 100, 50));
@@ -1499,6 +1644,7 @@ test "replay of an empty file" {
     const s = try Session.openReplay(testing.allocator, path);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.replay_mismatch, s.send(&ident));
 }
 
@@ -1608,9 +1754,10 @@ test "strict replay: other line settings are a mismatch, with the event named" {
     try testing.expectEqual(Reason.replay_mismatch, s.receive(&buf, 120, 30));
     try testing.expectEqual(Reason.replay_mismatch, s.lastError());
     try testing.expectEqualStrings("event 2 (line): recorded 9600 8 even, asked 115200 8 none", s.replayMismatch().?);
-    // The concept was taken before the mismatch: the gate allows this send and the broken replay
-    // answers it.
-    try testing.expectEqual(Reason.replay_mismatch, s.send(&ident_a0));
+    // The concept was taken before the mismatch, but no line was set for it: the gate refuses
+    // this frame (line_settings) before the broken replay is asked.
+    try testing.expectEqual(Reason.gate_refused, s.send(&ident_a0));
+    try testing.expect(s.refusal.?.what == .send and s.refusal.?.reason == .line_settings);
 }
 
 test "strict replay: a call other than the next event is a mismatch that names both" {
@@ -1655,6 +1802,7 @@ test "strict replay: a recorded timeout replays as a timeout, with the bytes tha
     defer dir.cleanup();
     const s = try openStrict(&dir,
         \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+        \\{"t_us":1,"op":"line","baud":115200,"bits":8,"parity":"none"}
         \\{"t_us":2,"op":"send","hex":"8212F11A80A0"}
         \\{"t_us":3,"op":"recv","hex":"8212","want":6,"timeout_ms":120,"tel_end_ms":30,"reason":"timeout"}
         \\{"t_us":4,"op":"recv","hex":"","want":4,"timeout_ms":100,"tel_end_ms":30,"reason":"cancelled"}
@@ -1663,6 +1811,7 @@ test "strict replay: a recorded timeout replays as a timeout, with the bytes tha
     );
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident_a0));
     var buf: [6]u8 = @splat(0);
     try testing.expectEqual(Reason.timeout, s.receive(&buf, 120, 30));
@@ -1802,6 +1951,7 @@ test "lenient replay counts the sends not yet used; a device session has nothing
     defer s.close();
     try testing.expectEqual(@as(usize, 1), s.replayRemaining());
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident));
     try testing.expectEqual(@as(usize, 0), s.replayRemaining());
     try testing.expectEqual(Reason.replay_mismatch, s.send(&ident));
@@ -1977,6 +2127,7 @@ test "every accepted send is in sentFrames before its bytes reach the port, with
     defer s.close();
     try testing.expectEqual(@as(usize, 0), s.sentFrames().len);
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     // Paced, so the reader sees the first byte while the send is still writing.
     try testing.expectEqual(Reason.ok, s.setInterByte(20));
     var first = FirstByte{ .fd = pty.master, .s = s };
@@ -2009,6 +2160,7 @@ test "a send refused for no concept, or while cancelled, is not in the sent log"
         defer s.close();
         s.cancel(true);
         try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+        try testing.expectEqual(Reason.ok, s.setLine(fast_line));
         try testing.expectEqual(Reason.cancelled, s.send(&ident));
         try testing.expectEqual(@as(usize, 0), s.sentFrames().len);
     }
@@ -2029,6 +2181,7 @@ test "a send cancelled part-way is logged as cancelled, and recorded with sendfa
         const s = try openPty(&pty, &lock, rec.path);
         defer s.close();
         try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+        try testing.expectEqual(Reason.ok, s.setLine(fast_line));
         // 100 ms between bytes: a 500 ms write, so the cancel lands part-way even under load.
         try testing.expectEqual(Reason.ok, s.setInterByte(100));
         var first = FirstByte{ .fd = pty.master, .s = s, .cancel_after = true };
@@ -2053,10 +2206,10 @@ test "a send cancelled part-way is logged as cancelled, and recorded with sendfa
     try testing.expectEqual(@as(u32, 3), r.version);
     var ops: std.ArrayList(u8) = .empty;
     defer ops.deinit(testing.allocator);
-    try testing.expectEqualStrings("open,concept,interbyte,send,sendfail,recv,close", try opsOf(&r, &ops));
-    try testing.expectEqualSlices(u8, &ident, r.events[3].bytes);
-    try testing.expectEqual(@as(?u32, 0x010F), r.events[3].concept);
-    const fail = r.events[4];
+    try testing.expectEqualStrings("open,concept,line,interbyte,send,sendfail,recv,close", try opsOf(&r, &ops));
+    try testing.expectEqualSlices(u8, &ident, r.events[4].bytes);
+    try testing.expectEqual(@as(?u32, 0x010F), r.events[4].concept);
+    const fail = r.events[5];
     try testing.expect(fail.written.? >= 1 and fail.written.? < ident.len);
     try testing.expectEqualStrings("cancelled", fail.reason.?);
     var text: [4096]u8 = undefined;
@@ -2074,6 +2227,7 @@ test "a write that fails is logged as failed" {
         const s = try openPty(&pty, &lock, rec.path);
         defer s.close();
         try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+        try testing.expectEqual(Reason.ok, s.setLine(fast_line));
         // With the master gone, a write to the slave fails.
         _ = std.c.close(pty.master);
         pty.master = -1;
@@ -2089,9 +2243,9 @@ test "a write that fails is logged as failed" {
     defer r.deinit();
     var ops: std.ArrayList(u8) = .empty;
     defer ops.deinit(testing.allocator);
-    try testing.expectEqualStrings("open,concept,send,sendfail,close", try opsOf(&r, &ops));
-    try testing.expectEqualStrings("io", r.events[3].reason.?);
-    try testing.expectEqual(@as(?usize, 0), r.events[3].written);
+    try testing.expectEqualStrings("open,concept,line,send,sendfail,close", try opsOf(&r, &ops));
+    try testing.expectEqualStrings("io", r.events[4].reason.?);
+    try testing.expectEqual(@as(?usize, 0), r.events[4].written);
 }
 
 test "a record_dir that cannot be recorded to refuses every send, and writes nothing" {
@@ -2109,6 +2263,7 @@ test "a record_dir that cannot be recorded to refuses every send, and writes not
     defer s.close();
     try testing.expect(s.rec == null);
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.not_recorded, s.send(&ident));
     try testing.expectEqual(Reason.not_recorded, s.lastError());
     try testing.expectEqual(Reason.not_recorded, s.send(&ident));
@@ -2144,6 +2299,7 @@ test "a link at the recording's name is not followed: the session records nothin
     defer s.close();
     try testing.expect(s.rec == null);
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.not_recorded, s.send(&ident));
     var buf: [16]u8 = undefined;
     try testing.expectEqual(@as(usize, 0), readMaster(pty.master, &buf, 50));
@@ -2164,6 +2320,7 @@ test "a recording that fails part-way refuses the sends after it, and writes not
     const s = try openPty(&pty, &lock, rec.path);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident));
     var buf: [16]u8 = undefined;
     try testing.expectEqual(ident.len, readMaster(pty.master, &buf, 500));
@@ -2186,6 +2343,7 @@ test "the sent log's caps refuse the next send with not_recorded" {
         try testing.expectEqual(@as(usize, max_sent_frames), s.max_frames);
         s.max_frames = 2;
         try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+        try testing.expectEqual(Reason.ok, s.setLine(fast_line));
         try testing.expectEqual(Reason.ok, s.send(&ident));
         try testing.expectEqual(Reason.ok, s.send(&ident));
         try testing.expectEqual(2 * ident.len, readMaster(pty.master, &buf, 500));
@@ -2198,6 +2356,7 @@ test "the sent log's caps refuse the next send with not_recorded" {
     try testing.expectEqual(@as(usize, max_sent_bytes), s.max_bytes);
     s.max_bytes = ident.len + 3;
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident));
     try testing.expectEqual(ident.len, readMaster(pty.master, &buf, 500));
     try testing.expectEqual(Reason.not_recorded, s.send(&ident));
@@ -2213,6 +2372,7 @@ test "a replay's sends are in the sent log; a mismatched one as failed" {
     const s = try Session.openReplay(testing.allocator, path);
     defer s.close();
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident));
     try testing.expectEqual(Reason.replay_mismatch, s.send(&ident));
     const log = s.sentFrames();
@@ -2227,6 +2387,7 @@ test "strict replay skips a sendfail, as it skips refused" {
     const s = try openStrict(&dir,
         \\{"t_us":0,"op":"open","path":"/dev/x","v":3}
         \\{"t_us":1,"op":"concept","params":[271,115200,800,20,10,2,5000]}
+        \\{"t_us":1,"op":"line","baud":115200,"bits":8,"parity":"none"}
         \\{"t_us":2,"op":"send","hex":"8212F11A80A0","concept":271}
         \\{"t_us":3,"op":"sendfail","written":2,"reason":"cancelled"}
         \\{"t_us":4,"op":"purge"}
@@ -2234,8 +2395,9 @@ test "strict replay skips a sendfail, as it skips refused" {
         \\
     );
     defer s.close();
-    try testing.expectEqual(@as(usize, 3), s.replayRemaining());
+    try testing.expectEqual(@as(usize, 4), s.replayRemaining());
     try testing.expectEqual(Reason.ok, s.setConcept(&bmw_fast_params));
+    try testing.expectEqual(Reason.ok, s.setLine(fast_line));
     try testing.expectEqual(Reason.ok, s.send(&ident_a0));
     try testing.expectEqual(Reason.ok, s.purge());
     try testing.expectEqual(@as(usize, 0), s.replayRemaining());
