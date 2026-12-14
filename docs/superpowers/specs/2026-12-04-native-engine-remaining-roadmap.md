@@ -28,7 +28,7 @@ differ from the first.
 | M3.3 interpreter in Zig | **built**: I1 to I5 (plan 2, PR #61, on `main` 2026-12-05) and I6 to I8 ([plan 3](../plans/2026-12-05-zig-interpreter-jobs-outside.md), PR #72, on `main` 2026-12-06) | `docs/native/m3-results.md` parts 3 and 4: part 3's core followed 122 of corpus a's 125 runs and 43,040 of its 58,920 instructions with no mismatch; part 4 has the jobs and the outside |
 | M3.4 BMW-FAST and DS2 in Zig | BMW-FAST, KWP2000\*: **built** by [plan 4](../plans/2026-12-05-zig-bmw-fast-link.md), merged as PR #73 on 2026-12-06; DS2 **not started**, planned: [plan 10](../plans/2026-12-05-ds2.md) (DS2, after publish) | |
 | Zig job service (the `job`/`jobs` path) | **built**: [plan 5](../plans/2026-12-05-zig-job-service.md) tasks 1 to 13, merged as PR #76 on 2026-12-07. It runs in the tests and in the dev replay build `ediabasd-replay`; task 14's screen of the owner's files passed on 2026-12-09 (m3-results, part 6). Task 15 (the device opener, `ediabasd/src/service/device.zig`) was held until trip E had passed; it did on 2026-12-11 (Ryan's verdict), and the opener merged as PR #98 that day: the installed binary runs `job` and `jobs` on the cable. It is the default engine since plan 7 merged as PR #83 on 2026-12-11. The desk gate: task 18 steps 1 to 4 and task 19 merged as PR #77 on 2026-12-07; task 20's write-up is [m3-results, part 6](../../native/m3-results.md#part-6-the-job-service-and-the-desk-gate), merged as PR #84 on 2026-12-09 | table in phase 4; "Amendments from plan 5" below |
-| M4 publish | **started**: [plan 11](../plans/2026-12-05-publish.md)'s task 9 (the mutation and fuzz pass) merged as PR #78 on 2026-12-07, ahead of the plan; tasks 2 and 3 as PR #89 and task 13's steps 1 to 4 and 6 (the public-tree check) as PR #88, both on 2026-12-09. The rest is not started. v0.15.0, released on 2026-12-13, has the native backend as the default and the VM backend still in it. Its outward steps (tags, the release, Homebrew, the public tree) are Claude's, each on Ryan's word (2026-12-07) | CI exists since 2026-12-05 (`.github/workflows/ci.yml`); the native setup is in `docs/install.md` and `docs/development.md`; `release.sh` builds the agent zip, the skills and the Mac server, and does not build or test the Zig engine |
+| M4 publish | **built**: [plan 11](../plans/2026-12-05-publish.md) (task 9 as PR #78 on 2026-12-07; tasks 2, 3 and 13's check as PRs #89 and #88 on 2026-12-09; tasks 1, 4 to 8 and 10 to 12 as PRs #116, #120, #121, #123, #125, #126 and #127 on 2026-12-13 and 2026-12-14; the follow-up #128 on 2026-12-14; task 13's write-up, m4-results.md, after them). The VM backend is removed; the Zig engine is the only one. **No release yet**: `VERSION` is 0.15.0, the last release with the VM backend, and the version is Ryan's (the plan's decision 1, open); the tags, the release and the formula are done by Claude, each on Ryan's word (decision 6, 2026-12-07). See "Amendments from plan 11" below | [m4-results.md](../../native/m4-results.md); CI (`.github/workflows/ci.yml`), `release.sh`, `Formula/bimmer-bridge.rb`, `.github/workflows/release.yml` |
 | `design/native-engine` → `main` | done: `main` holds all of it (0 commits ahead as of 2026-12-05) and is GPL-3.0 | reached `main` with PR #55, which carried the #51 to #54 review merges |
 
 Facts that shape the plan:
@@ -430,7 +430,7 @@ means and for what they found.
 | 8 | P8 native replacements | [design](2026-12-05-native-replacements-design.md) (approved 2026-12-07), [native-replacements](../plans/2026-12-05-native-replacements.md) | parts A to D merged (PRs #66 A, #69 C, #70 B, #71 D, 2026-12-05). Part E (the order from the car): Ryan said yes to job policy version 8 and the 400-character cap on 2026-12-07; its tasks 14 to 16 merged as PR #107 on 2026-12-12, so job policy version 8 is on `main`; task 17 (the desk check) passed on 2026-12-12; task 18 (one read at the car) was done on 2026-12-13: the order was read from `CAS` and stored ([m3-results, section 73](../../native/m3-results.md#73-vehicle-order-from-the-car-plan-8-task-18)). See "Amendments from plan 8" below |
 | 9 | P9 Linux | [linux](../plans/2026-12-05-linux.md) | **dropped on 2026-12-11 (Ryan)**. Part A (tasks 1 to 3 and 6 to 8) merged as PR #68 on 2026-12-05 and stands. Its bench (tasks 4 and 5, the cable on a Linux machine) and part B (tasks 10 to 12, the trip at the car from Linux) never ran and are not run. See "Amendments from plan 9" and "Decisions of 2026-12-11" below |
 | 10 | P10 DS2 | [design](2026-12-05-ds2-design.md) (proposed), [ds2](../plans/2026-12-05-ds2.md) | its census merged as PR #75 on 2026-12-06; deferred until after publish (M4) (Ryan, 2026-12-07); the design is not approved |
-| 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | written; task 9 (the mutation and fuzz pass) merged as PR #78 on 2026-12-07, ahead of the plan; tasks 2 and 3 as PR #89 and task 13's steps 1 to 4 and 6 as PR #88 on 2026-12-09; the rest is not started, and v0.15.0 (2026-12-13) still has the VM backend; the outward steps are Claude's, each on Ryan's word (decision 6, 2026-12-07) |
+| 11 | P11 publish | [publish](../plans/2026-12-05-publish.md) | **built**: tasks 1 to 12 and task 13's check on `main` by 2026-12-14 (PRs #78, #88, #89, #116, #120, #121, #123, #125, #126, #127, and the follow-up #128); task 13's write-up is [m4-results.md](../../native/m4-results.md); no release made from it yet. See "Amendments from plan 11" below |
 | 12 | after P7: trip F, the hardened default build and the late first echo at the car | [trip-f](../plans/2026-12-11-trip-f.md) | written 2026-12-11; **run on 2026-12-13, window 1 only** (window 2, the Desktop read, struck before the visit): every step `done`, every A row that window 1 could show met, both first exchanges after a USB attach late and caught by the recorder ([m3-results, part 8](../../native/m3-results.md#part-8-trip-f), sections 67 to 72). Ryan's verdict, 2026-12-13: "its fine". Plan 9's own "trip F" (Linux), whose name came first, was dropped the same day, so this is the only trip F |
 
 Build order: 3, 4, 5, 6, 7, then 11. Plan 8's parts A to D and plan 9's part A depend on none
@@ -1386,6 +1386,80 @@ branch.
   the engine's SHA-256 pin, the second check) have not been at the car.
 - **The next trip's list:** a charger on the car and the ignition times written down; neither
   happened on 2026-12-11.
+
+## Amendments from plan 11 (2026-12-14)
+
+From the [publish plan](../plans/2026-12-05-publish.md) as built; the write-up is
+[m4-results.md](../../native/m4-results.md). Tasks 1 to 12 and task 13's check are on `main` (PRs #78, #88, #89,
+#116, #120, #121, #123, #125, #126, #127 and the follow-up #128, the last on 2026-12-14); the
+write-up completes task 13. No release has been made from it. Where the P11 section above says otherwise, these hold. The plan's "What
+this plan changes in the roadmap's P11", as it turned out:
+
+- **There is CI.** P11's "CI (there is none)" became: the VM-side steps removed, every suite's
+  skipped count pinned per OS (`dev/skips.json`, `dev/check-skips.sh`), the golden rewrite check
+  (`dev/check-golden-rewrite.sh`, comparing `.gz` files by their text), a release build from the
+  source archive on macOS and Linux, a "VM watch" job for the watch side and a "Homebrew formula"
+  job. Linux runs the Zig suites (`dev/linux-suite.sh`) and the MCP and dev suites.
+- **The repo was already public and already had releases.** "Publish" is the first release
+  without the VM backend. A setting that asks for the VM (`"backend": "vm"`, `EDIABAS_BACKEND=vm`,
+  or `EDIABAS_AGENT_URL` with no `native` named) is a `config_error` naming release 0.15.0, the
+  last with the VM backend. The history scan of task 13 found disclosures that have already
+  happened (m4-results, section 8); what to do about them is Ryan's (the plan's decision 5).
+- **`agentClient.ts` could not simply be deleted:** its shared API types moved to
+  `mac-mcp/src/apiTypes.ts` first (task 2, PR #89), then the file went (task 4).
+- **The tool tests ran on the VM stub:** they moved onto a stub engine first (task 3, PR #89);
+  the tests that held only for the VM (`vmTools.test.ts`, 136 tests when it went) were deleted
+  with the VM client in task 4.
+- **`EdiabasAgent.Core` was knitted to the VM:** the service lost its telegram check, the gate
+  state and the IFH trace first (task 6), and the golden files showed nothing in the reference
+  moved (only the writer's path in five comment lines).
+- **`vm-agent/` and `vm-setup/` stay, as the watch agent:** its EDIABAS path is removed (the four
+  host files, the six Core files, the five `/ediabas/*` routes, the EDIABAS half of `/health`);
+  it serves six paths, has its own version (0.16.0), and is outside `release.sh`'s inputs.
+- **`EdiabasAgent.Core` is split, not moved:** `engine/Core/` (17 files) and
+  `vm-agent/EdiabasAgent.Core/` (18 files), each with its own copy of the six shared files cut to
+  its side; no project references both. Where the build disagreed with the plan's classes is in
+  m4-results, section 4.
+- **The cut agent has not been run:** it builds and its tests pass; its first run is an Update and
+  `--selftest` by Ryan, when he chooses (the plan's decision 8, open).
+- **The bridge and the watch server share a settings file and an environment:** the watch keys
+  and variables are passed over in silence when `native` is named, and never reach the engine.
+- **"CI fails if any test was skipped" is a pinned count** per suite and OS with every skip site
+  listed; one more site skips only inside Homebrew's build sandbox and is listed apart.
+- **The skill evals lost their harness:** they stay documents, run at the desk (the plan's
+  decision 4, built as proposed; open).
+- **An installed server finds its files:** `dev/stage-install.sh` lays out the installed tree, the
+  launcher `bimmer-bridge-mcp` sets `EDIABAS_LOCAL_CONFIG` to `bridge.json` under the engine's
+  config folder when unset, and `release.sh` and CI start the staged server and call
+  `bridge_health`. An installed engine is not pinned (open for Ryan).
+- **`release.sh` was rewritten for the native release:** it takes the version from `VERSION`,
+  refuses a Zig other than 0.16.0, runs every suite against its skip pin, builds in ReleaseSafe,
+  stages and checks the install, and writes the source archive; it pushes, tags and uploads
+  nothing. The agent's zip, the `.ps1` parse and the Update line stay with the watch side.
+
+Not in the plan's list, found while building:
+
+- **The packaging** is a Homebrew formula in `Formula/` (its `url` and `sha256` are placeholders
+  until a release exists) and two Linux tarballs that `release.yml` makes from a pushed tag
+  (never run; the aarch64 leg is unproven). `release.yml` uses no third-party action.
+- **`gate/`** holds only the rule, its list and their tests; `XGate32.dll` is gone, and libkline's
+  gate identity is byte for byte the same (task 7).
+- **A test wrote to the real repository** through the pre-push hook's `GIT_DIR`, on 2026-12-14;
+  nothing was pushed. Tests make git repositories only through `dev/test/tempRepo.ts` now, and
+  the hook unsets git's variables (m4-results, section 11).
+- **The final review** (2026-12-14; m4-results, section 10): the engine half, read from the diffs and
+  the source with nothing built or run, found nothing since 0.15.0 that changes what is sent or
+  when, and one change in whether (B31: a link at the recording's name refuses every send, so it
+  fails closed); the
+  product half's one Important (messages naming `config.local.json` in an install) was fixed with
+  the stage's test caches in `7eaf947`, `ddf9728` and `ebc6feb`.
+- **Open for Ryan**, all listed in m4-results, section 14; among them: the plan's decisions 1 to
+  5, 8 and 9; the engine pin for installs; `mac-mcp/test/data/fa.trc`; the `kline` tool outside
+  the gate; the licence wording of `gate/README.md` and `NOTICE.md`; the engine texts pinned by
+  golden files; the engine changed since the last car session; the Homebrew-sandbox skip; the
+  watch agent never run; the release workflow's trust in the tagged commit; B23's residue; the
+  release's fuzz run, where one target gave no result on Linux (run 49231248935, cause open); the
+  release itself.
 
 ## Left to the builder
 

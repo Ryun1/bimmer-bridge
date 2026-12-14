@@ -6,7 +6,9 @@
 # over the structured mutations on every push.
 #
 # A finding is handled as ediabasd/README.md ("Mutation and fuzzing") says; the input that found
-# it is uploaded as the run's artifact.
+# it is uploaded as the run's artifact. On any failure the artifact also holds f/in*: each fuzz
+# process's input file (Zig 0.16: a 20-byte header, then the input it was running, kept in
+# step through a shared memory map), so a run stopped by the timeout keeps the input that hung.
 name: Fuzz
 
 on:
@@ -58,17 +60,27 @@ jobs:
         # fails it; and `timeout` (exit 124) means no report within 30 minutes: an input that
         # hangs, or a fuzzer too slow for its count, which also fails. The output goes to a
         # file, not a pipe, which a fuzzer process left by `timeout` would hold open.
+        #
+        # While it runs, dev/fuzz-progress.sh prints the fuzzer's run counter every 60 seconds
+        # (and keeps the samples in fuzz-progress.txt); on a timeout it says whether the counter
+        # froze (an input that hangs) or was still moving (too slow for the count). The sampler
+        # reads the cache only, never fuzz.log, and is stopped on every way out of this step.
         run: |
           set +e
+          bash ../dev/fuzz-progress.sh sample "$ZIG_LOCAL_CACHE_DIR" fuzz-progress.txt &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null' EXIT
           timeout 30m zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true \
             -Dtest-filter="$TARGET" --fuzz="$RUNS" --summary all > fuzz.log 2>&1
           code=$?
+          kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null
           cat fuzz.log
           if grep -Eq "input saved to|test process unexpectedly|failed with error|error logs detected" fuzz.log; then
             echo "::error::finding: see the log and the artifact"; exit 1
           fi
           if [ "$code" -eq 124 ]; then
-            echo "::error::no report after 30 minutes: an input that hangs, or a fuzzer too slow for $RUNS runs"; exit 1
+            bash ../dev/fuzz-progress.sh verdict fuzz-progress.txt "$RUNS"
+            echo "::error::no report after 30 minutes: an input that hangs, or a fuzzer too slow for $RUNS runs (see the verdict above; f/in* in the artifact holds the input each fuzz process had when it was stopped)"; exit 1
           fi
           if [ "$code" -ne 0 ]; then exit "$code"; fi
           if ! grep -q "======= FUZZING REPORT =======" fuzz.log; then
@@ -81,5 +93,7 @@ jobs:
           name: fuzz-finding-${{ strategy.job-index }}
           path: |
             ${{ env.ZIG_LOCAL_CACHE_DIR }}/f/crash
+            ${{ env.ZIG_LOCAL_CACHE_DIR }}/f/in*
             ediabasd/fuzz.log
+            ediabasd/fuzz-progress.txt
           if-no-files-found: ignore

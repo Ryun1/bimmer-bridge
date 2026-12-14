@@ -64,7 +64,7 @@ export function isNoAnswerError(err: AgentErrorInfo | null | undefined): boolean
 export function silentText(ecu: string, err: AgentErrorInfo | null | undefined, silent: readonly SilentEcu[]): string | null {
   const entry = silent.find((s) => s.ecu.toUpperCase() === ecu.toUpperCase());
   if (!entry || !isNoAnswerError(err)) return null;
-  return `not answering, as expected: ${cleanText(entry.reason, 200)} (expectedSilent in config.local.json)`;
+  return `not answering, as expected: ${cleanText(entry.reason, 200)} (expectedSilent in the settings file)`;
 }
 
 // ---------------------------------------------------------------------------
@@ -754,7 +754,7 @@ const CABLE_NOTE =
   "Battery: STAT_UBATT and the cable's KL30 read the same with and without the car (STAT_UBATT=1, KL30 E02E0000), so they show only that the cable is powered. Only a module reading (a voltage source) shows the car's supply voltage.";
 
 /** `r` answers `vehicleBatch(sources)`, one item per item sent. */
-export function formatVehicle(r: Pick<JobsResponse, "items">, sources: { ecu: string; job: string }[], silent: readonly SilentEcu[] = [], warnBelowVolts?: number): string {
+export function formatVehicle(r: Pick<JobsResponse, "items">, sources: { ecu: string; job: string }[], silent: readonly SilentEcu[] = [], warnBelowVolts?: number, settingsName = "config.local.json"): string {
   const it = r.items;
   const n = sources.length;
   const warning = lowVoltageWarning(it.flatMap((x) => (x.ok && x.result ? [x.result] : [])), warnBelowVolts);
@@ -762,7 +762,7 @@ export function formatVehicle(r: Pick<JobsResponse, "items">, sources: { ecu: st
   out.push(`Ignition (UTILITY STATUS_ZUENDUNG): ${readingText(it[0]!)}`);
   out.push(`Cable supply (UTILITY STATUS_UBATT; from the cable, not a battery reading): ${readingText(it[1]!)}`);
   sources.forEach((s, i) => out.push(`Voltage (${cleanName(s.ecu)} ${cleanName(s.job)}): ${readingText(it[2 + i]!, s.ecu, silent)}`));
-  if (n === 0) out.push("Voltage sources: none configured (voltageSources in config.local.json on the Mac).");
+  if (n === 0) out.push(`Voltage sources: none configured (voltageSources in ${settingsName} on the Mac).`);
   out.push(`Cable KL30 (TMODE LESE_SPANNUNG_KL30; from the cable, not a battery reading): ${readingText(it[2 + n]!)}`);
   out.push(`Cable KL15 (TMODE LESE_SPANNUNG_KL15): ${readingText(it[3 + n]!)}`);
   out.push(IGNITION_NOTE);

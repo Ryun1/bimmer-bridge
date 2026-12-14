@@ -340,7 +340,7 @@ Never fill in a result that was not returned; say what could not be read and why
 - **Mileage:** `no stamp (raw 524280 = all ones)` means the module stored no mileage for that
   event; never report it as a distance. `(above the dash's current … mi: not on the dash scale)`
   means the stamp cannot be on the dash's scale; a stamp at or below the dash is not proved
-  either way. `dash scale (config.local.json)` is the owner's declaration.
+  either way. `dash scale (the settings file)` is the owner's declaration.
 - **KGM block 3:** `buffer wrapped since the earlier read …` and `every row is new: the buffer
   wrapped …` are inferences from which rows are gone: say "rows were lost", never how many
   wake-ups there were. Rows cannot be dated: `+N h of cluster time` is the cluster's counter, not

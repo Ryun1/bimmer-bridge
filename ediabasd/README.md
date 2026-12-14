@@ -147,8 +147,13 @@ finding. These were short runs only; the release's longer run is task 13's.
 (`workflow_dispatch`), with run counts (1M, 1M, 150K) sized for about 5 minutes each on the dev
 Mac, inside a 30-minute window. It is not required for a pull request. It fails on a finding
 (and uploads the input), on a run that ends without the report, and on a run that reaches 30
-minutes, which is how an input that hangs shows. A finding is fixed in the code that has it: a
-bound or a check, with a regression test beside it named for the input, and listed below under
+minutes, which is how an input that hangs shows. While it runs, `dev/fuzz-progress.sh` prints
+the fuzzer's run counter every 60 seconds, and on a timeout it says whether the counter froze
+(an input that hangs) or was still moving (too slow for the count); a failed run uploads
+`fuzz.log`, the samples (`fuzz-progress.txt`), `f/crash` if there is one and `f/in*`, each fuzz
+process's input file, which after a timeout holds the input that was running. A finding is
+fixed in the code that has it: a bound or a check, with a regression test beside it named for
+the input, and listed below under
 "How it differs from the .NET engine" with the next D number when EdiabasLib lacks it.
 
 ## Commands

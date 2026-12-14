@@ -46,6 +46,8 @@ interface Setup {
   vehicleOrderFile?: string;
   /** config.local.json vehicleOrder.ecu: the module the vehicle order is read from (C_FA_LESEN). */
   vehicleOrderEcu?: string;
+  /** How messages name the settings file (Config.settingsName); default as loadConfig gives it. */
+  settingsName?: string;
 }
 
 const NVE_VOLTAGE = [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }];
@@ -55,7 +57,7 @@ async function connect(s: Setup = {}) {
   // The native backend on the stub engine.
   const env = { EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks, vehicleOrder: s.vehicleOrderFile || s.vehicleOrderEcu ? { ...(s.vehicleOrderFile ? { file: s.vehicleOrderFile } : {}), ...(s.vehicleOrderEcu ? { ecu: s.vehicleOrderEcu } : {}) } : loaded.vehicleOrder };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks, vehicleOrder: s.vehicleOrderFile || s.vehicleOrderEcu ? { ...(s.vehicleOrderFile ? { file: s.vehicleOrderFile } : {}), ...(s.vehicleOrderEcu ? { ecu: s.vehicleOrderEcu } : {}) } : loaded.vehicleOrder, settingsName: s.settingsName ?? loaded.settingsName };
   const logs: string[] = [];
   const server = createAppServer(config, {
     log: (m) => logs.push(m),
@@ -558,6 +560,17 @@ describe("ediabas_vehicle_status", () => {
     expect(r.text).toMatch(/^\[job_not_allowed\] config\.local\.json voltageSources\[0\] \(NVE_65 STEUERN_X\) is refused by the job policy \(rule deny\.substring:STEUER\)\. Nothing was sent\./);
     expect(r.text).toMatch(/fix voltageSources in config\.local\.json on the Mac/);
     expect(agent.requests.filter((q) => q.path.startsWith("/ediabas/"))).toEqual([]);
+  });
+
+  it("an installed bridge's voltage-source refusal and start-up line name its settings file", async () => {
+    const bridge = "/c/bimmer-bridge/bridge.json";
+    const { call, logs } = await connect({ voltageSources: [{ ecu: "NVE_65", job: "STEUERN_X" }], settingsName: bridge });
+    expect(logs).toContain(
+      `config error: ${bridge} voltageSources[0] (NVE_65 STEUERN_X) is refused by the job policy (rule deny.substring:STEUER). ediabas_vehicle_status refuses until it is fixed.`,
+    );
+    const r = await call("ediabas_vehicle_status");
+    expect(r.text).toContain(`Tell the user to fix voltageSources in ${bridge} on the Mac`);
+    expect(r.text).not.toContain("config.local.json");
   });
 
   it("a whole-request failure is the tool's error", async () => {
@@ -1731,7 +1744,7 @@ describe("expectedSilent modules", () => {
     expect(r.isError).toBe(true);
     expect(r.text).not.toContain("as expected");
   });
-  const line = "not answering, as expected: fuse F36 pulled for the drain test (expectedSilent in config.local.json)";
+  const line = "not answering, as expected: fuse F36 pulled for the drain test (expectedSilent in the settings file)";
   const noAnswer = (code: number, text: string) => ({ ok: false, result: null, error: { code: "ediabas_error", message: "x", details: { errorCode: code, errorText: text } } });
   const answer = (ecu: string, item: unknown) => (r: Parameters<Responder>[0]) => {
     const items = (r.body as { items: { ecu: string; job: string }[] }).items;
@@ -1991,6 +2004,17 @@ describe("ediabas_sweep", () => {
     expect(r.text).toMatch(/^\[config_error\] battery\.sweepStopBelowVolts/);
     expect(agent.requests).toHaveLength(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tconfig_error\t/);
+  });
+
+  it("an installed bridge's refusals name its settings file, not config.local.json", async () => {
+    car();
+    const bridge = "/c/bimmer-bridge/bridge.json";
+    const noVolts = await (await connect({ now: () => NOW, env: withDir(), expectedModules: modules, settingsName: bridge })).call("ediabas_sweep");
+    expect(noVolts.text).toMatch(/^\[config_error\] battery\.sweepStopBelowVolts is not set in \/c\/bimmer-bridge\/bridge\.json: /);
+    const noModules = await (await connect({ now: () => NOW, battery, env: withDir(), expectedModules: { always: [], byOption: {} }, settingsName: bridge })).call("ediabas_census");
+    expect(noModules.text).toMatch(/^\[config_error\] expectedModules in \/c\/bimmer-bridge\/bridge\.json lists no module/);
+    expect(`${noVolts.text}${noModules.text}`).not.toContain("config.local.json");
+    expect(agent.requests).toHaveLength(0);
   });
 
   it("refuses with no car session: no job is sent", async () => {

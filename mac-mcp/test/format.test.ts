@@ -95,7 +95,7 @@ describe("formatBridgeHealth", () => {
   it("another engine is a Note under the Engine line, not a WARNING", () => {
     const lines = formatBridgeHealth({ ...base, engine: "ediabasd-net", version: "0.1.0" }, 5, mac, sha, tsha).split("\n");
     const i = lines.findIndex((l) => l.startsWith("Engine: ediabasd-net 0.1.0"));
-    expect(lines[i + 1]).toBe("Note: the engine is ediabasd-net, not the default ediabasd-zig: ediabasdPath in config.local.json (or EDIABASD_PATH) names it.");
+    expect(lines[i + 1]).toBe("Note: the engine is ediabasd-net, not the default ediabasd-zig: EDIABASD_PATH, else ediabasdPath in config.local.json, names it.");
     expect(lines.join("\n")).not.toContain("WARNING: the engine is");
   });
 

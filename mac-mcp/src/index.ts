@@ -28,7 +28,7 @@ async function main(): Promise<void> {
     stderrLog(`settings: no file at ${settings}, so every setting has its default. To change one, create that file as one JSON object (config.local.example.json lists the keys).`);
   }
   if (config.backendError === undefined && config.ediabasdConfig !== undefined && !existsSync(config.ediabasdConfig)) {
-    stderrLog(`engine config: no file at ${config.ediabasdConfig}: the engine cannot start until it exists. Create it with at least "ecuPath", the folder of the SGBD files.`);
+    stderrLog(`engine config: no file at ${config.ediabasdConfig}: the engine cannot start until it exists. Create it with at least "ecuPath", the folder of the SGBD files, and "stateDir", an absolute folder for its latch and audit log (every car tool refuses without it).`);
   }
 
   const server = createAppServer(config, defaultDeps());

@@ -167,6 +167,13 @@ describe("dev/stage-install.sh", () => {
     expect(all.filter((f) => /policy-cases|mac-mcp\/src\/|node_modules\/\.vite\//.test(f))).toEqual([]);
   });
 
+  it("stages none of the caches a test run leaves in node_modules (vitest's .vitest-cache, vite's .vite-temp)", () => {
+    put("mac-mcp/node_modules/.vitest-cache/x", "cache");
+    put("mac-mcp/node_modules/.vite-temp/x", "cache");
+    stageOk(prefix);
+    expect(walk(prefix).filter((f) => /\.vitest-cache|\.vite-temp/.test(f))).toEqual([]);
+  });
+
   it("refuses a stale build: a .js in mac-mcp/dist with no source under mac-mcp/src, by name, and leaves no prefix", () => {
     put("mac-mcp/dist/extra.js", "// the output of a removed source\n");
     const r = stage(prefix);
@@ -424,6 +431,8 @@ describe("dev/stage-install.sh --check-only: what a release must not hold, defin
     ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/rec.jsonl"],
     ["libexec/bimmer-bridge/mac-mcp/node_modules/vitest/index.js"],
     ["ediabasd/.zig-cache/o/x"],
+    ["libexec/bimmer-bridge/mac-mcp/node_modules/.vitest-cache/x"],
+    ["libexec/bimmer-bridge/mac-mcp/node_modules/.vite-temp/x"],
   ])("refuses %s, naming it", (bad) => {
     const r = check(treeWith("bin/ediabasd", bad));
     expect(r.status).toBe(1);
@@ -451,7 +460,7 @@ describe("dev/stage-install.sh --check-list: the same patterns over a listing on
     const r = checkList(["bin/", "bin/ediabasd", "libexec/bimmer-bridge/mac-mcp/node_modules/fast-uri/test/fixtures/", "libexec/bimmer-bridge/mac-mcp/node_modules/fast-uri/test/fixtures/a.json", ""].join("\n"));
     expect(r.status, r.stderr).toBe(0);
   });
-  it.each([["share/golden/x.json"], ["bin/X.dll"], ["share/fixtures/"], ["libexec/bimmer-bridge/mac-mcp/node_modules/@types/node/index.d.ts"]])("refuses %s, naming it", (bad) => {
+  it.each([["share/golden/x.json"], ["bin/X.dll"], ["share/fixtures/"], ["libexec/bimmer-bridge/mac-mcp/node_modules/@types/node/index.d.ts"], ["libexec/bimmer-bridge/mac-mcp/node_modules/.vitest-cache/"]])("refuses %s, naming it", (bad) => {
     const r = checkList(`bin/ediabasd\n${bad}\n`);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(bad);

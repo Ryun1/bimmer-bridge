@@ -307,6 +307,8 @@ export interface ModuleRunDeps extends CarLoopDeps {
   sessionStart: () => string | null;
   store: { save: (s: SweepState) => boolean };
   expectedSilent: readonly { ecu: string; reason: string }[];
+  /** How messages name the settings file (Config.settingsName); default config.local.json. */
+  settingsName?: string | undefined;
 }
 
 /** While a module's read is handled: the loop to send more through, and the stop (set it to stop the run). */
@@ -381,7 +383,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     throw new BridgeError("invalid_arguments", "budgetSeconds must be a number from 10 to 30. Nothing was sent.");
   }
   if (!Number.isFinite(deps.stopBelowVolts)) {
-    throw new BridgeError("config_error", `battery.sweepStopBelowVolts is not set in config.local.json: the ${w.noun} needs it to stop on a low battery. Nothing was sent.`);
+    throw new BridgeError("config_error", `battery.sweepStopBelowVolts is not set in ${deps.settingsName ?? "config.local.json"}: the ${w.noun} needs it to stop on a low battery. Nothing was sent.`);
   }
   if (deps.sessionStartedAt() === null) {
     throw new BridgeError(
@@ -432,7 +434,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     const ecu = p.m.ecu;
     const name = cleanName(ecu);
     if (p.skip !== undefined) {
-      lines.push(`${name}: skipped: ${cleanText(p.skip, 200)} (expectedSilent in config.local.json)`);
+      lines.push(`${name}: skipped: ${cleanText(p.skip, 200)} (expectedSilent in ${deps.settingsName ?? "config.local.json"})`);
       mark(ecu, "skipped");
       continue;
     }

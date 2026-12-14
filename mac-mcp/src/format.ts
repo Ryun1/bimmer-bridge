@@ -51,6 +51,8 @@ export interface MacServerInfo {
   startedAt: Date;
   /** The version in the server files on disk now; null when unreadable. Differs from `version` when Claude was not restarted after an update. */
   diskVersion?: string | null;
+  /** How messages name the settings file (Config.settingsName); default config.local.json. */
+  settingsName?: string | undefined;
 }
 
 /** Each engine field printed before the gate and latch warnings is cut to this, so they always fit. */
@@ -180,7 +182,7 @@ export function formatBridgeHealth(
     `Engine: ${engine} ${field(h.version)}, libkline ${field(h.kline)}`,
     ...(engine === DEFAULT_ENGINE
       ? []
-      : [`Note: the engine is ${engine}, not the default ${DEFAULT_ENGINE}: ediabasdPath in config.local.json (or EDIABASD_PATH) names it.`]),
+      : [`Note: the engine is ${engine}, not the default ${DEFAULT_ENGINE}: EDIABASD_PATH, else ediabasdPath in ${mac.settingsName ?? "config.local.json"}, names it.`]),
     ...(enginePin === null ? [] : [enginePin]),
     `Ecu folder: ${truncate(clean(h.ecuPath), ENGINE_FIELD_MAX)}`,
     cableLine(h.cable),
@@ -230,6 +232,8 @@ export interface SendChecks {
   preflightExceptions: number;
   /** Why this Mac's telegram rule did not load; null when it loaded. */
   telegramRuleError: string | null;
+  /** How messages name the settings file (Config.settingsName); default config.local.json. */
+  settingsName?: string | undefined;
 }
 
 /**
@@ -252,7 +256,7 @@ function sendCheckLines(h: NativeHealth, c: SendChecks): string[] {
   } else if (c.telegramRuleError === null) out.push("Second check: on (engine sent log v1).");
   const mode = c.preflightMode === "warn" ? "warn (a job it says would latch is still sent, with a warning first)" : "enforce";
   const n = c.preflightExceptions;
-  out.push(`Pre-flight: ${mode}; ${n === 0 ? "no exceptions." : `${n} exception${n === 1 ? "" : "s"} (preflightExceptions in config.local.json).`}`);
+  out.push(`Pre-flight: ${mode}; ${n === 0 ? "no exceptions." : `${n} exception${n === 1 ? "" : "s"} (preflightExceptions in ${c.settingsName ?? "config.local.json"}).`}`);
   return out;
 }
 

@@ -266,14 +266,15 @@ function sessionStartText(ms: number): string {
 /** How a refusal that sent nothing ends; after the vehicle order read it is replaced (withOrderLines). */
 const NOTHING_SENT = "Nothing was sent.";
 
-const EMPTY_EXPECTED =
-  'expectedModules in config.local.json lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.';
+/** `settings` names the settings file in use (Config.settingsName). */
+const emptyExpected = (settings: string) =>
+  `expectedModules in ${settings} lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.`;
 
-/** Every ediabas_* tool's refusal on a replay build whose reads would go to the owner's store. */
-const REPLAY_OWNER_STORE =
+/** Every ediabas_* tool's refusal on a replay build whose reads would go to the owner's store; `settings` names the settings file. */
+const replayOwnerStore = (settings: string) =>
   "The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
   "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
-  "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.";
+  `A capturesDir in ${settings} must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.`;
 
 /** A car tool's refusal on native when the engine's state folder is not from its config (`stateDir`). */
 function stateFromEnvironment(stateDir: string, configPath: string | undefined): string {
@@ -308,6 +309,8 @@ export interface EngineChecks {
   macLatch: MacLatch;
   unlatchCommand: string;
   engineConfigPath: string | undefined;
+  /** How messages name the settings file (Config.settingsName); default config.local.json. */
+  settingsName?: string | undefined;
   /** The Mac's telegram rule, loaded once on first use. */
   telegramRule: () => TelegramRule;
 }
@@ -329,7 +332,7 @@ export function checkEngineHealth(h: NativeHealth, c: EngineChecks, sendsJobs: b
   if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
   // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
   const replay = h.cable.state === "replay";
-  if (replay && c.ownerStore) throw configError(REPLAY_OWNER_STORE);
+  if (replay && c.ownerStore) throw configError(replayOwnerStore(c.settingsName ?? "config.local.json"));
   // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
   // always answers as latched), then where the state folder comes from, then that the latch can
   // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
@@ -488,6 +491,8 @@ export function buildServer(parts: ServerParts): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: NATIVE_INSTRUCTIONS });
   const { policy, ediabas, nativeHealth } = parts;
   const voltageSources = parts.voltageSources ?? [];
+  // How messages name the settings file: the one in use (an install's bridge.json), else the checkout's.
+  const settingsFile = parts.settingsName ?? "config.local.json";
   const expectedSilent = parts.expectedSilent ?? [];
   const odometerOffsets = parts.odometerOffsets ?? {};
   const warnBelowVolts = parts.battery?.warnBelowVolts;
@@ -604,6 +609,7 @@ export function buildServer(parts: ServerParts): McpServer {
     macLatch,
     unlatchCommand: parts.unlatchCommand ?? "ediabasd unlatch",
     engineConfigPath: parts.engineConfigPath,
+    settingsName: settingsFile,
     telegramRule: () => (telegramRule ??= TelegramRule.load()),
   };
 
@@ -704,10 +710,11 @@ export function buildServer(parts: ServerParts): McpServer {
         const h = await nativeHealth();
         // A reviewedJobs change is announced here, and at the next call of any other tool.
         ctx.notice = watch.observe(h.approvals, new Date((parts.now ?? Date.now)()));
-        return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)() }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, parts.pinNotes, memoryLatchWarning(macLatch), parts.enginePinLine?.() ?? null, {
+        return formatBridgeHealth(h, policy.version, { ...mac, diskVersion: (parts.diskVersion ?? readDiskVersion)(), settingsName: settingsFile }, policy.sha256, parts.telegramsSha256 ?? null, parts.unlatchCommand, policy.revision, parts.pinNotes, memoryLatchWarning(macLatch), parts.enginePinLine?.() ?? null, {
           preflightMode: preflightCfg.mode,
           preflightExceptions: preflightCfg.exceptions.length,
           telegramRuleError: engineChecks.telegramRule().loadError,
+          settingsName: settingsFile,
         });
       }),
   );
@@ -1008,7 +1015,7 @@ export function buildServer(parts: ServerParts): McpServer {
             path = saveReport(dir, new Date(start), text);
           } catch (e) {
             throw configError(
-              `The report could not be saved in the captures folder ${dir} (capturesDir in config.local.json): ${cleanText((e as Error).message, 300)}. ` +
+              `The report could not be saved in the captures folder ${dir} (capturesDir in ${settingsFile}): ${cleanText((e as Error).message, 300)}. ` +
                 "Fix capturesDir or the folder's permissions on the Mac, or ask again without save.",
             );
           }
@@ -1034,11 +1041,11 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_vehicle_status",
         async (ctx) => {
           policy.require();
-          const bad = voltageSourceErrors(voltageSources, policy);
+          const bad = voltageSourceErrors(voltageSources, policy, settingsFile);
           if (bad.length) {
             const e = new BridgeError(
               "job_not_allowed",
-              `${bad.join(" ")} Nothing was sent. Tell the user to fix voltageSources in config.local.json on the Mac and restart the MCP server (restart Claude).`,
+              `${bad.join(" ")} Nothing was sent. Tell the user to fix voltageSources in ${settingsFile} on the Mac and restart the MCP server (restart Claude).`,
             );
             e.rule = voltageSources.map((s) => policy.evaluate(s)).find((v) => !v.allowed)?.rule;
             throw e;
@@ -1049,7 +1056,7 @@ export function buildServer(parts: ServerParts): McpServer {
           // The sources in a request of their own, so a gate refusal cannot take the fixed readings with it.
           const r = await runVehicleSplit(deps, voltageSources);
           for (const it of r.items) if (!it.ok) noteFinal(ctx, it.error?.code);
-          return withWarnings(r.warnings, formatVehicle(r, voltageSources, expectedSilent, warnBelowVolts));
+          return withWarnings(r.warnings, formatVehicle(r, voltageSources, expectedSilent, warnBelowVolts, settingsFile));
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
         extra.signal,
@@ -1279,10 +1286,10 @@ export function buildServer(parts: ServerParts): McpServer {
     const dataDir = parts.dataDir;
     const stopBelowVolts = parts.battery?.sweepStopBelowVolts;
     if (stopBelowVolts === undefined) {
-      throw configError(`battery.sweepStopBelowVolts is not set in config.local.json: the ${w.noun} needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.`);
+      throw configError(`battery.sweepStopBelowVolts is not set in ${settingsFile}: the ${w.noun} needs it to stop on a low battery. Set it on the Mac and restart the MCP server (restart Claude). Nothing was sent.`);
     }
     const cfg = parts.expectedModules;
-    if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(EMPTY_EXPECTED);
+    if (!cfg || (cfg.always.length === 0 && Object.keys(cfg.byOption).length === 0)) throw configError(emptyExpected(settingsFile));
     const store = new SweepStore(join(dataDir, `${w.noun}.json`), parts.log);
     const now = (parts.now ?? Date.now)();
     const stored = store.load();
@@ -1380,9 +1387,9 @@ export function buildServer(parts: ServerParts): McpServer {
     else if (isResumable(stored, now, restart)) list = null;
     else {
       list = expectedList(null, cfg);
-      notes.push(orderLine(fa, 0));
+      notes.push(orderLine(fa, 0, settingsFile));
     }
-    if (list !== null && list.length === 0) throw configError(EMPTY_EXPECTED);
+    if (list !== null && list.length === 0) throw configError(emptyExpected(settingsFile));
 
     const d = decide(stored, list, now, restart, "order" in fa ? fa.source : null);
     if (d.kind === "differs") {
@@ -1393,7 +1400,7 @@ export function buildServer(parts: ServerParts): McpServer {
     if (d.kind === "final") throw finalRefusal(w, d.state);
     if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`).replace("since the sweep started", `since the ${w.noun} started`));
     // A fresh start names the order's source (a copied fa.trc can be stale); a missing order was named above.
-    if (d.kind === "new" && "order" in fa) notes.push(orderLine(fa, fa.order.options.filter((o) => cfg.byOption[o]).length));
+    if (d.kind === "new" && "order" in fa) notes.push(orderLine(fa, fa.order.options.filter((o) => cfg.byOption[o]).length, settingsFile));
     return { fa, notes, state: d.state };
   };
 
@@ -1437,6 +1444,7 @@ export function buildServer(parts: ServerParts): McpServer {
 
   /** The car loop's dependencies for a sweep or census call: every job through the policy, the pre-flight and the session. */
   const runDeps = (store: SweepStore, stopBelowVolts: number, signal: AbortSignal | undefined): SweepDeps => ({
+    settingsName: settingsFile,
     runJob: async (req) => {
       const r = await ediabas.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
       onOk(req.ecu);
@@ -1521,7 +1529,7 @@ export function buildServer(parts: ServerParts): McpServer {
             noteFinal(ctx, res.finalCode);
             const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
-              out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent }));
+              out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent, settingsName: settingsFile }));
             }
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
@@ -1617,7 +1625,7 @@ export function buildServer(parts: ServerParts): McpServer {
       title: "Chosen values across stored car sessions",
       description:
         "One row per stored read (sessions under 6 h apart merged, as ediabas_changes does), oldest first, with hand-kept rows from trend-seed.json in the data folder marked hand: " +
-        "dash miles, SOC, sleep cycles, IBS voltage, KGM wake-up rows new, and the codes in config.local.json trend.codes. A value not read prints –. " +
+        `dash miles, SOC, sleep cycles, IBS voltage, KGM wake-up rows new, and the codes in trend.codes in ${settingsFile}. A value not read prints –. ` +
         "Reads the Mac's own files: no cable, no car and nothing sent. `last` (1-30, default 10) is how many stored reads; " +
         "with `save: true` the table is also written to the captures folder as bridge-trend-YYYY-MM-DD-HHmm.md (never overwriting). Read-only.",
       inputSchema: {
@@ -1654,7 +1662,7 @@ export function buildServer(parts: ServerParts): McpServer {
             path = saveTrend(dir, new Date((parts.now ?? Date.now)()), text);
           } catch (e) {
             throw configError(
-              `The trend could not be saved in the captures folder ${dir} (capturesDir in config.local.json): ${cleanText((e as Error).message, 300)}. ` +
+              `The trend could not be saved in the captures folder ${dir} (capturesDir in ${settingsFile}): ${cleanText((e as Error).message, 300)}. ` +
                 "Fix capturesDir or the folder's permissions on the Mac, or ask again without save.",
             );
           }
@@ -1672,7 +1680,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "Compares the modules the car should have (config expectedModules: always, plus byOption for the option codes in NCS Expert's fa.trc) with the modules that answered: " +
         "expected and answering, expected but silent, expected but not read, answering but not expected, and option codes with no entry. " +
         "By default it checks the sweep (all its car sessions) while it is not finished or its newest session is the newest stored, else the newest car session; `session` picks one (its start as ediabas_changes lists it). The first line says what was checked. " +
-        "On the native backend the vehicle order is the one last read from the car (C_FA_LESEN on the module vehicleOrder.ecu names, by ediabas_job or at the start of a fresh sweep or census), else the copied fa.trc that vehicleOrder.file in config.local.json names; without either only \"always\" modules are expected. Reads the stored order, that file and the Mac's own session files: no car and nothing sent. Read-only.",
+        `The vehicle order is the one last read from the car (C_FA_LESEN on the module vehicleOrder.ecu names, by ediabas_job or at the start of a fresh sweep or census), else the copied fa.trc that vehicleOrder.file in ${settingsFile} names; without either only "always" modules are expected. Reads the stored order, that file and the Mac's own session files: no car and nothing sent. Read-only.`,
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the sweep while it is not finished or still the newest read, else the newest session)."),
       },
@@ -1710,7 +1718,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const fa = await readVehicleOrder({ store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
           const copiedOrder = await copiedOrderBeside(fa, { file: parts.vehicleOrderFile });
-          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks, copiedOrder })}`;
+          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks, copiedOrder, settingsName: settingsFile })}`;
         },
         { job: "(module check)" },
       ),
@@ -1745,7 +1753,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
   const log = deps.log;
   const policy = deps.policy ?? PolicyGuard.load();
   if (policy.error) log(`warning: job policy not loaded (${policy.error}); every ediabas_* tool will refuse with policy_unavailable.`);
-  for (const e of voltageSourceErrors(config.voltageSources, policy)) log(`config error: ${e} ediabas_vehicle_status refuses until it is fixed.`);
+  for (const e of voltageSourceErrors(config.voltageSources, policy, config.settingsName)) log(`config error: ${e} ediabas_vehicle_status refuses until it is fixed.`);
   const audit = new AuditLog(config.auditLogPath, { warn: log });
   const telegramsSha256 = deps.telegramsSha256 !== undefined ? deps.telegramsSha256 : fileSha256();
   const common = {
@@ -1793,6 +1801,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     macLatch,
     unlatchCommand,
     engineConfigPath: config.ediabasdConfig,
+    settingsName: config.settingsName,
     telegramRule: () => telegramRule,
   };
   const enginePin = deps.enginePin ?? ((binary: string) => checkEnginePin(binary));

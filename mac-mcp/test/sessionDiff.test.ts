@@ -179,7 +179,7 @@ describe("diffSessions", () => {
     const pm1 = (km: number, at: string) => read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ STAT_KM_STAND_AKTUELL_WERT: km, STAT_KM_STAND_AKTUELL_EINH: "km" }], at);
     const text = diffSessions(snap(CUR, [pm1(204_706, at(CUR, 5))]), snap(PREV, [pm1(204_618, at(PREV, 5))]), { N62_TUE: { km: 7718 } });
     expect(text).toContain(
-      `  DME, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): dash 122,347 mi (196,900 km); module 127,143 mi (offset 7,718 km from config.local.json) → dash 122,402 mi (196,988 km); module 127,198 mi (offset 7,718 km from config.local.json); driven 54 mi (88 km)`,
+      `  DME, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): dash 122,347 mi (196,900 km); module 127,143 mi (offset 7,718 km from the settings file) → dash 122,402 mi (196,988 km); module 127,198 mi (offset 7,718 km from the settings file); driven 54 mi (88 km)`,
     );
   });
 

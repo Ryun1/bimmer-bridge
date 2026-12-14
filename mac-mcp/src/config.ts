@@ -507,12 +507,12 @@ function readVoltageSources(path: string, value: unknown, warnings: string[]): V
  * ediabas_vehicle_status refuses while any is left. Empty when the policy did not load (that is
  * reported on its own, and every ediabas_* tool refuses then).
  */
-export function voltageSourceErrors(sources: VoltageSource[], policy: PolicyGuard): string[] {
+export function voltageSourceErrors(sources: VoltageSource[], policy: PolicyGuard, settingsName = "config.local.json"): string[] {
   if (policy.error) return [];
   const out: string[] = [];
   sources.forEach((s, i) => {
     const v = policy.evaluate(s);
-    if (!v.allowed) out.push(`config.local.json voltageSources[${i}] (${cleanText(s.ecu, 80)} ${cleanText(s.job, 80)}) is refused by the job policy (rule ${v.rule}).`);
+    if (!v.allowed) out.push(`${settingsName} voltageSources[${i}] (${cleanText(s.ecu, 80)} ${cleanText(s.job, 80)}) is refused by the job policy (rule ${v.rule}).`);
   });
   return out;
 }
