@@ -1328,6 +1328,24 @@ the plans are not rewritten.
 - **"Trip F" now names one trip**: plan 12's, on the Mac
   ([trip-f](../plans/2026-12-11-trip-f.md)). Its open point 1 is closed.
 
+## Decisions of 2026-12-14
+
+Ryan's, on plan 11's open decisions, each as recommended to him
+([m4-results.md](../../native/m4-results.md), section 15):
+
+- **The first release with one backend is 0.16.0**, released on the desk evidence: no car session
+  on its build first. The last car session is trip F, on 0.15.0's engine.
+- **The .NET reference is kept** until DS2 (plan 10) is done.
+- **The tap is this repository**, `Formula/`, tapped by its URL.
+- **The public history is left as it is**; `mac-mcp/test/data/fa.trc` stays.
+- **Linux stays in the release** (decision 9 of plan 11): two tarballs and an install section,
+  each saying no cable has been run on Linux. CI's "Release build" builds the aarch64 tarball on
+  every change, so a tag is not its first run.
+- **A release is built only from a tag on a commit of `main`** (`dev/check-release-tag.sh`).
+- The skill evals stay documents; an installed bridge's engine stays unpinned; the `kline` tool
+  stays in an install; `gate/` is GPL-3.0-only; the agent in the VM is updated when the watch side
+  is next wanted.
+
 ## Amendments from plan 6 (2026-12-11)
 
 From the [trip E plan](../plans/2026-12-05-trip-e.md) as built and run; the results are
