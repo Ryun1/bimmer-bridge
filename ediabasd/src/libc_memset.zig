@@ -51,6 +51,9 @@ test "the executable's memset is this file's on macOS" {
 }
 
 test "memset sets every byte, any value, any length, any alignment" {
+    // macOS only, as the exports are: glibc has no `memset_pattern16`, so a test binary that
+    // reached `memset` on Linux would not link.
+    if (builtin.os.tag != .macos) return;
     var buf: [300]u8 = undefined;
     for ([_]c_int{ 0, 0xAA, 0x1FF, -1 }) |c| {
         const want: u8 = @truncate(@as(c_uint, @bitCast(c)));
