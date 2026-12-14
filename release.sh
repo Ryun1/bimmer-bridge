@@ -4,7 +4,8 @@
 # (dev/check-skips.sh, dev/skips.json), builds the engines in ReleaseSafe, the MCP server and the
 # skill files, lays them out under release/stage (dev/stage-install.sh) and checks the staged
 # engine's health, then writes the source archive release/bimmer-bridge-VERSION.tar.gz and its
-# SHA-256 (what the Homebrew formula needs). Stops at the first failure. It writes nothing outside
+# SHA-256 (dev/make-source-archive.sh, the script .github/workflows/release.yml makes the release's
+# own archive with, from a pushed tag). Stops at the first failure. It writes nothing outside
 # release/ and the build folders, and never pushes, tags, uploads or deploys anything.
 #
 #   ./release.sh                 everything
@@ -35,7 +36,7 @@ for arg in "$@"; do
     --no-reference) NO_REFERENCE=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "release.sh: unknown argument $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -200,8 +201,10 @@ if [ "$NO_REFERENCE" -eq 0 ]; then
 fi
 
 step "MCP server and dev tools: typecheck and tests"
-# npm ci first, so the packages tested are the ones built and staged (package-lock.json's).
-run_line "(cd mac-mcp && npm ci)"
+# npm ci first, so the packages tested are the ones built and staged (package-lock.json's). No
+# package's install script runs: the one package that has one is fsevents, a dev package that
+# ships its binary.
+run_line "(cd mac-mcp && npm ci --ignore-scripts)"
 run npm --prefix mac-mcp run typecheck
 # With a scratch HOME under release/, as on a CI runner: one test reads the SGBDs in ~/ediabas-ecu
 # when they are there, and a release run reads none of the owner's files (it is the suite's one
@@ -275,14 +278,13 @@ if [ "$NO_BUILD" -eq 0 ]; then
   step "The staged MCP server (its tools, and bridge_health on a config that names no device)"
   run node dev/check-staged-server.mjs "$STAGE"
 
+  # git archive of HEAD under bimmer-bridge-VERSION/; .gitattributes marks export-ignore what a
+  # release does not hold, and the script lists the archive and refuses it if it holds any of that
+  # (the same script makes the release's archive in .github/workflows/release.yml).
   step "The source archive ($ARCHIVE)"
-  run git archive --format=tar.gz "--prefix=bimmer-bridge-$VERSION/" -o "$ARCHIVE" HEAD
+  run dev/make-source-archive.sh --out release --name "$(basename "$ARCHIVE" .tar.gz)"
   if [ "$DRY_RUN" -eq 0 ]; then
-    # .gitattributes marks export-ignore what a release does not hold; this is the proof.
     LISTING="$(tar -tzf "$ARCHIVE")" || die "$ARCHIVE does not list"
-    BAD="$(printf '%s\n' "$LISTING" | sed "s|^bimmer-bridge-$VERSION/||" \
-      | grep -Ei '\.(cs|csproj|sln|ps1|dll|exe|prg|grp)$|^vm-|(^|/)(serve\.py|test_serve\.py|global\.json|Directory\.Build\.props)$|^third_party/[^/]+/.' || true)"
-    [ -z "$BAD" ] || die "$ARCHIVE holds what a release must not (the watch side, .NET sources or build files, a BMW file or the submodule's files): $(printf '%s\n' "$BAD" | head -n 5 | paste -sd ' ' -)"
     ARCHIVE_SHA="$(sha256 "$ARCHIVE")"
     printf '%s\n' "$ARCHIVE_SHA" > "$ARCHIVE.sha256"
     IN_ARCHIVE="$(printf '%s\n' "$LISTING" | grep -vc '/$' || true)"

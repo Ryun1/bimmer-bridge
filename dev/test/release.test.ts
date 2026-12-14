@@ -90,7 +90,7 @@ describe("release.sh --dry-run", () => {
       "dev/check-skips.sh ediabasd",
       "dotnet test engine/Core.Tests",
       "dev/check-skips.sh census",
-      "(cd mac-mcp && npm ci)",
+      "(cd mac-mcp && npm ci --ignore-scripts)",
       'HOME="$PWD/release/home" npm --prefix mac-mcp test',
       "npm --prefix mac-mcp run test:dev",
       "dev/check-no-bmw-files.sh",
@@ -102,7 +102,7 @@ describe("release.sh --dry-run", () => {
       "dev/stage-install.sh --prefix release/stage",
       "release/stage/bin/ediabasd health",
       "node dev/check-staged-server.mjs release/stage",
-      "git archive --format=tar.gz --prefix=bimmer-bridge-1.2.3/ -o release/bimmer-bridge-1.2.3.tar.gz HEAD",
+      "dev/make-source-archive.sh --out release --name bimmer-bridge-1.2.3",
       "Nothing was pushed, tagged or deployed",
     ])
       expect(r.out, step).toContain(step);
@@ -115,14 +115,14 @@ describe("release.sh --dry-run", () => {
     expect(r.out).not.toContain("dotnet test");
     expect(r.out).toContain("NOT a release");
     // A run that is not a release writes no file named like one.
-    expect(r.out).toContain("-o release/bimmer-bridge-1.2.3-not-a-release.tar.gz HEAD");
+    expect(r.out).toContain("dev/make-source-archive.sh --out release --name bimmer-bridge-1.2.3-not-a-release");
   });
 
   it("--allow-dirty on a dirty tree names its archive as not a release too", () => {
     repo.put("VERSION", "1.2.3 \n");
     const r = release(["--dry-run", "--allow-dirty"]);
     expect(r.status, r.out).toBe(0);
-    expect(r.out).toContain("-o release/bimmer-bridge-1.2.3-not-a-release.tar.gz HEAD");
+    expect(r.out).toContain("dev/make-source-archive.sh --out release --name bimmer-bridge-1.2.3-not-a-release");
   });
 
   it("with VERSION changed, exits 1 and names each file that differs", () => {

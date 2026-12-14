@@ -50,7 +50,7 @@ jobs:
         run: dev/check-no-bmw-files.sh
       - name: Nothing private in the tree (BMW files, VINs, owner paths, car recordings, local config)
         run: dev/check-public-tree.sh
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
           cache-key: mcp
@@ -81,7 +81,7 @@ jobs:
 
   zig-linux:
     # The Zig suites on Linux x86_64, through dev/linux-suite.sh as at the desk (there aarch64), so
-    # the Zig version and its SHA-256 are pinned in that script alone. It runs them in a Debian
+    # the Zig version and its SHA-256 are dev/zig-pin.json's, as for the release. It runs them in a Debian
     # container on a case-sensitive folder, where the ediabasd tests that skip on macOS run, as
     # uid 1000 (root would read the latch test's mode-0 file), and fails if an ediabasd test is
     # skipped. Each suite's result line (its Build Summary) is then held to its Linux pin.
@@ -169,7 +169,7 @@ jobs:
         with:
           # upstream's test SGBDs, which -Drequire_test_ecu=true and the engine tests read
           submodules: true
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
           cache-key: ${{ matrix.key }}
@@ -241,15 +241,20 @@ jobs:
           done
 
   release:
-    # A build with nothing but the source archive: `git archive` of the commit, no submodule (the
-    # ediabasd tests that read upstream's test SGBDs skip, as -Drequire_test_ecu is not set), no
-    # .NET (a dotnet stub first on PATH fails any call), no owner file. Each install runs its tests
-    # first, and their counts are pinned (kline-archive, ediabasd-archive: the Zig test steps are
-    # run again on every build, a warm cache included, so the summary always has its count).
-    # The archive's own dev/stage-install.sh then lays the build out in a temp prefix (the installed
-    # layout of the tarball and the formula), the staged tree is held to what a release must not
-    # hold, the staged engine answers `health` as ediabasd-zig, and the staged MCP server, started
-    # through a relative link, lists its tools and answers bridge_health (dev/check-staged-server.mjs).
+    # A build with nothing but the source archive, and the release's tarball made from it, by the
+    # same scripts .github/workflows/release.yml runs on a tag. dev/make-source-archive.sh writes
+    # `git archive` of the commit (no submodule: the ediabasd tests that read upstream's test SGBDs
+    # skip, as -Drequire_test_ecu is not set) and checks what it holds; dev/make-tarball.sh unpacks
+    # it with no .NET (a dotnet stub first on PATH fails any call) and no owner file, builds the
+    # engines in ReleaseSafe (each install runs its tests first, their skipped counts held to the
+    # kline-archive and ediabasd-archive pins: the Zig test steps run again on every build, a warm
+    # cache included, so the summary always has its count), the MCP server and the skill files,
+    # stages them with the archive's dev/stage-install.sh, packs the tarball, holds its listing to
+    # what a release must not hold, unpacks it elsewhere and checks that tree: every path of the
+    # layout, the engine's `health` as ediabasd-zig, and the MCP server started through a relative
+    # link (dev/check-staged-server.mjs). dev/write-sha256sums.sh then lists both files. The Linux
+    # leg is the x86_64 tarball a tag releases; the aarch64 one (ubuntu-24.04-arm) runs only on a
+    # tag. The macOS tarball is not released: the Homebrew formula builds from source.
     name: Release build (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -259,35 +264,22 @@ jobs:
         include:
           - os: macOS
             runner: macos-latest
-            pins: macos
           - os: Linux
             runner: ubuntu-latest
-            pins: linux
     steps:
       - uses: actions/checkout@v5
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.16.0
-          cache-key: release
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: mac-mcp/package-lock.json
-      - name: Unpack the source archive
-        run: |
-          set -euo pipefail
-          src="$RUNNER_TEMP/src"
-          mkdir "$src"
-          git archive --format=tar HEAD | tar -x -C "$src"
-          if [ -n "$(ls -A "$src/third_party/ediabaslib" 2>/dev/null)" ]; then
-            echo "the archive holds the submodule's files" >&2
-            exit 1
-          fi
-          echo "SRC=$src" >> "$GITHUB_ENV"
+      # As .github/workflows/release.yml gets it: from ziglang.org, its SHA-256 checked against
+      # dev/zig-pin.json before it is unpacked.
+      - name: Zig, pinned (dev/zig-pin.json), its SHA-256 checked
+        run: dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       # The runners have .NET installed, in folders (/usr/bin on Linux) that hold the rest of the
       # system too, so it is shadowed, not removed: a dotnet first on PATH that says it was called
-      # and fails, for the build step after it. (The health step runs ediabasd with a bare
+      # and fails, for the steps after it. (The health check runs ediabasd with a bare
       # environment, env -i and PATH=/usr/bin:/bin, so it proves the binary needs nothing from
       # the runner's environment; the stub's folder is not on that PATH, and ediabasd runs no
       # dotnet.)
@@ -304,7 +296,17 @@ jobs:
           chmod +x "$stub/dotnet"
           echo "$stub" >> "$GITHUB_PATH"
           echo "NO_DOTNET=$stub/dotnet" >> "$GITHUB_ENV"
-      - name: Build from the archive, with no .NET
+      # The same script lines as release.yml's jobs: the source archive and the skill files, each
+      # with its .sha256, checked as the linux job checks its download.
+      - name: The source archive
+        run: dev/make-source-archive.sh --out "$RUNNER_TEMP/dist"
+      - name: The skill files
+        run: dev/make-skill-files.sh --out "$RUNNER_TEMP/dist"
+      - name: A .sha256 beside each
+        run: dev/write-sha256sums.sh --each "$RUNNER_TEMP/dist"
+      - name: Each checked against its .sha256
+        run: dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/dist"
+      - name: The tarball from the archive, with no .NET, unpacked elsewhere and checked
         env:
           DOTNET_ROOT: ""
         run: |
@@ -313,48 +315,57 @@ jobs:
             echo "dotnet is $(command -v dotnet), not the stub $NO_DOTNET" >&2
             exit 1
           fi
-          (cd "$SRC/kline" && zig build -Doptimize=ReleaseSafe --summary all) 2>&1 | tee "$RUNNER_TEMP/kline.log"
-          dev/check-skips.sh kline-archive ${{ matrix.pins }} < "$RUNNER_TEMP/kline.log"
-          (cd "$SRC/ediabasd" && zig build -Doptimize=ReleaseSafe --summary all) 2>&1 | tee "$RUNNER_TEMP/ediabasd.log"
-          dev/check-skips.sh ediabasd-archive ${{ matrix.pins }} < "$RUNNER_TEMP/ediabasd.log"
-          (cd "$SRC/mac-mcp" && npm ci && npm run build)
-          test -x "$SRC/ediabasd/zig-out/bin/ediabasd"
-          test -f "$SRC/mac-mcp/dist/index.js"
-      # npm prune (in the copy under the prefix) takes the dev packages out offline; the stub
-      # dotnet is still first on PATH.
-      - name: Stage the installed layout from the archive's build
+          dev/make-tarball.sh --source "$RUNNER_TEMP/dist/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" --out "$RUNNER_TEMP/tarball"
+      - name: SHA256SUMS of the tarball
+        run: dev/write-sha256sums.sh "$RUNNER_TEMP/tarball"
+      - name: A .sha256 beside the tarball, checked
         run: |
           set -euo pipefail
-          "$SRC/dev/stage-install.sh" --prefix "$RUNNER_TEMP/stage"
-          (cd "$RUNNER_TEMP/stage" && find . -type f -o -type l) | sed 's|^\./||' | sort > "$RUNNER_TEMP/staged.txt"
-          wc -l < "$RUNNER_TEMP/staged.txt"
-          du -sh "$RUNNER_TEMP/stage"
-          for f in bin/ediabasd bin/kline bin/bimmer-bridge-mcp libexec/bimmer-bridge/VERSION libexec/bimmer-bridge/policy/policy.json \
-            libexec/bimmer-bridge/policy/deny-reasons.json libexec/bimmer-bridge/policy/telegrams.json \
-            libexec/bimmer-bridge/mac-mcp/dist/index.js libexec/bimmer-bridge/mac-mcp/package.json \
-            share/bimmer-bridge/config.local.example.json share/doc/bimmer-bridge/LICENSE share/doc/bimmer-bridge/README.md; do
-            grep -qx "$f" "$RUNNER_TEMP/staged.txt" || { echo "the staged tree has no $f" >&2; exit 1; }
-          done
-          # Ships nothing it must not: the patterns are defined once, in the script (its own stage ran
-          # them already; this holds the tree as CI sees it).
-          "$SRC/dev/stage-install.sh" --check-only "$RUNNER_TEMP/stage"
-      - name: The staged ediabasd's health on a config that names no device
+          dev/write-sha256sums.sh --each "$RUNNER_TEMP/tarball"
+          dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/tarball"
+
+  formula:
+    # Formula/bimmer-bridge.rb, built from source as `brew install` builds it, from this commit's
+    # source archive: dev/formula-for-archive.mjs writes a copy whose url is that archive (file://)
+    # and whose sha256 is its SHA-256, into a scratch tap (the formula on main names a release
+    # asset, which a change cannot have yet). The install runs the Zig suites first, with the
+    # formula's own Zig 0.16.0, in Homebrew's build environment and sandbox, with no submodule and
+    # no .NET in the build folder (the archive holds neither). Then `brew test` (the engine's
+    # health, and the launcher answering MCP's initialize with no node on PATH), the installed tree
+    # held to what a release must not hold, its MCP server checked as a user starts it, and every
+    # path the caveats name.
+    name: Homebrew formula (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - name: The source archive
+        run: dev/make-source-archive.sh --out "$RUNNER_TEMP/dist"
+      - name: A copy of the formula that installs that archive, in a scratch tap
         run: |
           set -euo pipefail
-          h="$RUNNER_TEMP/health"
-          mkdir -p "$h/Ecu" "$h/state" "$h/config"
-          printf '{"ecuPath": "%s/Ecu", "port": "/dev/does-not-exist-ediabasd", "stateDir": "%s/state"}\n' "$h" "$h" > "$h/config.json"
-          env -i PATH=/usr/bin:/bin HOME="$h" XDG_CONFIG_HOME="$h/config" XDG_STATE_HOME="$h/state" \
-            "$RUNNER_TEMP/stage/bin/ediabasd" health --config "$h/config.json" > "$h/health.json"
-          cat "$h/health.json"
-          node -e '
-            const h = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-            const version = require("node:fs").readFileSync(process.argv[2], "utf8").trim();
-            if (h.engine !== "ediabasd-zig") throw new Error(`engine ${h.engine}, not ediabasd-zig`);
-            if (h.version !== version) throw new Error(`version ${h.version}, not ${version}`);
-            if (h.gate?.matches !== true) throw new Error(`gate ${JSON.stringify(h.gate)}`);
-          ' "$h/health.json" "$RUNNER_TEMP/stage/libexec/bimmer-bridge/VERSION"
-      # The staged server as a user starts it: through a relative link from another folder, with real
-      # node and a scratch HOME, over MCP (initialize, tools/list, bridge_health; no ediabas_* tool).
-      - name: The staged MCP server answers bridge_health
-        run: node "$SRC/dev/check-staged-server.mjs" "$RUNNER_TEMP/stage"
+          brew tap-new --no-git bimmer-bridge-ci/local
+          tap="$(brew --repository bimmer-bridge-ci/local)"
+          node dev/formula-for-archive.mjs Formula/bimmer-bridge.rb \
+            "$RUNNER_TEMP/dist/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" "$tap/Formula/bimmer-bridge.rb"
+      - name: brew install --build-from-source
+        run: brew install --build-from-source --verbose bimmer-bridge-ci/local/bimmer-bridge
+      - name: brew test
+        run: brew test --verbose bimmer-bridge-ci/local/bimmer-bridge
+      - name: The installed tree, its MCP server, and the paths the caveats name
+        run: |
+          set -euo pipefail
+          brew info bimmer-bridge-ci/local/bimmer-bridge
+          keg="$(brew --cellar bimmer-bridge-ci/local/bimmer-bridge)/$(tr -d '[:space:]' < VERSION)"
+          dev/stage-install.sh --check-only "$keg"
+          node dev/check-staged-server.mjs "$keg"
+          opt="$(brew --prefix)/opt/bimmer-bridge"
+          test -x "$opt/bin/bimmer-bridge-mcp"
+          test -x "$opt/bin/ediabasd"
+          test -f "$opt/share/bimmer-bridge/config.local.example.json"
+          grep -q "^node='$(brew --prefix)/opt/node/bin/node'$" "$keg/bin/bimmer-bridge-mcp"

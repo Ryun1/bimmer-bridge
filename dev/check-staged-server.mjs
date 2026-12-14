@@ -14,9 +14,11 @@
 // only reads state: no ediabas_* tool is ever called. It requires every tool of EXPECTED_TOOLS,
 // and a health text that names the engine ediabasd-zig at the prefix's VERSION, shows the engine's frame
 // gate and job policy matching this Mac's files, and holds no WARNING line, and a stderr with no
-// line about a file it could not read (deny-reasons.json is reported there only).
+// line of the server's own ("[bimmer-bridge] ...") that warns or names a file it could not read
+// (deny-reasons.json is reported there only; Node's own warnings are not the server's).
 // Exit 0 when all hold (the health text is printed); 1 naming what did not, with the server's
-// stderr; 2 on a usage error. The server is killed on exit and the scratch folder removed.
+// stderr, also on SIGINT or SIGTERM; 2 on a usage error. The server is stopped and the scratch
+// folder removed on every exit, a failure while setting up included.
 // CHECK_STAGED_TIMEOUT_MS sets the time limit (default 120 s).
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -61,29 +63,21 @@ if (!existsSync(launcher) || !existsSync(versionFile)) {
 const version = readFileSync(versionFile, "utf8").trim();
 const limitMs = Number(process.env.CHECK_STAGED_TIMEOUT_MS ?? 120_000);
 
-const scratch = realpathSync(mkdtempSync(join(tmpdir(), "staged-server-")));
-const home = join(scratch, "home");
-const configDir = join(home, ".config", "bimmer-bridge");
-const links = join(scratch, "links", "bin");
-const elsewhere = join(scratch, "elsewhere");
-for (const d of [configDir, links, elsewhere, join(scratch, "Ecu"), join(scratch, "state")]) mkdirSync(d, { recursive: true });
-writeFileSync(
-  join(configDir, "config.json"),
-  `${JSON.stringify({ ecuPath: join(scratch, "Ecu"), port: "/dev/does-not-exist-ediabasd", stateDir: join(scratch, "state") })}\n`,
-);
-const link = join(links, "bimmer-bridge-mcp");
-symlinkSync(relative(links, launcher), link);
-
+let scratch;
 let stderr = "";
 let child;
+let timer;
 let finished = false;
 
 function finish(code, msg) {
   if (finished) return;
   finished = true;
   clearTimeout(timer);
-  if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  rmSync(scratch, { recursive: true, force: true });
+  if (child && child.exitCode === null && child.signalCode === null) {
+    child.stdin?.end();
+    child.kill("SIGKILL");
+  }
+  if (scratch) rmSync(scratch, { recursive: true, force: true });
   if (code !== 0) {
     say(msg);
     say(`the server's stderr:\n${stderr.trimEnd() || "(empty)"}`);
@@ -93,7 +87,29 @@ function finish(code, msg) {
   process.exit(code);
 }
 
-const timer = setTimeout(() => finish(1, `no answer within ${limitMs / 1000} s`), limitMs);
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => finish(1, `stopped by ${signal}`));
+
+let link;
+let elsewhere;
+let home;
+try {
+  scratch = realpathSync(mkdtempSync(join(tmpdir(), "staged-server-")));
+  home = join(scratch, "home");
+  const configDir = join(home, ".config", "bimmer-bridge");
+  const links = join(scratch, "links", "bin");
+  elsewhere = join(scratch, "elsewhere");
+  for (const d of [configDir, links, elsewhere, join(scratch, "Ecu"), join(scratch, "state")]) mkdirSync(d, { recursive: true });
+  writeFileSync(
+    join(configDir, "config.json"),
+    `${JSON.stringify({ ecuPath: join(scratch, "Ecu"), port: "/dev/does-not-exist-ediabasd", stateDir: join(scratch, "state") })}\n`,
+  );
+  link = join(links, "bimmer-bridge-mcp");
+  symlinkSync(relative(links, launcher), link);
+} catch (e) {
+  finish(1, `could not set up the scratch folder: ${e instanceof Error ? e.message : String(e)}`);
+}
+
+timer = setTimeout(() => finish(1, `no answer within ${limitMs / 1000} s`), limitMs);
 
 child = spawn(link, [], {
   cwd: elsewhere,
@@ -155,14 +171,15 @@ try {
   const problems = [];
   if (health?.isError) problems.push("bridge_health answered with an error");
   if (!text.includes("ediabasd-zig")) problems.push("it does not name the engine ediabasd-zig");
-  if (!new RegExp(`ediabasd-zig\\W+${version.replace(/\./g, "\\.")}\\b`).test(text)) problems.push(`it does not name the engine's version ${version}`);
+  if (!new RegExp(`^Engine: ediabasd-zig ${version.replace(/\./g, "\\.")}(,|$)`, "m").test(text)) problems.push(`it does not name the engine's version ${version}`);
   // The engine's frame gate is built from the Mac's telegrams.json, and both load the same policy.json.
   if (!/^Frame gate: rule v\d+, list ([0-9a-f]{12}); Mac list \1\.$/m.test(text)) problems.push("it does not say the engine's frame gate list matches this Mac's telegrams.json");
   if (!/^Job policy: engine version (\d+) \(sha256 ([0-9a-f]{12})\); Mac version \1 \(sha256 \2\)\.$/m.test(text)) problems.push("it does not say the engine's job policy is this Mac's policy.json");
   const warning = text.split("\n").find((l) => l.startsWith("WARNING"));
   if (warning) problems.push(`it warns: ${warning}`);
-  // A policy file the server could not read (deny-reasons.json is reported on stderr only).
-  const unread = stderr.split("\n").find((l) => /could not be read|warning:/i.test(l));
+  // The server's own lines only (stderrLog's prefix): a policy file it could not read
+  // (deny-reasons.json is reported on stderr only) or any warning of its own.
+  const unread = stderr.split("\n").find((l) => /^\[bimmer-bridge\] (warning:|.*could not be read)/i.test(l));
   if (unread) problems.push(`the server's stderr says: ${unread.trim()}`);
   if (problems.length) throw new Error(`bridge_health: ${problems.join("; ")}. Its text:\n${text}`);
 

@@ -340,3 +340,5 @@ Personal settings stay out of the repo: the VM's name or MAC go in the git-ignor
 or SGBD files. Versions up to 0.7.1, released from main, are under MIT, and those releases stay MIT. The
 repo moved to GPL-3.0 because the native engine (`engine/`) links
 [EdiabasLib](https://github.com/uholeschak/ediabaslib), which is GPL-3.0.
+[NOTICE.md](NOTICE.md) says what the Zig engine is ported from, and gives the licences of the Node
+packages an installed bridge carries.

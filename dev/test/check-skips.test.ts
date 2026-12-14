@@ -145,7 +145,8 @@ describe("dev/check-skips.sh", () => {
 });
 
 describe("dev/skips.json", () => {
-  type Pin = { count: number; sites: { at: string; why: string }[] };
+  /** `conditional`: skips that happen only in a setting no pinned run has (not counted). */
+  type Pin = { count: number; sites: { at: string; why: string }[]; conditional?: { at: string; why: string }[]; note?: string };
   const pins = JSON.parse(readFileSync(SKIPS, "utf8")) as Record<string, Record<string, Pin>>;
 
   it("pins every suite on both OSes, and nothing else", () => {
@@ -160,14 +161,14 @@ describe("dev/skips.json", () => {
         expect(Number.isInteger(p.count) && p.count >= 0, `${s} ${os}`).toBe(true);
         if (p.count === 0) expect(p.sites, `${s} ${os}`).toEqual([]);
         else expect(p.sites.length, `${s} ${os}`).toBeGreaterThan(0);
-        for (const site of p.sites) expect(site.why.length, `${s} ${os} ${site.at}`).toBeGreaterThan(0);
+        for (const site of [...p.sites, ...(p.conditional ?? [])]) expect(site.why.length, `${s} ${os} ${site.at}`).toBeGreaterThan(0);
       }
   });
 
   it("names each site by a file and line that still skips", () => {
     for (const s of SUITES)
       for (const os of OSES)
-        for (const site of (pins[s]?.[os] as Pin).sites) {
+        for (const site of [...(pins[s]?.[os] as Pin).sites, ...((pins[s]?.[os] as Pin).conditional ?? [])]) {
           const m = /^(.+):(\d+)$/.exec(site.at);
           expect(m, site.at).not.toBeNull();
           const file = m?.[1] ?? "";

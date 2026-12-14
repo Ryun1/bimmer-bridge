@@ -6,6 +6,9 @@
         { "at": "kline/src/sys/linux.zig:124", "why": "Linux only: its constants against the Linux kernel headers" },
         { "at": "kline/src/sys/linux.zig:183", "why": "Linux only: the termios2 flag bits against the Linux kernel headers" },
         { "at": "kline/src/port.zig:632", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
+      ],
+      "conditional": [
+        { "at": "kline/src/cable_state.zig:113", "why": "only inside a sandbox that forbids chmod on a device: Homebrew's build (the formula runs no skip check); not counted, since every run pinned here makes the chmod" }
       ]
     },
     "linux": {
@@ -48,9 +51,13 @@
         { "at": "kline/src/sys/linux.zig:124", "why": "Linux only: its constants against the Linux kernel headers" },
         { "at": "kline/src/sys/linux.zig:183", "why": "Linux only: the termios2 flag bits against the Linux kernel headers" },
         { "at": "kline/src/port.zig:632", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
+      ],
+      "conditional": [
+        { "at": "kline/src/cable_state.zig:113", "why": "only inside a sandbox that forbids chmod on a device: Homebrew's build (the formula runs no skip check); not counted, since every run pinned here makes the chmod" }
       ]
     },
     "linux": {
+      "note": "measured on x86_64 Linux (CI's Release build); .github/workflows/release.yml also holds the aarch64 tarball's build (ubuntu-24.04-arm) to it, unproven until a tag",
       "count": 4,
       "sites": [
         { "at": "kline/src/sys/darwin.zig:105", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
@@ -78,6 +85,7 @@
       ]
     },
     "linux": {
+      "note": "measured on x86_64 Linux (CI's Release build); .github/workflows/release.yml also holds the aarch64 tarball's build (ubuntu-24.04-arm) to it, unproven until a tag",
       "count": 22,
       "sites": [
         { "at": "ediabasd/src/testing/ecu.zig:20", "why": "the source archive has no submodule, so the 22 core tests that read upstream's test SGBDs skip (the suites run them, with -Drequire_test_ecu=true)" }

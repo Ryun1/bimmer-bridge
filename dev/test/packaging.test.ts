@@ -1,0 +1,630 @@
+// dev/test/packaging.test.ts
+// The release's packaging, as far as a pull request can run it: the scripts .github/workflows/
+// release.yml calls (dev/check-release-tag.sh, dev/make-source-archive.sh, dev/make-tarball.sh's
+// refusals, dev/write-sha256sums.sh), the formula copy CI installs (dev/formula-for-archive.mjs),
+// and what release.yml, Formula/bimmer-bridge.rb and NOTICE.md must say. Scripts that need a git
+// repository run on a copy in one made by tempRepo.ts; everything else writes only under the
+// system temp folder. Nothing here builds, tags, uploads or runs brew or gh.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeTempRepo, type TempRepo } from "./tempRepo.js";
+
+const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const read = (path: string) => readFileSync(join(root, path), "utf8");
+const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+
+let tmp = "";
+beforeEach(() => {
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "packaging-")));
+});
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function run(cmd: string, args: string[], o: { cwd?: string; env?: Record<string, string>; input?: string } = {}) {
+  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 60_000, cwd: o.cwd ?? tmp, env: o.env ?? { PATH: process.env.PATH ?? "/usr/bin:/bin" }, input: o.input });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+describe("dev/check-release-tag.sh: the tag a release is made from is v + VERSION", () => {
+  function tagCheck(ref: string, version = "1.2.3") {
+    const tree = join(tmp, "tree");
+    mkdirSync(join(tree, "dev"), { recursive: true });
+    copyFileSync(join(root, "dev/check-release-tag.sh"), join(tree, "dev/check-release-tag.sh"));
+    writeFileSync(join(tree, "VERSION"), `${version}\n`);
+    return run("bash", [join(tree, "dev/check-release-tag.sh"), ref]);
+  }
+  it("passes refs/tags/v1.2.3 for VERSION 1.2.3", () => {
+    const r = tagCheck("refs/tags/v1.2.3");
+    expect(r.status, r.out).toBe(0);
+  });
+  it.each([
+    ["another version's tag", "refs/tags/v1.2.4"],
+    ["a tag without the v", "refs/tags/1.2.3"],
+    ["a tag with more after the version", "refs/tags/v1.2.3-rc1"],
+    ["a branch named like the tag", "refs/heads/v1.2.3"],
+    ["a bare name", "v1.2.3"],
+    ["nothing", ""],
+  ])("fails on %s, naming what it wanted", (_what, ref) => {
+    const r = tagCheck(ref);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("refs/tags/v1.2.3");
+  });
+  it("fails when VERSION is not x.y.z", () => {
+    expect(tagCheck("refs/tags/v1.2", "1.2").status).toBe(1);
+  });
+});
+
+describe("dev/make-source-archive.sh, on a scratch repository", () => {
+  const KEEP_OUT = "/vm-watch export-ignore\n*.cs export-ignore\n";
+  let repo: TempRepo;
+  beforeEach(() => {
+    repo = makeTempRepo("source-archive-");
+    mkdirSync(join(repo.dir, "dev"));
+    copyFileSync(join(root, "dev/make-source-archive.sh"), join(repo.dir, "dev/make-source-archive.sh"));
+    chmodSync(join(repo.dir, "dev/make-source-archive.sh"), 0o755);
+    repo.put("VERSION", "1.2.3\n");
+    repo.put("README.md", "readme\n");
+    repo.put("kline/src/root.zig", "// zig\n");
+    repo.put(".gitattributes", KEEP_OUT);
+    repo.put("vm-watch/index.ts", "// the watch side\n");
+    repo.put("engine/Core/A.cs", "// .NET\n");
+  });
+  afterEach(() => {
+    rmSync(repo.dir, { recursive: true, force: true });
+  });
+  function commit() {
+    repo.git("add", "-A");
+    repo.git("commit", "-q", "-m", "scratch");
+  }
+  function archive(...args: string[]) {
+    return run(join(repo.dir, "dev/make-source-archive.sh"), args, { cwd: repo.dir, env: repo.env });
+  }
+  function listing(file: string) {
+    return run("tar", ["-tzf", file]).stdout.split("\n").filter(Boolean);
+  }
+
+  it("writes bimmer-bridge-VERSION.tar.gz of HEAD under bimmer-bridge-VERSION/, without what .gitattributes leaves out", () => {
+    commit();
+    const out = join(tmp, "out");
+    const r = archive("--out", out);
+    expect(r.status, r.out).toBe(0);
+    const file = join(out, "bimmer-bridge-1.2.3.tar.gz");
+    expect(r.stdout.trim()).toBe(file);
+    const files = listing(file);
+    expect(files).toContain("bimmer-bridge-1.2.3/README.md");
+    expect(files).toContain("bimmer-bridge-1.2.3/kline/src/root.zig");
+    expect(files.filter((f) => !f.startsWith("bimmer-bridge-1.2.3/"))).toEqual([]);
+    expect(files.filter((f) => /vm-watch|\.cs$/.test(f))).toEqual([]);
+  });
+
+  it("holds HEAD, not the work tree", () => {
+    commit();
+    repo.put("uncommitted.txt", "x\n");
+    const r = archive("--out", join(tmp, "out"));
+    expect(r.status, r.out).toBe(0);
+    expect(listing(join(tmp, "out", "bimmer-bridge-1.2.3.tar.gz")).filter((f) => f.includes("uncommitted"))).toEqual([]);
+  });
+
+  it("--name names the file; the folder inside is still bimmer-bridge-VERSION/", () => {
+    commit();
+    const r = archive("--out", join(tmp, "out"), "--name", "bimmer-bridge-1.2.3-not-a-release");
+    expect(r.status, r.out).toBe(0);
+    const file = join(tmp, "out", "bimmer-bridge-1.2.3-not-a-release.tar.gz");
+    expect(listing(file)).toContain("bimmer-bridge-1.2.3/README.md");
+  });
+
+  it.each([
+    ["a .cs file the attributes do not leave out", "tools/X.cs", "/vm-watch export-ignore\n"],
+    ["a .ps1 script", "setup/install.ps1", KEEP_OUT],
+    ["a BMW file", "ecu/D_MOTOR.PRG", KEEP_OUT],
+    ["a path under vm-", "vm-setup/a.txt", KEEP_OUT],
+    ["the submodule's folder with a file in it", "third_party/ediabaslib/a.txt", KEEP_OUT],
+  ])("refuses an archive holding %s, naming it, and leaves no file", (_what, path, attributes) => {
+    repo.put(".gitattributes", attributes);
+    repo.put(path, "x\n");
+    commit();
+    const out = join(tmp, "out");
+    const r = archive("--out", out);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(path);
+    expect(existsSync(join(out, "bimmer-bridge-1.2.3.tar.gz"))).toBe(false);
+  });
+
+  it("is a usage error without --out, or with a name that is a path", () => {
+    commit();
+    expect(archive().status).toBe(2);
+    expect(archive("--out", join(tmp, "out"), "--name", "a/b").status).toBe(2);
+  });
+});
+
+describe("dev/make-tarball.sh refuses before it builds anything", () => {
+  const script = join(root, "dev/make-tarball.sh");
+  function fakeZig(version: string) {
+    const bin = join(tmp, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "zig"), `#!/bin/sh\nif [ "$1" = version ]; then echo "${version}"; exit 0; fi\necho "fake zig: $*" >&2\nexit 9\n`);
+    chmodSync(join(bin, "zig"), 0o755);
+    return { PATH: `${bin}:/usr/bin:/bin`, HOME: tmp };
+  }
+  it("is a usage error without --source and --out", () => {
+    expect(run("bash", [script], { env: fakeZig("0.16.0") }).status).toBe(2);
+    expect(run("bash", [script, "--source", join(tmp, "a.tar.gz")], { env: fakeZig("0.16.0") }).status).toBe(2);
+  });
+  it("fails on a source archive that is not there", () => {
+    const r = run("bash", [script, "--source", join(tmp, "bimmer-bridge-1.2.3.tar.gz"), "--out", join(tmp, "out")], { env: fakeZig("0.16.0") });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("bimmer-bridge-1.2.3.tar.gz");
+  });
+  it("fails on a Zig that is not 0.16.0, naming both versions, and writes nothing", () => {
+    writeFileSync(join(tmp, "bimmer-bridge-1.2.3.tar.gz"), "not read");
+    const r = run("bash", [script, "--source", join(tmp, "bimmer-bridge-1.2.3.tar.gz"), "--out", join(tmp, "out")], { env: fakeZig("0.17.0") });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("zig is 0.17.0; the release needs 0.16.0");
+    expect(existsSync(join(tmp, "out"))).toBe(false);
+  });
+  it("fails on a source archive whose name is not bimmer-bridge-x.y.z.tar.gz", () => {
+    writeFileSync(join(tmp, "source.tar.gz"), "not read");
+    const r = run("bash", [script, "--source", join(tmp, "source.tar.gz"), "--out", join(tmp, "out")], { env: fakeZig("0.16.0") });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("source.tar.gz");
+  });
+});
+
+describe("dev/write-sha256sums.sh", () => {
+  const script = join(root, "dev/write-sha256sums.sh");
+  it("writes SHA256SUMS for every file in the folder, sorted, in sha256sum's format, and checks it", () => {
+    const dir = join(tmp, "assets");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "b.tar.gz"), "bbb");
+    writeFileSync(join(dir, "a.skill"), "aaa");
+    const r = run("bash", [script, dir]);
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(join(dir, "SHA256SUMS"), "utf8")).toBe(`${sha256("aaa")}  a.skill\n${sha256("bbb")}  b.tar.gz\n`);
+    // Again: SHA256SUMS does not list itself.
+    expect(run("bash", [script, dir]).status).toBe(0);
+    expect(readFileSync(join(dir, "SHA256SUMS"), "utf8")).not.toContain("SHA256SUMS");
+  });
+  it("fails on a folder with no file, a folder that is not there, or a subfolder (assets are flat)", () => {
+    mkdirSync(join(tmp, "empty"));
+    expect(run("bash", [script, join(tmp, "empty")]).status).toBe(1);
+    expect(run("bash", [script, join(tmp, "nope")]).status).toBe(1);
+    mkdirSync(join(tmp, "nested", "sub"), { recursive: true });
+    writeFileSync(join(tmp, "nested", "a"), "a");
+    const r = run("bash", [script, join(tmp, "nested")]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("sub");
+    expect(run("bash", [script]).status).toBe(2);
+  });
+});
+
+describe("dev/write-sha256sums.sh --each and --check-each: a .sha256 beside each artifact between jobs", () => {
+  const script = join(root, "dev/write-sha256sums.sh");
+  function assets() {
+    const dir = join(tmp, "assets");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "a.skill"), "aaa");
+    writeFileSync(join(dir, "b.tar.gz"), "bbb");
+    return dir;
+  }
+  it("--each writes <file>.sha256 beside each file, in sha256sum's format, and --check-each passes them", () => {
+    const dir = assets();
+    const r = run("bash", [script, "--each", dir]);
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(join(dir, "a.skill.sha256"), "utf8")).toBe(`${sha256("aaa")}  a.skill\n`);
+    expect(readFileSync(join(dir, "b.tar.gz.sha256"), "utf8")).toBe(`${sha256("bbb")}  b.tar.gz\n`);
+    const c = run("bash", [script, "--check-each", dir]);
+    expect(c.status, c.out).toBe(0);
+  });
+  it("--check-each fails on a changed byte, naming the file", () => {
+    const dir = assets();
+    expect(run("bash", [script, "--each", dir]).status).toBe(0);
+    writeFileSync(join(dir, "b.tar.gz"), "bbB");
+    const r = run("bash", [script, "--check-each", dir]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("b.tar.gz");
+  });
+  it("--check-each fails on a file without its .sha256, and on a .sha256 without its file", () => {
+    const dir = assets();
+    expect(run("bash", [script, "--each", dir]).status).toBe(0);
+    writeFileSync(join(dir, "c.skill"), "ccc");
+    const extra = run("bash", [script, "--check-each", dir]);
+    expect(extra.status).toBe(1);
+    expect(extra.stderr).toContain("c.skill");
+    rmSync(join(dir, "c.skill"));
+    rmSync(join(dir, "a.skill"));
+    const missing = run("bash", [script, "--check-each", dir]);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("a.skill");
+  });
+  it("--check-each fails on a .sha256 that names another file", () => {
+    const dir = assets();
+    writeFileSync(join(dir, "a.skill.sha256"), `${sha256("bbb")}  b.tar.gz\n`);
+    writeFileSync(join(dir, "b.tar.gz.sha256"), `${sha256("bbb")}  b.tar.gz\n`);
+    expect(run("bash", [script, "--check-each", dir]).status).toBe(1);
+  });
+  it("SHA256SUMS is refused while a .sha256 is still in the folder", () => {
+    const dir = assets();
+    expect(run("bash", [script, "--each", dir]).status).toBe(0);
+    const r = run("bash", [script, dir]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(".sha256");
+    expect(existsSync(join(dir, "SHA256SUMS"))).toBe(false);
+  });
+});
+
+describe("dev/check-release-assets.sh: the last job's downloads, checked before SHA256SUMS", () => {
+  /** A tree holding the script, write-sha256sums.sh, VERSION 1.2.3 and two skills; and an assets
+   *  folder holding exactly what the release wants, each with its .sha256. */
+  function setUp() {
+    const tree = join(tmp, "tree");
+    mkdirSync(join(tree, "dev"), { recursive: true });
+    for (const f of ["dev/check-release-assets.sh", "dev/write-sha256sums.sh"]) copyFileSync(join(root, f), join(tree, f));
+    writeFileSync(join(tree, "VERSION"), "1.2.3\n");
+    for (const s of ["one", "two"]) {
+      mkdirSync(join(tree, "skills", s), { recursive: true });
+      writeFileSync(join(tree, "skills", s, "SKILL.md"), "x");
+    }
+    mkdirSync(join(tree, "skills", "evals"));
+    const dir = join(tmp, "assets");
+    mkdirSync(dir);
+    for (const f of ["bimmer-bridge-1.2.3.tar.gz", "bimmer-bridge-1.2.3-linux-x86_64.tar.gz", "bimmer-bridge-1.2.3-linux-aarch64.tar.gz", "one.skill", "two.skill"]) {
+      writeFileSync(join(dir, f), `bytes of ${f}`);
+      writeFileSync(join(dir, `${f}.sha256`), `${sha256(`bytes of ${f}`)}  ${f}\n`);
+    }
+    const check = () => run("bash", [join(tree, "dev/check-release-assets.sh"), dir]);
+    return { tree, dir, check };
+  }
+  it("passes the exact set, each matching its .sha256, and leaves only the assets", () => {
+    const { dir, check } = setUp();
+    const r = check();
+    expect(r.status, r.out).toBe(0);
+    expect(readdirSync(dir).sort()).toEqual(
+      ["bimmer-bridge-1.2.3-linux-aarch64.tar.gz", "bimmer-bridge-1.2.3-linux-x86_64.tar.gz", "bimmer-bridge-1.2.3.tar.gz", "one.skill", "two.skill"],
+    );
+  });
+  it("fails on a missing asset, naming it, and removes nothing", () => {
+    const { dir, check } = setUp();
+    rmSync(join(dir, "bimmer-bridge-1.2.3-linux-aarch64.tar.gz"));
+    rmSync(join(dir, "bimmer-bridge-1.2.3-linux-aarch64.tar.gz.sha256"));
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("bimmer-bridge-1.2.3-linux-aarch64.tar.gz");
+    expect(existsSync(join(dir, "one.skill.sha256"))).toBe(true);
+  });
+  it("fails on an extra file, even one with its own .sha256, naming it", () => {
+    const { dir, check } = setUp();
+    writeFileSync(join(dir, "stale.skill"), "s");
+    writeFileSync(join(dir, "stale.skill.sha256"), `${sha256("s")}  stale.skill\n`);
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("stale.skill");
+  });
+  it("fails on one changed byte, naming the file", () => {
+    const { dir, check } = setUp();
+    writeFileSync(join(dir, "bimmer-bridge-1.2.3.tar.gz"), "bytes of bimmer-bridge-1.2.3.tar.gX");
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("bimmer-bridge-1.2.3.tar.gz");
+  });
+  it("fails on an asset without its .sha256", () => {
+    const { dir, check } = setUp();
+    rmSync(join(dir, "two.skill.sha256"));
+    const r = check();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("two.skill");
+  });
+  it("is a usage error without a folder", () => {
+    const { tree } = setUp();
+    expect(run("bash", [join(tree, "dev/check-release-assets.sh")]).status).toBe(2);
+  });
+});
+
+describe("dev/make-skill-files.sh: the .skill files a release uploads, one per skill", () => {
+  it("builds each skill's .skill into --out and copies nothing else from skills/dist/", () => {
+    const tree = join(tmp, "tree");
+    mkdirSync(join(tree, "dev"), { recursive: true });
+    mkdirSync(join(tree, "skills", "dist"), { recursive: true });
+    copyFileSync(join(root, "dev/make-skill-files.sh"), join(tree, "dev/make-skill-files.sh"));
+    copyFileSync(join(root, "skills/install.sh"), join(tree, "skills/install.sh"));
+    for (const s of ["one", "two"]) {
+      mkdirSync(join(tree, "skills", s));
+      writeFileSync(join(tree, "skills", s, "SKILL.md"), `skill ${s}`);
+    }
+    writeFileSync(join(tree, "skills", "dist", "stale.skill"), "old");
+    const out = join(tmp, "out");
+    const r = run("bash", [join(tree, "dev/make-skill-files.sh"), "--out", out], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(tmp, "home") } });
+    expect(r.status, r.out).toBe(0);
+    expect(readdirSync(out).sort()).toEqual(["one.skill", "two.skill"]);
+    const listed = run("unzip", ["-Z1", join(out, "one.skill")]);
+    expect(listed.stdout.split("\n").filter(Boolean)).toEqual(["one/", "one/SKILL.md"]);
+    expect(existsSync(join(tmp, "home"))).toBe(false);
+  });
+  it("is a usage error without --out", () => {
+    expect(run("bash", [join(root, "dev/make-skill-files.sh")]).status).toBe(2);
+  });
+});
+
+describe("dev/formula-for-archive.mjs: the formula copy CI installs from a local archive", () => {
+  const script = join(root, "dev/formula-for-archive.mjs");
+  it("points the copy's url at the archive by file:// and its sha256 at the archive's; nothing else changes", () => {
+    const archive = join(tmp, "bimmer-bridge-0.15.0.tar.gz");
+    writeFileSync(archive, "archive bytes");
+    const out = join(tmp, "tap", "Formula", "bimmer-bridge.rb");
+    const r = run(process.execPath, [script, join(root, "Formula/bimmer-bridge.rb"), archive, out]);
+    expect(r.status, r.out).toBe(0);
+    const before = read("Formula/bimmer-bridge.rb").split("\n");
+    const after = readFileSync(out, "utf8").split("\n");
+    expect(after.length).toBe(before.length);
+    const changed = after.map((l, i) => [before[i], l]).filter(([a, b]) => a !== b);
+    expect(changed).toEqual([
+      [before.find((l) => l.startsWith('  url "')), `  url "file://${archive}"`],
+      [before.find((l) => l.startsWith('  sha256 "')), `  sha256 "${sha256("archive bytes")}"`],
+    ]);
+  });
+  it("fails on a formula without a top-level url followed by its sha256", () => {
+    const formula = join(tmp, "f.rb");
+    writeFileSync(formula, 'class X < Formula\n  url "https://x"\n  license "MIT"\nend\n');
+    writeFileSync(join(tmp, "a.tar.gz"), "x");
+    const r = run(process.execPath, [script, formula, join(tmp, "a.tar.gz"), join(tmp, "out.rb")]);
+    expect(r.status).toBe(1);
+    expect(existsSync(join(tmp, "out.rb"))).toBe(false);
+  });
+});
+
+describe("Formula/bimmer-bridge.rb", () => {
+  const formula = read("Formula/bimmer-bridge.rb");
+  it("installs the release asset release.yml uploads, never GitHub's tag tarball, by a SHA-256 that is all zeros only while its header says no release exists", () => {
+    const url = /^ {2}url "([^"]+)"$/m.exec(formula)?.[1] ?? "";
+    expect(url).toMatch(/^https:\/\/github\.com\/Ryun1\/bimmer-bridge\/releases\/download\/v(\d+\.\d+\.\d+)\/bimmer-bridge-\1\.tar\.gz$/);
+    expect(formula).not.toMatch(/archive\/refs\/tags|\/tarball\//);
+    const sha = /^ {2}sha256 "([0-9a-f]{64})"$/m.exec(formula)?.[1];
+    expect(sha, "a top-level sha256 of 64 hex digits").toBeDefined();
+    const header = formula.slice(0, formula.indexOf("class BimmerBridge"));
+    if (sha === "0".repeat(64)) expect(header).toMatch(/^# No release .* exists yet: .*\n# and sha256 is all zeros/m);
+    else expect(header).not.toMatch(/all zeros/);
+  });
+  it("has a desc of at most 80 characters, and points its caveats at the opt_ paths, which survive an upgrade", () => {
+    const desc = /^ {2}desc "([^"]*)"$/m.exec(formula)?.[1] ?? "";
+    expect(desc.length).toBeGreaterThan(0);
+    expect(desc.length).toBeLessThanOrEqual(80);
+    const caveats = formula.slice(formula.indexOf("  def caveats"), formula.indexOf("  test do"));
+    expect(caveats).toContain("#{opt_pkgshare}/config.local.example.json");
+    expect(caveats).not.toMatch(/#\{(pkgshare|bin|prefix|libexec)\}/);
+  });
+  it("names the one kline test that skips in Homebrew's build sandbox, as dev/skips.json does", () => {
+    const pins = JSON.parse(read("dev/skips.json")) as { kline: { macos: { conditional?: { at: string }[] } } };
+    expect(pins.kline.macos.conditional?.map((c) => c.at)).toEqual([expect.stringMatching(/^kline\/src\/cable_state\.zig:\d+$/)]);
+    expect(formula).toContain('"checking the state does not open the device"');
+  });
+  it("installs the npm packages without running their install scripts, as make-tarball.sh and release.sh do", () => {
+    const formulaCi = formula.split("\n").filter((l) => /"npm", "ci"/.test(l));
+    expect(formulaCi.length).toBe(1);
+    expect(formulaCi[0]).toContain('"--ignore-scripts"');
+    for (const f of ["dev/make-tarball.sh", "release.sh"]) {
+      const lines = read(f).split("\n").filter((l) => /npm ci\b/.test(l) && !/^\s*#/.test(l));
+      expect(lines.length, f).toBeGreaterThan(0);
+      for (const l of lines) expect(l, f).toContain("npm ci --ignore-scripts");
+    }
+  });
+  it("is GPL-3.0-only, needs node, and builds with its own Zig 0.16.0, not Homebrew's zig", () => {
+    expect(formula).toContain('license "GPL-3.0-only"');
+    expect(formula).toContain('depends_on "node"');
+    expect(formula).not.toMatch(/depends_on "zig/);
+    const zigUrls = [...formula.matchAll(/url "(https:\/\/ziglang\.org\/[^"]+)"/g)].map((m) => m[1]);
+    expect(zigUrls.sort()).toEqual(
+      ["aarch64-linux", "aarch64-macos", "x86_64-linux", "x86_64-macos"].map((p) => `https://ziglang.org/download/0.16.0/zig-${p}-0.16.0.tar.xz`),
+    );
+  });
+  it("holds exactly the Zig tarballs and SHA-256 values of dev/zig-pin.json, the one place they are pinned", () => {
+    const pin = JSON.parse(read("dev/zig-pin.json")) as { version: string; tarballs: Record<string, { url: string; sha256: string }> };
+    expect(pin.version).toBe("0.16.0");
+    const inFormula = [...formula.matchAll(/url "(https:\/\/ziglang\.org\/[^"]+)"\n\s+sha256 "([0-9a-f]{64})"/g)].map((m) => `${m[1]} ${m[2]}`).sort();
+    expect(inFormula).toEqual(Object.values(pin.tarballs).map((t) => `${t.url} ${t.sha256}`).sort());
+    // dev/linux-suite.sh reads the pin rather than holding a copy.
+    expect(read("dev/linux-suite.sh")).not.toMatch(/[0-9a-f]{64}/);
+    expect(read("dev/linux-suite.sh")).toContain("dev/zig-pin.json");
+  });
+  it("stages with the prefix written in and Homebrew's node by its path", () => {
+    expect(formula).toMatch(/"dev\/stage-install\.sh", "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);
+  });
+});
+
+describe(".github/workflows/release.yml", () => {
+  const yml = read(".github/workflows/release.yml");
+  const top = (key: string) => {
+    const m = new RegExp(`^${key}:\\n((?:[ #].*\\n|\\n)*)`, "m").exec(yml);
+    return m?.[1] ?? "";
+  };
+  const jobNames = [...top("jobs").matchAll(/^ {2}([a-z0-9-]+):$/gm)].map((m) => m[1] ?? "");
+  const job = (name: string) => {
+    const body = top("jobs");
+    const start = body.indexOf(`  ${name}:\n`);
+    const rest = body.slice(start + name.length + 4);
+    const next = rest.search(/^ {2}[a-z0-9-]+:$/m);
+    return next < 0 ? rest : rest.slice(0, next);
+  };
+  it("runs on a pushed v* tag only", () => {
+    expect(top("on").replace(/#.*$/gm, "").trim()).toBe("push:\n    tags: ['v*']");
+    expect(yml).not.toMatch(/workflow_dispatch|pull_request|schedule|workflow_run|repository_dispatch/);
+  });
+  it("reads only, but in its last job, which alone may write contents", () => {
+    expect(top("permissions").trim()).toBe("contents: read");
+    expect(jobNames.length).toBeGreaterThanOrEqual(3);
+    const last = jobNames[jobNames.length - 1] ?? "";
+    expect(job(last)).toMatch(/permissions:\n\s+contents: write/);
+    expect(yml.match(/contents: write/g)?.length).toBe(1);
+  });
+  it("checks the tag against VERSION first in every job, and gives every job a time limit", () => {
+    for (const name of jobNames) {
+      const body = job(name);
+      expect(body, name).toMatch(/timeout-minutes: \d+/);
+      const steps = body.slice(body.indexOf("steps:"));
+      const firstRun = /run: (.*)/.exec(steps)?.[1];
+      expect(firstRun, name).toBe('dev/check-release-tag.sh "$GITHUB_REF"');
+    }
+  });
+  it("creates a draft, never published and never over an existing release, with no secret but its own token", () => {
+    expect(yml).toMatch(/gh release create [^\n]*--draft/);
+    expect(yml).not.toMatch(/gh release (edit|upload|delete)|--draft=false|--latest|--clobber/);
+    expect([...yml.matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1])).toEqual(["GITHUB_TOKEN"]);
+  });
+  it("builds the aarch64 tarball on ubuntu-24.04-arm, and gets its Zig from dev/fetch-zig.sh", () => {
+    expect(yml).toContain("ubuntu-24.04-arm");
+    expect(yml).toContain('dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"');
+  });
+  it("makes every file it uploads with a script a pull request runs", () => {
+    for (const s of ["dev/make-source-archive.sh", "dev/make-skill-files.sh", "dev/make-tarball.sh", "dev/write-sha256sums.sh", "dev/fetch-zig.sh"]) {
+      expect(yml, s).toContain(s);
+      expect(read(".github/workflows/ci.yml"), s).toContain(s);
+    }
+  });
+  it("runs one dev/ script per step, but for the draft-release step, as its header says", () => {
+    const steps = yml.split(/^ {6}- /m).slice(1);
+    const withRun = steps.filter((s) => /^\s*run:|\n {8}run:/.test(s));
+    expect(withRun.length).toBeGreaterThanOrEqual(10);
+    const inline = withRun.filter((s) => {
+      const r = /(?:^|\n {8})run: (.*)/.exec(s)?.[1] ?? "";
+      // One call: no ; & or | (so no pipe, list or block), and no redirection but to $GITHUB_PATH.
+      return !/^dev\/[a-z0-9-]+\.sh [^;&|]*$/.test(r) || (r.includes(">") && !/^[^>]*>> "\$GITHUB_PATH"$/.test(r));
+    });
+    expect(inline.map((s) => /^name: (.*)/.exec(s)?.[1])).toEqual(["The draft release (fails, changing nothing, if a release of this tag exists)"]);
+    // Each build job writes a .sha256 beside what it uploads; the last job checks them all first.
+    expect(job("source")).toContain('dev/write-sha256sums.sh --each "$RUNNER_TEMP/assets"');
+    expect(job("linux")).toContain('dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/source"');
+    expect(job("linux")).toContain('dev/write-sha256sums.sh --each "$RUNNER_TEMP/tarball"');
+    const last = job("release");
+    expect(last.indexOf("dev/check-release-assets.sh")).toBeGreaterThan(0);
+    expect(last.indexOf("dev/check-release-assets.sh")).toBeLessThan(last.indexOf('dev/write-sha256sums.sh "$RUNNER_TEMP/assets"'));
+    expect(last.indexOf('dev/write-sha256sums.sh "$RUNNER_TEMP/assets"')).toBeLessThan(last.indexOf("gh release create"));
+  });
+});
+
+describe("NOTICE.md", () => {
+  const notice = read("NOTICE.md");
+  it("counts the runtime packages an install carries, by licence, as mac-mcp/package-lock.json has them", () => {
+    const lock = JSON.parse(read("mac-mcp/package-lock.json")) as { packages: Record<string, { dev?: boolean; devOptional?: boolean; license?: string }> };
+    const counts = new Map<string, number>();
+    let total = 0;
+    for (const [path, p] of Object.entries(lock.packages)) {
+      if (path === "" || p.dev || p.devOptional) continue;
+      total += 1;
+      const kind = p.license ?? "(none)";
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    for (const [kind, n] of counts) expect(notice, kind).toMatch(new RegExp(`^\\| ${kind.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\| ${n} \\|$`, "m"));
+    expect(notice).toContain(`${total} package folders`);
+    expect([...notice.matchAll(/^\| ([^|]+) \| \d+ \|$/gm)].map((m) => m[1]?.trim()).sort()).toEqual([...counts.keys()].sort());
+  });
+  it("names the submodule's pinned commit", () => {
+    const pinned = run("git", ["ls-tree", "HEAD", "third_party/ediabaslib"], { cwd: root }).stdout.split(/\s+/)[2];
+    expect(pinned).toMatch(/^[0-9a-f]{40}$/);
+    expect(notice).toContain(pinned);
+  });
+});
+
+describe("the actions every workflow uses", () => {
+  const workflows = run("git", ["ls-files", ".github/workflows/"], { cwd: root }).stdout.split("\n").filter((f) => /\.ya?ml$/.test(f));
+  /** Every `uses:` value in a workflow's text, however spaced or quoted; a line with a `uses:` key
+   *  outside a comment in a form this does not read (a flow mapping, say) fails the test. */
+  const usesIn = (text: string) =>
+    text.split("\n").flatMap((line) => {
+      const code = line.replace(/(^|\s)#.*$/, "");
+      if (!/(^|[\s{,-])["']?uses["']?[ \t]*:/.test(code)) return [];
+      const m = /^[ \t]*(?:-[ \t]+)?(["']?)uses\1[ \t]*:[ \t]*(["']?)([^"'\s]+)\2[ \t]*$/.exec(code);
+      expect(m, `a uses line this test cannot read: ${line}`).not.toBeNull();
+      return [m?.[3] ?? ""];
+    });
+  const uses = (file: string) => usesIn(read(file));
+  it("reads uses: with any spacing, tabs, quotes and a comment after it", () => {
+    const text = [
+      "    - uses: a/b@v1",
+      "      -  uses:  c/d@v2   # two spaces",
+      "\t- uses:\te/f@v3",
+      "      - 'uses': \"g/h@v4\"",
+      '      - "uses": \'i/j@v5\' # quoted',
+      "        uses: k/l@v6",
+      "      # - uses: not/me@v0",
+      "      - run: echo uses-nothing # not a uses: line",
+    ].join("\n");
+    expect(usesIn(text)).toEqual(["a/b@v1", "c/d@v2", "e/f@v3", "g/h@v4", "i/j@v5", "k/l@v6"]);
+    expect(() => usesIn("      - { uses: x/y@v1 }")).toThrow(/cannot read/);
+  });
+  it("reads the workflows", () => {
+    expect(workflows).toContain(".github/workflows/ci.yml");
+    expect(workflows).toContain(".github/workflows/release.yml");
+  });
+  it("pins every action outside actions/* to a full commit SHA, never a tag", () => {
+    for (const file of workflows)
+      for (const u of uses(file).filter((u) => !u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
+  });
+  it("pins the first-party actions/* by major version, as before", () => {
+    for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+@v\d+$/);
+  });
+  it("release.yml uses no action outside actions/* at all", () => {
+    const all = uses(".github/workflows/release.yml");
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.filter((u) => !u.startsWith("actions/"))).toEqual([]);
+  });
+});
+
+describe("dev/fetch-zig.sh, a copy beside a stand-in pin and tarball (file://)", () => {
+  const platform = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "macos" : "linux"}`;
+  /** The script copied to tmp/dev/, so it reads tmp/dev/zig-pin.json: a pin naming a tarball that
+   *  holds zig-<platform>-9.9.9/zig, which reports `reports`, by `sha`. */
+  function standIn(o: { reports?: string; sha?: string; tarballs?: object } = {}) {
+    const src = join(tmp, "src");
+    const stem = `zig-${platform}-9.9.9`;
+    mkdirSync(join(src, stem), { recursive: true });
+    writeFileSync(join(src, stem, "zig"), `#!/bin/sh\n[ "$1" = version ] && echo ${o.reports ?? "9.9.9"}\n`);
+    chmodSync(join(src, stem, "zig"), 0o755);
+    const tarball = join(tmp, `${stem}.tar.xz`);
+    const t = run("tar", ["-cJf", tarball, "-C", src, stem]);
+    expect(t.status, t.out).toBe(0);
+    const tarballs = o.tarballs ?? { [platform]: { url: `file://${tarball}`, sha256: o.sha ?? sha256(readFileSync(tarball)) } };
+    mkdirSync(join(tmp, "dev"), { recursive: true });
+    copyFileSync(join(root, "dev/fetch-zig.sh"), join(tmp, "dev/fetch-zig.sh"));
+    writeFileSync(join(tmp, "dev/zig-pin.json"), JSON.stringify({ version: "9.9.9", tarballs }));
+    return join(tmp, "dev/fetch-zig.sh");
+  }
+  const env = () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" });
+  it("unpacks the pinned tarball after its SHA-256 checks, and prints the folder of zig", () => {
+    const r = run("bash", [standIn(), join(tmp, "zig")], { env: env() });
+    expect(r.status, r.out).toBe(0);
+    const dir = join(tmp, "zig", `zig-${platform}-9.9.9`);
+    expect(r.stdout).toBe(`${dir}\n`);
+    expect(existsSync(join(dir, "zig"))).toBe(true);
+    expect(existsSync(join(tmp, "zig", `zig-${platform}-9.9.9.tar.xz`))).toBe(false);
+  });
+  it("reads only the pin beside it: no environment variable names another", () => {
+    const script = standIn();
+    writeFileSync(join(tmp, "other-pin.json"), JSON.stringify({ version: "9.9.9", tarballs: {} }));
+    const r = run("bash", [script, join(tmp, "zig")], { env: { ...env(), ZIG_PIN_JSON: join(tmp, "other-pin.json") } });
+    expect(r.status, r.out).toBe(0);
+    expect(read("dev/fetch-zig.sh")).not.toMatch(/ZIG_PIN|\$\{?[A-Z_]*PIN/);
+    for (const f of run("git", ["ls-files", ".github/workflows/"], { cwd: root }).stdout.split("\n").filter(Boolean))
+      expect(read(f), f).not.toContain("ZIG_PIN");
+  });
+  it("fails on a SHA-256 that is not the pin's, unpacking nothing", () => {
+    const r = run("bash", [standIn({ sha: "0".repeat(64) }), join(tmp, "zig")], { env: env() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("nothing was unpacked");
+    expect(existsSync(join(tmp, "zig", `zig-${platform}-9.9.9`))).toBe(false);
+    expect(r.stdout).toBe("");
+  });
+  it("fails when the zig it unpacked reports another version", () => {
+    const r = run("bash", [standIn({ reports: "9.9.8" }), join(tmp, "zig")], { env: env() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("reports 9.9.8, not 9.9.9");
+  });
+  it("fails on a pin with nothing for this platform, and is a usage error without a folder", () => {
+    const script = standIn({ tarballs: {} });
+    expect(run("bash", [script, join(tmp, "zig")], { env: env() }).status).toBe(1);
+    expect(run("bash", [script], { env: env() }).status).toBe(2);
+  });
+});

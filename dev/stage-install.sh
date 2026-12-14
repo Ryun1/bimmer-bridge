@@ -2,13 +2,13 @@
 # Lays an already built tree out under a prefix: the installed layout of a release tarball and of
 # the Homebrew formula (docs/development.md, "Releasing"). It builds nothing: the engines
 # (kline/ and ediabasd/, `zig build -Doptimize=ReleaseSafe`) and the MCP server (`npm ci && npm run
-# build` in mac-mcp/) must be built first; the skill files (skills/install.sh --no-link) and
-# NOTICE.md are copied when they are there.
+# build` in mac-mcp/) must be built first; the skill files (skills/install.sh --no-link) are copied
+# when they are there.
 #
 #   <prefix>/bin/ediabasd                  the engine
 #   <prefix>/bin/kline                     the cable CLI (probe)
 #   <prefix>/bin/bimmer-bridge-mcp         the launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG
-#                                          when unset, then execs node on the MCP server
+#                                          when unset, then execs node (or --node) on the MCP server
 #   <prefix>/libexec/bimmer-bridge/        VERSION, policy/ (the three files the server reads) and
 #                                          mac-mcp/ (dist/, package.json, node_modules/ without the
 #                                          dev packages): the checkout's shape, so the server's
@@ -16,34 +16,45 @@
 #   <prefix>/share/bimmer-bridge/          config.local.example.json, skills/*.skill
 #   <prefix>/share/doc/bimmer-bridge/      LICENSE, NOTICE.md, README.md
 #
-# Usage: dev/stage-install.sh --prefix DIR [--absolute]
+# Usage: dev/stage-install.sh --prefix DIR [--absolute] [--node PATH]
 #        dev/stage-install.sh --check-only DIR
+#        dev/stage-install.sh --check-list < LISTING
 #   --prefix DIR   where to lay it out: a folder that does not exist yet, or an empty one
 #   --absolute     write the prefix into the launcher (for Homebrew's symlinked bin/); without it
 #                  the launcher finds the prefix from its own resolved path, so the tree can be
 #                  moved or unpacked anywhere
+#   --node PATH    the launcher runs this node (an absolute path to an executable file) rather than
+#                  the node on PATH: the Homebrew formula's, since Claude starts the launcher with a
+#                  PATH that usually lacks Homebrew's bin/
 #   --check-only DIR  write nothing: only hold an already staged tree to what a release must not
 #                  hold (the one definition of it: release.sh, CI and the tests use this)
+#   --check-list   the same, over the paths read from stdin, one per line, relative to the tree's
+#                  top (a tarball's `tar -tzf` with its top folder taken off); an empty list fails
 # Exit 0 when the tree is laid out (or passes the check); 1 when an input is not built, mac-mcp/dist
-# holds a .js with no source under mac-mcp/src (a stale build), the prefix is not empty, or the
-# tree holds what a release must not (a prefix this run made is then removed, one that was there
+# holds a file that is not the build of a source under mac-mcp/src (a stale build), a tree cannot be
+# listed whole, the prefix is not empty, --node is not an executable file by an absolute path, or
+# the tree holds what a release must not (a prefix this run made is then removed, one that was there
 # is emptied again); 2 on a usage error. It writes nothing outside the prefix (npm keeps its cache
 # where npm's own settings say).
 set -euo pipefail
 
 usage() {
-  echo "usage: dev/stage-install.sh --prefix DIR [--absolute] | --check-only DIR" >&2
+  echo "usage: dev/stage-install.sh --prefix DIR [--absolute] [--node PATH] | --check-only DIR | --check-list < LISTING" >&2
   exit 2
 }
 
 prefix=""
 absolute=0
 check_only=""
+check_list=0
+node_path=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --prefix) [ $# -ge 2 ] || usage; prefix="$2"; shift 2 ;;
     --absolute) absolute=1; shift ;;
+    --node) [ $# -ge 2 ] || usage; node_path="$2"; shift 2 ;;
     --check-only) [ $# -ge 2 ] || usage; check_only="$2"; shift 2 ;;
+    --check-list) check_list=1; shift ;;
     *) usage ;;
   esac
 done
@@ -54,30 +65,57 @@ die() { echo "stage-install.sh: $*" >&2; exit 1; }
 # no BMW file, no recording or golden file, nothing of third_party/, a build cache or the watch
 # side, no owner file, no dev package, and no fixture: inside node_modules/ the name "fixtures"
 # alone is allowed, since runtime packages (fast-uri, json-schema-traverse) carry their own tests.
-# Prints each path that breaks it, relative to the folder, one per line.
-forbidden_in() {
-  local staged
-  staged="$(cd "$1" && find . \( -type f -o -type l \) | sed 's|^\./||')"
+# forbidden_paths prints each path of its stdin (relative paths, one per line) that breaks it.
+forbidden_paths() {
+  local paths
+  paths="$(cat)"
   {
-    printf '%s\n' "$staged" \
+    printf '%s\n' "$paths" \
       | grep -Ei '\.(dll|exe|prg|grp|lib|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|vm-(watch|agent|setup)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/'
-    printf '%s\n' "$staged" | grep -v '/node_modules/' | grep -Ei 'fixtures'
+    printf '%s\n' "$paths" | grep -v '/node_modules/' | grep -Ei 'fixtures'
   } || true
 }
-
-if [ -n "$check_only" ]; then
-  [ -z "$prefix" ] && [ "$absolute" -eq 0 ] || usage
-  [ -d "$check_only" ] || die "$check_only is not a folder"
-  bad="$(forbidden_in "$check_only")"
+# Every file and link under a folder, relative to it; fails (status 1) when find cannot list it whole.
+files_in() {
+  (cd "$1" && find . \( -type f -o -type l \) | sed 's|^\./||')
+}
+report_bad() {
+  local what="$1" bad="$2"
   if [ -n "$bad" ]; then
-    echo "stage-install.sh: $check_only holds what a release must not:" >&2
+    echo "stage-install.sh: $what holds what a release must not:" >&2
     printf '%s\n' "$bad" | sed 's/^/  /' >&2
     exit 1
   fi
-  echo "stage-install.sh: $check_only holds nothing a release must not"
+  echo "stage-install.sh: $what holds nothing a release must not"
   exit 0
+}
+
+if [ -n "$check_only" ] || [ "$check_list" -eq 1 ]; then
+  [ -z "$prefix" ] && [ "$absolute" -eq 0 ] && [ -z "$node_path" ] || usage
+  [ -z "$check_only" ] || [ "$check_list" -eq 0 ] || usage
+  if [ "$check_list" -eq 1 ]; then
+    listing="$(grep -v '^$' || true)"
+    [ -n "$listing" ] || die "the listing on stdin is empty"
+    report_bad "the listing" "$(printf '%s\n' "$listing" | forbidden_paths)"
+  fi
+  [ -d "$check_only" ] || die "$check_only is not a folder"
+  listing="$(files_in "$check_only")" || die "could not list every file under $check_only"
+  report_bad "$check_only" "$(printf '%s\n' "$listing" | forbidden_paths)"
 fi
 [ -n "$prefix" ] || usage
+if [ -n "$node_path" ]; then
+  case "$node_path" in
+    /*) ;;
+    *) die "--node $node_path is not an absolute path" ;;
+  esac
+  [ -f "$node_path" ] && [ -x "$node_path" ] || die "--node $node_path is not an executable file"
+  # The path is written into the launcher between single quotes: no quote, and no newline, tab or
+  # other control character, which could end that line or hide what follows.
+  case "$node_path" in *"'"*) die "--node $node_path holds a single quote, which the launcher cannot hold" ;; esac
+  if LC_ALL=C printf '%s' "$node_path" | LC_ALL=C grep -q '[[:cntrl:]]' || [[ "$node_path" == *$'\n'* ]]; then
+    die "--node's path holds a newline, tab or other control character, which the launcher cannot hold"
+  fi
+fi
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -95,6 +133,7 @@ required=(
   mac-mcp/node_modules
   config.local.example.json
   LICENSE
+  NOTICE.md
   README.md
 )
 for f in "${required[@]}"; do
@@ -102,12 +141,26 @@ for f in "${required[@]}"; do
 done
 command -v npm >/dev/null 2>&1 || die "npm not found (it takes the dev packages out of the staged node_modules)"
 
-# A build that left output of a removed source behind (tsc never clears dist/): every .js in
-# dist/ must have its .ts under src/.
-stale="$(cd "$repo/mac-mcp/dist" && find . -name '*.js' -type f | sed 's|^\./||' | sort | while IFS= read -r js; do
-  [ -f "$repo/mac-mcp/src/${js%.js}.ts" ] || printf '%s ' "mac-mcp/dist/$js"
-done)"
-[ -z "$stale" ] || die "mac-mcp/dist holds build output with no source under mac-mcp/src (a stale build: delete mac-mcp/dist and build again): $stale"
+# A build that left output of a removed source behind (tsc never clears dist/): every file in dist/
+# must be what tsc makes of a .ts under src/ (.js, .js.map, .d.ts, .d.ts.map); any other file is
+# not a build of this tree either. not_built_from_src prints each such path of its stdin.
+not_built_from_src() {
+  local f base
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      *.d.ts.map) base="${f%.d.ts.map}" ;;
+      *.d.ts) base="${f%.d.ts}" ;;
+      *.js.map) base="${f%.js.map}" ;;
+      *.js) base="${f%.js}" ;;
+      *) base="" ;;
+    esac
+    if [ -z "$base" ] || [ ! -f "$repo/mac-mcp/src/$base.ts" ]; then printf '%s ' "mac-mcp/dist/$f"; fi
+  done
+}
+dist_files="$(files_in "$repo/mac-mcp/dist")" || die "could not list every file under $repo/mac-mcp/dist"
+stale="$(printf '%s\n' "$dist_files" | sort | not_built_from_src)"
+[ -z "$stale" ] || die "mac-mcp/dist holds files that are not the build of a source under mac-mcp/src (a stale build: delete mac-mcp/dist and build again): $stale"
 
 made_prefix=1
 if [ -e "$prefix" ]; then
@@ -165,8 +218,7 @@ if [ ${#skill_files[@]} -gt 0 ]; then
   mkdir -p "$share/skills"
   cp "${skill_files[@]}" "$share/skills/"
 fi
-cp "$repo/LICENSE" "$repo/README.md" "$doc/"
-if [ -f "$repo/NOTICE.md" ]; then cp "$repo/NOTICE.md" "$doc/"; fi
+cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 
 # The launcher. EDIABAS_LOCAL_CONFIG is bridge.json under XDG_CONFIG_HOME when that is an absolute
 # path, else under ~/.config: outside the prefix, so an upgrade never replaces the owner's settings.
@@ -175,9 +227,14 @@ launcher="$prefix/bin/bimmer-bridge-mcp"
 {
   echo '#!/bin/sh'
   echo '# bimmer-bridge MCP server (stdio), as installed by dev/stage-install.sh. Sets EDIABASD_PATH and'
-  echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node on PATH.'
+  if [ -n "$node_path" ]; then
+    echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node named below.'
+  else
+    echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node on PATH.'
+  fi
   echo 'set -e'
   echo 'unset CDPATH'
+  if [ -n "$node_path" ]; then echo "node='$node_path'"; fi
   if [ "$absolute" -eq 1 ]; then
     echo "prefix='$prefix'"
   else
@@ -200,7 +257,7 @@ done
 prefix="$(cd "$(dirname "$self")/.." && pwd -P)"
 FIND
   fi
-  cat <<'REST'
+  cat <<'ENV'
 if [ -z "${EDIABASD_PATH:-}" ]; then
   EDIABASD_PATH="$prefix/bin/ediabasd"
   export EDIABASD_PATH
@@ -215,16 +272,29 @@ if [ -z "${EDIABAS_LOCAL_CONFIG:-}" ]; then
       ;;
   esac
 fi
+ENV
+  if [ -n "$node_path" ]; then
+    cat <<'NODE'
+if [ ! -x "$node" ]; then
+  echo "bimmer-bridge-mcp: $node was not found, so the bimmer-bridge MCP server did not start: install Node.js 20 or later there again (brew install node)." >&2
+  exit 127
+fi
+exec "$node" "$prefix/libexec/bimmer-bridge/mac-mcp/dist/index.js" "$@"
+NODE
+  else
+    cat <<'NODE'
 if ! command -v node >/dev/null 2>&1; then
   echo "bimmer-bridge-mcp: node was not found on PATH, so the bimmer-bridge MCP server did not start: install Node.js 20 or later (brew install node), or start it with node's folder on PATH." >&2
   exit 127
 fi
 exec node "$prefix/libexec/bimmer-bridge/mac-mcp/dist/index.js" "$@"
-REST
+NODE
+  fi
 } > "$launcher"
 chmod 755 "$launcher"
 
-bad="$(forbidden_in "$prefix")"
+staged="$(files_in "$prefix")" || die "could not list every file under $prefix"
+bad="$(printf '%s\n' "$staged" | forbidden_paths)"
 [ -z "$bad" ] || die "the staged tree holds what a release must not: $(printf '%s\n' "$bad" | head -n 5 | paste -sd ' ' -)"
 
 echo "Staged $(tr -d '[:space:]' < "$lib/VERSION") in $prefix$([ "$absolute" -eq 1 ] && echo ' (launcher with the prefix written in)')"
