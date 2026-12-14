@@ -86,7 +86,9 @@ steps: [docs/install.md](docs/install.md).
    folder of your choice, `<prefix>`:
    `git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge && dev/update-mac.sh --no-pull && skills/install.sh --no-link && dev/stage-install.sh --prefix <prefix> --node "$(command -v node)"`.
    Homebrew and the Linux tarballs apply from the first release after 0.15.0
-   ([install.md](docs/install.md#install)).
+   ([install.md](docs/install.md#install)). If you already ran the checkout's own server, copy its
+   `config.local.json` to `~/.config/bimmer-bridge/bridge.json`: an install reads only that file
+   ([install.md](docs/install.md#from-source)).
 2. Give the engine a config, `~/.config/bimmer-bridge/config.json`, with at least `"ecuPath"`
    (the SGBD folder) and `"stateDir"` (an absolute folder for the latch and audit log), and check
    it with `<prefix>/bin/ediabasd health` ([install.md](docs/install.md#the-engines-config)).

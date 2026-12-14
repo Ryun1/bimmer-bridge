@@ -78,7 +78,10 @@ The folder it makes, `bimmer-bridge-<version>-linux-<arch>/`, can live anywhere:
 `bin/bimmer-bridge-mcp` finds the folder from its own path (through symlinks too) and runs the
 `node` on `PATH`. It holds `bin/` (`bimmer-bridge-mcp`, `ediabasd`, `kline`), `libexec/` (the
 server, its runtime packages and the policy files) and `share/` (as above). `SHA256SUMS` checks
-that a download is intact, not who made it.
+that a download is intact, not who made it. The `PATH` Claude starts the launcher with can be
+shorter than your shell's, so a `node` that only your shell profile adds (nvm's, for one) may not
+be found: the launcher then exits 127 saying what to install. Use a Node 24 in a system folder
+such as `/usr/local/bin`, or set `PATH` in the registration (`claude mcp add -e PATH=…`).
 
 ### From source
 
@@ -116,6 +119,18 @@ stays where it is: one inside an nvm version folder breaks when that version is 
 another node's absolute path in that case. From here on a source install is used as a tarball
 is: the launcher `<prefix>/bin/bimmer-bridge-mcp`, settings in `bridge.json`, and its engine is
 a copy, so `bridge_health` says `Engine pin: not pinned` ([the engine pin](#the-engine-pin)).
+
+If you already ran the checkout's own server, your settings are in the checkout's
+`config.local.json`, which an install never reads: copy it to `bridge.json` in the engine's config
+folder (`~/.config/bimmer-bridge/bridge.json`, or under `$XDG_CONFIG_HOME/bimmer-bridge/` when that
+is an absolute path), as it is (the two files have the same keys and format), or the install starts
+with every setting at its default.
+
+If the checkout ran release 0.15.0 or older, `dev/stage-install.sh` refuses its first stage with
+"mac-mcp/dist holds files that are not the build of a source under mac-mcp/src (a stale build:
+delete mac-mcp/dist and build again)": `dev/update-mac.sh` never clears `mac-mcp/dist`, and it
+still holds the removed VM client's build. Run `rm -rf mac-mcp/dist && dev/update-mac.sh --no-pull`
+in the checkout, then stage again.
 
 To run the checkout's own server without staging (when working on the bridge), see
 [development.md](development.md#the-native-backend).
@@ -313,7 +328,10 @@ written) unless every path it would derive from `HOME` is set absolutely.
   pull), builds and pins the engine, then builds the server, last on purpose, so a failed engine
   build never leaves a new server beside an old engine. `--no-engine` skips the engine and leaves
   the pin as it is; `--engine-only` builds only the engine; the two together are a usage error.
-  With no `zig`, or one that is not 0.16.0, it stops before building anything.
+  With no `zig`, or one that is not 0.16.0, it stops before building anything. Coming from a
+  checkout whose own server you ran (release 0.15.0 or older included): copy its
+  `config.local.json` to `bridge.json`, and clear a stale `mac-mcp/dist` first, as
+  [From source](#from-source) says.
 
 Then **restart Claude** so it starts the new server: quit the desktop app with Cmd+Q and open it
 again, and start a new Claude Code session. A server that was not restarted keeps the old code,
