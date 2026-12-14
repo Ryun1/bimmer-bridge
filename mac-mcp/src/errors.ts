@@ -304,7 +304,6 @@ export function engineItemErrorText(code: string | undefined, message: string | 
   return `${engineSaid(said, "The group's variant changed since this job was screened, so it was not run.")} ${VARIANT_CHANGED_ITEM}`;
 }
 
-/** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
 /**
  * The end of both engines' errorText for a send libkline could not record: the Zig engine's
  * request-end literal and its withReason over kline's Reason tag (ediabasd engine_runner.zig),
@@ -326,6 +325,7 @@ export function callCancelled(sentBefore: boolean): BridgeError {
   );
 }
 
+/** An EDIABAS request waited too long behind another one on this Mac and was never sent. */
 export function ediabasBusy(): BridgeError {
   return new BridgeError("ediabas_busy", MESSAGES.ediabasBusy);
 }
