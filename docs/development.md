@@ -479,8 +479,9 @@ a tag runs: those scripts' calls in the workflow, the artifacts moved between it
 draft-release step (the check that no release of the tag exists, then `gh release create`). A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
 path and runs the `node` on `PATH`.
 
-**The Homebrew formula** is `Formula/bimmer-bridge.rb` in this repository. Which tap serves it is
-the owner's open decision: no tap exists yet, so the install page writes it as `<tap>`. It builds from the release's
+**The Homebrew formula** is `Formula/bimmer-bridge.rb` in this repository. This repository is its own
+tap, tapped by its URL (`brew tap ryun1/bimmer-bridge https://github.com/Ryun1/bimmer-bridge`; the
+owner's decision of 2026-12-14: no second repository). It builds from the release's
 source archive, never GitHub's own tag tarball (whose bytes are not the archive's), with
 `license "GPL-3.0-only"`, `depends_on "node"` and Zig 0.16.0 as a resource for each platform, its
 tarball URL and SHA-256 those of `dev/zig-pin.json` (from <https://ziglang.org/download/index.json>),

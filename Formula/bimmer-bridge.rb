@@ -4,7 +4,7 @@
 class BimmerBridge < Formula
   desc "Read-only BMW diagnostics: EDIABAS engine for a K+DCAN cable, as an MCP server"
   homepage "https://github.com/Ryun1/bimmer-bridge"
-  url "https://github.com/Ryun1/bimmer-bridge/releases/download/v0.15.0/bimmer-bridge-0.15.0.tar.gz"
+  url "https://github.com/Ryun1/bimmer-bridge/releases/download/v0.16.0/bimmer-bridge-0.16.0.tar.gz"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   license "GPL-3.0-only"
 

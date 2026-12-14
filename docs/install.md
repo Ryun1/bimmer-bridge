@@ -39,15 +39,17 @@ tarball, and the folder you staged into from source.
 
 ### With Homebrew
 
-**This applies from the first release after 0.15.0.** No release of this bridge has been made
-with it yet, and until there is one `brew install` stops at the download: install from source
-(below) until then. The formula is `Formula/bimmer-bridge.rb`; where it will be tapped from is not
-decided, so `<tap>` below stands for that tap's name.
+**From release 0.16.0.** The formula is `Formula/bimmer-bridge.rb` in this repository, which is
+its own tap, tapped by its URL:
 
 ```sh
-brew tap <tap>
+brew tap ryun1/bimmer-bridge https://github.com/Ryun1/bimmer-bridge
 brew install bimmer-bridge
 ```
+
+The formula on `main` names one release's source archive and its SHA-256, which a commit sets
+after that release is published. Before that commit, `brew install` stops at the download or at
+the checksum, before anything is built: install from source (below) until then.
 
 The formula builds from the release's source archive with its own pinned Zig 0.16.0 (not
 Homebrew's `zig`), runs the cable layer's and the engine's tests first (it installs nothing if
@@ -64,8 +66,7 @@ formula also builds on Linux; the Linux words above hold for it.
 
 ### From a release tarball (Linux)
 
-**This applies from the first release after 0.15.0.** No release has the tarballs yet: install
-from source (below) until then. A release will carry `bimmer-bridge-<version>-linux-x86_64.tar.gz`
+**From release 0.16.0.** A release carries `bimmer-bridge-<version>-linux-x86_64.tar.gz`
 and `bimmer-bridge-<version>-linux-aarch64.tar.gz`, with `SHA256SUMS` beside them. The Linux words
 above hold for both: neither has been on a cable.
 
@@ -318,7 +319,7 @@ written) unless every path it would derive from `HOME` is set absolutely.
 
 ## Updating
 
-- **Homebrew:** `brew upgrade bimmer-bridge` (from the first release after 0.15.0).
+- **Homebrew:** `brew upgrade bimmer-bridge`.
 - **Tarball:** unpack the new one beside the old, point the registration at its launcher, and
   remove the old folder.
 - **Source:** in the checkout, `dev/update-mac.sh`, then `skills/install.sh --no-link`, then
@@ -379,7 +380,7 @@ quick fix. When the server could not write its latch to disk it holds it in memo
 
 ## Uninstalling
 
-- **Homebrew:** `brew uninstall bimmer-bridge` (and `brew untap <tap>`).
+- **Homebrew:** `brew uninstall bimmer-bridge` (and `brew untap ryun1/bimmer-bridge`).
 - **Tarball:** remove the folder.
 - **Source:** remove `<prefix>` and the checkout.
 
