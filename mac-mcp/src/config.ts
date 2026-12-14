@@ -719,6 +719,9 @@ export function loadConfig(
   const settingsFile = localConfigPath === undefined ? undefined : localConfigFile(env, localConfigPath);
   const settingsPath = settingsFile?.path;
   const local = settingsPath === undefined ? {} : readLocalConfig(settingsPath, warnings);
+  // How messages name the settings file: its path when EDIABAS_LOCAL_CONFIG named it (an installed
+  // bridge's bridge.json), else config.local.json.
+  const settingsName = settingsPath !== undefined && nonEmpty(env.EDIABAS_LOCAL_CONFIG) !== undefined ? settingsPath : "config.local.json";
 
   const auditLogPath = expandHome(
     nonEmpty(env.EDIABAS_AUDIT_LOG) ?? join(defaults.logDir, "audit.log"),
@@ -737,9 +740,9 @@ export function loadConfig(
   // Any letter case of vm asks for the VM backend; the setting is named as it was written.
   if (backendText?.toLowerCase() === "vm") {
     const written = cleanText(backendText, 40);
-    backendError = vmSettingRefusal(envBackend !== undefined ? `EDIABAS_BACKEND=${written}` : `"backend": "${written}" in config.local.json`);
+    backendError = vmSettingRefusal(envBackend !== undefined ? `EDIABAS_BACKEND=${written}` : `"backend": "${written}" in ${settingsName}`);
   } else if (backendText !== undefined && backendText !== "native") {
-    const where = envBackend !== undefined ? "EDIABAS_BACKEND" : "config.local.json backend";
+    const where = envBackend !== undefined ? "EDIABAS_BACKEND" : `${settingsName} backend`;
     backendError = `${where} is "${cleanText(backendText, 40)}"; it must be native. Fix it and restart the MCP server (restart Claude).`;
   } else if (backendText === undefined && nonEmpty(env.EDIABAS_AGENT_URL) !== undefined) {
     backendError = vmSettingRefusal("EDIABAS_AGENT_URL");
@@ -762,7 +765,7 @@ export function loadConfig(
     const value = fromEnv ?? (local[key] as string | undefined);
     if (value === undefined || isAbsoluteOrHome(value)) return value === undefined ? undefined : expandHome(value, home);
     const where = fromEnv !== undefined ? envName! : `${settingsPath}: ${key}`;
-    engineProblems.push(`${fromEnv !== undefined ? envName : `config.local.json ${key}`} is "${cleanText(value, 80)}"; it must be an absolute path or start with ~/, so the native engine is not started.`);
+    engineProblems.push(`${fromEnv !== undefined ? envName : `${settingsName} ${key}`} is "${cleanText(value, 80)}"; it must be an absolute path or start with ~/, so the native engine is not started.`);
     warnings.push(`${where} must be an absolute path or start with ~/; the native engine is not started, and every ediabas_* tool and bridge_health will report this until it is fixed.`);
     return undefined;
   };
@@ -785,7 +788,7 @@ export function loadConfig(
 
   // A HOME that is empty or relative would put every default folder, and any ~/ path, relative to
   // the working directory: the server does not start until each such path is set absolutely.
-  const fromLocal = (key: string) => `${key} in config.local.json`;
+  const fromLocal = (key: string) => `${key} in ${settingsName}`;
   const fatal = homeFatal(home, [
     ["EDIABAS_DATA_DIR", dataDir],
     ["EDIABAS_AUDIT_LOG", auditLogPath],

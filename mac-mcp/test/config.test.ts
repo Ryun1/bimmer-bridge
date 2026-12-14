@@ -316,6 +316,27 @@ describe("config.local.json", () => {
       expect(config).toEqual(loadConfig({}, "/h").config);
     });
 
+    it("messages about a setting name the file in use, not config.local.json", () => {
+      const bridge = join(dir, "bridge.json");
+      const env = { EDIABAS_LOCAL_CONFIG: bridge };
+      writeFileSync(bridge, JSON.stringify({ ediabasdPath: "rel/ediabasd" }));
+      expect(loadConfig(env, "/h", path).config.backendError).toBe(
+        `${bridge} ediabasdPath is "rel/ediabasd"; it must be an absolute path or start with ~/, so the native engine is not started. Fix it and restart the MCP server (restart Claude).`,
+      );
+      writeFileSync(bridge, JSON.stringify({ backend: "x" }));
+      expect(loadConfig(env, "/h", path).config.backendError).toBe(`${bridge} backend is "x"; it must be native. Fix it and restart the MCP server (restart Claude).`);
+      writeFileSync(bridge, JSON.stringify({ backend: "vm" }));
+      expect(loadConfig(env, "/h", path).config.backendError).toBe(vmSettingRefusal(`"backend": "vm" in ${bridge}`));
+      writeFileSync(bridge, "{}");
+      expect(loadConfig(env, "rel", path).fatal).toBe(
+        'HOME is "rel", not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ' +
+          `set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in ${bridge} (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set.`,
+      );
+      // Without the variable, the checkout's file keeps its name.
+      write({ backend: "x" });
+      expect(loadConfig({}, "/h", path).config.backendError).toBe(`config.local.json backend is "x"; it must be native. Fix it and restart the MCP server (restart Claude).`);
+    });
+
     it("is not read when no settings file is read at all (no path given)", () => {
       const bridge = join(dir, "bridge.json");
       writeFileSync(bridge, JSON.stringify({ ediabasdPath: "/opt/installed/ediabasd" }));

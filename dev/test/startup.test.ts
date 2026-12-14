@@ -64,7 +64,7 @@ async function start(env: Record<string, string>) {
   clearTimeout(timer);
   running.delete(child);
   expect(killed, `the server did not exit within ${START_LIMIT_MS / 1000} s; stderr: ${stderr}`).toBe(false);
-  return { status, stderr, left: readdirSync(folder) };
+  return { status, stderr, left: readdirSync(folder), settings: join(config, "config.local.json") };
 }
 
 describe("the server's start with a HOME that is not an absolute path", () => {
@@ -75,7 +75,8 @@ describe("the server's start with a HOME that is not an absolute path", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toBe(
       `[bimmer-bridge] fatal: HOME ${home === "" ? "is empty" : 'is "rel"'}, not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ` +
-        "set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in config.local.json (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set. " +
+        // The settings file is named by its path: EDIABAS_LOCAL_CONFIG named it.
+        `set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in ${r.settings} (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set. ` +
         "Then restart Claude. The server did not start.",
     );
     expect(r.left).toEqual([]);
