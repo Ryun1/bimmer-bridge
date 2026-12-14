@@ -505,9 +505,10 @@ and a `stateDir`, the cable's switch on K-line, the `claude mcp add` line for
 
 A formula cannot hold the hash of the tag that holds it, so on `main` its `url` names the release
 asset `…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz` and its `sha256` is set only after
-that release is published. Until the first release made by the workflow, `sha256` is 64 zeros:
-`brew install` stops at the download (no such asset) or at the checksum, before anything is built
-or installed. CI's "Homebrew formula" job proves the formula on every push without a release:
+that release is published. Between a version bump and that commit the formula names an asset
+that does not exist yet, then one whose checksum it does not have: `brew install` stops at the
+download or at the checksum, before anything is built or installed. (Before 0.16.0, the first
+release made by the workflow, `sha256` was 64 zeros.) CI's "Homebrew formula" job proves the formula on every push without a release:
 `dev/formula-for-archive.mjs` writes a copy whose `url` is the commit's source archive
 (`file://`) and whose `sha256` is its SHA-256 into a scratch tap, then `brew install
 --build-from-source` and `brew test` run on it, and the installed tree is held to `--check-only`
