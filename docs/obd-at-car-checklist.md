@@ -30,8 +30,11 @@ one. Write down every answer exactly as printed, then fill in [the results](#res
 - `>` means the reader is ready. Wait for it before typing the next line: a key pressed while
   it is working stops it (`STOPPED`).
 - The K+DCAN cable stays out of the OBD socket for the whole run, and no splitter.
-- Only one program can have the reader at a time: quit `screen` before step 3, and quit
-  `pollrate.py` before step 5.
+- Use one program on the reader at a time: quit `screen` before step 3, and quit `pollrate.py`
+  before step 5. The bridge locks the port while it uses it, but `screen` and `pollrate.py` take
+  no lock, so nothing stops them sharing it with the bridge and mixing up its replies. Whether
+  macOS itself refuses a second open of the Bluetooth port is to be checked at the car (write it
+  down if `screen` or the bridge says the device is busy).
 
 ## Step 0: pair and find the port
 
@@ -165,7 +168,7 @@ After steps 0–2 have passed (step 3 too, if there is time). Quit `screen` and 
 | `obd_health` gives | Means |
 |---|---|
 | the reader's path, `ATI`, protocol, port voltage, the modules answering, the supported PIDs, the VIN line, `OBD log: none running.`, and last `Unplug the reader when the car is parked …` | the bridge drives the reader |
-| `[obd_reader_unavailable]` within about 5 s | the port did not open: another program has it (`screen`, `pollrate.py`, the phone), or the reader is out of range or asleep. Write down which, fix it, ask once more |
+| `[obd_reader_unavailable]` within about 5 s | the port did not open: the reader is out of range or asleep, the phone holds the reader over Bluetooth, or another program holds the port's lock. `screen` and `pollrate.py` take no lock, so the bridge does not refuse them: quit them before this step anyway. Write down which it was, fix it, ask once more |
 | `[obd_bus_init_failed]` | the reader answered but found no car: ignition position 2; if step 2 needed `ATSP5` or `ATSP3`, set that number as `protocol` and restart Claude |
 | `[obd_timeout]` | write down which line it names; ask once more |
 | no `obd_*` tools in Claude | `obdReader` was not read: check the file, the key, and that Claude was restarted |

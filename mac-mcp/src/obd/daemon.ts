@@ -20,10 +20,10 @@ import { readSession, summarise } from "./summary.js";
 /**
  * `obdlogd`, the OBD recorder (design §5.3, docs/superpowers/specs/2026-12-15-obd-bluetooth-logging-design.md;
  * logging spike §1, docs/spikes/2026-12-05-obd-logging-location-dashboard.md). One per user: it
- * holds an flock on `<dataDir>/obd/obdlogd.lock` for its lifetime (the device's own O_EXLOCK is
- * lost once a tty stream wraps the fd, so this lock is the exclusion between processes; it dies
- * with the process, so a crash leaves no stale lock). It owns the reader: never two sessions on
- * the port at once.
+ * holds an flock on `<dataDir>/obd/obdlogd.lock` for its lifetime: the exclusion between obdlogd
+ * processes, taken before any reader is opened (it dies with the process, so a crash leaves no
+ * stale lock). The device's own O_EXLOCK (port.ts) keeps out other programs that ask for a lock.
+ * It owns the reader: never two sessions on the port at once.
  * - While a log runs, one-shot ops (`read`, `dtcs`, `health`) go through `Logger.runOneShot`,
  *   between two logger requests. With no log, they run on the daemon's own session, opened on
  *   demand and closed (with `ATPC`) after `sessionIdleMs` without an op or before a log starts.

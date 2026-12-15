@@ -104,11 +104,11 @@
       ]
     },
     "linux": {
-      "count": 7,
+      "count": 8,
       "sites": [
         { "at": "mac-mcp/test/valueMeanings.test.ts:91", "why": "needs the owner's Ecu folder (~/ediabas-ecu/Ecu), which no CI runner has: always skipped in CI" },
         { "at": "mac-mcp/test/enginePin.test.ts:105", "why": "needs a case-insensitive volume (a path that differs only by case finds the binary); Linux's is not" },
-        { "at": "mac-mcp/test/obd/port.test.ts:104", "why": "macOS only: the OBD reader's serial port on a pty (5 tests), O_EXLOCK and the /dev/cu.* device are macOS's; the reader is a Mac-only feature" }
+        { "at": "mac-mcp/test/obd/port.test.ts:104", "why": "macOS only: the OBD reader's serial port on a pty (6 tests), O_EXLOCK and the /dev/cu.* device are macOS's; the reader is a Mac-only feature" }
       ]
     }
   },

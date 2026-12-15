@@ -134,15 +134,49 @@ describe.skipIf(process.platform !== "darwin")("openSppPort on a pty (macOS)", (
     expect(pty.text()).toBe("ATRV\r");
   });
 
-  it("a second open of a device this process holds is [obd_reader_unavailable] (O_EXLOCK)", async () => {
+  it("openSppPort is [obd_reader_unavailable] while another open holds the device's O_EXLOCK", async () => {
     pty = await Pty.start();
-    // Opened with the same flags but no tty stream yet: the lock is on this description.
-    const held = await fsp.open(pty.path, constants.O_RDWR | constants.O_NOCTTY | constants.O_NONBLOCK | O_EXLOCK);
+    const held = await fsp.open(pty.path, constants.O_RDONLY | constants.O_NOCTTY | constants.O_NONBLOCK | O_EXLOCK);
     try {
       expect(await codeOf(openSppPort(pty.path, policy))).toBe("obd_reader_unavailable");
     } finally {
       await held.close();
     }
+  });
+
+  it("while a port is open, the device's O_EXLOCK is held: another O_EXLOCK open fails with EAGAIN; after close() it is free", async () => {
+    pty = await Pty.start();
+    port = await openSppPort(pty.path, policy);
+    // The stream is live (libuv has reopened the tty by now): the lock must outlast that.
+    port.write("ATI");
+    await until(() => pty!.text().length >= 4);
+    const lockFlags = constants.O_RDONLY | constants.O_NOCTTY | constants.O_NONBLOCK | O_EXLOCK;
+    const second = await fsp.open(pty.path, lockFlags).then(
+      async (h) => {
+        await h.close();
+        return "opened";
+      },
+      (e: NodeJS.ErrnoException) => e.code,
+    );
+    expect(second).toBe("EAGAIN");
+    expect(await codeOf(openSppPort(pty.path, policy))).toBe("obd_reader_unavailable");
+    port.close();
+    port = undefined;
+    let after = "";
+    const tryOpen = async () => {
+      after = await fsp.open(pty!.path, lockFlags).then(
+        async (h) => {
+          await h.close();
+          return "opened";
+        },
+        (e: NodeJS.ErrnoException) => e.code ?? "error",
+      );
+    };
+    for (let i = 0; i < 100 && after !== "opened"; i++) {
+      await tryOpen();
+      if (after !== "opened") await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(after).toBe("opened");
   });
 
   it("a missing device is [obd_reader_unavailable]", async () => {
@@ -189,18 +223,24 @@ describe("openSppPort open timeout (Review Focus 1)", () => {
     expect(() => fstatSync(fd)).toThrow(/EBADF/);
   });
 
-  it.each(["darwin", "linux"] as const)("on %s: passes O_RDWR|O_NOCTTY|O_NONBLOCK to the opener, with O_EXLOCK (0x20) on darwin only", async (platform) => {
+  it.each(["darwin", "linux"] as const)("on %s: opens the device O_RDWR|O_NOCTTY|O_NONBLOCK; on darwin first a lock fd with O_EXLOCK (0x20), closed when the open fails", async (platform) => {
     const real = Object.getOwnPropertyDescriptor(process, "platform");
     Object.defineProperty(process, "platform", { value: platform });
-    let flags = -1;
+    const flags: number[] = [];
+    let lockFd = -1;
     let code: string;
     try {
       code = await codeOf(
         openSppPort("/dev/cu.OBDII", policy, {
-          openTimeoutMs: 50,
-          open: (_p, f) => {
-            flags = f;
-            return Promise.reject(Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" }));
+          openTimeoutMs: 1000,
+          open: async (_p, f) => {
+            flags.push(f);
+            if (platform === "darwin" && flags.length === 1) {
+              const h = await fsp.open("/dev/null", "r");
+              lockFd = h.fd;
+              return h;
+            }
+            throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
           },
         }),
       );
@@ -210,6 +250,19 @@ describe("openSppPort open timeout (Review Focus 1)", () => {
     expect(code).toBe("obd_reader_unavailable");
     expect(O_EXLOCK).toBe(0x20);
     const base = constants.O_RDWR | constants.O_NOCTTY | constants.O_NONBLOCK;
-    expect(flags).toBe(platform === "darwin" ? base | 0x20 : base);
+    if (platform === "darwin") {
+      expect(flags).toEqual([constants.O_RDONLY | constants.O_NOCTTY | constants.O_NONBLOCK | 0x20, base]);
+      await until(() => {
+        try {
+          fstatSync(lockFd);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      expect(() => fstatSync(lockFd)).toThrow(/EBADF/);
+    } else {
+      expect(flags).toEqual([base]);
+    }
   });
 });

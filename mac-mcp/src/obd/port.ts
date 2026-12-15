@@ -19,7 +19,12 @@ export interface Port {
   close(): void;
 }
 
-/** macOS `O_EXLOCK` (sys/fcntl.h): an exclusive flock taken by the open itself; a second open with it fails with EAGAIN. Node passes the number through to open(2). */
+/**
+ * macOS `O_EXLOCK` (sys/fcntl.h): an exclusive flock taken by the open itself, on that open file
+ * description; another open with it (or with `O_SHLOCK`, or an flock) fails with EAGAIN under
+ * `O_NONBLOCK`. Node passes the number through to open(2). A program that takes no lock (screen,
+ * a plain `open()`) is not stopped by it.
+ */
 export const O_EXLOCK = 0x20;
 
 export interface OpenSppOptions {
@@ -52,39 +57,57 @@ export function lineRefused(line: string, reason: string): BridgeError {
 
 /**
  * Opens the reader's serial device: `O_RDWR|O_NOCTTY|O_NONBLOCK` (an open of a paired but absent
- * Bluetooth device can otherwise block while macOS pages it) plus `O_EXLOCK` on macOS, so another
- * program holding the device makes this open fail rather than share it. An open that has not
- * settled after `openTimeoutMs` is `[obd_reader_unavailable]`; if it settles later the handle is
- * closed then, so no fd is left behind.
+ * Bluetooth device can otherwise block while macOS pages it). On macOS, first a second fd,
+ * `O_RDONLY|O_NOCTTY|O_NONBLOCK|O_EXLOCK`, that only holds the device's lock for the port's
+ * lifetime: the stream's own fd cannot, since libuv reopens a tty for its non-blocking fd and
+ * dup2s that over ours, and the lock lives on the description it replaced. So another program
+ * that asks for the lock (O_EXLOCK, flock) is refused while the port is open, and this open fails
+ * when one holds it. Programs that take no lock are not refused. Both opens together must settle
+ * within `openTimeoutMs`, else `[obd_reader_unavailable]`; a handle that settles later is closed
+ * then, and the lock fd is closed on every path that does not return a port.
  */
 export async function openSppPort(path: string, policy: ObdPolicy, opts: OpenSppOptions = {}): Promise<Port> {
   const open = opts.open ?? ((p: string, f: number) => fsp.open(p, f));
   const timeoutMs = opts.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
-  const flags = constants.O_RDWR | constants.O_NOCTTY | constants.O_NONBLOCK | (process.platform === "darwin" ? O_EXLOCK : 0);
+  const flags = constants.O_RDWR | constants.O_NOCTTY | constants.O_NONBLOCK;
+  const lockFlags = process.platform === "darwin" ? constants.O_RDONLY | constants.O_NOCTTY | constants.O_NONBLOCK | O_EXLOCK : null;
 
-  const fh = await new Promise<FileHandle>((resolve, reject) => {
-    let timedOut = false;
+  let timedOut = false;
+  const handles: FileHandle[] = [];
+  const closeAll = () => {
+    for (const h of handles.splice(0)) void h.close().catch(() => {});
+  };
+  /** One open(2); a handle that arrives after the timeout is closed at once. */
+  const openOne = async (f: number): Promise<FileHandle> => {
+    const h = await open(path, f);
+    if (timedOut) {
+      void h.close().catch(() => {});
+      throw unavailable(path, `no answer to open within ${timeoutMs} ms`);
+    }
+    handles.push(h);
+    return h;
+  };
+  const both = (async () => {
+    const lock = lockFlags === null ? null : await openOne(lockFlags);
+    const fh = await openOne(flags);
+    return { lock, fh };
+  })();
+
+  const { lock, fh } = await new Promise<{ lock: FileHandle | null; fh: FileHandle }>((resolve, reject) => {
     const timer = setTimeout(() => {
       timedOut = true;
+      closeAll();
       reject(unavailable(path, `no answer to open within ${timeoutMs} ms`));
     }, timeoutMs);
-    let pending: Promise<FileHandle>;
-    try {
-      pending = open(path, flags);
-    } catch (e) {
-      clearTimeout(timer);
-      reject(unavailable(path, errText(e)));
-      return;
-    }
-    pending.then(
-      (h) => {
+    both.then(
+      (r) => {
         clearTimeout(timer);
-        if (timedOut) void h.close().catch(() => {});
-        else resolve(h);
+        resolve(r);
       },
       (e: unknown) => {
         clearTimeout(timer);
-        if (!timedOut) reject(unavailable(path, errText(e)));
+        closeAll();
+        if (!timedOut) reject(e instanceof BridgeError ? e : unavailable(path, errText(e)));
       },
     );
   });
@@ -95,9 +118,10 @@ export async function openSppPort(path: string, policy: ObdPolicy, opts: OpenSpp
     stream.setRawMode(true);
   } catch (e) {
     await fh.close().catch(() => {});
+    await lock?.close().catch(() => {});
     throw unavailable(path, `not a serial device: ${errText(e)}`);
   }
-  return new SppPort(fh, stream, policy, path);
+  return new SppPort(fh, lock, stream, policy, path);
 }
 
 function errText(e: unknown): string {
@@ -116,12 +140,15 @@ class SppPort implements Port {
   /** libuv reopens a tty for its own non-blocking fd and dup2s it over ours; when it did, both fds are closed. */
   private readonly ownFdSeparate: boolean;
   private readonly fh: FileHandle;
+  /** macOS: the fd that holds the device's O_EXLOCK until the port closes (null elsewhere). */
+  private readonly lock: FileHandle | null;
   private readonly stream: tty.ReadStream;
   private readonly policy: ObdPolicy;
   private readonly path: string;
 
-  constructor(fh: FileHandle, stream: tty.ReadStream, policy: ObdPolicy, path: string) {
+  constructor(fh: FileHandle, lock: FileHandle | null, stream: tty.ReadStream, policy: ObdPolicy, path: string) {
     this.fh = fh;
+    this.lock = lock;
     this.stream = stream;
     this.policy = policy;
     this.path = path;
@@ -167,6 +194,7 @@ class SppPort implements Port {
     }
     this.stream.destroy();
     if (this.ownFdSeparate) void this.fh.close().catch(() => {});
+    void this.lock?.close().catch(() => {});
     for (const cb of this.closeCbs) cb(why);
   }
 }
