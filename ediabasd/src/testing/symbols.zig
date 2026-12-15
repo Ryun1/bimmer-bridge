@@ -113,6 +113,96 @@ pub noinline fn count(io: std.Io, a: std.mem.Allocator, path: []const u8, canary
     return found;
 }
 
+/// The address of the first non-debugging symbol named `name` in a Mach-O's LC_SYMTAB, or null
+/// when it has none. A binary of any other kind, or with no symbol table, is an error; every
+/// offset and size is checked against the file, as in `symbolNames`.
+pub fn machoSymbolAddress(bin: []const u8, name: []const u8) !?u64 {
+    if (bin.len < 32 or std.mem.readInt(u32, bin[0..4], .little) != 0xfeedfacf) return error.TestUnexpectedResult;
+    const ncmds = std.mem.readInt(u32, bin[16..20], .little);
+    var at: usize = 32;
+    for (0..ncmds) |_| {
+        const cmd_bytes = try within(bin, at, 24);
+        const cmd = std.mem.readInt(u32, cmd_bytes[0..4], .little);
+        const size = std.mem.readInt(u32, cmd_bytes[4..8], .little);
+        if (cmd == 0x2) { // LC_SYMTAB
+            const symoff = std.mem.readInt(u32, cmd_bytes[8..12], .little);
+            const nsyms = std.mem.readInt(u32, cmd_bytes[12..16], .little);
+            const strings = try within(bin, std.mem.readInt(u32, cmd_bytes[16..20], .little), std.mem.readInt(u32, cmd_bytes[20..24], .little));
+            // An nlist_64 is 16 bytes: n_strx (4), n_type (1), n_sect (1), n_desc (2), n_value (8).
+            const table = try within(bin, symoff, @as(u64, nsyms) * 16);
+            for (0..nsyms) |k| {
+                const entry = table[k * 16 ..][0..16];
+                if (entry[4] & 0xe0 != 0) continue; // N_STAB: a debugging entry
+                const strx = std.mem.readInt(u32, entry[0..4], .little);
+                if (strx >= strings.len) return error.TestUnexpectedResult;
+                const end = std.mem.indexOfScalarPos(u8, strings, strx, 0) orelse return error.TestUnexpectedResult;
+                if (std.mem.eql(u8, strings[strx..end], name)) return std.mem.readInt(u64, entry[8..16], .little);
+            }
+            return null;
+        }
+        if (size < 8) return error.TestUnexpectedResult;
+        at = std.math.add(usize, at, size) catch return error.TestUnexpectedResult;
+    }
+    return error.TestUnexpectedResult;
+}
+
+/// On macOS: the binary at `path` calls src/libc_memset.zig's `memset` (libSystem's code), not
+/// compiler_rt's byte loop: its symbol `_memset` is at the address of `_ediabasd_memset`, that
+/// file's second name for its function (the only one a ReleaseSafe build keeps). Elsewhere it checks
+/// nothing: libc_memset.zig exports nothing for Linux.
+pub fn expectLibcMemset(io: std.Io, a: std.mem.Allocator, path: []const u8) !void {
+    if (@import("builtin").os.tag != .macos) return;
+    const bin = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited);
+    if (try memsetBreaks(bin)) |why| {
+        std.debug.print("{s}: {s}\n", .{ path, why });
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// Why a Mach-O's `memset` is not src/libc_memset.zig's, or null when it is.
+fn memsetBreaks(bin: []const u8) !?[]const u8 {
+    const linked = try machoSymbolAddress(bin, "_memset") orelse return "no _memset in its symbol table";
+    const ours = try machoSymbolAddress(bin, "_ediabasd_memset") orelse return "no _ediabasd_memset in its symbol table";
+    if (linked != ours) return "_memset is not libc_memset.zig's";
+    return null;
+}
+
+test "the root test binary's memset is libc_memset.zig's, and the check refuses compiler_rt's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try expectLibcMemset(std.testing.io, a, try std.process.executablePathAlloc(std.testing.io, a));
+    // A Mach-O with one LC_SYMTAB (at 32) and three symbols (at 64), named in the string table
+    // at 112; `_memset` at the address of each other one in turn.
+    var macho: [176]u8 = @splat(0);
+    std.mem.writeInt(u32, macho[0..4], 0xfeedfacf, .little);
+    std.mem.writeInt(u32, macho[16..20], 1, .little);
+    std.mem.writeInt(u32, macho[32..36], 0x2, .little);
+    std.mem.writeInt(u32, macho[36..40], 24, .little);
+    std.mem.writeInt(u32, macho[40..44], 64, .little);
+    std.mem.writeInt(u32, macho[44..48], 3, .little);
+    std.mem.writeInt(u32, macho[48..52], 112, .little);
+    std.mem.writeInt(u32, macho[52..56], 46, .little);
+    const names = "\x00_memset\x00_ediabasd_memset\x00_compiler_rt.memset\x00";
+    @memcpy(macho[112..][0..names.len], names);
+    const strx = [_]u32{ 1, 9, 26 };
+    for (strx, 0..) |s, k| {
+        std.mem.writeInt(u32, macho[64 + k * 16 ..][0..4], s, .little);
+        macho[64 + k * 16 + 4] = 0x0e; // N_SECT
+        std.mem.writeInt(u64, macho[64 + k * 16 + 8 ..][0..8], 0x1000 + k, .little);
+    }
+    try std.testing.expectEqualStrings("_memset is not libc_memset.zig's", (try memsetBreaks(&macho)).?);
+    std.mem.writeInt(u64, macho[64 + 8 ..][0..8], 0x1001, .little);
+    try std.testing.expectEqual(null, try memsetBreaks(&macho));
+    // A debugging entry of the same name is not the symbol.
+    macho[64 + 16 + 4] = 0x24; // N_FUN
+    try std.testing.expectEqualStrings("no _ediabasd_memset in its symbol table", (try memsetBreaks(&macho)).?);
+    macho[64 + 16 + 4] = 0x0e;
+    // A string index past the table is an error, not a panic.
+    std.mem.writeInt(u32, macho[64..68], 200, .little);
+    try std.testing.expectError(error.TestUnexpectedResult, memsetBreaks(&macho));
+}
+
 /// The device opens are held by no symbol of the binary at `path`.
 pub fn expectNoDeviceOpen(io: std.Io, a: std.mem.Allocator, path: []const u8, canary: []const u8) !void {
     try std.testing.expectEqual(0, try count(io, a, path, canary, try joined(a, &device_opens), true));

@@ -168,6 +168,8 @@ pub fn build(b: *std.Build) void {
     // test's. The runner's tests hold them to the symbol check (src/testing/symbols.zig).
     runner_options.addOptionPath("cli_tests_bin", cli_tests.getEmittedBin());
     runner_options.addOptionPath("fixtures_exe", fixtures_exe.getEmittedBin());
+    // The installed ediabasd, whose memset the runner's tests also read (src/libc_memset.zig).
+    runner_options.addOptionPath("ediabasd_exe", exe.getEmittedBin());
     // The .NET engine's records (and calls) of each job list, which `run`'s are held to.
     runner_options.addOptionPath("coverage_offline", b.path("../dev/golden/coverage-offline.jsonl"));
     runner_options.addOptionPath("fixtures_offline", b.path("../dev/golden/fixtures-offline.jsonl"));
