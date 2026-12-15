@@ -29,21 +29,24 @@ one. Write down every answer exactly as printed, then fill in [the results](#res
 - An empty Enter repeats the last command. Harmless here, but it is not a new command.
 - `>` means the reader is ready. Wait for it before typing the next line: a key pressed while
   it is working stops it (`STOPPED`).
+- The K+DCAN cable stays out of the OBD socket for the whole run, and no splitter.
 - Only one program can have the reader at a time: quit `screen` before step 3, and quit
   `pollrate.py` before step 5.
 
 ## Step 0: pair and find the port
 
-1. Reader in the car's OBD port. With no power switch it is on as soon as it is in: note what
+1. K+DCAN cable out of the OBD socket first: the car has one socket, and never use a splitter
+   (the reader and the cable both drive the K-line on pin 7).
+2. Reader in the car's OBD port. With no power switch it is on as soon as it is in: note what
    the blue LED does (on, blinking, off).
-2. If the iPhone's OBD Fusion (or any other app) has used the reader, disconnect it in the app,
+3. If the iPhone's OBD Fusion (or any other app) has used the reader, disconnect it in the app,
    or turn the phone's Bluetooth off for the run: the reader takes one connection at a time.
-3. On the Mac: System Settings > Bluetooth. Find `VEEPEAK` and connect it, PIN `1234`. Note the
+4. On the Mac: System Settings > Bluetooth. Find `VEEPEAK` and connect it, PIN `1234`. Note the
    name macOS shows.
-4. In Terminal: `ls /dev/cu.*`. A new `/dev/cu.<name>` means **SPP works**. Write the name.
+5. In Terminal: `ls /dev/cu.*`. A new `/dev/cu.<name>` means **SPP works**. Write the name.
    `system_profiler SPBluetoothDataType` shows the reader's address: write the first three pairs
    only.
-5. If it pairs but no `/dev/cu.*` appears, or it never shows in System Settings: **stop here.**
+6. If it pairs but no `/dev/cu.*` appears, or it never shows in System Settings: **stop here.**
    Write down what macOS showed. The bridge cannot use the reader over SPP, and the BLE route is a
    separate design. Do not go on to the other steps.
 
