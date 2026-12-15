@@ -103,8 +103,9 @@ Mac from idle sleep. With the lid closed on battery the Mac still sleeps: the lo
 gap (`mac slept`), and a Bluetooth drop shows as a gap while the recorder reconnects.
 
 A log ends with `obd_log_stop`, at its time limit, or by itself when the engine has been off for
-10 minutes (RPM 0, or no answer from the car), sooner when the port voltage is also low. So a log
-forgotten at the end of a drive does not keep the reader and the DME awake.
+10 minutes (RPM 0, or no answer from the car), and, when `battery.warnBelowVolts` is set, after
+2 minutes with the engine off and the port voltage below it. So a log forgotten at the end of a
+drive does not keep the reader and the DME awake.
 
 **The CLI**, for starting a log before setting off without Claude open:
 
@@ -127,8 +128,10 @@ and read by Claude.
 One JSON-lines file per log in `obd-logs/` in the bridge's data folder
 (`~/Library/Application Support/ediabas-bridge/obd-logs/` on a Mac, or under `EDIABAS_DATA_DIR`
 when it is set), named `<YYYY-MM-DDTHHMM>-<label>.jsonl` (UTC). Each sample has its wall-clock
-time and the time since the start; gaps, errors and the end are lines of their own. There is no
-location in the file. The recorder's socket, lock and own log are in `obd/` in the same folder.
+time and the time since the start; gaps, errors and the end are lines of their own. The header
+names the reader, its protocol, the preset and the PIDs; the VIN in the header is stage 2 (for
+now `obd_health` shows it). There is no location in the file. The recorder's socket, lock and own
+log are in `obd/` in the same folder.
 
 The summary (`obd_log_stop`, `obd_log_read`, the CLI's `summary`) is what Claude reads: a header,
 one row per PID (count, rate, min, mean, max, last), events in time order (thresholds crossed,
@@ -143,8 +146,9 @@ a day. **Unplug the reader when the car is parked** for more than a short stop. 
 always ends with this reminder. When and how the reader goes to standby, and what it really
 draws on this car, are to be checked at the car.
 
-`obd_health` reads the voltage at the port (`ATRV`) and warns below `battery.warnBelowVolts`, as
-the cable tools do. It reads a little under the battery itself.
+`obd_health`, `obd_read` and `obd_read_dtcs` read the voltage at the port (`ATRV`) first and start
+their answer with a warning below `battery.warnBelowVolts`, as the cable tools do. It reads a
+little under the battery itself.
 
 ## Read-only
 

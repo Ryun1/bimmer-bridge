@@ -100,7 +100,7 @@ else would be written) and prints the time per request. Copy the whole output.
 ```python
 #!/usr/bin/env python3
 """Poll-rate check for #39. Sends only the fixed read-only lines below and prints ms per request."""
-import os, sys, termios, time, tty
+import os, select, sys, termios, time, tty
 
 ROUND = ["010C", "010D", "0105", "010F", "0104", "0111", "0106", "0107"]  # rpm speed coolant IAT load throttle STFT LTFT
 PLAN = [("ATE0", 1), ("ATH1", 1), ("ATAT1", 1), ("010C", 20), ("010C1", 20)] + [(p, 1) for p in ROUND] * 5 + [("ATAT2", 1), ("010C1", 20)]
@@ -115,7 +115,9 @@ def ask(line):
     os.write(fd, (line + "\r").encode())
     buf, t0 = b"", time.monotonic()
     while not buf.endswith(b">"):
-        if time.monotonic() - t0 > 5:
+        left = 5 - (time.monotonic() - t0)
+        # Wait for bytes at most 5 s in all: a silent reader is a timeout, not a hang.
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
             return None, buf
         buf += os.read(fd, 256)
     return (time.monotonic() - t0) * 1000, buf

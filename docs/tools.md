@@ -5,7 +5,9 @@ contract is [api.md](api.md). Skills are written against this file. Every tool h
 `readOnlyHint: true`; none is destructive. The tools that send jobs to the car (`ediabas_job`,
 `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_vehicle_status`,
 `ediabas_sweep`, `ediabas_census`) have `idempotentHint: false`, so a client does not send one
-again by itself; every other tool has `idempotentHint: true`.
+again by itself, and so do the five `obd_*` tools that talk to the OBD reader (`obd_health`,
+`obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`); every other tool has
+`idempotentHint: true`.
 
 There are 19 tools without `obdReader` in the settings file: `bridge_health`, `bridge_logs_list`,
 `bridge_logs_read` and sixteen `ediabas_*` tools. With `obdReader` set there are 27: the eight
@@ -146,8 +148,8 @@ Every `obd_*` tool is `readOnlyHint: true`; the five that talk to the reader (`o
 | Tool | Arguments | Recorder op | Returns |
 |---|---|---|---|
 | `obd_health` | — | `health` | the reader's path, ELM version (`ATI`), protocol (`ATDPN`), the voltage at the OBD port (`ATRV`; first a `WARNING: battery {v} V (ATRV, at the OBD port) is below {warnBelowVolts} V: keep this read short; there is no charger at the car.` line when it is below `battery.warnBelowVolts`), the modules answering `0100`, the supported PIDs by key and name (then the supported ones not in the bridge's table, by hex), the VIN (`09 02`) or "no answer", whether a log runs; the last line is always `Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.` |
-| `obd_read` | `pids` (1–12 keys such as `rpm`, `coolant`, or hex such as `0C`) | `read` | one line per PID: name, key, hex, value and unit, or `NO DATA` (with why when the reader said something else, or nothing in time) |
-| `obd_read_dtcs` | — | `dtcs` | the MIL (bit 7 of `01 01`'s first data byte) and the stored-code count; stored (`03`) and pending (`07`) codes per module; the freeze frame (`02`, frame 00): the code that stored it and the PIDs it answers. Codes only, no code text |
+| `obd_read` | `pids` (1–12 keys such as `rpm`, `coolant`, or hex such as `0C`) | `read` | the port voltage (`ATRV`) is read first: below `battery.warnBelowVolts` the answer starts with the same `WARNING: battery …` line as `obd_health`. Then one line per PID: name, key, hex, value and unit, or `NO DATA` (with why when the reader said something else, or nothing in time) |
+| `obd_read_dtcs` | — | `dtcs` | `ATRV` first, with the same warning line; the MIL (bit 7 of `01 01`'s first data byte) and the stored-code count; stored (`03`) and pending (`07`) codes per module; the freeze frame (`02`, frame 00): the code that stored it and the PIDs it answers (the first PID with no answer in time ends it, said in a line, so a silent reader is not asked the other PIDs). Codes only, no code text |
 | `obd_log_start` | `preset?` (`drive` default, `warmup`, `trims`) or `pids?` (1–12, weight 1 each; not both), `label?` (≤ 40), `maxMinutes?` (1–600) | `logStart` | the session name, preset and label, each PID with its weight and an estimated rate (from 5 requests a second until stage 2 measures the reader, said as an estimate), the voltage every 10 s, and how the log ends (`obd_log_stop`, the time limit, or 10 minutes with the engine off). `obd_busy` while a log runs |
 | `obd_log_status` | — | `logStatus` | the running log: session, preset, label, start, time so far, samples, gaps, each PID's rate and last value; else how the last one ended; with no recorder, "No OBD log is running (the OBD recorder is not running)." |
 | `obd_log_stop` | — | `logStop` | `OBD log stopped: {session} ({reason}).` and the session's summary; with no log running, `No OBD log was running, so nothing was stopped.` (then the last log's summary if the recorder ran one) |
@@ -465,7 +467,7 @@ own text). Codes (also the audit outcome):
 | `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened within 5 s (paired but switched off, out of range or asleep, or another program has it open), or its link closed. Nothing more was sent. The user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again |
 | `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`): the user turns the ignition on (position 2, or the engine running) and asks again |
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
-| `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first), or a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit |
+| `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. Ask again shortly |
 | `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Ask again once; if it keeps failing, the user restarts Claude |
 | `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out is `NO DATA` instead |
 | `obd_version_mismatch` | recorder | between the server and a recorder of another bridge version: the server replaces an idle one by itself; it does not reach a tool (a recording one is `obd_busy`) |
