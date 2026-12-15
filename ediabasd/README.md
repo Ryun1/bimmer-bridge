@@ -81,8 +81,14 @@ describe of a 5 MB SGBD spent a sixth of its time there. `src/libc_memset.zig` e
 the address of `_memset` to that of `_ediabasd_memset`, the function's second exported name (a
 ReleaseSafe build drops its own). The CLI's test binary holds no engine code and keeps
 compiler_rt's. `memcpy` and `memmove` stay compiler_rt's (16 bytes
-a turn, as fast as libSystem's here). On Linux compiler_rt's byte-loop `memset` wins over
-glibc's too (seen in a cross-compiled binary), and is left as it is: no fix has been run there.
+a turn, as fast as libSystem's here). On Linux compiler_rt's byte-loop `memset` wins over the
+C library's too. glibc and musl have no `memset_pattern16`, so the strong `memset` there is
+`memsetWords` in the same file: plain Zig that stores eight bytes a turn through volatile
+pointers, which LLVM never merges back into a call to `memset` (that call would be to itself).
+On the Mac it is tested for every length and alignment, and cross-linked binaries for x86_64
+and aarch64, glibc and musl, bind `memset` to it and hold no call inside it; on Linux itself it
+is linked and run only by CI ("Zig on Linux", and the tarball builds, which run the suite).
+The Mach-O symbol checks above do not read the Linux binaries.
 Turning compiler_rt off (`bundle_compiler_rt = false`) is not a fix: libSystem has no f128
 routines, and the link fails (`undefined symbol: ___divtf3`).
 

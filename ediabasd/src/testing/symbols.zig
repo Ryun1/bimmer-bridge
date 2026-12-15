@@ -149,7 +149,8 @@ pub fn machoSymbolAddress(bin: []const u8, name: []const u8) !?u64 {
 /// On macOS: the binary at `path` calls src/libc_memset.zig's `memset` (libSystem's code), not
 /// compiler_rt's byte loop: its symbol `_memset` is at the address of `_ediabasd_memset`, that
 /// file's second name for its function (the only one a ReleaseSafe build keeps). Elsewhere it checks
-/// nothing: libc_memset.zig exports nothing for Linux.
+/// nothing: this reads a Mach-O. On Linux only libc_memset.zig's own test holds the test binary's
+/// `memset` to memsetWords; the installed Linux binaries' symbol tables are not read.
 pub fn expectLibcMemset(io: std.Io, a: std.mem.Allocator, path: []const u8) !void {
     if (@import("builtin").os.tag != .macos) return;
     const bin = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited);
