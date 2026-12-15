@@ -359,6 +359,7 @@ Open: a run without the skills that does worse for evals 07 and 08. Earlier vers
 | [docs/tools.md](docs/tools.md) | the nineteen MCP tools and every error code |
 | [docs/api.md](docs/api.md) | the engine's stdio contract, the job policy and the telegram rule |
 | [docs/at-the-car.md](docs/at-the-car.md) | checklist for a session at the car |
+| [docs/obd.md](docs/obd.md) | the optional Bluetooth OBD reader: generic engine data and drive logs (`obd_*` tools, `bimmer-bridge-obdlog`); its first run at the car is [docs/obd-at-car-checklist.md](docs/obd-at-car-checklist.md) |
 | [docs/development.md](docs/development.md) | building and testing without the car, CI, releasing |
 | [vm-watch/README.md](vm-watch/README.md), [vm-agent/README.md](vm-agent/README.md) | the optional watch server and the agent in the VM: the five `vm_*` tools, installing and updating them; the agent's contract is [vm-agent/api.md](vm-agent/api.md), its deploy contract [vm-agent/deploy.md](vm-agent/deploy.md) |
 | [skills/README.md](skills/README.md) | the skills, their evals and how to install them |
