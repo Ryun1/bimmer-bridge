@@ -1,0 +1,409 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BridgeError } from "../../src/errors.js";
+import { Logger, type LoggerOptions } from "../../src/obd/logger.js";
+import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
+import { ElmSession } from "../../src/obd/session.js";
+import { SessionWriter, slugLabel } from "../../src/obd/sessionFile.js";
+import { FakeElm, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
+
+const POLICY = loadObdPolicy(defaultObdPolicyPath());
+const START = Date.parse("2026-12-15T09:00:00.000Z");
+
+/** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
+function kwp(data: number[]): string {
+  const bytes = [0x80 | data.length, 0xf1, 0x10, ...data];
+  return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+}
+const rpmReply = (rpm: number) => kwp([0x41, 0x0c, (rpm * 4) >> 8, (rpm * 4) & 0xff]);
+const coolantReply = (c: number) => kwp([0x41, 0x05, c + 40]);
+
+/** Wall clock and monotonic clock, moved only by the test (and by the injected sleep). */
+class FakeClock {
+  wall = START;
+  m = 0;
+  now(): Date {
+    return new Date(this.wall);
+  }
+  mono(): number {
+    return this.m;
+  }
+  advance(ms: number): void {
+    this.wall += ms;
+    this.m += ms;
+  }
+}
+
+/** A reply that costs `ms` of fake time (the bus round trip), then answers `text`. */
+const costs =
+  (clock: FakeClock, ms: number, text: string | ((n: number) => string)): FakeReply =>
+  (n) => {
+    clock.advance(ms);
+    return typeof text === "string" ? text : text(n);
+  };
+
+interface Rig {
+  logger: Logger;
+  clock: FakeClock;
+  elms: FakeElm[];
+  sleeps: number[];
+  lines: () => Record<string, unknown>[];
+  writer: SessionWriter;
+}
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "obdlog-test-"));
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** `scripts[i]` is the i-th reader connection's script (the last one repeats); a script may be a function of the clock. */
+function rig(
+  scripts: ((clock: FakeClock, elmIndex: number) => Record<string, FakeReply>)[],
+  opts: LoggerOptions,
+  elmOpts: (i: number) => FakeElmOptions = () => ({}),
+  failConnects = 0,
+): Rig {
+  const clock = new FakeClock();
+  const elms: FakeElm[] = [];
+  const sleeps: number[] = [];
+  let connects = 0;
+  const writer = SessionWriter.create(dir, "test run", { label: "test run", preset: "custom" }, clock.now());
+  const logger = new Logger(
+    {
+      policy: POLICY,
+      writer,
+      clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock.advance(ms);
+        await new Promise((r) => setImmediate(r));
+      },
+      session: async () => {
+        connects++;
+        if (connects > 1 && connects <= 1 + failConnects) throw new BridgeError("obd_reader_unavailable", "fake: no link");
+        const i = elms.length;
+        const script = scripts[Math.min(i, scripts.length - 1)];
+        if (!script) throw new Error("no script");
+        const elm = new FakeElm(script(clock, i), elmOpts(i));
+        elms.push(elm);
+        const s = new ElmSession(elm, { timeoutMs: 20, firstTimeoutMs: 200 });
+        await s.init();
+        return s;
+      },
+    },
+    opts,
+  );
+  const lines = () =>
+    readFileSync(join(dir, writer.name), "utf8")
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+  return { logger, clock, elms, sleeps, lines, writer };
+}
+
+const samplesOf = (lines: Record<string, unknown>[], pid?: string) =>
+  lines.filter((l) => l.type === undefined && (pid === undefined || l.pid === pid));
+const ofType = (lines: Record<string, unknown>[], type: string) => lines.filter((l) => l.type === type);
+const lastLine = (lines: Record<string, unknown>[]) => lines[lines.length - 1] ?? {};
+
+describe("SessionWriter", () => {
+  it("names the file YYYY-MM-DDTHHMM-<slug>.jsonl (UTC) and writes the header first", () => {
+    const w = SessionWriter.create(dir, "Cold Start! (A9 run)", { label: "Cold Start! (A9 run)", preset: "warmup" }, new Date(START));
+    expect(w.name).toBe("2026-12-15T0900-cold-start-a9-run.jsonl");
+    w.append({ t: "2026-12-15T09:00:00.080Z", m: 80, pid: "0C", v: 750, lat: 160 });
+    w.close();
+    const lines = readFileSync(join(dir, w.name), "utf8").split("\n");
+    expect(JSON.parse(lines[0] ?? "")).toEqual({
+      type: "header",
+      format: "bimmer-bridge-obdlog",
+      version: 1,
+      session: "2026-12-15T0900-cold-start-a9-run",
+      label: "Cold Start! (A9 run)",
+      preset: "warmup",
+    });
+    expect(JSON.parse(lines[1] ?? "")).toEqual({ t: "2026-12-15T09:00:00.080Z", m: 80, pid: "0C", v: 750, lat: 160 });
+    expect(lines[2]).toBe("");
+    expect(() => w.append({ t: "x", m: 0, pid: "0C", v: 1, lat: 1 })).toThrow();
+  });
+
+  it("slugs labels to [a-z0-9-], at most 40, 'session' when nothing is left", () => {
+    expect(slugLabel("  ../../etc/passwd ")).toBe("etc-passwd");
+    expect(slugLabel("x".repeat(60))).toHaveLength(40);
+    expect(slugLabel("a".repeat(39) + " b")).toBe("a".repeat(39));
+    expect(slugLabel("ÄÖÜ !!")).toBe("session");
+  });
+
+  it("never overwrites: a second session in the same minute with the same label gets -2", () => {
+    writeFileSync(join(dir, "2026-12-15T0900-drive.jsonl"), "keep\n");
+    const w = SessionWriter.create(dir, "drive", {}, new Date(START));
+    expect(w.name).toBe("2026-12-15T0900-drive-2.jsonl");
+    expect(readFileSync(join(dir, "2026-12-15T0900-drive.jsonl"), "utf8")).toBe("keep\n");
+    expect(readdirSync(dir).sort()).toEqual(["2026-12-15T0900-drive-2.jsonl", "2026-12-15T0900-drive.jsonl"]);
+  });
+});
+
+describe("Logger", () => {
+  it("writes samples with t at the middle of the request, m and lat, and ATRV every 10 s, then ends at maxDurationMs", async () => {
+    const r = rig(
+      [
+        (c) => ({
+          "010C": costs(c, 160, rpmReply(750)),
+          "0105": costs(c, 160, coolantReply(80)),
+          ATRV: costs(c, 20, "13.9V"),
+        }),
+      ],
+      { weights: { rpm: 1, coolant: 1 }, maxDurationMs: 25_000 },
+    );
+    await r.logger.run();
+    const lines = r.lines();
+    expect(lines[0]?.type).toBe("header");
+    // ATRV first (at the start), then the scheduler's picks.
+    expect(lines[1]).toEqual({ t: "2026-12-15T09:00:00.010Z", m: 10, pid: "ATRV", v: 13.9, lat: 20 });
+    expect(lines[2]).toEqual({ t: "2026-12-15T09:00:00.100Z", m: 100, pid: "0C", v: 750, lat: 160 });
+    expect(lines[3]).toEqual({ t: "2026-12-15T09:00:00.260Z", m: 260, pid: "05", v: 80, lat: 160 });
+    const volts = samplesOf(lines, "ATRV").map((l) => l.m as number);
+    expect(volts).toHaveLength(3);
+    for (let i = 1; i < volts.length; i++) expect((volts[i] ?? 0) - (volts[i - 1] ?? 0)).toBeGreaterThanOrEqual(10_000);
+    for (let i = 1; i < volts.length; i++) expect((volts[i] ?? 0) - (volts[i - 1] ?? 0)).toBeLessThan(10_200);
+    const end = lastLine(lines);
+    expect(end).toMatchObject({ type: "end", reason: "duration reached", gaps: 0 });
+    expect(end.samples).toBe(samplesOf(lines).length);
+    expect(end.m as number).toBeGreaterThanOrEqual(25_000);
+    expect(r.logger.status().running).toBe(false);
+    // Every line went through the builder: no hand-built text, no overlap.
+    expect(r.elms[0]?.overlapped).toEqual([]);
+    expect(new Set(r.elms[0]?.written.slice(10))).toEqual(new Set(["ATRV", "010C", "0105"]));
+  });
+
+  it("status reports counts, rates per PID and the last values", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 500, rpmReply(1000)) })], { weights: { rpm: 1 }, maxDurationMs: 600_000 });
+    const before = r.logger.status();
+    expect(before).toMatchObject({ running: false, samples: 0, gaps: 0 });
+    const run = r.logger.run();
+    await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(5));
+    const s = r.logger.status();
+    expect(s.running).toBe(true);
+    expect(s.startedAt).toBe("2026-12-15T09:00:00.000Z");
+    expect(s.last["0C"]?.v).toBe(1000);
+    expect(s.ratePerPid["0C"]).toBeGreaterThan(1);
+    expect(s.ratePerPid["0C"]).toBeLessThanOrEqual(2);
+    r.logger.stop("stopped by user");
+    await run;
+    expect(lastLine(r.lines())).toMatchObject({ type: "end", reason: "stopped by user" });
+  });
+
+  it("a link that closes mid-run gives one gap line, reconnects after 1 s and recording resumes", async () => {
+    const r = rig(
+      [
+        (c, i) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 5 && i === 0) queueMicrotask(() => r.elms[0]?.drop("bluetooth link dropped"));
+            return rpmReply(800);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 5_000 },
+    );
+    await r.logger.run();
+    const lines = r.lines();
+    const gaps = ofType(lines, "gap");
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ type: "gap", reason: expect.stringContaining("bluetooth link lost"), attempts: 1 });
+    expect((gaps[0]?.m1 as number) - (gaps[0]?.m0 as number)).toBeGreaterThanOrEqual(1000);
+    expect(r.sleeps).toEqual([1000]);
+    expect(r.elms).toHaveLength(2);
+    const gapAt = lines.indexOf(gaps[0] ?? {});
+    expect(samplesOf(lines.slice(gapAt), "0C").length).toBeGreaterThan(3);
+    expect(lastLine(lines)).toMatchObject({ type: "end", reason: "duration reached", gaps: 1 });
+    expect(r.logger.status().gaps).toBe(1);
+  });
+
+  it("backs off 1/2/4/8/8 s while the reader cannot be reached and closes the gap with the attempt count", async () => {
+    const r = rig(
+      [
+        (c, i) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 3 && i === 0) queueMicrotask(() => r.elms[0]?.drop());
+            return rpmReply(800);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 60_000 },
+      () => ({}),
+      5,
+    );
+    await r.logger.run();
+    expect(r.sleeps).toEqual([1000, 2000, 4000, 8000, 8000, 8000]);
+    expect(ofType(r.lines(), "gap")).toEqual([expect.objectContaining({ attempts: 6 })]);
+  });
+
+  it("three timeouts in a row count as a lost link: gap, reconnect, not polling at timeout pace", async () => {
+    const r = rig(
+      [(c) => ({ "010C": costs(c, 160, rpmReply(700)) }), (c) => ({ "010C": costs(c, 160, rpmReply(700)) })],
+      { weights: { rpm: 1 }, maxDurationMs: 4_000 },
+      (i) => (i === 0 ? { silentFor: ["010C"] } : {}),
+    );
+    await r.logger.run();
+    const lines = r.lines();
+    const errors = ofType(lines, "error");
+    expect(errors.map((e) => e.status)).toEqual(["timeout", "timeout", "timeout"]);
+    const gaps = ofType(lines, "gap");
+    expect(gaps).toEqual([expect.objectContaining({ reason: expect.stringContaining("3 timeouts"), attempts: 1 })]);
+    expect(r.elms).toHaveLength(2);
+    expect(r.elms[0]?.written.filter((l) => l === "010C")).toHaveLength(3);
+    expect(samplesOf(lines, "0C").length).toBeGreaterThan(3);
+  });
+
+  it("a reply that is not 41 <pid> is an error line 'mismatch', not a sample; an empty frames reply is no_data", async () => {
+    const r = rig(
+      [
+        (c) => ({
+          "010C": costs(c, 160, (n) => (n === 1 ? kwp([0x41, 0x0d, 0x20, 0x30]) : n === 2 ? "" : n === 3 ? kwp([0x41, 0x0c, 0x0b]) : rpmReply(900))),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 1_000 },
+    );
+    await r.logger.run();
+    const lines = r.lines();
+    expect(ofType(lines, "error").map((e) => e.status)).toEqual(["mismatch", "no_data", "mismatch"]);
+    expect(ofType(lines, "error")[0]).toMatchObject({ pid: "0C" });
+    const rpm = samplesOf(lines, "0C");
+    expect(rpm.length).toBeGreaterThan(0);
+    expect(rpm.every((l) => l.v === 900)).toBe(true);
+  });
+
+  it("RPM 0 for 10 fake minutes ends the log with reason 'engine off' (parked car)", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 5_000, rpmReply(0)) })], { weights: { rpm: 1 } });
+    await r.logger.run();
+    const end = lastLine(r.lines());
+    expect(end).toMatchObject({ type: "end", reason: "engine off" });
+    expect(end.m as number).toBeGreaterThanOrEqual(600_000);
+    expect(end.m as number).toBeLessThan(620_000);
+  });
+
+  it("RPM above 0 resets the engine-off timer", async () => {
+    const r = rig(
+      [(c) => ({ "010C": costs(c, 5_000, (n) => rpmReply(n === 100 ? 650 : 0)) })],
+      { weights: { rpm: 1 } },
+    );
+    await r.logger.run();
+    const end = lastLine(r.lines());
+    expect(end).toMatchObject({ reason: "engine off" });
+    expect(end.m as number).toBeGreaterThanOrEqual(500_000 + 600_000);
+  });
+
+  it("silence (every PID NO DATA) for 10 fake minutes ends with 'engine off', with no_data error lines", async () => {
+    const r = rig(
+      [(c) => ({ "010C": costs(c, 5_000, "NO DATA"), "0105": costs(c, 5_000, "NO DATA") })],
+      { weights: { rpm: 1, coolant: 1 } },
+    );
+    await r.logger.run();
+    const lines = r.lines();
+    expect(lastLine(lines)).toMatchObject({ type: "end", reason: "engine off" });
+    expect(ofType(lines, "error").every((e) => e.status === "no_data")).toBe(true);
+    expect(samplesOf(lines).every((l) => l.pid === "ATRV")).toBe(true);
+  });
+
+  it("low voltage with the engine off for lowVoltStopMs ends with 'engine off, low voltage'", async () => {
+    const r = rig(
+      [(c) => ({ "010C": costs(c, 5_000, rpmReply(0)), ATRV: costs(c, 20, "11.8V") })],
+      { weights: { rpm: 1 }, warnBelowVolts: 12.2 },
+    );
+    await r.logger.run();
+    const end = lastLine(r.lines());
+    expect(end).toMatchObject({ type: "end", reason: "engine off, low voltage" });
+    expect(end.m as number).toBeGreaterThanOrEqual(120_000);
+    expect(end.m as number).toBeLessThan(140_000);
+  });
+
+  it("a wall-clock jump beyond the monotonic delta writes a 'mac slept' gap", async () => {
+    let jumped = false;
+    const r = rig(
+      [
+        (c) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 4 && !jumped) {
+              jumped = true;
+              c.wall += 3_600_000;
+            }
+            return rpmReply(750);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 2_000 },
+    );
+    await r.logger.run();
+    const gaps = ofType(r.lines(), "gap");
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ reason: "mac slept", attempts: 0 });
+    expect(Date.parse(gaps[0]?.to as string) - Date.parse(gaps[0]?.from as string)).toBeGreaterThanOrEqual(3_600_000);
+  });
+
+  it("a one-shot during logging gets its reply and runs between two logger requests", async () => {
+    const r = rig(
+      [(c) => ({ "010C": costs(c, 160, rpmReply(750)), "0105": costs(c, 160, coolantReply(90)) })],
+      { weights: { rpm: 1 }, maxDurationMs: 600_000 },
+    );
+    const run = r.logger.run();
+    await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(3));
+    const reply = await r.logger.runOneShot(async (s) => {
+      const a = await s.send("0105");
+      const b = await s.send("0105");
+      return [a, b];
+    });
+    expect(reply[0]).toMatchObject({ kind: "frames", frames: [{ source: 0x10, bytes: [0x41, 0x05, 130] }] });
+    await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(8));
+    r.logger.stop("stopped by user");
+    await run;
+    const w = r.elms[0]?.written ?? [];
+    const i = w.indexOf("0105");
+    expect(["010C", "ATRV"]).toContain(w[i - 1]);
+    expect(w[i + 1]).toBe("0105");
+    expect(["010C", "ATRV"]).toContain(w[i + 2]);
+    expect(r.elms[0]?.overlapped).toEqual([]);
+    // The one-shot's lines are not logged as samples.
+    expect(samplesOf(r.lines(), "05")).toEqual([]);
+  });
+
+  it("a one-shot with no log running is refused; one pending at the end is rejected", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(750)) })], { weights: { rpm: 1 }, maxDurationMs: 1_000 });
+    await expect(r.logger.runOneShot(async () => 1)).rejects.toMatchObject({ code: "obd_reader_unavailable" });
+    await r.logger.run();
+    await expect(r.logger.runOneShot(async () => 1)).rejects.toMatchObject({ code: "obd_reader_unavailable" });
+  });
+
+  it("refuses an unknown PID key before anything is written", () => {
+    const clock = new FakeClock();
+    const writer = SessionWriter.create(dir, "x", {}, clock.now());
+    expect(
+      () =>
+        new Logger(
+          { policy: POLICY, writer, clock, sleep: async () => {}, session: async () => Promise.reject(new Error("unused")) },
+          { weights: { not_a_pid: 1 } },
+        ),
+    ).toThrow(/not_a_pid/);
+  });
+
+  it("the first connection failing writes an end line and rejects run()", async () => {
+    const clock = new FakeClock();
+    const writer = SessionWriter.create(dir, "x", {}, clock.now());
+    const logger = new Logger(
+      {
+        policy: POLICY,
+        writer,
+        clock,
+        sleep: async () => {},
+        session: async () => Promise.reject(new BridgeError("obd_reader_unavailable", "no reader")),
+      },
+      { weights: { rpm: 1 } },
+    );
+    await expect(logger.run()).rejects.toMatchObject({ code: "obd_reader_unavailable" });
+    const lines = readFileSync(join(dir, writer.name), "utf8").trim().split("\n");
+    expect(JSON.parse(lines[lines.length - 1] ?? "")).toMatchObject({ type: "end", reason: "reader unavailable (obd_reader_unavailable)", samples: 0 });
+  });
+});
