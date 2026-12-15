@@ -620,9 +620,10 @@ pub const EngineRunner = struct {
     /// no .prg), else null. Judged as the interpreter's loader judges the folder (ruling P5-R25):
     /// a symbolic link is not there. Unreadable: the folder or the .grp could not be read, two
     /// files differ only by case, or the file is a .prg whose header says group (GroupAsPrg,
-    /// README D71); the caller fails closed.
+    /// README D71); the caller fails closed. A .prg is read no further than its header's type
+    /// field (ecu_folder.readGroup); a .grp is hashed whole.
     fn groupHash(self: *EngineRunner, a: Allocator, ecu: []const u8) error{ OutOfMemory, Unreadable }!?[]const u8 {
-        const found = ecu_folder.readSgbdLinks(self.options.io, a, self.options.ecu_path, ecu, .missing) catch |e| switch (e) {
+        const found = ecu_folder.readGroup(self.options.io, a, self.options.ecu_path, ecu) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Unreadable,
         };

@@ -96,13 +96,27 @@ pub const Loader = struct {
     /// that answers from a listing of the folder lists it again at its next lookup. Null: the
     /// loader keeps nothing between lookups.
     forgetFn: ?*const fn (ctx: *anyopaque) void = null,
+    /// The first `buf.len` bytes of `name` (fewer when it is shorter), into `buf`: the file
+    /// found, and every error, as loadFn finds and answers it, the file read no further (the
+    /// engine's GetFileType reads the type field at 0x10). Null: `head` takes them from
+    /// loadFn's bytes, as a loader that holds its files in memory gives them.
+    headFn: ?*const fn (ctx: *anyopaque, arena: Allocator, name: []const u8, buf: []u8) Error![]const u8 = null,
 
     pub fn dir(d: *DirLoader) Loader {
-        return .{ .ctx = d, .loadFn = DirLoader.load, .forgetFn = DirLoader.forget };
+        return .{ .ctx = d, .loadFn = DirLoader.load, .forgetFn = DirLoader.forget, .headFn = DirLoader.head };
     }
 
     fn load(self: Loader, arena: Allocator, name: []const u8) Error![]const u8 {
         return self.loadFn(self.ctx, arena, name);
+    }
+
+    /// headFn, or loadFn's bytes up to `buf.len`.
+    pub fn head(self: Loader, arena: Allocator, name: []const u8, buf: []u8) Error![]const u8 {
+        if (self.headFn) |f| return f(self.ctx, arena, name, buf);
+        const data = try self.loadFn(self.ctx, arena, name);
+        const n = @min(data.len, buf.len);
+        @memcpy(buf[0..n], data[0..n]);
+        return buf[0..n];
     }
 
     pub fn forget(self: Loader) void {
@@ -134,8 +148,17 @@ pub const DirLoader = struct {
     }
 
     fn load(ctx: *anyopaque, arena: Allocator, name: []const u8) Error![]const u8 {
+        return read(ctx, arena, name, null);
+    }
+
+    fn head(ctx: *anyopaque, arena: Allocator, name: []const u8, buf: []u8) Error![]const u8 {
+        return read(ctx, arena, name, buf);
+    }
+
+    /// load, and with `head_buf` set the file read no further than its length (headFn).
+    fn read(ctx: *anyopaque, arena: Allocator, name: []const u8, head_buf: ?[]u8) Error![]const u8 {
         const self: *DirLoader = @ptrCast(@alignCast(ctx));
-        const read = if (self.cache) |cache| listed: {
+        const found = if (self.cache) |cache| listed: {
             const names = self.names orelse names: {
                 _ = cache.reset(.retain_capacity);
                 self.listings += 1;
@@ -147,12 +170,12 @@ pub const DirLoader = struct {
                 self.names = n;
                 break :names n;
             };
-            break :listed ecu_folder.readListed(self.io, arena, self.dir, names, name);
+            break :listed ecu_folder.readListedPart(self.io, arena, self.dir, names, name, head_buf);
         } else direct: {
             self.listings += 1;
-            break :direct ecu_folder.readFile(self.io, arena, self.dir, name);
+            break :direct ecu_folder.readFilePart(self.io, arena, self.dir, name, head_buf);
         };
-        const data = read catch |e| return switch (e) {
+        const data = found catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.NotSgbd,
             error.Ambiguous => error.Ambiguous,
@@ -723,6 +746,44 @@ test "the Ecu folder on disk: a main file and a used file are found whatever the
     try testing.expectEqualStrings("main.prg", p.units[0].name);
     try testing.expectEqualStrings("base1.prg", p.units[1].name);
     try testing.expectEqual(1, p.job("B").?.unit);
+}
+
+test "Loader.head: the file load finds, read no further; the same errors; one listing with load's" {
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var b0: SgbdBuilder = .init(a);
+    const main_bytes = b0.job("A", "", null).build();
+    try tmp.dir.writeFile(io, .{ .sub_path = "MAIN.PRG", .data = main_bytes });
+    try tmp.dir.writeFile(io, .{ .sub_path = "short.prg", .data = "abc" });
+    var big = try tmp.dir.createFile(io, "big.prg", .{});
+    defer big.close(io);
+    try big.setLength(io, sgbd.max_file_bytes + 1);
+    var cache: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer cache.deinit();
+    var cached: DirLoader = .{ .io = io, .dir = tmp.dir, .cache = &cache };
+    var direct: DirLoader = .{ .io = io, .dir = tmp.dir };
+    var m: MemLoader = .{ .files = &.{ .{ .name = "main.prg", .data = main_bytes }, .{ .name = "short.prg", .data = "abc" } }, .arena = a };
+    for ([_]Loader{ .dir(&cached), .dir(&direct), m.loader() }) |l| {
+        var buf: [0x14]u8 = undefined;
+        try testing.expectEqualSlices(u8, main_bytes[0..0x14], try l.head(a, "main.prg", &buf));
+        try testing.expectEqualStrings("abc", try l.head(a, "short.prg", &buf));
+        try testing.expectError(error.FileNotFound, l.head(a, "none.prg", &buf));
+        try testing.expectError(error.FileNotFound, l.head(a, "../main.prg", &buf));
+    }
+    var buf: [0x14]u8 = undefined;
+    try testing.expectError(error.NotSgbd, Loader.dir(&cached).head(a, "big.prg", &buf));
+    try testing.expectError(error.NotSgbd, Loader.dir(&direct).head(a, "big.prg", &buf));
+    // With a cache, head and load share the open's one listing, as two loads do.
+    const l = Loader.dir(&cached);
+    l.forget();
+    const before = cached.listings;
+    _ = try l.head(a, "main.prg", &buf);
+    try testing.expectEqualSlices(u8, main_bytes, try l.load(a, "main.prg"));
+    try testing.expectEqual(before + 1, cached.listings);
 }
 
 test "two files that differ only by letter case fail the open, a main file or a used one" {

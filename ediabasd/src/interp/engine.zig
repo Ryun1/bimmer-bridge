@@ -832,10 +832,13 @@ pub const Engine = struct {
         const prg = try std.mem.concat(sa, u8, &.{ name, ".prg" });
         const grp = try std.mem.concat(sa, u8, &.{ name, ".grp" });
         var from_prg = true;
-        const data = loader.loadFn(loader.ctx, sa, prg) catch |e| switch (e) {
+        // The header up to the type field: the file is found and refused as a whole read
+        // would, and read no further (the open after this reads it whole).
+        var buf: [0x14]u8 = undefined;
+        const data = loader.head(sa, prg, &buf) catch |e| switch (e) {
             error.FileNotFound => grp: {
                 from_prg = false;
-                break :grp loader.loadFn(loader.ctx, sa, grp) catch |e2| switch (e2) {
+                break :grp loader.head(sa, grp, &buf) catch |e2| switch (e2) {
                     error.FileNotFound => return .{ .failure = .{ .failed = file_not_found_message } },
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Canceled => return .{ .failure = .cancelled },
