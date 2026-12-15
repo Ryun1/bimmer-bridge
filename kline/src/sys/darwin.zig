@@ -93,13 +93,78 @@ pub extern "c" fn CFStringGetTypeID() usize;
 pub extern "c" fn CFNumberGetTypeID() usize;
 pub extern "c" fn CFRelease(cf: CFTypeRef) void;
 
-// libproc, for listing the processes that have the cable open. libproc.h (:85) does not
-// @cImport in Zig 0.16 (it pulls in mach/message.h), so the function is declared by hand from
-// it; PROC_ALL_PIDS is checked against <sys/proc_info.h> below.
+// libproc, for listing the processes that have the cable open. libproc.h (:85-97) does not
+// @cImport in Zig 0.16 (it pulls in mach/message.h), so the functions are declared by hand from
+// it; the constants and structs are checked against <sys/proc_info.h> below.
 pub const PROC_ALL_PIDS: u32 = 1;
 /// The pids (int each) of processes with an open reference to path, written to buffer; the
 /// result is the bytes written, or -1. A null buffer gives the size needed for every process.
+/// Slow (it also walks every process's memory regions and threads): holders.zig scans the
+/// descriptors itself and keeps this only as its tests' oracle.
 pub extern "c" fn proc_listpidspath(type: u32, typeinfo: u32, path: [*:0]const u8, pathflags: u32, buffer: ?*anyopaque, buffersize: c_int) c_int;
+/// The pids of every process (zombies included), written to buffer; the result is the number
+/// of pids written (not bytes), 0 on failure with errno set. A null buffer gives a count with
+/// room for some more.
+pub extern "c" fn proc_listallpids(buffer: ?*anyopaque, buffersize: c_int) c_int;
+/// One flavor of information on process pid, written to buffer; the result is the bytes
+/// written, 0 on failure with errno set (and 0 too for a list that is empty).
+pub extern "c" fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: ?*anyopaque, buffersize: c_int) c_int;
+/// One flavor of information on descriptor fd of process pid; the result is the bytes written,
+/// 0 on failure with errno set.
+pub extern "c" fn proc_pidfdinfo(pid: c_int, fd: c_int, flavor: c_int, buffer: ?*anyopaque, buffersize: c_int) c_int;
+
+/// proc_pidinfo flavor: the process's descriptors, a proc_fdinfo each. A null buffer gives the
+/// bytes for its descriptor table and 20 more.
+pub const PROC_PIDLISTFDS: c_int = 1;
+/// proc_pidfdinfo flavor: a vnode descriptor's vnode_fdinfo.
+pub const PROC_PIDFDVNODEINFO: c_int = 1;
+/// proc_fdinfo.proc_fdtype of a descriptor on a vnode (a file, directory or device node).
+pub const PROX_FDTYPE_VNODE: u32 = 1;
+
+pub const proc_fdinfo = extern struct {
+    proc_fd: i32,
+    proc_fdtype: u32,
+};
+pub const proc_fileinfo = extern struct {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: i64,
+    fi_type: i32,
+    fi_guardflags: u32,
+};
+pub const vinfo_stat = extern struct {
+    vst_dev: u32,
+    vst_mode: u16,
+    vst_nlink: u16,
+    vst_ino: u64,
+    vst_uid: u32,
+    vst_gid: u32,
+    vst_atime: i64,
+    vst_atimensec: i64,
+    vst_mtime: i64,
+    vst_mtimensec: i64,
+    vst_ctime: i64,
+    vst_ctimensec: i64,
+    vst_birthtime: i64,
+    vst_birthtimensec: i64,
+    vst_size: i64,
+    vst_blocks: i64,
+    vst_blksize: i32,
+    vst_flags: u32,
+    vst_gen: u32,
+    vst_rdev: u32,
+    vst_qspare: [2]i64,
+};
+pub const vnode_info = extern struct {
+    vi_stat: vinfo_stat,
+    vi_type: c_int,
+    vi_pad: c_int,
+    vi_fsid: [2]i32,
+};
+pub const vnode_fdinfo = extern struct {
+    pfi: proc_fileinfo,
+    pvi: vnode_info,
+};
 
 test "darwin ioctl constants match the SDK headers" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
@@ -198,5 +263,27 @@ test "darwin termios and IOKit definitions match the SDK headers" {
 test "darwin libproc constants match the SDK headers" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const c = @cImport(@cInclude("sys/proc_info.h"));
-    comptime std.debug.assert(c.PROC_ALL_PIDS == PROC_ALL_PIDS);
+    comptime {
+        std.debug.assert(c.PROC_ALL_PIDS == PROC_ALL_PIDS);
+        std.debug.assert(c.PROC_PIDLISTFDS == PROC_PIDLISTFDS);
+        std.debug.assert(c.PROC_PIDFDVNODEINFO == PROC_PIDFDVNODEINFO);
+        std.debug.assert(c.PROX_FDTYPE_VNODE == PROX_FDTYPE_VNODE);
+        std.debug.assert(@sizeOf(c.struct_proc_fdinfo) == @sizeOf(proc_fdinfo));
+        std.debug.assert(@offsetOf(c.struct_proc_fdinfo, "proc_fd") == @offsetOf(proc_fdinfo, "proc_fd"));
+        std.debug.assert(@offsetOf(c.struct_proc_fdinfo, "proc_fdtype") == @offsetOf(proc_fdinfo, "proc_fdtype"));
+        std.debug.assert(@sizeOf(c.struct_proc_fileinfo) == @sizeOf(proc_fileinfo));
+        std.debug.assert(@sizeOf(c.struct_vinfo_stat) == @sizeOf(vinfo_stat));
+        std.debug.assert(@offsetOf(c.struct_vinfo_stat, "vst_dev") == @offsetOf(vinfo_stat, "vst_dev"));
+        std.debug.assert(@offsetOf(c.struct_vinfo_stat, "vst_ino") == @offsetOf(vinfo_stat, "vst_ino"));
+        std.debug.assert(@offsetOf(c.struct_vinfo_stat, "vst_rdev") == @offsetOf(vinfo_stat, "vst_rdev"));
+        std.debug.assert(@sizeOf(@FieldType(c.struct_vinfo_stat, "vst_dev")) == @sizeOf(u32));
+        std.debug.assert(@sizeOf(@FieldType(c.struct_vinfo_stat, "vst_ino")) == @sizeOf(u64));
+        std.debug.assert(@sizeOf(c.struct_vnode_info) == @sizeOf(vnode_info));
+        std.debug.assert(@offsetOf(c.struct_vnode_info, "vi_stat") == @offsetOf(vnode_info, "vi_stat"));
+        std.debug.assert(@sizeOf(c.struct_vnode_fdinfo) == @sizeOf(vnode_fdinfo));
+        std.debug.assert(@offsetOf(c.struct_vnode_fdinfo, "pvi") == @offsetOf(vnode_fdinfo, "pvi"));
+        // stat's st_dev and st_ino, which holders.zig compares with vst_dev and vst_ino.
+        std.debug.assert(@sizeOf(std.c.dev_t) == @sizeOf(u32));
+        std.debug.assert(@sizeOf(std.c.ino_t) == @sizeOf(u64));
+    }
 }

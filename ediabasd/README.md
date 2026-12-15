@@ -1070,3 +1070,19 @@ The job service (plan 5) adds these:
   The cost if rejected: the Mac
   cannot check what the engine sent, so a frame the engine's own gate wrongly let through goes
   unseen. Kept wrongly: each answer grows by up to 4096 frames.
+- D74 (proposed, to be confirmed by Ryan; performance): the job service notices a finished job
+  at once, not at its next 50 ms poll. Between two reads of the job's state it waits on the
+  runner (`Runner.wait`, `src/service/runner.zig`), which the engine runner ends as soon as its
+  worker publishes the job's outcome (`EngineRunner.wait` blocks on the worker's `done` event,
+  for at most the 50 ms the poll slept). The reference sleeps `PollIntervalMs` between reads of
+  `apiState` (`EdiabasService.Execute`, `BreakAndSettle`), as a job inside api32.dll could only
+  be polled; on macOS each such sleep lasts 55 to 57 ms, so every job of a request, the group's
+  resolution among them, and every item of a batch took at least one of them however quickly
+  the car answered. Everything else stands as the reference has it: the job's timeout, the
+  request's limit and the 10 s grace are checked between waits on the same clock, the cancel,
+  the grace and the stuck exit are unchanged, and the order of the calls on the runner is the
+  same; only the `durationMs` of an answer and of an audit item get shorter. A test's clock
+  with no `std.Io` (every golden case's) is slept on as before, so `service-cases.json` and
+  `job-cases.json` hold unchanged. The cost if rejected: every job pays up to a poll's sleep
+  after it has finished. Kept wrongly: none known; a wake-up that is lost costs one poll's
+  50 ms, as before, never a hang.
