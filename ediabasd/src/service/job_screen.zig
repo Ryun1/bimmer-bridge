@@ -303,7 +303,8 @@ fn needsReview(arena: Allocator, message: []const u8, ecu: []const u8, job: []co
 }
 
 /// The screen's text from the SGBD files of the Ecu folder at `ecu_path`, read as describe.zig
-/// reads them (describe.readSgbd, describe.parseFile, the job's sgbd.Job record): the
+/// reads them (describe.readSgbd, describe.parseFile, the job's sgbd.Job record; parsed
+/// `.screened`, which adds each job's screen_differs to what describe's own parse reads): the
 /// description `describe` shows and hashes for a job is the text this screens, for every job
 /// the file itself holds. The named file only: a job the file does not hold (one it inherits
 /// from a file it uses included) has no description and no argument rows. A .grp is never read
@@ -353,7 +354,7 @@ pub const Files = struct {
             .failure => |x| return .{ .failed = x },
         };
         const found = f.job(job) orelse return .absent;
-        if (found.screen_differs) return .differs;
+        if (found.screen_differs orelse true) return .differs;
         return .{ .lines = found.comment };
     }
 
@@ -366,7 +367,7 @@ pub const Files = struct {
             .failure => |x| return .{ .failed = x },
         };
         const found = f.job(job) orelse return .{ .rows = &.{} };
-        if (found.screen_differs) return .{ .rows = &.{} };
+        if (found.screen_differs orelse true) return .{ .rows = &.{} };
         const rows = try self.arena.alloc(Argument, found.arguments.len);
         for (rows, found.arguments) |*row, a| row.* = .{ .name = a.name, .comment = try describe.joinedOrNull(self.arena, a.comment) };
         return .{ .rows = rows };
@@ -412,7 +413,7 @@ pub const Files = struct {
         // no SGBD, and the reference's read fails SYS-0000, even when the variant is the
         // group's own name.
         if (!std.mem.eql(u8, bytes.type, "prg")) return .{ .failure = try describe.variantNotOpened(arena) };
-        return switch (try describe.parseFile(arena, file, file, bytes)) {
+        return switch (try describe.parseFile(arena, file, file, bytes, .screened)) {
             .ok => |o| .{ .ok = o.file },
             .failure => |x| .{ .failure = x },
         };
@@ -1096,6 +1097,27 @@ test "Files: a job sgbd.zig flags has no description and no argument rows for th
     const pinned = try screen.ApprovalList.init(a, &.{pin_gross});
     const gross_pinned = try expectRefused(job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &pinned, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
     try expectFlagged(gross_pinned);
+}
+
+test "Files: a job whose screen reading was not worked out is answered as one sgbd.zig flags" {
+    // Files parses every file as `.screened`. Were a file ever to reach it parsed as describe
+    // parses one (`.described`, screen_differs null), no job of it may pass as "read alike".
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: SgbdBuilder = .init(a);
+    const data = b.info("ECU:SHAPES\n").job("STATUS_OK", "JOBCOMMENT:Status lesen\nARG:KANAL\nARGCOMMENT:Kanal\n", null).build();
+    var diag: sgbd.Diagnostic = .{};
+    var files: Files = .init(a, testing.io, "/nonexistent");
+    try files.cache.put(a, "SHAPES", .{ .ok = try sgbd.parseAs(a, data, &diag, .described) });
+    const src = files.source();
+    try testing.expect(try src.description(a, "SHAPES", "STATUS_OK") == .differs);
+    try testing.expectEqual(0, (try src.arguments(a, "SHAPES", "STATUS_OK")).rows.len);
+    try testing.expectEqual(0, files.parses);
+    // The same bytes parsed as Files parses them: the description and the row are read.
+    try files.cache.put(a, "SHAPES", .{ .ok = try sgbd.parseAs(a, data, &diag, .screened) });
+    try testing.expectEqualStrings("Status lesen", (try src.description(a, "SHAPES", "STATUS_OK")).lines[0]);
+    try testing.expectEqual(1, (try src.arguments(a, "SHAPES", "STATUS_OK")).rows.len);
 }
 
 test "Files: whitespace-only args are screened, as IsNullOrEmpty lets them through to ScreenArguments" {

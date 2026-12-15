@@ -150,7 +150,7 @@ pub const Service = struct {
             .ok => |b| b orelse return .{ .failure = try ecuNotFound(arena, upper) },
             .failure => |f| return .{ .failure = f },
         };
-        if (std.mem.eql(u8, bytes.type, "prg")) return parseFile(arena, upper, upper, bytes);
+        if (std.mem.eql(u8, bytes.type, "prg")) return parseFile(arena, upper, upper, bytes, .described);
 
         const hash = sha256Hex(bytes.data);
         const variant = try variants.lookup(self.io, arena, self.variants_path, upper, &hash) orelse
@@ -163,7 +163,7 @@ pub const Service = struct {
         // The variant must be an SGBD: upstream opens <variant>.prg and never resolves a .grp
         // of that name as a group again.
         if (!std.mem.eql(u8, prg.type, "prg")) return .{ .failure = try variantNotOpened(arena) };
-        return parseFile(arena, upper, upper_variant, prg);
+        return parseFile(arena, upper, upper_variant, prg, .described);
     }
 
     // ---- describeFile --------------------------------------------------------------------
@@ -319,7 +319,7 @@ pub const Service = struct {
                 &.{ .{ "ecu", str(upper) }, .{ "reason", str("group_file") } },
             ) };
         }
-        return parseFile(arena, upper, upper, bytes);
+        return parseFile(arena, upper, upper, bytes, .described);
     }
 
     // ---- shared --------------------------------------------------------------------------
@@ -384,10 +384,11 @@ pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, name: [
 /// upper-cased; `file_name` its name on disk with `.prg`.
 pub const Opened = struct { ecu: []const u8, variant: []const u8, file_name: []const u8, file: sgbd.File };
 
-/// Parses a .prg's bytes; a file that does not parse is sgbd_unreadable, named `shown`.
-pub fn parseFile(arena: Allocator, ecu: []const u8, shown: []const u8, bytes: ecu_folder.SgbdBytes) !Outcome(Opened) {
+/// Parses a .prg's bytes; a file that does not parse is sgbd_unreadable, named `shown`. `reading`:
+/// `.described` for describe's own answers, `.screened` for the job service's run-time screen.
+pub fn parseFile(arena: Allocator, ecu: []const u8, shown: []const u8, bytes: ecu_folder.SgbdBytes, reading: sgbd.Reading) !Outcome(Opened) {
     var diag: sgbd.Diagnostic = .{};
-    const file = sgbd.parse(arena, bytes.data, &diag) catch |e| switch (e) {
+    const file = sgbd.parseAs(arena, bytes.data, &diag, reading) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NotSgbd => return .{ .failure = try unreadable(arena, shown, diag.message) },
     };

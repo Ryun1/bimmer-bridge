@@ -2638,11 +2638,11 @@ test "fix_shapes.prg: sgbd.zig flags each job whose description EdiabasLib reads
     };
     const plain = [_][]const u8{ "STATUS_KOMMENTAR_KLEIN", "STATUS_ARGKOMMENTAR_KLEIN" };
     try testing.expectEqual(flagged.len + plain.len, f.jobs.len);
-    for (flagged) |n| testing.expect(f.job(n).?.screen_differs) catch |e| {
+    for (flagged) |n| testing.expect(f.job(n).?.screen_differs.?) catch |e| {
         std.debug.print("{s} is not flagged\n", .{n});
         return e;
     };
-    for (plain) |n| try testing.expect(!f.job(n).?.screen_differs);
+    for (plain) |n| try testing.expect(!f.job(n).?.screen_differs.?);
     // sgbd.zig's answers, as SgbdFile.cs reads them, are unchanged by the flag.
     try testing.expectEqualStrings("Status lesen", f.job("STATUS_GROSS").?.comment[0]);
     try testing.expectEqualStrings("Status lesen", f.job("STATUS_CR").?.comment[0]);
@@ -2652,7 +2652,7 @@ test "fix_shapes.prg: sgbd.zig flags each job whose description EdiabasLib reads
 
     // No job of the other job fixtures is flagged.
     for ([_][]u8{ fixJob(a), fixJob2(a), fixEnde(a), fixGroup(a), fixJobUses(a) }) |data| {
-        for ((try sgbd.parse(a, data, &diag)).jobs) |j| try testing.expect(!j.screen_differs);
+        for ((try sgbd.parse(a, data, &diag)).jobs) |j| try testing.expect(!j.screen_differs.?);
     }
 }
 

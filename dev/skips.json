@@ -31,7 +31,7 @@
     "macos": {
       "count": 11,
       "sites": [
-        { "at": "ediabasd/src/describe.zig:1012", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
+        { "at": "ediabasd/src/describe.zig:1013", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
         { "at": "ediabasd/src/dev/run_main.zig:1595", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:774", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:788", "why": "needs a case-sensitive folder; a Mac's volume is not" },
@@ -76,7 +76,7 @@
       "count": 32,
       "sites": [
         { "at": "ediabasd/src/testing/ecu.zig:20", "why": "the source archive has no submodule, so the 22 core tests that read upstream's test SGBDs skip (the suites run them, with -Drequire_test_ecu=true)" },
-        { "at": "ediabasd/src/describe.zig:1012", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
+        { "at": "ediabasd/src/describe.zig:1013", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:774", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:788", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:803", "why": "needs a case-sensitive folder; a Mac's volume is not" },
