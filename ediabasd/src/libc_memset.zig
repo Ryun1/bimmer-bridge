@@ -13,11 +13,16 @@
 //! these sizes, and are left alone.
 //!
 //! On Linux compiler_rt is linked too, and its `memset` wins over the C library's in the same
-//! way. glibc and musl have no `memset_pattern16`, and their fortified and zeroing routines are
-//! ones LLVM folds back into `memset`, so the strong definition there is `memsetWords` below:
-//! plain Zig, eight bytes a store, about 8 times the byte loop on a large fill and on a 64-byte
-//! one (measured on the Mac; on Linux it is linked and run by CI only). This file exports
-//! nothing for any other target.
+//! way. There is no routine there to hand the work to: glibc and musl have no
+//! `memset_pattern16` for the 0xAA fill, LLVM turns a `__memset_chk` whose size is known to fit
+//! back into `memset`, and `bzero` serves a zero fill only (and musl's is a call to `memset`). So
+//! the strong definition there is `memsetWords` below: plain Zig, eight bytes a store, about 8
+//! times the byte loop on a large fill and on a 64-byte one (measured on the Mac; on Linux it is
+//! linked and run by CI only). Hidden as on macOS, but for one build: Zig's own x86_64 backend,
+//! which compiles Debug for x86_64 Linux, drops the visibility, and a Debug binary there (a test
+//! binary; the installed ones are ReleaseSafe) has `memset` in its dynamic symbol table, where a
+//! shared object loaded into the process would bind to it. This file exports nothing for any
+//! other target.
 
 const builtin = @import("builtin");
 const std = @import("std");
@@ -40,9 +45,11 @@ pub fn memset(dest: ?[*]u8, c: c_int, len: usize) callconv(.c) ?[*]u8 {
 /// C's `memset(dest, c, len)` in word stores, for Linux: whole 8-byte words from the start,
 /// then one word that ends at the last byte (it overlaps the words before it when the length is
 /// no multiple of 8); a shorter fill is two stores of 4 or of 2 bytes, or one byte. It calls
-/// nothing: no arithmetic here can trap, and no store can be merged into a call (`store`).
+/// nothing: no arithmetic here can trap, and no store can be merged into a call (`store`). A
+/// null `dest` with a length is the caller's fault, as in C: the first store faults at address
+/// 0, as the C library's would; with length 0 nothing is stored.
 pub fn memsetWords(dest: ?[*]u8, c: c_int, len: usize) callconv(.c) ?[*]u8 {
-    const d = dest orelse return dest;
+    const d: [*]allowzero u8 = @ptrCast(dest);
     const byte: u8 = @truncate(@as(c_uint, @bitCast(c)));
     const word: u64 = @as(u64, byte) *% 0x0101010101010101;
     if (len >= 8) {
@@ -64,8 +71,8 @@ pub fn memsetWords(dest: ?[*]u8, c: c_int, len: usize) callconv(.c) ?[*]u8 {
 
 /// One store the optimiser leaves as it is: LLVM never merges a volatile store with its
 /// neighbours into a `memset`, which in this function would be a call to itself.
-inline fn store(comptime T: type, at: [*]u8, value: T) void {
-    const p: *align(1) volatile T = @ptrCast(at);
+inline fn store(comptime T: type, at: [*]allowzero u8, value: T) void {
+    const p: *allowzero align(1) volatile T = @ptrCast(at);
     p.* = value;
 }
 
@@ -85,7 +92,9 @@ comptime {
 test "the executable's memset is this file's, on macOS and on Linux" {
     // The address the linker gave the name `memset` is this file's function for the target:
     // compiler_rt's weak one lost, so `@memset` and every allocation's fill run libSystem's code
-    // on macOS and memsetWords on Linux.
+    // on macOS and memsetWords on Linux. Within one compilation the name resolves to the export
+    // itself, so on Linux this shows the export is there; that a whole linked engine binds its
+    // calls to it was read from cross-linked binaries (README, "Build and test").
     const ours: *const fn (?[*]u8, c_int, usize) callconv(.c) ?[*]u8 = switch (builtin.os.tag) {
         .macos => &memset,
         .linux => &memsetWords,

@@ -87,8 +87,10 @@ C library's too. glibc and musl have no `memset_pattern16`, so the strong `memse
 pointers, which LLVM never merges back into a call to `memset` (that call would be to itself).
 On the Mac it is tested for every length and alignment, and cross-linked binaries for x86_64
 and aarch64, glibc and musl, bind `memset` to it and hold no call inside it; on Linux itself it
-is linked and run only by CI ("Zig on Linux", and the tarball builds, which run the suite).
-The Mach-O symbol checks above do not read the Linux binaries.
+is linked and run only by CI ("Zig on Linux" in Debug on x86_64, and the two Linux release
+builds, which run the suite in ReleaseSafe on x86_64 and aarch64). The Mach-O symbol checks
+above do not read the Linux binaries. In a Debug build for x86_64 Linux (Zig's own backend) the
+symbol is not hidden; the installed binaries are ReleaseSafe, where it is.
 Turning compiler_rt off (`bundle_compiler_rt = false`) is not a fix: libSystem has no f128
 routines, and the link fails (`undefined symbol: ___divtf3`).
 
