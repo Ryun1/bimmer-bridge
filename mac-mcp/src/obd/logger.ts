@@ -17,7 +17,7 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
  *   then a new session through `deps.session()` with 1/2/4/8 s backoff (capped at 8); the gap
  *   line is written when the link is back (or the log ends).
  * - The wall clock jumping more than 5 s beyond the monotonic delta is a `gap` `mac slept`.
- * - Engine off: RPM 0, or no answer from the car (no data, bus errors, timeouts, no link) for
+ * - Engine off: RPM 0 (read with every `ATRV` when the weights have no RPM), or no answer from the car (no data, bus errors, timeouts, no link) for
  *   `engineOffStopMs` → `end` `engine off`; with volts below `warnBelowVolts` for `lowVoltStopMs`
  *   while the engine is off → `end` `engine off, low voltage`.
  * Lines are built from numbers by `buildRequest` and judged again by the port's gate.
@@ -82,12 +82,25 @@ const BACKOFF_CAP_MS = 8000;
 
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
+/** A service-01 request for a PID key or hex, built from numbers by `buildRequest`. */
+function pidRequest(policy: ObdPolicy, key: string): PidRequest {
+  const def = pidByKey(key);
+  if (!def) throw new BridgeError("invalid_arguments", `Unknown OBD PID "${cleanText(key, 40)}": use a key from the PID table (rpm, coolant, …).`);
+  const built = buildRequest(policy, { service: 0x01, pid: def.pid });
+  if ("refused" in built) {
+    throw new BridgeError("obd_line_refused", `The OBD policy refuses service 01 PID ${hex2(def.pid)} (${built.refused}); nothing was sent.`);
+  }
+  return { def, hex: hex2(def.pid), line: built.line };
+}
+
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : e instanceof Error ? e.message : String(e));
 
 export class Logger {
   private readonly deps: LoggerDeps;
   private readonly scheduler: WeightedScheduler;
   private readonly requests = new Map<string, PidRequest>();
+  /** `010C` read with every `ATRV` when RPM is not in the weights, so the engine-off rules work with any preset. */
+  private readonly rpmWatch: PidRequest | null;
   private readonly voltsEveryMs: number;
   private readonly engineOffStopMs: number;
   private readonly lowVoltStopMs: number;
@@ -123,15 +136,10 @@ export class Logger {
     this.lowVoltStopMs = opts.lowVoltStopMs ?? 120_000;
     this.maxDurationMs = opts.maxDurationMs;
     this.warnBelowVolts = opts.warnBelowVolts;
-    for (const key of Object.keys(opts.weights)) {
-      const def = pidByKey(key);
-      if (!def) throw new BridgeError("invalid_arguments", `Unknown OBD PID "${cleanText(key, 40)}": use a key from the PID table (rpm, coolant, …).`);
-      const built = buildRequest(deps.policy, { service: 0x01, pid: def.pid });
-      if ("refused" in built) {
-        throw new BridgeError("obd_line_refused", `The OBD policy refuses service 01 PID ${hex2(def.pid)} (${built.refused}); nothing was sent.`);
-      }
-      this.requests.set(key, { def, hex: hex2(def.pid), line: built.line });
-    }
+    for (const key of Object.keys(opts.weights)) this.requests.set(key, pidRequest(deps.policy, key));
+    // Without RPM in the weights (the trims preset) the engine-off rules still need it: read it at the volts cadence.
+    const hasRpm = [...this.requests.values()].some((r) => r.def.key === "rpm");
+    this.rpmWatch = hasRpm ? null : pidRequest(deps.policy, "rpm");
     this.scheduler = new WeightedScheduler(opts.weights);
     this.stopped = new Promise((resolve) => {
       this.wakeStop = resolve;
@@ -217,8 +225,9 @@ export class Logger {
       if (mono >= nextVolts) {
         nextVolts = mono + this.voltsEveryMs;
         lost = await this.readVolts();
+        if (lost === null && this.rpmWatch !== null) lost = await this.readPid(this.rpmWatch);
       } else {
-        lost = await this.readPid(this.scheduler.next());
+        lost = await this.readPid(this.scheduledRequest(this.scheduler.next()));
       }
       if (lost !== null) {
         const end = await this.reconnect(lost);
@@ -259,10 +268,14 @@ export class Logger {
     }
   }
 
-  /** Reads one PID; returns a link-lost reason, or null. */
-  private async readPid(key: string): Promise<string | null> {
+  private scheduledRequest(key: string): PidRequest {
     const req = this.requests.get(key);
     if (!req) throw new Error(`no request for ${key}`);
+    return req;
+  }
+
+  /** Reads one PID (recorded as a sample like any other); returns a link-lost reason, or null. */
+  private async readPid(req: PidRequest): Promise<string | null> {
     const r = await this.timed((s) => s.send(req.line));
     if ("err" in r) return this.sendFailed(r.err, req.hex);
     this.timeouts = 0;

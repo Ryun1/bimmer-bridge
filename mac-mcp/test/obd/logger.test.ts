@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../src/errors.js";
 import { Logger, type LoggerOptions } from "../../src/obd/logger.js";
+import { presetWeights } from "../../src/obd/presets.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { ElmSession } from "../../src/obd/session.js";
 import { SessionWriter, slugLabel } from "../../src/obd/sessionFile.js";
@@ -295,6 +296,45 @@ describe("Logger", () => {
     const end = lastLine(r.lines());
     expect(end).toMatchObject({ reason: "engine off" });
     expect(end.m as number).toBeGreaterThanOrEqual(500_000 + 600_000);
+  });
+
+  /** The trims preset's PIDs all answering (ignition on, engine off), RPM 0. */
+  const trimsScript = (c: FakeClock, volts: string): Record<string, FakeReply> => ({
+    "0106": costs(c, 5_000, kwp([0x41, 0x06, 0x80])),
+    "0108": costs(c, 5_000, kwp([0x41, 0x08, 0x80])),
+    "0114": costs(c, 5_000, kwp([0x41, 0x14, 0x00, 0xff])),
+    "0118": costs(c, 5_000, kwp([0x41, 0x18, 0x00, 0xff])),
+    "0110": costs(c, 5_000, kwp([0x41, 0x10, 0x00, 0x00])),
+    "0104": costs(c, 5_000, kwp([0x41, 0x04, 0x00])),
+    "0107": costs(c, 5_000, kwp([0x41, 0x07, 0x80])),
+    "0109": costs(c, 5_000, kwp([0x41, 0x09, 0x80])),
+    "010C": costs(c, 20, rpmReply(0)),
+    ATRV: costs(c, 20, volts),
+  });
+
+  it("trims (no RPM in the weights) with the DME answering and RPM 0 for 10 fake minutes ends with 'engine off'", async () => {
+    const r = rig([(c) => trimsScript(c, "12.6V")], { weights: presetWeights("trims") });
+    await r.logger.run();
+    const lines = r.lines();
+    const end = lastLine(lines);
+    expect(end).toMatchObject({ type: "end", reason: "engine off" });
+    expect(end.m as number).toBeGreaterThanOrEqual(600_000);
+    expect(end.m as number).toBeLessThan(620_000);
+    // RPM is read once per ATRV, not scheduled: as many 010C as ATRV (the last ATRV may not be followed by one).
+    const w = r.elms[0]?.written.slice(10) ?? [];
+    const atrv = w.filter((l) => l === "ATRV").length;
+    expect(w.filter((l) => l === "010C").length).toBe(atrv);
+    for (let i = 0; i < w.length; i++) if (w[i] === "010C") expect(w[i - 1]).toBe("ATRV");
+    expect(samplesOf(lines, "0C").length).toBe(atrv);
+  });
+
+  it("trims with low ATRV and RPM 0 ends with 'engine off, low voltage'", async () => {
+    const r = rig([(c) => trimsScript(c, "11.8V")], { weights: presetWeights("trims"), warnBelowVolts: 12.2 });
+    await r.logger.run();
+    const end = lastLine(r.lines());
+    expect(end).toMatchObject({ type: "end", reason: "engine off, low voltage" });
+    expect(end.m as number).toBeGreaterThanOrEqual(120_000);
+    expect(end.m as number).toBeLessThan(140_000);
   });
 
   it("silence (every PID NO DATA) for 10 fake minutes ends with 'engine off', with no_data error lines", async () => {
