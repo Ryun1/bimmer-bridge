@@ -223,6 +223,44 @@ describe("config.local.json", () => {
 
   const write = (value: unknown) => writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
 
+  it("obdReader: a valid one is kept, its ~/ path expanded; unset, there is no obdReader", () => {
+    write({ obdReader: { kind: "spp", path: "/dev/cu.OBDII", protocol: "5" } });
+    expect(loadConfig({}, "/h", path)).toMatchObject({ config: { obdReader: { kind: "spp", path: "/dev/cu.OBDII", protocol: "5" } }, warnings: [] });
+    write({ obdReader: { kind: "spp", path: "~/dev/obd" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.obdReader).toEqual({ kind: "spp", path: "/h/dev/obd" });
+    expect(warnings).toEqual([]);
+    write({});
+    expect("obdReader" in loadConfig({}, "/h", path).config).toBe(false);
+  });
+  it("obdReader: a relative path is ignored with a warning", () => {
+    write({ obdReader: { kind: "spp", path: "cu.OBDII" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.obdReader).toBeUndefined();
+    expect(warnings).toEqual([
+      `${path}: obdReader.path must be the reader's serial device, an absolute path or one starting with ~/, e.g. "/dev/cu.OBDII"; obdReader is ignored, so there are no obd_* tools.`,
+    ]);
+  });
+  it("obdReader: an unknown key is a warning and ignored; a bad protocol is dropped with a warning", () => {
+    write({ obdReader: { kind: "spp", path: "/dev/cu.OBDII", baud: 38400, protocol: "6" } });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.obdReader).toEqual({ kind: "spp", path: "/dev/cu.OBDII" });
+    expect(warnings).toEqual([
+      `${path}: obdReader.baud is not a known key; it is ignored (known: kind, path, protocol).`,
+      `${path}: obdReader.protocol must be "3", "4" or "5"; it is ignored (the reader searches for the protocol itself).`,
+    ]);
+  });
+  it.each([[{ path: "/dev/cu.OBDII" }], [{ kind: "ble", path: "/dev/cu.OBDII" }], ["/dev/cu.OBDII"]])("obdReader %j is ignored with a warning", (value) => {
+    write({ obdReader: value });
+    const { config, warnings } = loadConfig({}, "/h", path);
+    expect(config.obdReader).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/obdReader/);
+  });
+  it("obdReader.path with ~/ and a relative HOME stops the server (B6)", () => {
+    write({ obdReader: { kind: "spp", path: "~/obd" } });
+    expect(loadConfig({ EDIABAS_DATA_DIR: "/d", EDIABAS_AUDIT_LOG: "/a", EDIABAS_HISTORY_FILE: "/hf", XDG_CONFIG_HOME: "/x" }, "rel", path).fatal).toMatch(/obdReader\.path in config\.local\.json/);
+  });
   it("vehicleOrder.file: a ~/ path is kept, expanded", () => {
     write({ vehicleOrder: { file: "~/car/fa.trc" } });
     const { config, warnings } = loadConfig({}, "/h", path);
@@ -369,7 +407,7 @@ describe("config.local.json", () => {
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(config.ediabasdPath).toBe("/opt/ediabasd");
     expect(warnings).toEqual([
-      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, vehicleOrder).`,
+      `${path}: unknown key "vmname" is ignored (known keys: vmName, vmMac, agentPort, voltageSources, odometerOffsets, battery, expectedSilent, pinNotes, capturesDir, expectedModules, preflight, preflightExceptions, trend, moduleLabels, optionChecks, backend, ediabasdPath, ediabasdConfig, vehicleOrder, obdReader).`,
       expect.stringMatching(/^.*: preflight must be "enforce" or "warn"/),
     ]);
   });

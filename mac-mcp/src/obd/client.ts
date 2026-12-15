@@ -47,6 +47,15 @@ function noDaemon(dataDir: string, why: string): BridgeError {
   );
 }
 
+/** A recorder of another bridge version is recording: it is left alone. */
+function otherVersionRecording(): BridgeError {
+  return new BridgeError(
+    "obd_busy",
+    "An OBD log started by another version of the bridge is still recording, and this version cannot talk to its recorder. Nothing was sent. " +
+      "It ends by itself when the engine has been off for 10 minutes (or at its time limit); ask again after that, or the user can stop it with the version that started it.",
+  );
+}
+
 interface Pending {
   resolve: (v: unknown) => void;
   reject: (e: BridgeError) => void;
@@ -107,7 +116,7 @@ export class ObdClient {
       // A daemon of another protocol version.
       if (hello.running) {
         client.close();
-        throw new BridgeError("obd_busy", "a log from another bridge version is running; stop it first");
+        throw otherVersionRecording();
       }
       if (!opts.spawnIfMissing || replaced) {
         client.close();
@@ -152,7 +161,7 @@ export class ObdClient {
     const r = await this.request(PROTOCOL_VERSION, "shutdown", undefined, OLD_DAEMON_EXIT_MS);
     if (!r.ok) {
       this.close();
-      if (r.code === "obd_busy") throw new BridgeError("obd_busy", "a log from another bridge version is running; stop it first");
+      if (r.code === "obd_busy") throw otherVersionRecording();
       throw new BridgeError(r.code, r.message);
     }
     const timer = new Promise<"late">((resolve) => setTimeout(() => resolve("late"), OLD_DAEMON_EXIT_MS).unref());

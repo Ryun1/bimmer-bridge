@@ -490,7 +490,7 @@ describe("ObdClient", () => {
           throw new Error("must not spawn");
         },
       }),
-    ).rejects.toMatchObject({ code: "obd_busy", message: "a log from another bridge version is running; stop it first" });
+    ).rejects.toMatchObject({ code: "obd_busy", message: expect.stringMatching(/^An OBD log started by another version of the bridge is still recording/) });
     expect((await rawCall({ v: 99, id: 2, op: "logStop" })).ok).toBe(true);
   });
 

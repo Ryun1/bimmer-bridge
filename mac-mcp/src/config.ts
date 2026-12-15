@@ -37,6 +37,7 @@ const LOCAL_KEYS = [
   "ediabasdPath",
   "ediabasdConfig",
   "vehicleOrder",
+  "obdReader",
 ] as const;
 
 /** Keys an older config.local.json may still hold: each is a warning that says why, and is ignored. */
@@ -86,6 +87,16 @@ export interface VehicleOrderSettings {
   file?: string;
   /** The module whose C_FA_LESEN read is decoded and kept (e.g. CAS), upper-case; no default. */
   ecu?: string;
+}
+
+/** The Bluetooth OBD-II reader (config.local.json `obdReader`): the obd_* tools are there only when it is set. */
+export interface ObdReaderSettings {
+  /** A Bluetooth serial (SPP) ELM327; the only kind. */
+  kind: "spp";
+  /** Its serial device, absolute after ~/ expansion, e.g. /dev/cu.OBDII. */
+  path: string;
+  /** An ELM327 protocol number to use instead of the reader's own search: 3 ISO 9141-2, 4 ISO 14230-4 slow init, 5 ISO 14230-4 fast init. */
+  protocol?: "3" | "4" | "5";
 }
 
 /** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
@@ -181,6 +192,8 @@ export interface Config {
   optionChecks: OptionCheck[];
   /** Where the vehicle order comes from (config.local.json only); undefined when nothing is set. */
   vehicleOrder: VehicleOrderSettings | undefined;
+  /** The Bluetooth OBD-II reader (config.local.json only); absent when not set, and then no obd_* tool is registered. */
+  obdReader?: ObdReaderSettings;
 }
 
 type Env = Record<string, string | undefined>;
@@ -219,6 +232,8 @@ interface LocalConfig {
   optionChecks?: OptionCheck[];
   /** As written: `file` is not yet ~/-expanded (loadConfig does that). */
   vehicleOrder?: VehicleOrderSettings;
+  /** As written: `path` is not yet ~/-expanded (loadConfig does that). */
+  obdReader?: ObdReaderSettings;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -517,6 +532,35 @@ export function voltageSourceErrors(sources: VoltageSource[], policy: PolicyGuar
   return out;
 }
 
+const OBD_READER_KEYS = ["kind", "path", "protocol"] as const;
+
+function readObdReader(path: string, value: unknown, warnings: string[]): ObdReaderSettings | undefined {
+  if (!isPlainObject(value)) {
+    warnings.push(`${path}: obdReader must be an object such as {"kind": "spp", "path": "/dev/cu.OBDII"}; it is ignored.`);
+    return undefined;
+  }
+  for (const key of Object.keys(value)) {
+    if (!(OBD_READER_KEYS as readonly string[]).includes(key)) {
+      warnings.push(`${path}: obdReader.${cleanText(key, 40)} is not a known key; it is ignored (known: ${OBD_READER_KEYS.join(", ")}).`);
+    }
+  }
+  if (value.kind !== "spp") {
+    warnings.push(`${path}: obdReader.kind must be "spp" (a Bluetooth serial ELM327 reader); obdReader is ignored, so there are no obd_* tools.`);
+    return undefined;
+  }
+  const device = typeof value.path === "string" ? value.path.trim() : "";
+  if (!isAbsoluteOrHome(device) || device === "~") {
+    warnings.push(`${path}: obdReader.path must be the reader's serial device, an absolute path or one starting with ~/, e.g. "/dev/cu.OBDII"; obdReader is ignored, so there are no obd_* tools.`);
+    return undefined;
+  }
+  const out: ObdReaderSettings = { kind: "spp", path: device };
+  if (value.protocol !== undefined) {
+    if (value.protocol === "3" || value.protocol === "4" || value.protocol === "5") out.protocol = value.protocol;
+    else warnings.push(`${path}: obdReader.protocol must be "3", "4" or "5"; it is ignored (the reader searches for the protocol itself).`);
+  }
+  return out;
+}
+
 /**
  * Read config.local.json. A missing file is normal (empty result); anything wrong with it is a
  * warning, never a crash, and only the valid keys are used.
@@ -606,6 +650,11 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
     if (key === "vehicleOrder") {
       const vo = readVehicleOrderSettings(path, value, warnings);
       if (vo !== undefined) out.vehicleOrder = vo;
+      continue;
+    }
+    if (key === "obdReader") {
+      const r = readObdReader(path, value, warnings);
+      if (r !== undefined) out.obdReader = r;
       continue;
     }
     const text = typeof value === "string" ? value.trim() : "";
@@ -787,6 +836,7 @@ export function loadConfig(
   const dataDir = dataDirEnv !== undefined ? expandHome(dataDirEnv, home) : defaults.dataDir;
   const capturesDir = local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
   const vehicleOrderFile = local.vehicleOrder?.file === undefined ? undefined : expandHome(local.vehicleOrder.file, home);
+  const obdReaderPath = local.obdReader === undefined ? undefined : expandHome(local.obdReader.path, home);
 
   // A HOME that is empty or relative would put every default folder, and any ~/ path, relative to
   // the working directory: the server does not start until each such path is set absolutely.
@@ -801,6 +851,7 @@ export function loadConfig(
     // (none without either, and every engine start would fail on it).
     [local.ediabasdConfig === undefined ? `${fromLocal("ediabasdConfig")} (or XDG_CONFIG_HOME)` : fromLocal("ediabasdConfig"), ediabasdConfig ?? ""],
     [fromLocal("vehicleOrder.file"), vehicleOrderFile],
+    [fromLocal("obdReader.path"), obdReaderPath],
   ]);
 
   return {
@@ -840,6 +891,7 @@ export function loadConfig(
               ...(vehicleOrderFile === undefined ? {} : { file: vehicleOrderFile }),
               ...(local.vehicleOrder.ecu === undefined ? {} : { ecu: local.vehicleOrder.ecu }),
             },
+      ...(local.obdReader === undefined || obdReaderPath === undefined ? {} : { obdReader: { ...local.obdReader, path: obdReaderPath } }),
     },
     warnings,
   };

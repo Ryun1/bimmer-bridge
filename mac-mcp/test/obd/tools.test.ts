@@ -1,0 +1,391 @@
+// The obd_* tools and the bimmer-bridge-obdlog CLI against obdlogd started in this process
+// (startDaemon with FakeElm as the reader): no real reader, and no detached daemon is ever spawned.
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AuditEntry } from "../../src/audit.js";
+import type { EdiabasBackend } from "../../src/backend.js";
+import { loadConfig } from "../../src/config.js";
+import { BridgeError } from "../../src/errors.js";
+import { runObdCli } from "../../src/obd/cli.js";
+import { ObdClient } from "../../src/obd/client.js";
+import { startDaemon, type DaemonHandle } from "../../src/obd/daemon.js";
+import { UNPLUG_LINE } from "../../src/obd/format.js";
+import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
+import { sessionsDir } from "../../src/obd/protocol.js";
+import { ObdActions, type ObdToolDeps } from "../../src/obd/tools.js";
+import { PolicyGuard } from "../../src/policy.js";
+import { buildServer, createAppServer } from "../../src/server.js";
+import { SnapshotStore } from "../../src/snapshotStore.js";
+import { FakeElm, type FakeReply } from "./fakeElm.js";
+
+const POLICY = loadObdPolicy(defaultObdPolicyPath());
+const JOB_POLICY = PolicyGuard.load();
+const VIN = "WBASYNTH0TEST1234";
+
+function kwp(data: number[]): string {
+  const bytes = [0x80 | data.length, 0xf1, 0x10, ...data];
+  return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+}
+const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+
+const SCRIPT: Record<string, FakeReply> = {
+  "010C": kwp([0x41, 0x0c, (800 * 4) >> 8, (800 * 4) & 0xff]),
+  "0105": kwp([0x41, 0x05, 90 + 40]),
+  "010F": "NO DATA",
+  // MIL on (bit 7 of A), one stored code.
+  "0101": kwp([0x41, 0x01, 0x81, 0x07, 0x65, 0x00]),
+  "03": kwp([0x43, 0x01, 0x71, 0x00, 0x00, 0x00, 0x00]),
+  "07": kwp([0x47, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
+  "020200": kwp([0x42, 0x02, 0x00, 0x01, 0x71]),
+  "020C00": kwp([0x42, 0x0c, 0x00, (1500 * 4) >> 8, (1500 * 4) & 0xff]),
+  // K-line VIN: five frames, the first padded.
+  "0902": [
+    kwp([0x49, 0x02, 0x01, 0, 0, 0, ...ascii(VIN.slice(0, 1))]),
+    kwp([0x49, 0x02, 0x02, ...ascii(VIN.slice(1, 5))]),
+    kwp([0x49, 0x02, 0x03, ...ascii(VIN.slice(5, 9))]),
+    kwp([0x49, 0x02, 0x04, ...ascii(VIN.slice(9, 13))]),
+    kwp([0x49, 0x02, 0x05, ...ascii(VIN.slice(13, 17))]),
+  ].join("\r"),
+};
+
+let dir: string;
+let handles: DaemonHandle[];
+let spawned: string[];
+let audits: AuditEntry[];
+
+beforeEach(() => {
+  // Short: a Unix socket path has a ~104-byte limit on macOS.
+  dir = mkdtempSync(join(tmpdir(), "obdt-"));
+  handles = [];
+  spawned = [];
+  audits = [];
+});
+
+afterEach(async () => {
+  for (const h of handles) await h.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function daemon(script: Record<string, FakeReply> = SCRIPT, openFails = false): Promise<DaemonHandle> {
+  const h = await startDaemon({
+    dataDir: dir,
+    reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+    policy: POLICY,
+    warnBelowVolts: 12.2,
+    idleExitMs: 60_000,
+    openPort: async (path) => {
+      if (openFails) throw new BridgeError("obd_reader_unavailable", `The OBD reader at ${path} could not be used (test). The user needs to turn the ignition on, then ask again.`);
+      return new FakeElm(script, { delayMs: 1 });
+    },
+    keepAwake: () => ({ stop: () => {} }),
+  });
+  handles.push(h);
+  return h;
+}
+
+function obdDeps(extra: Partial<ObdToolDeps> = {}): ObdToolDeps {
+  return {
+    dataDir: dir,
+    reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+    warnBelowVolts: 12.2,
+    // Never a real detached daemon in a test: a spawn is recorded and starts nothing.
+    spawn: (p) => void spawned.push(p),
+    ...extra,
+  };
+}
+
+async function connect(obd: ObdToolDeps | null = obdDeps()) {
+  const server = buildServer({
+    policy: JOB_POLICY,
+    audit: { record: async (e) => void audits.push(e) },
+    log: () => {},
+    ediabas: {} as EdiabasBackend,
+    nativeHealth: async () => {
+      throw new Error("not used");
+    },
+    dataDir: dir,
+    capturesDir: join(dir, "captures"),
+    snapshots: new SnapshotStore(join(dir, "sessions")),
+    battery: { warnBelowVolts: 12.2 },
+    obd: obd ?? undefined,
+  });
+  const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await server.connect(serverT);
+  await client.connect(clientT);
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text?: string }[] };
+    return { isError: r.isError === true, text: r.content.map((c) => c.text ?? "").join("\n") };
+  };
+  return { client, call };
+}
+
+async function until(cond: () => Promise<boolean>, ms = 4000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+async function samples(): Promise<number> {
+  const c = await ObdClient.connect({ dataDir: dir, spawnIfMissing: false });
+  try {
+    return (await c.call<{ samples: number }>("logStatus")).samples;
+  } finally {
+    c.close();
+  }
+}
+
+const OBD_TOOLS = ["obd_health", "obd_log_list", "obd_log_read", "obd_log_start", "obd_log_status", "obd_log_stop", "obd_read", "obd_read_dtcs"];
+
+describe("registration", () => {
+  it("without obdReader there is no obd_* tool; with it the eight, read-only, the five that talk to the car not idempotent", async () => {
+    const without = (await (await connect(null)).client.listTools()).tools;
+    expect(without.filter((t) => t.name.startsWith("obd_"))).toEqual([]);
+    expect(without).toHaveLength(19);
+    const tools = (await (await connect()).client.listTools()).tools;
+    expect(tools).toHaveLength(27);
+    const obd = tools.filter((t) => t.name.startsWith("obd_"));
+    expect(obd.map((t) => t.name).sort()).toEqual(OBD_TOOLS);
+    const toCar = ["obd_health", "obd_read", "obd_read_dtcs", "obd_log_start", "obd_log_stop"];
+    for (const t of obd) {
+      expect(t.title).toBeTruthy();
+      expect(t.description && t.description.length).toBeGreaterThan(40);
+      expect(t.annotations, t.name).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: !toCar.includes(t.name), openWorldHint: false });
+    }
+    const props = (name: string) => Object.keys(tools.find((t) => t.name === name)!.inputSchema.properties ?? {}).sort();
+    expect(props("obd_read")).toEqual(["pids"]);
+    expect(props("obd_log_start")).toEqual(["label", "maxMinutes", "pids", "preset"]);
+    expect(props("obd_log_read")).toEqual(["bucketSec", "from", "session", "to"]);
+    expect(props("obd_log_list")).toEqual(["limit"]);
+  });
+
+  it("createAppServer registers them from config.local.json obdReader, and not without it", async () => {
+    const settings = join(dir, "bridge.json");
+    const names = async (obdReader: unknown) => {
+      writeFileSync(settings, JSON.stringify(obdReader === undefined ? {} : { obdReader }));
+      const { config, warnings } = loadConfig({ EDIABAS_DATA_DIR: dir, EDIABAS_AUDIT_LOG: join(dir, "audit.log") }, dir, settings);
+      expect(warnings).toEqual([]);
+      const server = createAppServer(config, { log: () => {}, enginePin: () => ({ ok: true, pinned: null }), spawnObdlogd: (p) => void spawned.push(p) });
+      const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "test", version: "0.0.0" });
+      await server.connect(serverT);
+      await client.connect(clientT);
+      const list = (await client.listTools()).tools.map((t) => t.name);
+      await client.close();
+      return list;
+    };
+    expect((await names(undefined)).filter((n) => n.startsWith("obd_"))).toEqual([]);
+    expect((await names({ kind: "spp", path: "/dev/cu.FAKE-OBD" })).filter((n) => n.startsWith("obd_")).sort()).toEqual(OBD_TOOLS);
+  });
+
+  it("the recorder gets the server's settings: data folder, reader, policy, battery.warnBelowVolts and the audit log", () => {
+    const a = new ObdActions(obdDeps({ reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, auditLogPath: "/logs/audit.log" }));
+    expect(a.daemonConfig()).toEqual({ dataDir: dir, reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, policyPath: defaultObdPolicyPath(), warnBelowVolts: 12.2, auditLogPath: "/logs/audit.log" });
+  });
+});
+
+describe("the tools against obdlogd on FakeElm", () => {
+  it("obd_read: one line per PID with name, value and unit; NO DATA for a PID with no answer", async () => {
+    await daemon();
+    const { call } = await connect();
+    const r = await call("obd_read", { pids: ["rpm", "coolant", "iat", "throttle"] });
+    expect(r.isError).toBe(false);
+    expect(r.text).toBe(
+      [
+        "OBD current data (service 01):",
+        "Engine speed (rpm, 0C): 800 rpm",
+        "Coolant temperature (coolant, 05): 90 °C",
+        "Intake air temperature (iat, 0F): NO DATA",
+        // Not scripted: FakeElm answers "?".
+        "Throttle position (throttle, 11): NO DATA (reader: unknown command)",
+      ].join("\n"),
+    );
+    expect(spawned).toEqual([]);
+    expect(audits.find((e) => e.tool === "obd_read")).toMatchObject({ outcome: "ok", job: "rpm,coolant,iat,throttle" });
+  });
+
+  it("obd_read_dtcs: MIL from bit 7 of 01 01, P0171 stored, the freeze frame; codes only, no code text", async () => {
+    await daemon();
+    const { call } = await connect();
+    const r = await call("obd_read_dtcs");
+    expect(r.isError).toBe(false);
+    expect(r.text).toBe(
+      [
+        "MIL (check engine light): on; 1 stored code (01 01).",
+        "Stored codes (03): P0171 (module 10)",
+        "Pending codes (07): none",
+        "Freeze frame (02, frame 00), stored with P0171:",
+        "  Engine speed (rpm, 0C): 1500 rpm",
+      ].join("\n"),
+    );
+    expect(r.text).not.toMatch(/lean|bank 1 \(|system/i);
+  });
+
+  it("obd_health: reader, ELM, protocol, port volts, sources, PIDs, VIN, log; ends with the unplug line", async () => {
+    await daemon();
+    const { call } = await connect();
+    const r = await call("obd_health");
+    expect(r.isError).toBe(false);
+    const lines = r.text.split("\n");
+    expect(lines[0]).toBe("OBD reader /dev/cu.FAKE-OBD: ELM327 v1.5; protocol ISO 14230-4 (KWP2000) (ATDPN A5).");
+    expect(lines).toContain("Voltage: 12.6 V (ATRV, at the OBD port).");
+    expect(lines).toContain("Modules answering 0100: 10.");
+    expect(lines).toContain("  rpm (0C): Engine speed");
+    expect(lines).toContain(`VIN (09 02): ${VIN}`);
+    expect(lines).toContain("OBD log: none running.");
+    expect(lines.at(-1)).toBe(UNPLUG_LINE);
+    expect(UNPLUG_LINE).toBe("Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.");
+    expect(r.text).not.toMatch(/WARNING/);
+  });
+
+  it("obd_health: a port voltage below battery.warnBelowVolts starts with the battery warning", async () => {
+    await daemon({ ...SCRIPT, ATRV: "11.8V" });
+    const { call } = await connect();
+    const r = await call("obd_health");
+    expect(r.text.split("\n")[0]).toBe("WARNING: battery 11.8 V (ATRV, at the OBD port) is below 12.2 V: keep this read short; there is no charger at the car.");
+    expect(r.text.split("\n").at(-1)).toBe(UNPLUG_LINE);
+  });
+
+  it("a reader that cannot be opened is [obd_reader_unavailable], audited", async () => {
+    await daemon(SCRIPT, true);
+    const { call } = await connect();
+    const r = await call("obd_read", { pids: ["rpm"] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[obd_reader_unavailable\] The OBD reader at \/dev\/cu\.FAKE-OBD could not be used/);
+    expect(audits.find((e) => e.tool === "obd_read")).toMatchObject({ outcome: "obd_reader_unavailable" });
+  });
+
+  it("an unknown PID is [invalid_arguments]; a bad PID name never reaches the recorder", async () => {
+    await daemon();
+    const { call } = await connect();
+    expect((await call("obd_read", { pids: ["nope"] })).text).toMatch(/^\[invalid_arguments\] Unknown OBD PID "nope"/);
+    const bad = await call("obd_read", { pids: ["01 0C\r"] });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toMatch(/PID key/);
+  });
+
+  it("start, status, list (recording now), stop with the summary, list (ended), read", async () => {
+    await daemon();
+    const { call } = await connect();
+    const started = await call("obd_log_start", { pids: ["rpm", "coolant"], label: "desk" });
+    expect(started.isError).toBe(false);
+    const session = /^OBD log started: (\S+)$/m.exec(started.text)?.[1];
+    expect(session).toBeDefined();
+    expect(started.text).toContain("Preset custom, label desk.");
+    expect(started.text).toContain("  rpm (0C) Engine speed: weight 1, about 2.5 a second");
+    expect(started.text).toContain("The rates are estimates from 5 requests a second until the reader's real rate is measured.");
+    expect(started.text).toContain("by itself after 10 minutes with the engine off");
+    await until(async () => (await samples()) >= 6);
+
+    const status = await call("obd_log_status");
+    expect(status.text).toMatch(new RegExp(`^OBD log running: ${session} \\(preset custom, label desk\\), started .+ so far\\.$`, "m"));
+    expect(status.text).toMatch(/^ {2}rpm \(0C\) Engine speed: [\d.]+ a second, last 800 rpm at /m);
+
+    expect((await call("obd_log_list")).text).toContain(`- ${session}: label desk, preset custom, started `);
+    expect((await call("obd_log_list")).text).toMatch(/recording now$/m);
+    expect((await call("obd_log_read", { session })).text).toMatch(/^This log is still recording; the summary covers it up to now\./);
+
+    const stopped = await call("obd_log_stop");
+    expect(stopped.text.split("\n")[0]).toBe(`OBD log stopped: ${session} (stopped by the user).`);
+    expect(stopped.text).toContain("rpm");
+
+    expect((await call("obd_log_list")).text).toMatch(/, ended$/m);
+    const read = await call("obd_log_read", { session });
+    expect(read.isError).toBe(false);
+    expect(read.text).not.toMatch(/still recording/);
+    expect(read.text).toContain("rpm");
+
+    const after = await call("obd_log_status");
+    expect(after.text.split("\n")[0]).toBe("No OBD log is running.");
+    expect(after.text).toContain("it ended: stopped by the user.");
+  });
+
+  it("obd_log_stop with no log running says so plainly", async () => {
+    await daemon();
+    const { call } = await connect();
+    expect((await call("obd_log_stop")).text).toBe("No OBD log was running, so nothing was stopped.");
+  });
+
+  it("with no recorder running, status, stop, list and read answer without starting one", async () => {
+    const { call } = await connect();
+    expect((await call("obd_log_status")).text).toBe("No OBD log is running (the OBD recorder is not running).");
+    expect((await call("obd_log_stop")).text).toBe("No OBD log was running (the OBD recorder is not running), so nothing was stopped.");
+    expect((await call("obd_log_list")).text).toMatch(/^No OBD logs yet/);
+    // A log killed mid-write: no end line, a torn last line.
+    const d = sessionsDir(dir);
+    mkdirSync(d, { recursive: true });
+    const header = { type: "header", format: "bimmer-bridge-obdlog", version: 1, started: "2026-12-15T09:00:00.000Z", label: "killed", preset: "drive", pids: [] };
+    writeFileSync(join(d, "2026-12-15T09-00-00Z-killed.jsonl"), `${JSON.stringify(header)}\n`);
+    appendFileSync(join(d, "2026-12-15T09-00-00Z-killed.jsonl"), `${JSON.stringify({ t: "2026-12-15T09:00:01.000Z", m: 1000, pid: "0C", v: 800, lat: 40 })}\n{"t":"2026-12`);
+    const list = await call("obd_log_list");
+    expect(list.text).toMatch(/2026-12-15T09-00-00Z-killed: label killed, preset drive, .*ended without an end line/);
+    const read = await call("obd_log_read", { session: "2026-12-15T09-00-00Z-killed" });
+    expect(read.isError).toBe(false);
+    expect(read.text).toMatch(/torn/);
+    expect(spawned).toEqual([]);
+  });
+
+  it("obd_log_read takes a listed session name only: a path is [invalid_arguments]", async () => {
+    const { call } = await connect();
+    for (const session of ["../x", "/etc/passwd", "x/../../y"]) {
+      const r = await call("obd_log_read", { session });
+      expect(r.isError, session).toBe(true);
+      expect(r.text).toMatch(/^\[invalid_arguments\] No OBD log named /);
+    }
+  });
+
+  it("the summary's low-voltage threshold is battery.warnBelowVolts", async () => {
+    const d = sessionsDir(dir);
+    mkdirSync(d, { recursive: true });
+    const header = { type: "header", format: "bimmer-bridge-obdlog", version: 1, started: "2026-12-15T09:00:00.000Z", label: "volts", preset: "drive", pids: [] };
+    const lines = [JSON.stringify(header)];
+    for (let i = 0; i < 40; i++) {
+      const m = i * 1000;
+      const t = new Date(Date.parse(header.started) + m).toISOString();
+      lines.push(JSON.stringify({ t, m, pid: "0C", v: 800, lat: 40 }));
+      lines.push(JSON.stringify({ t, m, pid: "ATRV", v: 12.4, lat: 40 }));
+    }
+    lines.push(JSON.stringify({ type: "end", t: "2026-12-15T09:00:40.000Z", m: 40_000, reason: "stopped by the user", samples: 80, gaps: 0 }));
+    writeFileSync(join(d, "2026-12-15T09-00-00Z-volts.jsonl"), `${lines.join("\n")}\n`);
+    const at = async (warnBelowVolts: number) => {
+      const { call } = await connect(obdDeps({ warnBelowVolts }));
+      return (await call("obd_log_read", { session: "2026-12-15T09-00-00Z-volts" })).text;
+    };
+    expect(await at(12.2)).not.toMatch(/below 12\.2/);
+    expect(await at(12.5)).toMatch(/12\.5/);
+  });
+});
+
+describe("bimmer-bridge-obdlog", () => {
+  it("status prints the same text as obd_log_status; a failure is the bracketed error and exit 1", async () => {
+    await daemon();
+    const actions = new ObdActions(obdDeps());
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t) };
+    expect(await runObdCli(["status"], actions, io)).toBe(0);
+    const { call } = await connect();
+    expect(out).toEqual([(await call("obd_log_status")).text]);
+    expect(out[0]).toBe("No OBD log is running, and none has run since the OBD recorder started.");
+
+    expect(await runObdCli(["read", "rpm"], actions, io)).toBe(0);
+    expect(out[1]).toContain("Engine speed (rpm, 0C): 800 rpm");
+
+    expect(await runObdCli(["summary", "../x"], actions, io)).toBe(1);
+    expect(err.at(-1)).toMatch(/^\[invalid_arguments\] No OBD log named "\.\.\/x"/);
+    expect(await runObdCli(["frobnicate"], actions, io)).toBe(2);
+    expect(err.at(-1)).toMatch(/usage: bimmer-bridge-obdlog/);
+    expect(spawned).toEqual([]);
+  });
+
+  it("the build makes the CLI executable", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { scripts: { build: string } };
+    expect(pkg.scripts.build).toMatch(/chmod \+x [^&]*dist\/obdlog\.js/);
+  });
+});

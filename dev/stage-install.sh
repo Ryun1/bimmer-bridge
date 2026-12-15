@@ -9,6 +9,7 @@
 #   <prefix>/bin/kline                     the cable CLI (probe)
 #   <prefix>/bin/bimmer-bridge-mcp         the launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG
 #                                          when unset, then execs node (or --node) on the MCP server
+#   <prefix>/bin/bimmer-bridge-obdlog      the same launcher for the OBD logger's CLI (dist/obdlog.js)
 #   <prefix>/libexec/bimmer-bridge/        VERSION, policy/ (the four files the server reads) and
 #                                          mac-mcp/ (dist/, package.json, node_modules/ without the
 #                                          dev packages): the checkout's shape, so the server's
@@ -130,6 +131,7 @@ required=(
   policy/telegrams.json
   policy/obd.json
   mac-mcp/dist/index.js
+  mac-mcp/dist/obdlog.js
   mac-mcp/package.json
   mac-mcp/package-lock.json
   mac-mcp/node_modules
@@ -225,35 +227,40 @@ else
 fi
 cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 
-# The launcher. EDIABAS_LOCAL_CONFIG is bridge.json under XDG_CONFIG_HOME when that is an absolute
+# The launchers. EDIABAS_LOCAL_CONFIG is bridge.json under XDG_CONFIG_HOME when that is an absolute
 # path, else under ~/.config: outside the prefix, so an upgrade never replaces the owner's settings.
 # With neither absolute it is left unset: a HOME that is set but relative then stops the server at
 # its HOME check (B6); with HOME unset or empty, Node takes the home folder from the user database,
 # nothing stops, and the server reads its default config.local.json under libexec/bimmer-bridge/
-# (an edge case: Claude always passes HOME).
-launcher="$prefix/bin/bimmer-bridge-mcp"
-{
-  echo '#!/bin/sh'
-  echo '# bimmer-bridge MCP server (stdio), as installed by dev/stage-install.sh. Sets EDIABASD_PATH and'
-  if [ -n "$node_path" ]; then
-    echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node named below.'
-  else
-    echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs the server with the node on PATH.'
-  fi
-  echo 'set -e'
-  echo 'unset CDPATH'
-  if [ -n "$node_path" ]; then echo "node='$node_path'"; fi
-  if [ "$absolute" -eq 1 ]; then
-    echo "prefix='$prefix'"
-  else
-    cat <<'FIND'
+# (an edge case: Claude always passes HOME). bimmer-bridge-obdlog, the OBD logger's CLI
+# (mac-mcp/src/obdlog.ts), reads the same settings, so it gets the same launcher.
+# write_launcher NAME ENTRY WHAT: bin/NAME runs mac-mcp/dist/ENTRY; WHAT names it in its messages.
+write_launcher() {
+  local name="$1" entry="$2" what="$3" launcher="$prefix/bin/$1"
+  {
+    echo '#!/bin/sh'
+    echo "# $what, as installed by dev/stage-install.sh. Sets EDIABASD_PATH and"
+    if [ -n "$node_path" ]; then
+      echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs it with the node named below.'
+    else
+      echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs it with the node on PATH.'
+    fi
+    echo 'set -e'
+    echo 'unset CDPATH'
+    if [ -n "$node_path" ]; then echo "node='$node_path'"; fi
+    if [ "$absolute" -eq 1 ]; then
+      echo "prefix='$prefix'"
+    else
+      cat <<'FIND'
 # The prefix from this script's own path, through any symlinks (Homebrew's bin/, a link in ~/bin).
 self="$0"
 hops=0
 while [ -L "$self" ]; do
   hops=$((hops + 1))
   if [ "$hops" -gt 40 ]; then
-    echo "bimmer-bridge-mcp: too many symlinks to $0 (a cycle?); the bimmer-bridge MCP server did not start." >&2
+FIND
+      echo "    echo \"$name: too many symlinks to \$0 (a cycle?); $what did not start.\" >&2"
+      cat <<'FIND'
     exit 1
   fi
   link="$(readlink "$self")"
@@ -264,8 +271,8 @@ while [ -L "$self" ]; do
 done
 prefix="$(cd "$(dirname "$self")/.." && pwd -P)"
 FIND
-  fi
-  cat <<'ENV'
+    fi
+    cat <<'ENV'
 if [ -z "${EDIABASD_PATH:-}" ]; then
   EDIABASD_PATH="$prefix/bin/ediabasd"
   export EDIABASD_PATH
@@ -281,25 +288,24 @@ if [ -z "${EDIABAS_LOCAL_CONFIG:-}" ]; then
   esac
 fi
 ENV
-  if [ -n "$node_path" ]; then
-    cat <<'NODE'
-if [ ! -x "$node" ]; then
-  echo "bimmer-bridge-mcp: $node was not found, so the bimmer-bridge MCP server did not start: install Node.js 20 or later there again (brew install node)." >&2
-  exit 127
-fi
-exec "$node" "$prefix/libexec/bimmer-bridge/mac-mcp/dist/index.js" "$@"
-NODE
-  else
-    cat <<'NODE'
-if ! command -v node >/dev/null 2>&1; then
-  echo "bimmer-bridge-mcp: node was not found on PATH, so the bimmer-bridge MCP server did not start: install Node.js 20 or later (brew install node), or start it with node's folder on PATH." >&2
-  exit 127
-fi
-exec node "$prefix/libexec/bimmer-bridge/mac-mcp/dist/index.js" "$@"
-NODE
-  fi
-} > "$launcher"
-chmod 755 "$launcher"
+    if [ -n "$node_path" ]; then
+      echo 'if [ ! -x "$node" ]; then'
+      echo "  echo \"$name: \$node was not found, so $what did not start: install Node.js 20 or later there again (brew install node).\" >&2"
+      echo '  exit 127'
+      echo 'fi'
+      echo "exec \"\$node\" \"\$prefix/libexec/bimmer-bridge/mac-mcp/dist/$entry\" \"\$@\""
+    else
+      echo 'if ! command -v node >/dev/null 2>&1; then'
+      echo "  echo \"$name: node was not found on PATH, so $what did not start: install Node.js 20 or later (brew install node), or start it with node's folder on PATH.\" >&2"
+      echo '  exit 127'
+      echo 'fi'
+      echo "exec node \"\$prefix/libexec/bimmer-bridge/mac-mcp/dist/$entry\" \"\$@\""
+    fi
+  } > "$launcher"
+  chmod 755 "$launcher"
+}
+write_launcher bimmer-bridge-mcp index.js "the bimmer-bridge MCP server"
+write_launcher bimmer-bridge-obdlog obdlog.js "the bimmer-bridge OBD logger (bimmer-bridge-obdlog)"
 
 staged="$(files_in "$prefix")" || die "could not list every file under $prefix"
 bad="$(printf '%s\n' "$staged" | forbidden_paths)"

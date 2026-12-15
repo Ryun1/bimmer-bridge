@@ -13,7 +13,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && chmod +x dist/index.js dist/obdlogd.js",
+    "build": "tsc -p tsconfig.build.json && chmod +x dist/index.js dist/obdlogd.js dist/obdlog.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "typecheck:dev": "tsc -p ../dev/tsconfig.json",

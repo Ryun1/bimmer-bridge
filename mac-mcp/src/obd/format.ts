@@ -1,0 +1,239 @@
+import { cleanText } from "../errors.js";
+import { storedTime } from "../formatCommon.js";
+import type { SessionListing } from "./summary.js";
+
+/**
+ * Text for the obd_* tools and the bimmer-bridge-obdlog CLI, from the obdlogd results
+ * (protocol.ts, daemon.ts). Codes only: no fault code is given a text (owner's decision 2026-12-15).
+ */
+
+/** The last line of every obd_health answer. */
+export const UNPLUG_LINE = "Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.";
+
+/** Where obd_health's voltage comes from, as batteryGuard.ts names a reading. */
+export const PORT_VOLTS_SOURCE = "ATRV, at the OBD port";
+
+export interface HealthResult {
+  reader: string;
+  elm: string;
+  protocol: string | null;
+  dpn: string;
+  volts: number | null;
+  sources: string[];
+  supported: { pid: string; key: string | null; name: string | null }[];
+  vin: string | null;
+  log: { running: boolean; session?: string };
+}
+
+export interface ReadValue {
+  pid: string;
+  key: string;
+  name: string;
+  unit: string;
+  value: number | null;
+  status?: string;
+}
+
+export interface DtcResult {
+  mil: boolean | null;
+  count: number | null;
+  stored: { source: string; codes: string[] }[];
+  pending: { source: string; codes: string[] }[];
+  freezeFrame: { dtc: string | null; values: ReadValue[] };
+}
+
+export interface LogStartResult {
+  session: string;
+  preset: string;
+  label: string;
+  pids: { pid: string; key: string; name: string; unit: string; weight: number }[];
+  voltageEverySec: number;
+  maxMinutes?: number;
+  estimatedRatePerSec: Record<string, number>;
+}
+
+export interface LogStatusResult {
+  running: boolean;
+  session?: string;
+  label?: string;
+  preset?: string;
+  startedAt?: string;
+  elapsedMs?: number;
+  samples: number;
+  gaps: number;
+  pids: { pid: string; key: string; name: string; unit: string; ratePerSec: number; last?: { v: number; t: string } }[];
+  endReason?: string | null;
+}
+
+export interface LogStopResult {
+  stopped: boolean;
+  session?: string;
+  endReason?: string | null;
+  summary?: string;
+}
+
+const PROTOCOLS: Record<string, string> = {
+  iso9141: "ISO 9141-2",
+  kwp: "ISO 14230-4 (KWP2000)",
+  can: "ISO 15765-4 (CAN)",
+};
+
+const t = (s: string, max = 80) => cleanText(s, max);
+
+/** A number as the tools print it: at most three decimals, no trailing zeros. */
+function num(v: number): string {
+  return String(Math.round(v * 1000) / 1000);
+}
+
+function withUnit(v: number, unit: string): string {
+  return unit === "" ? num(v) : `${num(v)} ${unit}`;
+}
+
+/** 0 s, 42 s, 12 min 05 s, 1 h 02 min. */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min ${String(s % 60).padStart(2, "0")} s`;
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+}
+
+function bytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${Math.round((n / (1024 * 1024)) * 10) / 10} MB`;
+}
+
+/** The low-voltage warning in batteryGuard.ts's words, for the port voltage; null when there is none. */
+export function portVoltsWarning(volts: number | null, warnBelowVolts: number | undefined): string | null {
+  if (volts === null || warnBelowVolts === undefined || volts >= warnBelowVolts) return null;
+  return `WARNING: battery ${volts} V (${PORT_VOLTS_SOURCE}) is below ${warnBelowVolts} V: keep this read short; there is no charger at the car.`;
+}
+
+export function formatHealth(h: HealthResult, warnBelowVolts: number | undefined): string {
+  const out: string[] = [];
+  const warning = portVoltsWarning(h.volts, warnBelowVolts);
+  if (warning !== null) out.push(warning);
+  const protocol = h.protocol === null ? "not one this bridge reads" : (PROTOCOLS[h.protocol] ?? t(h.protocol, 20));
+  out.push(`OBD reader ${t(h.reader, 200)}: ${t(h.elm) || "no ATI answer"}; protocol ${protocol} (ATDPN ${t(h.dpn, 10) || "no answer"}).`);
+  out.push(h.volts === null ? `Voltage: not read (${PORT_VOLTS_SOURCE}).` : `Voltage: ${num(h.volts)} V (${PORT_VOLTS_SOURCE}).`);
+  out.push(h.sources.length === 0 ? "Modules answering 0100: none." : `Modules answering 0100: ${h.sources.map((s) => t(s, 4)).join(", ")}.`);
+  const known = h.supported.filter((s) => s.key !== null);
+  const other = h.supported.filter((s) => s.key === null);
+  if (h.supported.length === 0) out.push("Supported PIDs: none reported.");
+  else {
+    out.push(`Supported PIDs this bridge reads (${known.length}):`);
+    for (const s of known) out.push(`  ${t(s.key ?? "", 20)} (${t(s.pid, 4)}): ${t(s.name ?? "", 80)}`);
+    if (other.length > 0) out.push(`Also supported, not in this bridge's PID table: ${other.map((s) => t(s.pid, 4)).join(", ")}.`);
+  }
+  out.push(h.vin === null ? "VIN (09 02): no answer." : `VIN (09 02): ${t(h.vin, 17)}`);
+  out.push(h.log.running ? `OBD log: running (${t(h.log.session ?? "", 120)}).` : "OBD log: none running.");
+  out.push(UNPLUG_LINE);
+  return out.join("\n");
+}
+
+function noData(status: string | undefined): string {
+  if (status === undefined || status === "no_data") return "NO DATA";
+  if (status === "timeout") return "NO DATA (no answer in time)";
+  if (status === "mismatch") return "NO DATA (the answer was not for this PID)";
+  return `NO DATA (reader: ${t(status, 40).replace(/_/g, " ")})`;
+}
+
+function valueLine(v: ReadValue): string {
+  return `${t(v.name)} (${t(v.key, 20)}, ${t(v.pid, 4)}): ${v.value === null ? noData(v.status) : withUnit(v.value, t(v.unit, 10))}`;
+}
+
+export function formatRead(values: ReadValue[]): string {
+  return ["OBD current data (service 01):", ...values.map(valueLine)].join("\n");
+}
+
+function codesBySource(list: { source: string; codes: string[] }[]): string {
+  const withCodes = list.filter((x) => x.codes.length > 0);
+  if (withCodes.length === 0) return "none";
+  return withCodes.map((x) => `${x.codes.map((c) => t(c, 8)).join(", ")} (module ${t(x.source, 4)})`).join("; ");
+}
+
+export function formatDtcs(d: DtcResult): string {
+  const out: string[] = [];
+  if (d.mil === null) out.push("MIL (check engine light): not read (no answer to 01 01).");
+  else out.push(`MIL (check engine light): ${d.mil ? "on" : "off"}; ${d.count ?? 0} stored code${d.count === 1 ? "" : "s"} (01 01).`);
+  out.push(`Stored codes (03): ${codesBySource(d.stored)}`);
+  out.push(`Pending codes (07): ${codesBySource(d.pending)}`);
+  if (d.freezeFrame.dtc === null) out.push("Freeze frame (02, frame 00): none stored.");
+  else {
+    out.push(`Freeze frame (02, frame 00), stored with ${t(d.freezeFrame.dtc, 8)}:`);
+    if (d.freezeFrame.values.length === 0) out.push("  no values answered");
+    for (const v of d.freezeFrame.values) out.push(`  ${valueLine(v)}`);
+  }
+  return out.join("\n");
+}
+
+export function formatLogStart(r: LogStartResult, engineOffStopMin: number): string {
+  const out = [
+    `OBD log started: ${t(r.session, 120)}`,
+    `Preset ${t(r.preset, 20)}, label ${t(r.label, 40)}${r.maxMinutes === undefined ? "" : `, stops after ${r.maxMinutes} min`}.`,
+    "PIDs, with their weight and estimated rate:",
+  ];
+  for (const p of r.pids) {
+    const rate = r.estimatedRatePerSec[p.key];
+    out.push(`  ${t(p.key, 20)} (${t(p.pid, 4)}) ${t(p.name)}: weight ${p.weight}, about ${rate === undefined ? "?" : num(rate)} a second`);
+  }
+  out.push(`Voltage at the OBD port (ATRV) every ${r.voltageEverySec} s.`);
+  out.push("The rates are estimates from 5 requests a second until the reader's real rate is measured.");
+  out.push(`The log ends with obd_log_stop${r.maxMinutes === undefined ? "" : ", at its time limit,"} or by itself after ${engineOffStopMin} minutes with the engine off.`);
+  return out.join("\n");
+}
+
+function sessionLine(s: LogStatusResult): string {
+  const started = s.startedAt === undefined ? "" : `, started ${storedTime(s.startedAt)}`;
+  return `${t(s.session ?? "", 120)} (preset ${t(s.preset ?? "", 20)}, label ${t(s.label ?? "", 40)})${started}`;
+}
+
+export function formatLogStatus(s: LogStatusResult | null): string {
+  if (s === null) return "No OBD log is running (the OBD recorder is not running).";
+  if (s.session === undefined) return "No OBD log is running, and none has run since the OBD recorder started.";
+  const counts = `Samples: ${s.samples}, gaps: ${s.gaps}.`;
+  if (!s.running) {
+    return [
+      "No OBD log is running.",
+      `The last one: ${sessionLine(s)}, ran ${duration(s.elapsedMs ?? 0)}; it ended: ${t(s.endReason ?? "reason not recorded", 80)}.`,
+      counts,
+    ].join("\n");
+  }
+  const out = [`OBD log running: ${sessionLine(s)}, ${duration(s.elapsedMs ?? 0)} so far.`, counts];
+  for (const p of s.pids) {
+    const last = p.last === undefined ? "no value yet" : `last ${withUnit(p.last.v, t(p.unit, 10))} at ${storedTime(p.last.t)}`;
+    out.push(`  ${t(p.key, 20)} (${t(p.pid, 4)}) ${t(p.name)}: ${num(p.ratePerSec)} a second, ${last}`);
+  }
+  return out.join("\n");
+}
+
+/** `r` null: no recorder was running, so nothing was stopped. */
+export function formatLogStop(r: LogStopResult | null): string {
+  if (r === null) return "No OBD log was running (the OBD recorder is not running), so nothing was stopped.";
+  if (r.stopped) return `OBD log stopped: ${t(r.session ?? "", 120)} (${t(r.endReason ?? "stopped", 80)}).\n\n${r.summary ?? ""}`.trimEnd();
+  const out = "No OBD log was running, so nothing was stopped.";
+  if (r.session === undefined || r.summary === undefined) return out;
+  return `${out}\n\nThe last log, ${t(r.session, 120)}, had already ended (${t(r.endReason ?? "reason not recorded", 80)}). Its summary:\n\n${r.summary}`;
+}
+
+/**
+ * The session list. `running` is the session the recorder says is recording; `known` false when
+ * the recorder could not be asked (a log without an end line may then still be recording).
+ */
+export function formatLogList(all: SessionListing[], limit: number, dir: string, running: string | null, known: boolean): string {
+  if (all.length === 0) return `No OBD logs yet (${t(dir, 200)}).`;
+  const shown = all.slice(0, limit);
+  const out = [`OBD logs in ${t(dir, 200)}, newest first (${shown.length} of ${all.length}):`];
+  for (const s of shown) {
+    let state: string;
+    if (s.name === running) state = "recording now";
+    else if (s.ended) state = "ended";
+    else if (!known) state = "no end line: it may still be recording (the OBD recorder could not be asked)";
+    else state = "ended without an end line (the recorder stopped before it could write one)";
+    const started = s.started === "" ? "start unknown" : `started ${storedTime(s.started)}`;
+    out.push(`- ${t(s.name, 120)}: label ${t(s.label, 40)}, preset ${t(s.preset, 20)}, ${started}, ${duration(s.lengthSec * 1000)}, ${bytes(s.bytes)}, ${state}`);
+  }
+  if (all.length > shown.length) out.push(`${all.length - shown.length} older; ask with a larger limit.`);
+  return out.join("\n");
+}

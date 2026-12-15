@@ -76,6 +76,9 @@ interface OneShot {
   reject: (e: unknown) => void;
 }
 
+/** The engine-off rule's default: a log ends after this long with the engine off. */
+export const DEFAULT_ENGINE_OFF_STOP_MS = 600_000;
+
 const SLEEP_JUMP_MS = 5000;
 const TIMEOUTS_FOR_LOST = 3;
 const BACKOFF_CAP_MS = 8000;
@@ -135,7 +138,7 @@ export class Logger {
   constructor(deps: LoggerDeps, opts: LoggerOptions) {
     this.deps = deps;
     this.voltsEveryMs = (opts.voltsEverySec ?? 10) * 1000;
-    this.engineOffStopMs = opts.engineOffStopMs ?? 600_000;
+    this.engineOffStopMs = opts.engineOffStopMs ?? DEFAULT_ENGINE_OFF_STOP_MS;
     this.lowVoltStopMs = opts.lowVoltStopMs ?? 120_000;
     this.maxDurationMs = opts.maxDurationMs;
     this.warnBelowVolts = opts.warnBelowVolts;
