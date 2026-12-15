@@ -33,7 +33,7 @@ function fakeTree() {
   put("VERSION", "9.8.7\n");
   put("ediabasd/zig-out/bin/ediabasd", "#!/bin/sh\necho fake ediabasd\n", 0o755);
   put("kline/zig-out/bin/kline", "#!/bin/sh\necho fake kline\n", 0o755);
-  for (const f of ["policy.json", "deny-reasons.json", "telegrams.json", "policy-cases.json"]) put(`policy/${f}`, "{}\n");
+  for (const f of ["policy.json", "deny-reasons.json", "telegrams.json", "obd.json", "policy-cases.json"]) put(`policy/${f}`, "{}\n");
   put("mac-mcp/dist/index.js", "#!/usr/bin/env node\n");
   const pkg = { name: "fake-mcp", version: "9.8.7", dependencies: { dep: "1.0.0" }, devDependencies: { vitest: "1.0.0", typescript: "1.0.0", "@types/node": "1.0.0" } };
   put("mac-mcp/package.json", JSON.stringify(pkg));
@@ -132,6 +132,7 @@ describe("dev/stage-install.sh", () => {
       "libexec/bimmer-bridge/policy/policy.json",
       "libexec/bimmer-bridge/policy/deny-reasons.json",
       "libexec/bimmer-bridge/policy/telegrams.json",
+      "libexec/bimmer-bridge/policy/obd.json",
       "libexec/bimmer-bridge/mac-mcp/dist/index.js",
       "libexec/bimmer-bridge/mac-mcp/package.json",
       "libexec/bimmer-bridge/mac-mcp/node_modules/dep/package.json",

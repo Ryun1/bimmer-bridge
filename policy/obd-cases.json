@@ -1,5 +1,5 @@
 {
-  "comment": "DRAFT (spike for #40, 2026-12-05): not run by the repo's tests yet. lines: the exact line the transport would write, with the expected verdict (reason is null when allowed). requests: what a tool asks for, as numbers, with the line the transport builds or the reason it refuses. A change to obd.json without a change here is a bug.",
+  "comment": "Run by mac-mcp/test/obd/policy.test.ts. lines: the exact line the transport would write, with the expected verdict (reason is null when allowed). requests: what a tool asks for, as numbers, with the line the transport builds or the reason it refuses. A change to obd.json without a change here is a bug.",
   "lines": [
     { "line": "ATZ", "allowed": true, "reason": null },
     { "line": "ATWS", "allowed": true, "reason": null },

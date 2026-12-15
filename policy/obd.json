@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "DRAFT (spike for #40, 2026-12-05): not loaded by anything. The read-only allowlist for the Bluetooth OBD reader, judged on the exact line the transport is about to write (upper case, no spaces, no CR). Everything not listed is refused. Requests are built from numbers by the transport; this file is the last check before a byte leaves the Mac.",
+  "comment": "The read-only allowlist for the Bluetooth OBD reader, judged on the exact line the transport is about to write (upper case, no spaces, no CR). Everything not listed is refused. Requests are built from numbers by the transport; this file is the last check before a byte leaves the Mac. Loaded by mac-mcp/src/obd/policy.ts; every change comes with a case change in obd-cases.json (policy/README.md).",
   "at": {
     "exact": [
       "ATZ", "ATWS", "ATD",

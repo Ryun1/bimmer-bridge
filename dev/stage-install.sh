@@ -9,7 +9,7 @@
 #   <prefix>/bin/kline                     the cable CLI (probe)
 #   <prefix>/bin/bimmer-bridge-mcp         the launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG
 #                                          when unset, then execs node (or --node) on the MCP server
-#   <prefix>/libexec/bimmer-bridge/        VERSION, policy/ (the three files the server reads) and
+#   <prefix>/libexec/bimmer-bridge/        VERSION, policy/ (the four files the server reads) and
 #                                          mac-mcp/ (dist/, package.json, node_modules/ without the
 #                                          dev packages): the checkout's shape, so the server's
 #                                          ../../policy/ and ../package.json lookups hold
@@ -128,6 +128,7 @@ required=(
   policy/policy.json
   policy/deny-reasons.json
   policy/telegrams.json
+  policy/obd.json
   mac-mcp/dist/index.js
   mac-mcp/package.json
   mac-mcp/package-lock.json
@@ -197,7 +198,7 @@ mkdir -p "$prefix/bin" "$lib/policy" "$lib/mac-mcp" "$share" "$doc"
 cp "$repo/ediabasd/zig-out/bin/ediabasd" "$repo/kline/zig-out/bin/kline" "$prefix/bin/"
 chmod 755 "$prefix/bin/ediabasd" "$prefix/bin/kline"
 cp "$repo/VERSION" "$lib/VERSION"
-cp "$repo/policy/policy.json" "$repo/policy/deny-reasons.json" "$repo/policy/telegrams.json" "$lib/policy/"
+cp "$repo/policy/policy.json" "$repo/policy/deny-reasons.json" "$repo/policy/telegrams.json" "$repo/policy/obd.json" "$lib/policy/"
 
 # The server: its build, its manifest and its runtime packages only. npm prune works offline on the
 # copy: it removes what package-lock.json marks dev, and fetches nothing.
