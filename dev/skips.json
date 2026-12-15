@@ -12,11 +12,13 @@
       ]
     },
     "linux": {
-      "count": 4,
+      "count": 6,
       "sites": [
-        { "at": "kline/src/sys/darwin.zig:105", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
-        { "at": "kline/src/sys/darwin.zig:162", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
-        { "at": "kline/src/sys/darwin.zig:199", "why": "macOS only: the libproc constants against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:170", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:227", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:264", "why": "macOS only: the libproc constants and structs against the macOS SDK headers" },
+        { "at": "kline/src/holders.zig:348", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
+        { "at": "kline/src/holders.zig:375", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
         { "at": "kline/src/port.zig:604", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
       ]
     }
@@ -31,12 +33,12 @@
       "sites": [
         { "at": "ediabasd/src/describe.zig:1012", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
         { "at": "ediabasd/src/dev/run_main.zig:1595", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:644", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:658", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:673", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:687", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:797", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/interp/container.zig:737", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:774", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:788", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:803", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:817", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:927", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/container.zig:798", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/files.zig:457", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/ops_files.zig:422", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/ops_tables.zig:707", "why": "needs a case-sensitive folder; a Mac's volume is not" }
@@ -58,11 +60,13 @@
     },
     "linux": {
       "note": "one pin for both Linux legs of CI's Release build, x86_64 (ubuntu-latest) and aarch64 (ubuntu-24.04-arm); .github/workflows/release.yml holds its two tarball builds to it too",
-      "count": 4,
+      "count": 6,
       "sites": [
-        { "at": "kline/src/sys/darwin.zig:105", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
-        { "at": "kline/src/sys/darwin.zig:162", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
-        { "at": "kline/src/sys/darwin.zig:199", "why": "macOS only: the libproc constants against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:170", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:227", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
+        { "at": "kline/src/sys/darwin.zig:264", "why": "macOS only: the libproc constants and structs against the macOS SDK headers" },
+        { "at": "kline/src/holders.zig:348", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
+        { "at": "kline/src/holders.zig:375", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
         { "at": "kline/src/port.zig:604", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
       ]
     }
@@ -73,12 +77,12 @@
       "sites": [
         { "at": "ediabasd/src/testing/ecu.zig:20", "why": "the source archive has no submodule, so the 22 core tests that read upstream's test SGBDs skip (the suites run them, with -Drequire_test_ecu=true)" },
         { "at": "ediabasd/src/describe.zig:1012", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:644", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:658", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:673", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:687", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/ecu_folder.zig:797", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/interp/container.zig:737", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:774", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:788", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:803", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:817", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/ecu_folder.zig:927", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/container.zig:798", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/files.zig:457", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/ops_files.zig:422", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/ops_tables.zig:707", "why": "needs a case-sensitive folder; a Mac's volume is not" }

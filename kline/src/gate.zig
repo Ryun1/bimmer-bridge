@@ -5,8 +5,10 @@
 //! gate/src/policy.zig), built in, so there is one rule. It fails closed: no concept, an
 //! unknown concept, DS2 or KWP2000 BMW (0x010C), or a malformed frame refuses. The concept is
 //! also judged on its own (conceptRefusal) when the session sets it. A line setting is judged too
-//! (lineRefusal): only the declared concept's own line passes, so a frame the gate allowed cannot
-//! reach a module at another rate or framing.
+//! (lineRefusal): only the declared concept's own line passes. The session also refuses a send
+//! (line_settings) unless the line in force was set under the concept now declared
+//! (Session.send, kline/src/session.zig), so a frame the gate allowed cannot reach a module at
+//! another rate or framing.
 
 const std = @import("std");
 const telegram = @import("telegram_policy");

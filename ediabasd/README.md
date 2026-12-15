@@ -302,6 +302,16 @@ interpreter's interface table over them (`live.zig`). It calls libkline's `kline
 directly, with no comm thread. Every parameter block is declared to libkline before it is
 parsed, as the binding does, so the frame gate refuses and latches what the .NET engine's would;
 the latch and the refusal last for the interface's life, and nothing reaches the cable after them.
+One quirk is ported and then stopped by libkline: the 7-value KWP2000\* block (upstream reads
+its index 7 and throws, Obd:795) is declared to libkline, sets no line, and leaves the transmit
+function KWP2000\*'s, so a later job of the same request that runs `xsend` before any connect or
+setter would transmit on whatever line the port had (the tty's after open, or an earlier
+BMW-FAST block's 115200 8N1). libkline refuses that send (`what` `send`, reason
+`line_settings`: no line was set for the concept declared), so the job fails with the gate's
+refusal (`IFH-0003` in the link, `frame_refused` from the service) and the interface latches.
+The .NET engine drives the same libkline and is stopped the same way. Held by the tests
+"quirk: the 7-value KWP2000\* block's state lasts into a later job, …" (`src/link/live.zig`) and
+"quirk: after the 7-value KWP2000\* block threw, …" (`src/link/obd_test.zig`).
 A cancel from the cable is a cancelled job, never an IFH error (ruling P4-F2), so a recording
 event whose reason is `cancelled` replays here as a cancelled job, where the .NET binding takes
 it as the first failure and a failed call (`KlineTransport.Check`): a recording made while a .NET
@@ -1077,3 +1087,19 @@ The job service (plan 5) adds these:
   The cost if rejected: the Mac
   cannot check what the engine sent, so a frame the engine's own gate wrongly let through goes
   unseen. Kept wrongly: each answer grows by up to 4096 frames.
+- D74 (proposed, to be confirmed by Ryan; performance): the job service notices a finished job
+  at once, not at its next 50 ms poll. Between two reads of the job's state it waits on the
+  runner (`Runner.wait`, `src/service/runner.zig`), which the engine runner ends as soon as its
+  worker publishes the job's outcome (`EngineRunner.wait` blocks on the worker's `done` event,
+  for at most the 50 ms the poll slept). The reference sleeps `PollIntervalMs` between reads of
+  `apiState` (`EdiabasService.Execute`, `BreakAndSettle`), as a job inside api32.dll could only
+  be polled; on macOS each such sleep lasts 55 to 57 ms, so every job of a request, the group's
+  resolution among them, and every item of a batch took at least one of them however quickly
+  the car answered. Everything else stands as the reference has it: the job's timeout, the
+  request's limit and the 10 s grace are checked between waits on the same clock, the cancel,
+  the grace and the stuck exit are unchanged, and the order of the calls on the runner is the
+  same; only the `durationMs` of an answer and of an audit item get shorter. A test's clock
+  with no `std.Io` (every golden case's) is slept on as before, so `service-cases.json` and
+  `job-cases.json` hold unchanged. The cost if rejected: every job pays up to a poll's sleep
+  after it has finished. Kept wrongly: none known; a wake-up that is lost costs one poll's
+  50 ms, as before, never a hang.

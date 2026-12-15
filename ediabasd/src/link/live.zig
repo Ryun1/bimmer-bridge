@@ -962,42 +962,60 @@ test "a cancel from the cable is error.Canceled and sets no EDIABAS error; .NET'
     try testing.expectEqual(errors.err_none, b.m.error_last);
 }
 
-test "quirk: the 7-value KWP2000* block's state lasts into a later job, until a connect" {
+test "quirk: the 7-value KWP2000* block's state lasts into a later job, where libkline refuses its send (no line set)" {
     // Task 7's question, from upstream and engine/ediabasd-net: between two jobs of a request
     // EdiabasNet calls only TransmitCancel(false) (EdiabasNet.cs:5760) and the .NET engine only
     // ClearReason (NativeEdiabasApi.cs:302); nothing sets CommParameter. The throw at Obd:795
     // left CommParameterProtected set (Obd:400) and ParTransmitFunc TransKwp2000S (Obd:790), with
-    // TimeoutNr78 and RetryNr78 at the reset's 0. So a later job's xsend runs TransKwp2000S on
-    // that state: the first pending answer is waited for with 0 + 20 ms, the second is the
-    // response. A connect (an INIT's xconnect) nulls CommParameterProtected (Base:161), and the
-    // transmit is IFH-0006 from then until the next setter, whose reset clears the rest.
+    // TimeoutNr78 and RetryNr78 at the reset's 0, and made no line call. So a later job's xsend
+    // runs TransKwp2000S on that state, as upstream's would, and hands libkline an allowed read
+    // under KWP2000*. Upstream's state would send it on whatever line the port had; libkline's
+    // gate refuses it instead (what send, reason line_settings: no line was set for 0x010D), so
+    // nothing is sent, the transmit is IFH-0003, the link latches and the hook gets the refusal.
+    // The strict recording holds the calls that reach the replay: the concept, then each
+    // transmit's inter-byte time and purge (KlineTransport.cs:222-223 check no latch); the
+    // refused send uses no event.
     var b: Bench = undefined;
     try b.initJson(
         \\[{"op": "concept", "params": [269, 9600, 1200, 20, 10, 5, 2]},
-        \\ {"op": "interbyte", "ms": 5}, {"op": "purge"}, {"op": "send", "hex": "B812F1021A80C3"},
-        \\ {"op": "recv", "hex": "B812F1021A80C3", "want": 7, "timeout_ms": 120, "tel_end_ms": 30},
-        \\ {"op": "recv", "hex": "B8F11203", "want": 4, "timeout_ms": 1220, "tel_end_ms": 30},
-        \\ {"op": "recv", "hex": "7F1A7845", "want": 4, "timeout_ms": 30, "tel_end_ms": 30},
-        \\ {"op": "recv", "hex": "B8F11203", "want": 4, "timeout_ms": 20, "tel_end_ms": 30},
-        \\ {"op": "recv", "hex": "7F1A7845", "want": 4, "timeout_ms": 30, "tel_end_ms": 30}]
+        \\ {"op": "interbyte", "ms": 5}, {"op": "purge"}, {"op": "interbyte", "ms": 5}, {"op": "purge"}]
     , true);
     defer b.deinit();
+    var seen: RefusedSeen = .{};
+    b.live.onRefused(seen.hook());
     const i = b.i();
-    // Job 1: the setter throws; the job fails.
+    // Job 1: the setter throws; the job fails, and the engine-side state is upstream's.
     try testing.expect(try i.connect(&b.m));
     try testing.expectError(error.Failed, i.setCommParameter(&b.m, &.{ 0x010D, 9600, 1200, 20, 10, 5, 2 }));
+    try testing.expect(b.live.link.commParameter() != null);
+    try testing.expectEqual(@as(?params.Concept, .kwp2000_star), b.live.link.par().transmit);
+    try testing.expectEqual(0, b.live.link.par().retry_nr78);
+    try testing.expect(!b.live.link.isLatched());
     // Job 2, as the job host starts it, with no xconnect of its own.
     b.live.clearReason();
     try testing.expect(i.transmitCancel(false));
     const request = [_]u8{ 0xB8, 0x12, 0xF1, 0x02, 0x1A, 0x80, 0x00 };
-    try testing.expectEqualSlices(u8, &.{ 0xB8, 0xF1, 0x12, 0x03, 0x7F, 0x1A, 0x78, 0x45 }, (try i.transmitData(&b.m, &request)).?);
+    const sent = [_]u8{ 0xB8, 0x12, 0xF1, 0x02, 0x1A, 0x80, 0xC3 };
+    try expectRaised(&b.m, errors.ifh_0003, i.transmitData(&b.m, &request));
+    try testing.expectEqual(null, b.replay.mismatch());
+    try testing.expectEqual(2, b.replay.remaining());
+    try testing.expect(b.live.link.isLatched());
+    try testing.expectEqual(kline.session.Reason.gate_refused, b.live.lastReason());
+    const info = b.live.refusal().?;
+    try testing.expect(info.what == .send and info.reason == .line_settings and info.concept.? == 0x010D);
+    try testing.expectEqualSlices(u8, &sent, info.frame[0..info.frame_len]);
+    try testing.expectEqual(1, seen.calls);
+    try testing.expectEqual(info, seen.info.?);
+    // Nothing more is sent: the same transmit again stops at the link's latch, and job 3's
+    // connect opens nothing (IFH-0018).
+    b.live.clearReason();
+    try expectRaised(&b.m, errors.ifh_0003, i.transmitData(&b.m, &request));
     try b.expectAllUsed();
-    // Job 3's INIT connects: the session is open, so nothing is opened or declared, and the
-    // transmit is IFH-0006 with no cable call.
-    try testing.expect(try i.connect(&b.m));
-    try expectRaised(&b.m, errors.ifh_0006, i.transmitData(&b.m, &request));
-    try b.expectAllUsed();
+    try testing.expect(try i.disconnect(&b.m));
+    try expectRaised(&b.m, errors.ifh_0018, i.connect(&b.m));
     try testing.expectEqual(1, b.counting.opens);
+    try testing.expectEqual(1, seen.calls);
+    try testing.expectEqual(0, b.live.sentFrames().len);
 }
 
 test "an empty response is a successful transmit, and RetryComm is read from the config at each transmit" {
