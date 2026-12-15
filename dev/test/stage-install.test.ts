@@ -36,6 +36,7 @@ function fakeTree() {
   for (const f of ["policy.json", "deny-reasons.json", "telegrams.json", "obd.json", "policy-cases.json"]) put(`policy/${f}`, "{}\n");
   put("mac-mcp/dist/index.js", "#!/usr/bin/env node\n");
   put("mac-mcp/dist/obdlog.js", "#!/usr/bin/env node\n");
+  put("mac-mcp/dist/obdlogd.js", "#!/usr/bin/env node\n");
   const pkg = { name: "fake-mcp", version: "9.8.7", dependencies: { dep: "1.0.0" }, devDependencies: { vitest: "1.0.0", typescript: "1.0.0", "@types/node": "1.0.0" } };
   put("mac-mcp/package.json", JSON.stringify(pkg));
   const lockPackages: Record<string, unknown> = { "": { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies } };
@@ -47,6 +48,7 @@ function fakeTree() {
   put("mac-mcp/node_modules/dep/test/fixtures/case.json", "{}\n");
   put("mac-mcp/src/index.ts", "// source, not shipped\n");
   put("mac-mcp/src/obdlog.ts", "// source, not shipped\n");
+  put("mac-mcp/src/obdlogd.ts", "// source, not shipped\n");
   put("config.local.example.json", "{}\n");
   put("config.local.json", '{"_": "the owner\'s settings, never shipped"}\n');
   put("skills/dist/bimmer-bridge.skill", "zip");
@@ -137,6 +139,8 @@ describe("dev/stage-install.sh", () => {
       "libexec/bimmer-bridge/policy/telegrams.json",
       "libexec/bimmer-bridge/policy/obd.json",
       "libexec/bimmer-bridge/mac-mcp/dist/index.js",
+      "libexec/bimmer-bridge/mac-mcp/dist/obdlog.js",
+      "libexec/bimmer-bridge/mac-mcp/dist/obdlogd.js",
       "libexec/bimmer-bridge/mac-mcp/package.json",
       "libexec/bimmer-bridge/mac-mcp/node_modules/dep/package.json",
       "share/bimmer-bridge/config.local.example.json",
@@ -328,6 +332,14 @@ describe("dev/stage-install.sh", () => {
     const r = stage(prefix);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("ediabasd/zig-out/bin/ediabasd");
+    expect(existsSync(prefix)).toBe(false);
+  });
+
+  it.each(["mac-mcp/dist/index.js", "mac-mcp/dist/obdlog.js", "mac-mcp/dist/obdlogd.js"])("a tree without %s (the server, the OBD CLI, the OBD recorder) is not built: it stops, naming it", (entry) => {
+    rmSync(join(tree, entry));
+    const r = stage(prefix);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(entry);
     expect(existsSync(prefix)).toBe(false);
   });
 

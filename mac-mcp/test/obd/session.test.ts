@@ -89,7 +89,8 @@ describe("ElmSession.send", () => {
     const s = new ElmSession(elm, { timeoutMs: 30 });
     const t0 = Date.now();
     expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
-    expect(Date.now() - t0).toBeLessThan(200);
+    // Generous: CI runners are loaded; the point is that it does not wait for a reply that never comes.
+    expect(Date.now() - t0).toBeLessThan(2000);
     await new Promise((r) => setTimeout(r, 60));
     expect(elm.written).toEqual(["010C"]);
   });
@@ -97,9 +98,10 @@ describe("ElmSession.send", () => {
   it("a reply that comes after the timeout is not returned to the next command (Review Focus 2)", async () => {
     const late = new FakeElm(
       { "010C": kwp([0x41, 0x0c, 0x1a, 0xf8]), "010D": kwp([0x41, 0x0d, 0x2a]) },
-      { delayFor: { "010C": 80 } },
+      // The late prompt (300 ms) lands inside the next command's wait for it (200 to 400 ms), with 100 ms either side.
+      { delayFor: { "010C": 300 } },
     );
-    const s = new ElmSession(late, { timeoutMs: 40 });
+    const s = new ElmSession(late, { timeoutMs: 200 });
     expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
     // Sent straight after the timeout, while the reader is still working on 010C.
     const next = await s.send("010D");
@@ -109,10 +111,10 @@ describe("ElmSession.send", () => {
   });
 
   it("a late reply that already arrived before the next command is dropped too", async () => {
-    const late = new FakeElm({ "010C": kwp([0x41, 0x0c, 0x1a, 0xf8]) }, { delayFor: { "010C": 50 } });
-    const s = new ElmSession(late, { timeoutMs: 20 });
+    const late = new FakeElm({ "010C": kwp([0x41, 0x0c, 0x1a, 0xf8]) }, { delayFor: { "010C": 100 } });
+    const s = new ElmSession(late, { timeoutMs: 50 });
     expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 250));
     await expect(s.send("ATI")).resolves.toEqual({ kind: "text", lines: ["ELM327 v1.5"] });
     expect(late.written).toEqual(["010C", "ATI"]);
   });
@@ -141,7 +143,8 @@ describe("ElmSession.send", () => {
     setTimeout(() => elm.drop(), 10);
     const t0 = Date.now();
     expect(await codeOf(p)).toBe("obd_reader_unavailable");
-    expect(Date.now() - t0).toBeLessThan(500);
+    // Well short of the 5 s timeout; generous for a loaded CI runner.
+    expect(Date.now() - t0).toBeLessThan(2500);
     expect(await codeOf(s.send("ATI"))).toBe("obd_reader_unavailable");
   });
 

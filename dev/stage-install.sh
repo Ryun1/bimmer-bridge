@@ -132,6 +132,7 @@ required=(
   policy/obd.json
   mac-mcp/dist/index.js
   mac-mcp/dist/obdlog.js
+  mac-mcp/dist/obdlogd.js
   mac-mcp/package.json
   mac-mcp/package-lock.json
   mac-mcp/node_modules

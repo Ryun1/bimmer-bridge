@@ -67,7 +67,7 @@ NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig")
 LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources", "odometerOffsets", "battery",
               "expectedSilent", "pinNotes", "capturesDir", "expectedModules", "preflight",
               "preflightExceptions", "trend", "moduleLabels", "optionChecks") + NATIVE_KEYS + (
-              "vehicleOrder",)
+              "vehicleOrder", "obdReader")
 MCP_ONLY_KEYS = LOCAL_KEYS[3:]
 # Keys an older config.local.json may still hold (config.ts RETIRED_KEYS): skipped without a
 # warning, as the MCP server gives one.

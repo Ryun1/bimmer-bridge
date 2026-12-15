@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listSessions, readSession, summarise } from "../../src/obd/summary.js";
-import { DRIVE_FIXTURE, regenerateDriveFixture } from "./driveFixture.js";
+import { DRIVE_FIXTURE, generateDriveFixtureText } from "./driveFixture.js";
 
 let dir: string;
 beforeEach(() => {
@@ -73,9 +73,11 @@ function twoHourSession(): string {
   return path;
 }
 
-describe.runIf(process.env.OBD_REGEN_FIXTURE === "1")("fixture", () => {
-  it("regenerates test/data/obd/drive-10min.jsonl", async () => {
-    await regenerateDriveFixture();
+describe("fixture", () => {
+  it("test/data/obd/drive-10min.jsonl is what driveFixture.ts generates (OBD_REGEN_FIXTURE=1 rewrites it first)", async () => {
+    const text = await generateDriveFixtureText();
+    if (process.env.OBD_REGEN_FIXTURE === "1") writeFileSync(DRIVE_FIXTURE, text);
+    expect(readFileSync(DRIVE_FIXTURE, "utf8")).toBe(text);
   }, 120_000);
 });
 

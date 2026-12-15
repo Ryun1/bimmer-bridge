@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,8 @@ import { FakeElm, type FakeReply } from "./fakeElm.js";
  * warm-up preset for 10 minutes, a lean event (stft_b1 18–21 % from +07:01 to +07:12, peak 21.1
  * at +07:06), an LTFT bank 1 step at +03:08 and the link dropping at +05:00 for 26 s (three
  * failed reconnects, the fourth works). Deterministic: no randomness, every time from the fake clock.
- * Re-run with `OBD_REGEN_FIXTURE=1 npx vitest run test/obd/summary.test.ts`.
+ * summary.test.ts checks the committed file against a fresh run; `OBD_REGEN_FIXTURE=1 npx vitest run
+ * test/obd/summary.test.ts` (in mac-mcp/) rewrites it first.
  */
 
 export const DRIVE_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "..", "data", "obd", "drive-10min.jsonl");
@@ -165,13 +166,11 @@ export async function generateDriveSession(dir: string): Promise<string> {
   return writer.path;
 }
 
-/** Regenerates the committed fixture. */
-export async function regenerateDriveFixture(): Promise<void> {
+/** What the committed fixture should hold: a fresh run of the generator, as text. */
+export async function generateDriveFixtureText(): Promise<string> {
   const tmp = mkdtempSync(join(tmpdir(), "obd-fixture-"));
   try {
-    const path = await generateDriveSession(tmp);
-    mkdirSync(dirname(DRIVE_FIXTURE), { recursive: true });
-    copyFileSync(path, DRIVE_FIXTURE);
+    return readFileSync(await generateDriveSession(tmp), "utf8");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

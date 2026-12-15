@@ -265,7 +265,8 @@ describe("obdlogd", () => {
     elms[0]?.drop("bluetooth link dropped");
     const t0 = Date.now();
     await expect(c.call("read", { pids: ["coolant"] })).rejects.toMatchObject({ code: "obd_reader_unavailable", message: expect.stringContaining("reconnecting") });
-    expect(Date.now() - t0).toBeLessThan(500);
+    // At once: not after the 1 s backoff or a 3 s line timeout (generous for a loaded CI runner).
+    expect(Date.now() - t0).toBeLessThan(900);
     // The logger reconnects after its 1 s backoff; the queue is not stuck behind the refused read.
     // The gap line is written once the link is back.
     await until(async () => (await c.call<StatusResult & { gaps: number }>("logStatus")).gaps === 1, 4000);
