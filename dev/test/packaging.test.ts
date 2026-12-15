@@ -237,6 +237,16 @@ describe("dev/make-source-archive.sh, on a scratch repository", () => {
   });
 });
 
+describe("dev/make-tarball.sh checks the unpacked tree for every entry stage-install.sh requires", () => {
+  it("each mac-mcp/dist/*.js in stage-install.sh's required list (the server, the OBD CLI, the OBD recorder) is checked in the unpacked tarball", () => {
+    const list = /^required=\(\n([\s\S]*?)^\)/m.exec(read("dev/stage-install.sh"))?.[1] ?? "";
+    const entries = list.split("\n").map((l) => l.trim()).filter((l) => /^mac-mcp\/dist\/.+\.js$/.test(l));
+    expect(entries.sort()).toEqual(["mac-mcp/dist/index.js", "mac-mcp/dist/obdlog.js", "mac-mcp/dist/obdlogd.js"]);
+    const tarball = read("dev/make-tarball.sh");
+    for (const e of entries) expect(tarball, e).toContain(`libexec/bimmer-bridge/${e}`);
+  });
+});
+
 describe("dev/make-tarball.sh refuses before it builds anything", () => {
   const script = join(root, "dev/make-tarball.sh");
   function fakeZig(version: string) {

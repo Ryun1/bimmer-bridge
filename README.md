@@ -3,8 +3,9 @@
 A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS's SGBD files. A
 local MCP server (`mac-mcp/`, TypeScript) offers nineteen tools to Claude Code and the Claude
 desktop app: the sixteen `ediabas_*` tools, `bridge_health`, `bridge_logs_list` and
-`bridge_logs_read`. It starts the project's own engine, `ediabasd` (`ediabasd/`, Zig), as its
-child process; the engine reads the SGBD files in a folder on your machine and talks to the car
+`bridge_logs_read`, plus eight `obd_*` tools when `obdReader` is set (a Bluetooth OBD reader,
+[docs/obd.md](docs/obd.md)). It starts the project's own engine, `ediabasd` (`ediabasd/`,
+Zig), as its child process; the engine reads the SGBD files in a folder on your machine and talks to the car
 over a K+DCAN cable plugged into it, through the cable layer `libkline` (`kline/`), whose frame
 gate judges every telegram before it is sent. Skills in `skills/` teach Claude how to run a
 diagnostic session.
@@ -182,9 +183,9 @@ then untick it in UTM so that the Mac has it.
 - **Native backend, the default.** With no `backend` key the `ediabas_*` tools go to
   `ediabasd`, a child process of the Mac server that reads the SGBD files and drives the K+DCAN
   cable itself. `"backend": "vm"` or `EDIABAS_BACKEND=vm` chooses the VM
-  ([tools.md](docs/tools.md), "Backends"). On native there are nineteen tools: the sixteen
-  `ediabas_*` tools and `bridge_health`, `bridge_logs_list` and `bridge_logs_read` in place of
-  the five `vm_*` tools. `bridge_health` is the first call of a session, as `vm_health` is on
+  ([tools.md](docs/tools.md), "Backends"). On native there are nineteen tools (plus eight
+  `obd_*` when `obdReader` is set): the sixteen `ediabas_*` tools and `bridge_health`,
+  `bridge_logs_list` and `bridge_logs_read` in place of the five `vm_*` tools. `bridge_health` is the first call of a session, as `vm_health` is on
   the VM. The log tools read the engine's audit log, traces and recordings; a trace or a
   recording starts with a note that it holds the VIN.
 - **The same telegram rule, enforced on the Mac.** The cable layer (`libkline`) has its own
@@ -356,9 +357,10 @@ Open: a run without the skills that does worse for evals 07 and 08. Earlier vers
 | [docs/install.md](docs/install.md) | installing, the engine's config, registering, updating, the latch, uninstalling, troubleshooting, logs |
 | [docs/safety.md](docs/safety.md) | the layers a call passes (diagram), each read-only guarantee and what enforces it; the latch; approving one job |
 | [docs/architecture.md](docs/architecture.md) | diagrams and text: components, the request path, logs, trust boundaries, the watch server |
-| [docs/tools.md](docs/tools.md) | the nineteen MCP tools and every error code |
+| [docs/tools.md](docs/tools.md) | the nineteen MCP tools (plus eight `obd_*` when `obdReader` is set) and every error code |
 | [docs/api.md](docs/api.md) | the engine's stdio contract, the job policy and the telegram rule |
 | [docs/at-the-car.md](docs/at-the-car.md) | checklist for a session at the car |
+| [docs/obd.md](docs/obd.md) | the optional Bluetooth OBD reader: generic engine data and drive logs (`obd_*` tools, `bimmer-bridge-obdlog`); its first run at the car is [docs/obd-at-car-checklist.md](docs/obd-at-car-checklist.md) |
 | [docs/development.md](docs/development.md) | building and testing without the car, CI, releasing |
 | [vm-watch/README.md](vm-watch/README.md), [vm-agent/README.md](vm-agent/README.md) | the optional watch server and the agent in the VM: the five `vm_*` tools, installing and updating them; the agent's contract is [vm-agent/api.md](vm-agent/api.md), its deploy contract [vm-agent/deploy.md](vm-agent/deploy.md) |
 | [skills/README.md](skills/README.md) | the skills, their evals and how to install them |

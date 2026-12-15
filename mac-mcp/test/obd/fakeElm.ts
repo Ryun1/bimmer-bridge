@@ -1,0 +1,132 @@
+import { BridgeError } from "../../src/errors.js";
+import { defaultObdPolicyPath, judgeLine, loadObdPolicy, type ObdPolicy } from "../../src/obd/policy.js";
+import type { Port } from "../../src/obd/port.js";
+
+/** A reply: the text the ELM prints for a line (no echo, no prompt), or a function of how many times the line has been sent (1 for the first). */
+export type FakeReply = string | ((n: number) => string);
+
+export interface FakeElmOptions {
+  /** Delay before every reply, ms (default 0: the next macrotask). */
+  delayMs?: number;
+  /** Per-line delay that overrides `delayMs` (e.g. a reply that arrives after the session's timeout). */
+  delayFor?: Record<string, number>;
+  /** Lines that get no reply at all (no `>` either). */
+  silentFor?: string[];
+  /** What `ATDPN` answers when the script does not say (default `A5`, ISO 14230-4 fast init). */
+  protocol?: string;
+  /** The line policy (default: the repo's policy/obd.json). */
+  policy?: ObdPolicy;
+}
+
+/** `0100` from the engine ECU (0x10) over ISO 14230-4, headers and spaces on, checksum right. */
+export const KWP_0100 = "86 F1 10 41 00 BE 3E B8 11 8D";
+
+const DEFAULTS: Record<string, string> = {
+  ATZ: "\r\rELM327 v1.5",
+  ATI: "ELM327 v1.5",
+  ATRV: "12.6V",
+  "0100": `SEARCHING...\r${KWP_0100}`,
+};
+
+/**
+ * A scripted ELM327 for tests. It behaves like the real one where the session depends on it:
+ * echo is on after `ATZ` until `ATE0`; the `>` prompt comes in its own chunk; a character written
+ * while it is still working on a line aborts that line with `STOPPED` (spike §5 #3) and the new
+ * line is lost. It runs every written line through `judgeLine` first, so a test using it proves
+ * the gate is in the port: a refused line throws `[obd_line_refused]` and is not recorded.
+ */
+export class FakeElm implements Port {
+  /** Every line written that passed the gate, in order. */
+  readonly written: string[] = [];
+  /** Lines written while the fake was still working on an earlier one (each aborted it). */
+  readonly overlapped: string[] = [];
+  private readonly policy: ObdPolicy;
+  private readonly counts = new Map<string, number>();
+  private dataCbs: ((chunk: Buffer) => void)[] = [];
+  private closeCbs: ((why: string) => void)[] = [];
+  private echo = true;
+  private busy: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+  private readonly script: Record<string, FakeReply>;
+  private readonly opts: FakeElmOptions;
+
+  constructor(script: Record<string, FakeReply> = {}, opts: FakeElmOptions = {}) {
+    this.script = script;
+    this.opts = opts;
+    this.policy = opts.policy ?? loadObdPolicy(defaultObdPolicyPath());
+  }
+
+  write(line: string): void {
+    if (this.closed) throw new BridgeError("obd_reader_unavailable", "the fake reader is closed");
+    const v = judgeLine(this.policy, line);
+    if (!v.allowed) throw new BridgeError("obd_line_refused", `refused (${v.reason}): ${line}`);
+    this.written.push(line);
+    if (this.busy !== null) {
+      // The real ELM: any character while it works stops it; the new line is not run.
+      clearTimeout(this.busy);
+      this.busy = null;
+      this.overlapped.push(line);
+      this.emitReply("STOPPED");
+      return;
+    }
+    const n = (this.counts.get(line) ?? 0) + 1;
+    this.counts.set(line, n);
+    const echoed = this.echo ? `${line}\r` : "";
+    if (line === "ATZ") this.echo = true;
+    if (line === "ATE0") this.echo = false;
+    if (this.opts.silentFor?.includes(line)) return;
+    const text = this.replyFor(line, n);
+    const delay = this.opts.delayFor?.[line] ?? this.opts.delayMs ?? 0;
+    this.busy = setTimeout(() => {
+      this.busy = null;
+      this.emitReply(text, echoed);
+    }, delay);
+  }
+
+  onData(cb: (chunk: Buffer) => void): void {
+    this.dataCbs.push(cb);
+  }
+
+  onClose(cb: (why: string) => void): void {
+    this.closeCbs.push(cb);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.busy !== null) clearTimeout(this.busy);
+    this.busy = null;
+    for (const cb of this.closeCbs) cb("closed");
+  }
+
+  /** The link drops (reader switched off): close callbacks run with `why`. */
+  drop(why = "link dropped"): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.busy !== null) clearTimeout(this.busy);
+    this.busy = null;
+    for (const cb of this.closeCbs) cb(why);
+  }
+
+  /** Pushes raw bytes as if the reader printed them (unsolicited output). */
+  push(text: string): void {
+    for (const cb of this.dataCbs) cb(Buffer.from(text, "latin1"));
+  }
+
+  private replyFor(line: string, n: number): string {
+    const s = this.script[line];
+    if (typeof s === "function") return s(n);
+    if (typeof s === "string") return s;
+    if (line === "ATDPN") return this.opts.protocol ?? "A5";
+    const d = DEFAULTS[line];
+    if (d !== undefined) return d;
+    return line.startsWith("AT") ? "OK" : "?";
+  }
+
+  /** Body then the prompt, the prompt in a chunk of its own (spike §5 #8). */
+  private emitReply(text: string, echoed = ""): void {
+    if (this.closed) return;
+    this.push(`${echoed}${text}\r\r`);
+    this.push(">");
+  }
+}

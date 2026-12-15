@@ -59,6 +59,7 @@ one fails), and depends on Homebrew's `node`. It installs:
 |---|---|
 | `bin/bimmer-bridge-mcp` | the launcher Claude starts: it sets `EDIABASD_PATH` to the `ediabasd` beside it and `EDIABAS_LOCAL_CONFIG` to `bridge.json` (below) when they are unset, then runs the server with Homebrew's `node` by its path |
 | `bin/ediabasd`, `bin/kline` | the engine, and the cable CLI (`kline probe`) |
+| `bin/bimmer-bridge-obdlog` | the Bluetooth OBD logger's CLI (`health`, `read`, `dtcs`, `start`, `status`, `stop`, `list`, `summary`), with the same settings handling as `bimmer-bridge-mcp`; it needs `obdReader` in `bridge.json` ([tools.md](tools.md#obd-bluetooth-reader)) |
 | `share/bimmer-bridge/` | `config.local.example.json` (every key of the bridge's settings) and `skills/*.skill` |
 
 `brew info bimmer-bridge` prints the same next steps as below (the formula's caveats). The

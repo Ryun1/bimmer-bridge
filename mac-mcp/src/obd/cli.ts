@@ -1,0 +1,92 @@
+import { errorText, invalidArguments, toBridgeError } from "../errors.js";
+import type { ObdActions } from "./tools.js";
+
+/**
+ * bimmer-bridge-obdlog: the obd_* tools from a terminal (src/obdlog.ts is the entry). It prints
+ * the same text as the tools; on failure the bracketed error on stderr and exit 1, on a usage
+ * error the usage and exit 2.
+ */
+
+export const USAGE = [
+  "usage: bimmer-bridge-obdlog <command>",
+  "  health                    the reader, the port voltage, the supported PIDs and the VIN",
+  "  read <pid…>               read 1-12 PIDs once, by key (rpm, coolant) or hex (0C)",
+  "  dtcs                      the MIL, stored and pending codes and the freeze frame (codes only)",
+  "  start [--preset P] [--label L] [--max-minutes N]",
+  "                            start a log (preset drive, warmup or trims; default drive)",
+  "  status                    the running log, or how the last one ended",
+  "  stop                      stop the log and print its summary",
+  "  list                      the log sessions, newest first",
+  "  summary <session>         the summary of one session (a name from list)",
+].join("\n");
+
+export interface CliIo {
+  out: (text: string) => void;
+  err: (text: string) => void;
+}
+
+class UsageError extends Error {}
+
+function flags(args: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < args.length; i += 2) {
+    const k = args[i];
+    const v = args[i + 1];
+    if (k === undefined || !["--preset", "--label", "--max-minutes"].includes(k) || v === undefined) throw new UsageError(`bad option ${k ?? ""}`);
+    out[k] = v;
+  }
+  return out;
+}
+
+async function dispatch(argv: string[], actions: ObdActions): Promise<string> {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "health":
+    case "dtcs":
+    case "status":
+    case "stop":
+    case "list":
+      if (rest.length > 0) throw new UsageError(`${cmd} takes no arguments`);
+      if (cmd === "health") return actions.health();
+      if (cmd === "dtcs") return actions.dtcs();
+      if (cmd === "status") return actions.logStatus();
+      if (cmd === "stop") return actions.logStop();
+      return actions.logList(100);
+    case "read":
+      if (rest.length < 1 || rest.length > 12) throw new UsageError("read takes 1 to 12 PIDs");
+      for (const p of rest) if (!/^[A-Za-z0-9_]{1,16}$/.test(p)) throw invalidArguments(`"${p.slice(0, 20)}" is not a PID key (rpm, coolant, …) or hex (0C).`);
+      return actions.read(rest);
+    case "start": {
+      const f = flags(rest);
+      const preset = f["--preset"];
+      if (preset !== undefined && preset !== "drive" && preset !== "warmup" && preset !== "trims") throw new UsageError("--preset is drive, warmup or trims");
+      const label = f["--label"];
+      if (label !== undefined && label.length > 40) throw new UsageError("--label is at most 40 characters");
+      const mm = f["--max-minutes"];
+      const maxMinutes = mm === undefined ? undefined : Number(mm);
+      if (maxMinutes !== undefined && (!Number.isInteger(maxMinutes) || maxMinutes < 1 || maxMinutes > 600)) throw new UsageError("--max-minutes is a whole number from 1 to 600");
+      return actions.logStart({ preset, label, maxMinutes });
+    }
+    case "summary":
+      if (rest.length !== 1 || rest[0] === undefined) throw new UsageError("summary takes one session name");
+      return actions.logRead({ session: rest[0] });
+    default:
+      throw new UsageError(cmd === undefined ? "no command" : `unknown command ${cmd}`);
+  }
+}
+
+/** Runs one command; returns the exit status. */
+export async function runObdCli(argv: string[], actions: ObdActions, io: CliIo): Promise<number> {
+  try {
+    io.out(await dispatch(argv, actions));
+    return 0;
+  } catch (e) {
+    if (e instanceof UsageError) {
+      io.err(`bimmer-bridge-obdlog: ${e.message}\n${USAGE}`);
+      return 2;
+    }
+    const err = toBridgeError(e);
+    io.err(errorText(err.code, err.message));
+    return 1;
+  }
+}

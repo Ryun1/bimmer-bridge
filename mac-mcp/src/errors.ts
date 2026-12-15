@@ -41,6 +41,15 @@ export const LOCAL_ERROR_CODES = [
   "internal_error",
   // The MCP client cancelled the call before a job line was written (server.ts, NativeClient beforeJobWrite).
   "cancelled",
+  // The Bluetooth OBD reader (src/obd/): the obd_* tools and the obdlogd recorder.
+  "obd_reader_unavailable",
+  "obd_bus_init_failed",
+  "obd_line_refused",
+  "obd_busy",
+  "obd_no_daemon",
+  "obd_timeout",
+  // Between the server and an obdlogd of another bridge version; the client replaces an idle one.
+  "obd_version_mismatch",
 ] as const;
 
 export type LocalErrorCode = (typeof LOCAL_ERROR_CODES)[number];

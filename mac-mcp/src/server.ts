@@ -46,6 +46,7 @@ import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence } from "./macLatch.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
+import { ObdActions, registerObdTools, type ObdToolDeps } from "./obd/tools.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, WATCH_RUN_TIMEOUT_SECONDS, watchJob } from "./watch.js";
 
 export const SERVER_NAME = "bimmer-bridge";
@@ -179,6 +180,8 @@ export interface ServerParts {
   preflight?: PreflightConfig | undefined;
   /** The telegram rule the pre-flight judges a job's code with; default policy/telegrams.json. */
   telegramRule?: TelegramRule | undefined;
+  /** The Bluetooth OBD reader (config.local.json obdReader): the obd_* tools are registered only when it is set. */
+  obd?: ObdToolDeps | undefined;
 }
 
 /** Per call: what run() adds to the result besides the tool's own text. */
@@ -211,6 +214,9 @@ interface AuditInfo {
 const NARROW_HINT: Record<string, string> = {
   bridge_logs_read: "Read a smaller range (a smaller tailBytes, or offset and length) or use grep.",
   bridge_logs_list: "Narrow with root, glob, since or limit.",
+  obd_log_read: "Use from and to for a shorter window, or a larger bucketSec.",
+  obd_log_list: "Use a smaller limit.",
+  obd_read: "Ask for fewer PIDs.",
   ediabas_list_ecus: "Use filter.",
   ediabas_describe: "Use filter, or job to describe one job.",
   ediabas_job: "Use results to ask for fewer result fields.",
@@ -1724,6 +1730,13 @@ export function buildServer(parts: ServerParts): McpServer {
       ),
   );
 
+  // -------------------------------------------------------------------------
+  // The Bluetooth OBD reader: only when config.local.json sets obdReader.
+  // -------------------------------------------------------------------------
+  if (parts.obd !== undefined) {
+    registerObdTools(server, (tool, body, info) => run(tool, () => body(), info), new ObdActions(parts.obd), READ_ONLY);
+  }
+
   return server;
 }
 
@@ -1741,6 +1754,8 @@ export interface AppDeps {
   enginePin?: (binary: string) => EnginePinCheck;
   /** Keeps the Mac awake during a car session; default none. */
   keepAwake?: KeepAwake;
+  /** For tests: how the obd_* tools start obdlogd; default a detached node process. */
+  spawnObdlogd?: (daemonPath: string, configJson: string) => void;
 }
 
 /** A word as a POSIX shell reads it back: as it is when it is safe, else in single quotes. */
@@ -1781,6 +1796,10 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     snapshots: new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log),
     capturesDir: config.capturesDir,
     ownerStore: config.ownerStore,
+    obd:
+      config.obdReader === undefined
+        ? undefined
+        : { dataDir: config.dataDir, reader: config.obdReader, warnBelowVolts: config.battery.warnBelowVolts, auditLogPath: config.auditLogPath, spawn: deps.spawnObdlogd },
   };
 
   // A config error (an engine path that is not absolute, a setting left over from the VM backend)

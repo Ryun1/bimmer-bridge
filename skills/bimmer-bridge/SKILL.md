@@ -1,6 +1,6 @@
 ---
 name: bimmer-bridge
-description: Operate the read-only bimmer-bridge tools (ediabas_* and bridge_*, and the vm_* tools of the optional bimmer-vm-watch server) that read the user's BMW through the bridge's own engine, ediabasd, on the user's computer, with the K+DCAN cable plugged into it. Use this skill whenever the user wants to read the faults, fault codes or live values from their BMW (night vision, engine, any module), asks about a battery drain, mentions EDIABAS, an SGBD or a .prg/.grp file, asks "is the bridge up", mentions bridge_health or the cable, asks what is open in the Windows VM, or wants a screenshot of the VM or an EDIABAS / NCS Expert trace file, even if they do not name the bridge. Covers the health check to run first, keeping ignition-on time short, finding ECUs and jobs with ediabas_list_ecus and ediabas_describe instead of guessing, what each error and refusal means and what to tell the user, and handing results to a car-specific skill if one is installed.
+description: Operate the read-only bimmer-bridge tools (ediabas_* and bridge_*, obd_*, and the vm_* tools of the optional bimmer-vm-watch server) that read the user's BMW through the bridge's own engine, ediabasd, with the K+DCAN cable plugged into the user's computer, or a Bluetooth OBD reader (Veepeak) to log engine data on a drive. Use this skill whenever the user wants to read the faults, fault codes or live values from their BMW (night vision, engine, any module), log a drive, asks about a battery drain, mentions EDIABAS, an SGBD or a .prg/.grp file, asks "is the bridge up", mentions bridge_health, the cable or the OBD reader, asks what is open in the Windows VM, or wants a screenshot of the VM or an EDIABAS / NCS Expert trace file, even if they do not name the bridge. Covers the health check to run first, keeping ignition-on time short, finding ECUs and jobs with ediabas_list_ecus and ediabas_describe instead of guessing, what each error and refusal means, and handing results to a car-specific skill.
 ---
 
 # bimmer-bridge
@@ -354,6 +354,30 @@ Never fill in a result that was not returned; say what could not be read and why
 If the user has a car-specific skill that interprets fault codes and keeps the car's fault
 log (the owner of the E61 this was built on uses one called `bmw-e61`), pass the codes and
 readings to it, with the date and mileage, rather than interpreting them here.
+
+## Bluetooth OBD reader
+
+Only when the settings have `obdReader`: eight `obd_*` tools read a Bluetooth OBD-II reader in
+the car's OBD port, for logging engine data while driving. `obd_health` first (the reader, its
+protocol, the port voltage, the supported PIDs); `obd_read` (1–12 PIDs once), `obd_read_dtcs`;
+`obd_log_start`, `obd_log_status`, `obd_log_stop`, `obd_log_list`, `obd_log_read`. Contract and
+errors: `docs/tools.md` in the repo, "OBD (Bluetooth reader)".
+
+- **Generic engine data from the DME only.** Every BMW read (fault memory in any module,
+  `STATUS_` jobs, sweeps, the census) stays on the cable with `ediabas_*`, parked. The car has
+  one OBD socket: the reader comes out before the cable goes in. Never suggest a splitter.
+- **Codes only.** `obd_read_dtcs` gives P-codes with no text: explain them yourself (generic
+  SAE meanings), say so, and for the BMW text read the DME on the cable.
+- **Before interpreting a drive,** call `obd_log_stop` (a running log) or `obd_log_read` (a
+  finished one, a session name from `obd_log_list`) and work from that summary, not from
+  `obd_log_status`'s last values. A session that "ended without an end line" was cut off: say so.
+- **Filing:** the bridge's job ends at the summary. If the owner's E61 project skill
+  (`e61-project-logging`) is installed, file the drive summary with it, with the date, label and
+  what you made of it; compare with earlier drives there.
+- **Battery:** `obd_health` ends with a reminder to unplug the reader when the car is parked (no
+  power switch, up to 15 mA). Pass it on when the drive is over.
+- Read-only, as on the cable: there is no tool to clear codes, and `[obd_line_refused]` is never
+  retried.
 
 ## Screenshots and trace files
 

@@ -2,7 +2,7 @@
 
 | Path | What |
 |---|---|
-| `bimmer-bridge/` | how to run a diagnostic session with the `ediabas_*` and `bridge_*` tools (and the optional `vm_*` tools of `bimmer-vm-watch`): health check first, short ignition-on time, finding jobs with `ediabas_describe`, what each error means. References hold only names and results confirmed by real sessions, recorded on a 2005 E61 550i: an example for other cars, whose ECUs and jobs differ |
+| `bimmer-bridge/` | how to run a diagnostic session with the `ediabas_*` and `bridge_*` tools (and the optional `vm_*` tools of `bimmer-vm-watch`, and the `obd_*` tools of the Bluetooth OBD reader): health check first, short ignition-on time, finding jobs with `ediabas_describe`, what each error means. References hold only names and results confirmed by real sessions, recorded on a 2005 E61 550i: an example for other cars, whose ECUs and jobs differ |
 | `bmw-standard-tools/` | helping the user drive INPA, Tool32, NCS Expert and WinKFP by hand in the Windows VM, with their risks; watching mode from screenshots (`bimmer-vm-watch`) |
 | `evals/` | eight eval scenarios, run with and without the skills against the replay engine with a recording of the owner's (no car recording is committed). They are written around the E61 the bridge was built on (night vision, its battery drain, its INPA loader screen) |
 | `install.sh` | links each skill into `~/.claude/skills/` and builds `skills/dist/<skill>.skill` (a zip) for claude.ai; `dev/make-skill-files.sh` runs it with `--no-link` and copies the files a release uploads |

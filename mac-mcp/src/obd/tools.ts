@@ -1,0 +1,294 @@
+import { join } from "node:path";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { BridgeError, cleanText, invalidArguments } from "../errors.js";
+import { ObdClient } from "./client.js";
+import {
+  formatDtcs,
+  formatHealth,
+  formatLogList,
+  formatLogStart,
+  formatLogStatus,
+  formatLogStop,
+  formatRead,
+  type DtcResult,
+  type HealthResult,
+  type LogStartResult,
+  type LogStatusResult,
+  type LogStopResult,
+  type ReadResult,
+} from "./format.js";
+import { DEFAULT_ENGINE_OFF_STOP_MS } from "./logger.js";
+import { defaultObdPolicyPath } from "./policy.js";
+import { sessionsDir, type DaemonConfig } from "./protocol.js";
+import { listSessions, readSession, summarise } from "./summary.js";
+
+/**
+ * The obd_* tools (registered only when config.local.json sets `obdReader`) and the same actions
+ * for the bimmer-bridge-obdlog CLI. Every call opens its own connection to obdlogd (client.ts),
+ * which owns the reader; the tools that talk to the car start the recorder when none answers. The
+ * file-only tools (obd_log_list, obd_log_read) and obd_log_status / obd_log_stop never start one:
+ * with no recorder there is no log running.
+ */
+
+export interface ObdToolDeps {
+  /** Config.dataDir: sessions in `<dataDir>/obd-logs`, the socket in `<dataDir>/obd`. */
+  dataDir: string;
+  reader: { kind: "spp"; path: string; protocol?: "3" | "4" | "5" | undefined };
+  /** battery.warnBelowVolts: the port-voltage warning, the logger's low-voltage rule and the summary's voltsLow. */
+  warnBelowVolts?: number | undefined;
+  /** Config.auditLogPath: obdlogd writes its own lines to the same audit log. */
+  auditLogPath?: string | undefined;
+  /** policy/obd.json (default the repo's / the install's copy). */
+  policyPath?: string | undefined;
+  /** obdlogd's entry (default dist/obdlogd.js). */
+  daemonPath?: string | undefined;
+  /** Test seam: starts the recorder (default a detached `node obdlogd.js <json>`). */
+  spawn?: ((daemonPath: string, configJson: string) => void) | undefined;
+}
+
+const MAX_PIDS = 12;
+const PidName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/, "must be a PID key (rpm, coolant, …) or its hex (0C)");
+
+export const LogStartInput = {
+  preset: z.enum(["drive", "warmup", "trims"]).optional().describe("A PID set: drive (default), warmup or trims. Not with pids."),
+  pids: z.array(PidName).min(1).max(MAX_PIDS).optional().describe("Your own PID list (1-12 keys or hex), weight 1 each. Not with preset."),
+  label: z.string().max(40).optional().describe("A label for the session file name (at most 40 characters; default the preset)."),
+  maxMinutes: z.number().int().min(1).max(600).optional().describe("Stop the log after this many minutes (1-600)."),
+};
+export type LogStartArgs = { preset?: "drive" | "warmup" | "trims" | undefined; pids?: string[] | undefined; label?: string | undefined; maxMinutes?: number | undefined };
+
+export const LogReadInput = {
+  session: z.string().min(1).max(200).describe("A session name exactly as obd_log_list gives it."),
+  from: z.string().max(40).optional().describe("Window start: an offset from the log's start (+06:30, 1:02:00) or an ISO time."),
+  to: z.string().max(40).optional().describe("Window end, as from."),
+  bucketSec: z.number().int().min(1).max(86_400).optional().describe("Bucket width in seconds (default about 20 buckets)."),
+};
+export type LogReadArgs = { session: string; from?: string | undefined; to?: string | undefined; bucketSec?: number | undefined };
+
+/** The actions behind the tools and the CLI; each returns the text both print. */
+export class ObdActions {
+  private readonly deps: ObdToolDeps;
+
+  constructor(deps: ObdToolDeps) {
+    this.deps = deps;
+  }
+
+  /** The recorder's argument: the server's settings. */
+  daemonConfig(): DaemonConfig {
+    const d = this.deps;
+    return {
+      dataDir: d.dataDir,
+      reader: { kind: "spp", path: d.reader.path, ...(d.reader.protocol === undefined ? {} : { protocol: d.reader.protocol }) },
+      policyPath: d.policyPath ?? defaultObdPolicyPath(),
+      ...(d.warnBelowVolts === undefined ? {} : { warnBelowVolts: d.warnBelowVolts }),
+      ...(d.auditLogPath === undefined ? {} : { auditLogPath: d.auditLogPath }),
+    };
+  }
+
+  /** One call on a fresh connection; starts the recorder when none answers. */
+  private async call<T>(op: string, args?: object): Promise<T> {
+    const c = await ObdClient.connect({
+      dataDir: this.deps.dataDir,
+      spawnIfMissing: true,
+      daemonConfig: this.daemonConfig(),
+      ...(this.deps.daemonPath === undefined ? {} : { daemonPath: this.deps.daemonPath }),
+      ...(this.deps.spawn === undefined ? {} : { spawn: this.deps.spawn }),
+    });
+    try {
+      return await c.call<T>(op, args);
+    } finally {
+      c.close();
+    }
+  }
+
+  /** One call when a recorder answers; null when none is running (none is started). */
+  private async callIfRunning<T>(op: string, args?: object): Promise<T | null> {
+    let c: ObdClient;
+    try {
+      c = await ObdClient.connect({ dataDir: this.deps.dataDir, spawnIfMissing: false });
+    } catch (e) {
+      if (e instanceof BridgeError && e.code === "obd_no_daemon") return null;
+      throw e;
+    }
+    try {
+      return await c.call<T>(op, args);
+    } finally {
+      c.close();
+    }
+  }
+
+  async health(): Promise<string> {
+    return formatHealth(await this.call<HealthResult>("health"), this.deps.warnBelowVolts);
+  }
+
+  async read(pids: string[]): Promise<string> {
+    return formatRead(await this.call<ReadResult>("read", { pids }), this.deps.warnBelowVolts);
+  }
+
+  async dtcs(): Promise<string> {
+    return formatDtcs(await this.call<DtcResult>("dtcs"), this.deps.warnBelowVolts);
+  }
+
+  async logStart(a: LogStartArgs): Promise<string> {
+    if (a.preset !== undefined && a.pids !== undefined) throw invalidArguments("Give a preset or a PID list (pids), not both.");
+    const args = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined));
+    return formatLogStart(await this.call<LogStartResult>("logStart", args), DEFAULT_ENGINE_OFF_STOP_MS / 60_000);
+  }
+
+  async logStatus(): Promise<string> {
+    return formatLogStatus(await this.callIfRunning<LogStatusResult>("logStatus"));
+  }
+
+  async logStop(): Promise<string> {
+    return formatLogStop(await this.callIfRunning<LogStopResult>("logStop"));
+  }
+
+  /** The session the recorder is writing now (null: none); `known` false when it could not be asked. */
+  private async recording(): Promise<{ running: string | null; known: boolean }> {
+    try {
+      const s = await this.callIfRunning<LogStatusResult>("logStatus");
+      return { running: s?.running === true && s.session !== undefined ? s.session : null, known: true };
+    } catch {
+      return { running: null, known: false };
+    }
+  }
+
+  async logList(limit: number): Promise<string> {
+    const dir = sessionsDir(this.deps.dataDir);
+    const all = listSessions(dir);
+    const { running, known } = all.some((s) => !s.ended) ? await this.recording() : { running: null, known: true };
+    return formatLogList(all, limit, dir, running, known);
+  }
+
+  async logRead(a: LogReadArgs): Promise<string> {
+    const dir = sessionsDir(this.deps.dataDir);
+    // Only a name the listing gives: never a path.
+    const listed = listSessions(dir).find((s) => s.name === a.session);
+    if (listed === undefined) throw invalidArguments(`No OBD log named "${cleanText(a.session, 80)}". Use a session name exactly as obd_log_list gives it.`);
+    const text = summarise(readSession(join(dir, `${listed.name}.jsonl`)), {
+      ...(a.from === undefined ? {} : { from: a.from }),
+      ...(a.to === undefined ? {} : { to: a.to }),
+      ...(a.bucketSec === undefined ? {} : { bucketSec: a.bucketSec }),
+      ...(this.deps.warnBelowVolts === undefined ? {} : { thresholds: { voltsLow: this.deps.warnBelowVolts } }),
+    });
+    if (listed.ended) return text;
+    const { running } = await this.recording();
+    return running === listed.name ? `This log is still recording; the summary covers it up to now.\n\n${text}` : text;
+  }
+}
+
+/** server.ts's run(): the text budget, the error text and the audit line. */
+export type ObdRun = (tool: string, body: () => Promise<string>, info?: { job?: string }) => Promise<CallToolResult>;
+
+const TALKS_TO_CAR = " It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.";
+
+export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdActions, readOnly: ToolAnnotations): void {
+  const toCar: ToolAnnotations = { ...readOnly, idempotentHint: false };
+
+  server.registerTool(
+    "obd_health",
+    {
+      title: "Bluetooth OBD reader health",
+      description:
+        "Check the Bluetooth OBD-II reader: its device and ELM version, the protocol it settled on, the voltage at the OBD port (ATRV), the modules answering 0100, " +
+        "the PIDs the car supports, the VIN (09 02) and whether an OBD log is running. Call it first in an OBD session." +
+        TALKS_TO_CAR,
+      annotations: { title: "Bluetooth OBD reader health", ...toCar },
+    },
+    async () => run("obd_health", () => actions.health()),
+  );
+
+  server.registerTool(
+    "obd_read",
+    {
+      title: "Read OBD current data",
+      description:
+        "Read 1-12 service 01 PIDs once, by key (rpm, coolant, load, stft_b1, …) or hex (0C): one line per PID with its name, value and unit, or NO DATA. " +
+        "obd_health lists the PIDs the car supports. While a log runs, the read goes between the log's own requests." +
+        TALKS_TO_CAR,
+      inputSchema: { pids: z.array(PidName).min(1).max(MAX_PIDS).describe("1-12 PID keys (rpm, coolant, …) or hex (0C).") },
+      annotations: { title: "Read OBD current data", ...toCar },
+    },
+    async (a) => run("obd_read", () => actions.read(a.pids), { job: a.pids.map((p) => cleanText(p, 16)).join(",") }),
+  );
+
+  server.registerTool(
+    "obd_read_dtcs",
+    {
+      title: "Read OBD fault codes",
+      description:
+        "Read the OBD fault codes: the MIL (check engine light) and stored-code count (01 01), the stored (03) and pending (07) codes per module, " +
+        "and the freeze frame (02, frame 00) for the PIDs it holds. Codes only: no code text is given. Nothing is cleared." +
+        TALKS_TO_CAR,
+      annotations: { title: "Read OBD fault codes", ...toCar },
+    },
+    async () => run("obd_read_dtcs", () => actions.dtcs()),
+  );
+
+  server.registerTool(
+    "obd_log_start",
+    {
+      title: "Start an OBD log",
+      description:
+        "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims) " +
+        "or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID. " +
+        "The log ends with obd_log_stop, at its time limit, or by itself when the engine has been off for 10 minutes." +
+        TALKS_TO_CAR,
+      inputSchema: LogStartInput,
+      annotations: { title: "Start an OBD log", ...toCar },
+    },
+    async (a) => run("obd_log_start", () => actions.logStart(a), { job: a.pids?.map((p) => cleanText(p, 16)).join(",") ?? a.preset ?? "drive" }),
+  );
+
+  server.registerTool(
+    "obd_log_status",
+    {
+      title: "OBD log status",
+      description:
+        "Whether an OBD log is running: its session, time so far, samples, gaps, and each PID's rate and last value; or how the last one ended. " +
+        "Asks the recorder only; nothing is sent to the car, and no recorder is started. Read-only.",
+      annotations: { title: "OBD log status", ...readOnly },
+    },
+    async () => run("obd_log_status", () => actions.logStatus()),
+  );
+
+  server.registerTool(
+    "obd_log_stop",
+    {
+      title: "Stop the OBD log",
+      description:
+        "Stop the running OBD log and return its summary (per-PID table, events, time buckets). With no log running it says so, with the last log's summary " +
+        "if the recorder ran one. Sends nothing to the car but the reader's close. Read-only.",
+      annotations: { title: "Stop the OBD log", ...toCar },
+    },
+    async () => run("obd_log_stop", () => actions.logStop()),
+  );
+
+  server.registerTool(
+    "obd_log_list",
+    {
+      title: "List OBD logs",
+      description:
+        "List the OBD log sessions on this Mac, newest first: name, label, preset, start, length, size, and whether it ended, is recording now, " +
+        "or ended without an end line. Reads files only; nothing is sent to the car. Read-only.",
+      inputSchema: { limit: z.number().int().min(1).max(100).optional().describe("At most this many sessions (1-100, default 20).") },
+      annotations: { title: "List OBD logs", ...readOnly },
+    },
+    async (a) => run("obd_log_list", () => actions.logList(a.limit ?? 20)),
+  );
+
+  server.registerTool(
+    "obd_log_read",
+    {
+      title: "Summarise an OBD log",
+      description:
+        "Summarise one OBD log session by name (as obd_log_list gives it): a per-PID table, events (thresholds, steps, gaps, the end) and min/mean/max per time bucket, " +
+        "optionally for a window (from, to) and a bucket width. Reads files only; nothing is sent to the car. Read-only.",
+      inputSchema: LogReadInput,
+      annotations: { title: "Summarise an OBD log", ...readOnly },
+    },
+    async (a) => run("obd_log_read", () => actions.logRead(a), { job: cleanText(a.session, 80) }),
+  );
+}
