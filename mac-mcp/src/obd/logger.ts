@@ -93,6 +93,9 @@ function pidRequest(policy: ObdPolicy, key: string): PidRequest {
   return { def, hex: hex2(def.pid), line: built.line };
 }
 
+const reconnecting = () =>
+  new BridgeError("obd_reader_unavailable", "The OBD log is reconnecting to the reader, so this read could not run. Ask again shortly.");
+
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : e instanceof Error ? e.message : String(e));
 
 export class Logger {
@@ -190,13 +193,14 @@ export class Logger {
     };
   }
 
-  /** Runs `fn` on the logger's session between two logger requests (waits out a reconnect). Rejects with `[obd_reader_unavailable]` when no log is running. */
+  /** Runs `fn` on the logger's session between two logger requests. Rejects with `[obd_reader_unavailable]` when no log is running or while it reconnects (a one-shot queued when the link is lost is rejected then, not left waiting). */
   runOneShot<T>(fn: (s: ElmSession) => Promise<T>): Promise<T> {
     if (!this.running) {
       return Promise.reject(
         new BridgeError("obd_reader_unavailable", "No OBD log is running, so there is no logger session to read through."),
       );
     }
+    if (this.session === null) return Promise.reject(reconnecting());
     return new Promise<T>((resolve, reject) => {
       this.oneShots.push({ fn, resolve: resolve as (v: unknown) => void, reject });
     });
@@ -346,6 +350,9 @@ export class Logger {
     }
     this.session = null;
     this.timeouts = 0;
+    const waiting = this.oneShots;
+    this.oneShots = [];
+    for (const job of waiting) job.reject(reconnecting());
     let attempts = 0;
     let end: string | null = null;
     for (;;) {

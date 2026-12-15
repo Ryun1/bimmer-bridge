@@ -410,6 +410,40 @@ describe("Logger", () => {
     expect(samplesOf(r.lines(), "05")).toEqual([]);
   });
 
+  it("a one-shot queued when the link drops, or asked for during the reconnect, is rejected at once (not left waiting)", async () => {
+    let queued: Promise<unknown> | null = null;
+    let during: Promise<unknown> | null = null;
+    const r = rig(
+      [
+        (c, i) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 5 && i === 0) {
+              queueMicrotask(() => {
+                queued = r.logger.runOneShot(async () => 1);
+                queued.catch(() => {});
+                r.elms[0]?.drop("bluetooth link dropped");
+                setImmediate(() => {
+                  during = r.logger.runOneShot(async () => 2);
+                  during.catch(() => {});
+                });
+              });
+            }
+            return rpmReply(800);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 60_000 },
+      () => ({}),
+      3,
+    );
+    await r.logger.run();
+    expect(queued).not.toBeNull();
+    expect(during).not.toBeNull();
+    await expect(queued).rejects.toMatchObject({ code: "obd_reader_unavailable", message: expect.stringContaining("reconnecting") });
+    await expect(during).rejects.toMatchObject({ code: "obd_reader_unavailable", message: expect.stringContaining("reconnecting") });
+    expect(ofType(r.lines(), "gap")).toHaveLength(1);
+  });
+
   it("a one-shot with no log running is refused; one pending at the end is rejected", async () => {
     const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(750)) })], { weights: { rpm: 1 }, maxDurationMs: 1_000 });
     await expect(r.logger.runOneShot(async () => 1)).rejects.toMatchObject({ code: "obd_reader_unavailable" });

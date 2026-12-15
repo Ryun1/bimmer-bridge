@@ -257,6 +257,25 @@ describe("obdlogd", () => {
     ]);
   });
 
+  it("a read while the log reconnects after a link drop answers obd_reader_unavailable at once; a read after the reconnect works", async () => {
+    await daemon();
+    const c = await client();
+    await c.call("logStart", { pids: ["rpm"] });
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    elms[0]?.drop("bluetooth link dropped");
+    const t0 = Date.now();
+    await expect(c.call("read", { pids: ["coolant"] })).rejects.toMatchObject({ code: "obd_reader_unavailable", message: expect.stringContaining("reconnecting") });
+    expect(Date.now() - t0).toBeLessThan(500);
+    // The logger reconnects after its 1 s backoff; the queue is not stuck behind the refused read.
+    // The gap line is written once the link is back.
+    await until(async () => (await c.call<StatusResult & { gaps: number }>("logStatus")).gaps === 1, 4000);
+    expect(elms).toHaveLength(2);
+    const r = await c.call<{ values: { value: number | null }[] }>("read", { pids: ["coolant"] });
+    expect(r.values[0]?.value).toBe(90);
+    await c.call("logStop");
+    expect(audits.filter((e) => e.tool === "obdlogd:read").map((e) => e.outcome)).toEqual(["obd_reader_unavailable", "ok"]);
+  });
+
   it("with no log, one-shot reads run on the daemon's own session; logStart closes it (ATPC) before the log opens its own", async () => {
     await daemon();
     const c = await client();
