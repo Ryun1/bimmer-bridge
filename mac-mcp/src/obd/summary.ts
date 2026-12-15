@@ -213,16 +213,47 @@ function padLeft(s: string, n: number): string {
   return s.length >= n ? s : " ".repeat(n - s.length) + s;
 }
 
-/** Runs of samples beyond a threshold, one event each with its peak (one line for the PID when there are more than PER_PID_EVENTS). */
+/** RPM above this is the engine running. */
+const ENGINE_RUNNING_RPM = 400;
+/** How far from an ATRV sample the RPM sample that says whether the engine runs may be. */
+const RPM_NEAR_MS = 15_000;
+
+/** Whether the RPM sample nearest `m` (within RPM_NEAR_MS) shows the engine running; false with no RPM sample near. */
+function engineRunningAt(rpm: SampleLine[], m: number): boolean {
+  let lo = 0;
+  let hi = rpm.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((rpm[mid]?.m ?? 0) < m) lo = mid + 1;
+    else hi = mid;
+  }
+  let best: SampleLine | undefined;
+  for (const c of [rpm[lo - 1], rpm[lo]]) {
+    if (c !== undefined && Math.abs(c.m - m) <= RPM_NEAR_MS && (best === undefined || Math.abs(c.m - m) < Math.abs(best.m - m))) best = c;
+  }
+  return best !== undefined && best.v > ENGINE_RUNNING_RPM;
+}
+
+/**
+ * Runs of samples beyond a threshold, one event each with its peak (one line for the PID when there are more than PER_PID_EVENTS).
+ * Low port voltage counts only with the engine running (the nearest RPM sample within 15 s above 400 rpm): with it off, a
+ * resting battery below the threshold is not a charging fault.
+ */
 function thresholdEvents(series: Series[], th: Thresholds): Event[] {
   const out: Event[] = [];
+  const rpm = series.find((x) => x.info.pid === "0C")?.samples ?? [];
   for (const s of series) {
     const { pid, key, name } = s.info;
-    let rule: { beyond: (v: number) => boolean; worse: (a: number, b: number) => boolean; what: string; peak: string } | null = null;
+    let rule: { beyond: (v: number, m: number) => boolean; worse: (a: number, b: number) => boolean; what: string; peak: string } | null = null;
     if (pid === "05") rule = { beyond: (v) => v > th.coolantHighC, worse: (a, b) => a > b, what: `above ${th.coolantHighC} °C`, peak: "peak" };
     else if (pid === "06" || pid === "08") rule = { beyond: (v) => Math.abs(v) > th.stftAbsPct, worse: (a, b) => Math.abs(a) > Math.abs(b), what: `past ±${th.stftAbsPct} %`, peak: "peak" };
     else if (pid === "07" || pid === "09") rule = { beyond: (v) => Math.abs(v) > th.ltftAbsPct, worse: (a, b) => Math.abs(a) > Math.abs(b), what: `past ±${th.ltftAbsPct} %`, peak: "peak" };
-    else if (pid === "ATRV") rule = { beyond: (v) => v < th.voltsLow, worse: (a, b) => a < b, what: `below ${th.voltsLow} V`, peak: "lowest" };
+    else if (pid === "ATRV") rule = {
+        beyond: (v, m) => v < th.voltsLow && engineRunningAt(rpm, m),
+        worse: (a, b) => a < b,
+        what: `below ${th.voltsLow} V with the engine running`,
+        peak: "lowest",
+      };
     if (rule === null) continue;
     const r = rule;
     type Run = { first: SampleLine; last: SampleLine; peak: SampleLine };
@@ -233,7 +264,7 @@ function thresholdEvents(series: Series[], th: Thresholds): Event[] {
       run = null;
     };
     for (const x of s.samples) {
-      if (r.beyond(x.v)) {
+      if (r.beyond(x.v, x.m)) {
         if (run === null) run = { first: x, last: x, peak: x };
         else {
           run.last = x;

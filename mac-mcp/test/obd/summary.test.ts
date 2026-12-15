@@ -157,6 +157,29 @@ describe("summarise", () => {
     expect(text).not.toMatch(/past ±/);
   });
 
+  /** 5 min of ATRV every 10 s at `volts`, RPM every 2 s at `rpm`. */
+  function voltsSession(volts: number, rpm: number | null): string {
+    const start = Date.parse("2026-12-15T12:00:00.000Z");
+    const out = [JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "s", label: "parked", preset: "trims", started: new Date(start).toISOString() })];
+    for (let m = 0; m < 300_000; m += 2000) {
+      if (m % 10_000 === 0) out.push(JSON.stringify({ t: new Date(start + m).toISOString(), m, pid: "ATRV", v: volts, lat: 20 }));
+      if (rpm !== null) out.push(JSON.stringify({ t: new Date(start + m + 100).toISOString(), m: m + 100, pid: "0C", v: rpm, lat: 160 }));
+    }
+    out.push(JSON.stringify({ type: "end", t: new Date(start + 300_000).toISOString(), m: 300_000, reason: "engine off, low voltage", samples: 0, gaps: 0 }));
+    const path = join(dir, `volts-${volts}-${rpm}.jsonl`);
+    writeFileSync(path, `${out.join("\n")}\n`);
+    return path;
+  }
+
+  it("low port voltage is an event only with the engine running (RPM above 400 within 15 s)", () => {
+    expect(summarise(readSession(voltsSession(11.8, 0)))).not.toMatch(/below 12\.2 V/);
+    expect(summarise(readSession(voltsSession(11.8, null)))).not.toMatch(/below 12\.2 V/);
+    const running = summarise(readSession(voltsSession(11.8, 800)));
+    expect(running.match(/below 12\.2 V/g)).toHaveLength(1);
+    expect(running).toMatch(/\+00:00–\+04:50 volts \(voltage at the reader's port \(ATRV\)\) below 12\.2 V with the engine running \(lowest 11\.8 at \+00:00\)/);
+    expect(summarise(readSession(voltsSession(12.6, 800)))).not.toMatch(/below 12\.2 V/);
+  });
+
   it("buckets: min/mean/max per bucket, the range shown where it is wide; bucketSec sets the width", () => {
     const text = summarise(readSession(DRIVE_FIXTURE), { bucketSec: 60 });
     const rows = text.split("\n").filter((l) => /^\+\d\d:\d\d /.test(l));
