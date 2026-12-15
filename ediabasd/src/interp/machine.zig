@@ -266,8 +266,8 @@ pub const Reg = struct {
         if (self.kind != .s) return m.fail("Register.SetArrayData: Invalid data type");
         const s = &m.strings[self.index];
         if (data.len > s.data.len) return m.setError(errors.bip_0001);
-        // The destination starts at 0, so a source inside the same buffer lies at or after it.
-        std.mem.copyForwards(u8, s.data[0..data.len], data);
+        // A source inside the same buffer overlaps the destination: a move, not a copy.
+        @memmove(s.data[0..data.len], data);
         if (!keep_length) s.length = @intCast(data.len); // data.len <= s.data.len, a u32
     }
 
@@ -993,6 +993,26 @@ test "the stack holds 65536 bytes; popping an empty one is Failed" {
     for (0..Machine.stack_cap) |i| try m.push(@truncate(i));
     try testing.expectError(error.Failed, m.push(0));
     try testing.expectEqual(0xFF, try m.pop());
+}
+
+test "a source inside the same register is moved to its start whole, at any distance and length" {
+    // The source and the destination overlap, and the destination is the lower: each byte has
+    // to be read before it is written over, whatever width the copy works in.
+    const t = try TestMachine.create();
+    defer t.destroy();
+    const m = &t.m;
+    const s0 = Reg.fromOpcode(reg.S0).?;
+    var pattern: [300]u8 = undefined;
+    for (&pattern, 0..) |*b, i| b.* = @truncate(i *% 7 +% 1);
+    for ([_]usize{ 1, 2, 7, 15, 16, 17, 31, 32, 33, 64, 100 }) |off| {
+        for ([_]usize{ 1, 15, 16, 17, 33, 64, 150, 200 }) |len| {
+            try s0.setArray(m, &pattern, false);
+            try s0.setArray(m, m.strings[0].data[off..][0..len], false);
+            try testing.expectEqualSlices(u8, pattern[off..][0..len], m.strings[0].content());
+            // The bytes after the moved ones keep what they held.
+            try testing.expectEqualSlices(u8, pattern[len..], m.strings[0].data[len..pattern.len]);
+        }
+    }
 }
 
 test "a string register size above the cap fails the job at its start; the cap itself runs" {

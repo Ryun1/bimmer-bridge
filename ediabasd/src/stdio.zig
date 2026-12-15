@@ -270,7 +270,31 @@ fn write(arena: Allocator, out: *std.Io.Writer, answer: Answer) !void {
 /// write it as an array of byte values. Every answer, `serve`'s and the command line's, is
 /// written through here.
 pub fn writeJson(arena: Allocator, v: Value, options: std.json.Stringify.Options, out: *std.Io.Writer) !void {
-    try std.json.Stringify.value(try wellFormed(arena, v), options, out);
+    // Nearly every answer is UTF-8 throughout: it is written as it is, and only a value that
+    // holds an ill-formed string or key is copied.
+    const w = if (isWellFormed(v)) v else try wellFormed(arena, v);
+    try std.json.Stringify.value(w, options, out);
+}
+
+/// Whether every string and key of `v` is well-formed UTF-8: wellFormed would keep them all.
+fn isWellFormed(v: Value) bool {
+    switch (v) {
+        .string => |s| return std.unicode.utf8ValidateSlice(s),
+        .array => |items| {
+            for (items.items) |item| {
+                if (!isWellFormed(item)) return false;
+            }
+            return true;
+        },
+        .object => |o| {
+            var it = o.iterator();
+            while (it.next()) |e| {
+                if (!std.unicode.utf8ValidateSlice(e.key_ptr.*) or !isWellFormed(e.value_ptr.*)) return false;
+            }
+            return true;
+        },
+        .null, .bool, .integer, .float, .number_string => return true,
+    }
 }
 
 /// `v` with every string and key well-formed UTF-8; well-formed ones are kept as they are.
@@ -567,6 +591,53 @@ test "strings and keys that are not UTF-8 are written as strings, each bad seque
     var indented: std.Io.Writer.Allocating = .init(a);
     try writeJson(a, .{ .object = o }, .{ .whitespace = .indent_2 }, &indented.writer);
     try testing.expect(std.mem.indexOf(u8, indented.written(), "\"A\u{FFFD}B\"") != null);
+}
+
+test "a value whose strings and keys are all UTF-8 is written as it is, with nothing allocated" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var inner: std.json.ObjectMap = .empty;
+    try inner.put(a, "name", .{ .string = "Kühlmitteltemperatur €" });
+    try inner.put(a, "wert", .{ .float = 87.5 });
+    try inner.put(a, "leer", .null);
+    var list = std.json.Array.init(a);
+    try list.append(.{ .string = "" });
+    try list.append(.{ .object = inner });
+    try list.append(.{ .integer = -3 });
+    try list.append(.{ .number_string = "18446744073709551616" });
+    var o: std.json.ObjectMap = .empty;
+    try o.put(a, "schlüssel", .{ .array = list });
+    try o.put(a, "ok", .{ .bool = true });
+    const v: Value = .{ .object = o };
+
+    // The copy every answer used to be written from, and std.json's own writing of the value.
+    var copied: std.Io.Writer.Allocating = .init(a);
+    try std.json.Stringify.value(try wellFormed(a, v), .{}, &copied.writer);
+    var direct: std.Io.Writer.Allocating = .init(a);
+    try std.json.Stringify.value(v, .{}, &direct.writer);
+    try testing.expectEqualStrings(direct.written(), copied.written());
+
+    var none = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    var written: std.Io.Writer.Allocating = .init(a);
+    try writeJson(none.allocator(), v, .{}, &written.writer);
+    try testing.expectEqualStrings(direct.written(), written.written());
+    try testing.expectEqual(0, none.allocations);
+
+    // The same value around one ill-formed key, deep in: it is copied, as before.
+    var ill_keyed: std.json.ObjectMap = .empty;
+    try ill_keyed.put(a, "k\xFF", .{ .bool = false });
+    var bad_list = std.json.Array.init(a);
+    try bad_list.append(v);
+    try bad_list.append(.{ .object = ill_keyed });
+    var outer: std.json.ObjectMap = .empty;
+    try outer.put(a, "list", .{ .array = bad_list });
+    const ill: Value = .{ .object = outer };
+    try testing.expectError(error.OutOfMemory, writeJson(none.allocator(), ill, .{}, &written.writer));
+    var fixed: std.Io.Writer.Allocating = .init(a);
+    try writeJson(a, ill, .{}, &fixed.writer);
+    const want = try std.mem.concat(a, u8, &.{ "{\"list\":[", direct.written(), ",{\"k\u{FFFD}\":false}]}" });
+    try testing.expectEqualStrings(want, fixed.written());
 }
 
 test "a response line holding a string that is not UTF-8 is still all strings" {

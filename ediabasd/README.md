@@ -878,7 +878,7 @@ The job service (plan 5) adds these:
   (cut, its rest read as a line of its own), a CR or NUL at a line's end (kept), and a last line
   without a newline (not read). `sgbd.zig` reads the info section a second time as EdiabasLib
   does and flags each job (`screen_differs`) whose description lines or argument rows differ;
-  `describe` never reads the flag. A flagged job does not run through the job service, pinned or
+  `describe` never reads the flag, and its own parse leaves that second reading out. A flagged job does not run through the job service, pinned or
   not: the screen refuses it before any approval is looked at (`job_needs_review`), with "JOB's
   description is written in a form this engine and EdiabasLib read differently, so it cannot be
   shown to be a read, and no approval in the agent config can change that.", details `{ ecu,

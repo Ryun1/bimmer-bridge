@@ -117,6 +117,19 @@ const Upper = struct {
 };
 const NameMap = std.HashMapUnmanaged([]const u8, u32, Upper, std.hash_map.default_max_load_percentage);
 
+/// A seek dictionary is made with room for the column's rows, so filling it never moves it:
+/// growing by doubling was more than half the time of a first seek in a table of 5,000 rows. For at
+/// most this many rows: the row count is the file's, and a file of very many equal cells must
+/// not get megabytes of room for a dictionary of a few entries. Past it the dictionary grows.
+/// The bound is per column sought (about 2.8 MB for a text dictionary, 1.2 MB for a value one).
+const seek_reserve_rows = 1 << 16;
+
+/// The room a seek dictionary of a walked table starts with: its rows (entries less the column
+/// names), capped.
+fn seekReserve(entries: u32) u32 {
+    return @min(entries -| 1, seek_reserve_rows);
+}
+
 /// TableInfos (Net:2427): one file's tables.
 pub const Tables = struct {
     arena: Allocator,
@@ -220,6 +233,7 @@ pub const Tables = struct {
         };
         const map = slots[col] orelse built: {
             var map: NameMap = .empty;
+            try map.ensureTotalCapacity(self.arena, seekReserve(w.entries));
             var r: u32 = 1;
             while (r < w.entries) : (r += 1) { // i < TableEntries.Length
                 const cell = try self.cellText(w.cells[@as(usize, r) * e.columns + col]);
@@ -250,6 +264,7 @@ pub const Tables = struct {
         };
         const map = slots[col] orelse built: {
             var map: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+            try map.ensureTotalCapacity(self.arena, seekReserve(w.entries));
             var r: u32 = 1;
             while (r < w.entries) : (r += 1) { // i < TableEntries.Length
                 const cell = try self.cellText(w.cells[@as(usize, r) * e.columns + col]);
@@ -512,6 +527,63 @@ test "seekValue compares numbers: 0x10 finds a cell that reads 16" {
     try testing.expectEqual(Seek{ .found = true, .row = 3 }, try t.seekValue(0, "V", 0x23456789));
     try testing.expectEqual(Seek{ .found = false, .row = 3 }, try t.seekValue(0, "V", 7));
     try testing.expectEqual(Seek{ .found = false, .row = -1 }, try t.seekValue(0, "W", 16));
+}
+
+test "seeks in a large table: the first row of each text and of each value, as a scan of the rows finds it" {
+    // 3,000 rows whose key repeats every 1,000: the dictionaries hold many entries, and the
+    // first row of a key must win whatever room they were made with.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const n = 3000;
+    const cells = try a.alloc([]const []const u8, n + 1);
+    cells[0] = &.{ "K", "N" };
+    for (cells[1..], 0..) |*row, i| {
+        const r = try a.alloc([]const u8, 2);
+        r[0] = try std.fmt.allocPrint(a, "key{d}", .{i % 1000});
+        r[1] = try std.fmt.allocPrint(a, "0x{X}", .{(i * 7) % 1500});
+        row.* = r;
+    }
+    var b: SgbdBuilder = .init(a);
+    var t = try Tables.read(a, b.table("T", cells).build());
+    _ = try t.index("T");
+    for (0..1000) |k| {
+        const key = try std.fmt.allocPrint(a, "KEY{d}", .{k});
+        try testing.expectEqual(Seek{ .found = true, .row = @intCast(k) }, try t.seekText(0, "K", key));
+    }
+    try testing.expectEqual(Seek{ .found = false, .row = n - 1 }, try t.seekText(0, "K", "key1000"));
+    for (0..1500) |v| {
+        // The first i with (i * 7) % 1500 == v.
+        const first: i32 = for (0..n) |i| {
+            if ((i * 7) % 1500 == v) break @intCast(i);
+        } else unreachable;
+        try testing.expectEqual(Seek{ .found = true, .row = first }, try t.seekValue(0, "N", @intCast(v)));
+    }
+    try testing.expectEqual(Seek{ .found = false, .row = n - 1 }, try t.seekValue(0, "N", 1500));
+}
+
+test "a seek's dictionary is given room for the table's rows only up to seek_reserve_rows" {
+    // 200,000 rows of one text: a dictionary of one entry. Room for every row would be several
+    // megabytes for it; the room given first is capped, so a file of many equal cells costs a
+    // seek a bounded amount beyond its entries.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const n = 200_000;
+    const cells = try a.alloc([]const []const u8, n + 1);
+    cells[0] = &.{"K"};
+    for (cells[1..]) |*row| row.* = &.{"7"};
+    var b: SgbdBuilder = .init(a);
+    const data = b.table("T", cells).build();
+    var counting = std.testing.FailingAllocator.init(a, .{});
+    var t = try Tables.read(counting.allocator(), data);
+    _ = try t.index("T");
+    const walked = counting.allocated_bytes;
+    try testing.expectEqual(Seek{ .found = true, .row = 0 }, try t.seekText(0, "K", "7"));
+    try testing.expectEqual(Seek{ .found = true, .row = 0 }, try t.seekValue(0, "K", 7));
+    try testing.expectEqual(Seek{ .found = false, .row = n - 1 }, try t.seekValue(0, "K", 8));
+    try testing.expect(n > seek_reserve_rows);
+    try testing.expect(counting.allocated_bytes - walked < 5 * 1024 * 1024);
 }
 
 test "line: a row at or past the row count selects the last row and is not found" {
