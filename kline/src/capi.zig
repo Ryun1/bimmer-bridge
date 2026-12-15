@@ -292,6 +292,7 @@ test "replay round trip through the C ABI" {
     defer kline_close(k);
     const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
     try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(k, &params, params.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_line(k, 115200, 8, 0));
     const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
     try std.testing.expectEqual(@as(c_int, 0), kline_send(k, &ident, ident.len));
     var got: [12]u8 = undefined;
@@ -500,6 +501,7 @@ test "kline_sent_count and kline_sent_frame over a pty: count, bytes, concept, s
     try std.testing.expectEqual(@as(usize, 0), kline_sent_count(s));
     const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
     try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_line(s, 115200, 8, 0));
     const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
     try std.testing.expectEqual(@as(c_int, 0), kline_send(s, &ident, ident.len));
     // A refused frame is not in the log.
@@ -550,6 +552,7 @@ test "kline_sent_frame: a failed send's status, and a frame sent with no concept
     defer kline_close(s);
     const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
     try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_line(s, 115200, 8, 0));
     _ = std.c.close(pty.master);
     pty.master = -1;
     const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
@@ -574,6 +577,7 @@ test "a send on a handle whose record_dir cannot be written is KLINE_NOT_RECORDE
     defer kline_close(s);
     const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
     try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));
+    try std.testing.expectEqual(@as(c_int, 0), kline_set_line(s, 115200, 8, 0));
     const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
     try std.testing.expectEqual(@as(c_int, 11), kline_send(s, &ident, ident.len));
     try std.testing.expectEqual(@as(c_int, 11), kline_last_error(s));

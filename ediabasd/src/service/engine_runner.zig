@@ -183,6 +183,8 @@ pub const EngineRunner = struct {
     worker: ?std.Thread = null,
     /// Set by the worker as its last act; the request thread reads the outcome after it.
     published: std.atomic.Value(bool) = .init(true),
+    /// Set by the worker just before `published`; reset by `spawn` before the next worker
+    /// starts. What `wait` and the request's end (`waitPublished`) block on.
     done: std.Io.Event = .unset,
     outcome: Outcome = .{},
     /// A job or ENDE did not finish: nothing more is joined, closed or freed.
@@ -198,6 +200,11 @@ pub const EngineRunner = struct {
     max_steps: ?u64 = null,
     /// For tests: the worker's thread cannot be started (ruling P5-R43).
     spawn_fails: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
+    /// For tests: the service's waits on a clock with an Io (`wait`), how many of them ended
+    /// with the outcome published, and an event `wait` sets as each one begins.
+    waits: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {},
+    waits_published: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {},
+    wait_begun: if (builtin.is_test) std.Io.Event else void = if (builtin.is_test) .unset else {},
 
     pub fn init(options: Options) EngineRunner {
         return .{
@@ -217,6 +224,7 @@ pub const EngineRunner = struct {
         .file = file,
         .start = start,
         .state = state,
+        .wait = wait,
         .cancel = cancelFn,
         .failure = failure,
         .sets = sets,
@@ -330,6 +338,46 @@ pub const EngineRunner = struct {
         const self = of(ctx);
         if (!self.published.load(.acquire)) return .busy;
         return self.outcome.state;
+    }
+
+    /// The service's wait between two reads of `state` (README D74). On a clock with an Io
+    /// (System's, whose time is that Io's awake clock) it blocks on `done` until the outcome is
+    /// published or `ms` of that time have passed: a job that ends at once is seen at once, not
+    /// at the next poll. `done` is set just before `published`, so a wake there finds the
+    /// outcome or yields until the worker's next store makes it visible; `spawn` resets `done`
+    /// before the next worker starts, so no wait sees an earlier job's signal. The worker's
+    /// order stays signal-then-store: with the store first, the request thread could see the
+    /// outcome, join and start the next job (`spawn` resetting `done`) before the old worker's
+    /// late `set`, which would then stand as the new job's signal. A std.Io cancel
+    /// ends the wait and is re-armed, as System's sleep does. On a clock with no Io (a test's,
+    /// whose sleep decides how its time passes) it is the clock's sleep, as the poll was.
+    fn wait(ctx: *anyopaque, clk: clock.Clock, ms: u64) void {
+        const self = of(ctx);
+        const io = clk.io orelse return clk.sleep(ms);
+        if (builtin.is_test) {
+            self.waits += 1;
+            self.wait_begun.set(io);
+        }
+        const until = std.Io.Clock.awake.now(io).toMilliseconds() +| @as(i64, @intCast(@min(ms, std.math.maxInt(i32))));
+        while (!self.published.load(.acquire)) {
+            const left = until - std.Io.Clock.awake.now(io).toMilliseconds();
+            if (left <= 0) return;
+            if (self.done.isSet()) {
+                // The worker is between its signal and its store (it may be preempted there on a
+                // loaded machine): yield until the store, but never past the deadline, which
+                // the check above makes on every turn ("D74: a signal with no outcome …").
+                std.Thread.yield() catch {};
+                continue;
+            }
+            self.done.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(left), .clock = .awake } }) catch |e| switch (e) {
+                error.Timeout => {},
+                error.Canceled => {
+                    io.recancel();
+                    return;
+                },
+            };
+        }
+        if (builtin.is_test) self.waits_published += 1;
     }
 
     /// NativeEdiabasApi.Break: the interpreter's flag (seen between instructions and by the
@@ -2507,4 +2555,186 @@ test "sent: a send libkline cannot log is not written, fails the job as frame_re
     try testing.expectEqual(1, t.cab.opens);
     _ = t.rr().end();
     try testing.expectEqual(runner_mod.SentRecord.none, t.rr().sent());
+}
+
+// ---- the service's wait (README D74) ------------------------------------------------------
+
+const service_mod = @import("service.zig");
+const screen_files = @import("job_screen.zig");
+const screen = @import("../screen.zig");
+
+/// Before the job runs, the worker waits until the request thread's wait has begun (10 s at
+/// most, so a service that never waits on the runner still gets its answer): the job is busy at
+/// the first read of its state, and ends at once after the wait begins.
+const WaitHooks = struct {
+    r: *EngineRunner,
+
+    fn hooks(self: *WaitHooks) TestHooks {
+        return .{ .ctx = self, .before_run = beforeRun };
+    }
+
+    fn beforeRun(ctx: *anyopaque) void {
+        const self: *WaitHooks = @ptrCast(@alignCast(ctx));
+        const io = testing.io;
+        const until = std.Io.Clock.awake.now(io).toMilliseconds() + 10_000;
+        while (!self.r.wait_begun.isSet()) {
+            const left = until - std.Io.Clock.awake.now(io).toMilliseconds();
+            if (left <= 0) return;
+            self.r.wait_begun.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(left), .clock = .awake } }) catch {};
+        }
+    }
+};
+
+/// The machine's clock, as the service has it outside tests, counting its sleeps.
+const CountedSystem = struct {
+    system: clock.System,
+    sleeps: u32 = 0,
+
+    fn asClock(self: *CountedSystem) clock.Clock {
+        return .{ .ctx = self, .nowFn = now, .sleepFn = sleep, .monotonicMsFn = mono, .io = self.system.io };
+    }
+
+    fn now(ctx: *anyopaque) clock.Local {
+        const self: *CountedSystem = @ptrCast(@alignCast(ctx));
+        return self.system.clock().now();
+    }
+
+    fn sleep(ctx: *anyopaque, ms: u64) void {
+        const self: *CountedSystem = @ptrCast(@alignCast(ctx));
+        self.sleeps += 1;
+        self.system.clock().sleep(ms);
+    }
+
+    fn mono(ctx: *anyopaque) u64 {
+        const self: *CountedSystem = @ptrCast(@alignCast(ctx));
+        return self.system.clock().monotonicMs();
+    }
+};
+
+/// A loaded policy that lets `_JOBS` run unscreened, and nothing else.
+const jobs_policy = "{\"version\":1,\"namePattern\":\"^[A-Z_]+$\",\"maxArgLength\":10,\"allow\":{\"globalExact\":[\"_JOBS\"],\"patterns\":[],\"restrictedEcus\":{}}," ++
+    "\"deny\":{\"substrings\":[],\"tokens\":[],\"ecuJobs\":{}},\"descriptionScreen\":{\"terms\":[\"start\"],\"ignore\":[]}}";
+
+fn awakeMs() i64 {
+    return std.Io.Clock.awake.now(testing.io).toMilliseconds();
+}
+
+test "D74: the service on the machine's clock sees a job that ends at once without a poll's sleep: it waits on the worker's signal" {
+    // Structural, not a stopwatch (other suites load this machine): the worker is held until
+    // the service's wait begins, so the job is busy at the service's first read; a service that
+    // polls sleeps on its clock (counted), one that waits on the runner never does.
+    const t = try Rig.create(.{ .policy_json = jobs_policy });
+    defer t.destroy();
+    try testing.expect(t.pol.loaded());
+    var h: WaitHooks = .{ .r = &t.r };
+    t.r.test_hooks = h.hooks();
+    defer t.r.test_hooks = null;
+    var counted: CountedSystem = .{ .system = .{ .io = testing.io } };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const none = try screen.ApprovalList.init(a, &.{});
+    var maker: screen_files.Files.Maker = .{ .io = testing.io, .ecu_path = t.ecu_path };
+    var svc: service_mod.Service = .init(.{ .policy = &t.pol, .approvals = &none, .sources = maker.sources(), .runner = t.rr(), .clock = counted.asClock(), .job_timeout_seconds = 30, .max_job_timeout_seconds = 60 });
+    var audit: service_mod.Audit = .{};
+    const got = try svc.runJob(a, .{ .request = .{ .ecu = "T", .job = "_JOBS" }, .timeout_seconds = null }, &audit);
+    try testing.expect(got == .ok);
+    try testing.expect(t.r.waits >= 1);
+    try testing.expectEqual(0, counted.sleeps);
+    try testing.expect(!svc.stuck());
+}
+
+test "D74: wait returns as the worker publishes, not at its bound, and the next job's worker starts with the signal reset" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    var h: WaitHooks = .{ .r = &t.r };
+    t.r.test_hooks = h.hooks();
+    defer t.r.test_hooks = null;
+    var system: clock.System = .{ .io = testing.io };
+    t.rr().begin();
+    for (0..2) |_| {
+        t.r.wait_begun.reset();
+        const before = t.r.waits_published;
+        t.rr().start(.{ .ecu = "T", .job = "_JOBS" });
+        // The worker is held until the wait begins: no outcome yet, and no signal (the first
+        // job's was reset before the second worker started).
+        try testing.expectEqual(runner_mod.State.busy, t.rr().state());
+        try testing.expect(!t.r.done.isSet());
+        const started = awakeMs();
+        t.rr().wait(system.clock(), 60_000);
+        try testing.expectEqual(runner_mod.State.ready, t.rr().state());
+        try testing.expectEqual(before + 1, t.r.waits_published);
+        // Woken by the worker: well inside its minute's bound, whatever the load.
+        try testing.expect(awakeMs() - started < 30_000);
+    }
+    _ = t.rr().end();
+}
+
+test "D74: a cancel from another thread while the request thread waits stops the job, and the wait returns as it is published" {
+    // ENDLOS holds in its first slice (the clock); the other thread cancels once the wait has
+    // begun, then lets the slice end: the job ends cancelled and the wait returns at once.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    t.held.block.store(true, .release);
+    t.rr().begin();
+    t.r.wait_begun.reset();
+    t.rr().start(.{ .ecu = "T", .job = "ENDLOS" });
+    const Canceller = struct {
+        fn run(rig: *Rig) void {
+            rig.held.sleeping.waitUncancelable(testing.io);
+            rig.r.wait_begun.waitUncancelable(testing.io);
+            rig.rr().cancel();
+            rig.held.block.store(false, .release);
+            rig.held.release.set(testing.io);
+        }
+    };
+    const other = try std.Thread.spawn(.{}, Canceller.run, .{t});
+    var system: clock.System = .{ .io = testing.io };
+    const started = awakeMs();
+    t.rr().wait(system.clock(), 60_000);
+    other.join();
+    try testing.expectEqual(runner_mod.State.failed, t.rr().state());
+    try testing.expectEqual(0, t.rr().failure().code);
+    try testing.expectEqual(1, t.r.waits_published);
+    try testing.expect(awakeMs() - started < 30_000);
+    _ = t.rr().end();
+    try testing.expect(!t.r.stuck());
+}
+
+test "D74: on a clock with no Io (a test's) wait is the clock's own sleep, and a wait on a finished job returns at once" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+    defer fixed.deinit();
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "T", .job = "_JOBS" }));
+    t.rr().wait(fixed.clock(), 50);
+    try testing.expectEqualSlices(u64, &.{50}, fixed.slept.items);
+    try testing.expectEqual(0, t.r.waits);
+    var system: clock.System = .{ .io = testing.io };
+    const started = awakeMs();
+    t.rr().wait(system.clock(), 60_000);
+    try testing.expect(awakeMs() - started < 30_000);
+    try testing.expectEqual(1, t.r.waits);
+    try testing.expectEqual(1, t.r.waits_published);
+    _ = t.rr().end();
+}
+
+test "D74: a signal with no outcome yet (the worker preempted between them) does not hold a wait past its bound" {
+    // The window between the worker's `done.set` and its `published` store, made by hand and
+    // held open: no worker runs.
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    var system: clock.System = .{ .io = testing.io };
+    t.r.published.store(false, .release);
+    t.r.done.set(testing.io);
+    const started = awakeMs();
+    t.rr().wait(system.clock(), 50);
+    const took = awakeMs() - started;
+    try testing.expectEqual(runner_mod.State.busy, t.rr().state());
+    try testing.expectEqual(1, t.r.waits);
+    try testing.expectEqual(0, t.r.waits_published);
+    // Not before its bound; and it returned (a wait that ignored the deadline would never have).
+    try testing.expect(took >= 50);
+    t.r.published.store(true, .release);
 }

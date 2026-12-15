@@ -15,6 +15,7 @@
 const std = @import("std");
 const error_map = @import("error_map.zig");
 const results = @import("../interp/results.zig");
+const clock = @import("../interp/clock.zig");
 const Allocator = std.mem.Allocator;
 
 /// apiState after a job was started: still running, finished with results, or finished in an
@@ -71,6 +72,12 @@ pub const Runner = struct {
         start: *const fn (ctx: *anyopaque, call: Call) void,
         /// apiState.
         state: *const fn (ctx: *anyopaque) State,
+        /// The service's wait between two reads of `state` (README D74): returns once the job is
+        /// no longer busy, or once `ms` have passed on `clk` (the service's clock), whichever
+        /// comes first. A runner its job cannot wake sleeps `clk` for `ms`, as the reference's
+        /// poll did. The service reads `state` and its clock again after every wait, so a wait
+        /// that returns early costs one more read, never a different answer.
+        wait: *const fn (ctx: *anyopaque, clk: clock.Clock, ms: u64) void,
         /// apiBreak.
         cancel: *const fn (ctx: *anyopaque) void,
         /// apiErrorCode and apiErrorText of the job that ended in an error, or whose results
@@ -105,6 +112,10 @@ pub const Runner = struct {
 
     pub fn state(self: Runner) State {
         return self.vtable.state(self.ctx);
+    }
+
+    pub fn wait(self: Runner, clk: clock.Clock, ms: u64) void {
+        self.vtable.wait(self.ctx, clk, ms);
     }
 
     pub fn cancel(self: Runner) void {

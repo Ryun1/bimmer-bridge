@@ -26,7 +26,8 @@
 //!
 //! A job is busy at a poll while less than `busyMs` has passed since it started, and after a
 //! break while less than `stopsAfterBreakMs` has passed since the break: the fake's poll counts,
-//! read as time on the clock the service sleeps on (its polls are 50 ms apart).
+//! read as time on the clock the service sleeps on (its polls are 50 ms apart). Its `wait` is
+//! that clock's sleep: nothing wakes it early, as nothing woke the reference's poll.
 //!
 //! What it records: `started`, every job started whose name does not start with `_`, as `ECU
 //! JOB` (the case's `expect.started`), and `started_with`, the `args` and `results` each was
@@ -198,6 +199,7 @@ pub const Scripted = struct {
         .file = file,
         .start = start,
         .state = state,
+        .wait = wait,
         .cancel = cancel,
         .failure = failure,
         .sets = sets,
@@ -279,6 +281,13 @@ pub const Scripted = struct {
             if (r.resolves) |g| self.resolved.put(self.arena, g, {}) catch @panic("scripted runner: out of memory");
         }
         return st;
+    }
+
+    /// The service's poll as the reference's: the clock's sleep, so the golden cases see the
+    /// sleeps they always did. Not counted in `calls`: it is the service's sleep, not an
+    /// EDIABAS call.
+    fn wait(_: *anyopaque, clk: clock.Clock, ms: u64) void {
+        clk.sleep(ms);
     }
 
     fn stateAt(r: Running, now: u64) seam.State {

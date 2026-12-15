@@ -119,13 +119,22 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is
   refused too. A line setting must be the declared concept's own line: 115200 8N1 for BMW-FAST
   and D-CAN, 9600 8E1 for KWP2000\* (`gate.allowed_lines`). Anything else, or a line before any
-  concept, is `KLINE_GATE_REFUSED` and latches, so a telegram the gate allowed cannot reach a
-  module at another rate or framing. The first refusal **latches** until `kline_close`: every
+  concept, is `KLINE_GATE_REFUSED` and latches. A send is refused the same way (`what` `send`,
+  reason `line_settings`, after the rule's own check, so a frame the rule refuses keeps the
+  rule's reason) unless the last line setting that succeeded was made under the concept now
+  declared: no line set since the open, a line setting that failed, or a concept changed since
+  the line was set (KWP2000\* declared on BMW-FAST's line, say) all refuse it. Declaring that
+  same concept again, even after another or after clearing it, keeps its line. So a telegram
+  the gate allowed cannot reach a module at another rate or framing, whatever the caller did
+  or did not set. A break is not judged by the line: it carries no telegram. The rule is the
+  same on a replay, so a recording with a send and no line event for its concept is refused
+  there too. The first refusal **latches** until `kline_close`: every
   later send, concept, break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches
   nothing. Releasing a break, reading DSR, purge, receive and cancel still work, and clearing
   the concept (count 0) never clears the latch. `kline_refusal` says what was refused first:
   `what` (`send`, `concept`, `break` or `line`), the `reason` (the rule's, or `line_settings`
-  for a line the concept does not use), the concept, and for a send the frame's whole length
+  for a line the concept does not use, or for a send with no line set for its concept), the
+  concept, and for a send the frame's whole length
   and its first 64 bytes, as it was sent, checksum byte included.
 - **Sent log.** A send is logged before it is written. Every send the gate accepts goes into
   the handle's sent log, with the concept in force, before any of its bytes reaches the port
@@ -161,7 +170,10 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   holds it), not FTDI or I/O error from the USB identity and a try-lock of the lock file,
   released at once. It never opens the tty and never creates the lock file.
 - **Cable holders.** `kline_cable_holders(path, pids, cap)` lists the other processes that
-  have the device open (`proc_listpidspath` on macOS, `/proc/<pid>/fd` on Linux), so the engine
+  have the device open (on macOS one pass over every process's descriptors through libproc's
+  `proc_pidinfo`/`proc_pidfdinfo`, matching each node's device and inode: a median of 9–13 ms
+  for a cu. path on a Mac with about 800 processes, where `proc_listpidspath` once per node took
+  217–261 ms; `/proc/<pid>/fd` on Linux), so the engine
   can refuse a cable something else is holding. It returns the whole count, writes the first
   `cap` pids, and opens nothing. On macOS a serial device has two nodes, `/dev/cu.X` and
   `/dev/tty.X`; the holders of both are listed, each pid once. On both systems only processes

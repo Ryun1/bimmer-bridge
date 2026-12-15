@@ -95,10 +95,16 @@ int  kline_get_dsr(kline_t *k, int *dsr);
 int  kline_set_break(kline_t *k, int on);
 /* The SGBD's communication parameters; params[0] is the concept, judged here: one the gate
  * refuses (DS2, KWP2000 BMW 0x010C, any unknown) is KLINE_GATE_REFUSED and latches. Sends fail
- * closed until one is set. count 0 clears the concept, never the latch. */
+ * closed until one is set, and until a line is set for it (kline_send). count 0 clears the
+ * concept, never the latch. */
 int  kline_set_concept(kline_t *k, const uint32_t *params, size_t count);
 int  kline_set_interbyte(kline_t *k, uint32_t ms);
-/* The gate judges the frame first. An accepted one is logged (kline_sent_frame), with the
+/* The gate judges the frame first: the telegram rule with the declared concept, then the line.
+ * A frame the rule allows is still KLINE_GATE_REFUSED, and latches (what "send", reason
+ * "line_settings"), unless the last kline_set_line that succeeded was made under the concept
+ * declared now: no line set since the open, a line setting that failed, or a concept changed
+ * since (declaring the same concept again keeps its line). The same on a replay. An accepted
+ * frame is logged (kline_sent_frame), with the
  * concept in force, and recorded before any byte is written; when it cannot be (the log's caps,
  * 4096 frames or 1 MiB a handle, no memory, or a record_dir that cannot be written), it is
  * KLINE_NOT_RECORDED and nothing is written. A write that fails or is cancelled part-way is
@@ -113,7 +119,8 @@ typedef struct {
     uint32_t concept;      /* the declared concept; valid when has_concept != 0 */
     int      has_concept;
     char     what[8];      /* "send", "concept", "break" or "line", NUL-terminated */
-    char     reason[24];   /* the rule's reason, as in policy/telegram-cases.json, or "line_settings" */
+    char     reason[24];   /* the rule's reason, as in policy/telegram-cases.json, or "line_settings"
+                              (a line the concept does not use, or a send with no line set for it) */
     size_t   frame_len;    /* the refused frame's whole length; 0 for concept, break and line */
     uint8_t  frame[64];    /* its first min(frame_len, 64) bytes */
 } kline_refusal_t;

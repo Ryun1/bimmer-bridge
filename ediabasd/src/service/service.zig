@@ -13,10 +13,11 @@
 //! reference's `_JOBCOMMENTS` resolved it, under the item's timeout) and `job_screen.screenJob`;
 //! then the job. A `frame_refused` from the screen (the group's resolution included) or from
 //! the job fails the whole request. `execute` is the one loop the job and the resolution run
-//! in: start, then the state every 50 ms of the clock; at the limit (the timeout, or what is
-//! left of the request's budget) a cancel, then up to 10 s more of the same polling; a job still
-//! busy then poisons the request: nothing more is started, `end` is never called, and the
-//! service is stuck for good. `end` is called once, when the request ends, if `begin` was and
+//! in: start, then the state after each wait on the runner (`runner.wait`: up to 50 ms of the
+//! clock, the reference's poll, ended early by a runner whose job has finished, README D74); at
+//! the limit (the timeout, or what is left of the request's budget) a cancel, then up to 10 s
+//! more of the same waits; a job still busy then poisons the request: nothing more is started,
+//! `end` is never called, and the service is stuck for good. `end` is called once, when the request ends, if `begin` was and
 //! no job is stuck.
 //!
 //! Left out of EdiabasService.cs, statement by statement (line numbers at this branch):
@@ -66,7 +67,8 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Failure = describe.Failure;
 
-/// EdiabasService.PollIntervalMs.
+/// EdiabasService.PollIntervalMs: the longest wait between two reads of a job's state (README
+/// D74: the runner ends it early once the job has finished).
 pub const poll_interval_ms = 50;
 /// EdiabasService.BreakGraceMs.
 pub const break_grace_ms = 10_000;
@@ -309,7 +311,8 @@ pub const Service = struct {
         };
     }
 
-    /// Execute (:1074): start, then the state every 50 ms until the job is not busy; at the
+    /// Execute (:1074): start, then the state after each wait on the runner (at most 50 ms of the
+    /// clock, the reference's poll; README D74) until the job is not busy; at the
     /// limit, `min(timeout, the request's budget left)`, a cancel (BreakAndSettle) and
     /// job_timeout. A job that ends in an error is EdiabasFailure; one that ends ready gives its
     /// results shaped into `arena` (null: they could not be read), or nothing for a group's
@@ -350,7 +353,7 @@ pub const Service = struct {
                     .details = .{ .object = details },
                 } };
             }
-            self.options.clock.sleep(poll_interval_ms);
+            runs.wait(self.options.clock, poll_interval_ms);
         }
 
         if (state != .ready) {
@@ -376,7 +379,8 @@ pub const Service = struct {
         return .{ .code = "ediabas_error", .message = "The job finished but its results could not be read.", .details = .{ .object = details } };
     }
 
-    /// BreakAndSettle (:1176): cancel, then poll for up to the grace. A job still busy then
+    /// BreakAndSettle (:1176): cancel, then wait on the runner (at most 50 ms at a time, as
+    /// `execute`) for up to the grace. A job still busy then
     /// poisons the request and the service: no end, nothing started again.
     fn breakAndSettle(self: *Service, session: *Session, ecu: []const u8, job: []const u8) void {
         const runs = self.options.runner;
@@ -389,7 +393,7 @@ pub const Service = struct {
                 self.is_stuck = true;
                 return;
             }
-            self.options.clock.sleep(poll_interval_ms);
+            runs.wait(self.options.clock, poll_interval_ms);
         }
     }
 
