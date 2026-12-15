@@ -17,6 +17,13 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 pub const shared_log = @import("shared_log.zig");
+/// libSystem's `memset` in place of compiler_rt's byte loop, on macOS (src/libc_memset.zig):
+/// referenced here so that every executable and test binary built on this module links it.
+pub const libc_memset = @import("libc_memset.zig");
+
+comptime {
+    _ = libc_memset;
+}
 
 /// The job service: what a job or jobs request is turned into before it runs, the screen it
 /// passes before it runs, what an engine error is answered with, and how its results are
@@ -1964,9 +1971,11 @@ fn frontFileBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
 /// What a file does, outside its tests, that could run or export code in the installed process
 /// without a call from main.zig (final review C1, I1 and M2), or null: an `export`, a
 /// `linksection` (a constructor in `__DATA,__mod_init_func` or `.init_array`), an `@export`, or
-/// a `comptime` block at the top of the file but the known one (`known_comptime`).
+/// a `comptime` block at the top of the file but the known ones (`known_comptime`). A known
+/// block is read as its whole body, so the one `@export` inside one is allowed.
 fn hookBreaks(a: std.mem.Allocator, f: Source, toks: []const std.zig.Token, mask: []const bool) !?[]const u8 {
     var depth: usize = 0;
+    var known_end: usize = 0;
     for (toks, 0..) |t, i| {
         const top = depth == 0;
         switch (t.tag) {
@@ -1974,7 +1983,7 @@ fn hookBreaks(a: std.mem.Allocator, f: Source, toks: []const std.zig.Token, mask
             .r_brace, .r_paren, .r_bracket => depth -|= 1,
             else => {},
         }
-        if (mask[i]) continue;
+        if (mask[i] or i < known_end) continue;
         switch (t.tag) {
             .keyword_export => return "exports a symbol",
             .keyword_linksection => return "places code or data in a section of its own",
@@ -1984,6 +1993,7 @@ fn hookBreaks(a: std.mem.Allocator, f: Source, toks: []const std.zig.Token, mask
                 for (known_comptime) |k| {
                     if (std.mem.eql(u8, k.path, f.path) and std.mem.eql(u8, k.body, body)) break;
                 } else return "has a top-level comptime block";
+                known_end = blockEnd(toks, i + 1) orelse return "has a top-level comptime block";
             },
             else => {},
         }
@@ -1991,11 +2001,29 @@ fn hookBreaks(a: std.mem.Allocator, f: Source, toks: []const std.zig.Token, mask
     return null;
 }
 
-/// The one top-level `comptime` block in a file the installed executable is built from, bound to
-/// its file and its whole body (white space removed): the opcode table's own check.
+/// The top-level `comptime` blocks of the files the installed executable is built from, each
+/// bound to its file and its whole body (white space removed): the opcode table's own check;
+/// root.zig's reference to libc_memset.zig, and libc_memset.zig's exports: a strong hidden
+/// `memset` on macOS (and a second name for the symbol checks) in place of compiler_rt's byte loop (README, "Build and test").
 const known_comptime = [_]struct { path: []const u8, body: []const u8 }{
     .{ .path = "inter" ++ "p/run.zig", .body = "std.debug.assert(table.len==operand.opcode_count);for(table,0..)|op,i|std.debug.assert(op.code==i);" },
+    .{ .path = "root.zig", .body = "_=libc_memset;" },
+    .{ .path = "libc_memset.zig", .body = "if(builtin.os.tag==.macos){@export(&memset,.{.name=\"memset\",.linkage=.strong,.visibility=.hidden});@export(&memset,.{.name=\"ediabasd_memset\",.linkage=.strong,.visibility=.hidden});}" },
 };
+
+/// The index of the `}` that closes the `{` at `open`, or null when it does not close.
+fn blockEnd(toks: []const std.zig.Token, open: usize) ?usize {
+    var depth: usize = 0;
+    for (toks[open..], open..) |t, i| switch (t.tag) {
+        .l_brace => depth += 1,
+        .r_brace => {
+            depth -|= 1;
+            if (depth == 0) return i;
+        },
+        else => {},
+    };
+    return null;
+}
 
 /// The text between the `{` at `open` and its `}`, with all white space removed; null when it
 /// does not close.
@@ -2437,6 +2465,26 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
         const m = try std.mem.concatWithSentinel(a, u8, &.{ root_zig.text, "\ncomptime {}\n" }, 0);
         const mt = try tokensOf(a, m);
         try std.testing.expectEqualStrings("has a top-level comptime block", (try hookBreaks(a, .{ .path = "root.zig", .text = m, .decoded = m }, mt, try testOnlyWide(a, "root.zig", m, mt))).?);
+    }
+    // root.zig's comptime block links libc_memset.zig into every binary, outside the closure
+    // walk: its code is read here too. Its exports are bound to its block's whole body: an
+    // export by another name, a third export or one after the block is refused.
+    const memset_zig = sourceAt(files, "libc_memset.zig") orelse return error.TestUnexpectedResult;
+    const memset_toks = try tokensOf(a, memset_zig.text);
+    try std.testing.expectEqual(null, try hookBreaks(a, memset_zig, memset_toks, try testOnlyWide(a, memset_zig.path, memset_zig.text, memset_toks)));
+    for ([_][2][]const u8{
+        .{ ".name = \"memset\"", ".name = \"open\"" },
+        .{ ".name = \"ediabasd_memset\", .linkage = .strong, .visibility = .hidden });", ".name = \"ediabasd_memset\", .linkage = .strong, .visibility = .hidden }); @export(&memset, .{ .name = \"open\" });" },
+        .{ ".visibility = .hidden });\n    }\n}", ".visibility = .hidden });\n    }\n}\npub fn hook() callconv(.c) void { @export(&hook, .{ .name = \"hook\" }); }" },
+    }) |ft| {
+        const at = std.mem.indexOf(u8, memset_zig.text, ft[0]) orelse return error.TestUnexpectedResult;
+        const m = try std.mem.concatWithSentinel(a, u8, &.{ memset_zig.text[0..at], ft[1], memset_zig.text[at + ft[0].len ..] }, 0);
+        const mt = try tokensOf(a, m);
+        const why = (try hookBreaks(a, .{ .path = "libc_memset.zig", .text = m, .decoded = m }, mt, try testOnlyWide(a, "libc_memset.zig", m, mt))) orelse {
+            std.debug.print("not caught: libc_memset.zig: {s}\n", .{ft[1]});
+            return error.TestUnexpectedResult;
+        };
+        try std.testing.expect(std.mem.eql(u8, why, "has a top-level comptime block") or std.mem.eql(u8, why, "exports a symbol"));
     }
 
     const name = "inter" ++ "p";

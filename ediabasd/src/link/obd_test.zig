@@ -2406,25 +2406,42 @@ test "KWP2000*: the regeneration wait is counted from the last response, as BMW-
     try b.expectAllUsed();
 }
 
-test "quirk: after the 7-value KWP2000* block threw, a transmit runs TransKwp2000S on the state the throw left" {
+test "quirk: after the 7-value KWP2000* block threw, a transmit runs TransKwp2000S on the state the throw left, and libkline refuses its send" {
     // Obd:790 sets TransKwp2000S before Obd:795 throws, so ParTransmitFunc is KWP2000*'s; the
-    // setter made no line call, and TimeoutNr78 and RetryNr78 hold the reset's 0. So the first
-    // pending answer is waited for with 0 + 20 ms, and the second drops its address and is
-    // the response.
+    // setter made no line call, and TimeoutNr78 and RetryNr78 hold the reset's 0. Upstream's
+    // transmit would send the request on whatever line the port had. Here the transmit runs
+    // as upstream's does up to the send (its inter-byte time of 5 and the purge), and
+    // libkline's gate refuses the send: no line was set for KWP2000* (what send, reason
+    // line_settings). The send is IFH-0003, the link latches, the hook is called once with the
+    // refusal, and nothing was sent.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var s: Script = .init(arena.allocator());
     try s.add("{{\"op\": \"concept\", \"params\": [269, 9600, 1200, 20, 10, 5, 2]}}", .{});
-    try s.sendEchoedStar(star_request_sent);
-    try s.answer(star_pending12, 1220);
-    try s.answer(star_pending12, 20);
+    try s.add("{{\"op\": \"interbyte\", \"ms\": 5}}", .{});
+    try s.add("{{\"op\": \"purge\"}}", .{});
     var b: Bench = undefined;
     try b.init(try s.json(), true);
     defer b.deinit();
     const o = &b.rig.obd;
+    var seen: HookSeen = .{};
+    o.refused_hook = .{ .ctx = &seen, .f = HookSeen.f };
     try testing.expect(try o.setCommParameter(&.{ 0x010D, 9600, 1200, 20, 10, 5, 2 }) == .failed);
-    try expectResponse(star_pending12, o.transmit(&star_request, true));
+    try testing.expectEqual(@as(?params.Concept, .kwp2000_star), o.par().transmit);
+    try testing.expect(!o.isLatched());
+    try expectRaise(errors.ifh_0003, o.transmit(&star_request, true));
     try b.expectAllUsed();
+    try testing.expect(o.isLatched());
+    try testing.expectEqual(Reason.gate_refused, o.lastReason());
+    const info = o.refusal().?;
+    try testing.expect(info.what == .send and info.reason == .line_settings and info.concept.? == 0x010D);
+    var sent: [7]u8 = undefined;
+    try testing.expectEqualSlices(u8, try std.fmt.hexToBytes(&sent, star_request_sent), info.frame[0..info.frame_len]);
+    try testing.expectEqual(1, seen.calls);
+    try testing.expectEqual(@as(?Reason, .gate_refused), seen.reason);
+    try testing.expect(!seen.info_null);
+    try testing.expect(o.disconnect());
+    try testing.expectEqual(0, o.sentFrames().len);
 }
 
 // ---- the sent log (S5, README D73) --------------------------------------------------------

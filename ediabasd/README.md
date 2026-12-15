@@ -69,6 +69,23 @@ needles that name a test helper or dev tool by its module (`scripted_runner`, `l
 name no `noinline` function, and a helper inlined whole would leave none of its names. The
 binaries must keep their symbol table: a stripped build fails the checks.
 
+`memset` on macOS: Zig 0.16 links its compiler_rt into every executable, and once the linker
+takes it for a routine libSystem lacks (f128 arithmetic such as `__divtf3`, which std.json's
+number parsing reaches), compiler_rt's weak `memset`, a loop that stores one byte a turn, wins
+over libSystem's. Debug and ReleaseSafe fill every allocation with 0xAA through it, so a
+describe of a 5 MB SGBD spent a sixth of its time there. `src/libc_memset.zig` exports a strong
+`memset` (hidden, macOS only) that calls libSystem's `bzero` and `memset_pattern16`;
+`src/root.zig` references it, so every binary built on the engine module links it, and
+"... call libSystem's memset on macOS" (`src/dev/run_main.zig`, `src/dev/replay_main.zig`, and
+`src/testing/symbols.zig` for the root test binary) reads each binary's symbol table and holds
+the address of `_memset` to that of `_ediabasd_memset`, the function's second exported name (a
+ReleaseSafe build drops its own). The CLI's test binary holds no engine code and keeps
+compiler_rt's. `memcpy` and `memmove` stay compiler_rt's (16 bytes
+a turn, as fast as libSystem's here). On Linux compiler_rt's byte-loop `memset` wins over
+glibc's too (seen in a cross-compiled binary), and is left as it is: no fix has been run there.
+Turning compiler_rt off (`bundle_compiler_rt = false`) is not a fix: libSystem has no f128
+routines, and the link fails (`undefined symbol: ___divtf3`).
+
 `-Dtest-filter=TEXT` (repeatable) runs only the tests whose names contain TEXT, in every test
 root. An install waits for every test, so with a filter no install is wired: `zig build`,
 `zig build fixtures`, `runner` and `replay` then do nothing and say nothing, and whatever an
@@ -285,6 +302,16 @@ interpreter's interface table over them (`live.zig`). It calls libkline's `kline
 directly, with no comm thread. Every parameter block is declared to libkline before it is
 parsed, as the binding does, so the frame gate refuses and latches what the .NET engine's would;
 the latch and the refusal last for the interface's life, and nothing reaches the cable after them.
+One quirk is ported and then stopped by libkline: the 7-value KWP2000\* block (upstream reads
+its index 7 and throws, Obd:795) is declared to libkline, sets no line, and leaves the transmit
+function KWP2000\*'s, so a later job of the same request that runs `xsend` before any connect or
+setter would transmit on whatever line the port had (the tty's after open, or an earlier
+BMW-FAST block's 115200 8N1). libkline refuses that send (`what` `send`, reason
+`line_settings`: no line was set for the concept declared), so the job fails with the gate's
+refusal (`IFH-0003` in the link, `frame_refused` from the service) and the interface latches.
+The .NET engine drives the same libkline and is stopped the same way. Held by the tests
+"quirk: the 7-value KWP2000\* block's state lasts into a later job, …" (`src/link/live.zig`) and
+"quirk: after the 7-value KWP2000\* block threw, …" (`src/link/obd_test.zig`).
 A cancel from the cable is a cancelled job, never an IFH error (ruling P4-F2), so a recording
 event whose reason is `cancelled` replays here as a cancelled job, where the .NET binding takes
 it as the first failure and a failed call (`KlineTransport.Check`): a recording made while a .NET

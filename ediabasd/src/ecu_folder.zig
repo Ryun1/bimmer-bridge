@@ -67,6 +67,19 @@ pub const Links = enum { follow, missing };
 /// opened as the loader opens it (O_NOFOLLOW, O_NONBLOCK; anything but a regular file is
 /// Unreadable). A .prg of at least 0x14 bytes whose header gives file type 0 is GroupAsPrg.
 pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8, links: Links) ReadError!?SgbdBytes {
+    return readChosen(io, arena, ecu_path, ecu, links, .whole);
+}
+
+/// readSgbdLinks(.missing) for a caller that wants a group's bytes only (the engine runner's
+/// group check): the same file chosen and the same errors, a .grp read whole, but a .prg read
+/// no further than its header's type field (GroupAsPrg as readSgbdLinks gives it, TooLarge
+/// and Unreadable as its whole read would) and answered null, as no file is.
+pub fn readGroup(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8) ReadError!?SgbdBytes {
+    return readChosen(io, arena, ecu_path, ecu, .missing, .group);
+}
+
+/// readSgbdLinks, and readGroup with `want` .group.
+fn readChosen(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []const u8, links: Links, want: enum { whole, group }) ReadError!?SgbdBytes {
     if (!plainName(ecu)) return null;
     var dir = std.Io.Dir.cwd().openDir(io, ecu_path, .{ .iterate = true }) catch return error.FolderUnreadable;
     defer dir.close(io);
@@ -83,6 +96,16 @@ pub fn readSgbdLinks(io: std.Io, arena: Allocator, ecu_path: []const u8, ecu: []
     // A .prg wins over a .grp of the same name, as when EDIABAS loads it.
     const chosen, const kind: []const u8 = if (prg.count > 0) .{ prg, "prg" } else if (grp.count > 0) .{ grp, "grp" } else return null;
     const entry = try chosen.only();
+    if (want == .group and prg.count > 0) {
+        // `links` is .missing (readGroup): the .prg opened as below, its type field read.
+        var buf: [0x14]u8 = undefined;
+        const head = readSgbdEntryHead(io, dir, entry, &buf) catch |e| switch (e) {
+            error.TooLarge => return error.TooLarge,
+            else => return error.Unreadable,
+        };
+        if (head.len >= 0x14 and std.mem.readInt(u32, head[0x10..0x14], .little) == 0) return error.GroupAsPrg;
+        return null;
+    }
     const data = switch (links) {
         .follow => try readEntry(io, arena, dir, entry),
         .missing => readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
@@ -139,13 +162,16 @@ pub const FileReadError = ReadError || error{Canceled};
 /// it points, is not there (README D31, sgbdEntry). `dir` must be open for iteration. Allocated
 /// in `arena`.
 pub fn readFile(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8) FileReadError!?[]u8 {
+    return readFilePart(io, arena, dir, file_name, null);
+}
+
+/// readFile, and with `head` set the file found read no further than `head.len` bytes, into
+/// `head` (fewer when the file is shorter; TooLarge and a short read as the whole read's).
+pub fn readFilePart(io: std.Io, arena: Allocator, dir: std.Io.Dir, file_name: []const u8, head: ?[]u8) FileReadError!?[]u8 {
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
     const entry = try findWith(io, dir, file_name, try arena.alloc(u8, file_name.len), sgbdEntry) orelse return null;
-    return readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
-        error.NotRegular => null,
-        else => |other| other,
-    };
+    return readFound(io, arena, dir, entry, head);
 }
 
 /// Canceled: the task's cancel request was delivered to one of findFile's Io calls; it is
@@ -219,13 +245,26 @@ pub fn findListed(names: []const []const u8, file_name: []const u8) error{Ambigu
 
 /// readFile, the name looked up in a listing listFiles took of `dir` instead of in the folder.
 pub fn readListed(io: std.Io, arena: Allocator, dir: std.Io.Dir, names: []const []const u8, file_name: []const u8) FileReadError!?[]u8 {
+    return readListedPart(io, arena, dir, names, file_name, null);
+}
+
+/// readListed, `head` as readFilePart takes it.
+pub fn readListedPart(io: std.Io, arena: Allocator, dir: std.Io.Dir, names: []const []const u8, file_name: []const u8, head: ?[]u8) FileReadError!?[]u8 {
     const want = ecuFile(file_name) orelse return null;
     if (!plainName(want.name)) return null;
     const entry = try findListed(names, file_name) orelse return null;
-    return readSgbdEntry(io, arena, dir, entry) catch |e| switch (e) {
-        error.NotRegular => null,
-        else => |other| other,
+    return readFound(io, arena, dir, entry, head);
+}
+
+/// The SGBD or group file `entry` (readSgbdEntry), whole or its first `head.len` bytes; null
+/// when it is not a regular file.
+fn readFound(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8, head: ?[]u8) FileReadError!?[]u8 {
+    var file = openSgbdEntry(io, dir, entry) catch |e| switch (e) {
+        error.NotRegular => return null,
+        else => |other| return other,
     };
+    defer file.close(io);
+    return if (head) |buf| try readOpenHead(io, file, buf) else try readOpen(io, arena, file);
 }
 
 /// The entries of a listing that match one name and type without case: the first, kept, and
@@ -262,14 +301,29 @@ fn readEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) R
 /// a missing file. README D31. The open is a plain openat, not an Io call, so a cancel is not
 /// delivered to it (it does not wait); the stat right after it is the first cancelation point.
 fn readSgbdEntry(io: std.Io, arena: Allocator, dir: std.Io.Dir, entry: []const u8) (FileReadError || error{NotRegular})![]u8 {
+    var file = try openSgbdEntry(io, dir, entry);
+    defer file.close(io);
+    return readOpen(io, arena, file);
+}
+
+/// readSgbdEntry, the file read no further than `buf.len` bytes (readOpenHead).
+fn readSgbdEntryHead(io: std.Io, dir: std.Io.Dir, entry: []const u8, buf: []u8) (FileReadError || error{NotRegular})![]u8 {
+    var file = try openSgbdEntry(io, dir, entry);
+    defer file.close(io);
+    return readOpenHead(io, file, buf);
+}
+
+/// readSgbdEntry's open and its check that what was opened is a regular file. The caller closes
+/// the file.
+fn openSgbdEntry(io: std.Io, dir: std.Io.Dir, entry: []const u8) (FileReadError || error{NotRegular})!std.Io.File {
     const fd = std.posix.openat(dir.handle, entry, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true }, 0) catch
         return error.Unreadable;
     // O_NONBLOCK stays set, which changes nothing for the regular file that alone is read.
     var file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-    defer file.close(io);
+    errdefer file.close(io);
     const st = file.stat(io) catch |e| return canceledOr(e, error.Unreadable);
     if (st.kind != .file) return error.NotRegular;
-    return readOpen(io, arena, file);
+    return file;
 }
 
 /// readEntry with a cancel handed on.
@@ -290,6 +344,18 @@ pub fn readOpen(io: std.Io, a: Allocator, file: std.Io.File) error{ TooLarge, Un
     const got = file.readPositionalAll(io, data, 0) catch |e| return canceledOr(e, error.Unreadable);
     if (got != data.len) return error.Unreadable;
     return data;
+}
+
+/// The first `buf.len` bytes of the open file `file` (all of it when it is shorter), in `buf`,
+/// checked as readOpen checks the whole: TooLarge past sgbd.max_file_bytes before anything is
+/// read, Unreadable when fewer bytes come than the length promised.
+pub fn readOpenHead(io: std.Io, file: std.Io.File, buf: []u8) error{ TooLarge, Unreadable, Canceled }![]u8 {
+    const len = file.length(io) catch |e| return canceledOr(e, error.Unreadable);
+    if (len > sgbd.max_file_bytes) return error.TooLarge;
+    const want = buf[0..@intCast(@min(len, buf.len))]; // at most buf.len
+    const got = file.readPositionalAll(io, want, 0) catch |e| return canceledOr(e, error.Unreadable);
+    if (got != want.len) return error.Unreadable;
+    return want;
 }
 
 /// error.Canceled when `e` is it (a cancel is handed on, never mistaken for a failure of the
@@ -539,6 +605,70 @@ test "readSgbdLinks: a .prg with file type 0 is GroupAsPrg; the same bytes as .g
         try testing.expectEqualStrings("X", x.name);
         try testing.expectEqualStrings("grp", x.type);
         try testing.expectEqualSlices(u8, &group_bytes, x.data);
+    }
+}
+
+test "readGroup: the file readSgbdLinks(.missing) chooses and its errors; a .grp whole, a .prg null" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    const group_bytes = [_]u8{0} ** 0x14 ++ "group body".*;
+    var sgbd_bytes = [_]u8{0} ** 0x30;
+    sgbd_bytes[0x10] = 1;
+    try f.file("X.prg", &group_bytes); // GroupAsPrg
+    try f.file("Y.prg", &sgbd_bytes); // an SGBD
+    try f.file("S.prg", &([_]u8{0} ** 0x13)); // shorter than the type field
+    try f.file("G.grp", &group_bytes); // a group
+    try f.file("B.prg", &sgbd_bytes); // a .prg wins over a .grp
+    try f.file("B.grp", &group_bytes);
+    try f.tmp.dir.createDirPath(testing.io, "D.grp"); // not a file: not there
+    var big = try f.tmp.dir.createFile(testing.io, "BIG.prg", .{});
+    defer big.close(testing.io);
+    try big.setLength(testing.io, sgbd.max_file_bytes + 1);
+
+    for ([_][]const u8{ "x", "Y", "s", "g", "B", "D", "big", "NOPE", "a.b" }) |name| {
+        const whole = readSgbdLinks(testing.io, a, f.path, name, .missing);
+        const group = readGroup(testing.io, a, f.path, name);
+        if (whole) |w| {
+            const g = try group;
+            if (w != null and std.mem.eql(u8, w.?.type, "grp")) {
+                try testing.expectEqualStrings(w.?.name, g.?.name);
+                try testing.expectEqualStrings("grp", g.?.type);
+                try testing.expectEqualSlices(u8, w.?.data, g.?.data);
+            } else try testing.expectEqual(null, g);
+        } else |e| try testing.expectError(e, group);
+    }
+    try testing.expectError(error.GroupAsPrg, readGroup(testing.io, a, f.path, "X"));
+    try testing.expectError(error.TooLarge, readGroup(testing.io, a, f.path, "BIG"));
+    try testing.expectEqualSlices(u8, &group_bytes, (try readGroup(testing.io, a, f.path, "G")).?.data);
+}
+
+test "readFilePart and readListedPart: the file readFile and readListed find, read no further than asked" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Folder.init(a);
+    defer f.deinit();
+    try f.file("Long.prg", "0123456789abcdefghijklmnop");
+    try f.file("short.PRG", "0123");
+    var big = try f.tmp.dir.createFile(testing.io, "BIG.prg", .{});
+    defer big.close(testing.io);
+    try big.setLength(testing.io, sgbd.max_file_bytes + 1);
+    const names = try listFiles(testing.io, a, f.tmp.dir);
+    var buf: [0x14]u8 = undefined;
+    for ([_]bool{ false, true }) |listed| {
+        const part = struct {
+            fn part(dir: std.Io.Dir, al: Allocator, ns: []const []const u8, l: bool, name: []const u8, b: []u8) FileReadError!?[]u8 {
+                return if (l) readListedPart(testing.io, al, dir, ns, name, b) else readFilePart(testing.io, al, dir, name, b);
+            }
+        }.part;
+        try testing.expectEqualStrings("0123456789abcdefghij", (try part(f.tmp.dir, a, names, listed, "long.prg", &buf)).?);
+        try testing.expectEqualStrings("0123", (try part(f.tmp.dir, a, names, listed, "SHORT.prg", &buf)).?);
+        try testing.expectEqual(null, try part(f.tmp.dir, a, names, listed, "none.prg", &buf));
+        try testing.expectEqual(null, try part(f.tmp.dir, a, names, listed, "long.txt", &buf));
+        try testing.expectError(error.TooLarge, part(f.tmp.dir, a, names, listed, "big.prg", &buf));
     }
 }
 

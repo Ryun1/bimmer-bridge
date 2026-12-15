@@ -21,7 +21,9 @@ pub fn main(init: std.process.Init) !u8 {
         .xdg_config_home = init.environ_map.get("XDG_CONFIG_HOME"),
         .xdg_state_home = init.environ_map.get("XDG_STATE_HOME"),
     };
-    var out_buf: [4096]u8 = undefined;
+    // 64 KiB: a describe answer of 100 KB goes out in two writes, not 26. Every answer line is
+    // still flushed at its end (stdio.zig's `write`), so none waits in the buffer.
+    var out_buf: [64 * 1024]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(io, &out_buf);
     var err_buf: [1024]u8 = undefined;
     var stderr = std.Io.File.stderr().writerStreaming(io, &err_buf);

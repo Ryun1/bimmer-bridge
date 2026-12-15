@@ -33,18 +33,74 @@ pub fn encode(cp: u21) ?u8 {
     return null;
 }
 
-/// `bytes` decoded from Windows-1252 into UTF-8. The caller owns the result.
+/// `bytes` decoded from Windows-1252 into UTF-8. The caller owns the result. Runs of ASCII
+/// (bytes below 0x80, each its own character and its own UTF-8) are copied as they are; only the
+/// other bytes are looked up, in `utf8_of`. One pass counts the length, so the result is
+/// allocated once at its size.
 pub fn decodeAlloc(gpa: std.mem.Allocator, bytes: []const u8) std.mem.Allocator.Error![]u8 {
     var len: usize = 0;
-    for (bytes) |b| len += utf8Len(decodeByte(b));
-    const out = try gpa.alloc(u8, len);
     var i: usize = 0;
-    for (bytes) |b| {
-        // Every table entry is a valid scalar value below U+10000.
-        i += std.unicode.utf8Encode(decodeByte(b), out[i..]) catch unreachable;
+    while (i < bytes.len) {
+        const run = asciiRun(bytes[i..]);
+        len += run;
+        i += run;
+        if (i < bytes.len) {
+            len += utf8_of[bytes[i]].len;
+            i += 1;
+        }
+    }
+    const out = try gpa.alloc(u8, len);
+    // Every byte from 0x80 up takes two or three: the same length means all ASCII.
+    if (len == bytes.len) {
+        @memcpy(out, bytes);
+        return out;
+    }
+    i = 0;
+    var o: usize = 0;
+    while (i < bytes.len) {
+        const run = asciiRun(bytes[i..]);
+        @memcpy(out[o..][0..run], bytes[i..][0..run]);
+        o += run;
+        i += run;
+        if (i < bytes.len) {
+            const u = &utf8_of[bytes[i]];
+            @memcpy(out[o..][0..u.len], u.bytes[0..u.len]);
+            o += u.len;
+            i += 1;
+        }
     }
     return out;
 }
+
+/// How many bytes at the start of `bytes` are ASCII (below 0x80).
+fn asciiRun(bytes: []const u8) usize {
+    const lanes = 16;
+    const V = @Vector(lanes, u8);
+    var i: usize = 0;
+    while (bytes.len - i >= lanes) : (i += lanes) {
+        const v: V = bytes[i..][0..lanes].*;
+        if (@reduce(.Or, v >= @as(V, @splat(0x80)))) break;
+    }
+    while (i < bytes.len and bytes[i] < 0x80) i += 1;
+    return i;
+}
+
+/// A character's UTF-8: `len` bytes of `bytes`.
+const Utf8 = struct { len: u8, bytes: [3]u8 };
+
+/// Each byte's character as UTF-8 (every table entry is a scalar value below U+10000, so at
+/// most three bytes), made at compile time from `table`.
+const utf8_of: [256]Utf8 = blk: {
+    @setEvalBranchQuota(10_000);
+    var t: [256]Utf8 = undefined;
+    for (&t, table) |*u, e| {
+        var buf: [4]u8 = .{ 0, 0, 0, 0 };
+        const n = std.unicode.utf8Encode(e.cp, &buf) catch @compileError("not a scalar value");
+        if (n > 3) @compileError("longer than three bytes");
+        u.* = .{ .len = n, .bytes = buf[0..3].* };
+    }
+    break :blk t;
+};
 
 /// Null when cp is not one of the 256 code points the table holds.
 pub fn upper(cp: u21) ?u21 {
@@ -152,10 +208,6 @@ fn find(cp: u21) ?*const Entry {
         if (e.cp == cp) return e;
     }
     return null;
-}
-
-fn utf8Len(cp: u21) usize {
-    return std.unicode.utf8CodepointSequenceLength(cp) catch unreachable;
 }
 
 /// Each byte's character's invariant upper case (ToUpper(InvariantCulture)) as a byte: the one
@@ -520,6 +572,55 @@ test "decodeAlloc" {
     const abc = try decodeAlloc(testing.allocator, "abc");
     defer testing.allocator.free(abc);
     try testing.expectEqualStrings("abc", abc);
+}
+
+/// The reference decodeAlloc is held to: each byte's character from the table, encoded one by
+/// one.
+fn decodeReference(a: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (bytes) |b| {
+        var buf: [4]u8 = undefined;
+        const n = try std.unicode.utf8Encode(decodeByte(b), &buf);
+        try out.appendSlice(a, buf[0..n]);
+    }
+    return out.items;
+}
+
+fn expectDecodesAsReference(a: std.mem.Allocator, bytes: []const u8) !void {
+    try testing.expectEqualSlices(u8, try decodeReference(a, bytes), try decodeAlloc(a, bytes));
+}
+
+test "decodeAlloc gives the byte-by-byte decoding for every byte, alone and in runs" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try expectDecodesAsReference(a, "");
+    // Every byte alone, and all 256 in one buffer, in order and in reverse.
+    var all: [256]u8 = undefined;
+    for (&all, 0..) |*b, i| b.* = @intCast(i);
+    for (all) |b| try expectDecodesAsReference(a, &.{b});
+    try expectDecodesAsReference(a, &all);
+    std.mem.reverse(u8, &all);
+    try expectDecodesAsReference(a, &all);
+    // All high bytes; all ASCII longer than any block a fast path takes at once.
+    try expectDecodesAsReference(a, all[0..128]);
+    try expectDecodesAsReference(a, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_\r\n\x00\x7F" ** 3);
+    // One high byte (each of them) at every position of ASCII runs of several lengths, and two
+    // high bytes next to each other there.
+    for ([_]usize{ 1, 2, 15, 16, 17, 31, 32, 33, 70 }) |len| {
+        const buf = try a.alloc(u8, len);
+        for (0x80..0x100) |high| {
+            for (0..len) |at| {
+                for (buf, 0..) |*b, i| b.* = @intCast('A' + i % 26);
+                buf[at] = @intCast(high);
+                try expectDecodesAsReference(a, buf);
+                if (at + 1 < len) {
+                    buf[at + 1] = @intCast(0x80 + (high + 7) % 0x80);
+                    try expectDecodesAsReference(a, buf);
+                }
+            }
+        }
+    }
 }
 
 test "case-insensitive comparison" {
