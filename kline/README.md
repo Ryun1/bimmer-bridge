@@ -161,7 +161,10 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   holds it), not FTDI or I/O error from the USB identity and a try-lock of the lock file,
   released at once. It never opens the tty and never creates the lock file.
 - **Cable holders.** `kline_cable_holders(path, pids, cap)` lists the other processes that
-  have the device open (`proc_listpidspath` on macOS, `/proc/<pid>/fd` on Linux), so the engine
+  have the device open (on macOS one pass over every process's descriptors through libproc's
+  `proc_pidinfo`/`proc_pidfdinfo`, matching each node's device and inode: a median of 9–13 ms
+  for a cu. path on a Mac with about 800 processes, where `proc_listpidspath` once per node took
+  217–261 ms; `/proc/<pid>/fd` on Linux), so the engine
   can refuse a cable something else is holding. It returns the whole count, writes the first
   `cap` pids, and opens nothing. On macOS a serial device has two nodes, `/dev/cu.X` and
   `/dev/tty.X`; the holders of both are listed, each pid once. On both systems only processes
