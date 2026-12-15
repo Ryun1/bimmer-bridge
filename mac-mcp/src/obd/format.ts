@@ -34,12 +34,20 @@ export interface ReadValue {
   status?: string;
 }
 
+export interface ReadResult {
+  /** `ATRV` at the start of the read; null when not read (an older recorder, or no answer). */
+  volts?: number | null;
+  values: ReadValue[];
+}
+
 export interface DtcResult {
+  volts?: number | null;
   mil: boolean | null;
   count: number | null;
   stored: { source: string; codes: string[] }[];
   pending: { source: string; codes: string[] }[];
-  freezeFrame: { dtc: string | null; values: ReadValue[] };
+  /** `incomplete`: the reader stopped answering part-way, so the rest was not asked. */
+  freezeFrame: { dtc: string | null; values: ReadValue[]; incomplete?: boolean };
 }
 
 export interface LogStartResult {
@@ -143,8 +151,9 @@ function valueLine(v: ReadValue): string {
   return `${t(v.name)} (${t(v.key, 20)}, ${t(v.pid, 4)}): ${v.value === null ? noData(v.status) : withUnit(v.value, t(v.unit, 10))}`;
 }
 
-export function formatRead(values: ReadValue[]): string {
-  return ["OBD current data (service 01):", ...values.map(valueLine)].join("\n");
+export function formatRead(r: ReadResult, warnBelowVolts: number | undefined): string {
+  const warning = portVoltsWarning(r.volts ?? null, warnBelowVolts);
+  return [...(warning === null ? [] : [warning]), "OBD current data (service 01):", ...r.values.map(valueLine)].join("\n");
 }
 
 function codesBySource(list: { source: string; codes: string[] }[]): string {
@@ -153,8 +162,10 @@ function codesBySource(list: { source: string; codes: string[] }[]): string {
   return withCodes.map((x) => `${x.codes.map((c) => t(c, 8)).join(", ")} (module ${t(x.source, 4)})`).join("; ");
 }
 
-export function formatDtcs(d: DtcResult): string {
+export function formatDtcs(d: DtcResult, warnBelowVolts: number | undefined): string {
   const out: string[] = [];
+  const warning = portVoltsWarning(d.volts ?? null, warnBelowVolts);
+  if (warning !== null) out.push(warning);
   if (d.mil === null) out.push("MIL (check engine light): not read (no answer to 01 01).");
   else out.push(`MIL (check engine light): ${d.mil ? "on" : "off"}; ${d.count ?? 0} stored code${d.count === 1 ? "" : "s"} (01 01).`);
   out.push(`Stored codes (03): ${codesBySource(d.stored)}`);
@@ -164,6 +175,7 @@ export function formatDtcs(d: DtcResult): string {
     out.push(`Freeze frame (02, frame 00), stored with ${t(d.freezeFrame.dtc, 8)}:`);
     if (d.freezeFrame.values.length === 0) out.push("  no values answered");
     for (const v of d.freezeFrame.values) out.push(`  ${valueLine(v)}`);
+    if (d.freezeFrame.incomplete === true) out.push("  the reader stopped answering, so the rest of the freeze frame was not asked");
   }
   return out.join("\n");
 }

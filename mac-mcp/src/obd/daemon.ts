@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { AuditEntry } from "../audit.js";
 import { BridgeError, cleanText } from "../errors.js";
 import { decodeDtcs, decodeVin, supportedPids } from "./decode.js";
-import { Logger, type LoggerStatus } from "./logger.js";
+import { LogEndedError, Logger, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy, type ObdRequest } from "./policy.js";
 import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
@@ -54,6 +54,8 @@ export interface DaemonOptions {
   log?: (message: string) => void;
   /** Test seam: the protocol version this daemon speaks (default `PROTOCOL_VERSION`). */
   protocolVersion?: number;
+  /** Test seam: the per-line reply timeout of the daemon's sessions (default ElmSession's, 3000 ms). */
+  lineTimeoutMs?: number;
 }
 
 export interface DaemonHandle {
@@ -86,8 +88,8 @@ class GentleSession extends ElmSession {
   private closing: Promise<void> | null = null;
   private readonly track: (p: Promise<void>) => void;
 
-  constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void) {
-    super(port, protocol === undefined ? {} : { protocol });
+  constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number) {
+    super(port, { ...(protocol === undefined ? {} : { protocol }), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
     this.track = track;
   }
 
@@ -267,6 +269,16 @@ function pidValue(def: PidDef, reply: Reply, service: number, frame?: number): {
   );
   if (!f) return { status: "mismatch" };
   return { value: round3(def.decode(f.bytes.slice(skip, skip + def.bytes))) };
+}
+
+/** `ATRV` at the start of an op (design §5.9): the port voltage, or null when the reader gave none in time. */
+async function opVolts(s: ElmSession): Promise<number | null> {
+  try {
+    return await s.volts();
+  } catch (e) {
+    if (e instanceof BridgeError && e.code === "obd_timeout") return null;
+    throw e;
+  }
 }
 
 const sourceHex = (n: number) => n.toString(16).toUpperCase().padStart(n > 0xff ? 3 : 2, "0");
@@ -548,7 +560,7 @@ class Daemon implements DaemonHandle {
   private async openSession(): Promise<Own> {
     await this.settle();
     const port = await this.openPort(this.opts.reader.path);
-    const session = new GentleSession(port, this.opts.reader.protocol, this.track);
+    const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs);
     try {
       const info = await session.init();
       return { session, info, port };
@@ -567,13 +579,21 @@ class Daemon implements DaemonHandle {
     own?.session.close();
   }
 
-  /** Runs a one-shot op: through the logger while a log runs, else on the daemon's own session. */
+  /**
+   * Runs a one-shot op: through the logger while a log runs, else on the daemon's own session. A
+   * log that has ended (its logger is done, `runLog` not yet) is no log: the op runs on the
+   * daemon's own session, which opens once the log's session has closed.
+   */
   private withReader<T>(fn: (s: ElmSession, info: ElmInfo) => Promise<T>): Promise<T> {
     return this.serial(async () => {
       const run = this.log;
       if (run !== null) {
         const info = run.info;
-        return run.logger.runOneShot((s) => fn(s, info));
+        try {
+          return await run.logger.runOneShot((s) => fn(s, info));
+        } catch (e) {
+          if (!(e instanceof LogEndedError)) throw e;
+        }
       }
       if (this.own === null) {
         const own = await this.openSession();
@@ -614,6 +634,7 @@ class Daemon implements DaemonHandle {
       const reqs = defs.map((def) => ({ def, line: line(this.opts.policy, { service, pid: def.pid }) }));
       if (service !== 0x01) throw new BridgeError("invalid_arguments", "read reads service 01 (current data) only.");
       const result = await this.withReader(async (s) => {
+        const volts = await opVolts(s);
         const values = [];
         for (const r of reqs) {
           let v: { value: number } | { status: string };
@@ -632,7 +653,7 @@ class Daemon implements DaemonHandle {
             ...("status" in v ? { status: v.status } : {}),
           });
         }
-        return { values };
+        return { volts, values };
       });
       await this.auditRead(t0, "ok", a.pids, undefined);
       return result;
@@ -662,6 +683,7 @@ class Daemon implements DaemonHandle {
     };
     const perSource = (list: { source: number; codes: string[] }[]) => list.map((x) => ({ source: sourceHex(x.source), codes: x.codes }));
 
+    const volts = await opVolts(s);
     const milDef = pidDef("dtc_count");
     const milFrames = await frames(line(p, { service: 0x01, pid: milDef.pid }));
     const milFrame = milFrames.find((f) => f.bytes[0] === 0x41 && f.bytes[1] === 0x01 && f.bytes.length >= 3);
@@ -674,26 +696,33 @@ class Daemon implements DaemonHandle {
     const ff = ffFrames.find((f) => f.bytes[0] === 0x42 && f.bytes[1] === 0x02 && f.bytes[2] === 0x00 && f.bytes.length >= 5);
     let dtc: string | null = null;
     const values: { pid: string; key: string; name: string; unit: string; value: number | null; status?: string }[] = [];
+    let incomplete = false;
     if (ff && (ff.bytes[3] !== 0 || ff.bytes[4] !== 0)) {
       dtc = decodeDtcs([{ source: ff.source, bytes: [0x43, ff.bytes[3] ?? 0, ff.bytes[4] ?? 0] }], "kwp")[0]?.codes[0] ?? null;
       for (const key of FREEZE_KEYS) {
         const def = pidDef(key);
-        let v: { value: number } | { status: string };
+        let reply: Reply;
         try {
-          v = pidValue(def, await s.send(line(p, { service: 0x02, pid: def.pid, frame: 0x00 })), 0x02, 0x00);
+          reply = await s.send(line(p, { service: 0x02, pid: def.pid, frame: 0x00 }));
         } catch (e) {
-          if (e instanceof BridgeError && e.code === "obd_timeout") v = { status: "timeout" };
-          else throw e;
+          // A reader that stopped answering is not asked the other PIDs: each would wait a timeout, and the call would outlast the client.
+          if (e instanceof BridgeError && e.code === "obd_timeout") {
+            incomplete = true;
+            break;
+          }
+          throw e;
         }
+        const v = pidValue(def, reply, 0x02, 0x00);
         if ("value" in v) values.push({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, value: v.value });
       }
     }
     return {
+      volts,
       mil: a === undefined ? null : (a & 0x80) !== 0,
       count: a === undefined ? null : a & 0x7f,
       stored,
       pending,
-      freezeFrame: { dtc, values },
+      freezeFrame: { dtc, values, ...(incomplete ? { incomplete: true } : {}) },
     };
   }
 

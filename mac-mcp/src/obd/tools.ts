@@ -17,7 +17,7 @@ import {
   type LogStartResult,
   type LogStatusResult,
   type LogStopResult,
-  type ReadValue,
+  type ReadResult,
 } from "./format.js";
 import { DEFAULT_ENGINE_OFF_STOP_MS } from "./logger.js";
 import { defaultObdPolicyPath } from "./policy.js";
@@ -124,11 +124,11 @@ export class ObdActions {
   }
 
   async read(pids: string[]): Promise<string> {
-    return formatRead((await this.call<{ values: ReadValue[] }>("read", { pids })).values);
+    return formatRead(await this.call<ReadResult>("read", { pids }), this.deps.warnBelowVolts);
   }
 
   async dtcs(): Promise<string> {
-    return formatDtcs(await this.call<DtcResult>("dtcs"));
+    return formatDtcs(await this.call<DtcResult>("dtcs"), this.deps.warnBelowVolts);
   }
 
   async logStart(a: LogStartArgs): Promise<string> {

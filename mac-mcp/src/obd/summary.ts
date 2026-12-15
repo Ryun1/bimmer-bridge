@@ -125,6 +125,16 @@ function mOf(l: SessionLine): number {
   return typeof (l as { m?: unknown }).m === "number" ? (l as { m: number }).m : 0;
 }
 
+/**
+ * A gap's length for the reader: by the wall clock (`from` to `to`), since the monotonic clock
+ * stands still while the Mac sleeps (a "mac slept" gap is ~0 ms on it); the monotonic length when
+ * the wall-clock times are unreadable. The monotonic positions still order the events.
+ */
+function gapLengthMs(g: GapLine): number {
+  const wall = Date.parse(g.to) - Date.parse(g.from);
+  return Number.isFinite(wall) && wall >= 0 ? wall : Math.max(0, g.m1 - g.m0);
+}
+
 /** The last monotonic ms the file reaches. */
 function lastM(lines: SessionLine[]): number {
   let m = 0;
@@ -343,8 +353,11 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   const end = s.lines.find(isEnd);
 
   const winMs = Math.max(0, toM - fromM);
+  // Monotonic gap time inside the window (rates are per connected monotonic second) …
   const gapMs = gaps.reduce((a, g) => a + Math.max(0, Math.min(g.m1, toM) - Math.max(g.m0, fromM)), 0);
   const connectedSec = Math.max(0.001, (winMs - gapMs) / 1000);
+  // … and the gaps' length as the user lived it: a gap wholly in the window by the wall clock.
+  const gapShownMs = gaps.reduce((a, g) => a + (g.m0 >= fromM && g.m1 <= toM ? gapLengthMs(g) : Math.max(0, Math.min(g.m1, toM) - Math.max(g.m0, fromM))), 0);
 
   // Series per PID, in PID-table order, ATRV last.
   const byPid = new Map<string, SampleLine[]>();
@@ -381,7 +394,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
     `OBD log "${label}" (preset ${preset}), started ${Number.isNaN(start) ? "?" : localTime(new Date(start))}, ${clock(total)} long, ` +
     (windowed ? `window ${off(fromM)}–${off(toM)}, ` : "") +
     `${samples.length} samples, ${(samples.length / connectedSec).toFixed(1)} per second while connected; ` +
-    `${gaps.length} gap(s), ${Math.round(gapMs / 1000)} s; ${noData} NO DATA.${otherText}`;
+    `${gaps.length} gap(s), ${Math.round(gapShownMs / 1000)} s; ${noData} NO DATA.${otherText}`;
 
   // Per-PID table.
   const rows = [["PID", "key", "unit", "n", "per s", "min", "mean", "max", "last", "name"]];
@@ -413,7 +426,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   const events: Event[] = [...thresholdEvents(series, th), ...stepEvents(series)];
   for (const g of gaps) {
     const att = g.attempts > 0 ? ` (${g.attempts} reconnect attempt${g.attempts === 1 ? "" : "s"})` : "";
-    events.push({ m: g.m0, text: `${off(g.m0)}–${off(g.m1)} gap ${Math.round((g.m1 - g.m0) / 1000)} s: ${cleanText(g.reason, 120)}${att}` });
+    events.push({ m: g.m0, text: `${off(g.m0)}–${off(g.m1)} gap ${Math.round(gapLengthMs(g) / 1000)} s: ${cleanText(g.reason, 120)}${att}` });
   }
   const terminal: Event[] = [];
   if (end !== undefined && inWin(end.m)) terminal.push({ m: end.m, text: `${off(end.m)} end: ${cleanText(end.reason, 120)}` });

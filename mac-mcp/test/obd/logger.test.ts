@@ -287,6 +287,20 @@ describe("Logger", () => {
     expect(end.m as number).toBeLessThan(620_000);
   });
 
+  it("status() after the log ended shows its real length and rates, not ones that grow with the clock", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 5_000, rpmReply(0)) })], { weights: { rpm: 1 } });
+    await r.logger.run();
+    const end = lastLine(r.lines());
+    const st = r.logger.status();
+    expect(st.running).toBe(false);
+    expect(st.elapsedMs).toBe(end.m);
+    const rate = st.ratePerPid["0C"];
+    r.clock.advance(3_600_000);
+    const later = r.logger.status();
+    expect(later.elapsedMs).toBe(end.m);
+    expect(later.ratePerPid["0C"]).toBe(rate);
+  });
+
   it("RPM above 0 resets the engine-off timer", async () => {
     const r = rig(
       [(c) => ({ "010C": costs(c, 5_000, (n) => rpmReply(n === 100 ? 650 : 0)) })],

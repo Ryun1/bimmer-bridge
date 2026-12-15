@@ -25,6 +25,14 @@ export interface ObdClientOptions {
 const CONNECT_WINDOW_MS = 3000;
 const RETRY_MS = 50;
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
+/** Ops that send many lines: dtcs (MIL, 03, 07, a freeze frame of up to 14 PIDs) and health (the PID bitmaps, the VIN). */
+const LONG_CALL_TIMEOUT_MS = 120_000;
+const LONG_OPS: ReadonlySet<string> = new Set(["dtcs", "health"]);
+
+/** How long `call` waits for the recorder's answer to `op` by default. */
+export function callTimeoutMs(op: string): number {
+  return LONG_OPS.has(op) ? LONG_CALL_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS;
+}
 const OLD_DAEMON_EXIT_MS = 3000;
 
 /** `dist/obdlogd.js` from `dist/obd/client.js`. */
@@ -44,6 +52,15 @@ function noDaemon(dataDir: string, why: string): BridgeError {
     "obd_no_daemon",
     `The OBD recorder (obdlogd) is not answering (${why}). Its own log is ${cleanText(daemonLogPath(dataDir), 200)}. ` +
       "Ask again once; if it keeps failing, the user needs to restart Claude.",
+  );
+}
+
+/** The recorder is connected but has not answered `op` yet: it is still working (a slow reader), not gone. */
+function stillBusy(op: string, timeoutMs: number): BridgeError {
+  return new BridgeError(
+    "obd_busy",
+    `The OBD recorder is still working on ${cleanText(op, 20)} (no answer within ${Math.round(timeoutMs / 1000)} s): the reader is slow or has stopped answering. ` +
+      "Nothing more was sent for this call. Ask again shortly.",
   );
 }
 
@@ -111,7 +128,14 @@ export class ObdClient {
         continue;
       }
       const client = new ObdClient(socket, opts.dataDir);
-      const hello = await client.handshake();
+      let hello: true | Mismatch;
+      try {
+        hello = await client.handshake();
+      } catch (e) {
+        // A failed handshake leaves no connection open: the recorder exits when it has no client.
+        client.close();
+        throw e;
+      }
       if (hello === true) return client;
       // A daemon of another protocol version.
       if (hello.running) {
@@ -133,8 +157,8 @@ export class ObdClient {
    * Sends one request; resolves with its result or rejects with the daemon's error as a
    * `BridgeError` (its code and message; a refusal's rule in `rule`).
    */
-  call<T>(op: Op | string, args?: object, timeoutMs: number = DEFAULT_CALL_TIMEOUT_MS): Promise<T> {
-    return this.request(PROTOCOL_VERSION, op, args, timeoutMs).then((r) => {
+  call<T>(op: Op | string, args?: object, timeoutMs: number = callTimeoutMs(op)): Promise<T> {
+    return this.request(PROTOCOL_VERSION, op, args, timeoutMs, () => stillBusy(op, timeoutMs)).then((r) => {
       if (r.ok) return r.result as T;
       const e = new BridgeError(r.code, r.message);
       if (r.rule !== undefined) e.rule = r.rule;
@@ -170,13 +194,14 @@ export class ObdClient {
     if (how === "late") throw noDaemon(this.dataDir, "a recorder of another bridge version did not exit");
   }
 
-  private request(v: number, op: string, args: object | undefined, timeoutMs: number): Promise<Response> {
+  /** `late`: the error when no answer came in time on a connection that is still open (default: not answering). */
+  private request(v: number, op: string, args: object | undefined, timeoutMs: number, late?: () => BridgeError): Promise<Response> {
     if (this.closedWhy !== null) return Promise.reject(noDaemon(this.dataDir, this.closedWhy));
     const id = this.nextId++;
     return new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(noDaemon(this.dataDir, `no answer to ${cleanText(op, 20)} within ${Math.round(timeoutMs / 1000)} s`));
+        reject(late !== undefined && this.closedWhy === null ? late() : noDaemon(this.dataDir, `no answer to ${cleanText(op, 20)} within ${Math.round(timeoutMs / 1000)} s`));
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
       this.socket.write(`${JSON.stringify(args === undefined ? { v, id, op } : { v, id, op, args })}\n`);
@@ -198,8 +223,10 @@ export class ObdClient {
     p.resolve(r);
   }
 
+  /** The connection is unusable (closed, a bad or oversized reply): every waiting call fails, and the socket is closed so the recorder sees its client go. */
   private fail(why: string): void {
     this.closedWhy ??= why;
+    if (!this.socket.destroyed) this.socket.destroy();
     const all = [...this.pending.values()];
     this.pending.clear();
     for (const p of all) {

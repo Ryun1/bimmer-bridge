@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuditEntry } from "../../src/audit.js";
 import { BridgeError } from "../../src/errors.js";
-import { ObdClient } from "../../src/obd/client.js";
+import { callTimeoutMs, ObdClient } from "../../src/obd/client.js";
 import { startDaemon, type DaemonHandle, type DaemonOptions } from "../../src/obd/daemon.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
-import { PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
+import { MAX_LINE_BYTES, obdDir, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
 import { FakeElm, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
@@ -40,6 +40,7 @@ let audits: AuditEntry[];
 let awake: { held: number; started: number };
 let handles: DaemonHandle[];
 let clients: ObdClient[];
+let servers: Server[];
 
 beforeEach(() => {
   // A short folder: a Unix socket path has a ~104-byte limit on macOS.
@@ -49,11 +50,13 @@ beforeEach(() => {
   awake = { held: 0, started: 0 };
   handles = [];
   clients = [];
+  servers = [];
 });
 
 afterEach(async () => {
   for (const c of clients) c.close();
   for (const h of handles) await h.close();
+  for (const sv of servers) await new Promise((r) => sv.close(r));
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -277,6 +280,33 @@ describe("obdlogd", () => {
     expect(audits.filter((e) => e.tool === "obdlogd:read").map((e) => e.outcome)).toEqual(["obd_reader_unavailable", "ok"]);
   });
 
+  it("a read that arrives while a log is ending runs on the daemon's own session once the log's is closed, not refused", async () => {
+    // A slow ATPC holds the window open between the logger's end and the daemon letting go of the log.
+    await daemon({
+      openPort: async () => {
+        const e = new FakeElm(SCRIPT, { delayMs: 1, delayFor: { ATPC: 300 } });
+        elms.push(e);
+        return e;
+      },
+    });
+    const a = await client();
+    const b = await client();
+    await a.call("logStart", { pids: ["rpm"] });
+    await until(async () => (await a.call<StatusResult>("logStatus")).samples >= 3);
+    const stop = a.call<{ stopped: boolean }>("logStop");
+    // One read queued on the logger as it stops, one after its end line (the logger no longer runs).
+    const early = b.call<{ values: { value: number | null }[] }>("read", { pids: ["coolant"] });
+    await until(async () => (await b.call<StatusResult>("logStatus")).running === false);
+    const late = await b.call<{ values: { value: number | null }[] }>("read", { pids: ["coolant"] });
+    expect((await early).values[0]?.value).toBe(90);
+    expect(late.values[0]?.value).toBe(90);
+    expect((await stop).stopped).toBe(true);
+    // The log's session closed (ATPC) before the daemon's own one opened.
+    expect(elms).toHaveLength(2);
+    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+    expect(audits.filter((e) => e.tool === "obdlogd:read").map((e) => e.outcome)).toEqual(["ok", "ok"]);
+  });
+
   it("with no log, one-shot reads run on the daemon's own session; logStart closes it (ATPC) before the log opens its own", async () => {
     await daemon();
     const c = await client();
@@ -342,6 +372,35 @@ describe("obdlogd", () => {
     expect(d.freezeFrame.values.find((v) => v.key === "rpm")?.value).toBe(1500);
     expect(JSON.stringify(d)).not.toMatch(/lean|mixture/i);
     expect(elms[0]?.written).not.toContain("04");
+  });
+
+  it("dtcs: the freeze frame stops at the first PID that times out; nothing more is asked", async () => {
+    const silent = ["020300", "020400", "020500", "020600", "020700", "020800", "020900", "020B00", "020C00", "020D00", "020E00", "020F00", "021000", "021100"];
+    await daemon({
+      lineTimeoutMs: 100,
+      openPort: async () => {
+        const e = new FakeElm(SCRIPT, { delayMs: 1, silentFor: silent });
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    const d = await c.call<{ freezeFrame: { dtc: string | null; values: unknown[]; incomplete?: boolean } }>("dtcs");
+    expect(d.freezeFrame).toMatchObject({ dtc: "P0171", values: [], incomplete: true });
+    const asked = (elms[0]?.written ?? []).filter((l) => /^02..00$/.test(l) && l !== "020200");
+    expect(asked).toEqual(["020300"]);
+  });
+
+  it("read and dtcs read the port voltage (ATRV) first, and return it", async () => {
+    await daemon();
+    const c = await client();
+    const r = await c.call<{ volts: number | null }>("read", { pids: ["rpm"] });
+    expect(r.volts).toBe(12.6);
+    const w = elms[0]?.written ?? [];
+    expect(w.slice(w.indexOf("ATDPN") + 1)).toEqual(["ATRV", "010C"]);
+    const d = await c.call<{ volts: number | null }>("dtcs");
+    expect(d.volts).toBe(12.6);
+    expect(w.slice(w.lastIndexOf("010C") + 1, w.lastIndexOf("010C") + 3)).toEqual(["ATRV", "0101"]);
   });
 
   it("health: reader, ELM, protocol, volts, sources, supported PIDs by name, log state", async () => {
@@ -501,5 +560,60 @@ describe("ObdClient", () => {
     const e = await c.call("read", { pids: ["nope"] }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(BridgeError);
     expect(e).toMatchObject({ code: "invalid_arguments" });
+  });
+
+  /** A stand-in recorder on the socket: answers the handshake (logStatus) as `hello` says, then calls `onOther` for any other request. */
+  async function fakeRecorder(hello: (s: Socket) => void, onOther: (s: Socket, req: { id: number; op: string }) => void = () => {}): Promise<{ server: Server; closed: Promise<void> }> {
+    mkdirSync(obdDir(dir), { recursive: true });
+    let closedResolve: () => void = () => {};
+    const closed = new Promise<void>((r) => {
+      closedResolve = r;
+    });
+    const server = createServer((s) => {
+      s.on("close", () => closedResolve());
+      s.on("error", () => {});
+      let buf = "";
+      s.on("data", (d) => {
+        buf += d.toString("utf8");
+        let i: number;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const req = JSON.parse(buf.slice(0, i)) as { id: number; op: string };
+          buf = buf.slice(i + 1);
+          if (req.op === "logStatus") hello(s);
+          else onOther(s, req);
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(socketPath(dir), () => r()));
+    servers.push(server);
+    return { server, closed };
+  }
+
+  it("a call the recorder has not answered in time, on a live connection, says it is still busy: ask again shortly, not restart Claude", async () => {
+    await fakeRecorder((s) => s.write(`${JSON.stringify({ v: PROTOCOL_VERSION, id: 1, ok: true, result: { running: false } })}\n`));
+    const c = await client();
+    const e = await c.call("dtcs", undefined, 150).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BridgeError);
+    expect(e).toMatchObject({ code: "obd_busy", message: expect.stringMatching(/still working on dtcs.*ask again shortly/i) });
+    expect((e as Error).message).not.toMatch(/restart Claude/);
+  });
+
+  it("gives dtcs and health a longer wait than the other ops (their freeze frame and PID scan take many lines)", () => {
+    expect(callTimeoutMs("dtcs")).toBe(120_000);
+    expect(callTimeoutMs("health")).toBe(120_000);
+    expect(callTimeoutMs("read")).toBe(60_000);
+    expect(callTimeoutMs("logStatus")).toBe(60_000);
+  });
+
+  it("a handshake answered with something that is not JSON closes the connection, so the recorder can exit when idle", async () => {
+    const { closed } = await fakeRecorder((s) => s.write("this is not json\n"));
+    await expect(ObdClient.connect({ dataDir: dir, spawnIfMissing: false })).rejects.toMatchObject({ code: "obd_no_daemon" });
+    await expect(Promise.race([closed.then(() => "closed"), new Promise((r) => setTimeout(() => r("open"), 1000))])).resolves.toBe("closed");
+  });
+
+  it("a reply line over the size limit closes the connection", async () => {
+    const { closed } = await fakeRecorder((s) => s.write("x".repeat(MAX_LINE_BYTES + 10)));
+    await expect(ObdClient.connect({ dataDir: dir, spawnIfMissing: false })).rejects.toMatchObject({ code: "obd_no_daemon" });
+    await expect(Promise.race([closed.then(() => "closed"), new Promise((r) => setTimeout(() => r("open"), 1000))])).resolves.toBe("closed");
   });
 });

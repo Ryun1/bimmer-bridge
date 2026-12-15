@@ -96,6 +96,16 @@ function pidRequest(policy: ObdPolicy, key: string): PidRequest {
   return { def, hex: hex2(def.pid), line: built.line };
 }
 
+/**
+ * A one-shot the logger could not run because the log has ended (or ended before the one-shot's
+ * turn): the daemon runs it on its own session instead. Not a reason to refuse the read.
+ */
+export class LogEndedError extends BridgeError {
+  constructor(message: string) {
+    super("obd_reader_unavailable", message);
+  }
+}
+
 const reconnecting = () =>
   new BridgeError("obd_reader_unavailable", "The OBD log is reconnecting to the reader, so this read could not run. Ask again shortly.");
 
@@ -119,6 +129,8 @@ export class Logger {
   private finished = false;
   private startWall = 0;
   private startMono = 0;
+  /** The monotonic clock when the log ended (null while it runs): status() measures to it, not to now. */
+  private endMono: number | null = null;
   private samples = 0;
   private gaps = 0;
   private readonly counts = new Map<string, number>();
@@ -182,7 +194,8 @@ export class Logger {
   }
 
   status(): LoggerStatus {
-    const elapsedMs = this.started ? Math.max(0, this.deps.clock.mono() - this.startMono) : 0;
+    const until = this.endMono ?? this.deps.clock.mono();
+    const elapsedMs = this.started ? Math.max(0, until - this.startMono) : 0;
     const ratePerPid: Record<string, number> = {};
     for (const [pid, n] of this.counts) ratePerPid[pid] = elapsedMs > 0 ? Math.round((n / (elapsedMs / 1000)) * 100) / 100 : 0;
     return {
@@ -196,12 +209,10 @@ export class Logger {
     };
   }
 
-  /** Runs `fn` on the logger's session between two logger requests. Rejects with `[obd_reader_unavailable]` when no log is running or while it reconnects (a one-shot queued when the link is lost is rejected then, not left waiting). */
+  /** Runs `fn` on the logger's session between two logger requests. Rejects with `[obd_reader_unavailable]` while it reconnects (a one-shot queued when the link is lost is rejected then, not left waiting), and with a `LogEndedError` when the log has ended or ends before the one-shot's turn. */
   runOneShot<T>(fn: (s: ElmSession) => Promise<T>): Promise<T> {
     if (!this.running) {
-      return Promise.reject(
-        new BridgeError("obd_reader_unavailable", "No OBD log is running, so there is no logger session to read through."),
-      );
+      return Promise.reject(new LogEndedError("No OBD log is running, so there is no logger session to read through."));
     }
     if (this.session === null) return Promise.reject(reconnecting());
     return new Promise<T>((resolve, reject) => {
@@ -420,11 +431,12 @@ export class Logger {
     this.finished = true;
     this.running = false;
     const { clock } = this.deps;
+    this.endMono = clock.mono();
     try {
       this.append({
         type: "end",
         t: clock.now().toISOString(),
-        m: Math.round(clock.mono() - this.startMono),
+        m: Math.round(this.endMono - this.startMono),
         reason,
         samples: this.samples,
         gaps: this.gaps,
@@ -440,7 +452,7 @@ export class Logger {
       const pending = this.oneShots;
       this.oneShots = [];
       for (const job of pending) {
-        job.reject(new BridgeError("obd_reader_unavailable", `The OBD log ended (${cleanText(reason, 80)}) before this read could run. Ask again.`));
+        job.reject(new LogEndedError(`The OBD log ended (${cleanText(reason, 80)}) before this read could run. Ask again.`));
       }
     }
   }

@@ -132,6 +132,25 @@ describe("summarise", () => {
     expect(text.length).toBeLessThanOrEqual(6000);
   });
 
+  it("a 'mac slept' gap is as long as the wall clock says (the monotonic clock stood still while the Mac slept)", () => {
+    const start = Date.parse("2026-12-15T12:00:00.000Z");
+    const slept = 25 * 60_000;
+    const out = [JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "s", label: "slept", preset: "drive", started: new Date(start).toISOString() })];
+    for (let m = 0; m <= 120_000; m += 1000) {
+      const wall = start + m + (m > 60_000 ? slept : 0);
+      out.push(JSON.stringify({ t: new Date(wall).toISOString(), m, pid: "0C", v: 800, lat: 100 }));
+      if (m === 60_000) out.push(JSON.stringify({ type: "gap", from: new Date(wall).toISOString(), to: new Date(wall + slept).toISOString(), m0: 60_000, m1: 60_004, reason: "mac slept", attempts: 0 }));
+    }
+    out.push(JSON.stringify({ type: "end", t: new Date(start + 120_000 + slept).toISOString(), m: 120_000, reason: "stopped by the user", samples: 121, gaps: 1 }));
+    const path = join(dir, "slept.jsonl");
+    writeFileSync(path, `${out.join("\n")}\n`);
+    const text = summarise(readSession(path));
+    expect(text).toMatch(/\+01:00–\+01:00 gap 1500 s: mac slept/);
+    expect(text.split("\n")[0]).toMatch(/1 gap\(s\), 1500 s;/);
+    // The rate is per connected (monotonic) second: the sleep is not in it.
+    expect(text.split("\n")[0]).toMatch(/121 samples, 1\.0 per second while connected/);
+  });
+
   it("a torn file: the summary says the session ended without an end line", () => {
     const text = summarise(readSession(tornCopy()));
     expect(text).toMatch(/ended without an end line/);

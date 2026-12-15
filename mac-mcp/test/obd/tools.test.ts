@@ -252,6 +252,17 @@ describe("the tools against obdlogd on FakeElm", () => {
     expect(r.text.split("\n").at(-1)).toBe(UNPLUG_LINE);
   });
 
+  it("obd_read and obd_read_dtcs: a port voltage below battery.warnBelowVolts starts the answer with the battery warning", async () => {
+    await daemon({ ...SCRIPT, ATRV: "11.8V" });
+    const { call } = await connect();
+    const warning = "WARNING: battery 11.8 V (ATRV, at the OBD port) is below 12.2 V: keep this read short; there is no charger at the car.";
+    const read = await call("obd_read", { pids: ["rpm"] });
+    expect(read.text.split("\n")).toEqual([warning, "OBD current data (service 01):", "Engine speed (rpm, 0C): 800 rpm"]);
+    const dtcs = await call("obd_read_dtcs");
+    expect(dtcs.text.split("\n")[0]).toBe(warning);
+    expect(dtcs.text.split("\n")[1]).toBe("MIL (check engine light): on; 1 stored code (01 01).");
+  });
+
   it("a reader that cannot be opened is [obd_reader_unavailable], audited", async () => {
     await daemon(SCRIPT, true);
     const { call } = await connect();

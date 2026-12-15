@@ -75,6 +75,29 @@ describe("loadObdPolicy", () => {
   });
 });
 
+describe("judgeLine: what the pattern refuses on its own (written down, not changed)", () => {
+  it.each([
+    ["\uFF21TZ", "fullwidth A: only ASCII upper case, digits and @ pass", "malformed"],
+    ["\uFF10\uFF11\uFF10\uFF23", "fullwidth digits", "malformed"],
+    ["010C\n", "a trailing newline ($ is the end of the line, not before a final \\n)", "malformed"],
+    ["010C\r", "a trailing CR (the transport adds the one CR)", "malformed"],
+    ["atz", "lower case", "malformed"],
+    ["Atz", "mixed case", "malformed"],
+    [" ATZ", "a leading space", "malformed"],
+    ["ATZ ", "a trailing space", "malformed"],
+    [" 010C", "a leading space before a request", "malformed"],
+    ["010C ", "a trailing space after a request", "malformed"],
+    ["ATST123", "ATST with a 3-digit tail (two hex digits only)", "at_not_listed"],
+    ["ATST1", "ATST with a 1-digit tail", "at_not_listed"],
+  ])("%j is refused: %s", (line, _why, reason) => {
+    expect(judgeLine(p, line)).toEqual({ allowed: false, reason });
+  });
+
+  it("the same lines in their plain form pass, so the refusals above are about the form", () => {
+    for (const line of ["ATZ", "010C", "ATST19"]) expect(judgeLine(p, line), line).toEqual({ allowed: true });
+  });
+});
+
 describe("judgeLine: policy/obd-cases.json lines", () => {
   it.each(cases.lines)("$line", (c) => {
     const v = judgeLine(p, c.line);
