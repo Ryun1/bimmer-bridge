@@ -211,9 +211,9 @@ pub const Props = struct {
     /// what it read), its memory reused.
     fn fill(self: *Props, room: *std.ArrayList(u8), text: []const u8) error{OutOfMemory}![]const u8 {
         try room.ensureTotalCapacity(self.arena, text.len);
-        // A text inside the room starts at or after its start: copied forwards, it is intact.
+        // A text inside the room overlaps it: a move, not a copy.
         room.items.len = text.len;
-        std.mem.copyForwards(u8, room.items, text);
+        @memmove(room.items, text);
         return room.items;
     }
 
@@ -423,6 +423,11 @@ test "set: a value that is a slice of the same name's own room is copied safely"
     const room = p.find("Fix").?.buf;
     try p.set("Fix", room[1..5], false); // past the value's end: the room holds "cdefef"
     try testing.expectEqualStrings("defe", p.get("Fix", .api).?);
+    // A long value handed back from a few bytes in: the overlap is wider than a copy's step.
+    const long = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    try p.set("Fix", long, false);
+    try p.set("Fix", p.get("Fix", .api).?[3..], false);
+    try testing.expectEqualStrings(long[3..], p.get("Fix", .api).?);
 }
 
 test "set: EcuPath, Simulation and SimulationPath during a job are refused as upstream refuses them" {
