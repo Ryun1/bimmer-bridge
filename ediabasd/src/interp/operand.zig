@@ -313,7 +313,7 @@ fn scratchHolding(m: *Machine, bytes: []const u8) error{OutOfMemory}!void {
     const room = m.scratch.allocatedSlice();
     const start = @intFromPtr(bytes.ptr);
     if (bytes.len > 0 and start >= @intFromPtr(room.ptr) and start + bytes.len <= @intFromPtr(room.ptr) + room.len) {
-        std.mem.copyForwards(u8, room[0..bytes.len], bytes);
+        @memmove(room[0..bytes.len], bytes);
         m.scratch.items.len = bytes.len;
         return;
     }
@@ -963,6 +963,11 @@ test "a setter given the scratch buffer's own bytes copies before it writes" {
     try i.a0.setString(m, "klmnop");
     try i.a0.setString(m, m.scratch.items[2..5]);
     try testing.expectEqualStrings("mno\x00", t.content(reg.S0));
+    // A longer slice from further in: the ranges overlap by more than a copy's step.
+    const long = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    try i.a0.setString(m, long);
+    try i.a0.setString(m, m.scratch.items[5..55]);
+    try testing.expectEqualStrings(long[5..55] ++ "\x00", t.content(reg.S0));
 }
 
 test "a float written through an index is SetRawData IdxX's failure, and nothing is written" {

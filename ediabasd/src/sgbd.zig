@@ -62,8 +62,19 @@ pub const Job = struct {
     /// _JOBCOMMENTS and _ARGUMENTS, through JobDescriptions.IgnoreCase), which the reference's
     /// run-time screen reads, gives this job other description lines or other argument rows
     /// than `comment` and `arguments`. The run-time screen refuses such a job (job_screen.Files
-    /// answers that it has no description); describe never reads this.
-    screen_differs: bool = false,
+    /// answers that it has no description); describe never reads this. Null when the file was
+    /// parsed as `.described`, which does not make the comparison: the screen takes null as true.
+    screen_differs: ?bool = null,
+};
+
+/// How much of a file `parseAs` reads.
+pub const Reading = enum {
+    /// The file as describe shows it. EdiabasLib's reading of the info section is not made,
+    /// and every job's `screen_differs` is null.
+    described,
+    /// That, and each job's `screen_differs` (P5-R14), for the run-time screen: a second pass
+    /// over the info section, about twice the work of the rest of the parse on a large file.
+    screened,
 };
 
 pub const InfoLine = struct { key: []const u8, value: []const u8 };
@@ -178,8 +189,15 @@ const Cells = struct {
 
 /// Parses the job table and the info section, and indexes the tables. NotSgbd, with the reason
 /// in `diag`, on anything that is not an SGBD file of this layout. All text is UTF-8, decoded
-/// from Windows-1252, and lives in `arena`. `data` must outlive the File.
+/// from Windows-1252, and lives in `arena`. `data` must outlive the File. The `.screened`
+/// reading: every job's `screen_differs` is worked out.
 pub fn parse(arena: Allocator, data: []const u8, diag: *Diagnostic) Error!File {
+    return parseAs(arena, data, diag, .screened);
+}
+
+/// parse, reading as much as `reading` says. A file is an SGBD, or is not, for both alike: the
+/// pass `.described` leaves out only fails for want of memory.
+pub fn parseAs(arena: Allocator, data: []const u8, diag: *Diagnostic, reading: Reading) Error!File {
     const r: Reader = .{ .data = data, .arena = arena, .diag = diag };
     if (data.len > max_file_bytes) return r.fail("the file is larger than {d} bytes", .{max_file_bytes});
     if (!r.isObjectFile()) return r.fail("not an EDIABAS object file", .{});
@@ -201,8 +219,13 @@ pub fn parse(arena: Allocator, data: []const u8, diag: *Diagnostic) Error!File {
         else
             .{ .name = name, .comment = &.{}, .arguments = &.{}, .results = &.{} };
     }
-    var steps: usize = 0;
-    try markScreenDiffers(arena, info_bytes, jobs, &steps);
+    switch (reading) {
+        .described => {},
+        .screened => {
+            var steps: usize = 0;
+            try markScreenDiffers(arena, info_bytes, jobs, &steps);
+        },
+    }
 
     const table_names = try arena.alloc([]const u8, index.len);
     for (table_names, index) |*n, e| n.* = e.name;
@@ -954,7 +977,7 @@ test "upstream's test files parse" {
         for (f.table_names) |t| try testing.expect((try f.table(a, t, &diag)) != null);
         // cmd_test2.prg's info section is plain (LF lines, names as the table has them, no key
         // in another case): EdiabasLib reads each description as sgbd.zig does (P5-R14).
-        for (f.jobs) |j| try testing.expect(!j.screen_differs);
+        for (f.jobs) |j| try testing.expect(!j.screen_differs.?);
     }
 }
 
@@ -983,7 +1006,54 @@ test "a described job is matched to the job table by its name, ignoring case" {
     try expectStrings(&.{"first"}, f.jobs[0].comment);
     // EdiabasLib keys the first block " status \r" untrimmed and finds only the second
     // ("second"): the run-time screen must not read "first" (P5-R14).
-    try testing.expect(f.jobs[0].screen_differs);
+    try testing.expect(f.jobs[0].screen_differs.?);
+}
+
+test "parseAs .described reads what .screened reads, but for screen_differs, which it leaves null" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var differing: SgbdBuilder = .init(a);
+    const files = [_][]u8{
+        sample(a),
+        // A job EdiabasLib reads otherwise (the test above), and one both read alike.
+        differing.bareJob("STATUS").job("B", "JOBCOMMENT:b\nARG:N\nARGCOMMENT:n\n", null)
+            .info("JOBNAME: status \r\nJOBCOMMENT:first\nJOBNAME:Status\nJOBCOMMENT:second\n").build(),
+    };
+    for (files) |data| {
+        var diag: Diagnostic = .{};
+        const described = try parseAs(a, data, &diag, .described);
+        const screened = try parseAs(a, data, &diag, .screened);
+        try testing.expectEqual(screened.info.len, described.info.len);
+        for (screened.info, described.info) |s, d| {
+            try testing.expectEqualStrings(s.key, d.key);
+            try testing.expectEqualStrings(s.value, d.value);
+        }
+        try expectStrings(screened.table_names, described.table_names);
+        try testing.expectEqual(screened.jobs.len, described.jobs.len);
+        for (screened.jobs, described.jobs) |s, d| {
+            try testing.expectEqualStrings(s.name, d.name);
+            try expectStrings(s.comment, d.comment);
+            inline for (.{ "arguments", "results" }) |field| {
+                const sp: []const Parameter = @field(s, field);
+                const dp: []const Parameter = @field(d, field);
+                try testing.expectEqual(sp.len, dp.len);
+                for (sp, dp) |x, y| {
+                    try testing.expectEqualStrings(x.name, y.name);
+                    try testing.expectEqualDeep(x.type, y.type);
+                    try expectStrings(x.comment, y.comment);
+                }
+            }
+            try testing.expectEqualStrings(try screened.jobCode(a, s.name), try described.jobCode(a, d.name));
+            try testing.expect(s.screen_differs != null);
+            try testing.expectEqual(null, d.screen_differs);
+        }
+    }
+    // parse is the screened reading: the flag is worked out.
+    var diag: Diagnostic = .{};
+    const f = try parse(a, files[1], &diag);
+    try testing.expectEqual(true, f.job("STATUS").?.screen_differs);
+    try testing.expectEqual(false, f.job("B").?.screen_differs);
 }
 
 test "a negative info offset is a file with no info section" {
@@ -1071,7 +1141,7 @@ fn flagsOf(a: Allocator, names: []const []const u8, info_text: []const u8) ![]co
     var diag: Diagnostic = .{};
     const f = try parse(a, b.info(info_text).build(), &diag);
     const out = try a.alloc(bool, f.jobs.len);
-    for (out, f.jobs) |*o, j| o.* = j.screen_differs;
+    for (out, f.jobs) |*o, j| o.* = j.screen_differs.?;
     return out;
 }
 
@@ -1080,7 +1150,7 @@ test "screen_differs: plain descriptions, an exact duplicate and a block named i
     defer arena.deinit();
     const a = arena.allocator();
     var diag: Diagnostic = .{};
-    for ((try parse(a, sample(a), &diag)).jobs) |j| try testing.expect(!j.screen_differs);
+    for ((try parse(a, sample(a), &diag)).jobs) |j| try testing.expect(!j.screen_differs.?);
     // The first block of an exact name wins on both sides.
     try testing.expectEqualSlices(bool, &.{false}, try flagsOf(a, &.{"A"}, "JOBNAME:A\nJOBCOMMENT:x\nJOBNAME:A\nJOBCOMMENT:y\n"));
     // One block, in lower case: JobDescriptions.IgnoreCase finds it as sgbd.zig does.
@@ -1147,7 +1217,7 @@ test "screen_differs: the reading is linear in the info section" {
     var counting = std.testing.FailingAllocator.init(a, .{});
     var diag: Diagnostic = .{};
     const f = try parse(counting.allocator(), data, &diag);
-    for (f.jobs) |j| try testing.expect(j.screen_differs);
+    for (f.jobs) |j| try testing.expect(j.screen_differs.?);
     try testing.expect(counting.allocated_bytes < 64 * data.len);
 
     // The same reading again, counted: the info text is ASCII, so its bytes are the section's.
@@ -1155,6 +1225,6 @@ test "screen_differs: the reading is linear in the info section" {
     for (jobs) |*j| j.screen_differs = false;
     var steps: usize = 0;
     try markScreenDiffers(a, info.items, jobs, &steps);
-    for (jobs) |j| try testing.expect(j.screen_differs);
+    for (jobs) |j| try testing.expect(j.screen_differs.?);
     try testing.expect(steps <= 3 * (12_000 + 2000));
 }
