@@ -8,14 +8,20 @@ of the transport spike's checklist
 ([§2](spikes/2026-12-05-obd-reader-and-transport.md#2-at-car-checklist-for-the-owner-39)),
 rewritten for this reader, then the first check through the bridge (step 5).
 
+It comes in two parts. **[Part A](#part-a-the-bluetooth-link-ignition-off)** checks the Bluetooth
+link alone, with the car parked and the **ignition off**: about 10 minutes, and it can be done on
+any day. The OBD socket has permanent 12 V, so the reader is on as soon as it is in, and it answers
+its own `AT` commands with no ECU awake. **Part B** (steps 1–5) needs the ignition on and, for
+step 3, the engine running. Do Part A first: if the link fails, Part B cannot run.
+
 What is known about the reader before the run (from Veepeak, not checked on this car):
 dual-mode Bluetooth, Classic with a serial port (SPP) and BLE; pairs as Classic with PIN `1234`;
 shows as `VEEPEAK`; ELM327 v2.2-compatible firmware (not an STN chip, so the spike's `STI` and
 `STDI` lines are left out); at most 35 mA running and 15 mA in standby; no power switch; a blue
 LED. On iOS it is connected from inside an app, and only one app can be connected at a time.
 
-Ignition **position 2 (engine off)** unless a step says otherwise. Battery charger if you have
-one. Write down every answer exactly as printed, then fill in [the results](#results).
+Part A: ignition **off**. Part B: ignition **position 2 (engine off)** unless a step says
+otherwise; battery charger if you have one. Write down every answer exactly as printed, then fill in [the results](#results).
 
 **Never write the VIN into this file or any file in the repo.** For `0902`, write only whether
 17 characters came back and whether they match the car.
@@ -30,41 +36,92 @@ one. Write down every answer exactly as printed, then fill in [the results](#res
 - `>` means the reader is ready. Wait for it before typing the next line: a key pressed while
   it is working stops it (`STOPPED`).
 - The K+DCAN cable stays out of the OBD socket for the whole run, and no splitter.
-- Use one program on the reader at a time: quit `screen` before step 3, and quit `pollrate.py`
-  before step 5. The bridge locks the port while it uses it, but `screen` and `pollrate.py` take
+- Use one program on the reader at a time: quit `screen` before asking Claude for `obd_health`
+  (A6) and before step 3, and quit `pollrate.py` before step 5. The bridge locks the port while it uses it, but `screen` and `pollrate.py` take
   no lock, so nothing stops them sharing it with the bridge and mixing up its replies. Whether
   macOS itself refuses a second open of the Bluetooth port is to be checked at the car (write it
   down if `screen` or the bridge says the device is busy).
 
-## Step 0: pair and find the port
+## Part A: the Bluetooth link, ignition off
 
-1. K+DCAN cable out of the OBD socket first: the car has one socket, and never use a splitter
-   (the reader and the cable both drive the K-line on pin 7).
-2. Reader in the car's OBD port. With no power switch it is on as soon as it is in: note what
-   the blue LED does (on, blinking, off).
-3. If the iPhone's OBD Fusion (or any other app) has used the reader, disconnect it in the app,
-   or turn the phone's Bluetooth off for the run: the reader takes one connection at a time.
-4. On the Mac: System Settings > Bluetooth. Find `VEEPEAK` and connect it, PIN `1234`. Note the
-   name macOS shows.
-5. In Terminal: `ls /dev/cu.*`. A new `/dev/cu.<name>` means **SPP works**. Write the name.
-   `system_profiler SPBluetoothDataType` shows the reader's address: write the first three pairs
-   only.
-6. If it pairs but no `/dev/cu.*` appears, or it never shows in System Settings: **stop here.**
-   Write down what macOS showed. The bridge cannot use the reader over SPP, and the BLE route is a
-   separate design. Do not go on to the other steps.
+About 10 minutes, car parked, key out. It answers whether the bridge can reach the reader at all,
+and whether it keeps reaching it. The six risks it checks, most likely first: macOS makes no serial
+port for the reader (A4); the phone takes the reader (A1, A8); the reader does not reconnect after
+a power cycle (A7); macOS refuses the bridge's second open of the port (A6: the bridge holds a lock
+on the device beside its own connection, checked only on a pseudo-terminal so far); and the cable
+in at the same time (A1). The sixth, the Mac sleeping on a drive, is a note at A9.
 
-## Step 1: who the reader is
+**A1. Before you start.** K+DCAN cable out of the OBD socket: the car has one socket, and never use
+a splitter (the reader and the cable both drive the K-line on pin 7). Quit OBD Fusion on the
+iPhone and turn the phone's Bluetooth off: the reader takes one connection at a time, and the
+phone may connect by itself.
 
-`screen /dev/cu.<name> 38400` (the number does not matter over Bluetooth). Quit later with
-Ctrl-A, then K, then y. If `screen` waits a long time or says the device is busy, write that down
-(it is the answer to "what does opening the port do").
+**A2. Reader in.** Into the car's OBD port. With no power switch it is on as soon as it is in:
+note what the blue LED does (on, blinking, off).
+
+**A3. Pair.** On the Mac: System Settings > Bluetooth. Find `VEEPEAK` and connect it, PIN `1234`
+if asked. Note the name macOS shows.
+
+**A4. Find the port.** In Terminal: `ls /dev/cu.*`. A new `/dev/cu.<name>` means **SPP works**.
+Write the name. `system_profiler SPBluetoothDataType` shows the reader's address: write the first
+three pairs only. If it pairs but no `/dev/cu.*` appears, or it never shows in System Settings:
+**stop here** and write down what macOS showed. The fallback is the reader's BLE side through a
+helper that makes a serial port for it (Jakeler/ble-serial, MIT): ask Claude to set that up, then
+come back to A5 with the port it makes.
+
+**A5. Who the reader is.** `screen /dev/cu.<name> 38400` (the number does not matter over
+Bluetooth). If `screen` waits a long time or says the device is busy, write that down (it is the
+answer to "what does opening the port do"). Type:
 
 | Type | Expect | Write down / what it means |
 |---|---|---|
 | `ATZ` | `ELM327 v2.2` (or another version) | the version string; clones often print v1.5 or v2.1 whatever is inside |
 | `ATI` | the same version string | as above; `obd_health` prints this one |
+| `ATRV` | `12.5V` or so | the battery at rest through the port. Note the exact form (`12.4V`, `12.4 V`, `12,4V`) |
+
+Quit with Ctrl-A, then K, then y.
+
+**A6. Through the bridge.** Ask Claude to put the device from A4 in `obdReader` in the settings
+file ([obd.md](obd.md#settings)) if it differs from what is there, leaving `protocol` out. Quit
+Claude Desktop (Cmd+Q) and reopen it, then ask for `obd_health`. Copy the whole answer.
+
+| `obd_health` gives, ignition off | Means |
+|---|---|
+| `[obd_bus_init_failed]` | **the link works**: the bridge opened the port, the reader answered, and only the car is asleep. This is the expected answer with the ignition off |
+| a full answer (protocol, PIDs) | the link works and some ECU answered with the key out: write it down |
+| `[obd_reader_unavailable]` within about 5 s | the port did not open. Check `screen` is quit, the phone's Bluetooth is off and the LED is on. If all three hold and `screen` opened the port in A5, macOS may refuse the bridge's lock beside its connection: write down the whole message and stop, Claude fixes it at the desk |
+| `[obd_timeout]` naming `0100` | the link works too: the reader was still searching for a car that is asleep. Write it down |
+| `[obd_timeout]` naming an `AT` line | the port opened but the reader did not answer: write down the line; ask once more |
+| no `obd_*` tools in Claude | `obdReader` was not read: check the file, the key, and that Claude was restarted |
+
+**A7. Reconnect after a power cycle.** Pull the reader out, wait 10 seconds, put it back and wait
+for the LED. Without touching System Settings, ask for `obd_health` again. `[obd_bus_init_failed]`
+(or the `0100` timeout) again means the reader reconnects by itself, which is what a drive needs. If it gives
+`[obd_reader_unavailable]`, connect the reader in System Settings (not "forget", just connect), ask
+again, and write down that it needed this. If it did, `blueutil --connect <address>` (Homebrew
+`blueutil`) can do that from a script: a stage-2 decision.
+
+**A8. The phone.** Turn the phone's Bluetooth back on, keep OBD Fusion closed, wait a minute, ask
+for `obd_health`. Then open OBD Fusion, let it try to connect, and ask once more. Write down which
+of the two answered `[obd_reader_unavailable]`: that is when the phone takes the reader, and on a
+drive the phone's Bluetooth stays off, or the reader is removed from OBD Fusion.
+
+**A9. For drives (nothing to test now).** The recorder keeps the Mac from idle sleep, but with the
+lid closed the Mac sleeps anyway, and the log then shows a gap. Keep the lid open on a drive.
+
+Part A has passed when A6 gave `[obd_bus_init_failed]` (or the `0100` timeout) and A7 reconnected, with or without the
+manual connect. The reader can stay paired; take it out until Part B.
+
+## Part B: the car
+
+## Step 1: who the reader is, ignition on
+
+Ignition position 2. `screen /dev/cu.<name> 38400`, then:
+
+| Type | Expect | Write down / what it means |
+|---|---|---|
 | `AT@1` | `OBDII to RS232 Interpreter`, a brand, or `?` | `?` or garbage points to a clone chip; the parser must tolerate it |
-| `ATRV` | `12.4V` | voltage at the port, ignition on, engine off. Note the exact form (`12.4V`, `12.4 V`, `12,4V`) |
+| `ATRV` | `12.4V` | voltage at the port, ignition on, engine off |
 
 ## Step 2: the protocol and the PIDs
 
@@ -159,13 +216,11 @@ Then take the reader out until the owner decides it may stay in.
 
 ## Step 5: the bridge (the first stage-2 check)
 
-After steps 0–2 have passed (step 3 too, if there is time). Quit `screen` and `pollrate.py`.
+After Part A and steps 1–2 have passed (step 3 too, if there is time). Quit `screen` and
+`pollrate.py`. `obdReader` is already set from A6.
 
-1. Add `obdReader` to the settings file with the device from step 0
-   ([obd.md](obd.md#settings)): `"obdReader": { "kind": "spp", "path": "/dev/cu.<name>" }`. Leave
-   `protocol` out for this first run.
-2. Quit Claude Desktop (Cmd+Q) and reopen it, so the server reads the new key. Ignition position 2.
-3. Ask Claude to run `obd_health`. Copy the whole answer.
+1. Ignition position 2.
+2. Ask Claude to run `obd_health`. Copy the whole answer.
 
 | `obd_health` gives | Means |
 |---|---|
@@ -184,8 +239,11 @@ One row per open question in the design's §8. Fill in the "Answer" column at th
 
 | Design §8 question | Step | Answer |
 |---|---|---|
-| Does the Veepeak pair as SPP and give `/dev/cu.*` on macOS 26? (name, address prefix, what opening it did) | 0, 1 | |
-| `ATI`, `AT@1` answers (`STI` not asked: not an STN chip) | 1 | |
+| Does the Veepeak pair as SPP and give `/dev/cu.*` on macOS 26? (name, address prefix, what opening it did) | A3–A5 | |
+| Does the bridge open it (`obd_health` with the ignition off: `[obd_bus_init_failed]`)? | A6 | |
+| Does it reconnect after a power cycle by itself, or only after a manual connect? | A7 | |
+| When does the phone take the reader (Bluetooth on, OBD Fusion closed / open)? | A8 | |
+| `ATI`, `AT@1` answers (`STI` not asked: not an STN chip) | A5, 1 | |
 | Protocol (`ATDPN`: A5/A4/A3), and whether a fixed `ATSP5`/`ATSP3` was needed | 2 | |
 | Supported PIDs (`0100`/`0120`/`0140`/`0160` raw lines); how many modules answer (`ATH1`) | 2 | |
 | Real ms per request; response count digit (`010C1`) on/off; `ATAT2` | 3 | |
