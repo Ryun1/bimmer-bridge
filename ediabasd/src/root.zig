@@ -17,7 +17,7 @@ pub const stdio = @import("stdio.zig");
 pub const variants = @import("variants.zig");
 pub const win1252 = @import("win1252.zig");
 pub const shared_log = @import("shared_log.zig");
-/// libSystem's `memset` in place of compiler_rt's byte loop, on macOS (src/libc_memset.zig):
+/// A `memset` in place of compiler_rt's byte loop, on macOS and Linux (src/libc_memset.zig):
 /// referenced here so that every executable and test binary built on this module links it.
 pub const libc_memset = @import("libc_memset.zig");
 
@@ -2004,11 +2004,11 @@ fn hookBreaks(a: std.mem.Allocator, f: Source, toks: []const std.zig.Token, mask
 /// The top-level `comptime` blocks of the files the installed executable is built from, each
 /// bound to its file and its whole body (white space removed): the opcode table's own check;
 /// root.zig's reference to libc_memset.zig, and libc_memset.zig's exports: a strong hidden
-/// `memset` on macOS (and a second name for the symbol checks) in place of compiler_rt's byte loop (README, "Build and test").
+/// `memset` on macOS and on Linux (and a second name for the symbol checks) in place of compiler_rt's byte loop (README, "Build and test").
 const known_comptime = [_]struct { path: []const u8, body: []const u8 }{
     .{ .path = "inter" ++ "p/run.zig", .body = "std.debug.assert(table.len==operand.opcode_count);for(table,0..)|op,i|std.debug.assert(op.code==i);" },
     .{ .path = "root.zig", .body = "_=libc_memset;" },
-    .{ .path = "libc_memset.zig", .body = "if(builtin.os.tag==.macos){@export(&memset,.{.name=\"memset\",.linkage=.strong,.visibility=.hidden});@export(&memset,.{.name=\"ediabasd_memset\",.linkage=.strong,.visibility=.hidden});}" },
+    .{ .path = "libc_memset.zig", .body = "if(builtin.os.tag==.macos){@export(&memset,.{.name=\"memset\",.linkage=.strong,.visibility=.hidden});@export(&memset,.{.name=\"ediabasd_memset\",.linkage=.strong,.visibility=.hidden});}if(builtin.os.tag==.linux){@export(&memsetWords,.{.name=\"memset\",.linkage=.strong,.visibility=.hidden});@export(&memsetWords,.{.name=\"ediabasd_memset\",.linkage=.strong,.visibility=.hidden});}" },
 };
 
 /// The index of the `}` that closes the `{` at `open`, or null when it does not close.
