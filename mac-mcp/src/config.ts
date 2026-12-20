@@ -89,15 +89,23 @@ export interface VehicleOrderSettings {
   ecu?: string;
 }
 
-/** The Bluetooth OBD-II reader (config.local.json `obdReader`): the obd_* tools are there only when it is set. */
-export interface ObdReaderSettings {
-  /** A Bluetooth serial (SPP) ELM327; the only kind. */
-  kind: "spp";
-  /** Its serial device, absolute after ~/ expansion, e.g. /dev/cu.OBDII. */
-  path: string;
-  /** An ELM327 protocol number to use instead of the reader's own search: 3 ISO 9141-2, 4 ISO 14230-4 slow init, 5 ISO 14230-4 fast init. */
-  protocol?: "3" | "4" | "5";
-}
+/**
+ * The Bluetooth OBD-II reader (config.local.json `obdReader`): the obd_* tools are there only when it is set.
+ * `protocol` is an ELM327 protocol number to use instead of the reader's own search: 3 ISO 9141-2,
+ * 4 ISO 14230-4 slow init, 5 ISO 14230-4 fast init.
+ */
+export type ObdReaderSettings =
+  /** A Bluetooth serial (SPP) ELM327; `path` is its serial device, absolute after ~/ expansion, e.g. /dev/cu.OBDII. */
+  | { kind: "spp"; path: string; protocol?: "3" | "4" | "5" }
+  /**
+   * A Bluetooth LE ELM327, reached through the obd-ble helper (macOS only): `name` is the advertised
+   * device name it must match (trimmed, 1..40 characters), `service` its GATT service, upper-case
+   * (4 or 8 hex digits or a 36-character UUID; default FFF0).
+   */
+  | { kind: "ble"; name: string; service: string; protocol?: "3" | "4" | "5" };
+
+/** The obd-ble helper this repo builds (obd-ble/out/obd-ble); OBD_BLE_PATH names another. */
+export const DEFAULT_OBD_BLE_PATH = fileURLToPath(new URL("../../obd-ble/out/obd-ble", import.meta.url));
 
 /** What the pre-flight telegram check does with a job it finds would latch the agent's gate. */
 export type PreflightMode = "enforce" | "warn";
@@ -194,6 +202,8 @@ export interface Config {
   vehicleOrder: VehicleOrderSettings | undefined;
   /** The Bluetooth OBD-II reader (config.local.json only); absent when not set, and then no obd_* tool is registered. */
   obdReader?: ObdReaderSettings;
+  /** The obd-ble helper a `ble` reader is reached through: OBD_BLE_PATH when set (~/ expanded), else DEFAULT_OBD_BLE_PATH. */
+  obdBleHelperPath: string;
 }
 
 type Env = Record<string, string | undefined>;
@@ -532,9 +542,14 @@ export function voltageSourceErrors(sources: VoltageSource[], policy: PolicyGuar
   return out;
 }
 
-const OBD_READER_KEYS = ["kind", "path", "protocol"] as const;
+const OBD_READER_KEYS = ["kind", "path", "name", "service", "protocol"] as const;
 
-function readObdReader(path: string, value: unknown, warnings: string[]): ObdReaderSettings | undefined {
+const OBD_IGNORED = "obdReader is ignored, so there are no obd_* tools.";
+
+/** A GATT service: 4 or 8 hex digits, or a 36-character UUID (upper-cased before the test). */
+const BLE_SERVICE = /^(?:[0-9A-F]{4}|[0-9A-F]{8}|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})$/;
+
+function readObdReader(path: string, value: unknown, warnings: string[], platform: NodeJS.Platform): ObdReaderSettings | undefined {
   if (!isPlainObject(value)) {
     warnings.push(`${path}: obdReader must be an object such as {"kind": "spp", "path": "/dev/cu.OBDII"}; it is ignored.`);
     return undefined;
@@ -544,28 +559,57 @@ function readObdReader(path: string, value: unknown, warnings: string[]): ObdRea
       warnings.push(`${path}: obdReader.${cleanText(key, 40)} is not a known key; it is ignored (known: ${OBD_READER_KEYS.join(", ")}).`);
     }
   }
-  if (value.kind !== "spp") {
-    warnings.push(`${path}: obdReader.kind must be "spp" (a Bluetooth serial ELM327 reader); obdReader is ignored, so there are no obd_* tools.`);
+  if (value.kind !== "spp" && value.kind !== "ble") {
+    warnings.push(`${path}: obdReader.kind must be "spp" (a Bluetooth serial ELM327 reader) or "ble" (a Bluetooth LE one); ${OBD_IGNORED}`);
     return undefined;
+  }
+  // A key of the other kind is a mistake in what the reader is, not a key to pass over.
+  const foreign = (value.kind === "spp" ? ["name", "service"] : ["path"]).find((k) => value[k] !== undefined);
+  if (foreign !== undefined) {
+    warnings.push(`${path}: obdReader.${foreign} is not used with kind "${value.kind}"; ${OBD_IGNORED}`);
+    return undefined;
+  }
+  if (value.kind === "ble") {
+    if (platform !== "darwin") {
+      warnings.push(`${path}: obdReader.kind "ble" works only on macOS (the obd-ble helper is a Mac program); ${OBD_IGNORED}`);
+      return undefined;
+    }
+    const name = typeof value.name === "string" ? value.name.trim() : "";
+    // eslint-disable-next-line no-control-regex
+    if (name.length < 1 || name.length > 40 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+      warnings.push(`${path}: obdReader.name must be the reader's Bluetooth name, 1 to 40 characters with no control characters, e.g. "VEEPEAK"; ${OBD_IGNORED}`);
+      return undefined;
+    }
+    const service = value.service === undefined ? "FFF0" : typeof value.service === "string" ? value.service.trim().toUpperCase() : "";
+    if (!BLE_SERVICE.test(service)) {
+      warnings.push(`${path}: obdReader.service must be the reader's GATT service, 4 or 8 hex digits or a UUID, e.g. "FFF0" (the default); ${OBD_IGNORED}`);
+      return undefined;
+    }
+    const protocol = readObdProtocol(path, value.protocol, warnings);
+    return { kind: "ble", name, service, ...(protocol === undefined ? {} : { protocol }) };
   }
   const device = typeof value.path === "string" ? value.path.trim() : "";
   if (!isAbsoluteOrHome(device) || device === "~") {
-    warnings.push(`${path}: obdReader.path must be the reader's serial device, an absolute path or one starting with ~/, e.g. "/dev/cu.OBDII"; obdReader is ignored, so there are no obd_* tools.`);
+    warnings.push(`${path}: obdReader.path must be the reader's serial device, an absolute path or one starting with ~/, e.g. "/dev/cu.OBDII"; ${OBD_IGNORED}`);
     return undefined;
   }
-  const out: ObdReaderSettings = { kind: "spp", path: device };
-  if (value.protocol !== undefined) {
-    if (value.protocol === "3" || value.protocol === "4" || value.protocol === "5") out.protocol = value.protocol;
-    else warnings.push(`${path}: obdReader.protocol must be "3", "4" or "5"; it is ignored (the reader searches for the protocol itself).`);
-  }
-  return out;
+  const protocol = readObdProtocol(path, value.protocol, warnings);
+  return { kind: "spp", path: device, ...(protocol === undefined ? {} : { protocol }) };
+}
+
+/** obdReader.protocol: "3", "4" or "5"; anything else is dropped with a warning (the reader then searches). */
+function readObdProtocol(path: string, value: unknown, warnings: string[]): "3" | "4" | "5" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "3" || value === "4" || value === "5") return value;
+  warnings.push(`${path}: obdReader.protocol must be "3", "4" or "5"; it is ignored (the reader searches for the protocol itself).`);
+  return undefined;
 }
 
 /**
  * Read config.local.json. A missing file is normal (empty result); anything wrong with it is a
  * warning, never a crash, and only the valid keys are used.
  */
-export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
+export function readLocalConfig(path: string, warnings: string[], platform: NodeJS.Platform = process.platform): LocalConfig {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -653,7 +697,7 @@ export function readLocalConfig(path: string, warnings: string[]): LocalConfig {
       continue;
     }
     if (key === "obdReader") {
-      const r = readObdReader(path, value, warnings);
+      const r = readObdReader(path, value, warnings, platform);
       if (r !== undefined) out.obdReader = r;
       continue;
     }
@@ -757,19 +801,21 @@ export function localConfigFile(env: Record<string, string | undefined>, fallbac
  * settings file (`localConfigPath`, or EDIABAS_LOCAL_CONFIG in its place: localConfigFile; none is
  * read when `localConfigPath` is undefined), else its default. `paths` picks
  * the default folders; it is "macos" unless the caller passes one (production callers pass
- * hostPathStyle()), so a test means the same on every host.
+ * hostPathStyle()), so a test means the same on every host. `platform` decides whether a "ble"
+ * obdReader can be used (macOS only); a test passes it.
  */
 export function loadConfig(
   env: Env = process.env,
   home: string = homedir(),
   localConfigPath?: string,
   paths: PathStyle = "macos",
+  platform: NodeJS.Platform = process.platform,
 ): { config: Config; warnings: string[]; fatal?: string } {
   const warnings: string[] = [];
   const defaults = defaultFolders(paths, env, home);
   const settingsFile = localConfigPath === undefined ? undefined : localConfigFile(env, localConfigPath);
   const settingsPath = settingsFile?.path;
-  const local = settingsPath === undefined ? {} : readLocalConfig(settingsPath, warnings);
+  const local = settingsPath === undefined ? {} : readLocalConfig(settingsPath, warnings, platform);
   // How messages name the settings file: its path when EDIABAS_LOCAL_CONFIG named it (an installed
   // bridge's bridge.json), else config.local.json.
   const settingsName = settingsPath !== undefined && nonEmpty(env.EDIABAS_LOCAL_CONFIG) !== undefined ? settingsPath : "config.local.json";
@@ -836,7 +882,9 @@ export function loadConfig(
   const dataDir = dataDirEnv !== undefined ? expandHome(dataDirEnv, home) : defaults.dataDir;
   const capturesDir = local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
   const vehicleOrderFile = local.vehicleOrder?.file === undefined ? undefined : expandHome(local.vehicleOrder.file, home);
-  const obdReaderPath = local.obdReader === undefined ? undefined : expandHome(local.obdReader.path, home);
+  const obdReaderPath = local.obdReader?.kind === "spp" ? expandHome(local.obdReader.path, home) : undefined;
+  const obdBleEnv = nonEmpty(env.OBD_BLE_PATH);
+  const obdBleHelperPath = obdBleEnv !== undefined ? expandHome(obdBleEnv, home) : DEFAULT_OBD_BLE_PATH;
 
   // A HOME that is empty or relative would put every default folder, and any ~/ path, relative to
   // the working directory: the server does not start until each such path is set absolutely.
@@ -852,6 +900,7 @@ export function loadConfig(
     [local.ediabasdConfig === undefined ? `${fromLocal("ediabasdConfig")} (or XDG_CONFIG_HOME)` : fromLocal("ediabasdConfig"), ediabasdConfig ?? ""],
     [fromLocal("vehicleOrder.file"), vehicleOrderFile],
     [fromLocal("obdReader.path"), obdReaderPath],
+    ["OBD_BLE_PATH", obdBleEnv === undefined ? undefined : obdBleHelperPath],
   ]);
 
   return {
@@ -891,7 +940,14 @@ export function loadConfig(
               ...(vehicleOrderFile === undefined ? {} : { file: vehicleOrderFile }),
               ...(local.vehicleOrder.ecu === undefined ? {} : { ecu: local.vehicleOrder.ecu }),
             },
-      ...(local.obdReader === undefined || obdReaderPath === undefined ? {} : { obdReader: { ...local.obdReader, path: obdReaderPath } }),
+      ...(local.obdReader === undefined
+        ? {}
+        : local.obdReader.kind === "ble"
+          ? { obdReader: local.obdReader }
+          : obdReaderPath === undefined
+            ? {}
+            : { obdReader: { ...local.obdReader, path: obdReaderPath } }),
+      obdBleHelperPath,
     },
     warnings,
   };

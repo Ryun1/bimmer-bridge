@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import type { ObdReaderSettings } from "../config.js";
 import { BridgeError, cleanText, invalidArguments } from "../errors.js";
 import { ObdClient } from "./client.js";
 import {
@@ -35,7 +36,8 @@ import { listSessions, readSession, summarise } from "./summary.js";
 export interface ObdToolDeps {
   /** Config.dataDir: sessions in `<dataDir>/obd-logs`, the socket in `<dataDir>/obd`. */
   dataDir: string;
-  reader: { kind: "spp"; path: string; protocol?: "3" | "4" | "5" | undefined };
+  /** config.obdReader; only an "spp" reader can be used until the recorder knows the obd-ble helper. */
+  reader: ObdReaderSettings;
   /** battery.warnBelowVolts: the port-voltage warning, the logger's low-voltage rule and the summary's voltsLow. */
   warnBelowVolts?: number | undefined;
   /** Config.auditLogPath: obdlogd writes its own lines to the same audit log. */
@@ -78,9 +80,13 @@ export class ObdActions {
   /** The recorder's argument: the server's settings. */
   daemonConfig(): DaemonConfig {
     const d = this.deps;
+    const r = d.reader;
+    if (r.kind === "ble") {
+      throw new BridgeError("config_error", `obdReader.kind "ble" (a Bluetooth LE reader) is not usable yet: nothing was sent. Use an "spp" reader in the settings for now.`);
+    }
     return {
       dataDir: d.dataDir,
-      reader: { kind: "spp", path: d.reader.path, ...(d.reader.protocol === undefined ? {} : { protocol: d.reader.protocol }) },
+      reader: { kind: "spp", path: r.path, ...(r.protocol === undefined ? {} : { protocol: r.protocol }) },
       policyPath: d.policyPath ?? defaultObdPolicyPath(),
       ...(d.warnBelowVolts === undefined ? {} : { warnBelowVolts: d.warnBelowVolts }),
       ...(d.auditLogPath === undefined ? {} : { auditLogPath: d.auditLogPath }),

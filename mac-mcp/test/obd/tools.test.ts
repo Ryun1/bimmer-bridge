@@ -188,6 +188,17 @@ describe("registration", () => {
     const a = new ObdActions(obdDeps({ reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, auditLogPath: "/logs/audit.log" }));
     expect(a.daemonConfig()).toEqual({ dataDir: dir, reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, policyPath: defaultObdPolicyPath(), warnBelowVolts: 12.2, auditLogPath: "/logs/audit.log" });
   });
+
+  it("a ble reader is a config_error until the recorder can use it", () => {
+    const a = new ObdActions(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } }));
+    expect(() => a.daemonConfig()).toThrow(BridgeError);
+    try {
+      a.daemonConfig();
+    } catch (e) {
+      expect((e as BridgeError).code).toBe("config_error");
+      expect((e as BridgeError).message).toMatch(/Bluetooth LE.*not usable yet/);
+    }
+  });
 });
 
 describe("the tools against obdlogd on FakeElm", () => {
