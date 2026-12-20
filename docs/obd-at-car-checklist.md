@@ -235,21 +235,72 @@ the bridge. Take the reader out before the cable goes in.
 
 ## Results
 
-One row per open question in the design's §8. Fill in the "Answer" column at the car.
+One row per open question in the design's §8. Filled in from the first run, on 2026-12-20
+(bridge 0.16.0, build `60651fa`, macOS 26); what that run found beyond the table is
+[below](#the-first-run-2026-12-20). "Not run" means the step is still open.
 
 | Design §8 question | Step | Answer |
 |---|---|---|
-| Does the Veepeak pair as SPP and give `/dev/cu.*` on macOS 26? (name, address prefix, what opening it did) | A3–A5 | |
-| Does the bridge open it (`obd_health` with the ignition off: `[obd_bus_init_failed]`)? | A6 | |
-| Does it reconnect after a power cycle by itself, or only after a manual connect? | A7 | |
-| When does the phone take the reader (Bluetooth on, OBD Fusion closed / open)? | A8 | |
-| `ATI`, `AT@1` answers (`STI` not asked: not an STN chip) | A5, 1 | |
-| Protocol (`ATDPN`: A5/A4/A3), and whether a fixed `ATSP5`/`ATSP3` was needed | 2 | |
-| Supported PIDs (`0100`/`0120`/`0140`/`0160` raw lines); how many modules answer (`ATH1`) | 2 | |
-| Real ms per request; response count digit (`010C1`) on/off; `ATAT2` | 3 | |
-| Does service 09 give the VIN? (17 characters, matches: yes/no; never the VIN itself) | 2 | |
-| Reader standby behaviour (LED at 0/5/15/30 min; drain if measured) | 4 | |
-| Stage-2 check: `obd_health` through the bridge | 5 | |
+| Does the Veepeak pair as SPP and give `/dev/cu.*` on macOS 26? (name, address prefix, what opening it did) | A3–A5 | **Yes, with one working open per pairing.** It shows as `VEEPEAK` (macOS lists it as a headset) and gives `/dev/cu.VEEPEAK`; address `8C:DE:52:…`; LED solid blue. Opening the port returns at once (0 ms) whether or not a link comes up behind it. The reader answered only on the first open after a pairing in which macOS asked for the PIN, 5 to 7 s after an open made at once, and for as long as that open was held |
+| Does the bridge open it (`obd_health` with the ignition off: `[obd_bus_init_failed]`)? | A6 | **Not as written.** Four `obd_health` calls with the key out gave `[obd_timeout]` naming `ATZ`: each was made on a pairing that was not complete or whose first open had been used. On a fresh pairing the bridge opens the reader (step 5). `[obd_bus_init_failed]` was never seen: with the key out, 15 minutes after a cable session, both modules still answered `0100` |
+| Does it reconnect after a power cycle by itself, or only after a manual connect? | A7 | Not run. After a close, no later open worked without pairing again, and a manual Connect in System Settings did not bring the link back, so a reconnect by itself is not expected |
+| When does the phone take the reader (Bluetooth on, OBD Fusion closed / open)? | A8 | Not run. The phone's Bluetooth was off for the whole run |
+| `ATI`, `AT@1` answers (`STI` not asked: not an STN chip) | A5, 1 | `ATZ` and `ATI`: `ELM327 v2.2`. `AT@1`: `OBDII to RS232 Interpreter`. The reader echoes each line until `ATE0`. `ATRV` prints as `12.3V` |
+| Protocol (`ATDPN`: A5/A4/A3), and whether a fixed `ATSP5`/`ATSP3` was needed | 2 | `ATDP`: `AUTO, ISO 14230-4 (KWP FAST)`; `ATDPN`: `A5`. Found by `ATSP0`; `0100` answered after 5.0 s. No fixed protocol was needed |
+| Supported PIDs (`0100`/`0120`/`0140`/`0160` raw lines); how many modules answer (`ATH1`) | 2 | **Two modules**, `18` first, then `12` (key out). `0100`: `86 F1 18 41 00 80 18 00 11 79` and `86 F1 12 41 00 98 02 20 11 95`. `0120`: `86 F1 18 41 20 00 00 00 01 F1` and `86 F1 12 41 20 80 00 00 00 6A`. `0140`: `86 F1 18 41 40 40 00 00 00 50` and `83 F1 12 7F 01 12 18`. `0160`: `83 F1 18 7F 01 12 1E` and `83 F1 12 7F 01 12 18` |
+| Real ms per request; response count digit (`010C1`) on/off; `ATAT2` | 3 | Engine idling. `010C` ×20: 236 to 300 ms, average 258, both modules answering. `010C1` ×20: 146 to 196 ms, average 165, **but only module `18`'s answer comes back**. Round robin of the eight PIDs, five rounds: 236 to 307 ms each, about 2 s a round. `ATAT2`, then `010C1` ×20: average 167 ms, no gain over `ATAT1`. The firmware takes the response count (no `?`) |
+| Does service 09 give the VIN? (17 characters, matches: yes/no; never the VIN itself) | 2 | **Yes, through the bridge** (step 5): 17 characters, and its model-type characters agree with the vehicle order read from `CAS` the same evening. The whole VIN against the car's: for the owner to confirm. The step-2 `0902` by script (key out) got a reply in which no `49 02` line was found; that reply was not kept |
+| Reader standby behaviour (LED at 0/5/15/30 min; drain if measured) | 4 | Not run |
+| Stage-2 check: `obd_health` through the bridge | 5 | **Works on a fresh pairing**, engine idling: `/dev/cu.VEEPEAK`, `ELM327 v2.2`, `ISO 14230-4 (KWP2000) (ATDPN A5)`, 15.3 V, modules answering `0100`: 18, 12, ten supported PIDs, the VIN line, `OBD log: none running.` and the unplug line. `obd_read` (nine PIDs) and `obd_read_dtcs` answered in the same recorder session. `obd_log_start` then failed with `[obd_timeout]` naming `ATZ` |
 
-Also note: `ATRV` against the battery voltage if known, the `0101` MIL and code count, the raw
-`03`/`07` lines, and anything the reader printed that this page did not expect.
+Also noted:
+
+- `ATRV`: 12.2 to 12.4 V with the key out; 14.1 rising to 15.3 V with the engine idling from
+  cold. At 15.3 V the engine module's own voltage (PID 42) read 14.4 V a few seconds later, so
+  `ATRV` may read high on this reader (one pair of readings).
+- `0101`: `86 F1 18 41 01 00 04 00 00 D5` and `86 F1 12 41 01 00 07 61 00 33`: MIL off and a
+  count of 0 from both, although module `12` has a stored code.
+- `03`: `87 F1 18 43 00 00 00 00 00 00 D3` and `87 F1 12 43 01 28 00 00 00 00 F6` (P0128).
+  `07`: `87 F1 18 47 00 00 00 00 00 00 D7` and `87 F1 12 47 01 28 00 00 00 00 FA` (P0128
+  pending too). No freeze frame.
+- `0900`: `87 F1 18 49 00 01 3C 00 00 00 16` and `87 F1 12 49 00 01 FF 00 00 00 D3`.
+
+### The first run, 2026-12-20
+
+At the car with the owner, driven from Claude Code: the bridge's `obd_*` tools, and for the lines
+the owner would have typed in `screen`, three small scripts that write only this page's lines
+(each also on the allow-list in `policy/obd.json`) and stop before writing anything else. The
+scripts and the raw output are the owner's files, not in this repo. Steps 1 and 2 ran with the key
+out, because the car still answered; step 3 and step 5 with the engine idling.
+
+What the run found, for stage 2:
+
+1. **One working open per pairing.** After Forget and Connect with the PIN, the first open of
+   `/dev/cu.VEEPEAK` carries data for as long as it is held (43 of 43 `ATRV` answered over 91 s;
+   macOS showed the reader as connected). Every later open got no byte: at once after the close,
+   8 s later, after a manual Connect, and with the port held open while Connect was clicked,
+   although macOS still showed "Connected" just after the close. An earlier pairing in which no
+   PIN was noticed never carried data at all. The cause on the Mac's side was not found (the
+   system log could not be read from that session).
+2. **A log cannot start.** `obd_log_start` closes the recorder's own session and opens the port
+   again, which is a second open: `[obd_timeout]` naming `ATZ`. One-shot reads work, because the
+   recorder keeps its session open between calls made less than a minute apart.
+3. **The first reply is slow.** With the port opened the moment the device appeared, the reader
+   first answered 5 to 7 s later, longer than the 3000 ms the bridge gives `ATZ`. Opened about
+   10 s after the pairing, the bridge's `ATZ` was answered in time.
+4. **No response count on this car.** Module `18` (the gearbox) answers first and answers
+   `7F 01 12` to every PID of the round robin but `0C` and `0D`. With a count of 1 the reader
+   stops after that first answer, so an engine-only PID would come back as the gearbox's refusal.
+5. **The supported list leaves out PIDs the engine answers.** Module `12` answered `06`, `07`,
+   `0C`, `0D` and `11` with the engine running, none of which its `0100` mask (`98 02 20 11`,
+   read with the key out) names. `obd_health`'s list has `0C` and `0D` through module `18`'s mask,
+   and not the fuel trims or the throttle, which `obd_read` did read when asked by number.
+6. **The car can answer with the key out.** Both modules answered `0100` with the key out of
+   the car, 15 minutes after a cable session, so "no car" is not the only answer to expect then.
+
+Until stage 2 deals with point 1, each connection needs the pairing made again: in System
+Settings > Bluetooth, Forget `VEEPEAK`, wait for it under Nearby Devices, Connect with PIN `1234`,
+then make the one open (ask for `obd_health`, or start the script) within a few seconds, and keep
+the calls less than a minute apart.
+
+Still to run: A7 (power cycle), A8 (the phone) and step 4 (standby).
