@@ -55,14 +55,28 @@ Anti-goals (a failure even if it works):
 Known from the desk, 2026-12-20 (macOS 26.6.2, Swift 6.4.4, a throwaway Swift program that asks
 for Bluetooth and scans for 6 s, connecting to nothing):
 
-| Started from | Result |
-|---|---|
-| Claude Code (shell under a background launchd session) | allowed, no prompt, scan ran |
-| iTerm (declares Bluetooth use) | allowed, no prompt (iTerm already had the permission), scan ran |
-| Terminal.app (does not declare Bluetooth use) | macOS prompted once, then allowed, scan ran |
-| Claude Desktop | not tested. Its Info.plist declares Bluetooth use, so one prompt naming Claude is expected |
+| Started from | Permission before the run | Result |
+|---|---|---|
+| Claude Code (shell under a background launchd session) | not yet asked | allowed, scan ran; no prompt was reported |
+| iTerm (declares Bluetooth use) | already allowed (iTerm had it from before) | scan ran, no prompt |
+| Terminal.app (does not declare Bluetooth use) | not yet asked | macOS prompted once, then allowed, scan ran |
+| Claude Desktop | | not tested. Its Info.plist declares Bluetooth use, so one prompt naming Claude is expected |
 
-So a plain command-line helper is enough; it does not need to be packaged as an app.
+The permission follows the app that started the chain, not the helper's binary:
+
+- the same binary, already allowed when run from iTerm, was "not yet asked" when run from
+  Terminal.app straight after;
+- a rebuilt binary (different hash, different folder) run from Claude Code was already allowed
+  before it asked, with no prompt;
+- the same rebuilt binary started the way the recorder will start the helper (a Node process
+  started detached with its input and output closed, which then starts the binary) was also
+  already allowed, and scanned.
+
+So a rebuild, a `brew upgrade` or a move does not ask again, and a plain command-line helper is
+enough; it does not need to be packaged as an app or signed with a fixed identity. What stays
+untested is the first prompt when the chain starts from Claude Desktop (§8): if that prompt cannot
+be shown from a detached process, the fix is to grant it once by running
+`bimmer-bridge-obdlog` from Desktop's own chain or to fall back to the app bundle.
 
 Known from the vendor and from code written for this reader family, not yet seen on this unit:
 service `FFF0`, notify characteristic `FFF1`, write characteristic `FFF2`.
@@ -151,6 +165,12 @@ far shorter).
 - **Recorder (`obdlogd`)**: picks the opener by `kind`. The session header's `transport` is
   `"bt-le"`. Where output names the reader's path, LE shows the name. Nothing else changes: one
   recorder per user (its lock file), one session on the reader at a time, `ATPC` on close.
+- **A log that loses the reader**: the logger is not changed (writer's call). It retries the open
+  with its backoff until its engine-off rule ends the log, whatever the helper's exit code was. A
+  cause that cannot heal (not allowed, wrong kind of reader) can only show at the first open, which
+  fails `obd_log_start` with the message; once a log is running, the realistic causes are the
+  reader losing power or going out of range, which retrying is right for. The gap line's reason
+  gains the last open error's text, so a log that ended this way says why.
 - **Timeouts**: the open timeout for LE is the scan-plus-connect budget, not SPP's 5000 ms. The
   `ATZ` and first-request timeouts stay as they are unless the car check (§3, point 3) shows they
   are too short for LE; that number is set from the measurement.
