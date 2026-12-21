@@ -303,6 +303,21 @@ describe("coldStart", () => {
     expect(coldStart(readSession(coldSession("trims-only", [[100, "06", 1.5]])).lines)).toBeNull();
   });
 
+  it("a last minute holding under 50 s of log: its mean prints, its rise is –", () => {
+    // +2.00 °C a minute, one sample a second; the log stops 20 s into minute 2.
+    const samples: [number, string, number][] = [];
+    for (let m = 0; m <= 140_000; m += 1000) samples.push([m, "05", 10 + (2 * m) / 60_000]);
+    const path = coldSession("partial", samples);
+    const c = coldStart(readSession(path).lines);
+    expect(c?.coolant.map((r) => r.minute)).toEqual([0, 1, 2]);
+    expect(Math.abs((c?.coolant[1]?.risePerMin ?? 0) - 2)).toBeLessThan(0.01);
+    expect(c?.coolant[2]?.risePerMin).toBeNull();
+    expect(Math.abs((c?.coolant[2]?.mean ?? 0) - (10 + (2 * 130_000) / 60_000))).toBeLessThan(0.01);
+    const lines = summarise(readSession(path)).split("\n");
+    const h = lines.indexOf("minute  mean  calculated rise per min");
+    expect(lines.slice(h + 1, h + 4)).toEqual(["+00:00  11.0                        –", "+01:00  13.0                    +2.00", "+02:00  14.3                        –"]);
+  });
+
   it("the time to 80 °C is the first coolant sample at or above 80 °C", () => {
     const c = coldStart(readSession(coldSession("warm", [[1000, "05", 70], [61_000, "05", 79], [65_500, "05", 80], [121_000, "05", 84]])).lines);
     expect(c?.to80).toEqual({ sec: 65.5 });

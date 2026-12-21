@@ -143,7 +143,8 @@ tables of readings and no verdict: idle speed per 10 s for the 2 minutes from th
 above 400 rpm (mean, min, max, count); coolant per minute with its calculated rise in °C a minute, then the
 time it reached 80 °C or its last value and when; and the mean fuel trims per minute for both
 banks (`–` where a bank has no sample). A last minute or 10 s step (after the first) with under 10 s of log
-is left out. The tables cover the whole log (at most its first 30
+is left out; a last minute with under 50 s of log prints its coolant mean, with `–` for its
+rise (a mean of the start of a minute reads low while coolant is rising). The tables cover the whole log (at most its first 30
 minutes), whatever `from` and `to` say. Every `obd_log_stop` answer, also one that found no log
 running, ends with
 `Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.`

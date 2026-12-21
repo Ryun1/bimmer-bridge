@@ -478,7 +478,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
 export interface ColdStart {
   /** RPM per 10 s for 2 minutes from the first sample above 400 rpm; `fromSec` from the log's start. Buckets with no sample, or under 10 s of log, are left out. */
   idle: { fromSec: number; mean: number; min: number; max: number; n: number }[];
-  /** Coolant mean per minute of the log's first 30 (minutes with no sample, or under 10 s of log, left out); the calculated rise from the minute before, null when that minute has no sample. */
+  /** Coolant mean per minute of the log's first 30 (minutes with no sample, or under 10 s of log, left out); the calculated rise from the minute before, null when that minute has no sample or this one holds under 50 s of log. */
   coolant: { minute: number; mean: number; risePerMin: number | null }[];
   /** The first coolant sample at or above 80 °C, else the last coolant sample; null with no coolant sample. */
   to80: { sec: number } | { lastC: number; atSec: number } | null;
@@ -494,6 +494,9 @@ const COLD_MINUTES_SHOWN = 30;
 
 /** A minute or an idle bucket after the first that holds less than this much of the log (its last few seconds) is not shown. */
 const MIN_SPAN_MS = 10_000;
+
+/** A minute that holds less than this much of the log (the last one) prints its coolant mean but no calculated rise. */
+const RISE_SPAN_MS = 50_000;
 
 /** Mean per minute of the samples, keyed by minute; minutes past COLD_MINUTES_SHOWN, and a last minute after the first with under MIN_SPAN_MS of log before `endM`, are dropped. */
 function perMinute(list: SampleLine[], endM: number): Map<number, number> {
@@ -535,7 +538,9 @@ export function coldStart(lines: SessionLine[]): ColdStart | null {
     .map((minute) => {
       const mean = cm.get(minute) ?? 0;
       const prev = cm.get(minute - 1);
-      return { minute, mean, risePerMin: prev === undefined ? null : mean - prev };
+      // A minute with under RISE_SPAN_MS of log (the last one) has a mean of its start only: its rise would read low.
+      const short = endM - minute * 60_000 < RISE_SPAN_MS;
+      return { minute, mean, risePerMin: prev === undefined || short ? null : mean - prev };
     });
 
   const warm = coolant.find((x) => x.v >= WARM_C);

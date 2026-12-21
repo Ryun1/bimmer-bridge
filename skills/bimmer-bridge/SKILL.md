@@ -375,9 +375,11 @@ errors: `docs/tools.md` in the repo, "OBD (Bluetooth reader)".
 - **Filing:** the bridge's job ends at the summary. If the owner's E61 project skill
   (`e61-project-logging`) is installed, file the drive summary with it, with the date, label and
   what you made of it; compare with earlier drives there.
-- **Cold start:** `obd_log_start` with `preset: "coldstart"` before the first start of the
-  day, then the engine started and idling; it stops after 10 minutes. Its summary has a
-  `Cold start (readings only):` section of numbers: say what they show, not a cause.
+- **Cold start:** the reader is plugged in that morning, before the first start of the day (not
+  the evening before), then `obd_log_start` with `preset: "coldstart"`, then the engine started
+  and idling; it stops after 10 minutes. After `obd_log_stop`, the reader is unplugged: nothing
+  stays plugged in overnight. Its summary has a `Cold start (readings only):` section of
+  numbers: say what they show, not a cause.
 - **Battery:** `obd_health` ends with a reminder to unplug the reader when the car is parked (no
   power switch, up to 15 mA). Pass it on when the drive is over.
 - Read-only, as on the cable: there is no tool to clear codes, and `[obd_line_refused]` is never
