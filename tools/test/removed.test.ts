@@ -93,7 +93,7 @@ export const REMOVED_PATHS: string[] = [
  * CHANGELOG.md holds the release notes that were in the README (scanned as they were there) and,
  * from RECORD_SECTIONS on, the older notes that were in the history folder (not scanned).
  */
-const DOCS = ["docs/", "README.md", "CHANGELOG.md", "skills/bimmer-bridge/"];
+const DOCS = ["docs/", "README.md", "CLAUDE.md", "CHANGELOG.md", "skills/bimmer-bridge/"];
 /**
  * A part of one file where a word may stay: from the first line that starts with `from` up to (not
  * including) the next line that starts with one of `to`, or the end of the file.

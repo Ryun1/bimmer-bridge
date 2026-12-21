@@ -131,6 +131,26 @@ Every release's notes, newest first, are in [CHANGELOG.md](CHANGELOG.md).
 Personal settings stay out of the repo: they go in the git-ignored `config.local.json` (a
 checkout) or `bridge.json` (an installed bridge), and the engine's own `config.json`.
 
+## Repo layout
+
+| Folder | What | In a release |
+|---|---|---|
+| `server/` | the MCP server ([README](server/README.md)) | ships |
+| `ediabasd/` | the Zig engine ([README](ediabasd/README.md)) | ships |
+| `kline/` | the cable layer `libkline` and its frame gate ([README](kline/README.md)) | ships |
+| `gate/` | the telegram rule's generator, from which `kline/` builds its gate ([README](gate/README.md)) | built from, not installed |
+| `policy/` | the four rule files; `cases/`: the shared case files and golden files ([README](policy/README.md)) | the rule files ship; `cases/` is for tests |
+| `skills/` | the skills and their evals ([README](skills/README.md)) | ships, one `.skill` file per skill |
+| `Formula/` | the Homebrew formula | how a release is installed |
+| `scripts/` | build, install, release and check scripts ([README](scripts/README.md)) | used to build and stage a release |
+| `tools/` | desk tools, every vitest test outside a package (`tools/test/`), trip sessions ([README](tools/README.md)) | development only |
+| `reference/` | the .NET reference engine and the parity harness ([README](reference/README.md)) | reference only |
+| `watch/` | the optional watch side: watch server, agent, VM scripts, deploy server ([README](watch/README.md)) | optional, not in a release |
+| `docs/` | the docs above; `docs/history/`: the records | docs |
+| `third_party/` | upstream EdiabasLib (git submodule), for the reference and the tests | not in a release |
+
+For working in the repo (where a new file goes, the suites, the rules): [CLAUDE.md](CLAUDE.md).
+
 ## License
 
 [GPL-3.0](LICENSE) (GPL-3.0-only). It covers this repo's code and docs only, not BMW's software

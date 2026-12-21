@@ -5,6 +5,51 @@ that release, and the paths, commands and folder names in it are the ones the re
 link targets are updated, so links still resolve). For the current layout and state, see the
 [README](README.md).
 
+## Unreleased
+
+The repo's folders are grouped by role; nothing the bridge does changed: the engine, the MCP
+server, the job policy (version 8), the telegram rule (version 2), the tools and their answers are
+the same. The version stays 0.16.0. The map is in the README ("Repo layout") and in
+[CLAUDE.md](CLAUDE.md); every old name and where it is now is in
+[docs/history/README.md](docs/history/README.md#old-names). The main moves: `mac-mcp/` is
+`server/`; `vm-watch/`, `vm-agent/` and `vm-setup/` are `watch/server/`, `watch/agent/` and
+`watch/vm-scripts/`, and `dev/serve.py` is `watch/deploy/serve.py`; `engine/` and the parity
+harness are under `reference/`; `dev/` is split into `scripts/` (with `release.sh`, which was at
+the root) and `tools/`; the shared case files are in `policy/cases/`; the plans, specs, results,
+spikes and research are under `docs/history/`. The npm scripts `typecheck:dev` and `test:dev` are
+`typecheck:tools` and `test:tools`.
+
+**If you run the MCP server from a checkout**, after pulling:
+
+1. Run `scripts/update-mac.sh` (was `dev/update-mac.sh`). It builds the engines and the server and
+   prints how Claude Desktop starts the checkout's server, `node <repo>/server/dist/index.js`; it
+   registers nothing itself. `engine-pin.json` stays at the repo root.
+2. Change the registered path from `<repo>/mac-mcp/dist/index.js` to `<repo>/server/dist/index.js`:
+   in Claude Code (`claude mcp remove --scope user bimmer-bridge`, then the `claude mcp add` line in
+   [docs/development.md](docs/development.md#the-native-backend)) and in the desktop app's
+   `claude_desktop_config.json`. Then restart Claude.
+3. Delete the leftover git-ignored `mac-mcp/` folder: its old `dist/` would otherwise still start
+   for a config that names it. `scripts/update-mac.sh` ends with a note while it is there. Other
+   git-ignored build output left under an old folder name (`vm-watch/`, `vm-agent/`, `engine/`,
+   `dev/`) can be deleted the same way.
+4. If `ediabasdPath` in `config.local.json` names `dev/reference-engine.sh`, make it
+   `reference/reference-engine.sh`. Server messages and the docs now say `scripts/update-mac.sh`
+   and `reference/reference-engine.sh`.
+5. Reinstall the skills (`skills/install.sh`) and upload the new `.skill` files to claude.ai: their
+   text names the new paths.
+
+**An installed bridge** (tarball or Homebrew): the inner folder of the installed layout is
+`libexec/bimmer-bridge/server/` (was `libexec/bimmer-bridge/mac-mcp/`); the launchers in `bin/` and
+everything else are the same. The Homebrew formula builds both the v0.16.0 source archive and the
+new layout.
+
+**The watch side** (optional): build the watch server in its new folder,
+`(cd watch/server && npm ci && npm run build)`, and register `<repo>/watch/server/dist/index.js` in
+place of the old `vm-watch/` path ([watch/server/README.md](watch/server/README.md#install)). The
+deploy server is `python3 watch/deploy/serve.py` (was `python3 dev/serve.py`). The text of the
+scripts it serves to the VM changed, so a line printed by a deploy server started before the
+change refuses them: stop it and start it again.
+
 ## What changed in 0.16.0
 
 The first release with one backend (reading through EDIABAS in the Windows VM is gone), and the
