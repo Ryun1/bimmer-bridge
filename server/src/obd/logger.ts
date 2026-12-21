@@ -29,6 +29,17 @@ export interface LoggerClock {
   mono(): number;
 }
 
+/**
+ * Watches what the logger writes (the live dashboard). It is told after the fact and cannot change
+ * the log: a throw from it is swallowed, so a logger with an observer behaves as one without.
+ */
+export interface LoggerObserver {
+  /** Every line the logger appends to the session file, after it is written. */
+  line(l: SessionLine): void;
+  /** The link to the reader: false when it is lost (a reconnect begins), true when a new session is open. */
+  link(up: boolean, reason?: string): void;
+}
+
 export interface LoggerDeps {
   /** Opens the reader and runs `init()`; called at the start and for every reconnect. */
   session: () => Promise<ElmSession>;
@@ -37,6 +48,8 @@ export interface LoggerDeps {
   sleep(ms: number): Promise<void>;
   /** The reader's line policy (policy/obd.json) the requests are built against. */
   policy: ObdPolicy;
+  /** Told of each line written and each link change; see `LoggerObserver`. */
+  observer?: LoggerObserver | undefined;
 }
 
 export interface LoggerOptions {
@@ -362,6 +375,7 @@ export class Logger {
     const from = clock.now();
     const m0 = clock.mono();
     this.quietSince ??= m0;
+    this.observe((o) => o.link(false, reason));
     try {
       this.session?.close();
     } catch {
@@ -406,6 +420,7 @@ export class Logger {
       }
       if ("session" in got) {
         this.session = got.session;
+        this.observe((o) => o.link(true));
         break;
       }
       // Try again after the next wait; the gap line says why the last open failed.
@@ -454,6 +469,18 @@ export class Logger {
 
   private append(l: SessionLine): void {
     this.deps.writer.append(l);
+    this.observe((o) => o.line(l));
+  }
+
+  /** Calls the observer, if any; whatever it throws is dropped, so it can never change the log. */
+  private observe(fn: (o: LoggerObserver) => void): void {
+    const o = this.deps.observer;
+    if (o === undefined) return;
+    try {
+      fn(o);
+    } catch {
+      // The observer's failure is its own (the dashboard logs its own errors).
+    }
   }
 
   private finish(reason: string): void {
