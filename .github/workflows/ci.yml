@@ -148,7 +148,7 @@ jobs:
           - name: Parity harness
             key: parity
             # Then the golden rewrite check: the five writers write every golden file again, and
-            # dev/check-golden-rewrite.sh holds every file under dev/golden and policy to the
+            # dev/check-golden-rewrite.sh holds every file under policy/cases/golden and policy to the
             # commit: a .gz by its unpacked text (another machine's zlib packs the same text into
             # other bytes), every other file byte for byte, and no new file. health-folders.json
             # and mac-latch.json are written by hand.
@@ -162,7 +162,7 @@ jobs:
               BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/EdiabasLib.Native.Tests
               BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/Core.Tests
               BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/ediabasd-net.Tests
-              git status --short --untracked-files=all -- dev/golden policy
+              git status --short --untracked-files=all -- policy/cases/golden policy
               dev/check-golden-rewrite.sh
     steps:
       - uses: actions/checkout@v5

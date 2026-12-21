@@ -402,7 +402,7 @@ fn assemble(a: std.mem.Allocator) best_asm.Asm {
     return .init(a);
 }
 
-/// dev/golden/opcodes.json, read strictly (a string where a string is meant).
+/// policy/cases/golden/opcodes.json, read strictly (a string where a string is meant).
 const Text = struct {
     s: []const u8,
     pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Text {
@@ -411,7 +411,7 @@ const Text = struct {
     }
 };
 
-test "the opcode table is upstream's: 184 entries, each code, mnemonic and implemented flag as dev/golden/opcodes.json" {
+test "the opcode table is upstream's: 184 entries, each code, mnemonic and implemented flag as policy/cases/golden/opcodes.json" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const Entry = struct { code: Text, mnemonic: Text, implemented: bool };

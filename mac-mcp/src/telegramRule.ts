@@ -4,7 +4,7 @@ import { DEFAULT_TELEGRAMS_PATH, findDuplicateKey, findNonIntegerLiteral } from 
 /**
  * TypeScript port of the agent's telegram rule (reference/engine/Core/TelegramRule.cs),
  * evaluated as docs/api.md "Telegram rule" says, steps 1 to 7. Same step order, same reasons,
- * same strict file validation; policy/telegram-cases.json checks both. A file that fails to
+ * same strict file validation; policy/cases/telegram-cases.json checks both. A file that fails to
  * load or validate refuses every telegram (reason `rule_unavailable`).
  */
 

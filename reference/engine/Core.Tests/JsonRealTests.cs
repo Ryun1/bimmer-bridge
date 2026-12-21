@@ -5,7 +5,7 @@ using EdiabasAgent.Core;
 namespace EdiabasAgent.Tests;
 
 /// <summary>
-/// The jsonReal cases of dev/golden/numeric-cases.json were made with System.Text.Json's default
+/// The jsonReal cases of policy/cases/golden/numeric-cases.json were made with System.Text.Json's default
 /// options. The service writes a real result through ApiJson.Options: the same text must come out,
 /// or the Zig job service, which writes the cases' text, would differ from the agent.
 /// </summary>

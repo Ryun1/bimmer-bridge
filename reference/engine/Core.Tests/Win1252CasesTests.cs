@@ -4,7 +4,7 @@ using EdiabasAgent.Core;
 namespace EdiabasAgent.Tests;
 
 /// <summary>
-/// policy/win1252-cases.json is what .NET says about each Windows-1252 byte: the character it
+/// policy/cases/win1252-cases.json is what .NET says about each Windows-1252 byte: the character it
 /// decodes to, its invariant upper and lower case, and three character classes. The Zig engine's
 /// table is checked against the same file, so its casing and white space match the agent's.
 /// With BIMMER_WRITE_FIXTURES=1 the test writes the file instead of comparing it.
@@ -14,7 +14,7 @@ public class Win1252CasesTests
     [Fact]
     public void Fixture_is_what_dotnet_gives()
     {
-        var path = Path.Combine(JobPolicyTests.PolicyDir(), "win1252-cases.json");
+        var path = Path.Combine(JobPolicyTests.PolicyDir(), "cases", "win1252-cases.json");
         var text = Build();
 
         if (Environment.GetEnvironmentVariable("BIMMER_WRITE_FIXTURES") == "1")

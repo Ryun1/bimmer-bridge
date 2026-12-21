@@ -4,7 +4,7 @@ using Coverage;
 
 namespace Coverage.Tests;
 
-/// dev/golden/trace-*.txt.gz: the .NET engine's level-3 trace of corpus a, the tail jobs and the
+/// policy/cases/golden/trace-*.txt.gz: the .NET engine's level-3 trace of corpus a, the tail jobs and the
 /// fixture SGBDs, on each interface, as steps files (TraceSteps), the reference the Zig
 /// interpreter's follower is held to step by step.
 public sealed class TraceGoldenTests : IDisposable

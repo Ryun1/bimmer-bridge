@@ -1,6 +1,6 @@
 //! The hand-assembled test SGBDs, for the ops upstream's own test SGBDs never run. The .NET
 //! engine runs them as the reference (reference/harness/coverage/fixture-jobs.json; golden files
-//! dev/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz on the offline interface,
+//! policy/cases/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz on the offline interface,
 //! fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz on the
 //! capture interface); the Zig engine is judged against what it gives.
 //!
@@ -14,7 +14,7 @@
 //!
 //! fix_core.prg is for the Zig interpreter core (plan 2): its jobs run the ported opcodes upstream's
 //! own test jobs never reach, and the quirks named in the plan, so the .NET engine's trace of them
-//! (dev/golden/trace-fixtures.txt.gz) is what the Zig follower is held to. Each CORE_* job keeps to
+//! (policy/cases/golden/trace-fixtures.txt.gz) is what the Zig follower is held to. Each CORE_* job keeps to
 //! the Core group, the result-storing opcodes and the group it is about, in that order, and sets
 //! every register (and the float precision and token separator, which also survive from job to
 //! job) before it reads it.
@@ -117,7 +117,7 @@ fn fileMissing(arena: std.mem.Allocator) []const u8 {
     return end(&a);
 }
 
-/// The golden answer (`HANDLE` 0, ok, in dev/golden/fixtures-offline.jsonl) assumes
+/// The golden answer (`HANDLE` 0, ok, in policy/cases/golden/fixtures-offline.jsonl) assumes
 /// /etc/hosts exists on the machine that runs it, as it does on macOS and Linux.
 fn fileOutside(arena: std.mem.Allocator) []const u8 {
     var a: Asm = .init(arena);
@@ -1111,7 +1111,7 @@ pub fn fixClock(arena: std.mem.Allocator) []u8 {
 }
 
 // fix_gate.prg and fix_gate_dcan.prg (plan 4, task 10): what the gate screen judges, without a
-// BMW file. Neither is in fixture-jobs.json: only `gate-screen` runs them (dev/golden/gate-rows.jsonl).
+// BMW file. Neither is in fixture-jobs.json: only `gate-screen` runs them (policy/cases/golden/gate-rows.jsonl).
 
 /// A parameter block as xsetpar reads longs: each value little-endian in 4 bytes (byte 1 of the
 /// block, the concept's high byte 0x01, is what makes OpXsetpar read longs).
@@ -1130,7 +1130,7 @@ fn longBytes(comptime values: []const u32) []const u8 {
     return &bytes;
 }
 
-/// BMW-FAST as the link cases set it (dev/golden/link-cases.json): concept 0x010F, 115200 baud,
+/// BMW-FAST as the link cases set it (policy/cases/golden/link-cases.json): concept 0x010F, 115200 baud,
 /// 1200 ms, 20 ms, 10 ms, 2 retries on 7F xx 78, 5000 ms.
 const gate_fast_block = [_]u32{ 0x010F, 115200, 1200, 20, 10, 2, 5000 };
 /// D-CAN: 30 values, upstream's least (Obd:827), its timeouts where Obd:837 to :840 read them.
@@ -1239,7 +1239,7 @@ pub fn fixGateDcan(arena: std.mem.Allocator) []u8 {
 
 // fix_ds2.prg, fix_ds2i.prg, fix_ds2x.prg and fix_ds2w.prg (the DS2 plan, task 1): synthetic DS2 SGBDs for the
 // DS2 census (reference/harness/census/Ds2Census.cs) and the DS2 tasks after it. The address and commands follow
-// the DS2 example in policy/telegram-cases.json (12 05 0B 03 1F). Each telegram is as the SGBD
+// the DS2 example in policy/cases/telegram-cases.json (12 05 0B 03 1F). Each telegram is as the SGBD
 // hands it to the interface: the interface adds the XOR (in brackets) unless the parameter block's
 // tenth value says the SGBD supplies it, as fix_ds2i's does. All four are built listable(), so
 // BESTDIS lists them (ruling P10-F1). The plan's "The fixtures' telegrams" is their contract.
@@ -1877,7 +1877,7 @@ test "followJobs, the tail and the fixtures, on offline and on capture: no misma
 test "the fixtures on offline and on capture: every run to its end, the steps task 2 pinned, no mismatch" {
     // trace-fixtures.txt.gz: fix_core 1,289 `>` lines, fix_files 46, fix_host 245, fix_iface 250,
     // 1,830 in all; trace-fixtures-capture.txt.gz the same but fix_iface 263, 1,843 (task 2's
-    // counts, dev/golden/README.md). Every one is compared but FILE_OUTSIDE's last three
+    // counts, policy/cases/golden/README.md). Every one is compared but FILE_OUTSIDE's last three
     // (decision C: this engine's FILE_OUTSIDE ends at its fopen; see
     // trace_follow.withFileOutside, which every follow applies).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -2172,11 +2172,11 @@ test "a file shorter than its header, and one whose job table runs past the end,
 }
 
 // ---------------------------------------------------------------------------------------------
-// The job service's fixtures (plan 5, task 4): what dev/golden/job-cases.json runs the .NET
+// The job service's fixtures (plan 5, task 4): what policy/cases/golden/job-cases.json runs the .NET
 // front on. Every job meant to pass the description screen says "Status lesen"; every name is
 // one the built-in policy allows (^STATUS_[A-Z0-9_]+$ or an exact name). A job that reaches
 // the cable connects, sets BMW-FAST with link-cases.json's parameters (the gate fixtures'
-// gate_fast_block) and sends one of two telegrams of policy/telegram-cases.json, the gate
+// gate_fast_block) and sends one of two telegrams of policy/cases/telegram-cases.json, the gate
 // fixtures' two: ReadECUIdentification (gate_ident, 82 12 F1 1A 80, allowed) or
 // ClearDiagnosticInformation (gate_write, 83 12 F1 14 FF FF, refused by the gate before the
 // line).
@@ -2984,7 +2984,7 @@ test "gate-screen: a group is screened by its identification alone, one <ident> 
 test "gate-screen: a group whose identification sets D-CAN after its first telegram is let_through with IFH-0014" {
     // The expected difference on the <ident> path (decision J): the first telegram goes out
     // under BMW-FAST as on the .NET engine, which then sends again on D-CAN and fails with
-    // IFH-0003 (dev/golden/gate-rows.jsonl); this engine answers the D-CAN block with IFH-0014.
+    // IFH-0003 (policy/cases/golden/gate-rows.jsonl); this engine answers the D-CAN block with IFH-0014.
     const g = try GateRun.init(&.{"fix_gate_grp_dcan"}, &.{});
     defer g.deinit();
     try testing.expectEqual(1, g.screened.rows.len);
@@ -3176,7 +3176,7 @@ fn sameLines(x: []const []const u8, y: []const []const u8) bool {
 /// The one job whose raw `_JOBCOMMENTS` set holds a line the reference's screen does not read
 /// (ruling P5-R30 b): its key is written in lower case ("jobcomment:"), upstream's
 /// VJobJobComments takes it (EdiabasNet.cs:5986, OrdinalIgnoreCase) under the name
-/// "jobcomment1", and apiResultText finds no "JOBCOMMENT1". dev/golden/job-cases.json's "screen:
+/// "jobcomment1", and apiResultText finds no "JOBCOMMENT1". policy/cases/golden/job-cases.json's "screen:
 /// shape: a lower-case jobcomment: line is read by neither" holds the .NET service running it: the
 /// hole is the reference's own, held here by name, not missed. No other job may be listed.
 const raw_differs = [_]struct { file: []const u8, job: []const u8, raw: []const []const u8, files: []const []const u8 }{

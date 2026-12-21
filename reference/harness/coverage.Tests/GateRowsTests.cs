@@ -7,7 +7,7 @@ namespace Coverage.Tests;
 /// BMW-FAST SGBD; fix_gate_dcan.prg, the same jobs on D-CAN; fix_gate_grp.grp, a group whose
 /// identification sends; fix_gate_grp_dcan.grp, a group whose identification sends, then sets
 /// D-CAN and sends again; fix_gate_sends.prg, whose INITIALISIERUNG sends; fix_gate_trap.prg, whose
-/// INITIALISIERUNG masks IFH-0041 and sets DS2): the rows the .NET engine gives, dev/golden/gate-rows.jsonl, which
+/// INITIALISIERUNG masks IFH-0041 and sets DS2): the rows the .NET engine gives, policy/cases/golden/gate-rows.jsonl, which
 /// `ediabasd-run gate-screen` is held to.
 public sealed class GateRowsTests : IDisposable
 {

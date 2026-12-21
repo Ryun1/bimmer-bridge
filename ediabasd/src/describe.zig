@@ -934,7 +934,7 @@ test "describe: a group file is described through the variant cache, else needs 
     try expectString("G is a group file and its variant is not known yet (needs the car)", needs.details, "errorText");
 
     // Cached, but the variant's .prg is not there: the reference's offline job on the variant
-    // fails SYS-0000 (dev/golden/job-cases.json, "group: a cached variant with no file,
+    // fails SYS-0000 (policy/cases/golden/job-cases.json, "group: a cached variant with no file,
     // describe"). Only a .grp of the variant's name is no .prg either: upstream never resolves
     // a group's variant again ("... exists only as a .grp, describe").
     try f.cache("G", &sha256Hex(group), "V");

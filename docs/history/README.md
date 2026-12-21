@@ -38,3 +38,5 @@ The records use these names for folders and files that have since moved:
 | `dev/coverage/`, `dev/coverage.Tests/`, `dev/census/`, `dev/census.Tests/`, `dev/ediabasd-replay/`, `dev/gate-screen/` | [`reference/harness/`](../../reference/harness/) (the same folder names) |
 | `dev/reference-engine.sh`, `dev/reference-replay.sh` | [`reference/reference-engine.sh`](../../reference/reference-engine.sh), [`reference/reference-replay.sh`](../../reference/reference-replay.sh) |
 | `dev/README.md`'s "Parity harness (M3)" and "Gate screen" sections | [`reference/harness/README.md`](../../reference/harness/README.md) |
+| `policy/obd-cases.json`, `policy/policy-cases.json`, `policy/policy-parse-cases.json`, `policy/screen-cases.json`, `policy/telegram-cases.json`, `policy/telegrams-parse-cases.json`, `policy/win1252-cases.json` | [`policy/cases/`](../../policy/cases/) (the same file names) |
+| `dev/golden/` | [`policy/cases/golden/`](../../policy/cases/golden/) |

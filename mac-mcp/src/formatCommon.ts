@@ -48,7 +48,7 @@ export function looksBinary(s: string): boolean {
 
 /**
  * Windows-1252's characters for bytes 0x80-0x9F (the agent decodes text results as 1252). Also
- * the job policy's byte-argument rule (policy.ts); tested against policy/win1252-cases.json.
+ * the job policy's byte-argument rule (policy.ts); tested against policy/cases/win1252-cases.json.
  */
 export const CP1252_HIGH = "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ";
 

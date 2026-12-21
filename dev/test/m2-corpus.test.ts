@@ -1,6 +1,6 @@
 // m2-corpus: M2's recorded sessions paired with the job each ran, written as a coverage job list
 // with one recording per run. Synthetic recordings in libkline's format (kline/src/recording.zig),
-// with the telegrams dev/golden/link-cases.json already uses; no car data.
+// with the telegrams policy/cases/golden/link-cases.json already uses; no car data.
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

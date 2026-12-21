@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Ediabasd.Tests;
 
 /// <summary>
-/// dev/golden/state-files.json: the exact bytes RefusalLatch.Set writes to latch.json and
+/// policy/cases/golden/state-files.json: the exact bytes RefusalLatch.Set writes to latch.json and
 /// VariantCache.Store writes to variants.json, for inputs chosen to show the file's shape (null
 /// ecu, job and concept; frames of 0, 64 and 65 bytes; one variant, two, one replaced) and its
 /// escaping (a quote, a backslash, &lt;, &gt;, &amp;, +, an apostrophe, a backtick, control
@@ -128,15 +128,15 @@ public sealed class StateFilesTests : IDisposable
         Assert.Equal(File.ReadAllText(GoldenPath()), text);
     }
 
-    /// dev/golden/state-files.json above the test's folder (the file need not exist yet).
+    /// policy/cases/golden/state-files.json above the test's folder (the file need not exist yet).
     static string GoldenPath()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var golden = Path.Combine(dir.FullName, "dev", "golden");
+            var golden = Path.Combine(dir.FullName, "policy", "cases", "golden");
             if (Directory.Exists(golden)) return Path.Combine(golden, FileName);
         }
 
-        throw new DirectoryNotFoundException("dev/golden not found above " + AppContext.BaseDirectory);
+        throw new DirectoryNotFoundException("policy/cases/golden not found above " + AppContext.BaseDirectory);
     }
 }

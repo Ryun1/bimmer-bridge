@@ -41,11 +41,11 @@ ABI, and the `gate` object `ediabasd health` prints (`ruleVersion`, `list`, `mat
 
 Two shared case files keep the implementations from drifting apart:
 
-- [`policy/telegram-cases.json`](../policy/telegram-cases.json) (concept and frame, with the
+- [`policy/cases/telegram-cases.json`](../policy/cases/telegram-cases.json) (concept and frame, with the
   expected verdict) is run by this folder (`src/cases_test.zig`), by libkline's frame gate
   (`kline/src/gate.zig`), by the Mac's port (`mac-mcp/test/telegramRule.test.ts` and
   `sentCheck.test.ts`) and by the .NET reference (`reference/engine/Core.Tests/TelegramRuleTests.cs`).
-- [`policy/telegrams-parse-cases.json`](../policy/telegrams-parse-cases.json) (list texts each
+- [`policy/cases/telegrams-parse-cases.json`](../policy/cases/telegrams-parse-cases.json) (list texts each
   parser must accept or refuse) is run by this folder's parser (`src/parse_cases_test.zig`) and
   by the .NET reference (`reference/engine/Core.Tests/TelegramRuleTests.cs`). The Mac's port does not run
   it.
@@ -62,8 +62,8 @@ Zig 0.16.0.
 |---|---|
 | `src/rule.zig` | the telegram rule (pure), with its own tests |
 | `src/allowlist_json.zig`, `tools/gen_allowlist.zig`, `src/policy.zig` | `policy/telegrams.json` → compiled-in allow-list |
-| `src/cases_test.zig` | every case in `policy/telegram-cases.json` against the rule and the built-in list |
-| `src/parse_cases_test.zig` | every text in `policy/telegrams-parse-cases.json` through the list parser |
+| `src/cases_test.zig` | every case in `policy/cases/telegram-cases.json` against the rule and the built-in list |
+| `src/parse_cases_test.zig` | every text in `policy/cases/telegrams-parse-cases.json` through the list parser |
 | `src/tests.zig` | the root of `zig build test` |
 
 ## Licence

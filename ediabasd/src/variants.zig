@@ -193,7 +193,7 @@ const Golden = state_files.test_support.Golden;
 const skipPrivileged = state_files.test_support.skipPrivileged;
 
 /// variants.json as VariantCache.Store leaves it after D_MOTOR and CMD_IDENT
-/// (dev/golden/state-files.json).
+/// (policy/cases/golden/state-files.json).
 fn referenceCache(arena: Allocator) ![]const u8 {
     return (try Golden.load(arena)).variantText("two variants");
 }
@@ -282,7 +282,7 @@ test "store then lookup: the group's ASCII letters upper-cased, the hash lower-c
     // Only ASCII letters change case; the variant is stored as given.
     store(io, a, p, "d_\u{E4}x", "Ab", "Mixed_Case", null);
     // (The file's text for such a name: "names with characters the encoder escapes" in
-    // dev/golden/state-files.json, checked by the test below.)
+    // policy/cases/golden/state-files.json, checked by the test below.)
     try testing.expectEqualStrings("Mixed_Case", (try lookup(io, a, p, "D_\u{E4}X", "AB")).?);
     try testing.expectEqual(null, try lookup(io, a, p, "D_\u{C4}X", "ab"));
 }
@@ -295,7 +295,7 @@ test "store replaces one group and keeps the others; the file is the reference's
     const a = s.a();
     const p = try s.path("state/variants.json");
 
-    // Every case of dev/golden/state-files.json, stored by VariantCache.Store itself into an
+    // Every case of policy/cases/golden/state-files.json, stored by VariantCache.Store itself into an
     // empty folder: one variant, two, one of two replaced (keeping its place), names holding
     // every kind of character the default encoder escapes. The file is byte for byte the
     // reference's, and lookup answers what VariantCache.Lookup answered.

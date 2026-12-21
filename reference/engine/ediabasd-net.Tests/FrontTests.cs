@@ -447,7 +447,7 @@ public sealed class FrontTests : IDisposable
         Assert.Equal(JsonValueKind.Null, b.GetProperty("recordDir").ValueKind);
     }
 
-    /// dev/golden/health-folders.json, which ediabasd/src/health.zig's "health: the shared
+    /// policy/cases/golden/health-folders.json, which ediabasd/src/health.zig's "health: the shared
     /// folder cases" reads too: the same config and environment give both engines the same keys,
     /// in the same order, and the same folders.
     [Fact]
@@ -489,11 +489,11 @@ public sealed class FrontTests : IDisposable
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "dev", "golden", name);
+            var candidate = Path.Combine(dir.FullName, "policy", "cases", "golden", name);
             if (File.Exists(candidate)) return candidate;
         }
 
-        throw new FileNotFoundException("dev/golden/" + name + " not found above " + AppContext.BaseDirectory);
+        throw new FileNotFoundException("policy/cases/golden/" + name + " not found above " + AppContext.BaseDirectory);
     }
 
     [Fact]

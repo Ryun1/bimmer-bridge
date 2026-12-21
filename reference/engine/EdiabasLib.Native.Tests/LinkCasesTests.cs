@@ -6,7 +6,7 @@ using EdiabasLib.Native;
 
 namespace EdiabasLib.Native.Tests;
 
-/// dev/golden/link-cases.json: hand-written BMW-FAST and KWP2000* link scenarios (given: the parameters, a
+/// policy/cases/golden/link-cases.json: hand-written BMW-FAST and KWP2000* link scenarios (given: the parameters, a
 /// libkline recording, the calls) and what the .NET engine does with each (expect: its answers,
 /// the transport's last reason, and every cable call it made). The Zig link layer replays
 /// expect.strict strictly and must make exactly those calls. given is never touched by the test;
@@ -92,16 +92,16 @@ public sealed class LinkCasesTests
         Assert.Equal(Names, names);
     }
 
-    /// dev/golden/link-cases.json, found by walking up from the test binary.
+    /// policy/cases/golden/link-cases.json, found by walking up from the test binary.
     static string GoldenPath()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var golden = Path.Combine(dir.FullName, "dev", "golden");
+            var golden = Path.Combine(dir.FullName, "policy", "cases", "golden");
             if (Directory.Exists(golden)) return Path.Combine(golden, FileName);
         }
 
-        throw new DirectoryNotFoundException("dev/golden not found above " + AppContext.BaseDirectory);
+        throw new DirectoryNotFoundException("policy/cases/golden not found above " + AppContext.BaseDirectory);
     }
 
     static List<Case> Parse(string text)

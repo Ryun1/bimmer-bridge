@@ -16,10 +16,10 @@ repository pins as the submodule `third_party/ediabaslib`
 each part follows, most of them with its line. EdiabasLib is licensed under the GNU General Public
 License, version 3 (its `license.md`).
 
-The golden files under `dev/golden/`, which the engine's tests read, are what the .NET reference
+The golden files under `policy/cases/golden/`, which the engine's tests read, are what the .NET reference
 engine gives on EdiabasLib's own test SGBDs, on SGBDs this repository assembles
 (`ediabasd/src/testing/fixtures.zig`) and on hand-written cases; two of them,
-`health-folders.json` and `mac-latch.json`, are written by hand. `dev/golden/README.md` says where
+`health-folders.json` and `mac-latch.json`, are written by hand. `policy/cases/golden/README.md` says where
 each file comes from.
 
 ## BMW

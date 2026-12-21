@@ -43,7 +43,7 @@ optional watch server reads the VM ([below](#the-watch-server)).
 | cable layer (`kline/`) | linked into `ediabasd` as a Zig module | `libkline`: finds and opens the FTDI cable, sets the line, and judges every frame with the frame gate before it is written. Also a command-line tool, `kline` ([kline/README.md](../kline/README.md)) |
 | telegram rule (`gate/`, `policy/telegrams.json`) | built into libkline | which bytes may go to the car: read services, the default session, the adapter's own queries and reviewed exact telegrams ([api.md](api.md#telegram-rule)). Compiled in; changing it means rebuilding the engine |
 | job policy (`policy/policy.json`) | the engine and the MCP server | default-deny list of what may run, by ECU and job name. Embedded in the engine at build time; read by the MCP server at start-up |
-| reference engine (`reference/engine/`) | a checkout only, never installed | the .NET engine the Zig one was ported from, on EdiabasLib; the golden files in `dev/golden/` hold its answers ([reference/engine/README.md](../reference/engine/README.md)) |
+| reference engine (`reference/engine/`) | a checkout only, never installed | the .NET engine the Zig one was ported from, on EdiabasLib; the golden files in `policy/cases/golden/` hold its answers ([reference/engine/README.md](../reference/engine/README.md)) |
 | skills (`skills/`) | Claude | guidance on running a session; they enforce nothing |
 | watch server (`watch/server/`), agent (`watch/agent/`), VM scripts (`watch/vm-scripts/`), deploy server (`watch/deploy/serve.py`) | the Mac and the Windows VM, optional | watching mode only: screenshots, window lists and trace files of the VM. No EDIABAS path ([below](#the-watch-server)) |
 
@@ -142,7 +142,7 @@ step 1 only: they never ask the engine.
 | Description screen | no | yes, for jobs allowed only by the `STATUS_` pattern; `reviewedJobs` in the engine's config skips it |
 | Telegram rule | the pre-flight before a job, and the second check of what was sent | the frame gate, before each frame is written |
 
-The parsers run the same test cases (`policy/policy-cases.json`, `policy/policy-parse-cases.json`),
+The parsers run the same test cases (`policy/cases/policy-cases.json`, `policy/cases/policy-parse-cases.json`),
 so they cannot drift apart, and the Mac refuses every call that asks the engine when the
 engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
 [safety.md](safety.md#the-job-policy-in-plain-words).

@@ -60,6 +60,8 @@ export const REMOVED_PATHS: string[] = [
   "gate/tools/check_exports.zig",
   "gate/XGate.ini.example",
   "policy/xgate-ini-cases.json",
+  // The shared case files are in policy/cases/ now: the removed one stays removed there too.
+  "policy/cases/xgate-ini-cases.json",
 ];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
 /**
@@ -76,7 +78,7 @@ type AllowedSection = { file: string; from: string; to: string[] };
 
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[]; allowedInSection?: AllowedSection[] }[] = [
   // Task 4.
-  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/", "reference/harness/", "reference/reference-engine.sh", "reference/reference-replay.sh"] },
+  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/", "policy/cases/golden/", "reference/harness/", "reference/reference-engine.sh", "reference/reference-replay.sh"] },
   ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/"] })),
   // config.ts reads EDIABAS_AGENT_URL only to refuse it (R10); EDIABAS_BACKEND it reads to refuse vm.
   { word: "EDIABAS_AGENT_URL", why: "the VM agent's address (task 4)", under: ["mac-mcp/src/"], allowedIn: ["mac-mcp/src/config.ts"] },
@@ -102,7 +104,7 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["vm-agent", "watch/agent"].map((word) => ({
     word,
     why: "EdiabasAgent.Core's reference half moved to reference/engine/Core (task 6)",
-    under: ["ediabasd/", "reference/", "dev/", "kline/", "mac-mcp/"],
+    under: ["ediabasd/", "reference/", "dev/", "policy/cases/golden/", "kline/", "mac-mcp/"],
     allowedIn: ["dev/README.md"],
   })),
   // Task 7. The two shared case files keep their text (each names the implementations that run it);
@@ -111,7 +113,7 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["XGate32", "XGate"].map((word) => ({
     word,
     why: "the gate's Windows DLL (task 7)",
-    allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "watch/agent/README.md"],
+    allowedIn: ["policy/cases/telegram-cases.json", "policy/cases/telegrams-parse-cases.json", "watch/agent/README.md"],
   })),
   // Task 10: release.sh builds the native release only. The agent's zip, the .ps1 parse, the Update
   // line and the agent's version are the watch side's own (watch/agent/build.sh, watch/deploy/serve.py,

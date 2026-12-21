@@ -33,7 +33,7 @@ function fakeTree() {
   put("VERSION", "9.8.7\n");
   put("ediabasd/zig-out/bin/ediabasd", "#!/bin/sh\necho fake ediabasd\n", 0o755);
   put("kline/zig-out/bin/kline", "#!/bin/sh\necho fake kline\n", 0o755);
-  for (const f of ["policy.json", "deny-reasons.json", "telegrams.json", "obd.json", "policy-cases.json"]) put(`policy/${f}`, "{}\n");
+  for (const f of ["policy.json", "deny-reasons.json", "telegrams.json", "obd.json", "cases/policy-cases.json"]) put(`policy/${f}`, "{}\n");
   put("mac-mcp/dist/index.js", "#!/usr/bin/env node\n");
   put("mac-mcp/dist/obdlog.js", "#!/usr/bin/env node\n");
   put("mac-mcp/dist/obdlogd.js", "#!/usr/bin/env node\n");
@@ -57,7 +57,7 @@ function fakeTree() {
   put("README.md", "readme\n");
   // What a prefix must never hold.
   put("ediabasd/.zig-cache/o/x", "cache");
-  put("dev/golden/x.jsonl", "{}\n");
+  put("policy/cases/golden/x.jsonl", "{}\n");
   put("third_party/ediabaslib/a.prg", "x");
   put("engine-pin.json", "{}\n");
 }
@@ -180,7 +180,7 @@ describe("dev/stage-install.sh", () => {
     expect(check(prefix).status).toBe(0);
     expect(all).toContain("libexec/bimmer-bridge/mac-mcp/node_modules/dep/test/fixtures/case.json");
     expect(all.filter((f) => /node_modules\/(vitest|typescript|@types)\//.test(f))).toEqual([]);
-    expect(all.filter((f) => /policy-cases|mac-mcp\/src\/|node_modules\/\.vite\//.test(f))).toEqual([]);
+    expect(all.filter((f) => /policy-cases|policy\/cases\/|mac-mcp\/src\/|node_modules\/\.vite\//.test(f))).toEqual([]);
   });
 
   it("stages none of the caches a test run leaves in node_modules (vitest's .vitest-cache, vite's .vite-temp)", () => {

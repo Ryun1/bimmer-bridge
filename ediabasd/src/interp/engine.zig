@@ -2800,7 +2800,7 @@ test "_ARGUMENTS, _RESULTS, _TABLES and _TABLE are SYS-0008: not ported" {
 }
 
 test "the virtual jobs on upstream's test SGBDs give the golden records' sets (results13, results14)" {
-    // dev/golden/coverage-offline.jsonl is the .NET engine's: every job of results13 and
+    // policy/cases/golden/coverage-offline.jsonl is the .NET engine's: every job of results13 and
     // results14 (corpus a's _VERSIONINFO, _JOBS and _JOBCOMMENTS calls, results14 with
     // SystemResults 0, and its last, real job) run here through Engine.call on
     // upstream's cmd_test1 and cmd_test2: each set, each result's name, type and value equal.

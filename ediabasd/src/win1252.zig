@@ -2,7 +2,7 @@
 //! invariant casing and character classes. EDIABAS strings are Windows-1252; policy text and
 //! job names are compared here the way the C# agent compares them (OrdinalIgnoreCase, Trim,
 //! IsNullOrWhiteSpace). The table is written out below; the test against
-//! policy/win1252-cases.json (written by reference/engine/Core.Tests/Win1252CasesTests.cs) is
+//! policy/cases/win1252-cases.json (written by reference/engine/Core.Tests/Win1252CasesTests.cs) is
 //! what ties it to .NET.
 
 const std = @import("std");
@@ -236,7 +236,7 @@ fn caseTable(comptime which: enum { upper, lower }) [256]u8 {
     return t;
 }
 
-/// Indexed by byte. Generated once from policy/win1252-cases.json; the test below checks it.
+/// Indexed by byte. Generated once from policy/cases/win1252-cases.json; the test below checks it.
 const table = [256]Entry{
     .{ .cp = 0x0000, .upper = 0x0000, .lower = 0x0000, .is_lower = false, .letter_or_digit = false, .white_space = false }, // 00
     .{ .cp = 0x0001, .upper = 0x0001, .lower = 0x0001, .is_lower = false, .letter_or_digit = false, .white_space = false }, // 01
@@ -512,7 +512,7 @@ fn hex(comptime T: type, s: []const u8) !T {
     return std.fmt.parseInt(T, s, 16);
 }
 
-test "every row of policy/win1252-cases.json" {
+test "every row of policy/cases/win1252-cases.json" {
     const File = struct { comment: []const u8, bytes: []const Row };
     const parsed = try std.json.parseFromSlice(File, testing.allocator, @embedFile("win1252_cases"), .{
         .ignore_unknown_fields = false,

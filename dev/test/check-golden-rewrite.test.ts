@@ -39,9 +39,9 @@ let repo = "";
 beforeEach(() => {
   t = makeTempRepo("golden-rewrite-");
   repo = t.dir;
-  t.put("dev/golden/trace.txt.gz", gzipSync(TEXT, { level: 9 }));
-  t.put("dev/golden/cases.json", '{"a": 1}\n');
-  t.put("policy/screen-cases.json", '{"b": 2}\n');
+  t.put("policy/cases/golden/trace.txt.gz", gzipSync(TEXT, { level: 9 }));
+  t.put("policy/cases/golden/cases.json", '{"a": 1}\n');
+  t.put("policy/cases/screen-cases.json", '{"b": 2}\n');
   t.git("add", ".");
   t.git("commit", "-q", "-m", "golden");
 });
@@ -61,76 +61,77 @@ describe("dev/check-golden-rewrite.sh", () => {
 
   it("passes a .gz whose bytes differ but whose unpacked text is the same", () => {
     const other = gzipSync(TEXT, { level: 1 });
-    writeFileSync(join(repo, "dev/golden/trace.txt.gz"), other);
+    writeFileSync(join(repo, "policy/cases/golden/trace.txt.gz"), other);
     expect(t.git("status", "--porcelain")).not.toBe("");
     const r = run();
     expect(r.status, r.stderr).toBe(0);
   });
 
   it("fails a .gz whose unpacked text differs, and names it", () => {
-    writeFileSync(join(repo, "dev/golden/trace.txt.gz"), gzipSync(`${TEXT}one more line\n`, { level: 9 }));
+    writeFileSync(join(repo, "policy/cases/golden/trace.txt.gz"), gzipSync(`${TEXT}one more line\n`, { level: 9 }));
     const r = run();
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("dev/golden/trace.txt.gz");
+    expect(r.stderr).toContain("policy/cases/golden/trace.txt.gz");
   });
 
   it("fails a file that is not a .gz whose bytes differ", () => {
-    writeFileSync(join(repo, "policy/screen-cases.json"), '{"b": 3}\n');
+    writeFileSync(join(repo, "policy/cases/screen-cases.json"), '{"b": 3}\n');
     const r = run();
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("policy/screen-cases.json");
+    expect(r.stderr).toContain("policy/cases/screen-cases.json");
   });
 
   it("fails a new file git does not track", () => {
-    writeFileSync(join(repo, "dev/golden/new-cases.json"), "{}\n");
+    writeFileSync(join(repo, "policy/cases/golden/new-cases.json"), "{}\n");
     const r = run();
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("dev/golden/new-cases.json");
+    expect(r.stderr).toContain("policy/cases/golden/new-cases.json");
   });
 
   it("fails a committed file that is gone", () => {
-    unlinkSync(join(repo, "dev/golden/cases.json"));
+    unlinkSync(join(repo, "policy/cases/golden/cases.json"));
     const r = run();
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("dev/golden/cases.json");
+    expect(r.stderr).toContain("policy/cases/golden/cases.json");
   });
 
   it("fails a committed .gz that is gone, and one that no longer unpacks", () => {
-    unlinkSync(join(repo, "dev/golden/trace.txt.gz"));
+    unlinkSync(join(repo, "policy/cases/golden/trace.txt.gz"));
     expect(run().status).toBe(1);
-    writeFileSync(join(repo, "dev/golden/trace.txt.gz"), "not gzip");
+    writeFileSync(join(repo, "policy/cases/golden/trace.txt.gz"), "not gzip");
     expect(run().status).toBe(1);
   });
 
-  it("does not look outside dev/golden and policy", () => {
+  it("does not look outside policy/cases/golden and policy", () => {
     writeFileSync(join(repo, "notes.txt"), "scratch\n");
     expect(run().status).toBe(0);
   });
   it("fails when git cannot list the changes (no commit yet: HEAD is unborn)", () => {
-    const o = otherRepo({ "dev/golden/cases.json": "{}\n", "policy/p.json": "{}\n" }, false);
+    const o = otherRepo({ "policy/cases/golden/cases.json": "{}\n", "policy/p.json": "{}\n" }, false);
     o.git("add", "."); // staged, so nothing is untracked: only the listing against HEAD can fail
     const r = runIn(o);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/git/);
   });
 
-  it("fails when dev/golden or policy is missing: there would be nothing to check", () => {
+  // policy/ holds policy/cases/golden/, so policy/ cannot be missing while the golden files are there.
+  it("fails when policy/cases/golden is missing: there would be no golden file to check", () => {
     expect(runIn(otherRepo({ "policy/p.json": "{}\n" }, true)).status).not.toBe(0);
-    expect(runIn(otherRepo({ "dev/golden/cases.json": "{}\n" }, true)).status).not.toBe(0);
+    expect(runIn(otherRepo({ "policy/cases/screen-cases.json": "{}\n" }, true)).status).not.toBe(0);
   });
 
   it("fails when git tracks no file under them", () => {
     const o = otherRepo({ "notes.txt": "x\n" }, true);
-    o.put("dev/golden/untracked-but-ignored/.keep", "");
+    o.put("policy/cases/golden/untracked-but-ignored/.keep", "");
     o.put("policy/.keep", "");
-    o.put(".gitignore", "dev/golden/\npolicy/\n");
+    o.put(".gitignore", "policy/cases/golden/\npolicy/\n");
     const r = runIn(o);
     expect(r.status).not.toBe(0);
     expect(r.stderr).toContain("no tracked file");
   });
 
   it("names a changed file whose path is not ASCII, with the right reason", () => {
-    const name = "dev/golden/M\u00f6tor-cases.json";
+    const name = "policy/cases/golden/M\u00f6tor-cases.json";
     t.put(name, "{}\n");
     t.git("add", ".");
     t.git("commit", "-q", "-m", "a non-ASCII name");
@@ -139,9 +140,9 @@ describe("dev/check-golden-rewrite.sh", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(`${name}: differs from the commit`);
     writeFileSync(join(repo, name), "{}\n");
-    writeFileSync(join(repo, "dev/golden/N\u00e9w.json"), "{}\n");
+    writeFileSync(join(repo, "policy/cases/golden/N\u00e9w.json"), "{}\n");
     const n = run();
     expect(n.status).toBe(1);
-    expect(n.stderr).toContain("dev/golden/N\u00e9w.json: a new file git does not track");
+    expect(n.stderr).toContain("policy/cases/golden/N\u00e9w.json: a new file git does not track");
   });
 });

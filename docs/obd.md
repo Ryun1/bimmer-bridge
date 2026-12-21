@@ -166,6 +166,6 @@ The same rule as the cable: nothing that writes to the car.
   reader, not the car.
 - There is no tool to clear codes. Clearing is the owner's, by hand, as on the cable path.
 
-The policy and its cases: `policy/obd.json`, `policy/obd-cases.json`
+The policy and its cases: `policy/obd.json`, `policy/cases/obd-cases.json`
 ([policy/README.md](../policy/README.md)). The design:
 [history/specs/2026-12-15-obd-bluetooth-logging-design.md](history/specs/2026-12-15-obd-bluetooth-logging-design.md).

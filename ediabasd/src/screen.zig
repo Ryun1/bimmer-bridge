@@ -2,7 +2,7 @@
 //! (docs/api.md "Description screen"). A job the policy allows only by a pattern runs only when
 //! its description mentions none of the policy's screen terms, or when the owner pinned an
 //! approval (`ECU:JOB@hash` in `reviewedJobs`) to the description's hash. The shared fixture
-//! policy/screen-cases.json, written by reference/engine/Core.Tests/ScreenCasesTests.cs, is
+//! policy/cases/screen-cases.json, written by reference/engine/Core.Tests/ScreenCasesTests.cs, is
 //! checked by the tests below. Text is UTF-8 decoded from Windows-1252, so every code point is
 //! in the win1252 table; casing, letters and white space come from that table.
 
@@ -291,7 +291,7 @@ pub fn pinMatches(hashes: []const [hash_length]u8, comment: ?[]const u8) bool {
 const testing = std.testing;
 const Value = std.json.Value;
 
-/// policy/screen-cases.json read as JSON values, each field checked for its kind (a string
+/// policy/cases/screen-cases.json read as JSON values, each field checked for its kind (a string
 /// must be a JSON string, not an array of byte values).
 fn loadCases(a: std.mem.Allocator) !Value {
     return std.json.parseFromSliceLeaky(Value, a, @embedFile("screen_cases"), .{});
@@ -333,7 +333,7 @@ fn eqlLists(a: []const []const u8, b: []const []const u8) bool {
     return true;
 }
 
-test "every screen case in policy/screen-cases.json" {
+test "every screen case in policy/cases/screen-cases.json" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -358,7 +358,7 @@ test "every screen case in policy/screen-cases.json" {
     try testing.expectEqual(@as(usize, 0), failed);
 }
 
-test "every hash case in policy/screen-cases.json" {
+test "every hash case in policy/cases/screen-cases.json" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -370,7 +370,7 @@ test "every hash case in policy/screen-cases.json" {
     }
 }
 
-test "every approvals case in policy/screen-cases.json" {
+test "every approvals case in policy/cases/screen-cases.json" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

@@ -67,7 +67,7 @@ const dev_build_needles = [_][]const u8{
     "recording" ++ ".load",
 };
 
-/// dev/golden/job-cases.json, whose fixtures (the SGBDs `zig build fixtures` writes, and the
+/// policy/cases/golden/job-cases.json, whose fixtures (the SGBDs `zig build fixtures` writes, and the
 /// recordings its cases give) these tests run on.
 const job_cases = @embedFile("job_cases");
 

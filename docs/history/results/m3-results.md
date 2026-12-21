@@ -167,7 +167,7 @@ Plan: [parity harness](../plans/2026-12-04-parity-harness.md), the roadmap's pha
 H1 to H8, corpora a and f, decision K). The plan changes no engine: it builds what the Zig
 interpreter, the BMW-FAST link and the job service will be judged against. The .NET engine
 (EdiabasLib on libkline) is the reference. Its answers are committed as golden files under
-[`dev/golden/`](../../../dev/golden/README.md). The .NET test that writes each file compares
+[`dev/golden/`](../../../policy/cases/golden/README.md). The .NET test that writes each file compares
 against it on every run of the suite. libkline's replay can now check every cable call against a
 recording, and can record what an engine did on a replay. There are tools that find the first
 instruction where two engines differ and count which opcodes ran. How to run the tools:
@@ -560,7 +560,7 @@ gained one test in this plan (`JsonRealTests`), `dev/coverage.Tests` 20 and `dev
 New and changed in this plan. Every count below was taken from the files as task 12 left them
 (task 13 changes no golden file).
 Each file is written by its .NET test under `BIMMER_WRITE_FIXTURES=1` and compared by the same
-test otherwise ([dev/golden/README.md](../../../dev/golden/README.md)).
+test otherwise ([dev/golden/README.md](../../../policy/cases/golden/README.md)).
 
 | File | What | Count | Written by |
 |---|---|---|---|
@@ -1091,7 +1091,7 @@ again alone. On the merged tree it passed on every run of this task (three).
 
 New and changed in this plan. Each file is written by its .NET test under
 `BIMMER_WRITE_FIXTURES=1` and compared by the same test otherwise
-([dev/golden/README.md](../../../dev/golden/README.md)). The counts were read from the files as
+([dev/golden/README.md](../../../policy/cases/golden/README.md)). The counts were read from the files as
 committed. A "job line" is a steps file's `job FILE NAME KIND ARGS` line.
 
 | File | What | Count | Written by |
@@ -1828,7 +1828,7 @@ when there was room. No failure was put down to load: none was seen.
 
 New and changed in this plan. Each `expect` is written by its .NET test under
 `BIMMER_WRITE_FIXTURES=1` and compared by the same test otherwise; each `given` is written by
-hand ([dev/golden/README.md](../../../dev/golden/README.md)). Each file was written twice and was
+hand ([dev/golden/README.md](../../../policy/cases/golden/README.md)). Each file was written twice and was
 byte-identical both times (tasks 1 and 10), and task 1 checked its six for a path, a date and a
 temp name: none holds one.
 
@@ -2654,7 +2654,7 @@ not part of this run. PR #82 reported 982 of 993 in Debug and in ReleaseSafe on 
 
 Each `expect` is written by its .NET test under `BIMMER_WRITE_FIXTURES=1` and compared by the
 same test otherwise; each `given` is written by hand
-([dev/golden/README.md](../../../dev/golden/README.md)). None changed after plan 5's pull request.
+([dev/golden/README.md](../../../policy/cases/golden/README.md)). None changed after plan 5's pull request.
 
 | File | What | Count | Written by |
 |---|---|---|---|

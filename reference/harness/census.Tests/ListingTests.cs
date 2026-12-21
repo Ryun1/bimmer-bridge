@@ -5,7 +5,7 @@ using EdiabasLib.Native.Tests;
 namespace Census.Tests;
 
 /// BESTDIS's listing of an SGBD and its hash per file (`census listing`, `census listing-hashes`):
-/// the reference the Zig disassembler is held to. dev/golden/bestdis-listings.json holds the
+/// the reference the Zig disassembler is held to. policy/cases/golden/bestdis-listings.json holds the
 /// listings' lengths and hashes for upstream's five test SGBDs. BESTDIS cannot list the fixture
 /// SGBDs (see Fixture_SGBDs_cannot_be_listed_by_BESTDIS).
 public class ListingTests
@@ -28,10 +28,10 @@ public class ListingTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var golden = Path.Combine(dir.FullName, "dev", "golden");
+            var golden = Path.Combine(dir.FullName, "policy", "cases", "golden");
             if (Directory.Exists(golden)) return Path.Combine(golden, name);
         }
-        throw new DirectoryNotFoundException("dev/golden not found above " + AppContext.BaseDirectory);
+        throw new DirectoryNotFoundException("policy/cases/golden not found above " + AppContext.BaseDirectory);
     }
 
     /// Writes text to the golden file under BIMMER_WRITE_FIXTURES=1, otherwise asserts it equals it.

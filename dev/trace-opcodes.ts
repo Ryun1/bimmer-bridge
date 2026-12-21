@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * Counts the opcodes a set of EdiabasLib-format job traces (IfhTrace 3) executed, and lists the
- * implemented opcodes of the table (dev/golden/opcodes.json) that never ran (trace-lib.ts). A
+ * implemented opcodes of the table (policy/cases/golden/opcodes.json) that never ran (trace-lib.ts). A
  * mnemonic that ran but is not in the table is listed too: it means a trace line was read wrong
  * or the table is incomplete.
  *
- *   node dev/trace-opcodes.ts --table dev/golden/opcodes.json [--json] TRACE...
+ *   node dev/trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...
  *
  * Text: one line per mnemonic with its count, most frequent first; then the implemented opcodes
  * never executed, in table order; then any mnemonic not in the table. --json: one object,
@@ -20,7 +20,7 @@
 import { readFileSync } from "node:fs";
 import { neverExecuted, opcodeCounts, parseTrace } from "./trace-lib.ts";
 
-const USAGE = "usage: trace-opcodes.ts --table dev/golden/opcodes.json [--json] TRACE...";
+const USAGE = "usage: trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...";
 
 interface Args {
   table: string;

@@ -1084,7 +1084,7 @@ fn writeNumbers(w: *std.Io.Writer, comptime T: type, items: ?[]const T) !void {
 }
 
 /// A string as the calls file has it: System.Text.Json's default encoder (Program.CallsOptions
-/// sets none), held to dev/golden/json-escaping.txt.
+/// sets none), held to policy/cases/golden/json-escaping.txt.
 fn writeDefaultString(w: *std.Io.Writer, s: []const u8) !void {
     return coverage_model.writeJsonString(w, s, coverage_model.default_encoder);
 }
@@ -1381,7 +1381,7 @@ test "record: formats give each named result its formatted texts" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // Values and texts as dev/golden/coverage-offline.jsonl has them (results20, results21).
+    // Values and texts as policy/cases/golden/coverage-offline.jsonl has them (results20, results21).
     const entries = [_]results.Entry{
         res("ERGS", .S, .{ .text = "Ulrich" }),
         res("ERGR", .R, .{ .real = -13.45 }),

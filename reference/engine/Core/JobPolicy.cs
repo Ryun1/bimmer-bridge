@@ -36,7 +36,7 @@ public sealed class JobPolicy
 
     /// <summary>Windows-1252's characters for bytes 0x80-0x9F, U+0081, U+008D, U+008F, U+0090
     /// and U+009D standing for its five unassigned bytes. The same 32 characters as the Mac's
-    /// <c>CP1252_HIGH</c>; tested against policy/win1252-cases.json.</summary>
+    /// <c>CP1252_HIGH</c>; tested against policy/cases/win1252-cases.json.</summary>
     private const string Cp1252High =
         "\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F" +
         "\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178";
@@ -258,7 +258,7 @@ public sealed class JobPolicy
         }
 
         // Lower-case and each listed once, so an entry reads as what it removes. Checked the
-        // same way as the Mac's parser (policy.ts) and policy/policy-parse-cases.json.
+        // same way as the Mac's parser (policy.ts) and policy/cases/policy-parse-cases.json.
         foreach (var s in StrArray(screen["ignore"], "descriptionScreen.ignore"))
         {
             if (!string.Equals(s, s.ToLowerInvariant(), StringComparison.Ordinal))

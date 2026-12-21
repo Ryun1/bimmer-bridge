@@ -853,7 +853,7 @@ test "setError: a masked error sets the trap bit and returns; an unmasked one is
     m.trap_mask = 1;
     try m.setError(@enumFromInt(9999));
 
-    // The lines as the reference trace has them (dev/golden/trace-offline.txt.gz).
+    // The lines as the reference trace has them (policy/cases/golden/trace-offline.txt.gz).
     try testing.expectEqualStrings(
         \\SetError: EDIABAS_BIP_0010
         \\SetError: EDIABAS_BIP_0011

@@ -7,7 +7,7 @@ using EdiabasAgent.Core;
 namespace Ediabasd.Tests;
 
 /// <summary>
-/// dev/golden/stdio-cases.json: request lines (given by hand) and what this engine's stdio front
+/// policy/cases/golden/stdio-cases.json: request lines (given by hand) and what this engine's stdio front
 /// answers to each (expect). Each case of request-cases.json is sent as the line
 /// <c>{"id":7,"method":"&lt;method&gt;","params":&lt;its body's bytes&gt;}</c>, so what the line
 /// reader and the front do before and after RequestParsing shows; four more lines sit at the
@@ -342,10 +342,10 @@ public sealed class StdioCasesTests : IDisposable
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "dev", "golden", name);
+            var candidate = Path.Combine(dir.FullName, "policy", "cases", "golden", name);
             if (File.Exists(candidate)) return candidate;
         }
 
-        throw new FileNotFoundException("dev/golden/" + name + " not found above " + AppContext.BaseDirectory);
+        throw new FileNotFoundException("policy/cases/golden/" + name + " not found above " + AppContext.BaseDirectory);
     }
 }

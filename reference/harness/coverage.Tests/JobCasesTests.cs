@@ -11,7 +11,7 @@ using EdiabasdReplay;
 namespace Coverage.Tests;
 
 /// <summary>
-/// dev/golden/job-cases.json: job requests (given, by hand) and what the .NET engine's whole front
+/// policy/cases/golden/job-cases.json: job requests (given, by hand) and what the .NET engine's whole front
 /// (Front over EdiabasdHost, as the installed engine builds it) answers to them on the fixture
 /// SGBDs (ediabasd/zig-out/fixtures/Ecu) and hand-written recordings (expect). The Zig job service
 /// is held to this file case by case. Each case gets a fresh host, state folder and audit log;

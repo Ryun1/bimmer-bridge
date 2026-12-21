@@ -7,7 +7,7 @@ import { BridgeError, cleanText } from "../errors.js";
  * The OBD reader's read-only line policy (policy/obd.json), the gate every line passes before it
  * is written to the reader, and the builder that makes those lines from numbers. Rules: the
  * transport spike's §4 (docs/history/spikes/2026-12-05-obd-reader-and-transport.md); every case in
- * policy/obd-cases.json is a test. Default deny: anything the file does not list is refused.
+ * policy/cases/obd-cases.json is a test. Default deny: anything the file does not list is refused.
  */
 
 const HEX2 = /^[0-9A-F]{2}$/;

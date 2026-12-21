@@ -6,7 +6,7 @@ using EdiabasAgent.Core;
 namespace EdiabasAgent.Tests;
 
 /// <summary>
-/// policy/screen-cases.json is what the agent's description screen, description hash and
+/// policy/cases/screen-cases.json is what the agent's description screen, description hash and
 /// approvals list give for hand-written inputs, judged with the repo's own policy.json. The Zig
 /// engine (ediabasd/src/screen.zig) runs the same file. The inputs and notes are written by
 /// hand; every other field is computed here. With BIMMER_WRITE_FIXTURES=1 the test fills in the
@@ -22,7 +22,7 @@ public class ScreenCasesTests
     [Fact]
     public void Fixture_is_what_the_agent_gives()
     {
-        var path = Path.Combine(JobPolicyTests.PolicyDir(), "screen-cases.json");
+        var path = Path.Combine(JobPolicyTests.PolicyDir(), "cases", "screen-cases.json");
         var before = File.ReadAllText(path);
         var root = JsonNode.Parse(before)!;
         Assert.True(root["screen"]!.AsArray().Count >= 24);

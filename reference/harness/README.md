@@ -2,8 +2,8 @@
 
 The .NET tools that hold the Zig engine (`ediabasd/`) to the .NET reference engine
 (`reference/engine/`), and their tests. None of them is built by a release or installed, and none
-opens a device. The golden files they write and check are in `dev/golden/`
-([dev/golden/README.md](../../dev/golden/README.md)); the desk tools beside them (comparisons,
+opens a device. The golden files they write and check are in `policy/cases/golden/`
+([policy/cases/golden/README.md](../../policy/cases/golden/README.md)); the desk tools beside them (comparisons,
 traces, MCP calls on a replay build) are in `dev/` ([dev/README.md](../../dev/README.md)).
 
 | Folder | What |
@@ -24,7 +24,7 @@ whose arguments are optional. `--refused` writes the refused pairs for `dev/m2/g
 (names and service bytes only), which the job-list test checks every M2 list against. Results:
 [m2-results.md](../../docs/history/results/m2-results.md), section 2.
 
-`--rows FILE` writes one JSON line per probe (format: [golden/README.md](../../dev/golden/README.md),
+`--rows FILE` writes one JSON line per probe (format: [golden/README.md](../../policy/cases/golden/README.md),
 `gate-rows.jsonl`); `ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]...
 SGBD...` (`ediabasd/src/dev/gate_screen.zig`) writes the same rows for the Zig engine, so `diff`
 compares the two engines. Where they differ by design: a row whose job sets D-CAN (decision J,
@@ -183,7 +183,7 @@ $D run --project reference/harness/coverage -- opcodes --out FILE
 Writes upstream's opcode table as a JSON array in table order: code, mnemonic, and whether
 EdiabasLib implements it. The table is EdiabasNet's private `OcList`, read by reflection. Exit
 0; 1 if a member it reads is gone; 2 on a usage error. The committed copy is
-`dev/golden/opcodes.json`.
+`policy/cases/golden/opcodes.json`.
 
 ### `census listing` and `listing-hashes`
 
@@ -226,7 +226,7 @@ census table, as without `--rows`, and writes one JSON line per file to FILE:
 - FILE is written whole beside its real path, then renamed over it, so nothing in DIR is written.
 
 `ediabasd-run init-census` writes the same rows from the Zig engine. The golden file is
-`dev/golden/init-rows.jsonl`. For the owner's folder (corpus c), outputs stay outside the repo
+`policy/cases/golden/init-rows.jsonl`. For the owner's folder (corpus c), outputs stay outside the repo
 and only totals are written down:
 
 ```sh
@@ -357,7 +357,7 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   cmp ~/ediabas-ecu-listings-net.txt ~/ediabas-ecu-listings-zig.txt
   ```
 
-- `follow`: runs each job of a steps file (any `dev/golden/trace-*.txt.gz`) on the Zig
+- `follow`: runs each job of a steps file (any `policy/cases/golden/trace-*.txt.gz`) on the Zig
   interpreter's job host (`ediabasd/src/interp/host.zig`, all 71 host opcodes) over the SGBDs of
   `--ecu DIR`, in the file's order, on a fresh `--interface` per run (`offline`, the default,
   `capture` or `replay`, as the trace was made), and holds every line the run loop writes (`>`, `<`
@@ -396,7 +396,7 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
 
   ```sh
   $D run --project reference/harness/coverage -- run --interface offline --trace /tmp/trc-net --out /tmp/a.jsonl
-  ediabasd/zig-out/dev/ediabasd-run follow dev/golden/trace-offline.txt.gz \
+  ediabasd/zig-out/dev/ediabasd-run follow policy/cases/golden/trace-offline.txt.gz \
     --ecu third_party/ediabaslib/EdiabasLib/Test/Ecu --trace /tmp/trc-zig
   node dev/trace-diff.ts /tmp/trc-net/results12.trc /tmp/trc-zig/results12.trc   # same: 46 steps
   node dev/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc   # differs at the Zig trace's last line, past TEST_CFG_FLAGS' cfgis
@@ -407,14 +407,14 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
 
   ```sh
   R=ediabasd/zig-out/dev/ediabasd-run; U=third_party/ediabaslib/EdiabasLib/Test/Ecu
-  $R follow dev/golden/trace-offline.txt.gz --ecu $U --jobs reference/harness/coverage/jobs.json            # 125 of 125, 58920
-  $R follow dev/golden/trace-tail-offline.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json  # 2 of 2, 10991
-  $R follow dev/golden/trace-tail-capture.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface capture  # 2 of 2, 20390
+  $R follow policy/cases/golden/trace-offline.txt.gz --ecu $U --jobs reference/harness/coverage/jobs.json            # 125 of 125, 58920
+  $R follow policy/cases/golden/trace-tail-offline.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json  # 2 of 2, 10991
+  $R follow policy/cases/golden/trace-tail-capture.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface capture  # 2 of 2, 20390
   (cd ediabasd && zig build fixtures)
-  $R follow dev/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json  # 4 of 4, 1827
-  $R follow dev/golden/trace-fixtures-capture.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json --interface capture  # 4 of 4, 1840
-  $R follow dev/golden/trace-tail-replay.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface replay  # 2 of 2, 30179
-  $R follow dev/golden/trace-fixtures-replay.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs-replay.json --interface replay  # 4 of 4, 1892
+  $R follow policy/cases/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json  # 4 of 4, 1827
+  $R follow policy/cases/golden/trace-fixtures-capture.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json --interface capture  # 4 of 4, 1840
+  $R follow policy/cases/golden/trace-tail-replay.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface replay  # 2 of 2, 30179
+  $R follow policy/cases/golden/trace-fixtures-replay.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs-replay.json --interface replay  # 4 of 4, 1892
   ```
 
   The fixtures' counts are the file's but FILE_OUTSIDE's last three steps. `--interface replay`
@@ -469,13 +469,13 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   ```sh
   R=ediabasd/zig-out/dev/ediabasd-run
   $R run --out /tmp/a-zig.jsonl                                    # corpus a, offline
-  $D run --project reference/harness/coverage -- compare dev/golden/coverage-offline.jsonl /tmp/a-zig.jsonl --exact --labels net,zig   # 217 of 217
+  $D run --project reference/harness/coverage -- compare policy/cases/golden/coverage-offline.jsonl /tmp/a-zig.jsonl --exact --labels net,zig   # 217 of 217
   $R run --jobs reference/harness/coverage/tail-jobs.json --interface capture --out /tmp/t.jsonl --calls /tmp/t-calls.jsonl
-  cmp dev/golden/tail-capture-calls.jsonl /tmp/t-calls.jsonl
+  cmp policy/cases/golden/tail-capture-calls.jsonl /tmp/t-calls.jsonl
   $R run --jobs reference/harness/coverage/fixture-jobs.json --ecu ediabasd/zig-out/fixtures/Ecu --out /tmp/f.jsonl
-  $D run --project reference/harness/coverage -- compare dev/golden/fixtures-offline.jsonl /tmp/f.jsonl --exact --labels net,zig   # 50 of 51: FILE_OUTSIDE, decision C
+  $D run --project reference/harness/coverage -- compare policy/cases/golden/fixtures-offline.jsonl /tmp/f.jsonl --exact --labels net,zig   # 50 of 51: FILE_OUTSIDE, decision C
   $R run --out /tmp/a-replay.jsonl --interface replay              # corpus a on an empty replay (plan 4, task 9)
-  $D run --project reference/harness/coverage -- compare dev/golden/coverage-replay.jsonl /tmp/a-replay.jsonl --exact --labels net,zig   # 217 of 217
+  $D run --project reference/harness/coverage -- compare policy/cases/golden/coverage-replay.jsonl /tmp/a-replay.jsonl --exact --labels net,zig   # 217 of 217
   ```
 
   Corpus e (M2's recordings, one job and one recording per run) is run with `--strict-replay-dir`:
@@ -491,16 +491,16 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
 - `gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]... SGBD...`: `gate-screen --rows` on
   the Zig engine (`ediabasd/src/dev/gate_screen.zig`), each probe on a fresh empty replay, live
   interface and engine, the first frame taken from the interface's `firstSent`. It writes the
-  .NET tool's rows (format: [golden/README.md](../../dev/golden/README.md), `gate-rows.jsonl`), but for a
+  .NET tool's rows (format: [golden/README.md](../../policy/cases/golden/README.md), `gate-rows.jsonl`), but for a
   row whose job set D-CAN (README D41), and prints, totals only, the longest parameter block an
   `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked, and how many SGBDs'
   files `sgbd.zig` could not read (each screened as if every job took an argument, README D46).
   A FILE inside DIR is exit 2. How to run both tools: [Gate screen](#gate-screen-gate-screen-m2).
 
-### Golden files (`dev/golden/`)
+### Golden files (`policy/cases/golden/`)
 
 What each file is, its count, which test writes it, and the order to follow when the job list
-changes: [dev/golden/README.md](../../dev/golden/README.md). Each file is written by a .NET test when
+changes: [policy/cases/golden/README.md](../../policy/cases/golden/README.md). Each file is written by a .NET test when
 `BIMMER_WRITE_FIXTURES=1`, and compared by the same test otherwise. A golden file is never
 edited by hand; only the `given` part of the link and request cases is. To regenerate them:
 
@@ -509,7 +509,7 @@ BIMMER_WRITE_FIXTURES=1 $D test reference/harness/coverage.Tests --filter "Fully
 BIMMER_WRITE_FIXTURES=1 $D test reference/harness/census.Tests --filter "FullyQualifiedName~ListingTests|FullyQualifiedName~InitRowsTests"
 BIMMER_WRITE_FIXTURES=1 $D test reference/engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests|FullyQualifiedName~ConceptCasesTests"
 BIMMER_WRITE_FIXTURES=1 $D test reference/engine/Core.Tests --filter "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"
-git diff dev/golden
+git diff policy/cases/golden
 ```
 
 `dotnet test reference/harness/coverage.Tests` runs `zig build fixtures` in `ediabasd/` first, to write the
@@ -517,7 +517,7 @@ fixture SGBDs into `ediabasd/zig-out/fixtures/Ecu`. That step runs the ediabasd 
 about 3 s when they are cached. A failing Zig test stops the .NET tests from building. Under
 `BIMMER_WRITE_FIXTURES=1` the step is `zig build fixtures -Dfixtures_untested=true`, which skips
 the Zig tests, so that a changed fixture can get its new trace. The steps to change a fixture are
-in [dev/golden/README.md](../../dev/golden/README.md).
+in [policy/cases/golden/README.md](../../policy/cases/golden/README.md).
 
 ### `trace-diff.ts`
 
@@ -537,7 +537,7 @@ are never "the same".
 ### `trace-opcodes.ts`
 
 ```sh
-node dev/trace-opcodes.ts --table dev/golden/opcodes.json [--json] TRACE...
+node dev/trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...
 ```
 
 Counts the opcodes a set of traces executed, most frequent first. It then lists the implemented
@@ -551,7 +551,7 @@ instruction. The account for corpus a:
 
 ```sh
 $D run --project reference/harness/coverage -- run --interface offline --trace /tmp/trc-a --out /tmp/a.jsonl
-node dev/trace-opcodes.ts --table dev/golden/opcodes.json --json /tmp/trc-a/*.trc > /tmp/opcodes-a.json
+node dev/trace-opcodes.ts --table policy/cases/golden/opcodes.json --json /tmp/trc-a/*.trc > /tmp/opcodes-a.json
 ```
 
 ### Make a strict recording from an old one

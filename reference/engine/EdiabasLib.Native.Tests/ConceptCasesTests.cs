@@ -5,7 +5,7 @@ using EdiabasLib.Native;
 
 namespace EdiabasLib.Native.Tests;
 
-/// dev/golden/concept-cases.json: hand-written communication parameter blocks (given: params) and
+/// policy/cases/golden/concept-cases.json: hand-written communication parameter blocks (given: params) and
 /// what the .NET engine answers when an SGBD sets each one (expect): ErrorCodeLast after
 /// CommParameter = params on an interface connected to an empty libkline replay, whether the setter
 /// threw, the transport's last reason, the gate's refusal (null unless the transport latched) and
@@ -96,16 +96,16 @@ public sealed class ConceptCasesTests
         }
     }
 
-    /// dev/golden/concept-cases.json, found by walking up from the test binary.
+    /// policy/cases/golden/concept-cases.json, found by walking up from the test binary.
     static string GoldenPath()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var golden = Path.Combine(dir.FullName, "dev", "golden");
+            var golden = Path.Combine(dir.FullName, "policy", "cases", "golden");
             if (Directory.Exists(golden)) return Path.Combine(golden, FileName);
         }
 
-        throw new DirectoryNotFoundException("dev/golden not found above " + AppContext.BaseDirectory);
+        throw new DirectoryNotFoundException("policy/cases/golden not found above " + AppContext.BaseDirectory);
     }
 
     static List<Case> Parse(string text)

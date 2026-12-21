@@ -49,9 +49,9 @@ needs no submodule. This checkout's suite command passes `-Drequire_test_ecu=tru
 the repo has one, should too): then a missing folder fails those tests instead of skipping them
 (`git submodule update --init third_party/ediabaslib` fetches it).
 
-The test step embeds files of `dev/golden/` and `reference/harness/coverage/jobs.json`, and the install
+The test step embeds files of `policy/cases/golden/` and `reference/harness/coverage/jobs.json`, and the install
 depends on the test step, so a plain `zig build` fails while a golden file and the counts the
-Zig tests pin disagree (see [dev/golden/README.md](../dev/golden/README.md), "Changing the job
+Zig tests pin disagree (see [policy/cases/golden/README.md](../policy/cases/golden/README.md), "Changing the job
 list").
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
@@ -222,7 +222,7 @@ comment names what it ports.
 | `service/device.zig` | the device opener, behind the latch, the gate's identity and the holder check; the port (`port`, else the one cable found); the holders' sentences | `EdiabasdHost.ResolvePort`, `CableBusy`, `MakeLiveCable` |
 
 The golden files they are held to are the .NET engine's answers
-([dev/golden/README.md](../dev/golden/README.md)): `request-cases.json` and `stdio-cases.json`
+([policy/cases/golden/README.md](../policy/cases/golden/README.md)): `request-cases.json` and `stdio-cases.json`
 (`request.zig`, `stdio.zig`), `error-cases.json` (`error_map.zig`), `service-cases.json` (over a
 scripted runner, `src/testing/scripted_runner.zig`: `service.zig`, `shaping.zig`,
 `job_screen.zig`), `job-cases.json` (through the whole front on fixture SGBDs and recordings:
@@ -285,7 +285,7 @@ builds, on the device's cable in the installed binary), and from the dev runner
 which `zig build` does not build: `zig build runner` runs every test and installs
 `zig-out/dev/ediabasd-run`. The default install waits for the `core-tests` step, every test but
 the runner's CLI tests, so it never compiles the runner. The proof is the .NET engine's level-3
-trace, committed as `dev/golden/trace-offline.txt.gz`, `trace-tail-*.txt.gz` and
+trace, committed as `policy/cases/golden/trace-offline.txt.gz`, `trace-tail-*.txt.gz` and
 `trace-fixtures*.txt.gz`: `src/testing/trace_follow.zig` runs the same jobs through the job host
 (`src/interp/host.zig`, which runs the 71 opcodes outside the machine) and compares every line the
 run loop writes. Above the job host, `src/interp/engine.zig` is EdiabasNet's job level: it
@@ -453,7 +453,7 @@ step never builds it, and `zig-out/bin` holds only `ediabasd`. It is the command
 recording (`src/dev/replay_cable.zig`), as `reference/harness/ediabasd-replay` is the .NET engine's: what
 each key means, the stderr lines and what it refuses are in
 [dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay). Its tests run the compiled
-build on the fixtures and `dev/golden/job-cases.json`'s recordings.
+build on the fixtures and `policy/cases/golden/job-cases.json`'s recordings.
 
 ## How it differs from the .NET engine
 
@@ -556,7 +556,7 @@ interpreter reachable:
   treat `\` as a separator, so an SGBD that builds `EcuPath\NAME` cannot open its file with this
   engine on any system, and the .NET engine on the Mac behaves the same (ruling R-backslash). The
   one reference record that differs is `fix_files`' `FILE_OUTSIDE`
-  (dev/golden/fixtures-offline.jsonl and the capture fixtures):
+  (policy/cases/golden/fixtures-offline.jsonl and the capture fixtures):
   EdiabasLib opens `/etc/hosts` (`HANDLE` 0, ok); this engine answers BIP-0006 and the job ends
   with that error. An empty file is BIP-0006, as in EdiabasLib (its memory map refuses one). A name
   is matched without case on every system, where EdiabasLib on Linux checks the name as given
@@ -633,7 +633,7 @@ interpreter reachable:
   `.grp`), the job, the screen's reads and `describe` answer SYS-0000, set directly, so no
   earlier job's error is answered instead (`NativeEdiabasApi.Run`,
   `src/service/engine_runner.zig`, `src/service/job_screen.zig`, `src/describe.zig`;
-  `dev/golden/job-cases.json`'s four cases added after PR #82). Before that the .NET engine
+  `policy/cases/golden/job-cases.json`'s four cases added after PR #82). Before that the .NET engine
   resolved a variant name that was a `.grp` as a group again and ran its identification
   offline. A variant with both a `.prg` and a `.grp` runs on the `.prg`.
 - D31 (ruling R-sgbdlink, proposed, to be confirmed by Ryan): the engine does not load an SGBD or
@@ -737,7 +737,7 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   declared to libkline first, as every block is; the gate accepts D-CAN, so nothing latches; then
   no line, DTR or RTS call is made, the link holds the state upstream's reset leaves (no transmit
   function), and a later BMW-FAST block works as before. Upstream on this cable answers `IFH-0041`
-  to a D-CAN block shorter than 30 values (`dev/golden/concept-cases.json`, "0x0110, short") and
+  to a D-CAN block shorter than 30 values (`policy/cases/golden/concept-cases.json`, "0x0110, short") and
   accepts one of 30 or more ("0x0110, full block"): it sets the line to 115200 8N1 with DTR on and
   runs `TransBmwFast`, the BMW-FAST transact this engine ports, with TelEnd 10 and TimeoutStd,
   RegenTime, TimeoutNr78 and RetryNr78 read from the block's indices 7 to 10
@@ -867,7 +867,7 @@ The job service (plan 5) adds these:
   65,536; the .NET engine measures it in UTF-16 units (`StdioServer.cs`, `line.Length`). A line of
   non-ASCII text longer than 65,536 bytes but shorter than 65,536 UTF-16 units is read by the .NET
   engine and refused here with "a request line must be at most 65536 bytes.": this engine fails
-  closed. `dev/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000
+  closed. `policy/cases/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000
   bytes)`, which the reference then refuses as a body larger than 64 KB, and `line: params of
   65,536 bytes, mostly é (65,569 bytes)`, which it parses and hands to the service). The cost if
   rejected: the line limit would be counted in UTF-16 units, so a line of up to about 196 KB of
@@ -894,7 +894,7 @@ The job service (plan 5) adds these:
   own field: the reference never sends it, and no other refusal carries it; mac-mcp reads it to
   say that no approval can help (P5-R44). A pin of the hash `describe` shows matches nothing
   here, since `describe`'s reading is not the one the reference screens. Only a job the policy
-  names exactly (not screened) runs. `dev/golden/job-cases.json`'s `screen: shape:` cases hold
+  names exactly (not screened) runs. `policy/cases/golden/job-cases.json`'s `screen: shape:` cases hold
   the reference's answer for each shape on `fix_shapes.prg`: it refuses eleven, all named in
   `src/testing/fixtures.zig` and `src/testing/job_cases.zig` as refused with another message
   (P5-R36 b, widened by P5-R44 to `details.screenDiffers`): eight for what its own reading finds,
@@ -928,7 +928,7 @@ The job service (plan 5) adds these:
 - D63 (proposed, to be confirmed by Ryan; P5-R8, P5-R9 c): a stdio line that holds ill-formed
   UTF-8 is not a request here: it is answered `bad_request` ("each line must be one JSON object
   …", `"id": null`). The .NET engine reads stdin as UTF-8 with each bad sequence replaced by
-  U+FFFD and answers the line as a request. `dev/golden/stdio-cases.json` holds seven such
+  U+FFFD and answers the line as a request. `policy/cases/golden/stdio-cases.json` holds seven such
   lines, each named in `src/stdio.zig`'s cases test: three inside `ecu`, with no `job` (the
   reference: "job is required and must be a string."), three inside `ecu` and one inside the
   `args` of an otherwise well-formed `job` (`line: C0 AF (ill-formed UTF-8) in the args of a
@@ -950,7 +950,7 @@ The job service (plan 5) adds these:
   `StdioServer` or `Program` catches it), and answers `internal_error` to one in `describe`'s
   `ecu` (the front's catch). This engine answers each line: an unknown method, the id as U+FFFD
   with the method's answer, an unknown key, and `job_not_allowed` (`shape.ecu`) for describe's
-  U+FFFD ecu. `dev/golden/stdio-cases.json` holds the four (`line: lone surrogate escape in …`),
+  U+FFFD ecu. `policy/cases/golden/stdio-cases.json` holds the four (`line: lone surrogate escape in …`),
   each named. Nothing runs on any of them. This changes the installed Zig engine's own answer,
   not only the comparison with the reference: before task 10 its `std.json` refused any line
   holding a lone surrogate escape as `bad_request` with `id: null`. The cost if rejected: the stdio front would have to
@@ -1043,7 +1043,7 @@ The job service (plan 5) adds these:
   (`ReadAllJobs`, `EdiabasNet.cs:4838`; here `openSgbdFs` in `interp/engine.zig`).
 - D72 (confirmed by Ryan 2026-12-11; sweep item 6, safety): the Mac server latches the
   cable itself by writing the engines' own `latch.json`, at the `latchPath` the engine last
-  reported in `health`, in the engines' format (`dev/golden/mac-latch.json`, hand-written), never
+  reported in `health`, in the engines' format (`policy/cases/golden/mac-latch.json`, hand-written), never
   replacing a latch already there; it keeps the latch in memory only when it has no path or the
   write fails (then it holds until the MCP server restarts). Its `what` is `mac` (`reason`
   `frame_refused`, `stuck_exit`, `request_lost` or `no_record`) or `mac_check` (its own telegram

@@ -2,7 +2,7 @@
 //! reference/engine/Core/ResultShaping.cs (`ReadAll`, `ReadSet`, `ReadValue`) over what
 //! reference/engine/ediabasd-net/NativeEdiabasApi.cs's getters give (`ResultSets`, `ResultNumber`,
 //! `ResultName`, `ResultFormat`, `ResultChar` to `ResultBinary`), and `ReadResults.Variant` and
-//! `JobStatus`. dev/golden/service-cases.json's `shaping` cases hold the reference's answers.
+//! `JobStatus`. policy/cases/golden/service-cases.json's `shaping` cases hold the reference's answers.
 //!
 //! Set 0 is the system results, sets 1..n follow in order. Text is a string, char, byte,
 //! integer, word, long and dword are numbers, a real is a number (null when not finite: JSON has
@@ -260,7 +260,7 @@ pub fn writeReal(w: *std.Io.Writer, x: f64) std.Io.Writer.Error!void {
 
 const testing = std.testing;
 
-/// dev/golden/service-cases.json, its numbers kept as the reference wrote them (`parse_numbers`
+/// policy/cases/golden/service-cases.json, its numbers kept as the reference wrote them (`parse_numbers`
 /// false: every number is a `.number_string` of its text), so a shaped real is compared with
 /// System.Text.Json's own text.
 pub fn readServiceCases(a: Allocator) !Value {
@@ -414,7 +414,7 @@ test "shape: every shaping case gives its variant, jobStatus, systemResults and 
     }
     try testing.expectEqual(9, shaped);
 
-    // Keep-first, held on this side (dev/golden/README.md): the case's two values differ, and a
+    // Keep-first, held on this side (policy/cases/golden/README.md): the case's two values differ, and a
     // shaping that kept the last would answer "2".
     for (try list(try field(root, "shaping"))) |c| {
         if (!std.mem.eql(u8, try string(try field(c, "name")), "a name given twice keeps the first")) continue;
@@ -448,7 +448,7 @@ test "writeReal: every jsonReal case of numeric-cases.json" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // System.Text.Json's text for each double in dev/golden/numeric-cases.json.
+    // System.Text.Json's text for each double in policy/cases/golden/numeric-cases.json.
     const Case = struct { bits: []const u8, text: []const u8 };
     const cases = try std.json.parseFromSliceLeaky(struct { jsonReal: []const Case }, a, @embedFile("numeric_cases"), .{ .ignore_unknown_fields = true });
     try testing.expect(cases.jsonReal.len >= 20);

@@ -1,6 +1,6 @@
-//! The link's golden files: dev/golden/concept-cases.json, every communication concept's answer
+//! The link's golden files: policy/cases/golden/concept-cases.json, every communication concept's answer
 //! from the .NET engine (EdiabasLib on libkline), which `link/params.zig`'s `parse` and
-//! `link/obd.zig`'s setter are held to; and dev/golden/link-cases.json, the BMW-FAST and KWP2000*
+//! `link/obd.zig`'s setter are held to; and policy/cases/golden/link-cases.json, the BMW-FAST and KWP2000*
 //! link cases (written by reference/engine/EdiabasLib.Native.Tests/LinkCasesTests.cs), which the link's
 //! layers are held to by strict replay of each case's recorded calls.
 //!

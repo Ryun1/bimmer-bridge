@@ -5,7 +5,7 @@ using Coverage;
 
 namespace Coverage.Tests;
 
-/// dev/golden/json-escaping.txt: how `coverage run`'s two writers escape a string. The calls file
+/// policy/cases/golden/json-escaping.txt: how `coverage run`'s two writers escape a string. The calls file
 /// is serialized with Program.CallsOptions (System.Text.Json's default encoder), the records with
 /// Jsonl.Write (UnsafeRelaxedJsonEscaping). Read by the Zig tests, whose writers must give the
 /// same. Lines:

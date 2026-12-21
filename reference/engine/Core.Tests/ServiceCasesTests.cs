@@ -7,7 +7,7 @@ using EdiabasAgent.Core;
 namespace EdiabasAgent.Tests;
 
 /// <summary>
-/// dev/golden/service-cases.json: what the reference EdiabasService answers over a scripted fake
+/// policy/cases/golden/service-cases.json: what the reference EdiabasService answers over a scripted fake
 /// engine (FakeEdiabasApi) on a fixed clock (FakeClock), for what fixture SGBDs cannot reach
 /// cheaply: result shaping, timeouts, stuck jobs, batches, the description and argument screen
 /// with its pins, refusals and the error map. The Zig job service (plan 5, task 7) is held to it
@@ -29,7 +29,7 @@ public sealed class ServiceCasesTests
         "what the screen reads for that job (_JOBCOMMENTS and _ARGUMENTS); those reads take no time and never fail, as a plain file's do on the native engine. Absent keys: busyMs 0, stopsAfterBreakMs 0, error null, sets empty, description null, arguments null. " +
         "A job with no entry is one the file does not hold: its description and arguments are none and running it is EDIABAS error 98 SYS-0008: JOB NOT FOUND. An entry keyed G _JOBCOMMENTS or G _ARGUMENTS, G a group file, gives busyMs, stopsAfterBreakMs and error of " +
         "the screen's read of that table for every job of the group (on the native engine, the read that resolves the group at the car). Times are multiples of 50 ms; the clock moves only by the service's own 50 ms polls, so every time is a fixed fake-clock number, " +
-        "not a measured one (dev/golden/README.md has the tie rules). expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, " +
+        "not a measured one (policy/cases/golden/README.md has the tie rules). expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, " +
         "as ECU JOB in call order; breaks counts apiBreak; begins counts the engine's opening (apiInit), ended is whether it was closed (apiEnd) and ends how often; stuck is the service's stuck flag; elapsedMs is the clock's time from the request to its answer; audit is the request's audit (ecu, job, rule, " +
         "and per batch item index, ecu, job, rule, errorCode, durationMs); next is the same for the next request. Written and checked by reference/engine/Core.Tests/ServiceCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as written).";
 

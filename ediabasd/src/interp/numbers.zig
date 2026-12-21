@@ -11,7 +11,7 @@
 //! format's places with ties away from zero (RoundNumber). Zig's std.fmt rounds the shortest
 //! digits instead, so the exact digits are made here with a small big integer.
 //!
-//! Every case is held to dev/golden/numeric-cases.json, which .NET wrote.
+//! Every case is held to policy/cases/golden/numeric-cases.json, which .NET wrote.
 
 const std = @import("std");
 const win1252 = @import("../win1252.zig");
@@ -786,7 +786,7 @@ fn pad(arena: std.mem.Allocator, s: []const u8, width: i32, left_align: bool) ![
     return out;
 }
 
-// Tests: every case of dev/golden/numeric-cases.json.
+// Tests: every case of policy/cases/golden/numeric-cases.json.
 
 const testing = std.testing;
 

@@ -10,7 +10,7 @@ import { DEFAULT_POLICY_PATH, DEFAULT_DENY_REASONS_PATH, loadDenyReasons, jobNot
 import { BridgeError } from "../src/errors.js";
 
 const REPO_POLICY = fileURLToPath(new URL("../../policy/policy.json", import.meta.url));
-const CASES_PATH = fileURLToPath(new URL("../../policy/policy-cases.json", import.meta.url));
+const CASES_PATH = fileURLToPath(new URL("../../policy/cases/policy-cases.json", import.meta.url));
 
 interface Case {
   ecu: string;
@@ -27,7 +27,7 @@ const policyText = readFileSync(REPO_POLICY, "utf8");
 const policy = parsePolicy(policyText);
 const cases = (JSON.parse(readFileSync(CASES_PATH, "utf8")) as { cases: Case[] }).cases;
 
-describe("policy/policy-cases.json (shared with the agent)", () => {
+describe("policy/cases/policy-cases.json (shared with the agent)", () => {
   it("has cases", () => {
     expect(cases.length).toBeGreaterThan(100);
   });
@@ -41,10 +41,10 @@ describe("policy/policy-cases.json (shared with the agent)", () => {
   );
 });
 
-const PARSE_CASES_PATH = fileURLToPath(new URL("../../policy/policy-parse-cases.json", import.meta.url));
+const PARSE_CASES_PATH = fileURLToPath(new URL("../../policy/cases/policy-parse-cases.json", import.meta.url));
 const parseCases = (JSON.parse(readFileSync(PARSE_CASES_PATH, "utf8")) as { cases: { name: string; valid: boolean; text: string }[] }).cases;
 
-describe("policy/policy-parse-cases.json (shared with the agent: both parsers accept and refuse the same texts)", () => {
+describe("policy/cases/policy-parse-cases.json (shared with the agent: both parsers accept and refuse the same texts)", () => {
   it("has both kinds", () => {
     expect(parseCases.some((c) => c.valid)).toBe(true);
     expect(parseCases.filter((c) => !c.valid).length).toBeGreaterThan(30);
@@ -305,7 +305,7 @@ describe("policy version 8: allow.byteArgs (the vehicle-order decoder's byte arg
     );
   });
 
-  const W1252_PATH = fileURLToPath(new URL("../../policy/win1252-cases.json", import.meta.url));
+  const W1252_PATH = fileURLToPath(new URL("../../policy/cases/win1252-cases.json", import.meta.url));
   const bytes = (JSON.parse(readFileSync(W1252_PATH, "utf8")) as { bytes: { byte: string; cp: string }[] }).bytes;
   /** The characters .NET decodes Windows-1252 bytes 0x01-0xFF to. */
   const decoded = new Set(bytes.filter((b) => b.byte !== "00").map((b) => parseInt(b.cp, 16)));
@@ -323,7 +323,7 @@ describe("policy version 8: allow.byteArgs (the vehicle-order decoder's byte arg
     expect(decoder("")).toEqual({ allowed: true, rule: "allow.ecu", screen: false });
   });
 
-  it("CP1252_HIGH is what policy/win1252-cases.json decodes bytes 0x80-0x9F to", () => {
+  it("CP1252_HIGH is what policy/cases/win1252-cases.json decodes bytes 0x80-0x9F to", () => {
     const high = bytes.filter((b) => parseInt(b.byte, 16) >= 0x80 && parseInt(b.byte, 16) <= 0x9f).map((b) => String.fromCharCode(parseInt(b.cp, 16)));
     expect(high.join("")).toBe(CP1252_HIGH);
   });

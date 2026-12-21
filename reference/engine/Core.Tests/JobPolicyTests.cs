@@ -11,19 +11,19 @@ public class JobPolicyTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "policy", "policy-cases.json");
+            var candidate = Path.Combine(dir.FullName, "policy", "cases", "policy-cases.json");
             if (File.Exists(candidate))
             {
                 return Path.Combine(dir.FullName, "policy");
             }
         }
 
-        throw new InvalidOperationException("policy/policy-cases.json not found above the test directory");
+        throw new InvalidOperationException("policy/cases/policy-cases.json not found above the test directory");
     }
 
     public static TheoryData<int, string> Cases()
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "policy-cases.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "cases", "policy-cases.json")));
         var data = new TheoryData<int, string>();
         var i = 0;
         foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray())
@@ -39,7 +39,7 @@ public class JobPolicyTests
     [MemberData(nameof(Cases))]
     public void Fixture(int index, string label)
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "policy-cases.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "cases", "policy-cases.json")));
         var c = doc.RootElement.GetProperty("cases")[index];
         string? Opt(string name) => c.TryGetProperty(name, out var v) ? v.GetString() : null;
 
@@ -52,7 +52,7 @@ public class JobPolicyTests
 
     public static TheoryData<int, string> ParseCases()
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "policy-parse-cases.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "cases", "policy-parse-cases.json")));
         var data = new TheoryData<int, string>();
         var i = 0;
         foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray())
@@ -63,13 +63,13 @@ public class JobPolicyTests
         return data;
     }
 
-    /// <summary>policy/policy-parse-cases.json: the Mac's parser runs the same cases, so both
+    /// <summary>policy/cases/policy-parse-cases.json: the Mac's parser runs the same cases, so both
     /// sides accept and refuse exactly the same policy texts.</summary>
     [Theory]
     [MemberData(nameof(ParseCases))]
     public void ParseFixture(int index, string name)
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "policy-parse-cases.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "cases", "policy-parse-cases.json")));
         var c = doc.RootElement.GetProperty("cases")[index];
 
         var p = JobPolicy.Parse(c.GetProperty("text").GetString()!);
@@ -80,7 +80,7 @@ public class JobPolicyTests
     [Fact]
     public void ParseFixture_HasBothKinds()
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "policy-parse-cases.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "cases", "policy-parse-cases.json")));
         var valid = doc.RootElement.GetProperty("cases").EnumerateArray().Select(c => c.GetProperty("valid").GetBoolean()).ToList();
         Assert.Contains(true, valid);
         Assert.True(valid.Count(v => !v) > 30);
@@ -256,13 +256,13 @@ public class JobPolicyTests
         Assert.Equal("shape.args", p.Evaluate("FA", "FA_STREAM2STRUCT", new string('A', 401)).Rule);
     }
 
-    /// <summary>The byte rule's characters are exactly what policy/win1252-cases.json (written
+    /// <summary>The byte rule's characters are exactly what policy/cases/win1252-cases.json (written
     /// from .NET's Windows-1252) decodes bytes 0x01-0xFF to; the Mac and the Zig engine check
     /// the same file.</summary>
     [Fact]
     public void ByteArgs_AcceptExactlyTheNonZeroWin1252Bytes()
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "win1252-cases.json")));
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(PolicyDir(), "cases", "win1252-cases.json")));
         var decoded = new HashSet<int>();
         foreach (var b in doc.RootElement.GetProperty("bytes").EnumerateArray())
         {

@@ -7,7 +7,7 @@ import { BridgeError } from "../../src/errors.js";
 import { buildRequest, defaultObdPolicyPath, judgeLine, loadObdPolicy, type ObdRequest } from "../../src/obd/policy.js";
 
 const REPO_POLICY = fileURLToPath(new URL("../../../policy/obd.json", import.meta.url));
-const CASES_PATH = fileURLToPath(new URL("../../../policy/obd-cases.json", import.meta.url));
+const CASES_PATH = fileURLToPath(new URL("../../../policy/cases/obd-cases.json", import.meta.url));
 
 interface LineCase {
   line: string;
@@ -98,7 +98,7 @@ describe("judgeLine: what the pattern refuses on its own (written down, not chan
   });
 });
 
-describe("judgeLine: policy/obd-cases.json lines", () => {
+describe("judgeLine: policy/cases/obd-cases.json lines", () => {
   it.each(cases.lines)("$line", (c) => {
     const v = judgeLine(p, c.line);
     expect(v.allowed).toBe(c.allowed);
@@ -106,7 +106,7 @@ describe("judgeLine: policy/obd-cases.json lines", () => {
   });
 });
 
-describe("buildRequest: policy/obd-cases.json requests", () => {
+describe("buildRequest: policy/cases/obd-cases.json requests", () => {
   it.each(cases.requests)("$request", (c) => {
     const r = buildRequest(p, c.request);
     if (c.line !== null) expect(r).toEqual({ line: c.line });

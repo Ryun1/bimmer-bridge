@@ -6,7 +6,7 @@ namespace EdiabasAgent.Tests;
 
 public class TelegramRuleTests
 {
-    private static string CasesPath => Path.Combine(JobPolicyTests.PolicyDir(), "telegram-cases.json");
+    private static string CasesPath => Path.Combine(JobPolicyTests.PolicyDir(), "cases", "telegram-cases.json");
 
     public static TheoryData<int, string> Cases()
     {
@@ -21,7 +21,7 @@ public class TelegramRuleTests
         return data;
     }
 
-    /// <summary>policy/telegram-cases.json: gate/'s tests, libkline's frame gate and the Mac's port run the
+    /// <summary>policy/cases/telegram-cases.json: gate/'s tests, libkline's frame gate and the Mac's port run the
     /// same cases against the same file.</summary>
     [Theory]
     [MemberData(nameof(Cases))]
@@ -39,7 +39,7 @@ public class TelegramRuleTests
         Assert.Equal(c.GetProperty("reason").GetString(), v.Reason);
     }
 
-    private static string ParseCasesPath => Path.Combine(JobPolicyTests.PolicyDir(), "telegrams-parse-cases.json");
+    private static string ParseCasesPath => Path.Combine(JobPolicyTests.PolicyDir(), "cases", "telegrams-parse-cases.json");
 
     public static TheoryData<int, string> ParseCases()
     {
@@ -54,7 +54,7 @@ public class TelegramRuleTests
         return data;
     }
 
-    /// <summary>policy/telegrams-parse-cases.json: the gate's parser (allowlist_json.zig) runs the
+    /// <summary>policy/cases/telegrams-parse-cases.json: the gate's parser (allowlist_json.zig) runs the
     /// same texts, so a list loads in both or in neither.</summary>
     [Theory]
     [MemberData(nameof(ParseCases))]

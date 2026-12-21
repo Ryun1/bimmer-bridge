@@ -14,7 +14,7 @@ pub fn build(b: *std.Build) void {
     const host = b.graph.host;
 
     const telegrams_json = b.path("../policy/telegrams.json");
-    const cases_json = b.path("../policy/telegram-cases.json");
+    const cases_json = b.path("../policy/cases/telegram-cases.json");
 
     // Build-time generator: policy/telegrams.json → allowlist.zig.
     const allowlist_json_mod = b.createModule(.{
@@ -43,7 +43,7 @@ pub fn build(b: *std.Build) void {
     });
     test_mod.addAnonymousImport("allowlist", .{ .root_source_file = allowlist_zig });
     test_mod.addAnonymousImport("telegram_cases_json", .{ .root_source_file = cases_json });
-    test_mod.addAnonymousImport("telegrams_parse_cases_json", .{ .root_source_file = b.path("../policy/telegrams-parse-cases.json") });
+    test_mod.addAnonymousImport("telegrams_parse_cases_json", .{ .root_source_file = b.path("../policy/cases/telegrams-parse-cases.json") });
     test_mod.addAnonymousImport("telegrams_json", .{ .root_source_file = telegrams_json });
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = test_mod }));
     tests.has_side_effects = true;

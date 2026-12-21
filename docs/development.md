@@ -29,12 +29,12 @@ below, its setup is [watch/agent/README.md](../watch/agent/README.md).
 |---|---|---|
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub engine and a fake `ediabasd` process, policy (every shared case), the pre-flight, the second check and the Mac's latch, the engine client, formatting (km to miles), audit |
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `dev/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `reference/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
-| cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
+| cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/cases/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
-| telegram gate | `(cd gate && zig build test --summary all)` | the telegram rule libkline's frame gate is built from, every case in `policy/telegram-cases.json` |
+| telegram gate | `(cd gate && zig build test --summary all)` | the telegram rule libkline's frame gate is built from, every case in `policy/cases/telegram-cases.json` |
 | Zig suites on Linux | `dev/linux-suite.sh [kline\|gate\|ediabasd]` (needs Docker) | the cable layer, Zig engine and telegram gate suites above, run on Linux (Debian, aarch64 by default, `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64) in a container with no network and no device, as an ordinary user; the ediabasd suite may skip nothing there, so its case-sensitive folder tests run. `zig build check-linux` in `kline/` and `ediabasd/` only compiles the Linux tests from the Mac ([dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)) |
-| reference engine | `$D test reference/engine/Core.Tests && $D test reference/engine/EdiabasLib.Native.Tests && $D test reference/engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`reference/engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
-| parity harness | `$D test reference/harness/coverage.Tests && $D test reference/harness/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([reference/harness/README.md](../reference/harness/README.md#parity-harness-m3)) |
+| reference engine | `$D test reference/engine/Core.Tests && $D test reference/engine/EdiabasLib.Native.Tests && $D test reference/engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`reference/engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`policy/cases/golden/link-cases.json`) and every concept's answer (`policy/cases/golden/concept-cases.json`) |
+| parity harness | `$D test reference/harness/coverage.Tests && $D test reference/harness/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`policy/cases/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([reference/harness/README.md](../reference/harness/README.md#parity-harness-m3)) |
 | everything | `./release.sh --no-build` | every suite above, each skipped count held to its pin (`dev/check-skips.sh`), plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and the Zig version check ([Releasing](#releasing)) |
 
 The watch side's suites, which `release.sh` does not run (CI runs them in the "VM watch" job):
@@ -68,7 +68,7 @@ suits a build made only to install: from `git archive` output on a Mac, `zig bui
 submodule, 10 for a case-sensitive folder). `$D test reference/harness/coverage.Tests` and `$D test reference/harness/census.Tests` run `zig build fixtures` in
 `ediabasd/` first, which runs the ediabasd Zig tests (all but the dev runner's CLI tests).
 Under `BIMMER_WRITE_FIXTURES=1` they pass `-Dfixtures_untested=true`, which skips those tests, so
-that a changed fixture can get its new golden trace ([dev/golden/README.md](../dev/golden/README.md)).
+that a changed fixture can get its new golden trace ([policy/cases/golden/README.md](../policy/cases/golden/README.md)).
 
 ### The watch server's copies
 
@@ -133,7 +133,7 @@ MCP server's suite has only on a Mac, while CI runs that suite on Linux. Both ru
 **The golden rewrite check** ends the parity job. The five .NET suites that write golden files
 run again under `BIMMER_WRITE_FIXTURES=1` (`reference/harness/coverage.Tests`, `reference/harness/census.Tests`,
 `reference/engine/EdiabasLib.Native.Tests`, `reference/engine/Core.Tests`, `reference/engine/ediabasd-net.Tests`), and git must
-then `dev/check-golden-rewrite.sh` holds every file under `dev/golden/` and `policy/` to the
+then `dev/check-golden-rewrite.sh` holds every file under `policy/cases/golden/` and `policy/` to the
 commit: byte for byte, but a `.gz` by its unpacked text, and no new or missing file. The `.gz`
 files are unpacked because their bytes depend on the machine: the writer (`GZipStream` at
 `SmallestSize`, no time stamp, no name) is deterministic on one machine, yet the .NET runtime's
@@ -169,7 +169,6 @@ The Windows host (`watch/agent/EdiabasAgent/`: Kestrel, window capture, file han
 |---|---|
 | `ts-resolve.mjs` | lets Node run a dev entry point that imports `mac-mcp/src` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts`) |
 | `sgbd-sweep.ts` | reads copies of the owner's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
-| `golden/` | the golden files of the parity harness, whose runner (`coverage run`, `compare`, `opcodes`), `census` (offline surveys of an SGBD folder, and upstream BESTDIS's listing of an SGBD and its hash per file, the reference for the Zig decoder) and their tests are in `reference/harness/`: [reference/harness/README.md](../reference/harness/README.md#parity-harness-m3), [census](../reference/harness/README.md#census-listing-and-listing-hashes) |
 | `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([reference/harness/README.md](../reference/harness/README.md#trace-diffts)) |
 | `test/` | vitest tests for the dev tools, run from `mac-mcp`; `mcp-session.test.ts` runs the real MCP server on the replay build; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
 
@@ -286,16 +285,24 @@ earlier deny-list gate.
 (`ediabasd/src/policy.zig`), the MCP server's in TypeScript (`mac-mcp/src/policy.ts`) and the .NET
 reference's in C# (`reference/engine/Core/JobPolicy.cs`). Two shared files keep them identical:
 
-- `policy/policy-cases.json`: ECU, job, and the expected `allowed`, `rule` and `screen`.
+- `policy/cases/policy-cases.json`: ECU, job, and the expected `allowed`, `rule` and `screen`.
   `ediabasd/src/policy.zig`'s tests, `mac-mcp/test/policy.test.ts` and
   `reference/engine/Core.Tests/JobPolicyTests.cs` run every case.
-- `policy/policy-parse-cases.json`: whole policy texts each parser must accept or refuse
+- `policy/cases/policy-parse-cases.json`: whole policy texts each parser must accept or refuse
   (unknown or duplicate keys, bad `descriptionScreen.ignore`, ...).
 
 Change `policy.json` and the cases in the same commit; a policy change without a case change
 is a bug. If the file's meaning changes, raise its `version`, and update
 [api.md "Job policy"](api.md#job-policy) first: every side is built against it. See
 [policy/README.md](../policy/README.md).
+
+The shared case files are all in `policy/cases/` (the job policy's two, the telegram rule's two, the
+description screen's, the Windows-1252 table's and the OBD line policy's), and the parity
+harness's golden files are in `policy/cases/golden/`
+([policy/cases/golden/README.md](../policy/cases/golden/README.md)): their runner (`coverage run`,
+`compare`, `opcodes`), `census` and their tests are in `reference/harness/`
+([reference/harness/README.md](../reference/harness/README.md#parity-harness-m3)). A release
+installs only the four rule files.
 
 ## Skills and evals
 

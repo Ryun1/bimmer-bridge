@@ -1,4 +1,4 @@
-//! dev/golden/job-cases.json through the Zig front: every case's requests sent to a fresh
+//! policy/cases/golden/job-cases.json through the Zig front: every case's requests sent to a fresh
 //! `front.Front` given a cable over the case's recordings (one per Live, in order, then no
 //! device), as reference/harness/coverage.Tests/JobCasesTests.cs sends them to the .NET front; the answers,
 //! the audit lines, the latch file, the variant cache and the count of Lives are held to the

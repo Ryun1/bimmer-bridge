@@ -253,7 +253,7 @@ The job service's two files are the clearest case:
 
   Before rewriting it after a job fixture changes, rebuild the fixtures with `zig build fixtures
   -Dfixtures_untested=true` in `ediabasd/` (the `BIMMER_WRITE_FIXTURES=1` build does this), then
-  read `git diff dev/golden/job-cases.json`: a changed answer to a refusal case (`args:`,
+  read `git diff policy/cases/golden/job-cases.json`: a changed answer to a refusal case (`args:`,
   `screen:`, `cable:`, `refused:`, `latched:`) is a change to what the Zig service must refuse.
 - `service-cases.json`: what the agent's `EdiabasService` answers over a scripted engine
   (`FakeEdiabasApi`) on a fixed clock (`FakeClock`), built as `EdiabasdHost` builds it (the
@@ -504,7 +504,7 @@ Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this or
    `fixture-jobs-replay.json` `fixtures-replay.jsonl` and `trace-fixtures-replay.txt.gz`. A job
    added to `fixture-jobs.json` goes into the replay list too, before fix_iface's refused blocks
    if it runs on the interface.
-3. Read `git diff dev/golden` and check that only the jobs the edit meant to change moved.
+3. Read `git diff policy/cases/golden` and check that only the jobs the edit meant to change moved.
 4. Run the Zig suite (`zig build test -Drequire_test_ecu=true` in `ediabasd/`). A pin or an
    expected value that depends on the changed code fails now. Update it with the reason. Then run
    the .NET suites, which build through the gated `zig build fixtures` again.

@@ -91,6 +91,7 @@ describe("check-public-tree.sh with one offender per rule", () => {
     ["src/paths.ts", `export const p = "${OWNER_PATH}";\n`, /^owner-path: src\/paths\.ts:1 /],
     ["dev/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: dev\/ident\.json /],
     ["reference/harness/coverage/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: reference\/harness\/coverage\/ident\.json /],
+    ["policy/cases/golden/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: policy\/cases\/golden\/ident\.json /],
     ["mac-mcp/test/data/fg.json", '{"results": [{"FG_NR": "XXXXXXX"}]}\n', /^recording: mac-mcp\/test\/data\/fg\.json /],
     ["dev/vin-key.json", '{"vin": "redacted"}\n', /^recording: dev\/vin-key\.json /],
     ["config.local.json", "{}\n", /^local-config: config\.local\.json /],

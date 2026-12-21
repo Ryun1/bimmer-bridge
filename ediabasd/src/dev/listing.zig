@@ -29,7 +29,7 @@ const Mode = operand.Mode;
 pub const Diagnostic = struct { message: []const u8 = "" };
 pub const Error = std.Io.Writer.Error || error{ NotSgbd, OutOfMemory };
 
-/// The golden hashes and lengths of upstream's five test SGBDs' listings (dev/golden).
+/// The golden hashes and lengths of upstream's five test SGBDs' listings (policy/cases/golden).
 pub const golden_json = @embedFile("bestdis_listings");
 
 /// BESTDIS's listing of one SGBD (third_party/ediabaslib/Tools/BESTDIS/Program.cs, Main and what it calls), byte for byte as it writes its .b1v or .b1g file.
@@ -521,10 +521,10 @@ const registers = blk: {
 const testing = std.testing;
 const test_ecu = @import("../testing/ecu.zig");
 
-/// One entry of dev/golden/bestdis-listings.json, read strictly.
+/// One entry of policy/cases/golden/bestdis-listings.json, read strictly.
 pub const GoldenEntry = struct { file: []const u8, bytes: u64, sha256: []const u8 };
 
-/// dev/golden/bestdis-listings.json: a string field must be a string token, a number a number.
+/// policy/cases/golden/bestdis-listings.json: a string field must be a string token, a number a number.
 pub fn golden(arena: std.mem.Allocator) ![]const GoldenEntry {
     const Raw = struct {
         file: Str,

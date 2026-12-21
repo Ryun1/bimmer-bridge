@@ -517,7 +517,7 @@ const State = state_files.test_support.State;
 const Golden = state_files.test_support.Golden;
 const skipPrivileged = state_files.test_support.skipPrivileged;
 
-/// latch.json as RefusalLatch.Set writes RefusalLatchTests.Info() (dev/golden/state-files.json).
+/// latch.json as RefusalLatch.Set writes RefusalLatchTests.Info() (policy/cases/golden/state-files.json).
 fn referenceLatch(arena: Allocator) ![]const u8 {
     return (try Golden.load(arena)).latchText("RefusalLatchTests.Info()");
 }
@@ -643,7 +643,7 @@ test "clear removes a latch and says whether there was one" {
 // ---- tests: writing ------------------------------------------------------------------------
 
 /// RefusalLatchTests.Info(job).
-/// The case of dev/golden/job-cases.json named `name`.
+/// The case of policy/cases/golden/job-cases.json named `name`.
 fn jobCase(a: Allocator, name: []const u8) ?std.json.Value {
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("job_cases"), .{}) catch return null;
     for (root.object.get("cases").?.array.items) |c| {
@@ -704,7 +704,7 @@ test "set writes the file the reference writes: indented, camelCase, null ecu an
         try testing.expectEqualStrings("latch.json", try s.listing("state"));
     }
 
-    // Every case of dev/golden/state-files.json, written by RefusalLatch.Set itself: null ecu,
+    // Every case of policy/cases/golden/state-files.json, written by RefusalLatch.Set itself: null ecu,
     // job and concept, frames of 0, 64 and 65 bytes, names holding every kind of character the
     // default encoder escapes. Each is written byte for byte as the reference wrote it, and read
     // back as given. A leftover temp file of a writer that crashed is neither in the way nor read.
@@ -1082,7 +1082,7 @@ test "failure: a send libkline could not record is worded as the cable layer's, 
     try testing.expectEqualStrings("not_recorded", got.details.object.get("reason").?.string);
 }
 
-test "a latch the Mac server wrote (dev/golden/mac-latch.json) is read as given and worded as the Mac's (README D72)" {
+test "a latch the Mac server wrote (policy/cases/golden/mac-latch.json) is read as given and worded as the Mac's (README D72)" {
     const s = try State.init();
     defer s.deinit();
     const a = s.a();

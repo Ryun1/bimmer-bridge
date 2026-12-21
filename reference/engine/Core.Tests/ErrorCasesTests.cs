@@ -6,7 +6,7 @@ using EdiabasAgent.Core;
 namespace EdiabasAgent.Tests;
 
 /// <summary>
-/// dev/golden/error-cases.json: the failure EdiabasErrorMap gives for every EDIABAS error code
+/// policy/cases/golden/error-cases.json: the failure EdiabasErrorMap gives for every EDIABAS error code
 /// from 0 to 400 and every native code from 9000 to 9010, each with the text "T". The Zig job
 /// service maps the same codes and must give the same. With BIMMER_WRITE_FIXTURES=1 the test
 /// writes the file instead of comparing it.

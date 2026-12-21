@@ -80,10 +80,10 @@ public class InitRowsTests
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var golden = Path.Combine(dir.FullName, "dev", "golden");
+            var golden = Path.Combine(dir.FullName, "policy", "cases", "golden");
             if (Directory.Exists(golden)) return Path.Combine(golden, name);
         }
-        throw new DirectoryNotFoundException("dev/golden not found above " + AppContext.BaseDirectory);
+        throw new DirectoryNotFoundException("policy/cases/golden not found above " + AppContext.BaseDirectory);
     }
 
     /// Writes text to the golden file under BIMMER_WRITE_FIXTURES=1, otherwise asserts it equals it.
@@ -101,7 +101,7 @@ public class InitRowsTests
 
     static readonly string[] UpstreamFive = { "cmd_test1.prg", "cmd_test2.prg", "base1.prg", "base2.prg", "cmd_ident.grp" };
 
-    [Fact] // dev/golden/init-rows.jsonl: what `ediabasd-run init-census` is held to
+    [Fact] // policy/cases/golden/init-rows.jsonl: what `ediabasd-run init-census` is held to
     public void Rows_of_upstreams_folder_have_a_line_per_prg_with_sets()
     {
         // Upstream's folder holds BMW-derived SGBDs beside its five own: only those five are

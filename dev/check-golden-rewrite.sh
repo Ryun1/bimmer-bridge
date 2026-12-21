@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # After the golden writers have run under BIMMER_WRITE_FIXTURES=1, checks that every file under
-# dev/golden/ and policy/ says exactly what the commit (HEAD) says. Run from anywhere in the checkout.
+# policy/cases/golden/ and policy/ says exactly what the commit (HEAD) says. Run from anywhere in the checkout.
 # Usage: dev/check-golden-rewrite.sh
 #
 # A .gz file is compared unpacked: the committed text against the rewritten text. Its bytes are
@@ -9,7 +9,7 @@
 # Every other file is compared byte for byte. A file git does not track there (a writer wrote a
 # new one), or a committed file that is gone, fails too.
 # Exit 0 when every file matches (it prints how many it compared); 1 naming each file that does
-# not; 2 when it cannot check: dev/golden or policy missing, no tracked file there, or git failed.
+# not; 2 when it cannot check: policy/cases/golden or policy missing, no tracked file there, or git failed.
 # Read-only towards git: rev-parse, ls-files, diff and show only (no add, checkout, stash, reset).
 set -euo pipefail
 
@@ -19,7 +19,7 @@ if [ "$#" -ne 0 ]; then
 fi
 root="$(git rev-parse --show-toplevel)" || exit 2
 cd "$root"
-paths=(dev/golden policy)
+paths=(policy/cases/golden policy)
 for p in "${paths[@]}"; do
   if [ ! -d "$p" ]; then
     echo "check-golden-rewrite: $p is not here: nothing to check" >&2

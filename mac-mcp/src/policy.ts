@@ -53,7 +53,7 @@ export function fileSha256(path: string = DEFAULT_TELEGRAMS_PATH, read: (p: stri
   }
 }
 
-// As strict as the agent's parser (JobPolicy.cs), checked by policy/policy-parse-cases.json:
+// As strict as the agent's parser (JobPolicy.cs), checked by policy/cases/policy-parse-cases.json:
 // unknown keys, duplicate keys, empty names and out-of-range numbers make the policy invalid,
 // so the Mac never silently ignores a rule the agent would refuse to load.
 const INT32_MAX = 2147483647;

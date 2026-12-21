@@ -1151,7 +1151,7 @@ for [m3-results.md](../results/m3-results.md) part 6 (task 20).
 - **H7 is two golden files.** `dev/golden/service-cases.json` (10 shaping cases and 47 others,
   a scripted engine and a fixed clock on both sides) and `dev/golden/job-cases.json` (60 cases,
   the .NET engine's whole front on fixture SGBDs and hand-written recordings). Who writes and who
-  reads each: [dev/golden/README.md](../../../dev/golden/README.md).
+  reads each: [dev/golden/README.md](../../../policy/cases/golden/README.md).
 - **Every request case is used twice**: its body by the parser (`request-cases.json`, 157
   cases), and spliced into a stdio line (`stdio-cases.json`), which the Zig stdio front answers as
   the .NET one does but for the differences D60, D63 and D64.

@@ -30,7 +30,7 @@ marked idempotent. The contract, with every argument and error code, is
 before the request leaves this server, so a refused job never reaches the engine; the engine
 checks it again. If the file is missing or invalid, every `ediabas_*` tool refuses with
 `policy_unavailable` (fail closed); restore the file and restart Claude. `test/policy.test.ts` runs
-every case in `policy/policy-cases.json` and `policy/policy-parse-cases.json`, as the engine's
+every case in `policy/cases/policy-cases.json` and `policy/cases/policy-parse-cases.json`, as the engine's
 tests do.
 
 **Before and after a job.** The pre-flight (`src/preflight.ts`) reads a job's code from its SGBD

@@ -1,5 +1,5 @@
 {
- "comment": "The fixture job list (fixture-jobs.json) as run on the replay interface (coverage run --interface replay --ecu ediabasd/zig-out/fixtures/Ecu): golden files dev/golden/fixtures-replay.jsonl and trace-fixtures-replay.txt.gz. Only fix_iface differs: see its note. A run with \"trace\": false is recorded but not traced, so it is in no steps file.",
+ "comment": "The fixture job list (fixture-jobs.json) as run on the replay interface (coverage run --interface replay --ecu ediabasd/zig-out/fixtures/Ecu): golden files policy/cases/golden/fixtures-replay.jsonl and trace-fixtures-replay.txt.gz. Only fix_iface differs: see its note. A run with \"trace\": false is recorded but not traced, so it is in no steps file.",
  "runs": [
   {
    "run": "fix_core",

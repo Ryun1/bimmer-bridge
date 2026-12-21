@@ -140,5 +140,5 @@ fn telegramPolicy(b: *std.Build) TelegramPolicy {
     gen.root_module.addAnonymousImport("telegrams_json", .{ .root_source_file = telegrams_json });
     const run = b.addRunArtifact(gen);
     run.expectExitCode(0);
-    return .{ .b = b, .allowlist_zig = run.captureStdOut(.{ .basename = "allowlist.zig" }), .cases = b.path("../policy/telegram-cases.json") };
+    return .{ .b = b, .allowlist_zig = run.captureStdOut(.{ .basename = "allowlist.zig" }), .cases = b.path("../policy/cases/telegram-cases.json") };
 }

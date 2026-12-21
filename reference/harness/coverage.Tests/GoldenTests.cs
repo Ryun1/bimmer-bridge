@@ -6,21 +6,21 @@ using Coverage;
 
 namespace Coverage.Tests;
 
-/// The golden files under dev/golden: what the .NET engine gives, the reference the Zig engine is
+/// The golden files under policy/cases/golden: what the .NET engine gives, the reference the Zig engine is
 /// judged against. Each test builds the text; with BIMMER_WRITE_FIXTURES=1 it writes the file
 /// instead of comparing it. A golden file is never edited by hand.
 public static class Golden
 {
-    /// dev/golden/&lt;name&gt;, found by walking up from the test binary.
+    /// policy/cases/golden/&lt;name&gt;, found by walking up from the test binary.
     public static string Path(string name)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var golden = System.IO.Path.Combine(dir.FullName, "dev", "golden");
+            var golden = System.IO.Path.Combine(dir.FullName, "policy", "cases", "golden");
             if (Directory.Exists(golden)) return System.IO.Path.Combine(golden, name);
         }
 
-        throw new DirectoryNotFoundException("dev/golden not found above " + AppContext.BaseDirectory);
+        throw new DirectoryNotFoundException("policy/cases/golden not found above " + AppContext.BaseDirectory);
     }
 
     /// Writes text to the golden file under BIMMER_WRITE_FIXTURES=1, otherwise asserts it equals it.

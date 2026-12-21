@@ -2,7 +2,7 @@
 //! EdiabasNet.GetOpArg reads it (EdiabasNet.cs:6802; mac-mcp/src/sgbdCode.ts reads the same).
 //! An instruction is the opcode byte, a mode byte (arg 0's mode in the high nibble, arg 1's in
 //! the low), then arg 0's operand bytes, then arg 1's. Opcode numbers come from upstream's own
-//! table, dev/golden/opcodes.json, built in. The bytes are plain: SgbdBuilder applies the XOR.
+//! table, policy/cases/golden/opcodes.json, built in. The bytes are plain: SgbdBuilder applies the XOR.
 //! For tests only: give it an arena; running out of memory panics, so calls chain.
 
 const std = @import("std");
@@ -220,7 +220,7 @@ const Text = struct {
 fn opcodeTable(arena: Allocator) []const Opcode {
     const Entry = struct { code: Text, mnemonic: Text, implemented: bool };
     const entries = std.json.parseFromSliceLeaky([]const Entry, arena, @embedFile("opcodes_json"), .{}) catch |e|
-        std.debug.panic("best_asm: dev/golden/opcodes.json does not read: {s}", .{@errorName(e)});
+        std.debug.panic("best_asm: policy/cases/golden/opcodes.json does not read: {s}", .{@errorName(e)});
     const out = arena.alloc(Opcode, entries.len) catch oom();
     for (entries, out) |e, *o| {
         o.* = .{

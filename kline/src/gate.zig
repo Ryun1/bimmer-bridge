@@ -78,7 +78,7 @@ pub fn lineRefusal(concept: ?u32, line: port.LineSettings) ?Refusal {
 
 const expectEqual = std.testing.expectEqual;
 
-test "every shared case in policy/telegram-cases.json, through this gate" {
+test "every shared case in policy/cases/telegram-cases.json, through this gate" {
     const Case = struct { concept: ?[]const u8, frame: []const u8, allowed: bool, reason: ?[]const u8, note: []const u8 };
     const File = struct { comment: []const u8, cases: []const Case };
     const parsed = try std.json.parseFromSlice(File, std.testing.allocator, @embedFile("telegram_cases"), .{});

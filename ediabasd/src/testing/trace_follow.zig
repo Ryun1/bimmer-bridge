@@ -1,4 +1,4 @@
-//! Follows a steps file (reference/harness/coverage/TraceSteps.cs; dev/golden/trace-*.txt.gz): runs each job
+//! Follows a steps file (reference/harness/coverage/TraceSteps.cs; policy/cases/golden/trace-*.txt.gz): runs each job
 //! it names, in its order, on the Zig engine's JobHost (interp/host.zig), and holds every trace
 //! line the run loop writes to the file's next line, and the job's outcome to its `end` line.
 //!
@@ -1590,7 +1590,7 @@ fn expectNoMismatch(f: Followed) !void {
     }
 }
 
-/// Corpus a (dev/golden/trace-offline.txt.gz) followed on upstream's test SGBDs.
+/// Corpus a (policy/cases/golden/trace-offline.txt.gz) followed on upstream's test SGBDs.
 pub fn followCorpusA(a: Allocator) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
@@ -1603,7 +1603,7 @@ test "corpus a: 125 runs followed to their end, 58,920 steps, no mismatch" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const f = try followCorpusA(arena.allocator());
-    // Every `>` line of dev/golden/trace-offline.txt.gz, every end line held. results11's trace
+    // Every `>` line of policy/cases/golden/trace-offline.txt.gz, every end line held. results11's trace
     // ends inside TEST_CFG_FLAGS, whose cfgis "IfhTrace" closes the .NET trace (EdiabasNet.cs
     // :3705): that run is followed to the end of its trace.
     try testing.expectEqual(125, f.runs);
@@ -1724,7 +1724,7 @@ pub const EmptyReplay = struct {
 };
 
 test "the tail on offline and on capture: every run to its end, the steps task 1 pinned, no mismatch" {
-    // dev/golden/trace-tail-*.txt.gz: results11_tail (results11's 21 jobs after TEST_CFG_FLAGS)
+    // policy/cases/golden/trace-tail-*.txt.gz: results11_tail (results11's 21 jobs after TEST_CFG_FLAGS)
     // and group_twice, 2 runs each; 10,991 `>` lines on offline, 20,390 on capture (where
     // TEST_IFACE_FLAGS runs on past the connect), as reference/harness/coverage.Tests pins them.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

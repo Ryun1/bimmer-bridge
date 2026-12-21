@@ -551,7 +551,7 @@ fn variant(arena: std.mem.Allocator, from: []const u8, to: []const u8) ![]const 
     return std.mem.replaceOwned(u8, arena, minimal, from, to);
 }
 
-test "every case in policy/policy-cases.json" {
+test "every case in policy/cases/policy-cases.json" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -582,7 +582,7 @@ test "every case in policy/policy-cases.json" {
     try testing.expectEqual(@as(usize, 0), failed);
 }
 
-test "every case in policy/policy-parse-cases.json" {
+test "every case in policy/cases/policy-parse-cases.json" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -821,7 +821,7 @@ test "allow.byteArgs: the characters are exactly what Windows-1252 decodes bytes
     defer arena.deinit();
     const a = arena.allocator();
     const p = try embedded(a);
-    // win1252.zig's table is tied to policy/win1252-cases.json by its own test.
+    // win1252.zig's table is tied to policy/cases/win1252-cases.json by its own test.
     var decoded = [_]bool{false} ** 0x10000;
     for (1..256) |b| decoded[win1252.decodeByte(@intCast(b))] = true;
     var count: usize = 0;

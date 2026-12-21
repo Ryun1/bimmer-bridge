@@ -7,7 +7,7 @@ using EdiabasLib;
 
 namespace Coverage.Tests;
 
-/// dev/golden/numeric-cases.json: what EdiabasLib gives for number parsing, result formatting and
+/// policy/cases/golden/numeric-cases.json: what EdiabasLib gives for number parsing, result formatting and
 /// error texts, what System.Text.Json writes for a real, and the double-to-integer casts the engine
 /// does. The inputs are fixed here; the outputs are whatever .NET gives. Read by the Zig tests,
 /// which must give the same. Every integer is a decimal string and every double its 16 hex digits.

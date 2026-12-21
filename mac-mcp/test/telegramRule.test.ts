@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { TelegramRule, REASON_UNAVAILABLE, parseHex } from "../src/telegramRule.js";
 
-const CASES_PATH = fileURLToPath(new URL("../../policy/telegram-cases.json", import.meta.url));
+const CASES_PATH = fileURLToPath(new URL("../../policy/cases/telegram-cases.json", import.meta.url));
 const cases = JSON.parse(readFileSync(CASES_PATH, "utf8")).cases as {
   concept: string | null;
   frame: string;
@@ -27,7 +27,7 @@ const withEdit = (e: (o: Record<string, unknown>) => void): string => {
   return JSON.stringify(o);
 };
 
-describe("TelegramRule against policy/telegram-cases.json", () => {
+describe("TelegramRule against policy/cases/telegram-cases.json", () => {
   const rule = TelegramRule.load();
   it("loads the repo rule", () => {
     expect(rule.loadError).toBeNull();

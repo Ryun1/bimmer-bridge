@@ -183,9 +183,9 @@ describe("NativeClient", () => {
     expect(d.code).toBe("bad_response");
   });
 
-  it("a variant_changed item does not tell the model to send the batch again (the engine's text, from dev/golden)", async () => {
+  it("a variant_changed item does not tell the model to send the batch again (the engine's text, from policy/cases/golden)", async () => {
     type Golden = { cases: { name: string; expect: { response: { error: { message: string; details: unknown } } } }[] };
-    const golden = JSON.parse(readFileSync(new URL("../../dev/golden/service-cases.json", import.meta.url), "utf8")) as Golden;
+    const golden = JSON.parse(readFileSync(new URL("../../policy/cases/golden/service-cases.json", import.meta.url), "utf8")) as Golden;
     const err = golden.cases.find((g) => g.name === "error: code 9008 is variant_changed")!.expect.response.error;
     const c = client([{ answer: { ok: true, result: { items: [{ ok: true, result: jobResult }, { ok: false, result: null, error: { code: "variant_changed", message: err.message, details: err.details } }] } } }]);
     const r = await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }, { ecu: "G1", job: "IDENT" }]);

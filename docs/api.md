@@ -45,7 +45,7 @@ under "Errors only the native engine gives" below. What the Mac makes of each co
 `policy/policy.json` is the single source. The Zig engine (and the .NET reference) embed it at
 build time; the Mac server reads the same file. The three parsers (`mac-mcp/src/policy.ts`,
 `reference/engine/Core/JobPolicy.cs`, `ediabasd/src/policy.zig`) evaluate it the same way
-and all run `policy/policy-cases.json`. They also load it the same way: a file with an unknown or duplicate key, a `version` below 1, an
+and all run `policy/cases/policy-cases.json`. They also load it the same way: a file with an unknown or duplicate key, a `version` below 1, an
 empty name, no `descriptionScreen.terms`, or a missing or bad `descriptionScreen.ignore` (it must
 be a list of non-empty lower-case strings, none listed twice; it may be empty) is invalid. So is
 a file with no `deny.ecuJobs` object, or where an allow name, a deny substring or token, a
@@ -59,7 +59,7 @@ ECU in it is not a key of `allow.restrictedEcus` or has no jobs (`{}`), a job in
 that ECU's `allow.restrictedEcus` list, a name in it is not upper-case, or a length is not an
 integer from 1 to 1024. An optional `revision` (version 6) is a string of 1 to 300 characters that says what the last changes to the file were; it never affects a verdict. The Mac prints it in `bridge_health` after the `Job policy:` line as `Policy revision: …`, from its own copy of the file (the hashes on that line show the engine's copy is the same file). Deny entries are compared as written. The engine then refuses every job
 (`job_not_allowed`, rule `policy_unavailable`) and the Mac every `ediabas_*` tool. All three
-run `policy/policy-parse-cases.json`, which lists policy texts each side must accept or refuse.
+run `policy/cases/policy-parse-cases.json`, which lists policy texts each side must accept or refuse.
 
 Evaluation, in this order. The first rule that decides wins; `rule` is the string returned.
 
@@ -204,7 +204,7 @@ good read is picked up.
 The job policy decides by name; the telegram rule decides by the bytes. `policy/telegrams.json`
 is the single source, version 2. `gate/src/rule.zig` implements it and libkline builds it in as
 the frame gate, which judges every frame before it is written to the cable; it runs
-`policy/telegram-cases.json`, and so does the .NET reference's port (`reference/engine/Core`). The Mac server
+`policy/cases/telegram-cases.json`, and so does the .NET reference's port (`reference/engine/Core`). The Mac server
 carries a TypeScript port (`mac-mcp/src/telegramRule.ts`), tested against the same cases, for its
 pre-flight: before it sends a job it judges the requests in the job's code (read with
 `describeFile` and `code: true`) and refuses one the gate would refuse
@@ -457,7 +457,7 @@ no installed engine can report it.
   "reason", "concept", "frame", "frameLength" }`: `at` is UTC, ISO 8601 to the second; `ecu`
   and `job` are the request's (`job` is `ENDE` for a refusal found as the live instance closed;
   either may be null); `what` is `send`, `concept`, `break` or `line`; `reason` is the rule's
-  reason (as in `policy/telegram-cases.json`), or `line_settings` for a line the concept does
+  reason (as in `policy/cases/telegram-cases.json`), or `line_settings` for a line the concept does
   not use (`what` `line`) or a send with no line set for the concept declared (`what` `send`); `concept` is four hex digits or null; `frame` is the refused frame's first 64 bytes
   as spaced hex, checksum included (`""` for a concept, break or line);
   `frameLength` is its whole length. A latch file that cannot be read or parsed reads as
@@ -494,7 +494,7 @@ no installed engine can report it.
   against its own working folder.
 - An engine older than one of these four keys (`stateDir`, `stateDirFrom`, `traceDir`, `recordDir`) leaves it out (absent is not `null`); `stateDirFrom` is the newest. Both engines give the same
   keys in the same order and the same strings for the same config and environment: their tests
-  are held to one file, `dev/golden/health-folders.json`.
+  are held to one file, `policy/cases/golden/health-folders.json`.
 - `sentLog`: `1` when every `job` and `jobs` answer carries `sent` (below). An engine without it
   does not say what it sends.
 
@@ -647,7 +647,7 @@ The .NET engine keeps it in `reference/engine/ediabasd-net/RefusalLatch.cs`; the
 `ediabasd/src/latch.zig`, written by its job service's engine runner
 (`ediabasd/src/service/engine_runner.zig`: at the refusal, after the job, after `ENDE`) and once
 more before a stuck exit (`ediabasd/src/stdio.zig`, `ediabasd/src/cli.zig`). The two
-engines read and write one file, in one format (`dev/golden/state-files.json` holds the bytes);
+engines read and write one file, in one format (`policy/cases/golden/state-files.json` holds the bytes);
 the installed Zig binary also reads it in `health` and removes it in `unlatch`. A replay build of either engine keeps its own latch in its own state folder.
 
 **A latch the Mac server writes.** The Mac server latches the cable itself when it
@@ -660,7 +660,7 @@ Mac's own telegram check, with the refused frame's `concept`, `frame` and `frame
 every `job` and `jobs` is refused, `health` shows it, and `ediabasd unlatch` clears it. Their
 `frame_refused` message names the Mac ("the Mac server latched it (stuck_exit)", "the Mac's own
 telegram check refused a frame the engine sent (service)") in place of the frame gate
-(`ediabasd/README.md` D72; `dev/golden/mac-latch.json` holds the bytes and the messages). When
+(`ediabasd/README.md` D72; `policy/cases/golden/mac-latch.json` holds the bytes and the messages). When
 the engine reports no latch file, or the write fails, the Mac keeps the latch in memory only;
 it then holds until the MCP server restarts.
 
@@ -674,7 +674,7 @@ or the engine gave the reason (`no_device`, `locked` or another process holding 
 `not_ftdi`, `permission`, `gate_refused`, a group with no cached variant, an echo mismatch, a
 changed variant; `NativeErrorCodes` in `reference/engine/Core/EdiabasErrorMap.cs`, and
 `ediabasd/src/service/error_map.zig` in the Zig engine, held to the same answers by
-`dev/golden/error-cases.json`).
+`policy/cases/golden/error-cases.json`).
 
 **A job that does not stop.** If a job is still busy 10 s after it was broken off
 (`EdiabasService.BreakGraceMs`; in the Zig engine `break_grace_ms` in

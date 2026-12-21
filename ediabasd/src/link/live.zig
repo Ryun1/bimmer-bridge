@@ -74,7 +74,7 @@ pub const interface_type = "OBD";
 pub const interface_name = "STD:OBD";
 /// InterfaceVerName, Base:702: EdInterfaceObd does not override it.
 pub const interface_ver_name = "IFH-STD Version 7.6.0";
-/// InterfaceVersion, Obd:989 (XVERS in dev/golden/coverage-replay.jsonl).
+/// InterfaceVersion, Obd:989 (XVERS in policy/cases/golden/coverage-replay.jsonl).
 pub const interface_version = 209;
 
 /// RawData's one answer on this cable (Obd:2251): to F1 07, 05 03 00.

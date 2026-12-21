@@ -205,7 +205,7 @@ public sealed class RefusalLatchTests : IDisposable
         Assert.Contains("refused a latch (latch_file_unreadable). Every job", f.Error.Message);
     }
 
-    /// dev/golden/mac-latch.json (hand-written), which ediabasd/src/latch.zig and the Mac
+    /// policy/cases/golden/mac-latch.json (hand-written), which ediabasd/src/latch.zig and the Mac
     /// server's macLatch.test.ts read too: a latch the Mac server wrote is read as given, and
     /// worded as the Mac's (README D72).
     [Fact]
@@ -237,11 +237,11 @@ public sealed class RefusalLatchTests : IDisposable
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "dev", "golden", name);
+            var candidate = Path.Combine(dir.FullName, "policy", "cases", "golden", name);
             if (File.Exists(candidate)) return candidate;
         }
 
-        throw new FileNotFoundException("dev/golden/" + name + " not found above " + AppContext.BaseDirectory);
+        throw new FileNotFoundException("policy/cases/golden/" + name + " not found above " + AppContext.BaseDirectory);
     }
 
     [Fact]

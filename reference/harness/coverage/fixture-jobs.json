@@ -1,5 +1,5 @@
 {
- "comment": "The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig, written by `zig build fixtures` to ediabasd/zig-out/fixtures/Ecu, never tracked), for the ops upstream's coverage jobs never run. Run with --ecu ediabasd/zig-out/fixtures/Ecu; golden files dev/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz (offline), fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz (capture). A run with \"trace\": false is recorded but not traced, so it is in no steps file.",
+ "comment": "The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig, written by `zig build fixtures` to ediabasd/zig-out/fixtures/Ecu, never tracked), for the ops upstream's coverage jobs never run. Run with --ecu ediabasd/zig-out/fixtures/Ecu; golden files policy/cases/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz (offline), fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz (capture). A run with \"trace\": false is recorded but not traced, so it is in no steps file.",
  "runs": [
   {
    "run": "fix_core",

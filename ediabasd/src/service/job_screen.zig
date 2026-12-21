@@ -3,8 +3,8 @@
 //! against the policy's screen terms and the owner's pinned approvals. A port of
 //! reference/engine/Core/EdiabasService.cs `ScreenJob`, `CheckPin`,
 //! `ReadDescription`, `ScreenArguments`, `ReadParameterRows` and
-//! `AgentJob`, messages copied from there. dev/golden/service-cases.json's `screen:`
-//! cases (scripted texts) and dev/golden/job-cases.json's (the fixture SGBDs, through `Files`;
+//! `AgentJob`, messages copied from there. policy/cases/golden/service-cases.json's `screen:`
+//! cases (scripted texts) and policy/cases/golden/job-cases.json's (the fixture SGBDs, through `Files`;
 //! src/testing/fixtures.zig's test) hold the reference's answers.
 //!
 //! The term matching and the pins are screen.zig's (`screen`, `descriptionHash`, `pinMatches`,
@@ -447,7 +447,7 @@ fn integer(v: Value) !i64 {
     return std.fmt.parseInt(i64, v.number_string, 10);
 }
 
-/// A case's script as a Source (dev/golden/README.md, "A script entry"): `ECU JOB`'s
+/// A case's script as a Source (policy/cases/golden/README.md, "A script entry"): `ECU JOB`'s
 /// `description` and `arguments`, and `G _JOBCOMMENTS` / `G _ARGUMENTS`' `error` for that read
 /// of every job of the group. Their timing is the service's (task 7), not the screen's. Counts
 /// the reads it answers.
@@ -626,7 +626,7 @@ fn report(name: []const u8, e: anyerror) anyerror {
     return e;
 }
 
-/// A scripted source from JSON text (keys as dev/golden/README.md's script).
+/// A scripted source from JSON text (keys as policy/cases/golden/README.md's script).
 fn scriptOf(a: Allocator, json: []const u8) !Scripted {
     const v = try std.json.parseFromSliceLeaky(Value, a, json, .{ .parse_numbers = false });
     return .{ .script = v.object };

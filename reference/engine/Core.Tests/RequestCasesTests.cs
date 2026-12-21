@@ -7,7 +7,7 @@ using EdiabasAgent.Core;
 namespace EdiabasAgent.Tests;
 
 /// <summary>
-/// dev/golden/request-cases.json: hand-written job and jobs request bodies (given) and what the
+/// policy/cases/golden/request-cases.json: hand-written job and jobs request bodies (given) and what the
 /// agent's RequestParsing makes of each (expect). The Zig job service parses the same bodies and
 /// must give the same. given is never touched by the test; with BIMMER_WRITE_FIXTURES=1 it writes
 /// expect, otherwise it checks the file.
@@ -21,7 +21,7 @@ public class RequestCasesTests
         "bodyHex the body as hex bytes (for a body that is not valid UTF-8). method job is RequestParsing.ParseJob, jobs is RequestParsing.ParseJobs. " +
         "expect is what .NET gives: ok is the parsed request ({ecu, job, args, results, timeoutSeconds} for job; {items: [{ecu, job, args, results}], timeoutSeconds} for jobs; null where absent), " +
         "error is the error as the stdio front (reference/engine/ediabasd-net) writes it, preceded by the failure's HTTP status. " +
-        "A case whose expect is throws is one where the parser throws instead of answering (the stdio front then answers internal_error; dev/golden/stdio-cases.json shows it). " +
+        "A case whose expect is throws is one where the parser throws instead of answering (the stdio front then answers internal_error; policy/cases/golden/stdio-cases.json shows it). " +
         "argBytes: job argument texts (args, written by hand) and the Windows-1252 bytes the engine passes for each (hex, upper case: Win1252.Encoding.GetBytes(args), '?' for a character Windows-1252 lacks). " +
         "Written and checked by reference/engine/Core.Tests/RequestCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect and hex; given and args are kept as they are).";
 
@@ -304,9 +304,9 @@ public class RequestCasesTests
     /// Win1252.Encoding.GetBytes(args) as upper-case hex: what NativeEdiabasApi passes as a job's arguments.
     private static string ArgHex(string args) => Convert.ToHexString(Win1252.Encoding.GetBytes(args));
 
-    /// dev/golden/&lt;name&gt;, next to the policy folder at the top of the checkout.
+    /// policy/cases/golden/&lt;name&gt;, inside the policy folder at the top of the checkout.
     internal static string GoldenPath(string name) =>
-        Path.Combine(Path.GetDirectoryName(JobPolicyTests.PolicyDir())!, "dev", "golden", name);
+        Path.Combine(JobPolicyTests.PolicyDir(), "cases", "golden", name);
 
     /// A failure's error as the stdio front writes it (StdioServer: the ErrorDetail through
     /// ApiJson.Options), preceded by the failure's HTTP status, which the front does not write.

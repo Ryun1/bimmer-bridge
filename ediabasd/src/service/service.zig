@@ -3,7 +3,7 @@
 //! goes through it: `EffectiveTimeout`, `RunJob` and `RunJobIn`, `RunJobs`, `RunBatch`,
 //! `RunItem`, `AgentJob` (the screen's group read), `Execute`, `UnreadableResults`,
 //! `BreakAndSettle`, `EdiabasFailure`, and the nested `Session` (`BudgetLeftMs`, `EnsureInit`,
-//! `Poisoned`, `Dispose`). Messages are copied from there. dev/golden/service-cases.json holds the
+//! `Poisoned`, `Dispose`). Messages are copied from there. policy/cases/golden/service-cases.json holds the
 //! reference's answers, run here through src/testing/scripted_runner.zig on a clock.Fixed.
 //!
 //! One item, in RunItem's order: an earlier job that did not stop is `not_run`; a budget that

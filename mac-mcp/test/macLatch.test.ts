@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MacLatch, latchText, latchWhy, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence, LATCH_PROBE_BYTES, type LatchInfo, type MacLatchEvent } from "../src/macLatch.js";
 
-/** dev/golden/mac-latch.json (hand-written, S2): what the Mac writes, and what both engines say for it. */
+/** policy/cases/golden/mac-latch.json (hand-written, S2): what the Mac writes, and what both engines say for it. */
 interface Case {
   name: string;
   given: LatchInfo;
   text: string;
   message: string;
 }
-const golden = JSON.parse(readFileSync(new URL("../../dev/golden/mac-latch.json", import.meta.url), "utf8")) as { cases: Case[] };
+const golden = JSON.parse(readFileSync(new URL("../../policy/cases/golden/mac-latch.json", import.meta.url), "utf8")) as { cases: Case[] };
 
 function bytesOf(hex: string): Uint8Array {
   return Uint8Array.from(hex === "" ? [] : hex.split(" ").map((h) => parseInt(h, 16)));

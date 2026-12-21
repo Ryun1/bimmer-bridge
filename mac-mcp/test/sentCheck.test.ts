@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { framesDigest, judgeSent, SentLogSchema, sentFrames } from "../src/sentCheck.js";
 import { REASON_UNAVAILABLE, TelegramRule } from "../src/telegramRule.js";
 
-const CASES_PATH = fileURLToPath(new URL("../../policy/telegram-cases.json", import.meta.url));
+const CASES_PATH = fileURLToPath(new URL("../../policy/cases/telegram-cases.json", import.meta.url));
 const cases = JSON.parse(readFileSync(CASES_PATH, "utf8")).cases as {
   concept: string | null;
   frame: string;
@@ -28,7 +28,7 @@ const record = (frames: ReturnType<typeof frame>[], o: { live?: boolean; complet
   frames,
 });
 
-describe("judgeSent against policy/telegram-cases.json", () => {
+describe("judgeSent against policy/cases/telegram-cases.json", () => {
   it("loads the repo rule and has cases", () => {
     expect(rule.loadError).toBeNull();
     expect(cases.length).toBeGreaterThan(50);
@@ -157,7 +157,7 @@ describe("judgeSent: the record", () => {
         }
     };
     for (const name of ["job-cases.json", "stdio-cases.json"])
-      walk(JSON.parse(readFileSync(fileURLToPath(new URL(`../../dev/golden/${name}`, import.meta.url)), "utf8")));
+      walk(JSON.parse(readFileSync(fileURLToPath(new URL(`../../policy/cases/golden/${name}`, import.meta.url)), "utf8")));
     expect(records.length).toBeGreaterThan(100);
     for (const r of records) expect(SentLogSchema.safeParse(r).error?.issues[0], JSON.stringify(r).slice(0, 200)).toBeUndefined();
     // The engines' gate let these frames go to the (simulated) car; the Mac's independent rule

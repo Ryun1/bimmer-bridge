@@ -7,7 +7,7 @@
 //! no comments, no trailing commas, nothing after the value, nested at most 8 deep), then its
 //! keys (each known, case-exact, at most once, after its escapes are decoded) and types. Every
 //! refusal is `bad_request` with the reference's message and parameter;
-//! dev/golden/request-cases.json holds the reference's answer for each case and is what the
+//! policy/cases/golden/request-cases.json holds the reference's answer for each case and is what the
 //! tests below hold this file to.
 //!
 //! The JSON is read here, not by std.json.Scanner: the Scanner refuses a lone surrogate escape
@@ -580,7 +580,7 @@ fn array(v: Value) ![]const Value {
 
 const CaseFile = struct { cases: []const Value, arg_bytes: []const Value };
 
-/// dev/golden/request-cases.json, read as JSON values: every string is checked to be one.
+/// policy/cases/golden/request-cases.json, read as JSON values: every string is checked to be one.
 fn readCases(a: Allocator) !CaseFile {
     const root = try std.json.parseFromSliceLeaky(Value, a, @embedFile("request_cases"), .{ .duplicate_field_behavior = .@"error" });
     return .{ .cases = try array(try field(root, "cases")), .arg_bytes = try array(try field(root, "argBytes")) };

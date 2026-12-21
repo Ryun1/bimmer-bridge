@@ -4,7 +4,7 @@ using EdiabasLib.Native.Tests;
 
 namespace Ediabasd.Tests;
 
-/// policy/policy-cases.json and policy/policy-parse-cases.json against the policy the native
+/// policy/cases/policy-cases.json and policy/cases/policy-parse-cases.json against the policy the native
 /// host actually uses (the same assertions as reference/engine/Core.Tests' JobPolicyTests).
 public sealed class PolicyCaseTests : IDisposable
 {
@@ -26,10 +26,10 @@ public sealed class PolicyCaseTests : IDisposable
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "policy", "policy-cases.json");
+            var candidate = Path.Combine(dir.FullName, "policy", "cases", "policy-cases.json");
             if (File.Exists(candidate)) return Path.GetDirectoryName(candidate)!;
         }
-        throw new InvalidOperationException("policy/policy-cases.json not found");
+        throw new InvalidOperationException("policy/cases/policy-cases.json not found");
     }
 
     [Fact]
