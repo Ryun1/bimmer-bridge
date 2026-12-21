@@ -72,10 +72,10 @@ pub const TIOCMGET: c_ulong = 0x5415;
 pub const TIOCMBIS: c_ulong = 0x5416;
 pub const TIOCMBIC: c_ulong = 0x5417;
 /// Bytes received and not yet read (an int; TIOCINQ is the same request). The recorder's
-/// diagnostics only. std.os.linux.T.FIONREAD has the same asm-generic value.
+/// diagnostics and purge. std.os.linux.T.FIONREAD has the same asm-generic value.
 pub const FIONREAD: c_ulong = 0x541b;
 /// Bytes written and not yet sent (an int): the tty's output buffer, as the driver reports it.
-/// The recorder's diagnostics only. std.os.linux.T.IOCOUTQ has the same asm-generic value.
+/// The recorder's diagnostics and purge. std.os.linux.T.IOCOUTQ has the same asm-generic value.
 pub const TIOCOUTQ: c_ulong = 0x5411;
 
 pub const TIOCM_DTR: c_int = 0x002;
