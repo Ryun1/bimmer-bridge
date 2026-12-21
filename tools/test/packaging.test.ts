@@ -698,6 +698,47 @@ describe(".github/workflows/ci.yml: the obd-ble helper", () => {
   });
 });
 
+describe(".github/workflows/ci.yml: the reference and the parity harness", () => {
+  const ci = read(".github/workflows/ci.yml");
+  const native = ci.slice(ci.indexOf("\n  native:\n"), ci.indexOf("\n  watch:\n"));
+  const start = native.indexOf("- name: Reference and parity harness\n");
+  const next = native.indexOf("\n          - name:", start + 1);
+  const leg = start < 0 ? "" : native.slice(start, next < 0 ? undefined : next);
+  const suites: [string, string][] = [
+    ["reference/harness/coverage.Tests", "coverage"],
+    ["reference/harness/census.Tests", "census"],
+    ["reference/engine/EdiabasLib.Native.Tests", "native"],
+    ["reference/engine/Core.Tests", "core"],
+    ["reference/engine/ediabasd-net.Tests", "ediabasd-net"],
+  ];
+  it("is one leg, key parity, in place of the Reference and Parity harness legs", () => {
+    expect(native).toMatch(/- name: Reference and parity harness\n {12}key: parity\n/);
+    expect(native).not.toContain("key: engine");
+    expect(native).not.toMatch(/- name: (?:Reference|Parity harness)\n/);
+  });
+  it("runs in write mode from its first dotnet test", () => {
+    const write = leg.indexOf("export BIMMER_WRITE_FIXTURES=1\n");
+    expect(write).toBeGreaterThan(0);
+    expect(write).toBeLessThan(leg.indexOf("dotnet test "));
+  });
+  it("runs each of the five suites once, in order, each held to its skip pin", () => {
+    let at = 0;
+    for (const [path, suite] of suites) {
+      const run = `dotnet test ${path} 2>&1 | tee "$RUNNER_TEMP/${suite}.log"\n`;
+      const check = `scripts/check-skips.sh ${suite} macos < "$RUNNER_TEMP/${suite}.log"\n`;
+      expect(ci.split(`dotnet test ${path}`).length - 1, path).toBe(1);
+      // The check on the line after the run.
+      const r = leg.indexOf(`${run}              ${check}`);
+      expect(r, path).toBeGreaterThan(at);
+      at = r + run.length;
+    }
+    const golden = leg.indexOf("scripts/check-golden-rewrite.sh\n");
+    const rest = leg.indexOf("git diff --stat --exit-code --ignore-submodules=dirty HEAD -- . ':(exclude)policy'");
+    expect(golden).toBeGreaterThan(at);
+    expect(rest).toBeGreaterThan(golden);
+  });
+});
+
 describe("NOTICE.md", () => {
   const notice = read("NOTICE.md");
   it("counts the runtime packages an install carries, by licence, as server/package-lock.json has them", () => {
