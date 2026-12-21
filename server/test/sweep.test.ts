@@ -166,14 +166,15 @@ describe("sweepCall", () => {
     it(`stops (not final) when a request did not reach the car: ${code}`, async () => {
       const r = rig({ "M2:FS_LESEN": err(code, "not sent") });
       const out = await sweepCall(r.deps, fresh(mods(4)), opts());
-      // M1 to M4 went as one jobs request; M3 and M4 after M2 stay to do, as when nothing was sent after M2.
+      // M1 to M4 went as one jobs request: M3's and M4's answers, already read, are kept (they need no further send).
       expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M4:FS_LESEN"]);
       expect(r.requests).toHaveLength(1);
+      expect(out.state.done.M4).toMatchObject({ outcome: "read" });
       expect(out.state.done.M2).toBeUndefined();
       expect(out.stop?.final).toBe(false);
       expect(out.stop?.reason).toContain(code);
       expect(out.state.stopped).toMatchObject({ final: false });
-      expect(out.lines).toContain("Swept 1 of 4 (3 left).");
+      expect(out.lines).toContain("Swept 3 of 4 (1 left).");
     });
   }
 
@@ -368,10 +369,10 @@ describe("sweepCall", () => {
     it(`each final error stops for good: ${code}`, async () => {
       const r = rig({ "M2:FS_LESEN": err(code, "bad") });
       const out = await sweepCall(r.deps, fresh(mods(5)), opts());
-      // M1 to M5 went as one jobs request: nothing was sent after it, and the modules after M2 stay as they were.
+      // M1 to M5 went as one jobs request: nothing was sent after it; the answers after M2, already read, are kept.
       expect(r.calls).toEqual([VOLT_KEY, ...Array.from({ length: 5 }, (_, i) => `M${i + 1}:FS_LESEN`)]);
       expect(r.requests).toHaveLength(1);
-      expect(out.state.done.M3).toBeUndefined();
+      expect(out.state.done.M3).toMatchObject({ outcome: "read" });
       expect(out.stop?.final).toBe(true);
       expect(out.state.stopped?.final).toBe(true);
       expect(out.state.done.M2).toMatchObject({ outcome: "error", code });
@@ -533,12 +534,14 @@ describe("sweepCall", () => {
 
   it("with details, budget-checks each detail and lists the rest as not detailed (budget)", async () => {
     const r = rig({ "M1:FS_LESEN": faults("M1", fault(1), fault(2), fault(3)) }, { step: 5000 });
-    // 0 voltage, 5 FS_LESEN, 10 detail 1, 15 detail 2, at 20 the next would cross 25. One module:
-    // a second one's FS_LESEN would go in M1's request, before M1's details.
-    const out = await sweepCall(r.deps, fresh(mods(1)), opts({ details: true, budgetSeconds: 25 }));
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:FS_LESEN_DETAIL:1", "M1:FS_LESEN_DETAIL:2"]);
-    expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (budget): 0x0003");
+    // 0 voltage; at 5 M1 and M2's FS_LESEN as one request (5 s each); 15 detail 1; at 20 the next would cross 25.
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ details: true, budgetSeconds: 25 }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M1:FS_LESEN_DETAIL:1"]);
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (budget): 0x0002, 0x0003");
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    // M2, read in the same request with no faults, wants no further read: it is kept.
+    expect(out.state.done.M2).toMatchObject({ outcome: "read", faults: [] });
+    expect(out.lines).toContain("M2: no faults");
     expect(out.stop?.reason).toBe("time budget");
   });
 
@@ -568,6 +571,33 @@ describe("sweepCall", () => {
     const line = out.lines.find((l) => l.startsWith("M1:"));
     expect(line).not.toContain("no info memory");
     expect(line).toContain("info memory: [ediabas_error] EDIABAS reported error 30");
+  });
+
+  it("a not-sent item stops the run; the answers after it, already read and wanting nothing more, are kept", async () => {
+    const r = rig({ "M2:FS_LESEN": err("cable_not_found", "no cable") });
+    const out = await sweepCall(r.deps, fresh(mods(6)), opts());
+    expect(r.requests).toEqual([Array.from({ length: 6 }, (_, i) => `M${i + 1}:FS_LESEN`)]);
+    expect(r.calls).toHaveLength(7);
+    expect(out.state.done.M2).toBeUndefined();
+    for (const m of ["M1", "M3", "M4", "M5", "M6"]) expect(out.state.done[m]).toMatchObject({ outcome: "read", faults: [] });
+    expect(out.stop?.final).toBe(false);
+    expect(out.stop?.reason).toContain("cable_not_found");
+    expect(out.stop?.reason).toContain("(M2 FS_LESEN; it did not reach the car)");
+    expect(out.lines).toContain("Swept 5 of 6 (1 left).");
+  });
+
+  it("after M1's details hit the budget, M2 (faults, wants details) stays to do with no line, M3 (none) is kept", async () => {
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(1), fault(2), fault(3)), "M2:FS_LESEN": faults("M2", fault(7)) }, { step: 3000 });
+    // 0 voltage; at 3 M1 to M3 as one request (3 s each, start limit 12 s): to 12; details 1 and 2 at 12 and 15; at 18 the next would cross 25.
+    const out = await sweepCall(r.deps, fresh(mods(3)), opts({ details: true, budgetSeconds: 25 }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M1:FS_LESEN_DETAIL:1", "M1:FS_LESEN_DETAIL:2"]);
+    expect(out.lines.find((l) => l.startsWith("M1:"))).toBe("M1: 3 faults (0x0001 present now, 0x0002 present now, 0x0003 present now); not detailed (budget): 0x0003");
+    expect(out.state.done.M1).toMatchObject({ outcome: "read", faults: ["0x0001", "0x0002", "0x0003"] });
+    expect(out.state.done.M2).toBeUndefined();
+    expect(out.lines.some((l) => l.startsWith("M2:"))).toBe(false);
+    expect(out.state.done.M3).toMatchObject({ outcome: "read", faults: [] });
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+    expect(out.lines).toContain("Swept 2 of 3 (1 left).");
   });
 
   it("finishes: final, reason done, finished true", async () => {

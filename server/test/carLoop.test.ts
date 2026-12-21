@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BatchItem, JobResult } from "../src/apiTypes.js";
-import { BridgeError, engineAnswerUnreadable } from "../src/errors.js";
+import { BridgeError, engineAnswerUnreadable, engineError } from "../src/errors.js";
 import {
   createCarLoop,
   errorStop,
@@ -328,6 +328,16 @@ describe("CarLoop.sendBatch", () => {
     expect(r.loop.firstFinalCode()).toBe("job_timeout");
   });
 
+  it("an item error carries the rule a single job's error has", async () => {
+    const r = rig({ runJobs: async () => [item("job_not_allowed", "refused", { rule: "deny.x" })] });
+    const out = await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }]);
+    if (!("items" in out)) throw new Error("expected items");
+    const a = out.items[0];
+    if (!a || !("error" in a)) throw new Error("expected an error");
+    expect(a.error.rule).toBe(engineError("job_not_allowed", "refused", { rule: "deny.x" }, true).rule);
+    expect(a.error.rule).toBe("deny.x");
+  });
+
   it("an answer with a different number of items is ediabas_request_lost, final", async () => {
     const r = rig({ runJobs: async () => [okItem("M1")] });
     expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }, { ecu: "M2", job: "FS_LESEN" }])).toMatchObject({ error: { code: "ediabas_request_lost" } });
@@ -550,13 +560,13 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
     expect(r.requests).toEqual([[...ms(1, 2), VOLT_KEY], ["M3:FS_LESEN"]]);
   });
 
-  it("(g) an item job_timeout: that module error, the stop final, the modules after it as they were", async () => {
+  it("(g) an item job_timeout: that module error, the stop final; a module after it already read is kept", async () => {
     const r = modRig({ "M2:FS_LESEN": new BridgeError("job_timeout", "timed out") });
     const out = await runModules(r.deps, fresh(3), spec());
     expect(r.requests).toEqual([ms(1, 3)]);
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
     expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_timeout" });
-    expect(out.state.done.M3).toBeUndefined();
+    expect(out.state.done.M3).toMatchObject({ outcome: "read" });
     expect(out.stop?.final).toBe(true);
     expect(out.finalCode).toBe("job_timeout");
   });
@@ -568,6 +578,49 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
     expect(out.stop?.reason).toContain("job_timeout");
     expect(out.state.done.M1).toBeUndefined();
     expect(out.finalCode).toBe("job_timeout");
+  });
+
+  it("after a stop, a later module whose read asks to send in any way (send, sendBatch, gate) is left to do; one that asks nothing is kept", async () => {
+    const r = modRig({ "M1:FS_LESEN": new BridgeError("cable_not_found", "no cable") });
+    const asks: Record<string, (ctx: Parameters<ModuleRunSpec["onRead"]>[2]) => Promise<unknown>> = {
+      M2: (ctx) => ctx.loop.send({ ecu: "M2", job: "EXTRA" }),
+      M3: (ctx) => ctx.loop.sendBatch([{ ecu: "M3", job: "EXTRA" }]),
+      M4: (ctx) => ctx.loop.gate(false, () => {}),
+    };
+    const out = await runModules(
+      r.deps,
+      fresh(5),
+      spec({
+        onRead: async (ecu, _r, ctx) => {
+          await asks[ecu]?.(ctx);
+          // A stop set while held is not the request's stop.
+          ctx.stop = { reason: "ignored", final: true, advice: "x", label: "x" };
+          return { text: "read", mark: {} };
+        },
+      }),
+    );
+    expect(r.requests).toEqual([ms(1, 5)]);
+    expect(r.calls.filter((c) => c.endsWith(":EXTRA"))).toEqual([]);
+    expect(r.singles).toEqual([VOLT_KEY]);
+    for (const m of ["M1", "M2", "M3", "M4"]) expect(out.state.done[m]).toBeUndefined();
+    expect(out.lines.some((l) => /^M[234]:/.test(l))).toBe(false);
+    expect(out.state.done.M5).toMatchObject({ outcome: "read" });
+    expect(out.lines).toContain("M5: read");
+    expect(out.stop?.final).toBe(false);
+    expect(out.stop?.reason).toContain("cable_not_found");
+  });
+
+  it("(e) a module left out of a bad_request batch as would-latch keeps its own job_would_latch mark and line", async () => {
+    const r = modRig({}, {
+      preflight: async (q) => (q.ecu === "M2" ? { verdict: "would_latch", detail: "sends $31 30", variant: "M2" } : clear()),
+      runJobs: async () => Promise.reject(new BridgeError("bad_request", "unknown parameter: startWithinSeconds")),
+    });
+    const out = await runModules(r.deps, fresh(3), spec());
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_would_latch" });
+    expect(out.lines).toContain("M2: [job_would_latch] sends $31 30");
+    expect(out.lines).toContain("M1, M3: [bad_request] unknown parameter: startWithinSeconds");
+    expect(out.state.done.M1).toMatchObject({ outcome: "error", code: "bad_request" });
+    expect(out.state.done.M3).toMatchObject({ outcome: "error", code: "bad_request" });
   });
 
   it("(h) a cancel between two requests: the second is not sent", async () => {

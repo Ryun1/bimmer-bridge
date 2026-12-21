@@ -1,5 +1,5 @@
 import type { BatchItem, JobResult } from "./apiTypes.js";
-import { BridgeError, cleanText, engineAnswerUnreadable, errorText, toBridgeError } from "./errors.js";
+import { BridgeError, cleanText, engineAnswerUnreadable, engineError, errorText, toBridgeError } from "./errors.js";
 import { cleanName, jobStatusText, localTime } from "./formatCommon.js";
 import type { ExpectedModule } from "./faTrc.js";
 import { findKey, isNoAnswerError, isNoSuchJobError } from "./formatEdiabas.js";
@@ -99,9 +99,10 @@ export interface CarLoop {
    * Several jobs as one engine request: the pre-flight of every item first (a would-latch item is
    * `latched` and left out), then `check`, then one `runJobs` whose items start no later than a
    * single request could have started (startWithinSeconds). With nothing left to send it sends
-   * nothing and returns the items. `error`: the whole request failed (a cancel is the cancel stop).
+   * nothing and returns the items. `error`: the whole request failed (a cancel is the cancel stop);
+   * `latched`, one per request, the pre-flight's detail of an item left out as would-latch, else null.
    */
-  sendBatch(reqs: Request[]): Promise<{ stop: Stop } | { error: BridgeError } | { items: BatchSent[] }>;
+  sendBatch(reqs: Request[]): Promise<{ stop: Stop } | { error: BridgeError; latched: (string | null)[] } | { items: BatchSent[] }>;
   /** A later voltage gate's refusal by the job policy, as its stop; null when the voltage read is allowed. */
   voltageRefused(): Stop | null;
   /** A later voltage gate's judgement of a voltage read sent as a batch's item: its stop, or null (read and fine; its line is printed). */
@@ -232,6 +233,9 @@ function batchSentOf(it: BatchItem): BatchSent {
   if (it.error.code === NOT_RUN) return { notRun: text };
   const e = new BridgeError(it.error.code, text);
   e.details = it.error.details;
+  // The rule a single job's error carries (engineError), from the same details.
+  const rule = engineError(it.error.code, it.error.message, it.error.details, true).rule;
+  if (rule !== undefined) e.rule = rule;
   return { error: e };
 }
 
@@ -315,7 +319,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     return out;
   };
 
-  const sendBatch = async (reqs: Request[]): Promise<{ stop: Stop } | { error: BridgeError } | { items: BatchSent[] }> => {
+  const sendBatch = async (reqs: Request[]): Promise<{ stop: Stop } | { error: BridgeError; latched: (string | null)[] } | { items: BatchSent[] }> => {
     const items: (BatchSent | null)[] = [];
     for (const req of reqs) {
       const v = await deps.preflight({ ecu: req.ecu, job: req.job });
@@ -341,7 +345,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
       // The cancel came after the check above, while the request waited: nothing was written, so it is the same stop.
       if (err.code === CANCELLED) return { stop: cancelStop(w) };
       if (firstFinal === null && FINAL_CODES.has(err.code)) firstFinal = err.code;
-      return { error: err };
+      return { error: err, latched: items.map((it) => (it !== null && "latched" in it ? it.latched : null)) };
     }
     toSend.forEach((at, i) => {
       const out = batchSentOf(answer[i]!);
@@ -579,42 +583,56 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     markTry(p.ecu, second, "error", { code: "job_not_allowed" });
   };
 
-  /**
-   * The stops of one request, one kept (D4): a final one over any other, any stop an item forces
-   * over the time budget of an item not run, else the first in item order.
-   */
-  const notRunStop = budgetStop(w);
-  const pick = (a: Stop | null, b: Stop | null): Stop | null => {
+  /** A stop a request gives, and whether it is only the time budget of an item not run (D4: any stop an item forces wins over that). */
+  type Candidate = { stop: Stop; notRun: boolean };
+  /** The stops of one request, one kept: a final one over any other, a forced one over the time budget of an item not run, else the first in item order. */
+  const pick = (a: Candidate | null, b: Candidate | null): Candidate | null => {
     if (a === null) return b;
     if (b === null) return a;
-    if (a === notRunStop && b !== notRunStop) return b;
-    if (!a.final && b.final) return b;
+    if (a.notRun && !b.notRun) return b;
+    if (!a.stop.final && b.stop.final) return b;
     return a;
   };
   /** The stop a module's item forces, known as soon as the answer is in: not run (the budget), or an error that stops the run. */
-  const forcedBy = (out: BatchSent, req: Request): Stop | null => {
-    if ("notRun" in out) return notRunStop;
+  const forcedBy = (out: BatchSent, req: Request): Candidate | null => {
+    if ("notRun" in out) return { stop: budgetStop(w), notRun: true };
     if (!("error" in out) || isNoAnswer(out.error) || isNoSuchJob(out.error)) return null;
-    return loop.errorStop(out.error, req);
+    const s = loop.errorStop(out.error, req);
+    return s === null ? null : { stop: s, notRun: false };
   };
-  /** The loop a module's further reads (onRead) go through: once `held` gives a stop, it sends nothing more. */
-  const heldLoop = (held: () => Stop | null): CarLoop => ({
-    ...loop,
-    check: () => held() ?? loop.check(),
-    send: async (req) => {
-      const s = held();
-      return s ? { stop: s } : loop.send(req);
-    },
-  });
+  /** A loop that sends nothing: `send`, `sendBatch` and `gate` give `held` and record that a send was asked. */
+  const guarded = (held: Stop): { loop: CarLoop; asked: () => boolean } => {
+    let asked = false;
+    const ask = () => {
+      asked = true;
+    };
+    const g: CarLoop = {
+      ...loop,
+      check: () => held,
+      send: async () => (ask(), { stop: held }),
+      sendBatch: async () => (ask(), { stop: held }),
+      gate: async () => (ask(), held),
+    };
+    return { loop: g, asked: () => asked };
+  };
+
+  /**
+   * How a module's read is handled: `live`, no stop yet (its further reads go through the loop;
+   * a stop they set is returned); `blocked`, a stop is in force and the module comes before or
+   * where it arose (its further reads send nothing and see the stop, as today when the budget
+   * runs out during a module's reads; it is marked); `guarded`, the module comes after the stop
+   * arose (its further reads send nothing; if its read asked to send, the read is set aside: no
+   * line, no mark, the module stays to do and the next call reads it again with its further reads).
+   */
+  type Mode = { kind: "live" } | { kind: "blocked" | "guarded"; stop: Stop };
 
   /**
    * One module's item, handled by today's branches: latched, silent, no job, an error (a stop it
    * forces was taken before, by forcedBy; a not-sent one leaves the module as it was), a job status
-   * other than OKAY, or a read (spec.onRead, whose further reads go one by one through the loop
-   * unless `held` gives a stop). An item not run leaves the module as it was, to do (or to try
-   * again). Returns the stop onRead set, else null.
+   * other than OKAY, or a read (spec.onRead, by `mode`). An item not run leaves the module as it
+   * was, to do (or to try again). Returns the stop a live read set, else null.
    */
-  const handle = async (ecu: string, second: boolean, out: BatchSent, held: () => Stop | null): Promise<Stop | null> => {
+  const handle = async (ecu: string, second: boolean, out: BatchSent, mode: Mode): Promise<Stop | null> => {
     const line = (text: string) => say(ecu, second, text);
     if ("notRun" in out) return null;
     if ("latched" in out) {
@@ -648,70 +666,92 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       markTry(ecu, second, "error", { code: "job_status", variant });
       return null;
     }
-    const ctx: ModuleContext = { loop: heldLoop(held), stop: null };
+    const g = mode.kind === "live" ? null : guarded(mode.stop);
+    const ctx: ModuleContext = { loop: g?.loop ?? loop, stop: null };
     const read = await spec.onRead(ecu, r, ctx);
+    if (mode.kind === "guarded" && g?.asked()) return null;
     line(read.text);
     markTry(ecu, second, "read", { variant, ...read.mark });
-    return ctx.stop;
+    // A stop set while a stop was already in force is not this request's stop: the first one stays.
+    return mode.kind === "live" ? ctx.stop : null;
   };
 
   /**
    * One group's request (D1, D2, D4, D5): the group's jobs as one jobs request, the voltage read
    * as its last item when `withVoltage`, then each module handled in list order. Sets `stop`. The
-   * voltage read is judged as soon as the answer is in, before anything more is sent; the group's
-   * module results are kept and marked whatever stops the run, and after any stop nothing more is sent.
+   * stops the answer forces (items, the voltage read) are known as soon as it is in, and after any
+   * stop nothing more is sent. Results already read are kept: the modules before the stop and
+   * where it arose are handled as today; the ones after it are handled by a loop that sends
+   * nothing (see Mode). A not-run or not-sent item leaves its module to do.
    */
   const sendGroup = async (group: string[], second: boolean, withVoltage: boolean): Promise<void> => {
     const reqs: Request[] = group.map((ecu) => ({ ecu, job: spec.job }));
     // A voltage read the policy refuses stops the run after this request, where today's gate stood.
-    let voltageStop = withVoltage ? loop.voltageRefused() : null;
-    const withRead = withVoltage && voltageStop === null;
+    const refused = withVoltage ? loop.voltageRefused() : null;
+    let voltage: Candidate | null = refused === null ? null : { stop: refused, notRun: false };
+    const withRead = withVoltage && refused === null;
     const out = await loop.sendBatch(withRead ? [...reqs, VOLTAGE] : reqs);
     if ("stop" in out) {
       // Nothing was sent: every module of the group stays as it was.
       stop = out.stop;
       return;
     }
-    const names = group.map((ecu) => cleanName(ecu)).join(", ");
     if ("error" in out) {
       // D5: a whole-request failure that stops the run (final, not sent, cancelled) marks no module of the group.
       const e = out.error;
+      const sent = group.filter((_ecu, i) => out.latched[i] === null);
+      const names = sent.map((ecu) => cleanName(ecu)).join(", ");
       const forced = loop.errorStopFor(e, `${names} ${spec.job}`);
       if (forced) {
         stop = forced;
         return;
       }
-      // Any other: each module of the group is marked error with its code, in one line, and the run goes on.
-      lines.push(`${names}: ${second ? "second try: " : ""}${errorText(e.code, cleanText(e.message, 300))}`);
-      for (const ecu of group) markTry(ecu, second, "error", { code: e.code });
-      sinceVoltage += group.length;
-      stop = voltageStop;
+      // Any other: each module sent is marked error with its code, in one line, and the run goes on;
+      // a module left out as would-latch keeps its own line and mark.
+      group.forEach((ecu, i) => {
+        const latched = out.latched[i];
+        if (latched === null || latched === undefined) return;
+        say(ecu, second, errorText("job_would_latch", latched));
+        markTry(ecu, second, "error", { code: "job_would_latch" });
+      });
+      if (sent.length > 0) lines.push(`${names}: ${second ? "second try: " : ""}${errorText(e.code, cleanText(e.message, 300))}`);
+      for (const ecu of sent) markTry(ecu, second, "error", { code: e.code });
+      sinceVoltage += sent.length;
+      stop = voltage?.stop ?? null;
       return;
     }
     const items = out.items.slice(0, group.length);
     if (withRead) {
       const v = out.items[group.length]!;
-      voltageStop = "notRun" in v ? notRunStop : loop.judgeVoltage(v);
+      if ("notRun" in v) voltage = { stop: budgetStop(w), notRun: true };
+      else {
+        const s = loop.judgeVoltage(v);
+        voltage = s === null ? null : { stop: s, notRun: false };
+      }
     }
     sinceVoltage += items.filter((it) => "result" in it || "error" in it).length;
-    if (withRead && voltageStop === null) sinceVoltage = 0;
+    if (withRead && voltage === null) sinceVoltage = 0;
 
-    let batchStop: Stop | null = null;
-    items.forEach((it, i) => {
-      batchStop = pick(batchStop, forcedBy(it, reqs[i]!));
-    });
-    batchStop = pick(batchStop, voltageStop);
-    // Today's loop over the answers: a module whose item, or whose further reads, stopped the run
-    // is the last one handled; the modules after it stay as they were. The voltage read is the
-    // request's last item, so a stop it gives leaves every module handled.
+    // The stops the answer forces; the first module whose item forces one is where it arose (the
+    // voltage read, the request's last item, comes after every module).
+    const forced = items.map((it, i) => forcedBy(it, reqs[i]!));
+    let found: Candidate | null = null;
+    for (const c of forced) found = pick(found, c);
+    found = pick(found, voltage);
+    let stopAt = forced.findIndex((c) => c !== null);
+    if (stopAt < 0) stopAt = group.length;
     for (let i = 0; i < group.length; i++) {
-      const held = batchStop;
-      const own = forcedBy(items[i]!, reqs[i]!);
-      const further = await handle(group[i]!, second, items[i]!, () => batchStop);
-      batchStop = pick(batchStop, further);
-      if (own !== null || (further !== null && further !== held)) break;
+      const it = items[i]!;
+      if (found === null) {
+        // No stop yet: today's handling; a stop its further reads set arises here.
+        const s = await handle(group[i]!, second, it, { kind: "live" });
+        if (s !== null) {
+          found = { stop: s, notRun: false };
+          stopAt = i;
+        }
+      } else await handle(group[i]!, second, it, { kind: i > stopAt ? "guarded" : "blocked", stop: found.stop });
     }
-    stop = batchStop;
+    stop = found?.stop ?? null;
   };
 
   /** A second try is owed now (D2: one owed when a request is composed means more will be sent after it). */

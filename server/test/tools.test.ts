@@ -2218,9 +2218,10 @@ describe("ediabas_sweep", () => {
     const first = await call("ediabas_sweep");
     expect(first.isError).toBeFalsy();
     expect(first.text).toMatch(/Stopped: .*job_timeout.*restart: true/);
-    // CAS and CDC_E65 went as one jobs request; CDC_E65, after CAS's final error, stays to do.
+    // CAS and CDC_E65 went as one jobs request; CDC_E65's answer (no faults, nothing more to read) is kept.
     expect(jobPosts().filter((p) => p.job === "FS_LESEN").map((p) => p.ecu)).toEqual(["CAS", "CDC_E65"]);
-    expect(JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")).done).not.toHaveProperty("CDC_E65");
+    expect(JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")).done.CDC_E65).toMatchObject({ outcome: "read" });
+    expect(first.text).toContain("CDC_E65: no faults");
     car();
     const before = jobPosts().length;
     const second = await call("ediabas_sweep");
