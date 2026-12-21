@@ -184,7 +184,14 @@ describe("against the previous car read", () => {
   it("counts two new cycles", () => {
     const prev = ["0x0e", ...vor];
     const cur = ["0x0f", "0x05", "0x09", ...vor.slice(0, 29)];
-    expect(run(prev, cur)).toContain(`Sleep cycles since the read of ${atLocal}: 2 new (newest first: 80–200 mA, lights; 80–200 mA, auxiliary heater)`);
+    expect(run(prev, cur)).toContain(
+      [
+        `Sleep cycles since the read of ${atLocal}: 2 new (count exact: 29 cycles overlap)`,
+        "  1 80–200 mA, lights",
+        "  2 80–200 mA, auxiliary heater",
+        "  totals: 1× 80–200 mA, lights; 1× 80–200 mA, auxiliary heater",
+      ].join("\n"),
+    );
   });
   it("a change of AKTUELL alone is 0 new cycles", () => {
     expect(run(["0x01", ...unique], ["0x05", ...unique])).toContain(`Sleep cycles since the read of ${atLocal}: 0 new`);
@@ -203,7 +210,8 @@ describe("against the previous car read", () => {
   });
   it("23 new cycles is the most that can be counted (8 of 31 overlapping)", () => {
     const fresh = Array.from({ length: 23 }, () => "0x0f");
-    expect(run(["0x00", ...unique], ["0x00", ...fresh, ...unique.slice(0, 8)])).toContain(": 23 new (newest first:");
+    expect(run(["0x00", ...unique], ["0x00", ...fresh, ...unique.slice(0, 8)])).toContain(": 23 new (count exact: 8 cycles overlap)\n  1 over 1000 mA, other consumer\n");
+    expect(run(["0x00", ...unique], ["0x00", ...fresh, ...unique.slice(0, 8)])).toContain("\n  23 over 1000 mA, other consumer\n  totals: 23× over 1000 mA, other consumer");
     expect(run(["0x00", ...unique], ["0x00", ...fresh, "0x0f", ...unique.slice(0, 7)])).toContain("more than 23 new cycles, or the record was reset");
   });
   it("prints the not-compared reason, and still the other: line", () => {

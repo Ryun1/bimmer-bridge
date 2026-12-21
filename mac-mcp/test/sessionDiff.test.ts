@@ -144,7 +144,44 @@ describe("diffSessions", () => {
     const prev = snap(PREV, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles(old), at(PREV, 5))]);
     const cur = snap(CUR, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles([2, 1, ...old.slice(0, -2)]), at(CUR, 5))]);
     const text = diffSessions(cur, prev, {});
-    expect(text).toContain(`Sleep cycles\n  N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 2 new (newest first: 200–1000 mA, no standing consumer; 80–200 mA, no standing consumer)`);
+    expect(text).toContain(
+      [
+        "Sleep cycles",
+        `  N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 2 new (count exact: 10 cycles overlap)`,
+        "    1 200–1000 mA, no standing consumer",
+        "    2 80–200 mA, no standing consumer",
+        "    totals: 1× 200–1000 mA, no standing consumer; 1× 80–200 mA, no standing consumer",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("charge counters and the calculated engine-off average under Battery", () => {
+    const counters = (charge: number, discharge: number, running: number) => [
+      { STAT_BATTERIELADUNG_GESAMT_WERT: charge, STAT_BATTERIELADUNG_GESAMT_EINH: "Ah", STAT_BATTERIEENTLADUNG_GESAMT_WERT: discharge, STAT_BATTERIEENTLADUNG_GESAMT_EINH: "Ah", STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: running, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_EINH: "Ah" },
+    ];
+    const T1 = "2026-12-04T20:13:03Z";
+    const T2 = "2026-12-20T22:29:03Z";
+    const prev = snap("2026-12-04T20:10:00Z", [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", counters(832.744, 25.632, 0.878), T1)]);
+    const cur = snap("2026-12-20T22:25:00Z", [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", counters(936.437, 111.266, 4.078), T2)]);
+    const text = diffSessions(cur, prev, {});
+    const battery = text.split("\n\n").find((s) => s.startsWith("Battery\n"))!;
+    expect(battery.split("\n")).toEqual([
+      "Battery",
+      "  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 not read in either session",
+      "  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in either session",
+      `  Charge counters, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(T1)} → ${local(T2)}):`,
+      "    total charge: 832.744 → 936.437 Ah (+103.693)",
+      "    total discharge: 25.632 → 111.266 Ah (+85.634)",
+      "    discharge with the engine running: 0.878 → 4.078 Ah (+3.2)",
+      "    calculated: discharge with the engine off 82.434 Ah over 386.3 h between the reads = 213 mA on average (the hours include any time the engine ran; counters from the DME, the division is the bridge's)",
+    ]);
+
+    // A registration between the reads: no average, and why.
+    const reset = snap("2026-12-20T22:25:00Z", [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", counters(2.5, 1.1, 0.2), T2)]);
+    const after = diffSessions(reset, prev, {});
+    expect(after).toContain("    not calculated: total charge is lower than in the earlier read (a battery registration resets the counters)");
+    expect(after).not.toContain("mA on average");
   });
 
   it("SOC and IBS delta", () => {
@@ -173,6 +210,7 @@ describe("diffSessions", () => {
     expect(text).toContain("  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 not read in the previous session");
     expect(text).toContain("  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in this session");
     expect(text).toContain("  not compared: KOMB60 STATUS_GWSZ_ANZEIGE not read in either session");
+    expect(text).toContain("Battery\n  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 not read in the previous session\n  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in this session\n  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 not read in either session\n");
   });
 
   it("mileage on the dash scale for a module with an offset", () => {
