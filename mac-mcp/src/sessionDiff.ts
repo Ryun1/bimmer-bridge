@@ -75,7 +75,7 @@ export function pickPair(sessions: { start: string }[], chosen?: string): { cur:
 // ---------------------------------------------------------------------------
 
 /** The read of `job` (no args) from `sgbd`, by the requested name or the variant that answered. */
-function findRead(s: SessionSnapshot, sgbd: string, job: string): SnapshotRead | undefined {
+export function findRead(s: SessionSnapshot, sgbd: string, job: string): SnapshotRead | undefined {
   return Object.values(s.reads).find((r) => r.args === "" && r.job.toUpperCase() === job && [r.ecu, r.variant].some((n) => n?.toUpperCase() === sgbd));
 }
 

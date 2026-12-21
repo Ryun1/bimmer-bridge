@@ -178,6 +178,7 @@ const EDIABAS_TOOLS = [
   "ediabas_census",
   "ediabas_changes",
   "ediabas_describe",
+  "ediabas_drain_read",
   "ediabas_fault_history",
   "ediabas_fault_text",
   "ediabas_find_jobs",
@@ -843,7 +844,7 @@ describe("what the model is told on native", () => {
 
   it("the tools that send jobs are not idempotent, so a client does not send one again by itself; on native ediabas_describe sends nothing and is", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
-    const sends = ["ediabas_census", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
+    const sends = ["ediabas_census", "ediabas_drain_read", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
     // car_log_add and car_log_remove write the Mac's car log file: not read-only and not idempotent, though nothing is sent.
     const writes = ["car_log_add", "car_log_remove"];
     for (const t of (await client.listTools()).tools) {

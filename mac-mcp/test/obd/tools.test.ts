@@ -147,9 +147,9 @@ describe("registration", () => {
   it("without obdReader there is no obd_* tool; with it the eight, read-only, the five that talk to the car not idempotent", async () => {
     const without = (await (await connect(null)).client.listTools()).tools;
     expect(without.filter((t) => t.name.startsWith("obd_"))).toEqual([]);
-    expect(without).toHaveLength(22);
+    expect(without).toHaveLength(23);
     const tools = (await (await connect()).client.listTools()).tools;
-    expect(tools).toHaveLength(30);
+    expect(tools).toHaveLength(31);
     const obd = tools.filter((t) => t.name.startsWith("obd_"));
     expect(obd.map((t) => t.name).sort()).toEqual(OBD_TOOLS);
     const toCar = ["obd_health", "obd_read", "obd_read_dtcs", "obd_log_start", "obd_log_stop"];

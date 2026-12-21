@@ -3767,3 +3767,207 @@ describe("the audit line counts and hashes the frames the engine reported sent (
     expect((await auditLines()).at(-1)).toMatch(/\tjob=IDENT\tframes=\?$/);
   });
 });
+
+describe("ediabas_drain_read", () => {
+  const dataDir = () => join(dir, "data");
+  const withDir = () => ({ EDIABAS_DATA_DIR: dataDir() });
+  const NOW = Date.parse("2026-12-21T09:00:00Z");
+  type Item = { ecu: string; job: string; args?: string };
+  const jobsSent = () => toolRequests().filter((r) => r.path === "/ediabas/jobs").map((r) => JSON.parse(r.body).items as Item[]);
+  const STEP_1 = "Step 1 done: KGM_60 history blocks 1 and 3; N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1, STATUS_SYSTEMCHECK_PM_INFO_2 and STATUS_IBS_MESSWERTE (5 of 5 read).";
+  const STEP_2 = "Step 2 done: fault memory of N62_TUE, with details.";
+  const STEP_3 = "Step 3 done: fault and info memory of KGM_60, with details.";
+
+  /**
+   * The car on the stub engine, with a clock that moves 12 s (a step's worst case) on each step's
+   * first request once `tick` is set: the details requests take no time.
+   */
+  async function drainCar(o: { policy?: PolicyGuard; fail?: { item: (it: Item) => boolean; code: string } } = {}) {
+    const clock = { t: NOW, tick: false };
+    const base = jobsResponder({ faults: { N62_TUE: [0x2ded], KGM_60: [] } });
+    override("POST /ediabas/jobs", (r) => {
+      const items = (r.body as { items: Item[] }).items;
+      if (clock.tick && !items.some((it) => it.job.endsWith("_DETAIL"))) clock.t += 12_000;
+      const answer = base(r) as { status: number; body: { items: unknown[] } };
+      const fail = o.fail;
+      if (!fail) return answer;
+      const failed = answer.body.items.map((it, i) => (fail.item(items[i]!) ? { ok: false, result: null, error: { code: fail.code, message: "synthetic", details: {} } } : it));
+      return { ...answer, body: { ...answer.body, items: failed } };
+    });
+    const c = await connect({ env: withDir(), now: () => clock.t, ...(o.policy ? { policy: o.policy } : {}) });
+    return { ...c, clock };
+  }
+  /** Opens a car session at NOW (as ediabas_vehicle_status would) and starts the clock. */
+  const openSession = async (c: Awaited<ReturnType<typeof drainCar>>) => {
+    expect((await c.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).isError).toBeFalsy();
+    c.clock.tick = true;
+  };
+  /** An earlier read, 8 days before, for the comparison. */
+  const earlierRead = async () => {
+    await mkdir(join(dataDir(), "sessions"), { recursive: true });
+    const at = "2026-12-13T19:09:51Z";
+    const r = (ecu: string, job: string, sets: Record<string, unknown>[]) => ({ ecu, job, args: "", at, variant: ecu, sets });
+    await writeFile(
+      join(dataDir(), "sessions", "2026-12-13T19-09-51Z.json"),
+      JSON.stringify({ reads: { "N62_TUE:FS_LESEN": r("N62_TUE", "FS_LESEN", [{ F_ORT_NR: 0x2ef4, F_ORT_TEXT: "Fault 12020" }]), "KGM_60:FS_LESEN": r("KGM_60", "FS_LESEN", [{ JOB_STATUS: "OKAY" }]) } }),
+    );
+  };
+
+  it("refuses with no car session, as the sweep does; nothing is sent", async () => {
+    const c = await drainCar();
+    const r = await c.call("ediabas_drain_read");
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe(
+      "[invalid_arguments] The drain read starts only during a car session (a read from the car in the last 5 min). Switch the ignition on and run ediabas_vehicle_status first, then call ediabas_drain_read. Nothing was sent.",
+    );
+    expect(toolRequests()).toHaveLength(0);
+    expect((await c.auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tinvalid_arguments\t\d+\tjob=\(drain read\)$/);
+  });
+
+  it("steps 1 and 2 in the first call, step 3 and the comparison in the second; a third sends nothing", async () => {
+    await earlierRead();
+    const c = await drainCar();
+    await openSession(c);
+
+    const first = await c.call("ediabas_drain_read");
+    expect(first.isError).toBeFalsy();
+    expect(jobsSent()).toEqual([
+      [
+        { ecu: "KGM_60", job: "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1" },
+        { ecu: "KGM_60", job: "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3" },
+        { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1" },
+        { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_2" },
+        { ecu: "N62_TUE", job: "STATUS_IBS_MESSWERTE" },
+      ],
+      [{ ecu: "N62_TUE", job: "FS_LESEN" }],
+      [{ ecu: "N62_TUE", job: "FS_LESEN_DETAIL", args: "11757" }],
+    ]);
+    expect(first.text).toMatch(new RegExp(`^${[STEP_1, STEP_2, "Steps left: 3. Call ediabas_drain_read again."].map(escapeRe).join("\\n")}\\n\\nCar session: 24 s since the first read from the car`));
+
+    const second = await c.call("ediabas_drain_read");
+    expect(second.isError).toBeFalsy();
+    expect(jobsSent().slice(3)).toEqual([
+      [
+        { ecu: "KGM_60", job: "FS_LESEN" },
+        { ecu: "KGM_60", job: "IS_LESEN" },
+      ],
+    ]);
+    const start = localTime(new Date(NOW)).slice(0, 16);
+    const parts = second.text.split("\n\n");
+    expect(parts[0]).toBe(`${STEP_3}\nDrain read complete (car session of ${start}).`);
+    expect(parts[1]).toMatch(/^Comparing the car session of 2026-12-21 \d\d:00:00 with 2026-12-13 \d\d:09:51\./);
+    expect(second.text).toMatch(/ {2}N62_TUE FS_LESEN \([^)]*\):\n {4}new: 0x2DED Fault 11757\n {4}gone: 0x2EF4 Fault 12020/);
+    expect(second.text).toMatch(/\n\nFull views: ediabas_session_report\.\n\nCar session: /);
+    // The same comparison ediabas_changes prints.
+    const changes = await c.call("ediabas_changes");
+    expect(second.text).toContain(changes.text);
+
+    const before = agent.requests.length;
+    const third = await c.call("ediabas_drain_read");
+    expect(third.isError).toBeFalsy();
+    expect(agent.requests).toHaveLength(before);
+    expect(third.text).toMatch(new RegExp(`^Drain read complete \\(car session of ${escapeRe(start)}\\)\\.\\n\\n${escapeRe(changes.text)}\\n\\nFull views: ediabas_session_report\\.\\n\\nCar session: `));
+    expect((await c.auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tok\t\d+\tjob=\(drain read\)$/);
+  });
+
+  it("with no earlier read to compare, the complete read prints ediabas_changes' own text for it", async () => {
+    const c = await drainCar();
+    await openSession(c);
+    await c.call("ediabas_drain_read", { budgetSeconds: 30 });
+    const r = await c.call("ediabas_drain_read", { budgetSeconds: 30 });
+    expect(r.isError).toBeFalsy();
+    const changes = await c.call("ediabas_changes");
+    expect(changes.text).toMatch(/^Only one car session is stored/);
+    expect(r.text).toContain(`.\n\n${changes.text}\n\nFull views: ediabas_session_report.`);
+  });
+
+  it("extra modules are read in step 2; N62_TUE and KGM_60 among them are not read twice", async () => {
+    const c = await drainCar();
+    await openSession(c);
+    const r = await c.call("ediabas_drain_read", { ecus: ["IHKA60", "kgm_60", "n62_tue"], budgetSeconds: 30 });
+    expect(r.text).toContain("Step 2 done: fault memory of N62_TUE and IHKA60, with details.");
+    expect(jobsSent()[1]).toEqual([
+      { ecu: "N62_TUE", job: "FS_LESEN" },
+      { ecu: "IHKA60", job: "FS_LESEN" },
+    ]);
+    // A sixth extra is refused before anything is sent.
+    const before = agent.requests.length;
+    const six = await c.call("ediabas_drain_read", { ecus: ["A", "B", "C", "D", "E", "F"] });
+    expect(six.isError).toBe(true);
+    expect(agent.requests).toHaveLength(before);
+  });
+
+  it("a refused job in step 2 ends the call with the refusal; step 2 is left for the next call", async () => {
+    const real = PolicyGuard.load();
+    const policy = Object.create(real) as PolicyGuard;
+    let refuse = true;
+    policy.evaluate = (item) => (refuse && item.job === "FS_LESEN_DETAIL" ? { allowed: false, rule: "test" } : real.evaluate(item)) as ReturnType<PolicyGuard["evaluate"]>;
+    const c = await drainCar({ policy });
+    await openSession(c);
+    const r = await c.call("ediabas_drain_read");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/^\[job_not_allowed\] /);
+    // Step 1 went out; nothing of step 2.
+    expect(jobsSent()).toHaveLength(1);
+    refuse = false;
+    c.clock.t += 1_000;
+    const again = await c.call("ediabas_drain_read", { budgetSeconds: 10 });
+    expect(again.text).toMatch(new RegExp(`^${escapeRe(STEP_2)}\\nSteps left: 3\\. Call ediabas_drain_read again\\.`));
+    expect(jobsSent()[1]).toEqual([{ ecu: "N62_TUE", job: "FS_LESEN" }]);
+  });
+
+  it("a module that gives no answer in step 2: its read is named as not stored, and step 2 is left", async () => {
+    const c = await drainCar({ fail: { item: (it) => it.ecu === "IHKA60", code: "ediabas_error" } });
+    await openSession(c);
+    const r = await c.call("ediabas_drain_read", { ecus: ["IHKA60"], budgetSeconds: 30 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toMatch(
+      new RegExp(
+        `^${escapeRe(`${STEP_1}\nStep 2 done: fault memory of N62_TUE and IHKA60, with details. Not stored: IHKA60:FS_LESEN ([ediabas_error]); the next call does this step again.\nSteps left: 2, 3. Call ediabas_drain_read again.\n\nCar session: `)}`,
+      ),
+    );
+  });
+
+  it("a final-class error in a step: no further step is started, and the call does not ask to be called again", async () => {
+    const c = await drainCar({ fail: { item: (it) => it.job === "STATUS_IBS_MESSWERTE", code: "job_timeout" } });
+    await openSession(c);
+    const r = await c.call("ediabas_drain_read", { budgetSeconds: 30 });
+    expect(r.isError).toBeFalsy();
+    expect(jobsSent()).toHaveLength(1);
+    expect(r.text).toMatch(
+      /^Step 1 done: [^\n]*\(4 of 5 read\)\. Not stored: N62_TUE:STATUS_IBS_MESSWERTE \(\[job_timeout\]\); the next call does this step again\.\nStopped: step 1 ended with \[job_timeout\]\. Do not call ediabas_drain_read again until the cause is dealt with \(run bridge_health on its own and follow what it says\)\.\n\nCar session: /,
+    );
+    expect((await c.auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tjob_timeout\t/);
+  });
+
+  it("a second call while one runs is ediabas_busy and sends nothing", async () => {
+    const c = await drainCar();
+    await openSession(c);
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    let done = false;
+    agent.beforeAnswer((r) => {
+      if (done || r.path !== "/ediabas/jobs") return;
+      done = true;
+      entered();
+      return held;
+    });
+    const first = c.call("ediabas_drain_read");
+    await reached;
+    const before = agent.requests.length;
+    const second = await c.call("ediabas_drain_read");
+    expect(second.isError).toBe(true);
+    expect(second.text.split("\n\n")[0]).toBe(
+      "[ediabas_busy] Another ediabas_drain_read call is still running on this Mac; nothing was sent for this one. Wait for the other call's answer, then ask again once if the result is still needed.",
+    );
+    expect(agent.requests).toHaveLength(before);
+    release();
+    expect((await first).isError).toBeFalsy();
+  });
+});
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

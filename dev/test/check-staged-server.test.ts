@@ -22,6 +22,7 @@ const ALL_TOOLS = [
   "ediabas_census",
   "ediabas_changes",
   "ediabas_describe",
+  "ediabas_drain_read",
   "ediabas_fault_history",
   "ediabas_fault_text",
   "ediabas_find_jobs",
