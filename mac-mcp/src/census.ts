@@ -34,6 +34,7 @@ export type CensusRecord = Record<string, { at: string; variant: string | null; 
 
 const up = (s: string) => s.toUpperCase();
 const NO_ANSWER = "no answer";
+const NO_JOB = "no IDENT job in the SGBD";
 
 /** Every ID_* result of an IDENT read, as text, from the first result set that has any. */
 export function identFields(r: JobResult): Record<string, string> {
@@ -63,6 +64,7 @@ export async function censusCall(deps: CensusDeps, state: SweepState, o: CensusO
     jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS,
     sessionLimitMs: SWEEP_SESSION_LIMIT_MS,
     noAnswerText: NO_ANSWER,
+    noJobText: NO_JOB,
     progress: (done, total) => `Census: ${done} of ${total} (${total - done} left).`,
     finishedLine: "Census finished: every module on the list is done.",
     onRead: async (_ecu, r) => {
@@ -83,6 +85,7 @@ export function censusRecord(state: SweepState): CensusRecord {
     const variant = d.variant ?? null;
     if (d.outcome === "read") out[k] = { at: d.at, variant, fields: d.fields ?? {} };
     else if (d.outcome === "silent") out[k] = { at: d.at, variant, error: NO_ANSWER };
+    else if (d.outcome === "no_job") out[k] = { at: d.at, variant, error: NO_JOB };
     else if (d.outcome === "skipped") out[k] = { at: d.at, variant, error: "skipped (expectedSilent)" };
     else out[k] = { at: d.at, variant, error: d.code ?? "error" };
   }

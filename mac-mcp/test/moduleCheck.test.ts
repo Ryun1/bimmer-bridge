@@ -53,6 +53,11 @@ describe("moduleCheck", () => {
     expect(out).toContain("Expected, not read in this session (4): DME (always), KGM_60 (always), EGS ($205) — last error: ediabas_busy, CDC_E65 ($672)");
   });
 
+  it("lists an expected module whose SGBD has no fault memory job as not read, with why", () => {
+    const out = check({ sweep: sweep({ EGS: { at: "x", outcome: "no_job", code: "ediabas_error" } }) });
+    expect(out).toContain("Expected, not read in this session (4): DME (always), KGM_60 (always), EGS ($205) — no fault memory job in its SGBD, CDC_E65 ($672)");
+  });
+
   it("lists answering modules that are not expected, alphabetically, without interface ECUs", () => {
     const out = check({
       snapshots: [snap({ ecu: "X", variant: "NVC_65" }, { ecu: "HUD", variant: "HUD_60" }, { ecu: "TMODE", variant: null }, { ecu: "UTILITY", variant: null })],
