@@ -20,6 +20,12 @@ function asResult(r: SnapshotRead): JobResult {
   return { ecu: r.ecu, job: r.job, variant: r.variant, jobStatus: "OKAY", sets: r.sets as ResultSet[] };
 }
 
+/** The stored read's time for the view (the KGM wake-up rows' times); none when `at` is not a time. */
+function readAtOf(r: SnapshotRead): { readAt?: number } {
+  const ms = Date.parse(r.at);
+  return Number.isFinite(ms) ? { readAt: ms } : {};
+}
+
 /** A fenced block whose fence is longer than any run of backticks inside. */
 function fenced(text: string): string[] {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((m) => m.length));
@@ -67,7 +73,7 @@ export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offset
   const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
   if (!others.length) out.push("No other reads in this session.", "");
   for (const r of others) {
-    out.push(`### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`, "", ...fenced(formatJobResult(asResult(r), meanings?.get(`${r.ecu}:${r.job}`) ? { offsets, meanings: meanings.get(`${r.ecu}:${r.job}`)! } : { offsets })), "");
+    out.push(`### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`, "", ...fenced(formatJobResult(asResult(r), { offsets, ...readAtOf(r), ...(meanings?.get(`${r.ecu}:${r.job}`) ? { meanings: meanings.get(`${r.ecu}:${r.job}`)! } : {}) })), "");
   }
 
   out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.");
