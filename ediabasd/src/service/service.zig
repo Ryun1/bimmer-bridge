@@ -21,6 +21,11 @@
 //! `end` is never called, and the service is stuck for good. `end` is called once, when the request
 //! ends, if `begin` was and no job is stuck.
 //!
+//! "Start" in `startWithinSeconds` is the moment the engine turns to the item: the limit is
+//! checked once, there, before the policy verdict, so an item it lets through may then run its
+//! description screen, a group's resolution at the car and the job, under the item's own
+//! timeout, after the limit has passed.
+//!
 //! Left out of EdiabasService.cs, statement by statement (line numbers at this branch):
 //!
 //! - Listed in "What this plan changes in the roadmap" (a native request never meets them):
@@ -1245,6 +1250,26 @@ test "startWithinSeconds: no item starts once the request has run that long; a r
         for (got.object.get("items").?.array.items) |i| try testing.expect(i.object.get("ok").?.bool);
         try testing.expectEqual(3, b.scripted.started.items.len);
         try testing.expectEqual(9000, got.object.get("durationMs").?.integer);
+    }
+
+    // (d) On the boundary: three 5 s jobs within 5 s. Item 2 would start at exactly 5 s, which
+    // is the limit reached (>=): it and item 3 are not_run.
+    {
+        var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+        defer fixed.deinit();
+        var b = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": 5000}}", "[\"E1\"]", 30, 60);
+        var audit: Audit = .{};
+        const got = (try b.service.runJobs(a, .{ .items = &items, .timeout_seconds = null, .start_within_seconds = 5 }, &audit)).ok;
+        const answered = got.object.get("items").?.array.items;
+        try testing.expect(answered[0].object.get("ok").?.bool);
+        for (answered[1..]) |late_item| {
+            const late = try failureOf(late_item);
+            try testing.expectEqualStrings("not_run", late.object.get("code").?.string);
+            try testing.expectEqualStrings("The request reached its 5 s start limit before this job started.", late.object.get("message").?.string);
+            try testing.expect(late.object.get("details").? == .null);
+        }
+        try testing.expectEqual(1, b.scripted.started.items.len);
+        try testing.expectEqual(5000, fixed.mono_ms);
     }
 }
 
