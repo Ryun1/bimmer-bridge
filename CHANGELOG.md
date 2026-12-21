@@ -7,7 +7,13 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-Nothing on main since 0.17.0 yet.
+On main since 0.17.0; the version stays 0.17.0 until a release is made.
+
+**libkline purges the line only when something is pending.** Before each send the engine purges
+the line; the `tcflush` behind it, a USB request of about 4 ms on the FTDI driver, is now made
+only when the tty reports unread input or unsent output (or cannot say). A recording still holds
+every purge. Held as a draft until the check at the car
+([at-the-car checklist](docs/at-the-car/README.md#check-purge-only-when-pending)).
 
 ## What changed in 0.17.0
 
@@ -187,12 +193,6 @@ stopped at "Staging", and a run on a used checkout staged whatever helper was bu
 runs `obd-ble/test.sh` (build and checks, never the Bluetooth checks) after the engines, and a run
 that builds stops before the suites when `swiftc` is missing. Nothing changes on Linux or with
 `--no-build`.
-
-**libkline purges the line only when something is pending.** Before each send the engine purges
-the line; the `tcflush` behind it, a USB request of about 4 ms on the FTDI driver, is now made
-only when the tty reports unread input or unsent output (or cannot say). A recording still holds
-every purge. Held as a draft until the check at the car
-([at-the-car checklist](docs/at-the-car/README.md#check-purge-only-when-pending)).
 
 ## What changed in 0.16.0
 
