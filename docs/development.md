@@ -167,7 +167,14 @@ The hooks in `.githooks/` are turned on once per clone with
 `scripts/check-public-tree.sh` (no BMW or Windows binary by name, VIN, owner path, car recording, local
 config or `docs/local/` in what the commit holds; its allow list gives each exception's reason, and
 `--history` reads every ref instead). `pre-push` runs the BMW-file check plus the MCP server, watch
-server, desk tools and deploy server suites, in parallel, which take about 10 seconds.
+server, desk tools and deploy server suites, in parallel, which take about 10 seconds. Each
+package's typecheck runs as well as its tests; a suite that fails beside the others runs once
+more alone, and only a second failure stops the push. `pre-push` stops at once when
+`server/node_modules` or `watch/server/node_modules` is missing, so a new clone or worktree needs
+`(cd server && npm ci)` and `(cd watch/server && npm ci)` before its first push, even if it never
+touches the watch side. `core.hooksPath` is shared by every worktree of a clone: when the tree
+being committed or pushed has its own `.githooks/pre-commit` or `.githooks/pre-push`, the hook
+hands over to that tree's copy.
 `--no-verify` skips a hook once.
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
