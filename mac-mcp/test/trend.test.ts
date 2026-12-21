@@ -63,7 +63,7 @@ describe("trendTable", () => {
 
   it("the columns, in order", () => {
     const t = trendTable([read()], null, CODES, {});
-    expect(header(t)).toEqual(["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "IBS V", "Resting V", "Wake rows new", "2DED", "MPM AUS", "Notes"]);
+    expect(header(t)).toEqual(["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "New cycles", "Off-drain mA (calc)", "IBS V", "Resting V", "Wake rows new", "2DED", "MPM AUS", "Notes"]);
   });
 
   it("one bridge read of 02/12 and a seed row for 30/11: two rows, oldest first, the seed marked hand", () => {
@@ -78,6 +78,8 @@ describe("trendTable", () => {
     expect(cell(t, 0, "Resting V")).toBe("12.4 V");
     expect(cell(t, 0, "Notes")).toBe("after a week parked");
     expect(cell(t, 0, "IBS V")).toBe("–");
+    expect(cell(t, 0, "New cycles")).toBe("–");
+    expect(cell(t, 0, "Off-drain mA (calc)")).toBe("–");
     expect(cell(t, 1, "Date")).toBe(localTime(new Date("2026-12-02T20:57:28Z")).slice(0, 16));
     expect(cell(t, 1, "Source")).toBe("bridge 2026-12-02T20:57:28Z");
     // PM_INFO_2: STAT_Q_SOC_AKTUELL_WERT (Ah in this module) and STAT_SOC_FIT_WERT.
@@ -91,6 +93,8 @@ describe("trendTable", () => {
     expect(cell(t, 1, "Dash mi")).toBe("–");
     // No read before it: the new rows cannot be told.
     expect(cell(t, 1, "Wake rows new")).toBe("?");
+    expect(cell(t, 1, "New cycles")).toBe("?");
+    expect(cell(t, 1, "Off-drain mA (calc)")).toBe("?");
     expect(cell(t, 1, "Car-on")).toBe(`${localTime(new Date("2026-12-02T20:57:34.345Z")).slice(11, 16)}–${localTime(new Date("2026-12-02T21:01:17.623Z")).slice(11, 16)}`);
     expect(t).toContain("Notes: session notes are not stored yet (N2)");
   });
@@ -124,6 +128,64 @@ describe("trendTable", () => {
     const t = trendTable([mergeSessions([prev]), mergeSessions([cur])], null, [], {});
     expect(cell(t, 0, "Wake rows new")).toBe("?");
     expect(cell(t, 1, "Wake rows new")).toMatch(/^2: /);
+  });
+
+  describe("new cycles and the calculated off-drain against the previous bridge row", () => {
+    const PM1 = "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1";
+    const KEY = (i: number) => (i === 1 ? "STAT_RUHESTROM_VOR_1_ZYKLUS" : `STAT_RUHESTROM_VOR_${i}_ZYKLEN`);
+    /** The 2026-12-02 session with its PM_INFO_1 cycles (VOR_1 … VOR_31) and charge counters set. */
+    function withPm1(start: string, at: string, cycles: unknown[], c: { charge: number; discharge: number; running: number }): MergedSnapshot {
+      const s = session();
+      s.start = start;
+      const r = s.reads[PM1]!;
+      r.at = at;
+      const set = r.sets[0]!;
+      cycles.forEach((v, i) => (set[KEY(i + 1)] = v));
+      Object.assign(set, { STAT_BATTERIELADUNG_GESAMT_WERT: c.charge, STAT_BATTERIEENTLADUNG_GESAMT_WERT: c.discharge, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: c.running });
+      return mergeSessions([s]);
+    }
+    // 31 distinct stored values, newest first: only one shift fits.
+    const older = Array.from({ length: 31 }, (_, i) => `${(i * 7) % 31} stored text`);
+    const a = withPm1("2026-12-04T20:10:00Z", "2026-12-04T20:13:03Z", older, { charge: 832.744, discharge: 25.632, running: 0.878 });
+    // Two new cycles: code 1 (newest), then code 0, as the DME stores them.
+    const b = withPm1("2026-12-20T22:25:00Z", "2026-12-20T22:29:03Z", ["1 Ruhestromverletzung 80-200 mA", "0 keine Ruhestromverletzung", ...older.slice(0, 29)], {
+      charge: 936.437,
+      discharge: 111.266,
+      running: 4.078,
+    });
+
+    it("counts the new cycles with the codes other than 0, and the engine-off average in whole mA", () => {
+      const t = trendTable([a, b], null, [], {});
+      expect(cell(t, 0, "New cycles")).toBe("?");
+      expect(cell(t, 0, "Off-drain mA (calc)")).toBe("?");
+      expect(cell(t, 1, "New cycles")).toBe("2: 1× 80–200 mA");
+      expect(cell(t, 1, "Off-drain mA (calc)")).toBe("213");
+      // The oldest shown row is compared with the read before it.
+      const one = trendTable([b], null, [], {}, { before: a, olderReads: 1 });
+      expect(cell(one, 0, "New cycles")).toBe("2: 1× 80–200 mA");
+      expect(cell(one, 0, "Off-drain mA (calc)")).toBe("213");
+      expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the previous bridge row's read/m);
+      expect(t).toMatch(/^- Off-drain mA \(calc\): calculated by the bridge from N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1's charge counters/m);
+    });
+
+    it("0 new cycles; all new cycles code 0 is the count alone", () => {
+      const same = withPm1("2026-12-20T22:25:00Z", "2026-12-20T22:29:03Z", older, { charge: 936.437, discharge: 111.266, running: 4.078 });
+      expect(cell(trendTable([a, same], null, [], {}), 1, "New cycles")).toBe("0");
+      const quiet = withPm1("2026-12-20T22:25:00Z", "2026-12-20T22:29:03Z", ["0 keine Ruhestromverletzung", "0 keine Ruhestromverletzung", ...older.slice(0, 29)], { charge: 936.437, discharge: 111.266, running: 4.078 });
+      expect(cell(trendTable([a, quiet], null, [], {}), 1, "New cycles")).toBe("2");
+    });
+
+    it("off-drain is – when it cannot be calculated: a counter lower, reads under 6 h apart, the job not read", () => {
+      const reset = withPm1("2026-12-20T22:25:00Z", "2026-12-20T22:29:03Z", older, { charge: 2, discharge: 1, running: 0.1 });
+      expect(cell(trendTable([a, reset], null, [], {}), 1, "Off-drain mA (calc)")).toBe("–");
+      const soon = withPm1("2026-12-05T01:00:00Z", "2026-12-05T01:13:03Z", older, { charge: 840, discharge: 26, running: 0.9 });
+      expect(cell(trendTable([a, soon], null, [], {}), 1, "Off-drain mA (calc)")).toBe("–");
+      const none = mergeSessions([{ ...session(), start: "2026-12-20T22:25:00Z" }]);
+      delete none.reads[PM1];
+      const t = trendTable([a, none], null, [], {});
+      expect(cell(t, 1, "Off-drain mA (calc)")).toBe("–");
+      expect(cell(t, 1, "New cycles")).toBe("?");
+    });
   });
 
   it("a read without the job prints – (never 0)", () => {
