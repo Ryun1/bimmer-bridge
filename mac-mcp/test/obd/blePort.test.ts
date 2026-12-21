@@ -45,6 +45,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
   let dir: string;
   let record: string;
   let pidFile: string;
+  let sentFile: string;
   /** A private copy of the fake, so its processes can be found by path without its help. */
   let helper: string;
   let port: Port | undefined;
@@ -53,7 +54,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
     helperPath: helper,
     name,
     service: "FFF0",
-    env: { FAKE_BLE_RECORD: record, FAKE_BLE_PID: pidFile },
+    env: { FAKE_BLE_RECORD: record, FAKE_BLE_PID: pidFile, FAKE_BLE_SENT: sentFile },
     ...extra,
   });
   const recorded = () => (existsSync(record) ? readFileSync(record, "utf8") : "");
@@ -92,6 +93,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
     dir = mkdtempSync(join(tmpdir(), "bleport-"));
     record = join(dir, "record.hex");
     pidFile = join(dir, "helper.pid");
+    sentFile = join(dir, "sent.ms");
   });
   afterEach(() => {
     port?.close();
@@ -152,7 +154,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
     expect(e.message).toContain("is not there. Build it");
   });
 
-  it("silent: no ready within scan + margin rejects within 2 s, and the helper is gone", async () => {
+  it("silent: no ready within scan + margin rejects within 2 s, and the helper is gone", { timeout: 15_000 }, async () => {
     const t0 = Date.now();
     const e = await errOf(openBlePort(policy, opts("silent", { scanTimeoutMs: 200, readyMarginMs: 200 })));
     expect(Date.now() - t0).toBeLessThan(2000);
@@ -165,9 +167,14 @@ describe("openBlePort over the fake obd-ble helper", () => {
   });
 
   it("a ready line one byte over the 4096-byte cap is ignored: the open times out", async () => {
-    const e = await errOf(openBlePort(policy, opts("overcap", { scanTimeoutMs: 200, readyMarginMs: 200 })));
+    // Long enough for a slow Node start to write the line well before the open gives up, so the
+    // timeout proves the line was read and ignored, not that it never came.
+    const e = await errOf(openBlePort(policy, opts("overcap", { scanTimeoutMs: 800, readyMarginMs: 200 })));
+    const gaveUp = Date.now();
     expect(e.code).toBe("obd_reader_unavailable");
-    expect(e.message).toBe(PREFIX("overcap") + "no answer from the helper within 0.4 s.");
+    expect(e.message).toBe(PREFIX("overcap") + "no answer from the helper within 1 s.");
+    expect(existsSync(sentFile)).toBe(true);
+    expect(Number(readFileSync(sentFile, "utf8"))).toBeLessThan(gaveUp - 100);
   });
 
   it("a ready line of exactly 4096 bytes is read: the port opens", async () => {
@@ -233,7 +240,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
     }
   });
 
-  it("close(): onClose('closed') once, the helper exits, and write after close is [obd_reader_unavailable]", async () => {
+  it("close(): onClose('closed') once, the helper exits, and write after close is [obd_reader_unavailable]", { timeout: 15_000 }, async () => {
     const p = await openBlePort(policy, opts("VEEPEAK"));
     const whys: string[] = [];
     p.onClose((w) => whys.push(w));
@@ -246,13 +253,15 @@ describe("openBlePort over the fake obd-ble helper", () => {
     expect(whys).toEqual(["closed"]);
     await until(() => helperPids().length === 0, 5000);
     expect(helperPids()).toEqual([]);
+    // Gone from the table by its command line, it can still be a zombie until Node reaps it.
+    await until(() => !alive(pid), 5000);
     expect(alive(pid)).toBe(false);
     await sleep(100);
     expect(whys).toEqual(["closed"]);
     expect((await errOf(() => p.write("ATI"))).code).toBe("obd_reader_unavailable");
   });
 
-  it("a helper killed with SIGTERM while scanning: the open rejects once with [obd_reader_unavailable], well before the scan timeout", async () => {
+  it("a helper killed with SIGTERM while scanning: the open rejects once with [obd_reader_unavailable], well before the scan timeout", { timeout: 15_000 }, async () => {
     let rejections = 0;
     let resolutions = 0;
     const t0 = Date.now();

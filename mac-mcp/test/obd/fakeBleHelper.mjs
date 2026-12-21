@@ -2,7 +2,8 @@
 // A stand-in for the obd-ble helper (helper-contract.md): same arguments, stdin/stdout as the
 // link, one JSON event per line on stderr, the contract's exit codes. Its behaviour comes from
 // --name. FAKE_BLE_RECORD names a file that gets every byte received, as hex; FAKE_BLE_PID a file
-// that gets this process's pid.
+// that gets this process's pid; FAKE_BLE_SENT a file that gets the time (Date.now()) at which the
+// overcap/atcap ready line had been written.
 import { appendFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
@@ -46,7 +47,9 @@ if (failures[name]) {
   process.stderr.write('{"event":"end","reason":"the last line had no newline"}', () => process.exit(6));
 } else if (name === "overcap" || name === "atcap") {
   // A ready line one byte over the 4096-byte cap (ignored, so it never opens), or exactly at it.
-  process.stderr.write(`${readyOf(name === "overcap" ? 4097 : 4096)}\n`);
+  process.stderr.write(`${readyOf(name === "overcap" ? 4097 : 4096)}\n`, () => {
+    if (process.env.FAKE_BLE_SENT) writeFileSync(process.env.FAKE_BLE_SENT, String(Date.now()));
+  });
   process.stdin.resume();
   process.stdin.on("end", () => process.exit(0));
 } else if (name === "silent") {
