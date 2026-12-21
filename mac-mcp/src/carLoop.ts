@@ -552,6 +552,9 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   state.stopped = finished ? { at: iso(), reason: "done", final: true } : { at: iso(), reason: stop!.reason, final: stop!.final };
   deps.store.save(state);
   lines.push(spec.progress(done, total));
+  // The count says nothing is left while second tries still are: name them.
+  const owed = finished ? [] : modulesToRetry(state, deps.expectedSilent);
+  if (owed.length > 0) lines.push(`Second try owed: ${owed.map((m) => cleanName(m.ecu)).join(", ")}.`);
   lines.push(finished ? spec.finishedLine : `Stopped: ${stop!.reason} — ${stop!.advice}`);
   return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads, finalCode: loop.firstFinalCode() };
 }

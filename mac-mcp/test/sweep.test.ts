@@ -298,7 +298,7 @@ describe("sweepCall", () => {
     expect(first.state.done.M2).toMatchObject({ outcome: "silent" });
     expect(first.state.done.M2).not.toHaveProperty("tries");
     expect(first.state.stopped).toMatchObject({ final: false });
-    expect(first.lines).toContain("Swept 3 of 3 (0 left).");
+    expect(first.lines.slice(-3)).toEqual(["Swept 3 of 3 (0 left).", "Second try owed: M2.", "Stopped: time budget — call ediabas_sweep again."]);
 
     // As a state file from before this change holds it: no `tries` anywhere, every module done, not final.
     const old: SweepState = fresh(mods(3), {
@@ -316,6 +316,26 @@ describe("sweepCall", () => {
     expect(second.state.done.M2).toMatchObject({ outcome: "read", tries: 2 });
     expect(second.finished).toBe(true);
     expect(second.state.stopped).toMatchObject({ reason: "done", final: true });
+    expect(second.lines.some((l) => l.startsWith("Second try owed:"))).toBe(false);
+  });
+
+  it("a second try that did not reach the car stops (not final) and leaves the module silent, still owed", async () => {
+    const r = rig({ "M2:FS_LESEN": (n) => (n === 1 ? noAnswer() : err("ediabas_busy", "not sent")) });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M2:FS_LESEN"]);
+    expect(res.finished).toBe(false);
+    expect(res.stop?.final).toBe(false);
+    expect(res.state.done.M2).toMatchObject({ outcome: "silent" });
+    expect(res.state.done.M2).not.toHaveProperty("tries");
+    expect(res.lines).toContain("Second try owed: M2.");
+  });
+
+  it("a second try whose SGBD has no FS_LESEN is marked no_job with tries 2", async () => {
+    const r = rig({ "M2:FS_LESEN": (n) => (n === 1 ? noAnswer() : noJob()) });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(res.lines).toContain("M2: second try: no fault memory read: the SGBD has no FS_LESEN job");
+    expect(res.state.done.M2).toMatchObject({ outcome: "no_job", tries: 2 });
+    expect(res.finished).toBe(true);
   });
 
   it("reads the voltage again before a second try when 6 modules were sent since the last read", async () => {
