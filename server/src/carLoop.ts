@@ -956,7 +956,8 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
         return;
       }
       const read = a.onRead(r);
-      markAlso(ecu, { outcome: "read" }, read.fields);
+      // The read's own variant, as a census stores it: the census record compares variants.
+      markAlso(ecu, typeof r.variant === "string" ? { outcome: "read", variant: r.variant } : { outcome: "read" }, read.fields);
       texts.set(ecu, read.text);
     });
     stop = found?.stop ?? null;
@@ -975,6 +976,15 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
    */
   const runPass = async (entries: Entry[], second: boolean): Promise<void> => {
     let at = 0;
+    /**
+     * More will be sent after the request being composed in this pass: a module left to send, an
+     * `also` read of a module left whose job the policy refuses (marked at once, asked after the
+     * last group), or (first tries) a second try already owed.
+     */
+    const moreAfter = () =>
+      entries.slice(at).some(sendable) ||
+      (spec.also !== undefined && entries.slice(at).some((p) => p.skip === undefined && p.refused !== null && alsoAllowed(p.ecu))) ||
+      (!second && retryOwed());
     while (stop === null && at < entries.length) {
       if (sinceVoltage >= VOLTAGE_EVERY && entries.slice(at).some(sendable)) {
         stop = await gate(false);
@@ -988,52 +998,54 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
         else markUnsent(p, second);
       }
       if (group.length === 0) continue;
-      const more = entries.slice(at).some(sendable) || (!second && retryOwed());
       if (spec.also === undefined) {
-        await sendGroup(group, second, more);
+        await sendGroup(group, second, entries.slice(at).some(sendable) || (!second && retryOwed()));
         continue;
       }
       // D6: the group's request (no voltage item), its modules handled, then, with no stop, its
-      // `also` request, which carries the voltage read when more will be sent after it.
+      // `also` requests; the last carries the voltage read when more will be sent after it, judged
+      // now (a second try the group's own request made owed is more to send).
       const counted = await sendGroup(group, second, false);
       const ask = waiting();
-      // Judged now: a second try the group's own request made owed is more to send after it.
-      if (stop === null && ask.length > 0) await sendAlso(ask, counted, entries.slice(at).some(sendable) || (!second && retryOwed()), false);
+      if (stop === null && ask.length > 0) await alsoRequests(ask, counted, false, true, moreAfter);
     }
     // Modules marked without a request (refused by the job policy) after the last group still owe their `also` read.
-    if (spec.also !== undefined && stop === null && waiting().length > 0) {
-      if (sinceVoltage >= VOLTAGE_EVERY && waiting().some(alsoAllowed)) {
-        stop = await gate(false);
-        if (stop) return;
-      }
-      await sendAlso(waiting(), new Set(), !second && retryOwed(), false);
-    }
+    if (spec.also !== undefined && stop === null && waiting().length > 0) await alsoRequests(waiting(), new Set(), false, false, moreAfter);
   };
 
   /**
-   * The `also` reads owed from earlier calls, asked first, in requests of up to VOLTAGE_EVERY
-   * modules since the last voltage read (D2 as runPass: the gate on its own when due, the voltage
-   * read as the last item when more will be sent after it). Each module counts toward the gate.
+   * `also` reads for `ecus`, in requests of up to VOLTAGE_EVERY modules (a module whose `also` job
+   * the policy refuses takes no place: it is marked, not sent), under D2 as runPass: before each
+   * request but a group's first, the gate on its own when VOLTAGE_EVERY modules were sent since
+   * the last voltage read (and such a request holds only as many as are left to that count); each
+   * carries the voltage read last when more will be sent after it (a further request here, or
+   * `moreAfter`). `groupFirst`: the first request follows its group's own request (its modules
+   * are already counted, `counted`). Stops at the first stop; the rest stay owed.
    */
-  const owedPass = async (owed: string[], plan: Entry[]): Promise<void> => {
+  const alsoRequests = async (ecus: string[], counted: ReadonlySet<string>, earlier: boolean, groupFirst: boolean, moreAfter: () => boolean): Promise<void> => {
     let at = 0;
-    while (stop === null && at < owed.length) {
-      if (sinceVoltage >= VOLTAGE_EVERY && owed.slice(at).some(alsoAllowed)) {
+    let first = groupFirst;
+    while (stop === null && at < ecus.length) {
+      if (!first && sinceVoltage >= VOLTAGE_EVERY && ecus.slice(at).some(alsoAllowed)) {
         stop = await gate(false);
         if (stop) return;
       }
-      const room = sinceVoltage >= VOLTAGE_EVERY ? VOLTAGE_EVERY : VOLTAGE_EVERY - sinceVoltage;
+      const room = first || sinceVoltage >= VOLTAGE_EVERY ? VOLTAGE_EVERY : VOLTAGE_EVERY - sinceVoltage;
       const batch: string[] = [];
       let n = 0;
-      while (at < owed.length && n < room) {
-        const ecu = owed[at++]!;
+      while (at < ecus.length && (n < room || !alsoAllowed(ecus[at]!))) {
+        const ecu = ecus[at++]!;
         batch.push(ecu);
         if (alsoAllowed(ecu)) n++;
       }
-      const more = owed.slice(at).some(alsoAllowed) || plan.some(sendable) || retryOwed();
-      await sendAlso(batch, new Set(), more, true);
+      await sendAlso(batch, counted, ecus.slice(at).some(alsoAllowed) || moreAfter(), earlier);
+      first = false;
     }
   };
+
+  /** The `also` reads owed from earlier calls, asked first (alsoRequests); each module counts toward the gate. */
+  const owedPass = async (owed: string[], plan: Entry[]): Promise<void> =>
+    alsoRequests(owed, new Set(), true, false, () => plan.some((p) => sendable(p) || (p.skip === undefined && p.refused !== null && alsoAllowed(p.ecu))) || retryOwed());
 
   // The modules left, in list order with last run's silent ones last, and what to do with each.
   const plan: Entry[] = modulesLeft(state).map((m) => {

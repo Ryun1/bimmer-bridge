@@ -798,6 +798,48 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
     expect(out.finished).toBe(true);
   });
 
+  it("an IDENT read keeps its own variant on the ident", async () => {
+    const r = rig({ "M1:FS_LESEN": result("M1", "FS_LESEN", [{ JOB_STATUS: "OKAY" }], "OKAY", "M1_FS") });
+    const out = await sweepCall(r.deps, fresh(mods(1)), opts({ census: true }));
+    expect(out.state.done.M1).toMatchObject({ variant: "M1_FS", ident: { outcome: "read" } });
+    expect(out.state.done.M1!.ident).not.toHaveProperty("variant");
+    const v = rig({ "M1:IDENT": result("M1", "IDENT", [{ JOB_STATUS: "OKAY" }], "OKAY", "M1_ID") });
+    const again = await sweepCall(v.deps, fresh(mods(1)), opts({ census: true }));
+    expect(again.state.done.M1!.ident).toEqual({ outcome: "read", variant: "M1_ID" });
+  });
+
+  it("a group's six plus two modules whose FS_LESEN is refused: IDENT requests of six (the voltage last) and two, never eight, in line order", async () => {
+    const r = rig({}, { allowed: (q) => ((q.ecu === "M2" || q.ecu === "M5") && q.job === "FS_LESEN" ? "R1" : null) });
+    const out = await sweepCall(r.deps, fresh(mods(8)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M3", "M4", "M6", "M7", "M8"), [...ids("M2", "M5", "M1", "M3", "M4", "M6"), VOLT_KEY], ids("M7", "M8")]);
+    for (const q of r.requests) expect(q.filter((x) => x !== VOLT_KEY).length).toBeLessThanOrEqual(VOLTAGE_EVERY);
+    expect(out.lines).toContain("M2: [job_not_allowed] FS_LESEN is not allowed by the job policy (rule R1); IDENT: answered");
+    expect(out.finished).toBe(true);
+  });
+
+  it("the last group's IDENT request carries the voltage read when the IDENT of a refused module is sent after it", async () => {
+    const r = rig({}, { allowed: (q) => (q.ecu === "M7" && q.job === "FS_LESEN" ? "R1" : null) });
+    const out = await sweepCall(r.deps, fresh(mods(7)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M2", "M3", "M4", "M5", "M6"), [...ids("M1", "M2", "M3", "M4", "M5", "M6"), VOLT_KEY], ids("M7")]);
+    // The voltage was read on the IDENT request: no gate of its own before M7's.
+    expect(r.calls.filter((c) => c === VOLT_KEY)).toHaveLength(2);
+    expect(out.lines).toContain("M7: [job_not_allowed] FS_LESEN is not allowed by the job policy (rule R1); IDENT: answered");
+  });
+
+  it("a final error on a group's FS_LESEN item: every marked module's line ends not asked, no IDENT owed line, nothing more sent", async () => {
+    const r = rig({ "M2:FS_LESEN": err("job_timeout", "timed out") });
+    const out = await sweepCall(r.deps, fresh(mods(3)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M2", "M3")]);
+    expect(r.calls).toEqual([VOLT_KEY, ...fs("M1", "M2", "M3")]);
+    expect(out.lines.filter((l) => /^M\d/.test(l))).toEqual([
+      "M1: no faults; IDENT: not asked (stopped)",
+      "M2: [job_timeout] timed out; IDENT: not asked (stopped)",
+      "M3: no faults; IDENT: not asked (stopped)",
+    ]);
+    expect(out.lines.some((l) => l.startsWith("IDENT owed:"))).toBe(false);
+    expect(out.stop?.final).toBe(true);
+  });
+
   it("(g) without census: the requests, lines and saved state are Task 3's", async () => {
     const answers = { "M3:FS_LESEN": noAnswer(), "M2:FS_LESEN": faults("M2", fault(0x2f)) };
     const a = rig(answers);

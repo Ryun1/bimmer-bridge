@@ -15,6 +15,8 @@ export type Outcome = "read" | "silent" | "error" | "skipped" | "no_job";
 export interface IdentMark {
   outcome: "read" | "silent" | "no_job" | "error";
   code?: string;
+  /** The IDENT read's variant (written for a read only); absent in a file from before it. */
+  variant?: string;
 }
 
 export interface SweepState {
