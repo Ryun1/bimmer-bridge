@@ -353,7 +353,7 @@ describe("Dashboard: the stream", () => {
     d.beginLog(LOG);
     d.publish("sample", sample(100));
     d.publish("link", { up: false, t: "2026-12-21T09:00:01.000Z", reason: "bluetooth link lost" });
-    d.publish("error", { t: "2026-12-21T09:00:01.100Z", m: 1100, pid: "05", status: "timeout" });
+    d.publish("readfail", { t: "2026-12-21T09:00:01.100Z", m: 1100, pid: "05", status: "timeout" });
     d.publish("link", { up: true, t: "2026-12-21T09:00:02.000Z" });
     d.publish("gap", { from: "2026-12-21T09:00:01.000Z", to: "2026-12-21T09:00:02.000Z", m0: 1000, m1: 2000, reason: "bluetooth link lost", attempts: 1 });
     const s = await stream(d);
@@ -361,7 +361,7 @@ describe("Dashboard: the stream", () => {
     d.publish("sample", sample(2500));
     await s.until((m) => events(m).length >= 8);
     expect(s.messages[0]).toEqual({ retry: 2000 });
-    expect(events(s.messages).map((e) => e.event)).toEqual(["hello", "log", "sample", "link", "error", "link", "gap", "sample"]);
+    expect(events(s.messages).map((e) => e.event)).toEqual(["hello", "log", "sample", "link", "readfail", "link", "gap", "sample"]);
     expect(events(s.messages)[0]?.data).toEqual({ v: 1, running: true });
     expect(events(s.messages)[1]?.data).toEqual(LOG);
     expect(events(s.messages)[2]?.data).toEqual(sample(100));
@@ -482,7 +482,7 @@ describe("Dashboard: the stream", () => {
     const big = { t: "2026-12-21T09:00:00.000Z", m: 0, pid: "0C", status: "x".repeat(1000) };
     // In batches of ~100 KiB with a turn of the event loop between, so the reading viewer keeps up.
     for (let batch = 0; batch < 400 && lines.length === 0; batch++) {
-      for (let i = 0; i < 100; i++) expect(() => d.publish("error", big)).not.toThrow();
+      for (let i = 0; i < 100; i++) expect(() => d.publish("readfail", big)).not.toThrow();
       await new Promise((r) => setTimeout(r, 1));
     }
     expect(lines.join("\n")).toMatch(/8 MiB/);

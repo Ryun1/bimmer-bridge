@@ -21,8 +21,7 @@ const state = document.getElementById("state");
 const source = new EventSource("/events");
 source.addEventListener("hello", (e) => { state.textContent = JSON.parse(e.data).running ? "Recording" : "No log yet"; });
 source.addEventListener("end", () => { state.textContent = "Ended"; });
-// The stream's own "error" events (an error line) carry data; a lost connection's do not.
-source.onerror = (e) => { if (!("data" in e)) state.textContent = "Recorder not reachable"; };
+source.onerror = () => { state.textContent = "Recorder not reachable"; };
 </script>
 </body>
 </html>

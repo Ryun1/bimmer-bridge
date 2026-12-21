@@ -663,11 +663,13 @@ describe("Logger", () => {
 
     it("sees every line after it is written, in file order, and each link change around the reconnect", async () => {
       const seen: unknown[] = [];
+      /** For each line the observer is told of: the line, and the file's last line at that moment. */
+      const fileAtCall: { told: unknown; fileLast: unknown }[] = [];
       let r: Rig | undefined;
       const r1 = dropRun({
         line: (l) => {
-          // Written before the observer hears of it: the file already ends with this line.
-          expect(r?.lines().at(-1)).toEqual(JSON.parse(JSON.stringify(l)));
+          // Only record here: the logger swallows a throw from the observer, an assertion's too.
+          fileAtCall.push({ told: JSON.parse(JSON.stringify(l)), fileLast: r?.lines().at(-1) });
           seen.push({ line: l });
         },
         link: (up, reason) => seen.push(reason === undefined ? { link: up } : { link: up, reason }),
@@ -675,6 +677,9 @@ describe("Logger", () => {
       r = r1;
       await r1.logger.run();
       const lines = r1.lines();
+      // Written before the observer hears of it: the file already ended with each line it was told of.
+      expect(fileAtCall.length).toBeGreaterThan(5);
+      for (const c of fileAtCall) expect(c.fileLast).toEqual(c.told);
       const fromObserver = seen.filter((e): e is { line: unknown } => typeof e === "object" && e !== null && "line" in e).map((e) => e.line);
       // Every line but the header (written by SessionWriter.create, not by the logger).
       expect(fromObserver).toEqual(lines.slice(1));

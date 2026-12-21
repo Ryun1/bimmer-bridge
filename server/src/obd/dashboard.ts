@@ -47,7 +47,11 @@ export interface DashboardLog {
   pids: DashboardPid[];
 }
 
-export type DashboardEvent = "sample" | "error" | "gap" | "link" | "end";
+/**
+ * The stream's event names. A session file's `error` line goes out as `readfail`: an EventSource
+ * gives the name `error` to its own lost-connection event, so the page could not tell them apart.
+ */
+export type DashboardEvent = "sample" | "readfail" | "gap" | "link" | "end";
 
 export interface DashboardOptions {
   /** A fixed port (1024-65535); a free port when unset or when this one cannot be listened on. */
@@ -59,10 +63,10 @@ export interface DashboardOptions {
 }
 
 const HOST = "127.0.0.1";
-/** The ring's size: about 80 minutes at 4 samples a second. */
+/** The ring's size: about 80 minutes at 4 samples a second. A full replay must stay well under MAX_UNSENT_BYTES (20 000 events are about 1.6 MB today), or every new viewer is cut off. */
 const RING_MAX = 20_000;
 const MAX_STREAMS = 8;
-/** A stream with more unsent bytes than this is a viewer that stopped reading: it is destroyed. */
+/** A stream with more unsent bytes than this is a viewer that stopped reading: it is destroyed. Keep it well above a full replay of RING_MAX events. */
 const MAX_UNSENT_BYTES = 8 * 1024 * 1024;
 const HEARTBEAT_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 10_000;
