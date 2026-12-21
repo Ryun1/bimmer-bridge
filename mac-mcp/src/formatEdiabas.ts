@@ -46,17 +46,27 @@ export interface SilentEcu {
 }
 
 /**
- * True when `err` is EDIABAS's "no answer from the module" (IFH-0009). `err.details` may be
- * absent (a thrown job error keeps only its message), so the EDIABAS number is also read from
- * "EDIABAS reported error N".
+ * EDIABAS's name for a job's `ediabas_error` ("IFH-0009"), or null: another code, or results that
+ * were not read (`resultsUnread`). `err.details` may be absent (a thrown job error keeps only its
+ * message), so the EDIABAS number is also read from "EDIABAS reported error N".
  */
-export function isNoAnswerError(err: AgentErrorInfo | null | undefined): boolean {
-  if (!err || err.code !== "ediabas_error") return false;
+function jobErrorId(err: AgentErrorInfo | null | undefined): string | null {
+  if (!err || err.code !== "ediabas_error") return null;
   const d = (err.details ?? {}) as { errorCode?: unknown; errorText?: unknown; resultsUnread?: unknown };
-  if (d.resultsUnread === true) return false;
+  if (d.resultsUnread === true) return null;
   const n = typeof d.errorCode === "number" ? d.errorCode : Number(/\bEDIABAS reported error (\d+)/.exec(err.message)?.[1] ?? NaN);
   const text = typeof d.errorText === "string" ? d.errorText : err.message;
-  return ediabasErrorId(Number.isFinite(n) ? n : null, text) === "IFH-0009";
+  return ediabasErrorId(Number.isFinite(n) ? n : null, text);
+}
+
+/** True when `err` is EDIABAS's "no answer from the module" (IFH-0009). */
+export function isNoAnswerError(err: AgentErrorInfo | null | undefined): boolean {
+  return jobErrorId(err) === "IFH-0009";
+}
+
+/** True when the module's SGBD has no such job: EDIABAS's SYS-0008 (JOB NOT FOUND), or `job_not_found`. */
+export function isNoSuchJobError(err: AgentErrorInfo | null | undefined): boolean {
+  return err?.code === "job_not_found" || jobErrorId(err) === "SYS-0008";
 }
 
 /**

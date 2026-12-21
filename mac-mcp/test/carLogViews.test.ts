@@ -30,6 +30,15 @@ describe("labelLogged", () => {
     ]);
     expect(labelLogged(["DWA_E65: no answer"], silent, "no answer")).toEqual(["DWA_E65: no answer, expected: F51 out since 2026-12-16 (car log)"]);
   });
+
+  it("labels the second try's line of a car-log module too", () => {
+    const silent = silentFor([], [F51], NOW);
+    expect(labelLogged(["DWA_E65: second try: silent (no answer)", "CAS: second try: silent (no answer)", "DWA_E65: second try: no faults"], silent, "silent (no answer)")).toEqual([
+      "DWA_E65: second try: silent (no answer), expected: F51 out since 2026-12-16 (car log)",
+      "CAS: second try: silent (no answer)",
+      "DWA_E65: second try: no faults",
+    ]);
+  });
 });
 
 describe("notes and fuse notes", () => {

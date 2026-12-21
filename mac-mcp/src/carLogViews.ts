@@ -29,7 +29,7 @@ export function silentFor(settings: readonly SilentEcu[], events: CarEvent[], t:
 
 /**
  * The sweep's and census's lines with a car-log module's no-answer line (`DWA_E65: silent (no
- * answer)`) labelled `, expected: F51 out since 2026-12-16 (car log)`.
+ * answer)`) labelled `, expected: F51 out since 2026-12-16 (car log)`; its second try's line too.
  */
 export function labelLogged(lines: string[], silent: readonly SilentEcu[], noAnswerText: string): string[] {
   const logged = new Map(silent.filter((s) => s.carLog).map((s) => [up(s.ecu), s.reason]));
@@ -37,7 +37,8 @@ export function labelLogged(lines: string[], silent: readonly SilentEcu[], noAns
   const tail = `: ${noAnswerText}`;
   return lines.map((l) => {
     if (!l.endsWith(tail)) return l;
-    const reason = logged.get(up(l.slice(0, -tail.length)));
+    // A second try's line is `NAME: second try: <no answer>` (carLoop).
+    const reason = logged.get(up(l.slice(0, -tail.length).replace(/: second try$/, "")));
     return reason === undefined ? l : `${l}, expected: ${reason}`;
   });
 }
