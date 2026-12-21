@@ -1,15 +1,17 @@
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuditEntry } from "../../src/audit.js";
 import { BridgeError } from "../../src/errors.js";
 import { callTimeoutMs, ObdClient } from "../../src/obd/client.js";
-import { startDaemon, type DaemonHandle, type DaemonOptions } from "../../src/obd/daemon.js";
+import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type DaemonReader } from "../../src/obd/daemon.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
-import { MAX_LINE_BYTES, obdDir, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
+import type { Port } from "../../src/obd/port.js";
+import { MAX_LINE_BYTES, obdDir, parseDaemonConfig, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
 import { FakeElm, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
@@ -615,5 +617,265 @@ describe("ObdClient", () => {
     const { closed } = await fakeRecorder((s) => s.write("x".repeat(MAX_LINE_BYTES + 10)));
     await expect(ObdClient.connect({ dataDir: dir, spawnIfMissing: false })).rejects.toMatchObject({ code: "obd_no_daemon" });
     await expect(Promise.race([closed.then(() => "closed"), new Promise((r) => setTimeout(() => r("open"), 1000))])).resolves.toBe("closed");
+  });
+});
+
+describe("the reader kinds", () => {
+  const BLE: DaemonReader = { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" };
+  const SPP: DaemonReader = { kind: "spp", path: "/dev/cu.FAKE-OBD" };
+
+  /** A daemon on `reader` whose opener records what it was given. */
+  async function readerDaemon(reader: DaemonReader): Promise<DaemonReader[]> {
+    const opened: DaemonReader[] = [];
+    await daemon({
+      reader,
+      openPort: async (r) => {
+        opened.push(r);
+        const e = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(e);
+        return e;
+      },
+    });
+    return opened;
+  }
+
+  it("readerLabel: the device path for spp, '<name> (Bluetooth LE)' for ble", () => {
+    expect(readerLabel(SPP)).toBe("/dev/cu.FAKE-OBD");
+    expect(readerLabel(BLE)).toBe("VEEPEAK (Bluetooth LE)");
+  });
+
+  it("openPort is given the reader object: the ble one for a ble reader, the spp one for spp", async () => {
+    const ble = await readerDaemon(BLE);
+    await (await client()).call("read", { pids: ["rpm"] });
+    expect(ble).toEqual([BLE]);
+    for (const c of clients.splice(0)) c.close();
+    for (const h of handles.splice(0)) await h.close();
+    const spp = await readerDaemon(SPP);
+    await (await client()).call("read", { pids: ["rpm"] });
+    expect(spp).toEqual([SPP]);
+  });
+
+  it("health on a ble reader names it '<name> (Bluetooth LE)'", async () => {
+    await readerDaemon(BLE);
+    const h = await (await client()).call<{ reader: string }>("health");
+    expect(h.reader).toBe("VEEPEAK (Bluetooth LE)");
+  });
+
+  it("a log on a ble reader writes a header reader of name, service, elm and transport bt-le", async () => {
+    await readerDaemon(BLE);
+    const c = await client();
+    const started = await c.call<{ session: string }>("logStart", { pids: ["rpm"], label: "ble" });
+    await c.call("logStop");
+    const header = sessionLines(started.session)[0] ?? {};
+    expect(header.reader).toEqual({ name: "VEEPEAK", service: "FFF0", elm: "ELM327 v1.5", transport: "bt-le" });
+    expect(JSON.stringify(header)).not.toContain("undefined");
+    expect(JSON.stringify(header)).not.toContain("/opt/x/obd-ble");
+  });
+
+  it("a log on an spp reader writes the header reader byte for byte as before", async () => {
+    await readerDaemon(SPP);
+    const c = await client();
+    const started = await c.call<{ session: string }>("logStart", { pids: ["rpm"], label: "spp" });
+    await c.call("logStop");
+    const first = readFileSync(join(dir, "obd-logs", `${started.session}.jsonl`), "utf8").split("\n")[0] ?? "";
+    expect(first).toContain(`"reader":{"path":"/dev/cu.FAKE-OBD","elm":"ELM327 v1.5","transport":"bt-spp"},"protocol":"kwp"`);
+  });
+
+  it("obdlogd's configuration takes a ble reader and refuses a reader that fits neither kind", () => {
+    const base = { dataDir: "/d", policyPath: "/p/obd.json" };
+    const parse = (reader: unknown) => parseDaemonConfig(JSON.stringify({ ...base, reader }));
+    expect(parse(BLE).reader).toEqual(BLE);
+    expect(parse({ ...BLE, protocol: "5" }).reader).toEqual({ ...BLE, protocol: "5" });
+    expect(parse(SPP).reader).toEqual(SPP);
+    for (const bad of [
+      { kind: "ble", name: "VEEPEAK", service: "FFF0" },
+      { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "obd-ble" },
+      { kind: "ble", name: "", service: "FFF0", helperPath: "/x" },
+      { kind: "ble", name: "A".repeat(41), service: "FFF0", helperPath: "/x" },
+      { kind: "ble", name: "VEE\nPEAK", service: "FFF0", helperPath: "/x" },
+      { kind: "ble", name: "VEEPEAK", service: "nonsense", helperPath: "/x" },
+      { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/x", path: "/dev/cu.X" },
+      { kind: "spp", path: "/dev/cu.X", name: "VEEPEAK" },
+      { kind: "spp", name: "VEEPEAK", service: "FFF0", helperPath: "/x" },
+      { kind: "usb", path: "/dev/cu.X" },
+      { path: "/dev/cu.X" },
+    ]) {
+      expect(() => parse(bad), JSON.stringify(bad)).toThrow(/obdlogd's configuration is not valid: reader/);
+    }
+  });
+});
+
+describe("one helper on the reader at a time", () => {
+  /** A FakeElm behind a port whose `released` the test settles: a port that is released later than its close(). */
+  function slowRelease(script: Record<string, FakeReply> = SCRIPT): { elm: FakeElm; port: Port; release: () => void } {
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    const elm = new FakeElm(script, { delayMs: 1 });
+    const port: Port = {
+      write: (l) => elm.write(l),
+      onData: (cb) => elm.onData(cb),
+      onClose: (cb) => elm.onClose(cb),
+      close: () => elm.close(),
+      released,
+    };
+    return { elm, port, release };
+  }
+
+  it("the next session opens only once the previous port's released has resolved", async () => {
+    const releases: (() => void)[] = [];
+    await daemon({
+      sessionIdleMs: 50,
+      openPort: async () => {
+        const { elm, port, release } = slowRelease();
+        elms.push(elm);
+        releases.push(release);
+        return port;
+      },
+    });
+    const c = await client();
+    await c.call("read", { pids: ["rpm"] });
+    await until(() => elms[0]?.written.at(-1) === "ATPC");
+    const next = c.call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] });
+    // The first port is closed but not released: no second open.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(elms).toHaveLength(1);
+    releases[0]?.();
+    expect((await next).values[0]?.value).toBe(800);
+    expect(elms).toHaveLength(2);
+    // The daemon's own close (afterEach) waits for its port's release too.
+    for (const r of releases) r();
+  });
+
+  it("logStop during a reconnect's pending open returns without waiting for it; the late session is closed before the next one opens", async () => {
+    let finishOpen: (p: FakeElm) => void = () => {};
+    let opens = 0;
+    await daemon({
+      openPort: async () => {
+        opens++;
+        if (opens === 2) {
+          // The reconnect's open: pending until the test lets it through.
+          const e = await new Promise<FakeElm>((r) => {
+            finishOpen = r;
+          });
+          elms.push(e);
+          return e;
+        }
+        const e = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    await c.call("logStart", { pids: ["rpm"] });
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    elms[0]?.drop("bluetooth link dropped");
+    await until(() => opens === 2, 4000);
+    const stopped = await c.call<{ stopped: boolean; endReason: string | null }>("logStop");
+    expect(stopped).toMatchObject({ stopped: true, endReason: "stopped by the user" });
+    // A one-shot now must wait for the late open: never two sessions on the reader.
+    const read = c.call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(opens).toBe(2);
+    const late = new FakeElm(SCRIPT, { delayMs: 1 });
+    finishOpen(late);
+    expect((await read).values[0]?.value).toBe(800);
+    expect(opens).toBe(3);
+    // The late session was set up and closed (ATPC) before the read's own session opened.
+    expect(late.written.at(-1)).toBe("ATPC");
+  });
+});
+
+describe("a ble reader end to end over the fake helper (the default opener, no openPort seam)", () => {
+  let helperDir: string;
+  let helper: string;
+  let record: string;
+  let saved: Record<string, string | undefined>;
+  const ENV = ["FAKE_BLE_RECORD", "FAKE_BLE_COUNT", "FAKE_BLE_PID", "FAKE_BLE_SENT"] as const;
+
+  beforeEach(() => {
+    // A private copy of the fake, so its processes can be found by path.
+    helperDir = mkdtempSync(join(tmpdir(), "obdd-ble-"));
+    helper = join(helperDir, "obd-ble.mjs");
+    copyFileSync(fileURLToPath(new URL("./fakeBleHelper.mjs", import.meta.url)), helper);
+    chmodSync(helper, 0o755);
+    record = join(helperDir, "record.hex");
+    saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+    for (const k of ENV) delete process.env[k];
+    // The helper is started by the daemon's own opener: it inherits this process's environment.
+    process.env.FAKE_BLE_RECORD = record;
+    process.env.FAKE_BLE_COUNT = join(helperDir, "count");
+  });
+  afterEach(async () => {
+    // The daemon first (it closes its session through the helper), then any helper left.
+    for (const c of clients.splice(0)) c.close();
+    for (const h of handles.splice(0)) await h.close();
+    for (const k of ENV) {
+      const v = saved[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    for (const pid of helperPids()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Gone.
+      }
+    }
+    rmSync(helperDir, { recursive: true, force: true });
+  });
+
+  /** Pids of running processes whose command line names this test's copy of the fake. */
+  const helperPids = (): number[] =>
+    execFileSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8" })
+      .split("\n")
+      .filter((l) => l.includes(helper))
+      .map((l) => Number(l.trim().split(/\s+/, 1)[0]))
+      .filter((n) => Number.isInteger(n) && n > 1);
+  const recorded = () => Buffer.from(existsSync(record) ? readFileSync(record, "utf8") : "", "hex").toString("latin1");
+
+  async function bleDaemon(name: string, extra: Partial<DaemonOptions> = {}): Promise<void> {
+    const o = opts({ reader: { kind: "ble", name, service: "FFF0", helperPath: helper }, ...extra });
+    delete o.openPort;
+    handles.push(await startDaemon(o));
+  }
+
+  it("health runs through the helper (ATZ, ATE0, … first); the idle close sends ATPC and leaves no helper", { timeout: 15_000 }, async () => {
+    await bleDaemon("scripted", { sessionIdleMs: 300 });
+    const c = await client();
+    const h = await c.call<{ reader: string; elm: string; protocol: string; volts: number }>("health");
+    expect(h).toMatchObject({ reader: "scripted (Bluetooth LE)", elm: "ELM327 v1.5", protocol: "kwp", volts: 12.6 });
+    expect(recorded().startsWith("ATZ\rATE0\rATL0\rATS1\rATH1\rATAT1\rATSP0\rATI\r0100\rATDPN\r")).toBe(true);
+    // After sessionIdleMs the daemon closes its session: ATPC reaches the helper, then the helper goes.
+    await until(() => recorded().endsWith("ATPC\r"), 10_000);
+    await until(() => helperPids().length === 0, 10_000);
+    expect(helperPids()).toEqual([]);
+  });
+
+  it("a log whose helper drops reconnects through a failed open; the session file has one gap line with lastError", { timeout: 15_000 }, async () => {
+    await bleDaemon("scripted-drop");
+    const c = await client();
+    const started = await c.call<{ session: string }>("logStart", { pids: ["rpm"], label: "ble drop" });
+    // The first helper drops at its 5th 010C; the second is "not found"; the third works.
+    await until(async () => (await c.call<StatusResult & { gaps: number }>("logStatus")).gaps === 1, 12_000);
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 6, 5000);
+    const stopped = await c.call<{ stopped: boolean; endReason: string | null }>("logStop");
+    expect(stopped).toMatchObject({ stopped: true, endReason: "stopped by the user" });
+    const lines = sessionLines(started.session);
+    const gaps = lines.filter((l) => l.type === "gap");
+    expect(gaps).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining("bluetooth link lost"),
+        attempts: 2,
+        lastError: expect.stringContaining("it was not found within 20 s"),
+      }),
+    ]);
+    expect(lines.filter((l) => l.type === undefined && l.pid === "0C" && l.v === 800).length).toBeGreaterThanOrEqual(6);
+    expect(lines.at(-1)).toMatchObject({ type: "end", reason: "stopped by the user", gaps: 1 });
+    expect(readFileSync(join(helperDir, "count"), "utf8")).toBe("3");
+    // The log's end closed the last session through the helper, and no helper is left.
+    expect(recorded().endsWith("ATPC\r")).toBe(true);
+    expect(helperPids()).toEqual([]);
   });
 });
