@@ -487,7 +487,7 @@ info memory and detail reads are `job` requests, one per read.
 |---|---|---|---|
 | `details` | boolean | false | also run the detail jobs for each code found |
 | `includeInfoMemory` | boolean | false | also read the info memory (`IS_LESEN`) |
-| `census` | boolean | false | also ask each module that answered for `IDENT` in the same pass, and store the census when the sweep is done; fixed when the sweep starts |
+| `census` | boolean | false | also ask each module that is not silent or skipped for `IDENT` in the same pass, and store the census when the sweep is done; fixed when the sweep starts |
 | `restart` | boolean | false | start a new sweep instead of continuing the stored one |
 | `budgetSeconds` | integer, 10 to 30 | 25 | seconds this call may use |
 
@@ -1103,28 +1103,37 @@ group's last item.
 
 The groups need an engine that knows `jobs`' `startWithinSeconds`: the Zig engine built from the
 same version of the repo. An engine that does not know it refuses the first `jobs` request whole
-with `bad_request` (`unknown parameter "startWithinSeconds".`), and that stops the sweep for good
-(below). The .NET reference engine does not have `startWithinSeconds`.
+with `bad_request` (the engine's message `Unknown property 'startWithinSeconds'.`, parameter
+`startWithinSeconds`), and that stops the sweep for good (below). The .NET reference engine does not have `startWithinSeconds`.
 
-**The battery voltage** (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
-first module, as a request of its own, and again once 6 modules have been sent since the last
-reading. A later reading rides as the last item of a group's request when more will be sent after
-that request in the call; when six modules have been sent since the last reading and that request
-carried none, the read runs as a request of its own before the next group.
+**The battery voltage** (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read as a
+request of its own before the call's first request to a module, whenever the call has one to send: a
+group, a second try, an owed read, or only `IDENT` reads (with `census: true`, modules whose
+`FS_LESEN` the policy refuses and whose `IDENT` it allows). A low first reading sends nothing more.
+After that it is read at least every six modules sent: a later reading rides as the last item of a
+request when more will be sent after that request in the call; when six modules have been sent since
+the last reading and that request carried none, the read runs as a request of its own before the
+next one.
 
 **A stop in the middle of a group.** The answers of a group's request are all in before any module
-is handled. When an item of the request forces a stop, or the voltage item does, or a module's own
-further read does, the answers already read are kept and their modules marked, except a module that
-still wanted a further read (info memory, fault details): it stays to do, with no line, and the next
-call reads it again with its further reads. A module whose item was not sent (a "not sent" code) or
-not run stays to do. A final stop from any item of the request takes precedence over a stop that is
-not final, and any stop an item forces over the time budget of an item not run.
+is handled, in order. A module whose own further read (info memory, fault details) hits a stop is
+marked, with its line and the note of what was not read (`info memory not read (budget)`, `not
+detailed (budget): …`), as without groups. Once a stop is known (an item of the request forced it,
+or the voltage item did, or an earlier module's further read did), each module handled after it is
+kept and marked when it needs nothing more sent; a module that still wanted a further read stays to
+do, with no line, and the next call reads it again with its further reads. One exception keeps a
+call from making no progress: when the stop is only the time budget and the call has marked nothing
+yet (no module, no skip or refusal, no ident), the first such module is kept and marked with its
+note, and the rule above applies to the modules after it. A module whose item was not sent (a "not
+sent" code) or not run stays to do. A final stop from any item of the request takes precedence over
+a stop that is not final, and any stop an item forces over the time budget of an item not run.
 
 **A request that fails whole.** When a group's request fails as a whole with a final code
 (`bad_request` included), a "not sent" code or the client's cancel, no module of the group is
 marked and the stop applies as below. With any other code, each module that was sent is marked
-`error` with that code, in one line (`M1, M2, M3: [code] …`), and the sweep goes on. A module whose job would latch is never sent and
-keeps its own `[job_would_latch]` line and mark.
+`error` with that code, in one line (`M1, M2, M3: [code] …`), and the sweep goes on; a module whose
+job would latch was never sent and keeps its own `[job_would_latch]` line and mark in place of that
+error.
 
 **Stops**, checked before every request (each counted at its 10 s worst case against the budget,
 and at 30 s, with the engine's break and `ENDE` graces, against the car session):
@@ -1145,9 +1154,12 @@ including on the first voltage read (any other failure of that read refuses the 
 nothing more). A `jobs` request of the loop (a group's request, an `IDENT` request, a request of
 owed reads) that the engine rejects whole with `bad_request` is final too: no module of it is
 marked or given its ident, the call's audit outcome is `bad_request`, and the stop reads `Stopped:
-[bad_request] <the engine's message> (<modules> <job>) — final: the engine may be older than this
-server: update both together, then call ediabas_sweep with restart: true.` (`ediabas_census` in the
-census's stop). A single job's `bad_request`, or one item's, is not final. After a stop nothing
+[bad_request] <the server's text for it> (<modules> <job>) — final: the engine may be older than
+this server: update both together, then call ediabas_sweep with restart: true.` (`ediabas_census` in
+the census's stop). For an engine without `startWithinSeconds` that is `Stopped: [bad_request] The
+engine rejected the request as malformed (parameter startWithinSeconds). The engine said: "Unknown
+property 'startWithinSeconds'.". Check the arguments. (CAS, CDC_E65 FS_LESEN) — final: the engine
+may be older than this server: update both together, then call ediabas_sweep with restart: true.` A single job's `bad_request`, or one item's, is not final. After a stop nothing
 more is sent. A call while another `ediabas_sweep` call is still
 running (Claude Desktop gave up waiting and called again) is refused (`ediabas_busy`, nothing sent;
 the same while an `ediabas_census` call runs).
@@ -1186,8 +1198,8 @@ own state file, `census.json`, is not touched. `ediabas_census` stays for a cens
 
 `ediabas_census` runs on the sweep's loop with the same rules: with `vehicleOrder.ecu` set, the
 vehicle order read (and its offline decode) of a fresh run first, as the sweep does, then the
-groups of up to six modules per `jobs` request, the voltage read before the first module and again
-after 6 modules, the stop in the middle of a group and the request that fails whole as the sweep
+groups of up to six modules per `jobs` request, the voltage read before the first module and at
+least every six modules sent, the stop in the middle of a group and the request that fails whole as the sweep
 has them, the pre-flight before every send,
 the budget, the 10 min car-session limit, the same stops and final codes (`restart: true`), state
 in `<data dir>/census.json` resumed as `sweep.json` is. To the modules it sends `IDENT` only (policy
@@ -1905,7 +1917,7 @@ is not one of these: it stops the run for good ([The sweep](#the-sweep)).
 census's words: `CAS: no faults; IDENT: answered, ID_BMW_NR 6943832`, `…; IDENT: no answer`, `…;
 IDENT: no IDENT job in the SGBD`, or its `[code]`. A silent or skipped module's line has no `IDENT`
 part. A read the call's stop left owed ends `; IDENT: not asked (<label>)` (`budget`, `cancelled`,
-`car session limit`, `stopped`), and a call that stops with reads owed says `IDENT owed: A, B.`
+`stopped`, `no car session`, `car session limit`), and a call that stops with reads owed says `IDENT owed: A, B.`
 before its `Stopped: …` line (after `Second try owed: …` when both are owed; neither after a final
 stop). A read owed from an earlier call has a line of its own, `CAS: IDENT: answered, …`. A resumed
 call that passes `census` with the other value has the note `This sweep was started with the
