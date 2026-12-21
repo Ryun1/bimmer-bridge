@@ -475,11 +475,11 @@ not sent: the answer ends "Details not read: a request of this call failed as a 
 
 ### `ediabas_sweep`
 
-Reads the fault memory (`FS_LESEN`) of each module in the expected list, never the whole-car job,
-a few per call. With `census: true` it also reads each module's `IDENT` in the same pass and ends
-with the census, so a separate `ediabas_census` is not needed. Engine request: `jobs`, one request
-per group of up to six modules ([The sweep](#the-sweep)); a module's info memory and detail reads
-are `job` requests, one per read.
+Reads the fault memory (`FS_LESEN`) of each module in the expected list, one module at a time,
+never the whole-car job, a few per call. With `census: true` it also reads each module's `IDENT`
+in the same pass and ends with the census, so a separate `ediabas_census` is not needed. Engine
+request: `jobs`, one request per group of up to six modules ([The sweep](#the-sweep)); a module's
+info memory and detail reads are `job` requests, one per read.
 
 **Arguments.**
 
@@ -505,15 +505,15 @@ previous stored census and the `Stored:` line, as `ediabas_census` ends.
 `battery.sweepStopBelowVolts` (`config_error`) or `expectedModules`. A changed module list is
 `invalid_arguments` until `restart: true`; a sweep that stopped for good is refused until `restart:
 true`; a call while a sweep or census runs is `ediabas_busy`. An engine that does not know `jobs`'
-`startWithinSeconds` marks each group's modules `error` with `bad_request`
+`startWithinSeconds` rejects the first `jobs` request (`bad_request`) and stops the sweep for good
 ([The sweep](#the-sweep)).
 
 ### `ediabas_census`
 
-Reads `IDENT` of each module in the same expected list as `ediabas_sweep` and compares it with the
-previous stored census. It is for a census alone: `ediabas_sweep` with `census: true` reads the
-same idents in the sweep's pass. Engine request: `jobs`, one request per group of up to six
-modules, as the sweep ([The sweep](#the-sweep)).
+Reads `IDENT` of each module in the same expected list as `ediabas_sweep`, one module at a time,
+and compares it with the previous stored census. It is for a census alone: `ediabas_sweep` with
+`census: true` reads the same idents in the sweep's pass. Engine request: `jobs`, one request per
+group of up to six modules, as the sweep ([The sweep](#the-sweep)).
 
 **Arguments.**
 
@@ -1102,10 +1102,9 @@ group's module lines, and so are the group's pre-flight warnings and a `Battery 
 group's last item.
 
 The groups need an engine that knows `jobs`' `startWithinSeconds`: the Zig engine built from the
-same version of the repo. An engine that does not know it refuses each group's request whole with
-`bad_request` (`unknown parameter "startWithinSeconds".`): each module of the group is marked
-`error` with that code, as below, and the sweep goes on. The .NET reference engine does not have
-`startWithinSeconds`.
+same version of the repo. An engine that does not know it refuses the first `jobs` request whole
+with `bad_request` (`unknown parameter "startWithinSeconds".`), and that stops the sweep for good
+(below). The .NET reference engine does not have `startWithinSeconds`.
 
 **The battery voltage** (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
 first module, as a request of its own, and again once 6 modules have been sent since the last
@@ -1121,10 +1120,10 @@ call reads it again with its further reads. A module whose item was not sent (a 
 not run stays to do. A final stop from any item of the request takes precedence over a stop that is
 not final, and any stop an item forces over the time budget of an item not run.
 
-**A request that fails whole.** When a group's request fails as a whole with a final code, a "not
-sent" code or the client's cancel, no module of the group is marked and the stop applies as below.
-With any other code, each module that was sent is marked `error` with that code, in one line
-(`M1, M2, M3: [code] …`), and the sweep goes on. A module whose job would latch is never sent and
+**A request that fails whole.** When a group's request fails as a whole with a final code
+(`bad_request` included), a "not sent" code or the client's cancel, no module of the group is
+marked and the stop applies as below. With any other code, each module that was sent is marked
+`error` with that code, in one line (`M1, M2, M3: [code] …`), and the sweep goes on. A module whose job would latch is never sent and
 keeps its own `[job_would_latch]` line and mark.
 
 **Stops**, checked before every request (each counted at its 10 s worst case against the budget,
@@ -1143,7 +1142,13 @@ These stops are not final: call again. A **final** stop needs `restart: true` on
 dealt with: `telegram_not_allowed`, `telegram_check_unavailable`, `ediabas_unavailable`,
 `cable_in_use`, `ediabas_request_lost`, `job_timeout` and `frame_refused` (the bridge has latched),
 including on the first voltage read (any other failure of that read refuses the call and sends
-nothing more). After a stop nothing more is sent. A call while another `ediabas_sweep` call is still
+nothing more). A `jobs` request of the loop (a group's request, an `IDENT` request, a request of
+owed reads) that the engine rejects whole with `bad_request` is final too: no module of it is
+marked or given its ident, the call's audit outcome is `bad_request`, and the stop reads `Stopped:
+[bad_request] <the engine's message> (<modules> <job>) — final: the engine may be older than this
+server: update both together, then call ediabas_sweep with restart: true.` (`ediabas_census` in the
+census's stop). A single job's `bad_request`, or one item's, is not final. After a stop nothing
+more is sent. A call while another `ediabas_sweep` call is still
 running (Claude Desktop gave up waiting and called again) is refused (`ediabas_busy`, nothing sent;
 the same while an `ediabas_census` call runs).
 
@@ -1662,7 +1667,7 @@ text). Codes (also the audit outcome):
 | `telegram_not_allowed` | Mac; engine | this Mac's own check of what the engine says it sent refused a frame; the job's result is not shown, the request fails as a whole and the Mac latches the bridge. Never retry and never look for another way; tell the user exactly what was refused. Every case: [below](#telegram_not_allowed-and-telegram_check_unavailable-in-full) |
 | `telegram_check_unavailable` | engine; Mac | the engine found that its libkline is not its own (reason `gate_mismatch`), or this Mac had no usable record of what the engine sent (latched), or this Mac's own telegram rule did not load (unlatched, nothing sent). Every case: [below](#telegram_not_allowed-and-telegram_check_unavailable-in-full) |
 | `job_timeout` | engine | the job did not finish in time and was stopped; the ECU may not be answering. Ask the user before trying again. A job that went stuck (it did not stop after the break) comes back as `telegram_check_unavailable`, latched, as the engine cannot list what it sent then. The Zig engine answers a frame-gate refusal `frame_refused` unless the job never stops (D69, one of the numbered differences from the .NET reference engine: [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); [api.md](api.md#frame_refused)); the bridge is latched all the same, and `bridge_health` shows it |
-| `bad_request` | engine | the engine rejected the request as malformed (the message names the parameter when the engine does). Check the arguments; do not retry it unchanged |
+| `bad_request` | engine | the engine rejected the request as malformed (the message names the parameter when the engine does). Check the arguments; do not retry it unchanged. In `ediabas_sweep` and `ediabas_census` a `jobs` request rejected whole is a final stop: the engine may be older than the server; update both together, then `restart: true` ([The sweep](#the-sweep)) |
 | `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened, or its link closed. Nothing more was sent. For `spp`: not opened within 5 s (paired but switched off, out of range or asleep, or another program has it open); the user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again. For `ble` the message starts `The OBD reader "<name>" (Bluetooth LE) cannot be used:` and gives the cause and its fix: not found within 20 s (plugged in and lit? close the phone's OBD app or turn the phone's Bluetooth off), Bluetooth not allowed for the app that started the bridge (System Settings > Privacy & Security > Bluetooth), Bluetooth off on this Mac, its LE side not the expected kind (with what the helper found), the helper not there or not accepting the bridge's arguments (in a checkout, build or rebuild it: `scripts/update-mac.sh`; an installed bridge is reinstalled, or for a source install staged again into an empty `<prefix>`: [obd.md](obd.md#bluetooth-le-ble)), or no answer from the helper within 23 s. Relay the fix; do not retry in a loop |
 | `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`): the user turns the ignition on (position 2, or the engine running) and asks again |
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
@@ -1893,7 +1898,8 @@ still stores its code with the module's faults.
 **A group's request that fails whole** with a code that does not stop the sweep gives one line for
 the modules sent: `M1, M2, M3: [<code>] <message>` (with
 `second try: ` after the names in a second try's group). With `census: true` it is one line per
-module instead, so each can end with its `IDENT` text.
+module instead, so each can end with its `IDENT` text. A `bad_request` answer to the whole request
+is not one of these: it stops the run for good ([The sweep](#the-sweep)).
 
 **The sweep's lines with `census: true`.** Each module line ends with the `IDENT` text, in the
 census's words: `CAS: no faults; IDENT: answered, ID_BMW_NR 6943832`, `…; IDENT: no answer`, `…;
