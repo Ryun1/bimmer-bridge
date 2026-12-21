@@ -97,3 +97,10 @@ Where the contract above leaves a choice, the helper does this:
   then) and are queued, then written once `ready`. Lines still queued when it stops are not sent.
 - `SIGINT` is handled like `SIGTERM`: `end`, disconnect, exit 0.
 - Bluetooth turned off after `ready` exits 6 (the link dropped); before `ready`, exit 4.
+- Bluetooth resetting (bluetoothd restarting) once a reader is found ends it: exit 6 after
+  `ready`, 5 before, reason "the link dropped: Bluetooth reset". CoreBluetooth does not, as a rule,
+  report the disconnect then, so waiting would leave a "ready" helper on a dead link. A reset
+  before any reader is found only restarts the scan when Bluetooth is back (`scanning` is not
+  printed again).
+- A with-response write the reader refuses ends it: exit 6, reason naming the write failure.
+- A notification that comes with an error is not written to stdout.

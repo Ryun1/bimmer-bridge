@@ -49,6 +49,7 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var writeType = CBCharacteristicWriteType.withoutResponse
     var writeBytes = 20
     var scanning = false
+    var scanEventSent = false
     var ready = false
     var ending = false
     var endCode: Int32 = 0
@@ -75,6 +76,9 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         ending = true
         endCode = code
         emit([("event", .text("end")), ("reason", .text(reason))])
+        // Below powered-on, scanning has already stopped and every link is down, and CoreBluetooth
+        // takes no commands (CBCentralManager.h, centralManagerDidUpdateState:).
+        guard central.state == .poweredOn else { exit(code) }
         if scanning { central.stopScan() }
         if let r = reader, r.state != .disconnected {
             central.cancelPeripheralConnection(r)
@@ -131,11 +135,15 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     // MARK: Central
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        if c.state != .poweredOn { scanning = false }  // below powered-on the scan has stopped
         switch c.state {
         case .poweredOn:
             guard reader == nil, !scanning, !ending else { return }
             scanning = true
-            emit([("event", .text("scanning"))])
+            if !scanEventSent {
+                scanEventSent = true
+                emit([("event", .text("scanning"))])
+            }
             c.scanForPeripherals(withServices: nil, options: nil)  // the reader may not advertise its service
         case .unauthorized:
             finish(3, "Bluetooth is not allowed for this app (System Settings, Privacy & Security, Bluetooth)")
@@ -144,7 +152,12 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         case .unsupported:
             finish(4, "this Mac has no Bluetooth LE")
         default:
-            break  // unknown or resetting: wait for the next state
+            // Unknown or resetting (bluetoothd restarting). Any link is down and, as a rule, no
+            // didDisconnectPeripheral follows, so a found reader is lost here. With no reader yet,
+            // wait for the next state (a new scan starts when it is powered on again).
+            if reader != nil {
+                finish(ready ? 6 : 5, "the link dropped: Bluetooth reset")
+            }
         }
     }
 
@@ -228,13 +241,15 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic, error: Error?) {
-        guard !ending, ch === notifyChar, let d = ch.value, !d.isEmpty else { return }
+        guard !ending, error == nil, ch === notifyChar, let d = ch.value, !d.isEmpty else { return }
         writeAll(1, [UInt8](d))
     }
 
     func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) { pump() }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor ch: CBCharacteristic, error: Error?) {
+        // Only with-response writes report here. A refused write is a faulty link: never hidden.
+        if let error { return finish(6, "writing to \(ch.uuid.uuidString) failed: \(error.localizedDescription)") }
         awaitingResponse = false
         pump()
     }
@@ -244,17 +259,22 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 }
 
-let relay = Relay(options)
+// Set before dispatchMain, so every handler below that runs on the main queue finds it.
+var relay: Relay?
 
 // SIGTERM (and Ctrl-C by hand) ends it like the end of input: cancel the connection, exit 0.
+// Installed before the Relay exists, so a signal from then on is never the default kill; it is
+// handled once the main queue runs.
 var signalSources: [DispatchSourceSignal] = []
 for sig in [SIGTERM, SIGINT] {
     signal(sig, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-    source.setEventHandler { relay.finish(0, sig == SIGTERM ? "asked to stop (SIGTERM)" : "asked to stop (SIGINT)") }
+    source.setEventHandler { relay?.finish(0, sig == SIGTERM ? "asked to stop (SIGTERM)" : "asked to stop (SIGINT)") }
     source.resume()
     signalSources.append(source)
 }
+
+relay = Relay(options)
 
 // stdin is read on its own thread; each read is handed to the main queue, where CoreBluetooth runs.
 Thread.detachNewThread {
@@ -263,12 +283,12 @@ Thread.detachNewThread {
         let n = buffer.withUnsafeMutableBytes { read(0, $0.baseAddress, $0.count) }
         if n > 0 {
             let bytes = Array(buffer[0..<n])
-            DispatchQueue.main.async { relay.input(bytes) }
+            DispatchQueue.main.async { relay?.input(bytes) }
         } else if n < 0 && errno == EINTR {
             continue
         } else {
             let reason = n == 0 ? "input ended" : "input failed: errno \(errno)"
-            DispatchQueue.main.async { relay.finish(0, reason) }
+            DispatchQueue.main.async { relay?.finish(0, reason) }
             return
         }
     }
