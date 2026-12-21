@@ -3,5 +3,5 @@
 # Skip once with git commit --no-verify.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-dev/check-no-bmw-files.sh
-dev/check-public-tree.sh
+scripts/check-no-bmw-files.sh
+scripts/check-public-tree.sh
