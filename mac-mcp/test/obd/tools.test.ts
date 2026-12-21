@@ -385,7 +385,7 @@ describe("the tools against obdlogd on FakeElm", () => {
   it("obd_log_stop with no log running says so plainly", async () => {
     await daemon();
     const { call } = await connect();
-    expect((await call("obd_log_stop")).text).toBe("No OBD log was running, so nothing was stopped.");
+    expect((await call("obd_log_stop")).text).toBe(`No OBD log was running, so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`);
   });
 
   it("obd_log_start coldstart asks the recorder for a 10-minute limit; an explicit maxMinutes wins; other presets keep none", async () => {
@@ -424,7 +424,7 @@ describe("the tools against obdlogd on FakeElm", () => {
   it("with no recorder running, status, stop, list and read answer without starting one", async () => {
     const { call } = await connect();
     expect((await call("obd_log_status")).text).toBe("No OBD log is running (the OBD recorder is not running).");
-    expect((await call("obd_log_stop")).text).toBe("No OBD log was running (the OBD recorder is not running), so nothing was stopped.");
+    expect((await call("obd_log_stop")).text).toBe(`No OBD log was running (the OBD recorder is not running), so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`);
     expect((await call("obd_log_list")).text).toMatch(/^No OBD logs yet/);
     // A log killed mid-write: no end line, a torn last line.
     const d = sessionsDir(dir);

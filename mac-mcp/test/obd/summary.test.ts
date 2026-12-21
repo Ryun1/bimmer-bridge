@@ -311,13 +311,22 @@ describe("coldStart", () => {
   it("the fixture's stop and read summaries carry the section, readings only", () => {
     const text = summarise(readSession(COLDSTART_FIXTURE));
     expect(text).toContain("\n\nCold start (readings only):\n");
+    const lines = text.split("\n");
+    const at = (head: string) => lines[lines.indexOf(head) + 1];
+    expect(at("time    mean   min   max   n")).toBe("+00:00  1073  1047  1096  14");
+    const c = lines.indexOf("minute  mean  calculated rise per min");
+    expect(lines.slice(c + 1, c + 3)).toEqual(["+00:00  11.0                        –", "+01:00  13.0                    +2.00"]);
+    expect(lines).toContain("Coolant did not reach 80 °C in this log: last 30.0 °C at +09:57.");
+    // The last few seconds of the log (+10:00 to its end) are not a minute of their own.
+    const from = text.indexOf("Cold start (readings only):");
+    expect(text.slice(from, text.indexOf("\n\n", from))).not.toMatch(/^\+10:00 /m);
     expect(text).not.toMatch(/normal|rich|lean|slow|fault|cause/i);
     expect(text).not.toContain("NaN");
     expect(text).not.toContain("undefined");
     expect(text.length).toBeLessThanOrEqual(6000);
   });
 
-  it("a drive log has no cold-start section", () => {
+  it("a warmup log (the drive fixture) has no cold-start section", () => {
     expect(summarise(readSession(DRIVE_FIXTURE))).not.toContain("Cold start");
   });
 
@@ -340,8 +349,8 @@ describe("coldStart", () => {
         "time    mean   min   max  n",
         "+00:00  1100  1100  1100  1",
         "Coolant (°C) per minute:",
-        "minute  mean  rise per min",
-        "+00:00  12.0             –",
+        "minute  mean  calculated rise per min",
+        "+00:00  12.0                        –",
         "Coolant did not reach 80 °C in this log: last 12.0 °C at +00:00.",
         "Fuel trims (%) per minute, mean:",
         "minute  stft_b1  stft_b2  ltft_b1  ltft_b2",

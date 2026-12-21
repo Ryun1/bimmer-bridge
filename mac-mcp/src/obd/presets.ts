@@ -2,10 +2,9 @@
  * The logger's PID presets with their scheduler weights (spike §3,
  * docs/spikes/2026-12-05-obd-logging-location-dashboard.md). Keys are `PIDS` keys (pids.ts).
  */
-export type PresetName = "drive" | "warmup" | "trims" | "coldstart";
-
 /** Every preset's name, for the tools', the recorder's and the CLI's checks. */
-export const PRESET_NAMES = ["drive", "warmup", "trims", "coldstart"] as const satisfies readonly PresetName[];
+export const PRESET_NAMES = ["drive", "warmup", "trims", "coldstart"] as const;
+export type PresetName = (typeof PRESET_NAMES)[number];
 
 /** A `coldstart` log with no `maxMinutes` stops after this many minutes (spec §9: key-on to about ten minutes of idle). */
 export const COLDSTART_MAX_MINUTES = 10;

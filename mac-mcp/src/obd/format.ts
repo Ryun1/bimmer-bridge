@@ -10,7 +10,7 @@ import type { SessionListing } from "./summary.js";
 /** The last line of every obd_health answer. */
 export const UNPLUG_LINE = "Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.";
 
-/** The last line of every obd_log_stop answer that names a log: the reader in the port keeps the DME and the EGS awake. */
+/** The last line of every obd_log_stop answer: the reader in the port keeps the DME and the EGS awake. */
 export const STOP_UNPLUG_LINE = "Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.";
 
 /** Trims (06 to 09) and throttle (11): read when asked even when the car's 0100 list leaves them out (2026-12-20). */
@@ -228,15 +228,15 @@ export function formatLogStatus(s: LogStatusResult | null): string {
   return out.join("\n");
 }
 
-/** `r` null: no recorder was running, so nothing was stopped. An answer that names a log ends with STOP_UNPLUG_LINE. */
+/** `r` null: no recorder was running, so nothing was stopped. Every answer ends with STOP_UNPLUG_LINE: the reader may still be in the port. */
 export function formatLogStop(r: LogStopResult | null): string {
-  if (r === null) return "No OBD log was running (the OBD recorder is not running), so nothing was stopped.";
+  if (r === null) return `No OBD log was running (the OBD recorder is not running), so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`;
   if (r.stopped) {
     const head = `OBD log stopped: ${t(r.session ?? "", 120)} (${t(r.endReason ?? "stopped", 80)}).`;
     return [head, ...(r.summary === undefined || r.summary === "" ? [] : [r.summary]), STOP_UNPLUG_LINE].join("\n\n");
   }
   const out = "No OBD log was running, so nothing was stopped.";
-  if (r.session === undefined || r.summary === undefined) return out;
+  if (r.session === undefined || r.summary === undefined) return `${out}\n\n${STOP_UNPLUG_LINE}`;
   return `${out}\n\nThe last log, ${t(r.session, 120)}, had already ended (${t(r.endReason ?? "reason not recorded", 80)}). Its summary:\n\n${r.summary}\n\n${STOP_UNPLUG_LINE}`;
 }
 
