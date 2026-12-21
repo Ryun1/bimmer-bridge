@@ -1,9 +1,10 @@
 # bimmer-bridge
 
 A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS's SGBD files. A
-local MCP server (`server/`, TypeScript) offers nineteen tools to Claude Code and the Claude
-desktop app: the sixteen `ediabas_*` tools, `bridge_health`, `bridge_logs_list` and
-`bridge_logs_read`, plus eight `obd_*` tools when `obdReader` is set (a Bluetooth OBD reader,
+local MCP server (`server/`, TypeScript) offers twenty-three tools to Claude Code and the Claude
+desktop app: the seventeen `ediabas_*` tools (`ediabas_drain_read` is the daily battery-drain read in one tool), `bridge_health`, `bridge_logs_list`,
+`bridge_logs_read`, and `car_log_add`, `car_log_list` and `car_log_remove` (the owner's dated
+log of what was done to the car, a file on the Mac), plus eight `obd_*` tools when `obdReader` is set (a Bluetooth OBD reader,
 [docs/obd.md](docs/obd.md)). It starts the project's own engine, `ediabasd` (`ediabasd/`,
 Zig), as its child process; the engine reads the SGBD files in a folder on your machine and talks to the car
 over a K+DCAN cable plugged into it, through the cable layer `libkline` (`kline/`), whose frame
@@ -118,7 +119,7 @@ Every release's notes, newest first, are in [CHANGELOG.md](CHANGELOG.md).
 | [docs/install.md](docs/install.md) | installing, the engine's config, registering, updating, the latch, uninstalling, troubleshooting, logs |
 | [docs/safety.md](docs/safety.md) | the layers a call passes (diagram), each read-only guarantee and what enforces it; the latch; approving one job |
 | [docs/architecture.md](docs/architecture.md) | diagrams and text: components, the request path, logs, trust boundaries, the watch server |
-| [docs/tools.md](docs/tools.md) | the nineteen MCP tools (plus eight `obd_*` when `obdReader` is set) and every error code |
+| [docs/tools.md](docs/tools.md) | the twenty-two MCP tools (plus eight `obd_*` when `obdReader` is set) and every error code |
 | [docs/api.md](docs/api.md) | the engine's stdio contract, the job policy and the telegram rule |
 | [docs/at-the-car/](docs/at-the-car/README.md) | checklist for a session at the car |
 | [docs/obd.md](docs/obd.md) | the optional Bluetooth OBD reader: generic engine data and drive logs (`obd_*` tools, `bimmer-bridge-obdlog`); its first run at the car is [docs/at-the-car/obd-checklist.md](docs/at-the-car/obd-checklist.md) |

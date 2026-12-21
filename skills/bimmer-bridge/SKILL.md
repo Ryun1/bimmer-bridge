@@ -47,8 +47,12 @@ is a decision, not an obstacle. Report it.
 | `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the bridge's own snapshots; nothing is sent |
 | `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
 | `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (never `FS_LESEN_FUNKTIONAL`), in calls of about 25 s; call `ediabas_vehicle_status` first, then repeat until it says it is done. It stops at its time budget, at 10 min of car session or on a low battery (call again, or ignition off), and prints the module check when done. `[ediabas_busy] Another ediabas_sweep call is still running` (or `ediabas_census`: the two never run at once) means the last call has not finished: wait, then call again. After a final stop (a latch, `cable_in_use`, `job_timeout`, …) it refuses until `restart: true`, once the cause is dealt with. With `vehicleOrder.ecu` set, the first job of a fresh run is the vehicle order read from that module (`Vehicle order stored: …` or `Vehicle order not refreshed: …`) |
+| `ediabas_drain_read` | the daily battery-drain read in one tool, up to three steps through the same checks as `ediabas_jobs` and `ediabas_read_faults`: 1) `KGM_60` history blocks 1 and 3 and `N62_TUE` `PM_INFO_1`, `PM_INFO_2`, `STATUS_IBS_MESSWERTE`; 2) fault memory with details of `N62_TUE` and up to 5 modules in `ecus`; 3) `KGM_60` fault and info memory with details. Call `ediabas_vehicle_status` first, then repeat while it says `Steps left: … Call ediabas_drain_read again.`; a step the car session already holds (fault lists with their details) or that already ran in it is skipped. When complete it prints `ediabas_changes`' comparison with the previous read. `Not stored in step N: …` names a read a step did not get; that step is not run again in the car session, and the end reads `Drain read done, with reads missing`: report the missing reads, do not retry them; after `Stopped: step N ended with [code]` do not call it again: report the code |
 | `ediabas_census` | `IDENT` of every module in the expected list (after the vehicle order read of a fresh run, as the sweep), one module at a time, on the sweep's loop and rules (budget, 10 min, low battery, final stops need `restart: true`); call `ediabas_vehicle_status` first, then repeat until done. When done: part number, HW, SW and date per module, then what changed since the previous census. Run it once after the clear-down, not every session. A sweep and a census never run at once |
 | `ediabas_trend` | one row per stored read, oldest first: dash miles, `Q SOC (Ah)`, `SOC fit`, sleep cycles, IBS volts, new KGM wake-up rows, the owner's watched codes (`trend.codes`), plus hand-kept rows marked `hand:` from `trend-seed.json`. For "is the fix holding?" in one call. Nothing is sent |
+| `car_log_add` | records what the user did to the car, dated: a fuse out or in (`item` F36; on `fuse_out`, `modules` it powers), locked, unlocked, a drive, battery registered, faults cleared, charger on or off, a note. `at` defaults to now. Writes a file on the Mac; nothing is sent |
+| `car_log_list` | the car log oldest first with ids, the bridge's own cable sessions and reader logs between the events (marked `bridge`), and which fuses are out now. Nothing is sent |
+| `car_log_remove` | marks one car log event (its id) removed, for a wrong entry. Nothing is sent |
 | `ediabas_fault_history` | one fault code's (or one module's) timeline across the stored car sessions and the hand-kept seed: in memory with frequency and dash miles, or not in memory at that read; a session where the module was not read is no row. Nothing is sent to the car |
 | `ediabas_module_check` | the owner's expected modules against the ones that answered, with the vehicle order's option codes (the order last read from the car when `vehicleOrder.ecu` is set, else the copy of `fa.trc` that `vehicleOrder.file` names): missing, silent, answering but not expected; and, for each `optionChecks` entry, whether that option is in the vehicle order. Nothing is sent to the car |
 | `ediabas_watch` | one allowed status job every 1–10 s for at most 45 s, printing only what changed: for a status while the user presses a key or button |
@@ -186,9 +190,11 @@ in the bridge's settings (the owner's; never guess the list). `ediabas_fault_his
 first appear" and "is a module missing". A history row "not in memory" does not say whether the
 code was cleared or healed.
 
-**After each drain read, run `ediabas_changes`.** It compares the read with the previous car
-session and sends nothing, so run it once the reads are done (not during the ignition-on time
-if the clock is near 10 minutes). It states differences, not causes. `ediabas_session_report`
+**The daily drain read is `ediabas_drain_read`.** After `ediabas_vehicle_status`, call it until it
+says `Drain read complete`; that answer carries `ediabas_changes`' comparison with the previous read,
+so there is no separate call. Pass `ecus` only for the modules the user names. A read made by hand
+(other tools) is followed by `ediabas_changes`, once the reads are done (not during the ignition-on
+time if the clock is near 10 minutes). The comparison states differences, not causes. `ediabas_session_report`
 with `save: true` files the session.
 
 **`NVE_65` `STATUS_PAIRING` is refused by name** (policy version 7). Its `31 FA` telegram is
@@ -223,10 +229,13 @@ lower bound.
 **Low battery.** A `WARNING` at the top of a read (from `battery.warnBelowVolts` in the
 bridge's settings) means the battery is low: tell the user first, suggest the charger, and
 keep the reads short. A module listed in `expectedSilent` that answers `IFH-0009` is expected,
-with the reason printed; do not ask for a retry.
+with the reason printed; do not ask for a retry. So is a module whose fuse the car log has out
+(`car_log_add` `fuse_out` with its `modules`): it is still read, and when silent its line ends
+`(car log)`. If `ediabas_changes` says such a module answered, ask the user whether the fuse is
+back and log `fuse_in`.
 
 **The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`,
-`ediabas_read_faults`, `ediabas_sweep`, `ediabas_census` and `ediabas_vehicle_status` ends with "Car session: … since the first
+`ediabas_read_faults`, `ediabas_sweep`, `ediabas_census`, `ediabas_drain_read` and `ediabas_vehicle_status` ends with "Car session: … since the first
 read from the car (aim to finish within 10 min)." It counts from the first read from a module (not `TMODE` or `UTILITY`), not from the
 ignition, and the clock resets after 5 minutes without such a read. At about 8 minutes, wrap up: finish the call in hand, add no new reads, and report.
 At 10 minutes, stop and ask the user before any further read; offer to continue another time.
@@ -343,8 +352,9 @@ Never fill in a result that was not returned; say what could not be read and why
   either way. `dash scale (the settings file)` is the owner's declaration.
 - **KGM block 3:** `buffer wrapped since the earlier read …` and `every row is new: the buffer
   wrapped …` are inferences from which rows are gone: say "rows were lost", never how many
-  wake-ups there were. Rows cannot be dated: `+N h of cluster time` is the cluster's counter, not
-  clock time (`references/playbooks/wake-cause.md`).
+  wake-ups there were. The `When` column is calculated from the cluster's counter, anchored on
+  the read's own wake-up: say `about` or `no later than` as printed, and a `–` row is not dated
+  (`references/playbooks/wake-cause.md`).
 - Raw values (`raw: true`, every result field) only when the user asks for them.
 - `ediabas_vehicle_status` may show readings as `key=value` because the field names are not
   yet confirmed for this car. Report them as shown; do not infer "ignition on" or a voltage
@@ -374,6 +384,11 @@ errors: `docs/tools.md` in the repo, "OBD (Bluetooth reader)".
 - **Filing:** the bridge's job ends at the summary. If the owner's E61 project skill
   (`e61-project-logging`) is installed, file the drive summary with it, with the date, label and
   what you made of it; compare with earlier drives there.
+- **Cold start:** the reader is plugged in that morning, before the first start of the day (not
+  the evening before), then `obd_log_start` with `preset: "coldstart"`, then the engine started
+  and idling; it stops after 10 minutes. After `obd_log_stop`, the reader is unplugged: nothing
+  stays plugged in overnight. Its summary has a `Cold start (readings only):` section of
+  numbers: say what they show, not a cause.
 - **Battery:** `obd_health` ends with a reminder to unplug the reader when the car is parked (no
   power switch, up to 15 mA). Pass it on when the drive is over.
 - Read-only, as on the cable: there is no tool to clear codes, and `[obd_line_refused]` is never

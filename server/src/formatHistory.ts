@@ -2,6 +2,8 @@ import type { JobResult } from "./apiTypes.js";
 import { mileageText, offsetFor } from "./mileage.js";
 import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import type { ViewContext } from "./historyStore.js";
+import { anchorHead, dateBlock1, dateBlock3, upperText, whenText, type Dating, type DatedRow } from "./wakeDating.js";
+import { outNote } from "./carLogViews.js";
 
 /**
  * The wake-up view for KGM_60's history blocks (STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1/2/3;
@@ -300,13 +302,14 @@ export function rowKey(rec: Rec): string {
 /** KGM block 3 holds 26 wake-up rows; when it is full, a new row pushes the oldest out. */
 export const BLOCK3_CAPACITY = 26;
 
-export const DATING_NOTE =
-  "rows cannot be dated: rel. time is the cluster's own counter, and no job here reads its current value (checked in KGM_60, KOMB60, CAS)";
-
-const relOf = (rec: Rec): number | undefined => {
+/** A record's rel. time (the cluster's seconds counter); a placeholder (0xFF…) or none is undefined. */
+export const relOf = (rec: Rec): number | undefined => {
   const v = num(rec.f.get("rel")?.value);
   return v !== undefined && !PLACEHOLDERS.has(v) ? v : undefined;
 };
+
+/** A record's km as the module stores it (no offset applied), or undefined. */
+export const kmOf = (rec: Rec): number | undefined => num(rec.f.get("km")?.value);
 
 /** `<module> <km> km rel <s> s`; a placeholder or missing rel. time is left out. */
 function rowText(rec: Rec): string {
@@ -431,6 +434,34 @@ const REL_TIME_NOTE = "Rel. time: the instrument cluster's seconds counter; the 
 
 const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
 
+/**
+ * The view's times (wakeDating.ts) for the records that hold data: block 3 from its own newest
+ * row, block 1 from the same call's block 3 (`ctx.batch`); both checked against block 3's earlier
+ * read (`ctx.previous`, `ctx.block3Previous`). `rows` is absent when block 1 has no block 3 to
+ * anchor on.
+ */
+function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prevRecs: Rec[] | undefined): { rows?: Map<Rec, DatedRow>; quality: Dating["quality"]; note: string } {
+  const byRec = (rows: DatedRow[]) => new Map(rows.map((x) => [x.rec, x]));
+  if (block === 3) {
+    const check = ctx.previous && prevRecs ? { records: prevRecs, readAt: Date.parse(ctx.previous.at) } : undefined;
+    const d = dateBlock3(own, readAt, check);
+    return { rows: byRec(d.rows), quality: d.quality, note: d.note };
+  }
+  const b3 = (ctx.batch ?? []).find((r) => JOBS[r.job.toUpperCase()] === 3 && isHistoryResult(r));
+  if (!b3) return { quality: "upper-bound", note: "Times: not dated: block 3 is not in this call (its newest row is the anchor)." };
+  const p3 = ctx.block3Previous;
+  const check = p3 ? { records: parseBlock({ ...b3, systemResults: null, sets: p3.sets }).records, readAt: Date.parse(p3.at) } : undefined;
+  const d3 = dateBlock3(parseBlock(b3).records, readAt, check);
+  const rows = dateBlock1(own, d3);
+  // Block 3 dated nothing (no row, no counter on its newest row, no read time): its own note says why.
+  if (d3.check === undefined) return { rows: byRec(rows), quality: d3.quality, note: d3.note.replace(/^Times: /, "Times, from block 3: ") };
+  const notes = [`${anchorHead("block 3's newest row")}; ${d3.check}${upperText(d3.quality)}.`];
+  if (rows.some((x) => x.why === "mileage below the dated rows")) notes.push("Rows below the oldest dated block-3 row's km are not dated (they may be older than a counter restart).");
+  if (rows.some((x) => x.why === "restart")) notes.push("Rows with a counter above the anchor's are older than a counter restart and are not dated.");
+  if (rows.some((x) => x.why === "no counter")) notes.push("Rows without a counter (0xFF…) are not dated.");
+  if (rows.some((x) => x.why === "no mileage")) notes.push("Rows without a km are not dated.");
+  return { rows: byRec(rows), quality: d3.quality, note: notes.join(" ") };
+}
 
 export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string {
   const block = JOBS[r.job.toUpperCase()] ?? 3;
@@ -447,6 +478,17 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name;
   const km = (v: number): string => mileageText(v, offsetEcu, offsets);
   const names = block === 1 ? addressNames(ctx.batch ?? []) : new Map<number, string>();
+  const own = recs.filter((x) => emptyReason(x, block) === undefined);
+  const dated = ctx.readAt !== undefined && block !== 2 ? dating(block, own, ctx.readAt, ctx, prevRecs) : undefined;
+  const datedRows = dated?.rows;
+  /** The `When` cell; absent when the view prints no times. */
+  const when = datedRows && dated
+    ? (rec: Rec): string => {
+        const d = datedRows.get(rec);
+        return d ? `${whenText(d, dated.quality)}${d.at !== null && ctx.carLog?.length ? outNote(ctx.carLog, d.at) : ""}` : "–";
+      }
+    : undefined;
+  const headers = when ? [...HEADERS[block], "When"] : HEADERS[block];
 
   const rows: string[] = [];
   const byModule = new Map<string, number>();
@@ -473,7 +515,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       const id = idNumber(f, "id", "idHex");
       const name = id !== undefined ? names.get(id) : undefined;
       const addr = idCell(f, "id", "idHex", 2);
-      rows.push(tableRow([no, name ? `${addr} ${cleanName(name)} (name from block 3)` : addr, kmCell(rec, km), relCell(rec)]));
+      rows.push(tableRow([no, name ? `${addr} ${cleanName(name)} (name from block 3)` : addr, kmCell(rec, km), relCell(rec), ...(when ? [when(rec)] : [])]));
     } else if (block === 2) {
       rows.push(tableRow([no, plainCell(f, "id"), kmCell(rec, km), plainCell(f, "t0"), plainCell(f, "t5"), plainCell(f, "t20"), plainCell(f, "t100"), relCell(rec)]));
     } else {
@@ -506,29 +548,29 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
       }
       const hours = isNew && prevRecs ? hoursAfterNewest(prevRecs, rec) : undefined;
       const relText = hours !== undefined ? `${relCell(rec)} (+${hours.toFixed(1)} h of cluster time after the newest earlier row)` : relCell(rec);
-      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmText, relText]));
+      rows.push(tableRow([no, modules, diag, idCell(f, "id", "idHex", 3), kmText, relText, ...(when ? [when(rec)] : [])]));
     }
   }
 
   if (rows.length) {
-    out.push(tableRow(HEADERS[block]), tableRow(HEADERS[block].map(() => "---")), ...rows);
+    out.push(tableRow(headers), tableRow(headers.map(() => "---")), ...rows);
   } else out.push(recs.length ? "No record holds data." : "No record could be read from the result names (the fields are on the other: line).");
   if (byModule.size) {
     const counts = [...byModule.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`);
     out.push(`Wake-ups by module: ${counts.join(", ")}`);
   }
-  if (latest) out.push(`Highest rel. time (${latest.rel}${latest.unit}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
+  // With times in the table it would contradict them (a row older than a counter restart can hold the highest).
+  const timed = [...(datedRows?.values() ?? [])].some((d) => d.at !== null || d.why === "restart");
+  if (latest && !timed) out.push(`Highest rel. time (${latest.rel}${latest.unit}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
   for (const [reason, n] of empty) out.push(`${plural(n, block === 2 ? "unused record" : "empty record")} not shown (${reason}).`);
   if (emptyTemplate) out.push(`The unnumbered fields (${emptyTemplate}: the SGBD's template) are not shown.`);
   if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);
   out.push(REL_TIME_NOTE);
+  if (dated) out.push(dated.note);
   if (ctx.previous) {
     const at = storedTime(ctx.previous.at);
     out.push(newRows ? `* not in the read of ${at}` : `No row new since the read of ${at}.`);
-    if (block === 3 && prevRecs && newRows) {
-      const cur = recs.filter((x) => emptyReason(x, 3) === undefined);
-      out.push(...wrapLines(prevRecs, cur, BLOCK3_CAPACITY), DATING_NOTE);
-    }
+    if (block === 3 && prevRecs && newRows) out.push(...wrapLines(prevRecs, own, BLOCK3_CAPACITY));
   }
   else if (ctx.notCompared) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
 

@@ -151,6 +151,56 @@ describe("PM_INFO_1", () => {
   });
 });
 
+describe("days whose fields are all ones", () => {
+  const NOTE = "  no value: the DME's fields for that day are all ones (day -2, day -3)";
+  it("PM_INFO_2: a day all three series hold at their all-ones value is no value in each, with one note", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_2", {
+      ...info2(),
+      ...days("STAT_Q_SOC", [60, 61, 1188.386139, 1188.386139, 64, 65], "Ah"),
+      ...days("STAT_LADUNGSZUSTAND", [80, 81, 99.60810000000001, 99.60810000000001, 84, 85], "%"),
+      ...days("STAT_STARTFAEHIGKEITSGRENZE", [30, 31, 99.60810000000001, 99.60810000000001, 34, 35], "%"),
+    }));
+    expect(t).toContain(
+      [
+        "Last 5 days (now, -1 … -5 days):",
+        "  Q_SOC (Ah): 60, 61, no value, no value, 64, 65",
+        "  LADUNGSZUSTAND (%): 80, 81, no value, no value, 84, 85",
+        "  STARTFAEHIGKEITSGRENZE (%): 30, 31, no value, no value, 34, 35",
+        NOTE,
+        "",
+      ].join("\n"),
+    );
+    expect(t.split(NOTE).length).toBe(2);
+    expect(t).not.toContain("other:");
+  });
+  it("PM_INFO_2: one series at its top value while the others are ordinary prints the number", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_2", { ...info2(), ...days("STAT_LADUNGSZUSTAND", [80, 99.6081, 82, 83, 84, 85], "%") }));
+    expect(t).toContain("  LADUNGSZUSTAND (%): 80, 99.6081, 82, 83, 84, 85");
+    expect(t).not.toContain("no value");
+  });
+  it("PM_INFO_2: with only the LADUNGSZUSTAND series, a day at 99.6081 prints the number", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_2", { STAT_SOH_WERT: 1, ...days("STAT_LADUNGSZUSTAND", [80, 99.6081, 82], "%") }));
+    expect(t).toContain("  LADUNGSZUSTAND (%): 80, 99.6081, 82");
+    expect(t).not.toContain("no value");
+  });
+  it("PM_INFO_1: a mileage day at the all-ones value is no value, with the note", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", days("STAT_KM_STAND", [100000, 100000, 655350, 655350, 100000, 100000], "km")));
+    const km = "62,137 mi (100,000 km)";
+    expect(t).toContain(["Mileage (now, -1 … -5 days):", `  ${km}, ${km}, no value, no value, ${km}, ${km}`, NOTE].join("\n"));
+  });
+  it("PM_INFO_1 with no such day prints the mileage as before", () => {
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", { ...days("STAT_KM_STAND", [200000, 199900], "km"), STAT_BATTERIELADUNG_BILANZ_WERT: -5 }));
+    expect(t).toBe(
+      [
+        "N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1: job status OKAY, variant N62_TUE, 120 ms, 2 result sets",
+        "Mileage (now, -1 … -5 days):",
+        "  124,274 mi (200,000 km), 124,212 mi (199,900 km)",
+        "Charge balance: balance -5",
+      ].join("\n"),
+    );
+  });
+});
+
 describe("IBS_MESSWERTE", () => {
   it("prints the Battery sensor line", () => {
     const t = formatBatteryResult(
@@ -184,7 +234,28 @@ describe("against the previous car read", () => {
   it("counts two new cycles", () => {
     const prev = ["0x0e", ...vor];
     const cur = ["0x0f", "0x05", "0x09", ...vor.slice(0, 29)];
-    expect(run(prev, cur)).toContain(`Sleep cycles since the read of ${atLocal}: 2 new (newest first: 80–200 mA, lights; 80–200 mA, auxiliary heater)`);
+    expect(run(prev, cur)).toContain(
+      [
+        `Sleep cycles since the read of ${atLocal}: 2 new (count exact: 29 cycles overlap)`,
+        "  1 80–200 mA, lights",
+        "  2 80–200 mA, auxiliary heater",
+        "  totals: 1× 80–200 mA, lights; 1× 80–200 mA, auxiliary heater",
+      ].join("\n"),
+    );
+  });
+  it("decodes the stored values (code, then the module's German text) by their leading code", () => {
+    const de = (c: number) => `${c} ${c ? "Ruhestromverletzung" : "keine Ruhestromverletzung, keine Standverbraucher aktiv"}`;
+    const old = unique.map((_, i) => `${(i * 7) % 31} gespeichert`);
+    const t = run(["0 jetzt", ...old], ["0 jetzt", de(0), de(1), "x99 kein Code", ...old.slice(0, 28)]);
+    expect(t).toContain(
+      [
+        `Sleep cycles since the read of ${atLocal}: 3 new (count exact: 28 cycles overlap)`,
+        "  1 no violation, no standing consumer",
+        "  2 80–200 mA, no standing consumer",
+        "  3 x99 kein Code",
+        "  totals: 1× no violation, no standing consumer; 1× 80–200 mA, no standing consumer; 1× x99 kein Code",
+      ].join("\n"),
+    );
   });
   it("a change of AKTUELL alone is 0 new cycles", () => {
     expect(run(["0x01", ...unique], ["0x05", ...unique])).toContain(`Sleep cycles since the read of ${atLocal}: 0 new`);
@@ -203,7 +274,8 @@ describe("against the previous car read", () => {
   });
   it("23 new cycles is the most that can be counted (8 of 31 overlapping)", () => {
     const fresh = Array.from({ length: 23 }, () => "0x0f");
-    expect(run(["0x00", ...unique], ["0x00", ...fresh, ...unique.slice(0, 8)])).toContain(": 23 new (newest first:");
+    expect(run(["0x00", ...unique], ["0x00", ...fresh, ...unique.slice(0, 8)])).toContain(": 23 new (count exact: 8 cycles overlap)\n  1 over 1000 mA, other consumer\n");
+    expect(run(["0x00", ...unique], ["0x00", ...fresh, ...unique.slice(0, 8)])).toContain("\n  23 over 1000 mA, other consumer\n  totals: 23× over 1000 mA, other consumer");
     expect(run(["0x00", ...unique], ["0x00", ...fresh, "0x0f", ...unique.slice(0, 7)])).toContain("more than 23 new cycles, or the record was reset");
   });
   it("prints the not-compared reason, and still the other: line", () => {

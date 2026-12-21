@@ -17,8 +17,8 @@
     "note": "STN (OBDLink) identification and sleep-configuration reads. A genuine ELM or a clone answers ?. No other ST command: most of them write the chip's settings"
   },
   "services": {
-    "01": { "name": "current data", "pid": "any", "responseCount": true },
-    "02": { "name": "freeze frame", "pid": "any", "frame": "00", "responseCount": true },
+    "01": { "name": "current data", "pid": "any", "responseCount": false },
+    "02": { "name": "freeze frame", "pid": "any", "frame": "00", "responseCount": false },
     "03": { "name": "stored DTCs", "pid": "none", "responseCount": false },
     "07": { "name": "pending DTCs", "pid": "none", "responseCount": false },
     "09": { "name": "vehicle information", "pid": ["00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "0A", "0B"], "responseCount": false }

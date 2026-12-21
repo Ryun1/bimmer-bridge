@@ -18,7 +18,7 @@ import { parseReply, type Protocol, type Reply } from "./reply.js";
 export interface ElmSessionOptions {
   /** Per-line reply timeout (default 3000 ms). */
   timeoutMs?: number;
-  /** The first OBD request's timeout, which includes the ELM's bus search (default 12000 ms). */
+  /** The timeout of the reader's first reply (`ATZ`: 5 to 7 s on 2026-12-20) and of the first OBD request, which includes the ELM's bus search (default 12000 ms). */
   firstTimeoutMs?: number;
   /** An `ATSP` protocol digit (e.g. "5") to skip the search; default `0` (automatic). */
   protocol?: string;
@@ -64,9 +64,9 @@ export class ElmSession {
     port.onClose((why) => this.onClosed(why));
   }
 
-  /** Resets and sets up the ELM, lets it find the bus with `0100`, then reads the protocol. */
+  /** Resets and sets up the ELM, lets it find the bus with `0100`, then reads the protocol. `ATZ` and `0100` get the first timeout. */
   async init(): Promise<ElmInfo> {
-    await this.send("ATZ");
+    await this.send("ATZ", this.firstTimeoutMs);
     for (const line of ["ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", this.spLine]) await this.send(line);
     const ati = await this.send("ATI");
     const elm = ati.kind === "text" ? ati.lines.join(" ") : "";

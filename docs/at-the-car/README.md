@@ -126,6 +126,18 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
       car (aim to finish within 10 min)." It counts from the first read, not from the
       ignition. At about 8 minutes Claude wraps up; at 10 it stops and asks before any further
       read. Stop even if reads are left; continue another day.
+- [ ] The daily drain read is one tool: `ediabas_vehicle_status` (it starts only in a car session),
+      then `ediabas_drain_read`, called again while it says `Steps left: …` until it says
+      `Drain read complete`. It reads the `KGM_60` history blocks and the `N62_TUE` battery jobs,
+      the fault memory with details of `N62_TUE` and of any modules named in `ecus`, then
+      `KGM_60`'s fault and info memory with details, skipping what the car session already holds,
+      and ends with `ediabas_changes`' comparison with the previous read. A step that is refused
+      ends the call with the refusal: Claude reports it and does not call again with the same
+      `ecus` (a refusal is not retried); a cancelled call, or an error the user has dealt with,
+      is done again by the next call. A read a step did not get is listed
+      (`Not stored in step N: …`) and not tried again in that car session; after `Stopped: step N ended with [code]`
+      Claude does not call it again. Nothing stays plugged into the car overnight: the cable comes
+      out after every read (below).
 - [ ] After the clear-down, to read every module: `ediabas_vehicle_status` (the sweep starts only in
       a car session), then `ediabas_sweep`, and again until it says it is done. It stops at its
       time budget, at 10 min of car session or on a low battery (call again, or ignition off); a
@@ -144,7 +156,7 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
       allowed status job every 1 to 10 s for at most 45 s and prints only the changes. It counts
       toward ignition time. Ask the user to press when it starts. After any refusal, latch or
       error it stops: do not run it again.
-- [ ] After the drain read, `ediabas_changes` compares this car session with the one at least
+- [ ] After a read by hand, `ediabas_changes` compares this car session with the one at least
       6 h before it (faults, info memory, wake-ups, sleep cycles, battery, mileage; it sends
       nothing to the car), and `ediabas_session_report` writes the session as markdown
       (`save: true` into `capturesDir`). `ediabas_fault_text`, `ediabas_find_jobs` and

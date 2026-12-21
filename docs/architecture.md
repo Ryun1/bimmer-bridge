@@ -16,7 +16,7 @@ flowchart LR
     MacFiles[("audit.log, last-reads.json,<br/>preflight-cache.json")]
     State[("state folder<br/>latch.json, audit.log, variants.json")]
     Ecu[("Ecu folder<br/>SGBD files, the owner's")]
-    Claude -- "MCP over stdio<br/>nineteen tools" --> MCP
+    Claude -- "MCP over stdio<br/>twenty-two tools" --> MCP
     MCP -- "JSON lines over stdio<br/>one request at a time" --> Zig
     Zig --> KL
     MCP -. writes .-> MacFiles
@@ -38,7 +38,7 @@ optional watch server reads the VM ([below](#the-watch-server)).
 
 | Component | Where it runs | What it is |
 |---|---|---|
-| MCP server (`server/`) | the Mac or the Linux machine (Linux has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk), started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Offers the nineteen tools, holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `server/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
+| MCP server (`server/`) | the Mac or the Linux machine (Linux has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk), started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Offers the twenty-two tools, holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `server/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
 | engine (`ediabasd/`) | a child process of the MCP server | Zig 0.16. Reads SGBD files itself, interprets their jobs, applies the job policy and the description screen, and drives the cable through libkline. Answers JSON lines on stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)); also a command line (`health`, `unlatch`, `job`, …) |
 | cable layer (`kline/`) | linked into `ediabasd` as a Zig module | `libkline`: finds and opens the FTDI cable, sets the line, and judges every frame with the frame gate before it is written. Also a command-line tool, `kline` ([kline/README.md](../kline/README.md)) |
 | telegram rule (`gate/`, `policy/telegrams.json`) | built into libkline | which bytes may go to the car: read services, the default session, the adapter's own queries and reviewed exact telegrams ([api.md](api.md#telegram-rule)). Compiled in; changing it means rebuilding the engine |
@@ -51,7 +51,7 @@ optional watch server reads the VM ([below](#the-watch-server)).
 
 | Part | File | What it does |
 |---|---|---|
-| tools | `server.ts` | registers the nineteen tools (all `readOnlyHint`), checks arguments, runs each call through one `run()` that formats, cuts and audits it, and checks the engine's health before each `ediabas_*` call (`checkEngineHealth`) |
+| tools | `server.ts` | registers the twenty-two tools (all `readOnlyHint` but the two that write the car log file), checks arguments, runs each call through one `run()` that formats, cuts and audits it, and checks the engine's health before each `ediabas_*` call (`checkEngineHealth`) |
 | settings | `config.ts`, `backend.ts`, `removed.ts` | reads `config.local.json` (or `bridge.json`, through `EDIABAS_LOCAL_CONFIG`) and the environment; refuses settings that ask for the VM or name a retired key |
 | the engine | `nativeClient.ts`, `enginePin.ts` | starts `ediabasd serve`, one request at a time, 90 s per answer; checks a fresh engine's health before its first job line; kills and replaces an engine that does not answer |
 | job policy | `policy.ts` | the Mac-side check of every `ediabas_*` call before anything leaves the Mac |

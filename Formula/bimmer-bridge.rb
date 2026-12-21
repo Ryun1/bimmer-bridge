@@ -58,6 +58,13 @@ class BimmerBridge < Formula
     # that "checking the state does not open the device" needs (scripts/skips.json, "conditional").
     cd("kline") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     cd("ediabasd") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
+    # The OBD reader's Bluetooth LE helper (CoreBluetooth), with the system's swiftc: macOS only,
+    # and the stage below puts it in libexec/bimmer-bridge/, not bin/ (Homebrew links bin/ onto
+    # PATH; only the server in front of the helper is the gate). On Linux there is no helper.
+    # Skipped when the archive has no build script: until a release is cut, url names an archive
+    # from before the helper. A newer archive without it still fails loudly, because
+    # scripts/stage-install.sh requires the built helper on macOS.
+    system "obd-ble/build.sh" if OS.mac? && File.exist?("obd-ble/build.sh")
     # The MCP server is in server/ and the stage script in scripts/. Release v0.16.0's archive, which
     # url names, has the old layout: mac-mcp/ and dev/stage-install.sh. The old names go once url
     # names a release with the new layout.
@@ -142,6 +149,12 @@ class BimmerBridge < Formula
       assert_equal 1, answer["id"]
       assert answer.dig("result", "serverInfo"), "no serverInfo in #{answer}"
       assert_equal 0, wait.value.exitstatus
+    end
+
+    # The Bluetooth helper as installed (macOS only), so a binary broken by relocation or signing
+    # shows here. An archive from before the helper installs none.
+    if OS.mac? && (libexec/"bimmer-bridge/obd-ble").exist?
+      assert_equal "obd-ble contract 1", shell_output("#{libexec}/bimmer-bridge/obd-ble --version").strip
     end
   end
 end

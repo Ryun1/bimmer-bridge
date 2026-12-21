@@ -10,10 +10,10 @@ import type { AuditEntry } from "../../src/audit.js";
 import type { EdiabasBackend } from "../../src/backend.js";
 import { loadConfig } from "../../src/config.js";
 import { BridgeError } from "../../src/errors.js";
-import { runObdCli } from "../../src/obd/cli.js";
+import { noReaderMessage, runObdCli } from "../../src/obd/cli.js";
 import { ObdClient } from "../../src/obd/client.js";
-import { startDaemon, type DaemonHandle } from "../../src/obd/daemon.js";
-import { UNPLUG_LINE } from "../../src/obd/format.js";
+import { readerLabel, startDaemon, type DaemonHandle, type DaemonReader } from "../../src/obd/daemon.js";
+import { formatHealth, STOP_UNPLUG_LINE, UNPLUG_LINE, type HealthResult } from "../../src/obd/format.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { sessionsDir } from "../../src/obd/protocol.js";
 import { ObdActions, type ObdToolDeps } from "../../src/obd/tools.js";
@@ -70,15 +70,15 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function daemon(script: Record<string, FakeReply> = SCRIPT, openFails = false): Promise<DaemonHandle> {
+async function daemon(script: Record<string, FakeReply> = SCRIPT, openFails = false, reader: DaemonReader = { kind: "spp", path: "/dev/cu.FAKE-OBD" }): Promise<DaemonHandle> {
   const h = await startDaemon({
     dataDir: dir,
-    reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+    reader,
     policy: POLICY,
     warnBelowVolts: 12.2,
     idleExitMs: 60_000,
-    openPort: async (path) => {
-      if (openFails) throw new BridgeError("obd_reader_unavailable", `The OBD reader at ${path} could not be used (test). The user needs to turn the ignition on, then ask again.`);
+    openPort: async (r) => {
+      if (openFails) throw new BridgeError("obd_reader_unavailable", `The OBD reader at ${readerLabel(r)} could not be used (test). The user needs to turn the ignition on, then ask again.`);
       return new FakeElm(script, { delayMs: 1 });
     },
     keepAwake: () => ({ stop: () => {} }),
@@ -91,6 +91,7 @@ function obdDeps(extra: Partial<ObdToolDeps> = {}): ObdToolDeps {
   return {
     dataDir: dir,
     reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+    bleHelperPath: "/opt/x/obd-ble",
     warnBelowVolts: 12.2,
     // Never a real detached daemon in a test: a spawn is recorded and starts nothing.
     spawn: (p) => void spawned.push(p),
@@ -147,9 +148,9 @@ describe("registration", () => {
   it("without obdReader there is no obd_* tool; with it the eight, read-only, the five that talk to the car not idempotent", async () => {
     const without = (await (await connect(null)).client.listTools()).tools;
     expect(without.filter((t) => t.name.startsWith("obd_"))).toEqual([]);
-    expect(without).toHaveLength(19);
+    expect(without).toHaveLength(23);
     const tools = (await (await connect()).client.listTools()).tools;
-    expect(tools).toHaveLength(27);
+    expect(tools).toHaveLength(31);
     const obd = tools.filter((t) => t.name.startsWith("obd_"));
     expect(obd.map((t) => t.name).sort()).toEqual(OBD_TOOLS);
     const toCar = ["obd_health", "obd_read", "obd_read_dtcs", "obd_log_start", "obd_log_stop"];
@@ -187,6 +188,51 @@ describe("registration", () => {
   it("the recorder gets the server's settings: data folder, reader, policy, battery.warnBelowVolts and the audit log", () => {
     const a = new ObdActions(obdDeps({ reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, auditLogPath: "/logs/audit.log" }));
     expect(a.daemonConfig()).toEqual({ dataDir: dir, reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, policyPath: defaultObdPolicyPath(), warnBelowVolts: 12.2, auditLogPath: "/logs/audit.log" });
+  });
+
+  it("a ble reader goes to the recorder with its name, service, protocol and the obd-ble helper's path", () => {
+    const a = new ObdActions(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0", protocol: "5" }, bleHelperPath: "/opt/x/obd-ble" }));
+    expect(a.daemonConfig()).toEqual({
+      dataDir: dir,
+      reader: { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble", protocol: "5" },
+      policyPath: defaultObdPolicyPath(),
+      warnBelowVolts: 12.2,
+    });
+  });
+
+  it("bleHelperPath is required: a caller that left it out would ignore the owner's OBD_BLE_PATH", () => {
+    // @ts-expect-error -- no bleHelperPath.
+    const deps: ObdToolDeps = { dataDir: dir, reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } };
+    expect(deps.dataDir).toBe(dir);
+  });
+
+  it("createAppServer passes config.obdBleHelperPath to the recorder for a ble reader", async () => {
+    const settings = join(dir, "bridge.json");
+    writeFileSync(settings, JSON.stringify({ obdReader: { kind: "ble", name: "VEEPEAK" } }));
+    const { config, warnings } = loadConfig(
+      { EDIABAS_DATA_DIR: dir, EDIABAS_AUDIT_LOG: join(dir, "audit.log"), OBD_BLE_PATH: "/opt/x/obd-ble" },
+      dir,
+      settings,
+      "macos",
+      "darwin",
+    );
+    expect(warnings).toEqual([]);
+    const args: string[] = [];
+    const spawnObdlogd = (_p: string, json: string) => {
+      args.push(json);
+      // A recorder in this process on the reader it was given (FakeElm behind it), as a spawned one would be.
+      void daemon(SCRIPT, false, JSON.parse(json).reader as DaemonReader);
+    };
+    const server = createAppServer(config, { log: () => {}, enginePin: () => ({ ok: true, pinned: null }), spawnObdlogd });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    const r = (await client.callTool({ name: "obd_health", arguments: {} })) as { content: { text?: string }[] };
+    await client.close();
+    expect(args).toHaveLength(1);
+    expect(JSON.parse(args[0] ?? "{}").reader).toEqual({ kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" });
+    expect(r.content[0]?.text).toMatch(/^OBD reader VEEPEAK \(Bluetooth LE\): /);
   });
 });
 
@@ -242,6 +288,25 @@ describe("the tools against obdlogd on FakeElm", () => {
     expect(lines.at(-1)).toBe(UNPLUG_LINE);
     expect(UNPLUG_LINE).toBe("Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.");
     expect(r.text).not.toMatch(/WARNING/);
+  });
+
+  it("obd_health on a ble reader names it '<name> (Bluetooth LE)', never undefined or a path", async () => {
+    await daemon(SCRIPT, false, { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" });
+    const { call } = await connect(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" }, bleHelperPath: "/opt/x/obd-ble" }));
+    const r = await call("obd_health");
+    expect(r.isError).toBe(false);
+    expect(r.text.split("\n")[0]).toBe("OBD reader VEEPEAK (Bluetooth LE): ELM327 v1.5; protocol ISO 14230-4 (KWP2000) (ATDPN A5).");
+    expect(r.text).not.toContain("undefined");
+    expect(r.text).not.toContain("/opt/x/obd-ble");
+  });
+
+  it("a ble reader that cannot be opened: the open's message, with no undefined", async () => {
+    await daemon(SCRIPT, true, { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" });
+    const { call } = await connect(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } }));
+    const r = await call("obd_health");
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("VEEPEAK (Bluetooth LE)");
+    expect(r.text).not.toContain("undefined");
   });
 
   it("obd_health: a port voltage below battery.warnBelowVolts starts with the battery warning", async () => {
@@ -320,13 +385,46 @@ describe("the tools against obdlogd on FakeElm", () => {
   it("obd_log_stop with no log running says so plainly", async () => {
     await daemon();
     const { call } = await connect();
-    expect((await call("obd_log_stop")).text).toBe("No OBD log was running, so nothing was stopped.");
+    expect((await call("obd_log_stop")).text).toBe(`No OBD log was running, so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`);
+  });
+
+  it("obd_log_start coldstart asks the recorder for a 10-minute limit; an explicit maxMinutes wins; other presets keep none", async () => {
+    await daemon();
+    const { call } = await connect();
+    const cold = await call("obd_log_start", { preset: "coldstart" });
+    expect(cold.isError).toBe(false);
+    expect(cold.text).toContain("Preset coldstart, label coldstart, stops after 10 min.");
+    expect(cold.text).toContain("  stft_b1 (06) Short-term fuel trim bank 1: weight 3, about ");
+    await until(async () => (await samples()) >= 3);
+    const stopped = await call("obd_log_stop");
+    expect(stopped.text).toContain("\n\nCold start (readings only):\n");
+    expect(stopped.text.split("\n").at(-1)).toBe(STOP_UNPLUG_LINE);
+    expect(STOP_UNPLUG_LINE).toBe("Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.");
+
+    const five = await call("obd_log_start", { preset: "coldstart", maxMinutes: 5 });
+    expect(five.text).toContain("Preset coldstart, label coldstart, stops after 5 min.");
+    await call("obd_log_stop");
+
+    const drive = await call("obd_log_start", { preset: "drive" });
+    expect(drive.text).toContain("Preset drive, label drive.");
+    const driveStop = await call("obd_log_stop");
+    expect(driveStop.text).not.toContain("Cold start");
+    expect(driveStop.text.split("\n").at(-1)).toBe(STOP_UNPLUG_LINE);
+  });
+
+  it("the CLI takes --preset coldstart", async () => {
+    await daemon();
+    const out: string[] = [];
+    const code = await runObdCli(["start", "--preset", "coldstart"], new ObdActions(obdDeps()), { out: (t) => void out.push(t), err: () => {} });
+    expect(code).toBe(0);
+    expect(out.join("\n")).toContain("Preset coldstart, label coldstart, stops after 10 min.");
+    await new ObdActions(obdDeps()).logStop();
   });
 
   it("with no recorder running, status, stop, list and read answer without starting one", async () => {
     const { call } = await connect();
     expect((await call("obd_log_status")).text).toBe("No OBD log is running (the OBD recorder is not running).");
-    expect((await call("obd_log_stop")).text).toBe("No OBD log was running (the OBD recorder is not running), so nothing was stopped.");
+    expect((await call("obd_log_stop")).text).toBe(`No OBD log was running (the OBD recorder is not running), so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`);
     expect((await call("obd_log_list")).text).toMatch(/^No OBD logs yet/);
     // A log killed mid-write: no end line, a torn last line.
     const d = sessionsDir(dir);
@@ -395,8 +493,42 @@ describe("bimmer-bridge-obdlog", () => {
     expect(spawned).toEqual([]);
   });
 
+  it("with no reader set, the message names both kinds of reader", () => {
+    expect(noReaderMessage("config.local.json")).toBe(
+      'No OBD reader is set: add "obdReader": {"kind": "spp", "path": "/dev/cu.<your reader>"} or {"kind": "ble", "name": "<your reader\'s name>"} to config.local.json (config.local.example.json shows the key).',
+    );
+  });
+
   it("the build makes the CLI executable", () => {
     const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { scripts: { build: string } };
     expect(pkg.scripts.build).toMatch(/chmod \+x [^&]*dist\/obdlog\.js/);
+  });
+});
+
+describe("formatHealth: PIDs the car does not list", () => {
+  const NOTE = "PIDs the car does not list are still read when asked: on this car the engine answers 06 to 09 and 11 though its list omits them.";
+  const health = (pids: string[]): HealthResult => ({
+    reader: "/dev/cu.X",
+    elm: "ELM327 v1.5",
+    protocol: "kwp",
+    dpn: "A5",
+    volts: 12.6,
+    sources: ["10"],
+    supported: pids.map((pid) => ({ pid, key: `k${pid}`, name: `n${pid}` })),
+    vin: null,
+    log: { running: false },
+  });
+
+  it("is printed under the supported list when one of 06 to 09 and 11 is absent", () => {
+    const lines = formatHealth(health(["04", "05", "06", "07", "0C", "11"]), undefined).split("\n");
+    const i = lines.indexOf(NOTE);
+    expect(i).toBeGreaterThan(0);
+    expect(lines[i - 1]).toBe("  k11 (11): n11");
+    expect(lines[i + 1]).toBe("VIN (09 02): no answer.");
+  });
+
+  it("is not printed when all five are listed, or when no list came", () => {
+    expect(formatHealth(health(["04", "06", "07", "08", "09", "11"]), undefined)).not.toContain(NOTE);
+    expect(formatHealth(health([]), undefined)).not.toContain(NOTE);
   });
 });

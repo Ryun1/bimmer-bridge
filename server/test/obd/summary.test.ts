@@ -2,7 +2,8 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listSessions, readSession, summarise } from "../../src/obd/summary.js";
+import { coldStart, listSessions, readSession, summarise } from "../../src/obd/summary.js";
+import { COLDSTART_FIXTURE, generateColdstartFixtureText } from "./coldstartFixture.js";
 import { DRIVE_FIXTURE, generateDriveFixtureText } from "./driveFixture.js";
 
 let dir: string;
@@ -79,6 +80,12 @@ describe("fixture", () => {
     if (process.env.OBD_REGEN_FIXTURE === "1") writeFileSync(DRIVE_FIXTURE, text);
     expect(readFileSync(DRIVE_FIXTURE, "utf8")).toBe(text);
   }, 120_000);
+
+  it("test/data/obd/coldstart-10min.jsonl is what coldstartFixture.ts generates (OBD_REGEN_FIXTURE=1 rewrites it first)", async () => {
+    const text = await generateColdstartFixtureText();
+    if (process.env.OBD_REGEN_FIXTURE === "1") writeFileSync(COLDSTART_FIXTURE, text);
+    expect(readFileSync(COLDSTART_FIXTURE, "utf8")).toBe(text);
+  }, 120_000);
 });
 
 describe("readSession", () => {
@@ -111,6 +118,8 @@ describe("summarise", () => {
     expect(lines[0]).toMatch(/^OBD log "cold start" \(preset warmup\), started .+, 10:0\d long, \d+ samples, [\d.]+ per second while connected; 1 gap\(s\), 26 s; 0 NO DATA\.$/);
     expect(text).toMatch(/\+07:0\d–\+07:1\d stft_b1 \(Short-term fuel trim bank 1\) past ±15 % \(peak 21\.\d at \+07:0\d\)/);
     expect(text).toMatch(/\+05:00–\+05:26 gap 26 s: bluetooth link lost .*\(4 reconnect attempts\)/);
+    // The gap line's lastError says why the reconnect took that long.
+    expect(text).toContain("gap 26 s: bluetooth link lost (obd_reader_unavailable) (4 reconnect attempts); last open error: fixture: reader out of range\n");
     expect(text).toMatch(/ltft_b1 .*step 0\.00 → 3\.13/);
     expect(text).toMatch(/end: duration reached/);
     expect(text).not.toMatch(/without an end line/);
@@ -128,6 +137,9 @@ describe("summarise", () => {
     expect(text).toMatch(/iat \(Intake air temperature\) \d+ steps of more than 8\.00 within 10 s/);
     expect(text).toMatch(/\+30:00–\+30:30 gap 30 s/);
     expect(text).toMatch(/\+1:23:20–\+1:24:00 gap 40 s/);
+    // A gap without lastError prints as it always did.
+    expect(text).toContain("+30:00–+30:30 gap 30 s: bluetooth link lost (write failed) (3 reconnect attempts)\n");
+    expect(text).not.toContain("last open error");
     expect(text).toMatch(/\+2:00:00 end: duration reached/);
     expect(text.length).toBeLessThanOrEqual(6000);
   });
@@ -149,6 +161,26 @@ describe("summarise", () => {
     expect(text.split("\n")[0]).toMatch(/1 gap\(s\), 1500 s;/);
     // The rate is per connected (monotonic) second: the sleep is not in it.
     expect(text.split("\n")[0]).toMatch(/121 samples, 1\.0 per second while connected/);
+  });
+
+  it("a gap's lastError is shown cleaned (no control characters) and cut to 160 characters", () => {
+    const start = Date.parse("2026-12-15T12:00:00.000Z");
+    const out = [JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "s", label: "lasterr", preset: "drive", started: new Date(start).toISOString() })];
+    for (let m = 0; m <= 60_000; m += 1000) {
+      if (m > 20_000 && m < 40_000) continue;
+      out.push(JSON.stringify({ t: new Date(start + m).toISOString(), m, pid: "0C", v: 800, lat: 100 }));
+    }
+    const long = `not found\nin the scan ${"x".repeat(300)}`;
+    out.push(JSON.stringify({ type: "gap", from: new Date(start + 20_000).toISOString(), to: new Date(start + 40_000).toISOString(), m0: 20_000, m1: 40_000, reason: "bluetooth link lost (obd_reader_unavailable)", attempts: 3, lastError: long }));
+    out.push(JSON.stringify({ type: "end", t: new Date(start + 60_000).toISOString(), m: 60_000, reason: "stopped by the user", samples: 41, gaps: 1 }));
+    const path = join(dir, "lasterr.jsonl");
+    writeFileSync(path, `${out.join("\n")}\n`);
+    const text = summarise(readSession(path));
+    const line = text.split("\n").find((l) => l.includes("last open error")) ?? "";
+    expect(line).toMatch(/gap 20 s: bluetooth link lost \(obd_reader_unavailable\) \(3 reconnect attempts\); last open error: not found in the scan x+/);
+    const shown = line.slice(line.indexOf("last open error: ") + "last open error: ".length);
+    expect(shown.length).toBeLessThanOrEqual(160);
+    expect(shown).not.toMatch(/[\u0000-\u001f]/);
   });
 
   it("a torn file: the summary says the session ended without an end line", () => {
@@ -230,5 +262,115 @@ describe("listSessions", () => {
 
   it("a missing directory lists nothing", () => {
     expect(listSessions(join(dir, "nope"))).toEqual([]);
+  });
+});
+
+describe("coldStart", () => {
+  /** A coldstart-preset session from [m, pid, v] samples, with an end line. */
+  function coldSession(name: string, samples: [number, string, number][], preset = "coldstart"): string {
+    const start = Date.parse("2026-12-16T07:30:00.000Z");
+    const out = [JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: name, label: name, preset, started: new Date(start).toISOString() })];
+    for (const [m, pid, v] of samples) out.push(JSON.stringify({ t: new Date(start + m).toISOString(), m, pid, v, lat: 160 }));
+    const endM = samples.length === 0 ? 1000 : (samples[samples.length - 1]?.[0] ?? 0) + 100;
+    out.push(JSON.stringify({ type: "end", t: new Date(start + endM).toISOString(), m: endM, reason: "stopped by the user", samples: samples.length, gaps: 0 }));
+    const path = join(dir, `${name}.jsonl`);
+    writeFileSync(path, `${out.join("\n")}\n`);
+    return path;
+  }
+
+  it("the fixture: 12 idle buckets from 1,100 to 750 rpm, coolant rising 2 °C a minute, below 80 °C at the end, bank trims 3 % apart", () => {
+    const c = coldStart(readSession(COLDSTART_FIXTURE).lines);
+    expect(c).not.toBeNull();
+    if (c === null) return;
+    expect(c.idle).toHaveLength(12);
+    expect(c.idle.map((b) => b.fromSec)).toEqual([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110]);
+    expect(Math.abs((c.idle[0]?.mean ?? 0) - 1100)).toBeLessThan(40);
+    expect(Math.abs((c.idle[11]?.mean ?? 0) - 750)).toBeLessThan(15);
+    for (const b of c.idle) expect(b.n).toBeGreaterThan(5);
+    expect(c.coolant.length).toBeGreaterThanOrEqual(10);
+    expect(c.coolant[0]?.risePerMin).toBeNull();
+    for (const row of c.coolant.slice(1, 10)) expect(Math.abs((row.risePerMin ?? 0) - 2)).toBeLessThan(0.6);
+    expect(c.to80).toMatchObject({ lastC: 30 });
+    expect(c.to80 !== null && "atSec" in c.to80 && c.to80.atSec).toBeGreaterThan(590);
+    expect(c.trims.length).toBeGreaterThanOrEqual(10);
+    for (const t of c.trims.slice(0, 10)) {
+      expect(Math.abs((t.stftB1 ?? 0) - (t.stftB2 ?? 0) - 3)).toBeLessThan(0.5);
+      expect(Math.abs((t.ltftB1 ?? 0) - (t.ltftB2 ?? 0) - 3)).toBeLessThan(0.5);
+    }
+  });
+
+  it("a log with no rpm or coolant sample is null", () => {
+    expect(coldStart(readSession(coldSession("trims-only", [[100, "06", 1.5]])).lines)).toBeNull();
+  });
+
+  it("a last minute holding under 50 s of log: its mean prints, its rise is –", () => {
+    // +2.00 °C a minute, one sample a second; the log stops 20 s into minute 2.
+    const samples: [number, string, number][] = [];
+    for (let m = 0; m <= 140_000; m += 1000) samples.push([m, "05", 10 + (2 * m) / 60_000]);
+    const path = coldSession("partial", samples);
+    const c = coldStart(readSession(path).lines);
+    expect(c?.coolant.map((r) => r.minute)).toEqual([0, 1, 2]);
+    expect(Math.abs((c?.coolant[1]?.risePerMin ?? 0) - 2)).toBeLessThan(0.01);
+    expect(c?.coolant[2]?.risePerMin).toBeNull();
+    expect(Math.abs((c?.coolant[2]?.mean ?? 0) - (10 + (2 * 130_000) / 60_000))).toBeLessThan(0.01);
+    const lines = summarise(readSession(path)).split("\n");
+    const h = lines.indexOf("minute  mean  calculated rise per min");
+    expect(lines.slice(h + 1, h + 4)).toEqual(["+00:00  11.0                        –", "+01:00  13.0                    +2.00", "+02:00  14.3                        –"]);
+  });
+
+  it("the time to 80 °C is the first coolant sample at or above 80 °C", () => {
+    const c = coldStart(readSession(coldSession("warm", [[1000, "05", 70], [61_000, "05", 79], [65_500, "05", 80], [121_000, "05", 84]])).lines);
+    expect(c?.to80).toEqual({ sec: 65.5 });
+  });
+
+  it("the fixture's stop and read summaries carry the section, readings only", () => {
+    const text = summarise(readSession(COLDSTART_FIXTURE));
+    expect(text).toContain("\n\nCold start (readings only):\n");
+    const lines = text.split("\n");
+    const at = (head: string) => lines[lines.indexOf(head) + 1];
+    expect(at("time    mean   min   max   n")).toBe("+00:00  1073  1047  1096  14");
+    const c = lines.indexOf("minute  mean  calculated rise per min");
+    expect(lines.slice(c + 1, c + 3)).toEqual(["+00:00  11.0                        –", "+01:00  13.0                    +2.00"]);
+    expect(lines).toContain("Coolant did not reach 80 °C in this log: last 30.0 °C at +09:57.");
+    // The last few seconds of the log (+10:00 to its end) are not a minute of their own.
+    const from = text.indexOf("Cold start (readings only):");
+    expect(text.slice(from, text.indexOf("\n\n", from))).not.toMatch(/^\+10:00 /m);
+    expect(text).not.toMatch(/normal|rich|lean|slow|fault|cause/i);
+    expect(text).not.toContain("NaN");
+    expect(text).not.toContain("undefined");
+    expect(text.length).toBeLessThanOrEqual(6000);
+  });
+
+  it("a warmup log (the drive fixture) has no cold-start section", () => {
+    expect(summarise(readSession(DRIVE_FIXTURE))).not.toContain("Cold start");
+  });
+
+  it("a coldstart log with no rpm or coolant sample says so in one line", () => {
+    const text = summarise(readSession(coldSession("none", [[100, "06", 1.5], [200, "04", 20]])));
+    const i = text.indexOf("Cold start");
+    expect(text.slice(i).split("\n")[0]).toBe("Cold start (readings only): no rpm or coolant sample in this log.");
+    expect(text.split("\n").filter((l) => /^(Idle|Coolant|Fuel trims)/.test(l))).toEqual([]);
+  });
+
+  it("no bank 2 sample: those columns print –, the section still prints; one sample each prints no NaN", () => {
+    const text = summarise(readSession(coldSession("one", [[500, "0C", 1100], [900, "05", 12], [1300, "06", 2.34], [1700, "07", 0.78]])));
+    expect(text).not.toContain("NaN");
+    const from = text.indexOf("Cold start (readings only):");
+    const to = text.indexOf("\n\n", from);
+    expect(text.slice(from, to)).toBe(
+      [
+        "Cold start (readings only):",
+        "Idle speed (rpm) per 10 s for 2 minutes from the first sample above 400 rpm:",
+        "time    mean   min   max  n",
+        "+00:00  1100  1100  1100  1",
+        "Coolant (°C) per minute:",
+        "minute  mean  calculated rise per min",
+        "+00:00  12.0                        –",
+        "Coolant did not reach 80 °C in this log: last 12.0 °C at +00:00.",
+        "Fuel trims (%) per minute, mean:",
+        "minute  stft_b1  stft_b2  ltft_b1  ltft_b2",
+        "+00:00     2.34        –     0.78        –",
+      ].join("\n"),
+    );
   });
 });

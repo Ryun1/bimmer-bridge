@@ -164,20 +164,27 @@ jobs:
               BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/ediabasd-net.Tests
               git status --short --untracked-files=all -- policy/cases/golden policy
               scripts/check-golden-rewrite.sh
+          - name: obd-ble helper
+            key: obd-ble
+            # The OBD reader's Bluetooth LE helper (obd-ble/), macOS only: builds with the
+            # runner's swiftc and checks --version, --self-test and a usage error, but not its
+            # Bluetooth checks: the runners have no Bluetooth. It needs neither Zig nor .NET.
+            run: obd-ble/test.sh
     steps:
       - uses: actions/checkout@v5
         with:
           # upstream's test SGBDs, which -Drequire_test_ecu=true and the engine tests read
           submodules: true
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
+      - if: ${{ matrix.key != 'obd-ble' }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
           cache-key: ${{ matrix.key }}
-      - if: ${{ !startsWith(matrix.key, 'zig') }}
+      - if: ${{ !startsWith(matrix.key, 'zig') && matrix.key != 'obd-ble' }}
         uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - if: ${{ !startsWith(matrix.key, 'zig') }}
+      - if: ${{ !startsWith(matrix.key, 'zig') && matrix.key != 'obd-ble' }}
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages

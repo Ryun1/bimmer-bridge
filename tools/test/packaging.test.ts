@@ -260,6 +260,21 @@ describe("scripts/make-tarball.sh checks the unpacked tree for every entry stage
   });
 });
 
+describe("scripts/make-tarball.sh and the obd-ble helper, macOS only", () => {
+  const tarball = read("scripts/make-tarball.sh");
+  it("needs swiftc as xcrun finds it on macOS (/usr/bin/swiftc is a shim that is there without the Command Line Tools)", () => {
+    // xcrun's own stderr follows the message: it also fails with Xcode there but its licence not accepted.
+    expect(tarball).toMatch(/^if \[ "\$os" = macos \]; then\n(?: {2}#.*\n)* {2}if ! xcrun_err="\$\(xcrun --find swiftc 2>&1 >\/dev\/null\)"; then\n {4}echo "make-tarball\.sh: swiftc not found[^"\n]*xcode-select --install[^"\n]*" >&2\n {4}\[ -z "\$xcrun_err" \] \|\| echo "\$xcrun_err" >&2\n {4}exit 1\n {2}fi\nfi$/m);
+    expect(tarball).not.toContain("command -v swiftc");
+  });
+  it("builds the helper on macOS only, before staging, and checks libexec/bimmer-bridge/obd-ble (never bin/) in the unpacked tree on macOS only", () => {
+    const build = /^if \[ "\$os" = macos \]; then\n {2}step "[^"\n]*"\n {2}"\$src\/obd-ble\/build\.sh"\nfi$/m.exec(tarball);
+    expect(build, "the build, under if macos").not.toBeNull();
+    expect(build!.index).toBeLessThan(tarball.indexOf('scripts/stage-install.sh" --prefix'));
+    expect(tarball).toMatch(/^if \[ "\$os" = macos \]; then\n {2}\[ -x "\$u\/libexec\/bimmer-bridge\/obd-ble" \] \|\| die "the unpacked tree has no executable libexec\/bimmer-bridge\/obd-ble"\n {2}\[ ! -e "\$u\/bin\/obd-ble" \] \|\| die "[^"\n]*"\nfi$/m);
+  });
+});
+
 describe("scripts/make-tarball.sh refuses before it builds anything", () => {
   const script = join(root, "scripts/make-tarball.sh");
   function fakeZig(version: string) {
@@ -557,6 +572,22 @@ describe("Formula/bimmer-bridge.rb", () => {
     expect(read("scripts/linux-suite.sh")).not.toMatch(/[0-9a-f]{64}/);
     expect(read("scripts/linux-suite.sh")).toContain("scripts/zig-pin.json");
   });
+  it("builds the obd-ble helper on macOS only, after the Zig builds and before the stage", () => {
+    const at = formula.search(/^ {4}system "obd-ble\/build\.sh" if OS\.mac\? && File\.exist\?\("obd-ble\/build\.sh"\)$/m);
+    expect(at, 'system "obd-ble/build.sh" if OS.mac? && File.exist?("obd-ble/build.sh")').toBeGreaterThan(formula.indexOf('cd("ediabasd")'));
+    expect(at).toBeLessThan(formula.indexOf('"dev/stage-install.sh"'));
+    expect(formula.match(/system "obd-ble\/build\.sh"/g)).toHaveLength(1);
+  });
+  // The formula's url names the last release's archive until the next release, and an archive from
+  // before the helper has no obd-ble/: the build is skipped there rather than failing every install.
+  it("skips the helper's build when the archive has no obd-ble/build.sh", () => {
+    const line = formula.split("\n").find((l) => l.includes('system "obd-ble/build.sh"')) ?? "";
+    expect(line).toContain('File.exist?("obd-ble/build.sh")');
+  });
+  it("tests the installed helper's --version on macOS, when it is installed", () => {
+    const test = formula.slice(formula.indexOf("  test do"));
+    expect(test).toMatch(/^ {4}if OS\.mac\? && \(libexec\/"bimmer-bridge\/obd-ble"\)\.exist\?\n {6}assert_equal "obd-ble contract 1", shell_output\("#\{libexec\}\/bimmer-bridge\/obd-ble --version"\)\.strip\n {4}end$/m);
+  });
   it("stages with the prefix written in and Homebrew's node by its path", () => {
     expect(formula).toMatch(/system "bash", stage_script, "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);
   });
@@ -653,6 +684,17 @@ describe(".github/workflows/release.yml", () => {
     expect(last.indexOf("scripts/check-release-assets.sh")).toBeGreaterThan(0);
     expect(last.indexOf("scripts/check-release-assets.sh")).toBeLessThan(last.indexOf('scripts/write-sha256sums.sh "$RUNNER_TEMP/assets"'));
     expect(last.indexOf('scripts/write-sha256sums.sh "$RUNNER_TEMP/assets"')).toBeLessThan(last.indexOf("gh release create"));
+  });
+});
+
+describe(".github/workflows/ci.yml: the obd-ble helper", () => {
+  const ci = read(".github/workflows/ci.yml");
+  it("is built and checked by obd-ble/test.sh in the macOS native matrix, with no Bluetooth checks", () => {
+    const native = ci.slice(ci.indexOf("\n  native:\n"), ci.indexOf("\n  watch:\n"));
+    expect(native).toContain("runs-on: macos-latest");
+    expect(native).toMatch(/\n {10}- name: obd-ble helper\n {12}key: obd-ble\n(?: {12}#.*\n)* {12}run: obd-ble\/test\.sh\n/);
+    expect(ci.match(/obd-ble\/test\.sh/g)).toHaveLength(1);
+    expect(ci).not.toContain("OBD_BLE_BT_TESTS");
   });
 });
 

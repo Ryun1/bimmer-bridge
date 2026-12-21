@@ -49,8 +49,8 @@ describe("MCP server", () => {
     expect(SERVER_VERSION).toBe(PACKAGE_VERSION);
     const instr = client.getInstructions() ?? "";
     expect(instr).toBe(NATIVE_INSTRUCTIONS);
-    // NATIVE_INSTRUCTIONS is 220 words today; this bound keeps it short.
-    expect(instr.split(/\s+/).length).toBeLessThanOrEqual(240);
+    // NATIVE_INSTRUCTIONS is 247 words today (the car log line added 26); this bound keeps it short.
+    expect(instr.split(/\s+/).length).toBeLessThanOrEqual(260);
     for (const tool of ["bridge_health", "bridge_logs_list", "bridge_logs_read", "ediabas_list_ecus", "ediabas_describe", "ediabas_read_faults", "ediabas_job", "ediabas_jobs", "ediabas_vehicle_status"]) {
       expect(instr).toContain(tool);
     }
@@ -64,22 +64,25 @@ describe("MCP server", () => {
     expect(instr).toMatch(/cannot clear faults, code or flash/i);
     expect(instr).toMatch(/rather than retrying|instead of retrying|do not retry/i);
     expect(instr).not.toMatch(/vm_|the VM/);
+    expect(instr).toContain("car_log_add records what the user did to the car (a fuse out or in, locked, a drive); it writes a file on this Mac and sends nothing.");
   });
 
   it("lists the tools with read-only annotations, titles and descriptions", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(19);
+    expect(tools).toHaveLength(23);
     // The tools that send jobs to the car; ediabas_describe reads the SGBD file or the engine's describe, never the car.
-    const sendsJobs = ["ediabas_census", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
+    const sendsJobs = ["ediabas_census", "ediabas_drain_read", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
+    // The tools that write the Mac's car log file (nothing sent to the car): not read-only, not idempotent.
+    const writesCarLog = ["car_log_add", "car_log_remove"];
     for (const t of tools) {
       expect(t.name).not.toMatch(/^vm_/);
       expect(t.title).toBeTruthy();
       expect(t.description && t.description.length).toBeGreaterThan(40);
       expect(t.annotations, t.name).toMatchObject({
-        readOnlyHint: true,
+        readOnlyHint: !writesCarLog.includes(t.name),
         destructiveHint: false,
-        idempotentHint: !sendsJobs.includes(t.name),
+        idempotentHint: !sendsJobs.includes(t.name) && !writesCarLog.includes(t.name),
         openWorldHint: false,
       });
       expect(t.inputSchema.type).toBe("object");
@@ -98,9 +101,13 @@ describe("MCP server", () => {
         "bridge_health",
         "bridge_logs_list",
         "bridge_logs_read",
+        "car_log_add",
+        "car_log_list",
+        "car_log_remove",
         "ediabas_census",
         "ediabas_changes",
         "ediabas_describe",
+        "ediabas_drain_read",
         "ediabas_fault_history",
         "ediabas_fault_text",
         "ediabas_find_jobs",
@@ -124,9 +131,13 @@ describe("MCP server", () => {
     expect(props("bridge_logs_read")).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
     expect(props("ediabas_sweep")).toEqual(["budgetSeconds", "details", "includeInfoMemory", "restart"]);
     expect(props("ediabas_census")).toEqual(["budgetSeconds", "restart"]);
+    expect(props("ediabas_drain_read")).toEqual(["budgetSeconds", "ecus"]);
     expect(props("ediabas_fault_history")).toEqual(["code", "ecu", "includeInfoMemory"]);
     expect(props("ediabas_module_check")).toEqual(["session"]);
     expect(props("ediabas_trend")).toEqual(["last", "save"]);
+    expect(props("car_log_add")).toEqual(["at", "item", "kind", "modules", "note"]);
+    expect(props("car_log_list")).toEqual(["last", "since"]);
+    expect(props("car_log_remove")).toEqual(["id"]);
   });
 
   it("bridge_health returns the engine's health text", async () => {

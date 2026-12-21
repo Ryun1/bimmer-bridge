@@ -35,6 +35,8 @@ export interface GapLine {
   m1: number;
   reason: string;
   attempts: number;
+  /** When an open failed during the reconnect: the last failure's message (at most 160 characters). */
+  lastError?: string;
 }
 
 export interface ErrorLine {

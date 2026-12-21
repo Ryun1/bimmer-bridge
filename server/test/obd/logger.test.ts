@@ -68,6 +68,7 @@ function rig(
   opts: LoggerOptions,
   elmOpts: (i: number) => FakeElmOptions = () => ({}),
   failConnects = 0,
+  failMessage = "fake: no link",
 ): Rig {
   const clock = new FakeClock();
   const elms: FakeElm[] = [];
@@ -86,7 +87,7 @@ function rig(
       },
       session: async () => {
         connects++;
-        if (connects > 1 && connects <= 1 + failConnects) throw new BridgeError("obd_reader_unavailable", "fake: no link");
+        if (connects > 1 && connects <= 1 + failConnects) throw new BridgeError("obd_reader_unavailable", failMessage);
         const i = elms.length;
         const script = scripts[Math.min(i, scripts.length - 1)];
         if (!script) throw new Error("no script");
@@ -241,6 +242,146 @@ describe("Logger", () => {
     await r.logger.run();
     expect(r.sleeps).toEqual([1000, 2000, 4000, 8000, 8000, 8000]);
     expect(ofType(r.lines(), "gap")).toEqual([expect.objectContaining({ attempts: 6 })]);
+  });
+
+  it("a reconnect whose opens failed puts the last failure's message on the gap line as lastError", async () => {
+    const r = rig(
+      [
+        (c, i) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 3 && i === 0) queueMicrotask(() => r.elms[0]?.drop());
+            return rpmReply(800);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 20_000 },
+      () => ({}),
+      2,
+      `The OBD reader "VEEPEAK" (Bluetooth LE) cannot be used: not found\nin the scan ${"x".repeat(300)}`,
+    );
+    await r.logger.run();
+    const gaps = ofType(r.lines(), "gap");
+    expect(gaps).toEqual([expect.objectContaining({ attempts: 3, lastError: expect.stringContaining("not found") })]);
+    const lastError = gaps[0]?.lastError as string;
+    expect(lastError.length).toBeLessThanOrEqual(160);
+    expect(lastError).not.toMatch(/[\u0000-\u001f]/);
+    expect(r.sleeps).toEqual([1000, 2000, 4000]);
+  });
+
+  it("a reconnect that succeeds at the first attempt writes no lastError", async () => {
+    const r = rig(
+      [
+        (c, i) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 3 && i === 0) queueMicrotask(() => r.elms[0]?.drop());
+            return rpmReply(800);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 5_000 },
+    );
+    await r.logger.run();
+    const gaps = ofType(r.lines(), "gap");
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ attempts: 1 });
+    expect(gaps[0]).not.toHaveProperty("lastError");
+  });
+
+  describe("stop while a reconnect's open is pending", () => {
+    /** A logger whose first session drops after a few requests and whose second open waits for the test. */
+    function pendingRig() {
+      const clock = new FakeClock();
+      const writer = SessionWriter.create(dir, "pending open", { label: "pending open", preset: "custom" }, clock.now());
+      let calls = 0;
+      let opened: () => void = () => {};
+      const secondCalled = new Promise<void>((r) => {
+        opened = r;
+      });
+      let settle: { resolve: (s: ElmSession) => void; reject: (e: unknown) => void } = { resolve: () => {}, reject: () => {} };
+      const first = new FakeElm({
+        "010C": (n) => {
+          if (n === 3) queueMicrotask(() => first.drop());
+          return rpmReply(800);
+        },
+      });
+      const logger = new Logger(
+        {
+          policy: POLICY,
+          writer,
+          clock,
+          sleep: async (ms) => {
+            clock.advance(ms);
+            await new Promise((r) => setImmediate(r));
+          },
+          session: async () => {
+            calls++;
+            if (calls === 1) {
+              const s = new ElmSession(first, { timeoutMs: 20, firstTimeoutMs: 200 });
+              await s.init();
+              return s;
+            }
+            opened();
+            return new Promise<ElmSession>((resolve, reject) => {
+              settle = { resolve, reject };
+            });
+          },
+        },
+        { weights: { rpm: 1 }, maxDurationMs: 600_000 },
+      );
+      const lines = () =>
+        readFileSync(join(dir, writer.name), "utf8")
+          .split("\n")
+          .filter((l) => l !== "")
+          .map((l) => JSON.parse(l) as Record<string, unknown>);
+      return { logger, secondCalled, settle: () => settle, lines, calls: () => calls };
+    }
+
+    it("stop() ends the log while session() is still pending: the end line and one gap line are written", async () => {
+      const r = pendingRig();
+      const run = r.logger.run();
+      await r.secondCalled;
+      r.logger.stop("stopped by the user");
+      // The open never settles in this test: run() must end without it.
+      await run;
+      const lines = r.lines();
+      expect(lastLine(lines)).toMatchObject({ type: "end", reason: "stopped by the user", gaps: 1 });
+      expect(ofType(lines, "gap")).toEqual([expect.objectContaining({ reason: expect.stringContaining("bluetooth link lost"), attempts: 1 })]);
+      expect(r.logger.status().running).toBe(false);
+      expect(r.calls()).toBe(2);
+    });
+
+    it("a session that resolves after the stop is closed, and nothing is written to it", async () => {
+      const r = pendingRig();
+      const run = r.logger.run();
+      await r.secondCalled;
+      r.logger.stop("stopped by the user");
+      await run;
+      const late = new FakeElm();
+      const closes: string[] = [];
+      late.onClose((w) => closes.push(w));
+      r.settle().resolve(new ElmSession(late));
+      await vi.waitFor(() => expect(closes).toEqual(["closed"]));
+      expect(late.written).toEqual([]);
+    });
+
+    it("a session() that rejects after the stop is swallowed (no unhandled rejection)", async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (e: unknown) => unhandled.push(e);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const r = pendingRig();
+        const run = r.logger.run();
+        await r.secondCalled;
+        r.logger.stop("stopped by the user");
+        await run;
+        r.settle().reject(new BridgeError("obd_reader_unavailable", "late failure"));
+        await new Promise((res) => setTimeout(res, 50));
+        expect(unhandled).toEqual([]);
+        expect(lastLine(r.lines())).toMatchObject({ type: "end", reason: "stopped by the user" });
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
   });
 
   it("three timeouts in a row count as a lost link: gap, reconnect, not polling at timeout pace", async () => {
