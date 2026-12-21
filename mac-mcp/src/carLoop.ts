@@ -376,8 +376,26 @@ export function modulesLeft(state: SweepState): ExpectedModule[] {
 }
 
 /**
+ * The modules owed a second try, each once, in list order: silent, not yet tried twice, not silent
+ * in the run this one replaced (the two runs were its two tries) and not in expectedSilent.
+ */
+export function modulesToRetry(state: SweepState, expectedSilent: readonly { ecu: string }[]): ExpectedModule[] {
+  const lastSilent = new Set(state.previousSilent.map(up));
+  const expected = new Set(expectedSilent.map((s) => up(s.ecu)));
+  const seen = new Set<string>();
+  return state.list.filter((m) => {
+    const k = up(m.ecu);
+    const d = state.done[k];
+    if (d === undefined || d.outcome !== "silent" || d.tries === 2 || lastSilent.has(k) || expected.has(k) || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/**
  * The module loop shared by the sweep and the census: runs `spec.job` on each module left in
- * `state` (already chosen by `decide`) until it is done or a stop rule fires; mutates and returns
+ * `state` (already chosen by `decide`), then gives each module that gave no answer one second try
+ * (modulesToRetry), until both are done or a stop rule fires; mutates and returns
  * it, saving after every module and on the stop. Throws (nothing sent) when budgetSeconds is not
  * 10–30, no car session is running or the stop voltage is not set, and (nothing else sent) when
  * the first voltage read is refused, fails or has no reading; a final-class failure there also
@@ -417,9 +435,79 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     if (s === null) sinceVoltage = 0;
     return s;
   };
-  const mark = (ecu: string, outcome: Outcome, extra: { code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string> } = {}) => {
+  const mark = (ecu: string, outcome: Outcome, extra: { code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string>; tries?: number } = {}) => {
     state.done[up(ecu)] = { at: iso(), outcome, ...extra };
     deps.store.save(state);
+  };
+
+  /**
+   * One try of one module, the first or the second, by one path: the job policy (`refused`, the
+   * rule that refuses the job, or null), the voltage gate every VOLTAGE_EVERY modules sent, the
+   * guarded send, and the handling of its answer. A second try's line reads `NAME: second try: …`
+   * and its mark carries `tries: 2`. Sets `stop` to stop the run; a stop before the job is sent
+   * leaves the module as it was.
+   */
+  const tryModule = async (ecu: string, refused: string | null, second: boolean): Promise<void> => {
+    const name = cleanName(ecu);
+    const line = (text: string) => lines.push(`${name}: ${second ? "second try: " : ""}${text}`);
+    const markTry = (outcome: Outcome, extra: Parameters<typeof mark>[2] = {}) => mark(ecu, outcome, second ? { ...extra, tries: 2 } : extra);
+    if (refused) {
+      line(`${errorText("job_not_allowed", `${spec.job} is not allowed by the job policy`)} (rule ${cleanName(refused)})`);
+      markTry("error", { code: "job_not_allowed" });
+      return;
+    }
+    if (sinceVoltage >= VOLTAGE_EVERY) {
+      stop = await gate(false);
+      if (stop) return;
+    }
+
+    const req = { ecu, job: spec.job };
+    const out = await send(req);
+    if ("latched" in out) {
+      line(errorText("job_would_latch", out.latched));
+      markTry("error", { code: "job_would_latch" });
+      return;
+    }
+    if ("stop" in out) {
+      stop = out.stop;
+      return;
+    }
+    sinceVoltage++;
+    if ("error" in out) {
+      const e = out.error;
+      if (isNoAnswer(e)) {
+        line(spec.noAnswerText);
+        markTry("silent", { code: e.code });
+        return;
+      }
+      if (isNoSuchJob(e)) {
+        line(spec.noJobText);
+        markTry("no_job", { code: e.code });
+        return;
+      }
+      const forced = loop.errorStop(e, req);
+      if (forced && !forced.final) {
+        // Nothing reached the car: the module stays as it was, to do (or to try again).
+        stop = forced;
+        return;
+      }
+      line(errorText(e.code, cleanText(e.message, 300)));
+      markTry("error", { code: e.code });
+      stop = forced;
+      return;
+    }
+    const r = out.result;
+    const variant = r.variant ?? null;
+    if (r.jobStatus !== "OKAY") {
+      line(`${spec.job} ended with ${jobStatusText(r.jobStatus)}`);
+      markTry("error", { code: "job_status", variant });
+      return;
+    }
+    const ctx: ModuleContext = { loop, stop: null };
+    const read = await spec.onRead(ecu, r, ctx);
+    stop = ctx.stop;
+    line(read.text);
+    markTry("read", { variant, ...read.mark });
   };
 
   // The modules left, in list order with last run's silent ones last, and what to do with each.
@@ -428,80 +516,34 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     if (skip) return { m, skip: skip.reason };
     return { m, refused: deps.allowed({ ecu: m.ecu, job: spec.job }) };
   });
+  // A second try owed from an earlier call needs the first gate too, even with no first try left.
+  const retryToSend = modulesToRetry(state, deps.expectedSilent).some((m) => deps.allowed({ ecu: m.ecu, job: spec.job }) === null);
 
-  if (plan.some((p) => p.skip === undefined && p.refused === null)) {
+  if (plan.some((p) => p.skip === undefined && p.refused === null) || retryToSend) {
     stop = await gate(true);
     // The run has read in this car session once the first gate has passed.
     const start = stop === null ? deps.sessionStart() : null;
     if (start !== null && !state.sessions.includes(start)) state.sessions.push(start);
   }
 
+  // First tries.
   for (const p of plan) {
     if (stop) break;
-    const ecu = p.m.ecu;
-    const name = cleanName(ecu);
     if (p.skip !== undefined) {
-      lines.push(`${name}: skipped: ${cleanText(p.skip, 200)} (expectedSilent in ${deps.settingsName ?? "config.local.json"})`);
-      mark(ecu, "skipped");
+      lines.push(`${cleanName(p.m.ecu)}: skipped: ${cleanText(p.skip, 200)} (expectedSilent in ${deps.settingsName ?? "config.local.json"})`);
+      mark(p.m.ecu, "skipped");
       continue;
     }
-    if (p.refused) {
-      lines.push(`${name}: ${errorText("job_not_allowed", `${spec.job} is not allowed by the job policy`)} (rule ${cleanName(p.refused)})`);
-      mark(ecu, "error", { code: "job_not_allowed" });
-      continue;
-    }
-    if (sinceVoltage >= VOLTAGE_EVERY) {
-      stop = await gate(false);
-      if (stop) break;
-    }
+    await tryModule(p.m.ecu, p.refused ?? null, false);
+  }
 
-    const req = { ecu, job: spec.job };
-    const out = await send(req);
-    if ("latched" in out) {
-      lines.push(`${name}: ${errorText("job_would_latch", out.latched)}`);
-      mark(ecu, "error", { code: "job_would_latch" });
-      continue;
+  // Second tries, once every module on the list has had its first: those owed from earlier calls
+  // and those silent in this one (sent, so the first gate has passed).
+  if (stop === null) {
+    for (const m of modulesToRetry(state, deps.expectedSilent)) {
+      if (stop) break;
+      await tryModule(m.ecu, deps.allowed({ ecu: m.ecu, job: spec.job }), true);
     }
-    if ("stop" in out) {
-      stop = out.stop;
-      break;
-    }
-    sinceVoltage++;
-    if ("error" in out) {
-      const e = out.error;
-      if (isNoAnswer(e)) {
-        lines.push(`${name}: ${spec.noAnswerText}`);
-        mark(ecu, "silent", { code: e.code });
-        continue;
-      }
-      if (isNoSuchJob(e)) {
-        lines.push(`${name}: ${spec.noJobText}`);
-        mark(ecu, "no_job", { code: e.code });
-        continue;
-      }
-      const forced = loop.errorStop(e, req);
-      if (forced && !forced.final) {
-        // Nothing reached the car: the module stays to do.
-        stop = forced;
-        break;
-      }
-      lines.push(`${name}: ${errorText(e.code, cleanText(e.message, 300))}`);
-      mark(ecu, "error", { code: e.code });
-      stop = forced;
-      continue;
-    }
-    const r = out.result;
-    const variant = r.variant ?? null;
-    if (r.jobStatus !== "OKAY") {
-      lines.push(`${name}: ${spec.job} ended with ${jobStatusText(r.jobStatus)}`);
-      mark(ecu, "error", { code: "job_status", variant });
-      continue;
-    }
-    const ctx: ModuleContext = { loop, stop: null };
-    const read = await spec.onRead(ecu, r, ctx);
-    stop = ctx.stop;
-    lines.push(`${name}: ${read.text}`);
-    mark(ecu, "read", { variant, ...read.mark });
   }
 
   const total = state.list.length;

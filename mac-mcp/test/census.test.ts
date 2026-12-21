@@ -107,6 +107,16 @@ describe("censusCall", () => {
     expect(r.calls).toContain("M3:IDENT");
   });
 
+  it("a module silent on IDENT once, then answering on its second try, ends read with tries 2", async () => {
+    const r = rig({ "M2:IDENT": (n) => (n === 1 ? noAnswer() : ident("M2")) });
+    const out = await censusCall(r.deps, fresh(), { budgetSeconds: 30 });
+    expect(r.calls).toEqual([VOLT_KEY, "M1:IDENT", "M2:IDENT", "M3:IDENT", "M2:IDENT"]);
+    expect(out.lines).toContain("M2: no answer");
+    expect(out.lines).toContain("M2: second try: answered, ID_BMW_NR 7188110");
+    expect(out.state.done.M2).toMatchObject({ outcome: "read", tries: 2, variant: "M2", fields: { ID_BMW_NR: "7188110" } });
+    expect(out.finished).toBe(true);
+  });
+
   it("a module whose SGBD has no IDENT is marked no_job, not error, and the census goes on", async () => {
     const r = rig({ "M2:IDENT": err("ediabas_error", "EDIABAS reported error 98", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" }) });
     const out = await censusCall(r.deps, fresh(), { budgetSeconds: 30 });

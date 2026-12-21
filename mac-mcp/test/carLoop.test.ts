@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError, engineAnswerUnreadable } from "../src/errors.js";
-import { createCarLoop, errorStop, guardedCarSend, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
+import { createCarLoop, errorStop, guardedCarSend, modulesToRetry, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
+import type { SweepState } from "../src/sweepState.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -193,6 +194,29 @@ describe("errorStop on the native backend's codes", () => {
       expect(stop!.advice).toBe("deal with the cause (bridge_health), then call ediabas_sweep again.");
     });
   }
+});
+
+describe("modulesToRetry", () => {
+  it("returns the silent modules owed a second try, each once, in list order", () => {
+    const list = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "m2"].map((ecu) => ({ ecu, why: ["always"] }));
+    const state: SweepState = {
+      startedAt: new Date(T0).toISOString(),
+      list,
+      sessions: [],
+      previousSilent: ["m4"],
+      done: {
+        M1: { at: "x", outcome: "read" },
+        M2: { at: "x", outcome: "silent", code: "ediabas_error" },
+        M3: { at: "x", outcome: "silent", tries: 2 },
+        M4: { at: "x", outcome: "silent" },
+        M5: { at: "x", outcome: "silent" },
+        M6: { at: "x", outcome: "error", code: "ediabas_error" },
+        M7: { at: "x", outcome: "silent" },
+      },
+    };
+    expect(modulesToRetry(state, [{ ecu: "m5" }]).map((m) => m.ecu)).toEqual(["M2", "M7"]);
+    expect(modulesToRetry(state, [])).toEqual([list[1], list[4], list[6]]);
+  });
 });
 
 describe("the car loop when the client cancels the call (B20)", () => {
