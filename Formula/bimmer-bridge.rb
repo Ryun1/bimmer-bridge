@@ -59,7 +59,8 @@ class BimmerBridge < Formula
     cd("kline") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     cd("ediabasd") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     # The OBD reader's Bluetooth LE helper (CoreBluetooth), with the system's swiftc: macOS only,
-    # and the stage below then puts it in bin/. On Linux there is no helper.
+    # and the stage below puts it in libexec/bimmer-bridge/, not bin/ (Homebrew links bin/ onto
+    # PATH; only the server in front of the helper is the gate). On Linux there is no helper.
     system "obd-ble/build.sh" if OS.mac?
     cd "mac-mcp" do
       # No package's install script runs: the one package that has one is fsevents, a dev package

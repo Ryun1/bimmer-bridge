@@ -11,8 +11,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // (unless $ZIG_NO_BINARY), then exits $ZIG_EXIT (default 0), or $ZIG_EXIT_EDIABASD there. A stub
 // `npm` does nothing, so a run with the Mac server builds nothing either. A stub `uname` prints
 // $UNAME_S (Linux when unset), so the macOS-only step, the obd-ble helper, runs only where a test
-// asks for Darwin: there a stub obd-ble/test.sh logs "obd-ble: test.sh" to $ZIG_LOG and exits
-// $OBD_BLE_EXIT (default 0), and a stub `swiftc` stands for the Xcode Command Line Tools.
+// asks for Darwin: there a stub obd-ble/test.sh logs "obd-ble: test.sh" to $ZIG_LOG (with the
+// OBD_BLE_BT_TESTS it was given, when that is not empty) and exits $OBD_BLE_EXIT (default 0). A stub
+// `swiftc` stands for macOS's /usr/bin/swiftc, an xcrun shim that is there with or without the
+// Xcode Command Line Tools; a stub `xcrun` answers `--find swiftc`, and fails as xcrun does without
+// them when $XCRUN_FAIL is set.
 
 const devDir = new URL("..", import.meta.url).pathname;
 const STUB_ZIG = `#!/bin/sh
@@ -26,7 +29,15 @@ exit "\${ZIG_EXIT:-0}"
 `;
 const STUB_NPM = "#!/bin/sh\nexit 0\n";
 const STUB_UNAME = '#!/bin/sh\necho "${UNAME_S:-Linux}"\n';
-const STUB_OBD_BLE_TEST = '#!/bin/sh\necho "obd-ble: test.sh" >> "$ZIG_LOG"\nexit "${OBD_BLE_EXIT:-0}"\n';
+const STUB_OBD_BLE_TEST = `#!/bin/sh
+if [ -n "$OBD_BLE_BT_TESTS" ]; then echo "obd-ble: test.sh with OBD_BLE_BT_TESTS=$OBD_BLE_BT_TESTS" >> "$ZIG_LOG"; else echo "obd-ble: test.sh" >> "$ZIG_LOG"; fi
+exit "\${OBD_BLE_EXIT:-0}"
+`;
+const STUB_XCRUN = `#!/bin/sh
+[ "$1 $2" = "--find swiftc" ] || exit 64
+if [ -n "$XCRUN_FAIL" ]; then echo "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)" >&2; exit 1; fi
+echo /stub/swiftc
+`;
 
 let tmp = "";
 let bin = "";
@@ -46,6 +57,8 @@ beforeEach(() => {
   chmodSync(join(bin, "uname"), 0o755);
   writeFileSync(join(bin, "swiftc"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(bin, "swiftc"), 0o755);
+  writeFileSync(join(bin, "xcrun"), STUB_XCRUN);
+  chmodSync(join(bin, "xcrun"), 0o755);
   writeFileSync(join(tmp, "obd-ble", "test.sh"), STUB_OBD_BLE_TEST);
   chmodSync(join(tmp, "obd-ble", "test.sh"), 0o755);
 });
@@ -178,8 +191,8 @@ describe("dev/update-mac.sh --engine-only", () => {
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe"]);
     expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
   });
-  it("on macOS builds and checks the obd-ble helper (obd-ble/test.sh) after ediabasd", () => {
-    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin" });
+  it("on macOS builds and checks the obd-ble helper (obd-ble/test.sh) after ediabasd, without its Bluetooth checks whatever the caller exported", () => {
+    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", OBD_BLE_BT_TESTS: "1" });
     expect(r.status, r.stderr).toBe(0);
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
     expect(r.stdout).toContain(`Built: ${tmp}/obd-ble/out/obd-ble`);
@@ -196,14 +209,8 @@ describe("dev/update-mac.sh --engine-only", () => {
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
     expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
   });
-  it("on macOS with no swiftc says to install the Xcode Command Line Tools, and stops before anything is built", () => {
-    // A PATH of only the tools the script uses up to there, and the stubs: no swiftc.
-    const tools = join(tmp, "tools");
-    mkdirSync(tools);
-    const which = (c: string) => spawnSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).stdout.trim();
-    for (const c of ["bash", "dirname", "basename"]) symlinkSync(which(c), join(tools, c));
-    for (const s of ["zig", "uname"]) symlinkSync(join(bin, s), join(tools, s));
-    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin" }, { path: tools });
+  it("on macOS without the Command Line Tools (swiftc's shim on PATH, xcrun finding no swiftc) says to install them, and stops before anything is built", () => {
+    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", XCRUN_FAIL: "1" });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("update-mac.sh: swiftc not found. The OBD reader's Bluetooth helper (obd-ble/) needs it on macOS: install the Xcode Command Line Tools (xcode-select --install), or pass --no-engine to rebuild only the Mac server.");
     expect(zigLog()).toEqual([]);

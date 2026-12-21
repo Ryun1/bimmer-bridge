@@ -8,7 +8,8 @@ if [ "$(uname -s)" != "Darwin" ]; then
   echo "obd-ble/build.sh: the helper is macOS only (CoreBluetooth); this is $(uname -s)" >&2
   exit 1
 fi
-if ! command -v swiftc >/dev/null 2>&1; then
+# As xcrun finds it: /usr/bin/swiftc is a shim that is there without the Command Line Tools.
+if ! xcrun --find swiftc >/dev/null 2>&1; then
   echo "obd-ble/build.sh: swiftc not found; install the Xcode Command Line Tools (xcode-select --install)" >&2
   exit 1
 fi

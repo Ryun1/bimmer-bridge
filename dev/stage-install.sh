@@ -7,11 +7,14 @@
 #
 #   <prefix>/bin/ediabasd                  the engine
 #   <prefix>/bin/kline                     the cable CLI (probe)
-#   <prefix>/bin/obd-ble                   macOS only: the Bluetooth LE helper for the OBD reader
 #   <prefix>/bin/bimmer-bridge-mcp         the launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG,
-#                                          and OBD_BLE_PATH when bin/obd-ble is there, when unset,
-#                                          then execs node (or --node) on the MCP server
+#                                          and OBD_BLE_PATH when libexec/bimmer-bridge/obd-ble is
+#                                          there, when unset, then execs node (or --node) on the MCP
+#                                          server
 #   <prefix>/bin/bimmer-bridge-obdlog      the same launcher for the OBD logger's CLI (dist/obdlog.js)
+#   <prefix>/libexec/bimmer-bridge/obd-ble macOS only: the OBD reader's Bluetooth LE helper. Not in
+#                                          bin/, which Homebrew links onto PATH: it relays bytes to
+#                                          the reader, and only the server in front of it is the gate
 #   <prefix>/libexec/bimmer-bridge/        VERSION, policy/ (the four files the server reads) and
 #                                          mac-mcp/ (dist/, package.json, node_modules/ without the
 #                                          dev packages): the checkout's shape, so the server's
@@ -144,7 +147,8 @@ required=(
   README.md
 )
 # The obd-ble helper (CoreBluetooth) is macOS only: there it is required and staged; on Linux it is
-# neither, and the launchers' OBD_BLE_PATH line does nothing, as bin/obd-ble is absent.
+# neither, and the launchers' OBD_BLE_PATH line does nothing, as libexec/bimmer-bridge/obd-ble is
+# absent.
 helper=0
 if [ "$(uname -s)" = Darwin ]; then
   helper=1
@@ -209,11 +213,12 @@ mkdir -p "$prefix/bin" "$lib/policy" "$lib/mac-mcp" "$share" "$doc"
 
 cp "$repo/ediabasd/zig-out/bin/ediabasd" "$repo/kline/zig-out/bin/kline" "$prefix/bin/"
 chmod 755 "$prefix/bin/ediabasd" "$prefix/bin/kline"
-if [ "$helper" -eq 1 ]; then
-  cp "$repo/obd-ble/out/obd-ble" "$prefix/bin/obd-ble"
-  chmod 755 "$prefix/bin/obd-ble"
-fi
 cp "$repo/VERSION" "$lib/VERSION"
+# The helper under libexec/, never bin/ (see the layout above).
+if [ "$helper" -eq 1 ]; then
+  cp "$repo/obd-ble/out/obd-ble" "$lib/obd-ble"
+  chmod 755 "$lib/obd-ble"
+fi
 cp "$repo/policy/policy.json" "$repo/policy/deny-reasons.json" "$repo/policy/telegrams.json" "$repo/policy/obd.json" "$lib/policy/"
 
 # The server: its build, its manifest and its runtime packages only. npm prune works offline on the
@@ -246,8 +251,8 @@ cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 # With neither absolute it is left unset: a HOME that is set but relative then stops the server at
 # its HOME check (B6); with HOME unset or empty, Node takes the home folder from the user database,
 # nothing stops, and the server reads its default config.local.json under libexec/bimmer-bridge/
-# (an edge case: Claude always passes HOME). OBD_BLE_PATH, when unset, is bin/obd-ble when that file
-# is there (macOS); otherwise it stays unset. bimmer-bridge-obdlog, the OBD logger's CLI
+# (an edge case: Claude always passes HOME). OBD_BLE_PATH, when unset, is libexec/bimmer-bridge/obd-ble
+# when that file is there (macOS); otherwise it stays unset. bimmer-bridge-obdlog, the OBD logger's CLI
 # (mac-mcp/src/obdlog.ts), reads the same settings, so it gets the same launcher.
 # write_launcher NAME ENTRY WHAT: bin/NAME runs mac-mcp/dist/ENTRY; WHAT names it in its messages.
 write_launcher() {
@@ -255,11 +260,11 @@ write_launcher() {
   {
     echo '#!/bin/sh'
     echo "# $what, as installed by dev/stage-install.sh. Sets EDIABASD_PATH,"
-    echo '# EDIABAS_LOCAL_CONFIG and OBD_BLE_PATH (when bin/obd-ble is there) when they are unset,'
+    echo '# EDIABAS_LOCAL_CONFIG and OBD_BLE_PATH (when libexec/bimmer-bridge/obd-ble is there) when'
     if [ -n "$node_path" ]; then
-      echo '# then runs it with the node named below.'
+      echo '# they are unset, then runs it with the node named below.'
     else
-      echo '# then runs it with the node on PATH.'
+      echo '# they are unset, then runs it with the node on PATH.'
     fi
     echo 'set -e'
     echo 'unset CDPATH'
@@ -303,8 +308,8 @@ if [ -z "${EDIABAS_LOCAL_CONFIG:-}" ]; then
       ;;
   esac
 fi
-if [ -z "${OBD_BLE_PATH:-}" ] && [ -f "$prefix/bin/obd-ble" ]; then
-  OBD_BLE_PATH="$prefix/bin/obd-ble"
+if [ -z "${OBD_BLE_PATH:-}" ] && [ -f "$prefix/libexec/bimmer-bridge/obd-ble" ]; then
+  OBD_BLE_PATH="$prefix/libexec/bimmer-bridge/obd-ble"
   export OBD_BLE_PATH
 fi
 ENV

@@ -6,8 +6,8 @@
 #      only the Mac server beside the engine built before); then pins the ediabasd it built in
 #      engine-pin.json at the repo root (git-ignored: its real path, SHA-256 and commit), which the
 #      Mac server checks before each engine start; then, on macOS only, the OBD reader's Bluetooth
-#      LE helper: obd-ble/test.sh builds obd-ble/out/obd-ble and checks it (needs swiftc, from the
-#      Xcode Command Line Tools);
+#      LE helper: obd-ble/test.sh builds obd-ble/out/obd-ble and checks it, never its Bluetooth
+#      checks (needs swiftc, from the Xcode Command Line Tools);
 #   3. the Mac server: install, typecheck, test, build mac-mcp/dist (skipped with --engine-only);
 #   4. prints the version the engine's `health` reports beside the Mac server's (mac-mcp/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
@@ -60,7 +60,8 @@ if [ "$engine" = 1 ]; then
   obd_ble=0
   if [ "$(uname -s)" = Darwin ]; then
     obd_ble=1
-    if ! command -v swiftc >/dev/null 2>&1; then
+    # As xcrun finds it: /usr/bin/swiftc is a shim that is there without the Command Line Tools.
+    if ! xcrun --find swiftc >/dev/null 2>&1; then
       echo "update-mac.sh: swiftc not found. The OBD reader's Bluetooth helper (obd-ble/) needs it on macOS: install the Xcode Command Line Tools (xcode-select --install), or pass --no-engine to rebuild only the Mac server." >&2
       exit 1
     fi
@@ -107,9 +108,10 @@ if [ "$engine" = 1 ]; then
   echo "Pinned: $real (sha256 ${sha:0:12})"
 
   # The OBD reader's Bluetooth LE helper, macOS only: test.sh builds it, then checks it with no
-  # reader present (no Bluetooth check unless OBD_BLE_BT_TESTS=1). A failure stops the script here.
+  # reader present and never its Bluetooth checks, whatever the caller exported, so an update is the
+  # same with Bluetooth off. A failure stops the script here.
   if [ "$obd_ble" = 1 ]; then
-    "$repo/obd-ble/test.sh"
+    OBD_BLE_BT_TESTS= "$repo/obd-ble/test.sh"
     echo "Built: $repo/obd-ble/out/obd-ble"
   fi
 fi

@@ -180,14 +180,18 @@ describe("dev/stage-install.sh", () => {
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
   });
 
-  it("on macOS stages the obd-ble helper as bin/obd-ble, mode 755, and both launchers set OBD_BLE_PATH to it", () => {
+  it("on macOS stages the obd-ble helper as libexec/bimmer-bridge/obd-ble, mode 755, never in bin/, and both launchers set OBD_BLE_PATH to it", () => {
     const r = stageOn("Darwin", prefix);
     expect(r.status, r.stderr).toBe(0);
-    expect(readFileSync(join(prefix, "bin/obd-ble"), "utf8")).toBe("#!/bin/sh\necho fake obd-ble\n");
-    expect(statSync(join(prefix, "bin/obd-ble")).mode & 0o777).toBe(0o755);
+    const helper = join(prefix, "libexec/bimmer-bridge/obd-ble");
+    expect(readFileSync(helper, "utf8")).toBe("#!/bin/sh\necho fake obd-ble\n");
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+    // bin/ is what Homebrew links onto PATH: the relay stays behind the server's gate.
+    expect(existsSync(join(prefix, "bin/obd-ble"))).toBe(false);
+    expect(readdirSync(join(prefix, "bin")).sort()).toEqual(["bimmer-bridge-mcp", "bimmer-bridge-obdlog", "ediabasd", "kline"]);
     for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) {
       expect(readFileSync(join(prefix, l), "utf8"), l).toContain("OBD_BLE_PATH");
-      expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe(join(prefix, "bin/obd-ble"));
+      expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe(helper);
     }
     expect(check(prefix).status).toBe(0);
   });
@@ -204,7 +208,7 @@ describe("dev/stage-install.sh", () => {
   it("on Linux a built helper is not copied, and the launchers leave OBD_BLE_PATH unset", () => {
     const r = stageOn("Linux", prefix);
     expect(r.status, r.stderr).toBe(0);
-    expect(existsSync(join(prefix, "bin/obd-ble"))).toBe(false);
+    expect(walk(prefix).filter((f) => f.includes("obd-ble"))).toEqual([]);
     for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
   });
 
@@ -213,7 +217,7 @@ describe("dev/stage-install.sh", () => {
     const r = stageOn("Linux", prefix);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout + r.stderr).not.toContain("obd-ble");
-    expect(existsSync(join(prefix, "bin/obd-ble"))).toBe(false);
+    expect(walk(prefix).filter((f) => f.includes("obd-ble"))).toEqual([]);
   });
 
   it("an OBD_BLE_PATH the user set wins, in both launchers", () => {

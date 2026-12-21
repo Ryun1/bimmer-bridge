@@ -66,7 +66,8 @@ case "$(uname -m)" in
   *) die "no tarball for $(uname -m): x86_64 and aarch64 only" ;;
 esac
 if [ "$os" = macos ]; then
-  command -v swiftc >/dev/null 2>&1 || die "swiftc not found: the obd-ble helper needs it on macOS (install the Xcode Command Line Tools: xcode-select --install)"
+  # As xcrun finds it: /usr/bin/swiftc is a shim that is there without the Command Line Tools.
+  xcrun --find swiftc >/dev/null 2>&1 || die "swiftc not found: the obd-ble helper needs it on macOS (install the Xcode Command Line Tools: xcode-select --install)"
 fi
 if command -v sha256sum >/dev/null 2>&1; then
   sha256() { sha256sum "$1" | awk '{print $1}'; }
@@ -130,7 +131,8 @@ for f in bin/ediabasd bin/kline bin/bimmer-bridge-mcp bin/bimmer-bridge-obdlog; 
   [ -x "$u/$f" ] || die "the unpacked tree has no executable $f"
 done
 if [ "$os" = macos ]; then
-  [ -x "$u/bin/obd-ble" ] || die "the unpacked tree has no executable bin/obd-ble"
+  [ -x "$u/libexec/bimmer-bridge/obd-ble" ] || die "the unpacked tree has no executable libexec/bimmer-bridge/obd-ble"
+  [ ! -e "$u/bin/obd-ble" ] || die "the unpacked tree has bin/obd-ble: the helper belongs under libexec/bimmer-bridge/ only"
 fi
 for f in libexec/bimmer-bridge/VERSION libexec/bimmer-bridge/policy/policy.json libexec/bimmer-bridge/policy/deny-reasons.json \
   libexec/bimmer-bridge/policy/telegrams.json libexec/bimmer-bridge/policy/obd.json libexec/bimmer-bridge/mac-mcp/dist/index.js libexec/bimmer-bridge/mac-mcp/dist/obdlog.js libexec/bimmer-bridge/mac-mcp/dist/obdlogd.js libexec/bimmer-bridge/mac-mcp/package.json \

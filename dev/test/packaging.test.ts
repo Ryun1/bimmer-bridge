@@ -249,11 +249,15 @@ describe("dev/make-tarball.sh checks the unpacked tree for every entry stage-ins
 
 describe("dev/make-tarball.sh and the obd-ble helper, macOS only", () => {
   const tarball = read("dev/make-tarball.sh");
-  it("builds the helper on macOS only, before staging, and checks bin/obd-ble in the unpacked tree on macOS only", () => {
+  it("needs swiftc as xcrun finds it on macOS (/usr/bin/swiftc is a shim that is there without the Command Line Tools)", () => {
+    expect(tarball).toMatch(/^if \[ "\$os" = macos \]; then\n(?: {2}#.*\n)* {2}xcrun --find swiftc >\/dev\/null 2>&1 \|\| die "[^"\n]*xcode-select --install[^"\n]*"\nfi$/m);
+    expect(tarball).not.toContain("command -v swiftc");
+  });
+  it("builds the helper on macOS only, before staging, and checks libexec/bimmer-bridge/obd-ble (never bin/) in the unpacked tree on macOS only", () => {
     const build = /^if \[ "\$os" = macos \]; then\n {2}step "[^"\n]*"\n {2}"\$src\/obd-ble\/build\.sh"\nfi$/m.exec(tarball);
     expect(build, "the build, under if macos").not.toBeNull();
     expect(build!.index).toBeLessThan(tarball.indexOf('dev/stage-install.sh" --prefix'));
-    expect(tarball).toMatch(/^if \[ "\$os" = macos \]; then\n {2}\[ -x "\$u\/bin\/obd-ble" \] \|\| die "the unpacked tree has no executable bin\/obd-ble"\nfi$/m);
+    expect(tarball).toMatch(/^if \[ "\$os" = macos \]; then\n {2}\[ -x "\$u\/libexec\/bimmer-bridge\/obd-ble" \] \|\| die "the unpacked tree has no executable libexec\/bimmer-bridge\/obd-ble"\n {2}\[ ! -e "\$u\/bin\/obd-ble" \] \|\| die "[^"\n]*"\nfi$/m);
   });
 });
 
