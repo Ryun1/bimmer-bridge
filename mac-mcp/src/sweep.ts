@@ -1,7 +1,7 @@
 import type { JobResult } from "./apiTypes.js";
 import { isNoAnswer, runModules, SWEEP_WORDS, type CarLoopPreflight, type ModuleRunResult, type Request } from "./carLoop.js";
 import { cleanText, errorText } from "./errors.js";
-import { faultStatus } from "./faultStatus.js";
+import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, jobStatusText, plural, type ResultSet } from "./formatCommon.js";
 import { detailCodes, faultCode, faultCodeOf, findKey, isFaultSet, MAX_DETAILS, type SilentEcu } from "./formatEdiabas.js";
 import type { SweepState, SweepStore } from "./sweepState.js";
@@ -166,7 +166,11 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
         for (const [label, codes] of left) notes.push(`not detailed (${label}): ${codes.map(faultCode).join(", ")}`);
       }
 
-      const summary = found.length ? `${plural(found.length, "fault")} (${found.map((f) => (f.state ? `${f.code} ${f.state}` : f.code)).join(", ")})` : "no faults";
+      // An entry the module says has not occurred is listed apart from the faults; mark.faults keeps every code.
+      const real = found.filter((f) => f.state !== NOT_OCCURRED);
+      const quiet = found.filter((f) => f.state === NOT_OCCURRED);
+      let summary = real.length ? `${plural(real.length, "fault")} (${real.map((f) => (f.state ? `${f.code} ${f.state}` : f.code)).join(", ")})` : "no faults";
+      if (quiet.length) summary += `; ${plural(quiet.length, "entry", "entries")} that ${quiet.length === 1 ? "has" : "have"} not occurred (${quiet.map((f) => f.code).join(", ")})`;
       return { text: `${summary}${notes.map((n) => `; ${n}`).join("")}`, mark: { faults: found.map((f) => f.code) } };
     },
   });
