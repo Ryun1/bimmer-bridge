@@ -7,7 +7,11 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-Nothing on main since 0.17.0 yet.
+On main since 0.17.0; the version stays 0.17.0 until a release is made.
+
+**The engine's cable open skips its own holder scan when the request's check of the same port
+answered none less than 100 ms earlier.** In every other case it scans as before; libkline's lock
+and exclusive open are unchanged.
 
 ## What changed in 0.17.0
 
@@ -187,10 +191,6 @@ stopped at "Staging", and a run on a used checkout staged whatever helper was bu
 runs `obd-ble/test.sh` (build and checks, never the Bluetooth checks) after the engines, and a run
 that builds stops before the suites when `swiftc` is missing. Nothing changes on Linux or with
 `--no-build`.
-
-**The engine's cable open skips its own holder scan when the request's check of the same port
-answered none less than 100 ms earlier.** In every other case it scans as before; libkline's lock
-and exclusive open are unchanged.
 
 ## What changed in 0.16.0
 
