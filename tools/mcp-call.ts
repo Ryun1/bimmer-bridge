@@ -7,7 +7,7 @@
  * on a replay build.
  *
  *   (cd mac-mcp && npm run build)
- *   EDIABAS_BACKEND=native EDIABASD_PATH=… node --import ./dev/ts-resolve.mjs dev/mcp-call.ts \
+ *   EDIABAS_BACKEND=native EDIABASD_PATH=… node --import ./tools/ts-resolve.mjs tools/mcp-call.ts \
  *     --engine ediabasd-zig --must-pass --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out ~/m2/e/zig-faults.txt
  *
  * It starts mac-mcp/dist/index.js with this Node over stdio, giving it this process's whole
@@ -56,7 +56,7 @@ import { allowanceProblem, CallFailedError, callOnce, engineNameProblem, failedI
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const USAGE =
-  "usage: node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine NAME --tool NAME --args JSON --out FILE [--allow-warning TEXT]… [--must-pass]\n" +
+  "usage: node --import ./tools/ts-resolve.mjs tools/mcp-call.ts --engine NAME --tool NAME --args JSON --out FILE [--allow-warning TEXT]… [--must-pass]\n" +
   '  --engine (required) must be the one engine bridge_health names: exactly one line starting "Engine: NAME ".\n' +
   '  --args is a JSON object; --allow-warning (starting "WARNING:") matches the start of a health line exactly, e.g. "WARNING: this engine is a replay build".\n' +
   "  --must-pass: an answer with no text, or a line where an item did not read (\"<label>: error: …\", \"<label>: no result returned\"), exits 4.\n" +

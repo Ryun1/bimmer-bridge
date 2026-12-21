@@ -20,7 +20,7 @@ How the pieces fit: [architecture.md](architecture.md). What it refuses and why:
 - Claude Code or the Claude desktop app.
 
 **On Linux.** The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker
-container at the desk (`dev/linux-suite.sh`, [m3-results](history/results/m3-results.md)); CI builds and
+container at the desk (`scripts/linux-suite.sh`, [m3-results](history/results/m3-results.md)); CI builds and
 checks both Linux tarballs (x86_64 and aarch64) on every change. No Linux machine
 has ever been on a cable. The cable needs a udev rule so that your user can open it without root:
 the rule is in [kline/README.md](../kline/README.md#linux-permissions) (it tags the cable
@@ -95,12 +95,12 @@ step packs the `.skill` files with `zip`, and [the skills](#the-skills) are unpa
 
 ```sh
 git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
-dev/update-mac.sh --no-pull
+scripts/update-mac.sh --no-pull
 skills/install.sh --no-link
-dev/stage-install.sh --prefix <prefix> --node "$(command -v node)"
+scripts/stage-install.sh --prefix <prefix> --node "$(command -v node)"
 ```
 
-`dev/update-mac.sh` builds the cable layer (`kline/`), then the engine (`ediabasd/`), each with
+`scripts/update-mac.sh` builds the cable layer (`kline/`), then the engine (`ediabasd/`), each with
 `zig build -Doptimize=ReleaseSafe`, which runs its tests first and installs nothing if one fails
 (`Built: <repo>/ediabasd/zig-out/bin/ediabasd`). It then pins the engine it built
 ([the engine pin](#the-engine-pin)): `Pinned: <path> (sha256 <first 12 digits>)`. Last it installs,
@@ -111,8 +111,8 @@ config does not exist yet ([next section](#the-engines-config)), so the engine's
 that need the git submodule `third_party/ediabaslib` skip without it; nothing else needs it.
 
 `skills/install.sh --no-link` builds the two `.skill` files into `skills/dist/` (without them
-`dev/stage-install.sh` stages no skills and says so on stderr). Last,
-`dev/stage-install.sh` copies what was built into `<prefix>`, the same layout as a tarball: give
+`scripts/stage-install.sh` stages no skills and says so on stderr). Last,
+`scripts/stage-install.sh` copies what was built into `<prefix>`, the same layout as a tarball: give
 it an absolute folder that does not exist yet, or an empty one (for example
 `"$HOME/.local/opt/bimmer-bridge"`). It builds nothing and prints `Staged <version> in <prefix>`.
 `--node` writes into the launcher the absolute path of the `node` it runs, since Claude starts the
@@ -128,10 +128,10 @@ folder (`~/.config/bimmer-bridge/bridge.json`, or under `$XDG_CONFIG_HOME/bimmer
 is an absolute path), as it is (the two files have the same keys and format), or the install starts
 with every setting at its default.
 
-If the checkout ran release 0.15.0 or older, `dev/stage-install.sh` refuses its first stage with
+If the checkout ran release 0.15.0 or older, `scripts/stage-install.sh` refuses its first stage with
 "mac-mcp/dist holds files that are not the build of a source under mac-mcp/src (a stale build:
-delete mac-mcp/dist and build again)": `dev/update-mac.sh` never clears `mac-mcp/dist`, and it
-still holds the removed VM client's build. Run `rm -rf mac-mcp/dist && dev/update-mac.sh --no-pull`
+delete mac-mcp/dist and build again)": `scripts/update-mac.sh` never clears `mac-mcp/dist`, and it
+still holds the removed VM client's build. Run `rm -rf mac-mcp/dist && scripts/update-mac.sh --no-pull`
 in the checkout, then stage again.
 
 To run the checkout's own server without staging (when working on the bridge), see
@@ -323,10 +323,10 @@ written) unless every path it would derive from `HOME` is set absolutely.
 - **Homebrew:** `brew upgrade bimmer-bridge`.
 - **Tarball:** unpack the new one beside the old, point the registration at its launcher, and
   remove the old folder.
-- **Source:** in the checkout, `dev/update-mac.sh`, then `skills/install.sh --no-link`, then
-  stage again into an empty `<prefix>` (`dev/stage-install.sh` refuses a folder that is not
-  empty): remove the old `<prefix>` and run the same `dev/stage-install.sh` line as at install.
-  `dev/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips the
+- **Source:** in the checkout, `scripts/update-mac.sh`, then `skills/install.sh --no-link`, then
+  stage again into an empty `<prefix>` (`scripts/stage-install.sh` refuses a folder that is not
+  empty): remove the old `<prefix>` and run the same `scripts/stage-install.sh` line as at install.
+  `scripts/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips the
   pull), builds and pins the engine, then builds the server, last on purpose, so a failed engine
   build never leaves a new server beside an old engine. `--no-engine` skips the engine and leaves
   the pin as it is; `--engine-only` builds only the engine; the two together are a usage error.
@@ -345,13 +345,13 @@ settings and the engine's config are outside the install and are never replaced.
 
 ### The engine pin
 
-In a source checkout, `dev/update-mac.sh` pins the engine it built: it writes `engine-pin.json`
+In a source checkout, `scripts/update-mac.sh` pins the engine it built: it writes `engine-pin.json`
 at the repo root (git-ignored, mode 0600) with the real path of `ediabasd/zig-out/bin/ediabasd`,
 its SHA-256 and the commit it was built from (`-dirty` when the tree had changes). Before each
 start of the engine the server checks that binary against it: a pinned binary that hashes
 differently, or the checkout's build with no pin for it, is refused with `engine_unavailable` and
 nothing starts. So any other `zig build` in `ediabasd/` (a test build, a branch you checked out)
-makes the bridge refuse until you run `dev/update-mac.sh` again and restart Claude.
+makes the bridge refuse until you run `scripts/update-mac.sh` again and restart Claude.
 `bridge_health` shows `Engine pin: matches (commit …, pinned …)` when Claude runs the checkout's
 own server ([development.md](development.md#the-native-backend)). Only a checkout's build is
 pinned: an engine at any other path runs unpinned, and an installed or staged bridge (Homebrew,
@@ -409,7 +409,7 @@ code is listed in [tools.md](tools.md#errors).
 | `bimmer-bridge` is not connected (`/mcp`), or the desktop app shows the server failed | the launcher's `node` is missing, the path in the registration is wrong, or the server stopped at start-up | Read the server's stderr: in the desktop app `~/Library/Logs/Claude/mcp-server-bimmer-bridge.log`. A `fatal:` line says what to fix |
 | **engine_unavailable**, its last line on stderr `config: cannot read … create config.json with at least "ecuPath"` | the engine's config does not exist yet | [The engine's config](#the-engines-config), then ask again |
 | **engine_unavailable** with any other `config:` line | the engine's config is not valid (strict JSON, the keys above) | Fix what the line names; `ediabasd health` shows the same message |
-| **engine_unavailable**: "… is not the build dev/update-mac.sh pinned" or "… there is no pin for it" | a checkout's engine was rebuilt outside `dev/update-mac.sh` | `dev/update-mac.sh`, then restart Claude ([the engine pin](#the-engine-pin)) |
+| **engine_unavailable**: "… is not the build scripts/update-mac.sh pinned" or "… there is no pin for it" | a checkout's engine was rebuilt outside `scripts/update-mac.sh` | `scripts/update-mac.sh`, then restart Claude ([the engine pin](#the-engine-pin)) |
 | **config_error** naming `stateDir` | the engine's config has no `stateDir` | Add the line the message gives, then restart Claude |
 | **config_error** naming a setting that asks for the VM, "… which was removed after 0.15.0" | a setting left from the VM | [the last section](#if-you-used-the-vm-backend) |
 | **policy_mismatch** or **gate_mismatch** | the engine and the server were built from different `policy/` files | Update so both come from one build ([Updating](#updating)), then restart Claude |

@@ -21,7 +21,7 @@ describe("formatBridgeHealth", () => {
   };
   const latch = { at: "2026-12-01T10:00:00Z", ecu: "NVE_65", job: "STATUS_X", what: "send", reason: "service", concept: null, frame: "83 57 F1 2E 01 02", frameLength: 6 };
   const GATE_WARNING =
-    "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh).";
+    "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh).";
 
   describe("the checks before a send (B16)", () => {
     const checks = { preflightMode: "enforce" as const, preflightExceptions: 2, telegramRuleError: null };
@@ -39,7 +39,7 @@ describe("formatBridgeHealth", () => {
     it("warns when the engine reports no sent log: every car tool refuses", () => {
       for (const sentLog of [undefined, 0, 2]) {
         expect(lines({ ...base, sentLog }, checks)).toContain(
-          "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then restart Claude.",
+          "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.",
         );
       }
     });
@@ -102,7 +102,7 @@ describe("formatBridgeHealth", () => {
   it("a Zig engine of another version is a WARNING before the policy line", () => {
     const lines = formatBridgeHealth({ ...base, version: "0.7.0" }, 5, mac, sha, tsha).split("\n");
     const i = lines.findIndex((l) => l.startsWith("Job policy:"));
-    expect(lines[i - 1]).toBe("WARNING: the engine is 0.7.0 but this Mac server is 0.7.1: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then quit Claude completely (Cmd+Q) and open it again.");
+    expect(lines[i - 1]).toBe("WARNING: the engine is 0.7.0 but this Mac server is 0.7.1: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then quit Claude completely (Cmd+Q) and open it again.");
   });
 
   it("an engine name with control characters or great length cannot forge or push out a line", () => {
@@ -119,14 +119,14 @@ describe("formatBridgeHealth", () => {
   it("bridge_health keeps the job engine's own warning when that engine's policy differs", () => {
     const text = formatBridgeHealth({ ...base, policySha256: "0".repeat(64) }, 5, mac, sha, tsha);
     expect(text.split("\n").filter((l) => l.includes("[policy_mismatch]"))).toEqual([
-      "WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or restart Claude.",
+      "WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), or restart Claude.",
     ]);
   });
 
   it.each([["absent", undefined], ["null", null], ["empty", ""]])("bridge_health warns when the engine reports no policy hash (%s), as every ediabas_* tool then refuses (B14)", (_what, policySha256) => {
     const text = formatBridgeHealth({ ...base, policySha256 }, 5, mac, sha, tsha);
     expect(text.split("\n").filter((l) => l.includes("[policy_mismatch]"))).toEqual([
-      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then restart Claude.",
+      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.",
     ]);
   });
 

@@ -105,7 +105,7 @@ descriptions that say they read) but the SGBD sends a write service: `$2E`/`$3B`
 `$14` clear fault memory, or a non-default session followed by a `$3B` of code and a routine
 (`DSC_E65`). The key is the name as the caller gives it, so each SGBD is listed together with
 every group (`.grp`) that can resolve to it: EDIABAS runs a group name as the variant it
-identifies (`D_DSC` runs `DSC_E65`). The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET reference judges the requested name only. `dev/sgbd-sweep.ts` finds both by reading the SGBD and
+identifies (`D_DSC` runs `DSC_E65`). The Zig engine applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to, before the job runs, and answers `job_not_allowed`; the .NET reference judges the requested name only. `tools/sgbd-sweep.ts` finds both by reading the SGBD and
 group files ([policy/README.md](../policy/README.md)); its 2026-11-24 run over the owner's 1,251
 SGBDs and 353 groups gave 18 jobs on 13 SGBDs, reachable through 13 groups. It also lists 11
 jobs on the E61's own modules that actuate rather than read (`$30` with no report-current-state
@@ -440,7 +440,7 @@ Unknown params are `bad_request`. `health` never opens the cable: it reads USB i
 try-locks the cable's lock file in `/tmp`, releasing it at once. `locked` means another session
 holds the cable; `unsupported`, that the device is not an FTDI FT232R. `latency` is what the
 last live session in this process applied (`"1ms"`, `"16ms"`, `"unsupported"`), null before any.
-`replay` is reported only by a dev replay build, whose cable is a recording (`port` is then its config's `replay` value as written, `latency` null, `holders` empty; [dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay));
+`replay` is reported only by a dev replay build, whose cable is a recording (`port` is then its config's `replay` value as written, `latency` null, `holders` empty; [tools/README.md](../tools/README.md#the-replay-builds-ediabasd-replay));
 no installed engine can report it.
 `policySha256` is the lower-case hex SHA-256 of the embedded policy file's bytes.
 - `cable.holders`: this user's other processes that have the cable's device open (libkline's

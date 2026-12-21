@@ -2,7 +2,7 @@
 /**
  * SGBD sweep: which jobs that the job policy allows send something other than a read?
  *
- *   node --import ./dev/ts-resolve.mjs dev/sgbd-sweep.ts <folder of .prg and .grp files> [--json <out.json>]
+ *   node --import ./tools/ts-resolve.mjs tools/sgbd-sweep.ts <folder of .prg and .grp files> [--json <out.json>]
  *
  * The policy decides by name, and the agent's description screen by what the SGBD says about
  * the job. Neither sees the telegrams a job sends. This reads the SGBD files themselves (copied
@@ -241,7 +241,7 @@ function printReport(r: SweepReport): void {
 if (import.meta.main) {
   const [folder, flag, out] = process.argv.slice(2);
   if (!folder || (flag !== undefined && (flag !== "--json" || !out))) {
-    console.error("usage: node --import ./dev/ts-resolve.mjs dev/sgbd-sweep.ts <folder of .prg and .grp files> [--json <out.json>]");
+    console.error("usage: node --import ./tools/ts-resolve.mjs tools/sgbd-sweep.ts <folder of .prg and .grp files> [--json <out.json>]");
     process.exit(2);
   }
   const guard = PolicyGuard.load();

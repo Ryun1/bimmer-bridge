@@ -299,8 +299,8 @@ describe("ediabas_describe", () => {
     ["ediabas_unavailable", 503, { reason: "api32.dll missing" }, /^\[ediabas_unavailable\] The native engine \(ediabasd\) could not start EDIABAS \(api32\.dll missing\)\. Run bridge_health/],
     // errors.ts:216: the cable is this Mac's; the EDIABAS error number is not shown.
     ["cable_not_found", 502, { errorCode: 28, errorText: "IFH-0018: INITIALIZATION ERROR" }, /^\[cable_not_found\] No K\+DCAN cable is attached to this Mac\..*Do not retry until the user says it is connected\./],
-    // errors.ts: the engine's own message, then run dev/update-mac.sh.
-    ["telegram_check_unavailable", 503, { reason: "gate_mismatch" }, /^\[telegram_check_unavailable\] x Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build \(from a source checkout: dev\/update-mac\.sh\) and restart Claude \(Cmd\+Q\); nothing can be read until then\./],
+    // errors.ts: the engine's own message, then run scripts/update-mac.sh.
+    ["telegram_check_unavailable", 503, { reason: "gate_mismatch" }, /^\[telegram_check_unavailable\] x Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build \(from a source checkout: scripts\/update-mac\.sh\) and restart Claude \(Cmd\+Q\); nothing can be read until then\./],
   ] as const)("maps the engine's %s", async (code, status, details, msg) => {
     override("GET /ediabas/describe", () => agentErr(status, code, "x", details));
     const { call } = await connect();
@@ -661,7 +661,7 @@ describe("approval changes", () => {
     const { call, auditLines } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-zig\) job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. Nothing was sent\. They must carry the same policy\/policy\.json: rebuild or reinstall the bridge so the server and the engine come from the same build \(from a source checkout: dev\/update-mac\.sh\) and restart Claude \(Cmd\+Q\)\./);
+    expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-zig\) job policy \(sha256 000000000000\) differs from this Mac's \([0-9a-f]{12}\)\. Nothing was sent\. They must carry the same policy\/policy\.json: rebuild or reinstall the bridge so the server and the engine come from the same build \(from a source checkout: scripts\/update-mac\.sh\) and restart Claude \(Cmd\+Q\)\./);
     for (const [tool, args] of [
       ["ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] }],
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
@@ -680,7 +680,7 @@ describe("approval changes", () => {
     const { call } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.text).toMatch(/^\[policy_mismatch\]/);
-    expect(r.text).toContain("rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q)");
+    expect(r.text).toContain("rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q)");
     expect(r.text).not.toContain("older side");
     expect(r.text).not.toContain("Update line");
   });

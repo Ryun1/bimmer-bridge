@@ -1074,7 +1074,7 @@ describe("engine-diff.ts jobs and screen against two fake engines", () => {
 
   it("the read-only mode still has no way to send job or jobs", async () => {
     // A type test: no JobMethod is a ReadOnlyMethod, and Engine.request takes only those. The
-    // lines marked @ts-expect-error fail `npm run typecheck:dev` the day either changes.
+    // lines marked @ts-expect-error fail `npm run typecheck:tools` the day either changes.
     const noneShared: [Extract<JobMethod | "health", ReadOnlyMethod>] extends [never] ? true : false = true;
     expect(noneShared).toBe(true);
     const log = join(dir, "requests.jsonl");

@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # Checks what the last job of .github/workflows/release.yml downloaded, before SHA256SUMS is
 # written: DIR must hold exactly the assets of VERSION (this tree's), each beside the .sha256 its
-# build job wrote (dev/write-sha256sums.sh --each), and nothing else:
+# build job wrote (scripts/write-sha256sums.sh --each), and nothing else:
 #
-#   bimmer-bridge-VERSION.tar.gz                   the source archive (dev/make-source-archive.sh)
-#   bimmer-bridge-VERSION-linux-x86_64.tar.gz      the Linux tarballs (dev/make-tarball.sh)
+#   bimmer-bridge-VERSION.tar.gz                   the source archive (scripts/make-source-archive.sh)
+#   bimmer-bridge-VERSION-linux-x86_64.tar.gz      the Linux tarballs (scripts/make-tarball.sh)
 #   bimmer-bridge-VERSION-linux-aarch64.tar.gz
 #   NAME.skill                                     one per skill: each folder of skills/ with a
-#                                                  SKILL.md (dev/make-skill-files.sh)
+#                                                  SKILL.md (scripts/make-skill-files.sh)
 #
-# Each file is checked against its .sha256 (dev/write-sha256sums.sh --check-each); a missing,
+# Each file is checked against its .sha256 (scripts/write-sha256sums.sh --check-each); a missing,
 # extra or empty (0 bytes) file is named. When everything holds, the .sha256 files are removed, leaving only the
-# assets for dev/write-sha256sums.sh DIR. On a failure nothing is removed.
+# assets for scripts/write-sha256sums.sh DIR. On a failure nothing is removed.
 #
-# Usage: dev/check-release-assets.sh DIR
+# Usage: scripts/check-release-assets.sh DIR
 # Exit 0 when DIR holds exactly the assets and each matches; 1 otherwise (named); 2 on a usage error.
 set -euo pipefail
 
-[ $# -eq 1 ] || { echo "usage: dev/check-release-assets.sh DIR" >&2; exit 2; }
+[ $# -eq 1 ] || { echo "usage: scripts/check-release-assets.sh DIR" >&2; exit 2; }
 die() { echo "check-release-assets.sh: $*" >&2; exit 1; }
 unset CDPATH
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,7 +40,7 @@ done
 [ "$skills" -gt 0 ] || die "no skill in $repo/skills/"
 wanted="$(printf '%s\n' "$wanted" | LC_ALL=C sort)"
 
-bash "$repo/dev/write-sha256sums.sh" --check-each "$dir" >/dev/null
+bash "$repo/scripts/write-sha256sums.sh" --check-each "$dir" >/dev/null
 
 found="$(cd "$dir" && find . -mindepth 1 -maxdepth 1 -type f ! -name '*.sha256' | sed 's|^\./||' | LC_ALL=C sort)"
 missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$wanted") <(printf '%s\n' "$found"))"

@@ -365,7 +365,7 @@ describe("native preflight", () => {
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(r.text).toMatch(/^\[policy_mismatch\] The engine's \(ediabasd-zig\) job policy \(sha256 000000000000\) differs/);
     // Native has no VM agent: the fix is the engine's, not the Update line's.
-    expect(r.text).toContain("rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q)");
+    expect(r.text).toContain("rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q)");
     expect(r.text).not.toMatch(/agent|Update line|vm_health/);
     expect(backend.jobs).toEqual([]);
   });
@@ -376,7 +376,7 @@ describe("native preflight", () => {
     const want =
       `[policy_mismatch] The engine (ediabasd-zig ${SERVER_VERSION}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac ` +
       "(an engine whose built-in policy did not load reports none). Nothing was sent. " +
-      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q); do not retry.";
+      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q); do not retry.";
     expect((await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" })).text).toBe(want);
     expect((await call("ediabas_list_ecus")).text).toBe(want);
     expect(backend.jobs).toEqual([]);
@@ -411,7 +411,7 @@ describe("native preflight", () => {
       expect(r.isError).toBe(true);
       expect(r.text).toBe(
         `[config_error] This engine (ediabasd-zig ${SERVER_VERSION}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with dev/update-mac.sh; " +
+          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with scripts/update-mac.sh; " +
           'docs/development.md, "The native backend"), then add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json and restart Claude.',
       );
       expect(r.text).not.toContain("comes from the environment");
@@ -493,7 +493,7 @@ describe("native preflight", () => {
     for (const [tool, args] of EVERY_TOOL) {
       const r = await call(tool, args);
       expect(r.text, tool).toMatch(/\[gate_mismatch\] The engine's frame gate \(list /);
-      expect(r.text, tool).toContain("Nothing was sent. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude. Do not retry.");
+      expect(r.text, tool).toContain("Nothing was sent. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry.");
     }
     expect(backend.ecuLists).toBe(0);
     expect(backend.describes).toEqual([]);
@@ -510,7 +510,7 @@ describe("native preflight", () => {
     expect(r.text).toMatch(/^\[gate_mismatch\]/);
     expect(r.text).toContain(
       `The engine's frame gate (list 000000000000) is not built from this Mac's policy/telegrams.json (list ${TELEGRAMS_SHA.slice(0, 12)}). ` +
-        "Nothing was sent. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude. Do not retry.",
+        "Nothing was sent. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry.",
     );
     expect(backend.jobs).toEqual([]);
     expect(backend.batches).toEqual([]);
@@ -862,7 +862,7 @@ describe("what the model is told on native", () => {
   it("telegram_check_unavailable on native says to rebuild or reinstall the bridge", async () => {
     const said = "The engine's libkline is not the one it was built with; nothing was sent.";
     expect(await jobError("telegram_check_unavailable", said, { reason: "gate_mismatch" })).toBe(
-      `[telegram_check_unavailable] ${said} Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then.`,
+      `[telegram_check_unavailable] ${said} Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then.`,
     );
   });
 
@@ -962,7 +962,7 @@ describe("error texts on native name the engine, the cable on this Mac and bridg
 
   it("ediabas_unavailable for no_interpreter says to rebuild or reinstall the bridge, and names no other engine", () => {
     const text = engineError("ediabas_unavailable", "x", { reason: "no_interpreter" }, true).message;
-    expect(text).toBe("The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. The user rebuilds or reinstalls the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restarts Claude (Cmd+Q). Tell the user; do not retry.");
+    expect(text).toBe("The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. The user rebuilds or reinstalls the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restarts Claude (Cmd+Q). Tell the user; do not retry.");
   });
 
   it("ecu_not_found names the engine's Ecu folder", () => {
@@ -1581,7 +1581,7 @@ describe("bridge_logs on native", () => {
       expect(r.isError).toBe(true);
       expect(r.text).toMatch(/^\[config_error\]/);
       expect(r.text).toContain("this ediabasd does not report its folders");
-      expect(r.text).toContain("rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q)");
+      expect(r.text).toContain("rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q)");
       expect(r.text).not.toContain("made-up");
     }
   });
@@ -1778,7 +1778,7 @@ describe("createAppServer", () => {
   }
 
   describe("the engine pin", () => {
-    const refused = "ediabasd at /x is not the build dev/update-mac.sh pinned: synthetic. Nothing was sent. Tell the user to run dev/update-mac.sh and restart Claude.";
+    const refused = "ediabasd at /x is not the build scripts/update-mac.sh pinned: synthetic. Nothing was sent. Tell the user to run scripts/update-mac.sh and restart Claude.";
 
     it("a refused pin starts no engine: bridge_health and every car tool are engine_unavailable with the pin's text", async () => {
       const a = await app({ EDIABAS_BACKEND: "native" }, { ediabasdPath: "/opt/eb/ediabasd" }, [], { enginePin: () => ({ ok: false, message: refused }) });
@@ -2833,7 +2833,7 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     const r = await a.call("ediabas_job", IDENT);
     expect(r.text).toBe(
       "[config_error] This engine (ediabasd-zig 0.1.0) does not report what it sends, so this Mac cannot check it. Nothing was sent. " +
-        "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude.",
+        "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude.",
     );
     expect(a.jobsSent()).toBe(0);
     expect((await a.call("ediabas_list_ecus")).isError).toBeFalsy();

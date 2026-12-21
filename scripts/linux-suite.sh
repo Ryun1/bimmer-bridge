@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Runs the Zig suites (kline, gate, ediabasd) on Linux, in a Docker container (from the Mac, or CI).
-# Usage: dev/linux-suite.sh [kline|gate|ediabasd|all]     (no argument: all)
+# Usage: scripts/linux-suite.sh [kline|gate|ediabasd|all]     (no argument: all)
 #
 # Platform linux/arm64 unless LINUX_SUITE_PLATFORM says otherwise (linux/amd64 runs emulated on an
 # Apple Silicon Mac, slowly, and there kline's test build stops in Zig's translate-c with "rosetta
 # error: bss_size overflow", an emulator fault; gate and ediabasd pass). Zig 0.16.0 is fetched once
-# into the Docker volume bimmer-bridge-zig and its SHA-256 checked against dev/zig-pin.json's.
+# into the Docker volume bimmer-bridge-zig and its SHA-256 checked against scripts/zig-pin.json's.
 # The suites run with no network, on a copy of the repo inside the container (a case-sensitive
 # folder; nothing is written to the host's checkout), as an ordinary user, not root (root reads a file of mode
 # 0, which a latch test relies on not). The ediabasd suite fails if any of its tests is skipped: on
@@ -19,7 +19,7 @@ image="debian:bookworm"
 volume="bimmer-bridge-zig"
 platform="${LINUX_SUITE_PLATFORM:-linux/arm64}"
 
-# The version, URL and SHA-256 from dev/zig-pin.json (ziglang.org's index), the one place they are pinned.
+# The version, URL and SHA-256 from scripts/zig-pin.json (ziglang.org's index), the one place they are pinned.
 case "$platform" in
   linux/arm64) zig_arch="aarch64" ;;
   linux/amd64) zig_arch="x86_64" ;;
@@ -29,17 +29,17 @@ zig_pin="$(node -e '
   const p = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
   const t = p.tarballs[process.argv[2]];
   console.log(`${p.version} ${t.url} ${t.sha256}`);
-' "$repo/dev/zig-pin.json" "$zig_arch-linux")" \
-  || { echo "linux-suite: dev/zig-pin.json has no $zig_arch-linux tarball" >&2; exit 2; }
+' "$repo/scripts/zig-pin.json" "$zig_arch-linux")" \
+  || { echo "linux-suite: scripts/zig-pin.json has no $zig_arch-linux tarball" >&2; exit 2; }
 read -r zig_version zig_url zig_sha256 <<<"$zig_pin"
 zig_stem="zig-$zig_arch-linux-$zig_version"
 
 case "${1:-all}" in
   all) suites="kline gate ediabasd" ;;
   kline | gate | ediabasd) suites="$1" ;;
-  *) echo "usage: dev/linux-suite.sh [kline|gate|ediabasd|all]" >&2; exit 2 ;;
+  *) echo "usage: scripts/linux-suite.sh [kline|gate|ediabasd|all]" >&2; exit 2 ;;
 esac
-if [ "$#" -gt 1 ]; then echo "usage: dev/linux-suite.sh [kline|gate|ediabasd|all]" >&2; exit 2; fi
+if [ "$#" -gt 1 ]; then echo "usage: scripts/linux-suite.sh [kline|gate|ediabasd|all]" >&2; exit 2; fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "linux-suite: docker is not on PATH" >&2

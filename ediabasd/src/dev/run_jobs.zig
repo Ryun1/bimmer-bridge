@@ -20,7 +20,7 @@
 //! `coverage run` would open the SGBDs of the folder named.
 //!
 //! The trace (--trace DIR): DIR/<run>.trc gets the lines the Zig run loop writes, with the Ecu
-//! folder as `<ECU>`, as `follow --trace` writes them, for `node dev/trace-diff.ts` against the
+//! folder as `<ECU>`, as `follow --trace` writes them, for `node tools/trace-diff.ts` against the
 //! .NET engine's file of the same run; after a job that changed TracePath, IfhTrace or
 //! IfhTraceName (which closes upstream's trace, Net:3697) nothing more is written.
 //!
@@ -512,7 +512,7 @@ fn moveSession(io: std.Io, arena: Allocator, scratch: Allocator, record_dir: []c
         } else |_| {}
         const text = replay_mod.readText(io, text_arena.allocator(), only, max_recording) orelse break :why try std.fmt.allocPrint(arena, "{s} is not a file", .{only});
         const n = openEvents(text_arena.allocator(), text);
-        if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split", .{ only, n });
+        if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node tools/telegrams.ts split", .{ only, n });
         cwd.renamePreserve(only, cwd, target, io) catch |e| break :why switch (e) {
             error.PathAlreadyExists => try std.fmt.allocPrint(arena, "{s} already exists", .{target}),
             else => @errorName(e),

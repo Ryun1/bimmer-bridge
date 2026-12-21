@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# dev/fuzz-progress.sh: whether a Zig 0.16 fuzz run is stuck or slow, for .github/workflows/fuzz.yml.
+# scripts/fuzz-progress.sh: whether a Zig 0.16 fuzz run is stuck or slow, for .github/workflows/fuzz.yml.
 #
-#   dev/fuzz-progress.sh count CACHE_DIR           prints the fuzzer's run counter, or "-" before it exists
-#   dev/fuzz-progress.sh sample CACHE_DIR SAMPLES  every FUZZ_SAMPLE_SECONDS (60) appends "TIME COUNT" to
+#   scripts/fuzz-progress.sh count CACHE_DIR           prints the fuzzer's run counter, or "-" before it exists
+#   scripts/fuzz-progress.sh sample CACHE_DIR SAMPLES  every FUZZ_SAMPLE_SECONDS (60) appends "TIME COUNT" to
 #                                                  SAMPLES and prints it; runs until it is sent TERM
-#   dev/fuzz-progress.sh verdict SAMPLES RUNS      prints the last samples and one line: "counter frozen
+#   scripts/fuzz-progress.sh verdict SAMPLES RUNS      prints the last samples and one line: "counter frozen
 #                                                  at N since TIME" or "counter still moving ...: too slow
 #                                                  for RUNS runs" (or that it never started counting)
 #

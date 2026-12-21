@@ -50,8 +50,8 @@ describe("checkEnginePin", () => {
     expect(r).toEqual({
       ok: false,
       message:
-        `ediabasd at ${pinned} is not the build dev/update-mac.sh pinned: its SHA-256 starts ${sha(BYTES).slice(0, 12)}, the pin (commit abc1234) says aaaaaaaaaaaa. ` +
-        "Something rebuilt or replaced it since. Nothing was sent. Tell the user to run dev/update-mac.sh and restart Claude.",
+        `ediabasd at ${pinned} is not the build scripts/update-mac.sh pinned: its SHA-256 starts ${sha(BYTES).slice(0, 12)}, the pin (commit abc1234) says aaaaaaaaaaaa. ` +
+        "Something rebuilt or replaced it since. Nothing was sent. Tell the user to run scripts/update-mac.sh and restart Claude.",
     });
   });
 
@@ -59,8 +59,8 @@ describe("checkEnginePin", () => {
     expect(check(pinned)).toEqual({
       ok: false,
       message:
-        `ediabasd at ${pinned} is the checkout's build, which only dev/update-mac.sh may pin, and there is no pin for it (no file at ${pinPath}). ` +
-        "Nothing was sent. Tell the user to run dev/update-mac.sh and restart Claude.",
+        `ediabasd at ${pinned} is the checkout's build, which only scripts/update-mac.sh may pin, and there is no pin for it (no file at ${pinPath}). ` +
+        "Nothing was sent. Tell the user to run scripts/update-mac.sh and restart Claude.",
     });
   });
 
@@ -95,7 +95,7 @@ describe("checkEnginePin", () => {
     expect(check(link).ok).toBe(false);
     writePin([{ path: pinned, sha256: "b".repeat(64) }]);
     const r = check(link);
-    expect(!r.ok && r.message).toContain(`ediabasd at ${pinned} is not the build dev/update-mac.sh pinned`);
+    expect(!r.ok && r.message).toContain(`ediabasd at ${pinned} is not the build scripts/update-mac.sh pinned`);
     writePin([{ path: link, sha256: sha(BYTES) }]);
     expect(check(pinned)).toEqual({ ok: true, pinned: { commit: "abc1234", pinnedAt: "2026-12-09T10:00:00Z" } });
   });
@@ -106,7 +106,7 @@ describe("checkEnginePin", () => {
     expect(check(upper).ok).toBe(false);
     writePin([{ path: pinned, sha256: "c".repeat(64) }]);
     const r = check(upper);
-    expect(!r.ok && r.message).toContain(`ediabasd at ${pinned} is not the build dev/update-mac.sh pinned`);
+    expect(!r.ok && r.message).toContain(`ediabasd at ${pinned} is not the build scripts/update-mac.sh pinned`);
     writePin([{ path: upper, sha256: sha(BYTES) }]);
     expect(check(pinned).ok).toBe(true);
     // The pinned path itself given in another case still names the checkout's build.

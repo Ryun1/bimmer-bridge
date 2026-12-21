@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts dev/test/fakeEngine.ts for engine-diff's test, which runs this file through a symlink
+# Starts tools/test/fakeEngine.ts for engine-diff's test, which runs this file through a symlink
 # per fake engine (NAME -> this file), with that engine's settings in NAME.env next to the link:
 # FAKE_ENGINE_NODE (the Node binary), FAKE_ENGINE_TS (fakeEngine.ts) and any FAKE_ENGINE_*
 # setting fakeEngine.ts reads.

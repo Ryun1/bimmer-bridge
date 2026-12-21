@@ -10,9 +10,9 @@
 #   4. prints the version the engine's `health` reports beside the Mac server's (mac-mcp/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
-# Usage: dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]
+# Usage: scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]
 # Never edits any config; it prints how Claude Desktop runs the bridge from this checkout, and that a
-# staged install (docs/install.md: skills/install.sh --no-link, then dev/stage-install.sh) registers
+# staged install (docs/install.md: skills/install.sh --no-link, then scripts/stage-install.sh) registers
 # its launcher instead.
 set -euo pipefail
 
@@ -20,7 +20,7 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 zig_wanted="0.16.0"
 
 usage() {
-  echo "usage: dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]" >&2
+  echo "usage: scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]" >&2
   exit 2
 }
 
@@ -107,7 +107,7 @@ if [ "$server" = 1 ]; then
   echo
   echo "Built: $repo/mac-mcp/dist/index.js"
   echo "To run the bridge from this checkout, Claude Desktop starts \`node $repo/mac-mcp/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge; docs/development.md)."
-  echo "To stage an install instead (docs/install.md), run skills/install.sh --no-link, then dev/stage-install.sh, and register its launcher, <prefix>/bin/bimmer-bridge-mcp."
+  echo "To stage an install instead (docs/install.md), run skills/install.sh --no-link, then scripts/stage-install.sh, and register its launcher, <prefix>/bin/bimmer-bridge-mcp."
   echo "Then quit Claude (Cmd+Q) and open it again."
 fi
 

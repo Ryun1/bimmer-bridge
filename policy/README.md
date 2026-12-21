@@ -29,17 +29,17 @@ Changing the policy:
    first, raise `version`, and change all three parsers: `mac-mcp/src/policy.ts`,
    `reference/engine/Core/JobPolicy.cs` and `ediabasd/src/policy.zig`. Change `revision`
    too, and the tests that pin the version and the revision's start.
-3. The Zig engine embeds the file and is pinned: run `dev/update-mac.sh` and restart Claude, so
+3. The Zig engine embeds the file and is pinned: run `scripts/update-mac.sh` and restart Claude, so
    that the MCP server and the engine run the same version (`bridge_health` shows both), or every
    `ediabas_*` tool answers `[policy_mismatch]`.
 
 Jobs that look like reads but write: the name rules and the description screen trust the
-SGBD's job name and description. `dev/sgbd-sweep.ts` reads the SGBD files themselves and lists
+SGBD's job name and description. `tools/sgbd-sweep.ts` reads the SGBD files themselves and lists
 every job the policy allows that sends a write service, under the SGBD's name and every group
 that can resolve to it (copy `C:\EDIABAS\ECU\*.prg`, `*.PRG`, `*.grp` and `*.GRP` from the VM
 into one folder on the Mac first; no cable or EDIABAS is used):
 
-    node --import ./dev/ts-resolve.mjs dev/sgbd-sweep.ts <folder> --json sweep.json
+    node --import ./tools/ts-resolve.mjs tools/sgbd-sweep.ts <folder> --json sweep.json
 
 Put every confirmed job in its `write` section into `deny.ecuJobs`, under every name it lists
 (it prints the entries), with a case each. A write marked "not confirmed at a send" comes only

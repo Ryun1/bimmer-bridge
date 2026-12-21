@@ -17,10 +17,10 @@ on the path to the car.
 
 - **`[engine_unavailable]`**: the engine (`ediabasd`) did not start or stopped answering during a
   call that cannot reach the car. Nothing reached the car. Relay the message (it names the path):
-  from a checkout the user runs `dev/update-mac.sh` (it builds the engine), or checks
+  from a checkout the user runs `scripts/update-mac.sh` (it builds the engine), or checks
   `ediabasdPath` in the bridge's settings; an installed bridge is updated with the way it was
-  installed. When the message says the engine is not the build `dev/update-mac.sh` pinned, or has
-  no pin, nothing was started: the user runs `dev/update-mac.sh` and restarts Claude.
+  installed. When the message says the engine is not the build `scripts/update-mac.sh` pinned, or has
+  no pin, nothing was started: the user runs `scripts/update-mac.sh` and restarts Claude.
 - **`[config_error]` from `bridge_health` and every `ediabas_*` tool**: a setting is wrong and no
   engine was started; nothing reached the car. Most often an engine path (`ediabasdPath`,
   `ediabasdConfig`, or `EDIABASD_PATH`) is not absolute, or a setting still asks the bridge to read
@@ -46,12 +46,12 @@ on the path to the car.
   was built before it could run jobs: nothing was sent; tell the user to update it and restart
   Claude (Cmd+Q). Do not retry.
 - **`[policy_mismatch]`.** Nothing was sent. The engine carries another job policy than the MCP
-  server, or reports none: the user updates the bridge (`dev/update-mac.sh` from a checkout; it
+  server, or reports none: the user updates the bridge (`scripts/update-mac.sh` from a checkout; it
   rebuilds `ediabasd`) and restarts Claude (Cmd+Q). Then stop; do not look for another way.
 - **`[gate_mismatch]`**: the engine's frame gate (libkline) is not built from the MCP server's
   `policy/telegrams.json`, or does not report its allow-list. Nothing was sent. Tell the user to
   rebuild or reinstall the bridge so the server and the engine come from the same build
-  (`dev/update-mac.sh` from a checkout) and restart Claude; `bridge_health`
+  (`scripts/update-mac.sh` from a checkout) and restart Claude; `bridge_health`
   shows both lists. Do not retry. **`[telegram_check_unavailable]` with reason `gate_mismatch`** is
   the engine's own version of this: it found its libkline is not its own. The same fix; nothing
   can be read until then.

@@ -1,4 +1,4 @@
-// dev/test/not-recorded-tie.test.ts
+// tools/test/not-recorded-tie.test.ts
 // The Mac words a first frame_refused as "the cable layer could not record a send" only when the
 // engine's errorText ends with ENGINE_NOT_RECORDED_SUFFIX (mac-mcp/src/errors.ts). Both engines
 // build that text from parts; this reads their sources and checks each part, so a rewording on

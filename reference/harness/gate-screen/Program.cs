@@ -10,7 +10,7 @@ namespace GateScreen;
 
 /// <summary>
 /// <code>
-/// gate-screen --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json [--rows FILE] [--refused dev/m2/gate-refused.json] [--with-args SGBD:JOB]... SGBD...
+/// gate-screen --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json [--rows FILE] [--refused tools/sessions/gate-refused.json] [--with-args SGBD:JOB]... SGBD...
 /// </code>
 /// M2 task 7b. For each SGBD: every job the policy allows (by name) that takes no argument is
 /// run through EdiabasLib and KlineInterface on an empty libkline replay, so nothing reaches a
@@ -19,7 +19,7 @@ namespace GateScreen;
 /// SGBD's INITIALISIERUNG before the first job; when that sends, every job's first telegram is
 /// INITIALISIERUNG's and the SGBD is reported as not screened past it. A group name is
 /// screened by its identification only. Output: a JSON report, and optionally the refused
-/// (ECU, job) pairs for dev/m2/gate-refused.json. Names and service bytes only, no SGBD content.
+/// (ECU, job) pairs for tools/sessions/gate-refused.json. Names and service bytes only, no SGBD content.
 ///
 /// <c>--rows FILE</c> (plan 4, task 10): one JSON line per probe, the format `ediabasd-run
 /// gate-screen` writes for the Zig engine, so the two can be compared with diff. The first line

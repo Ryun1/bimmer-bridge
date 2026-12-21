@@ -102,7 +102,7 @@ function frameGateLines(gate: NativeHealth["gate"], macTelegramsSha256: string |
   ];
   if (!gateMatches(gate, macTelegramsSha256)) {
     lines.push(
-      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh).",
+      "WARNING: the engine's frame gate is not built from this Mac's policy/telegrams.json, so every ediabas_* tool refuses with [gate_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh).",
     );
   }
   return lines;
@@ -199,18 +199,18 @@ export function formatBridgeHealth(
   const macText = macPolicyVersion === null ? "could not be loaded, so every EDIABAS tool refuses" : `version ${macPolicyVersion}${sha(macPolicySha256)}`;
   if (engine === DEFAULT_ENGINE && h.version.trim() !== mac.version) {
     lines.push(
-      `WARNING: the engine is ${field(h.version)} but this Mac server is ${mac.version}: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then quit Claude completely (Cmd+Q) and open it again.`,
+      `WARNING: the engine is ${field(h.version)} but this Mac server is ${mac.version}: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then quit Claude completely (Cmd+Q) and open it again.`,
     );
   }
   lines.push(`Job policy: engine ${engineV === null ? "does not report one" : `version ${engineV}`}${sha(engineSha)}; Mac ${macText}.`);
   if (macPolicyRevision !== null) lines.push(`Policy revision: ${clean(macPolicyRevision)}`);
   if (engineSha === null) {
     lines.push(
-      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then restart Claude.",
+      "WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.",
     );
   } else if (macPolicySha256 !== null && engineSha.toLowerCase() !== macPolicySha256) {
     lines.push(
-      `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or restart Claude.`,
+      `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), or restart Claude.`,
     );
   }
   if (checks) lines.push(...sendCheckLines(h, checks));
@@ -251,7 +251,7 @@ function sendCheckLines(h: NativeHealth, c: SendChecks): string[] {
   }
   if (h.sentLog !== 1) {
     out.push(
-      "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), then restart Claude.",
+      "WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.",
     );
   } else if (c.telegramRuleError === null) out.push("Second check: on (engine sent log v1).");
   const mode = c.preflightMode === "warn" ? "warn (a job it says would latch is still sent, with a warning first)" : "enforce";

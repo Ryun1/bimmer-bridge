@@ -1,5 +1,5 @@
-// dev/test/release.test.ts
-// release.sh, tested the way it can be without building anything: only with --dry-run, and only on
+// tools/test/release.test.ts
+// scripts/release.sh, tested the way it can be without building anything: only with --dry-run, and only on
 // a scratch copy in a throwaway repository (tempRepo.ts), so its git checks read that repository
 // and nothing it might write lands in the checkout. A fake `zig` first on PATH prints $ZIG_VERSION.
 import { spawnSync } from "node:child_process";
@@ -22,8 +22,9 @@ function versions(v: string) {
 
 beforeEach(() => {
   repo = makeTempRepo("release-sh-");
-  copyFileSync(join(root, "release.sh"), join(repo.dir, "release.sh"));
-  chmodSync(join(repo.dir, "release.sh"), 0o755);
+  mkdirSync(join(repo.dir, "scripts"));
+  copyFileSync(join(root, "scripts", "release.sh"), join(repo.dir, "scripts", "release.sh"));
+  chmodSync(join(repo.dir, "scripts", "release.sh"), 0o755);
   versions("1.2.3");
   repo.put("kline/src/root.zig", 'pub const version = "0.1.0";\n');
   repo.git("add", "-A");
@@ -40,7 +41,7 @@ afterEach(() => {
 });
 
 function release(args: string[], zigVersion = "0.16.0") {
-  const r = spawnSync(join(repo.dir, "release.sh"), args, {
+  const r = spawnSync(join(repo.dir, "scripts", "release.sh"), args, {
     cwd: repo.dir,
     encoding: "utf8",
     timeout: 60_000,
@@ -51,7 +52,7 @@ function release(args: string[], zigVersion = "0.16.0") {
 
 /** The scratch copy's release.sh with its first suite line replaced by `line`, committed (the tree stays clean). */
 function withFirstSuite(line: string) {
-  const path = join(repo.dir, "release.sh");
+  const path = join(repo.dir, "scripts", "release.sh");
   const text = readFileSync(path, "utf8");
   const first = 'suite kline "(cd kline && zig build test --summary all)"';
   expect(text).toContain(first);
@@ -87,34 +88,34 @@ describe("release.sh --dry-run", () => {
       "libkline 0.1.0",
       "(cd kline && zig build test --summary all)",
       "(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)",
-      "dev/check-skips.sh ediabasd",
+      "scripts/check-skips.sh ediabasd",
       "dotnet test reference/engine/Core.Tests",
-      "dev/check-skips.sh census",
+      "scripts/check-skips.sh census",
       "(cd mac-mcp && npm ci --ignore-scripts)",
       'HOME="$PWD/release/home" npm --prefix mac-mcp test',
-      "npm --prefix mac-mcp run test:dev",
-      "dev/check-no-bmw-files.sh",
-      "dev/check-public-tree.sh",
+      "npm --prefix mac-mcp run test:tools",
+      "scripts/check-no-bmw-files.sh",
+      "scripts/check-public-tree.sh",
       `rm -rf ${repo.dir}/mac-mcp/dist`,
       "(cd mac-mcp && npm run build)",
       "(cd ediabasd && zig build -Doptimize=ReleaseSafe)",
       "skills/install.sh --no-link",
-      "dev/stage-install.sh --prefix release/stage",
+      "scripts/stage-install.sh --prefix release/stage",
       "release/stage/bin/ediabasd health",
-      "node dev/check-staged-server.mjs release/stage",
-      "dev/make-source-archive.sh --out release --name bimmer-bridge-1.2.3",
+      "node scripts/check-staged-server.mjs release/stage",
+      "scripts/make-source-archive.sh --out release --name bimmer-bridge-1.2.3",
       "Nothing was pushed, tagged or deployed",
     ])
       expect(r.out, step).toContain(step);
     expect(existsSync(join(repo.dir, "release")), "a dry run writes no release/").toBe(false);
   });
 
-  it("builds the replay engine and the fixture SGBDs before the dev suite, whose MCP session test skips without them (pin: 0)", () => {
+  it("builds the replay engine and the fixture SGBDs before the tools suite, whose MCP session test skips without them (pin: 0)", () => {
     const r = release(["--dry-run"]);
     expect(r.status, r.out).toBe(0);
     const build = r.out.indexOf("+ (cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)");
     expect(build, r.out).toBeGreaterThan(0);
-    expect(build).toBeLessThan(r.out.indexOf("+ npm --prefix mac-mcp run test:dev"));
+    expect(build).toBeLessThan(r.out.indexOf("+ npm --prefix mac-mcp run test:tools"));
   });
 
   it("--no-reference leaves out the .NET suites", () => {
@@ -123,14 +124,14 @@ describe("release.sh --dry-run", () => {
     expect(r.out).not.toContain("dotnet test");
     expect(r.out).toContain("NOT a release");
     // A run that is not a release writes no file named like one.
-    expect(r.out).toContain("dev/make-source-archive.sh --out release --name bimmer-bridge-1.2.3-not-a-release");
+    expect(r.out).toContain("scripts/make-source-archive.sh --out release --name bimmer-bridge-1.2.3-not-a-release");
   });
 
   it("--allow-dirty on a dirty tree names its archive as not a release too", () => {
     repo.put("VERSION", "1.2.3 \n");
     const r = release(["--dry-run", "--allow-dirty"]);
     expect(r.status, r.out).toBe(0);
-    expect(r.out).toContain("dev/make-source-archive.sh --out release --name bimmer-bridge-1.2.3-not-a-release");
+    expect(r.out).toContain("scripts/make-source-archive.sh --out release --name bimmer-bridge-1.2.3-not-a-release");
   });
 
   it("with VERSION changed, exits 1 and names each file that differs", () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # After the golden writers have run under BIMMER_WRITE_FIXTURES=1, checks that every file under
 # policy/cases/golden/ and policy/ says exactly what the commit (HEAD) says. Run from anywhere in the checkout.
-# Usage: dev/check-golden-rewrite.sh
+# Usage: scripts/check-golden-rewrite.sh
 #
 # A .gz file is compared unpacked: the committed text against the rewritten text. Its bytes are
 # not compared, because another machine's compressor (the .NET runtime's zlib on a CI runner) packs
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 if [ "$#" -ne 0 ]; then
-  echo "usage: dev/check-golden-rewrite.sh" >&2
+  echo "usage: scripts/check-golden-rewrite.sh" >&2
   exit 2
 fi
 root="$(git rev-parse --show-toplevel)" || exit 2

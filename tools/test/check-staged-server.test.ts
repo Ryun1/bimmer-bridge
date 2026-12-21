@@ -1,5 +1,5 @@
-// dev/test/check-staged-server.test.ts
-// dev/check-staged-server.mjs fails closed. It runs here only against FAKE prefixes under the system
+// tools/test/check-staged-server.test.ts
+// scripts/check-staged-server.mjs fails closed. It runs here only against FAKE prefixes under the system
 // temp folder: a launcher that dies, and a stand-in MCP server (a few lines of node) that lacks a
 // tool or answers bridge_health without the engine's lines. The real staged server is checked by
 // release.sh and CI's "Release build" jobs, never built by a test.
@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-const script = join(dirname(dirname(fileURLToPath(import.meta.url))), "check-staged-server.mjs");
+const script = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), "scripts", "check-staged-server.mjs");
 
 const ALL_TOOLS = [
   "bridge_health",
@@ -91,7 +91,7 @@ function check(limitMs = "20000") {
   return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
 }
 
-describe("dev/check-staged-server.mjs, on fake prefixes", () => {
+describe("scripts/check-staged-server.mjs, on fake prefixes", () => {
   it("passes a server that has every tool and a matching health", () => {
     fakeServer(ALL_TOOLS, GOOD_HEALTH);
     const r = check();

@@ -5,7 +5,7 @@
  * mnemonic that ran but is not in the table is listed too: it means a trace line was read wrong
  * or the table is incomplete.
  *
- *   node dev/trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...
+ *   node tools/trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...
  *
  * Text: one line per mnemonic with its count, most frequent first; then the implemented opcodes
  * never executed, in table order; then any mnemonic not in the table. --json: one object,

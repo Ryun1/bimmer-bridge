@@ -1,5 +1,5 @@
-// dev/test/fuzz-progress.test.ts
-// dev/fuzz-progress.sh, which .github/workflows/fuzz.yml runs beside the fuzzer: its counter read
+// tools/test/fuzz-progress.test.ts
+// scripts/fuzz-progress.sh, which .github/workflows/fuzz.yml runs beside the fuzzer: its counter read
 // from a cache folder laid out as Zig 0.16's fuzzer lays it out (v/<digest>, n_runs first), and its
 // verdict on a list of samples. No fuzzer runs here.
 import { spawn, spawnSync } from "node:child_process";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 const repo = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const SCRIPT = join(repo, "dev/fuzz-progress.sh");
+const SCRIPT = join(repo, "scripts/fuzz-progress.sh");
 
 const tmp = mkdtempSync(join(tmpdir(), "fuzz-progress-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -38,7 +38,7 @@ function samples(lines: string[]): string {
   return path;
 }
 
-describe("dev/fuzz-progress.sh count", () => {
+describe("scripts/fuzz-progress.sh count", () => {
   it("reads n_runs, the first 8 bytes of the coverage file, as an unsigned number", () => {
     const r = run(["count", cacheWith(1_702_625n)]);
     expect(r.status).toBe(0);
@@ -56,7 +56,7 @@ describe("dev/fuzz-progress.sh count", () => {
   });
 });
 
-describe("dev/fuzz-progress.sh verdict", () => {
+describe("scripts/fuzz-progress.sh verdict", () => {
   it("says frozen, and since when, when the last samples did not move", () => {
     const r = run(["verdict", samples(["2026-12-14T10:00:00Z -", "2026-12-14T10:01:00Z 5000", "2026-12-14T10:02:00Z 9000", "2026-12-14T10:03:00Z 9000", "2026-12-14T10:04:00Z 9000"]), "1M"]);
     expect(r.status).toBe(0);
@@ -89,7 +89,7 @@ describe("dev/fuzz-progress.sh verdict", () => {
   });
 });
 
-describe("dev/fuzz-progress.sh sample", () => {
+describe("scripts/fuzz-progress.sh sample", () => {
   it("appends a sample at once, prints it, and ends at TERM without waiting out its sleep", async () => {
     const cache = cacheWith(42n);
     const out = join(tmp, `sampled-${n++}.txt`);

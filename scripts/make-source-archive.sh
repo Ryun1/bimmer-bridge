@@ -7,12 +7,12 @@
 # release.sh, CI ("Release build", "Homebrew formula") and .github/workflows/release.yml use it.
 # Read-only git commands only. Prints the archive's path.
 #
-# Usage: dev/make-source-archive.sh --out DIR [--name NAME]
+# Usage: scripts/make-source-archive.sh --out DIR [--name NAME]
 # Exit 0 when written; 1 when VERSION is not x.y.z, git fails or the archive holds what a release
 # must not; 2 on a usage error.
 set -euo pipefail
 
-usage() { echo "usage: dev/make-source-archive.sh --out DIR [--name NAME]" >&2; exit 2; }
+usage() { echo "usage: scripts/make-source-archive.sh --out DIR [--name NAME]" >&2; exit 2; }
 die() { echo "make-source-archive.sh: $*" >&2; exit 1; }
 
 out=""

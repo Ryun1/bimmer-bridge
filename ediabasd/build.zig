@@ -244,7 +244,7 @@ pub fn build(b: *std.Build) void {
 
     // Compiles (does not run) the engine's tests for Linux, as kline's check-linux does: the
     // engine's own Linux branches (health reads /proc, config the XDG folders) and kline's, from
-    // a Mac. dev/linux-suite.sh runs them on Linux.
+    // a Mac. scripts/linux-suite.sh runs them on Linux.
     const check_linux = b.step("check-linux", "Type-check the tests for x86_64 and aarch64 Linux");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const linux_target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .abi = .gnu });

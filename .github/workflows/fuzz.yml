@@ -61,13 +61,13 @@ jobs:
         # hangs, or a fuzzer too slow for its count, which also fails. The output goes to a
         # file, not a pipe, which a fuzzer process left by `timeout` would hold open.
         #
-        # While it runs, dev/fuzz-progress.sh prints the fuzzer's run counter every 60 seconds
+        # While it runs, scripts/fuzz-progress.sh prints the fuzzer's run counter every 60 seconds
         # (and keeps the samples in fuzz-progress.txt); on a timeout it says whether the counter
         # froze (an input that hangs) or was still moving (too slow for the count). The sampler
         # reads the cache only, never fuzz.log, and is stopped on every way out of this step.
         run: |
           set +e
-          bash ../dev/fuzz-progress.sh sample "$ZIG_LOCAL_CACHE_DIR" fuzz-progress.txt &
+          bash ../scripts/fuzz-progress.sh sample "$ZIG_LOCAL_CACHE_DIR" fuzz-progress.txt &
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null' EXIT
           timeout 30m zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true \
@@ -79,7 +79,7 @@ jobs:
             echo "::error::finding: see the log and the artifact"; exit 1
           fi
           if [ "$code" -eq 124 ]; then
-            bash ../dev/fuzz-progress.sh verdict fuzz-progress.txt "$RUNS"
+            bash ../scripts/fuzz-progress.sh verdict fuzz-progress.txt "$RUNS"
             echo "::error::no report after 30 minutes: an input that hangs, or a fuzzer too slow for $RUNS runs (see the verdict above; f/in* in the artifact holds the input each fuzz process had when it was stopped)"; exit 1
           fi
           if [ "$code" -ne 0 ]; then exit "$code"; fi

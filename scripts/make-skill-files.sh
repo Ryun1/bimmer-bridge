@@ -4,11 +4,11 @@
 # name, so a stale file left in skills/dist/ is never uploaded. Links nothing into ~/.claude.
 # .github/workflows/release.yml's source job runs it; so does CI's "Release build" job.
 #
-# Usage: dev/make-skill-files.sh --out DIR
+# Usage: scripts/make-skill-files.sh --out DIR
 # Exit 0 with each file's path printed; 1 when a skill file was not built; 2 on a usage error.
 set -euo pipefail
 
-usage() { echo "usage: dev/make-skill-files.sh --out DIR" >&2; exit 2; }
+usage() { echo "usage: scripts/make-skill-files.sh --out DIR" >&2; exit 2; }
 die() { echo "make-skill-files.sh: $*" >&2; exit 1; }
 [ $# -eq 2 ] && [ "$1" = "--out" ] && [ -n "$2" ] || usage
 unset CDPATH

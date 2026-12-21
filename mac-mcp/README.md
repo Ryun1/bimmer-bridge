@@ -69,7 +69,7 @@ stdout is the MCP channel. All logging goes to stderr. `npm test` runs against a
 | Variable | Default | Meaning |
 |---|---|---|
 | `EDIABAS_LOCAL_CONFIG` | a checkout's `config.local.json` at the repo root; the launcher sets `bridge.json` | the settings file to read; must be absolute (a relative one is `config_error`, no file read and no engine started) |
-| `EDIABASD_PATH` | the launcher's `ediabasd`, or this checkout's `ediabasd/zig-out/bin/ediabasd` (built by `dev/update-mac.sh`) | the `ediabasd` to start, over `ediabasdPath` in the settings. Must be absolute or start with `~/` |
+| `EDIABASD_PATH` | the launcher's `ediabasd`, or this checkout's `ediabasd/zig-out/bin/ediabasd` (built by `scripts/update-mac.sh`) | the `ediabasd` to start, over `ediabasdPath` in the settings. Must be absolute or start with `~/` |
 | `EDIABAS_AUDIT_LOG` | `~/Library/Logs/ediabas-bridge/audit.log` on a Mac, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/…`) on Linux | this server's audit log |
 | `EDIABAS_DATA_DIR` | `~/Library/Application Support/ediabas-bridge/` on a Mac, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/…`) on Linux | session snapshots, sweep and census state, captures, the pre-flight cache, the stored vehicle order |
 | `EDIABAS_HISTORY_FILE` | `last-reads.json` in the data directory | the last car read of each history job, for "new since the last car session" ([tools.md](../docs/tools.md#output)) |
@@ -94,13 +94,13 @@ engine is always started with `--config`: `ediabasdConfig`, else the engine's de
 latch): a tool that sends jobs refuses with `config_error` while the engine's state folder comes
 from its environment.
 
-**The engine pin.** `dev/update-mac.sh` pins the Zig engine it builds,
+**The engine pin.** `scripts/update-mac.sh` pins the Zig engine it builds,
 `ediabasd/zig-out/bin/ediabasd`, in `engine-pin.json` at the repo root (git-ignored: its real path,
 SHA-256 and commit). Before each start of an engine, restarts included, the server resolves the
 binary's real path and checks it (`src/enginePin.ts`): a pinned binary that hashes differently, or
 the checkout's build with no pin for it, starts nothing, and `bridge_health` and every `ediabas_*`
-tool answer `engine_unavailable` saying to run `dev/update-mac.sh` and restart Claude. So any other
-`zig build` in `ediabasd/` makes the bridge refuse until `dev/update-mac.sh` runs again. Any other
+tool answer `engine_unavailable` saying to run `scripts/update-mac.sh` and restart Claude. So any other
+`zig build` in `ediabasd/` makes the bridge refuse until `scripts/update-mac.sh` runs again. Any other
 engine path (an installed bridge's, the .NET reference, a replay or rehearsal build) is not pinned
 and runs; `bridge_health` says which (`Engine pin: matches (…)` or `Engine pin: not pinned (…)`).
 There is no config key for it.

@@ -94,7 +94,7 @@ To update it, pull and run the build line again, then restart Claude (Cmd+Q in t
 app). To remove it: `claude mcp remove --scope user bimmer-vm-watch`, and delete the
 `bimmer-vm-watch` entry from `mcpServers` for the desktop app.
 
-The package is not part of a release (`release.sh` does not build or test it).
+The package is not part of a release (`scripts/release.sh` does not build or test it).
 
 ## Build and test
 

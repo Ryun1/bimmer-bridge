@@ -17,9 +17,9 @@
 #   <prefix>/share/bimmer-bridge/          config.local.example.json, skills/*.skill
 #   <prefix>/share/doc/bimmer-bridge/      LICENSE, NOTICE.md, README.md
 #
-# Usage: dev/stage-install.sh --prefix DIR [--absolute] [--node PATH]
-#        dev/stage-install.sh --check-only DIR
-#        dev/stage-install.sh --check-list < LISTING
+# Usage: scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH]
+#        scripts/stage-install.sh --check-only DIR
+#        scripts/stage-install.sh --check-list < LISTING
 #   --prefix DIR   where to lay it out: a folder that does not exist yet, or an empty one
 #   --absolute     write the prefix into the launcher (for Homebrew's symlinked bin/); without it
 #                  the launcher finds the prefix from its own resolved path, so the tree can be
@@ -40,7 +40,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dev/stage-install.sh --prefix DIR [--absolute] [--node PATH] | --check-only DIR | --check-list < LISTING" >&2
+  echo "usage: scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH] | --check-only DIR | --check-list < LISTING" >&2
   exit 2
 }
 
@@ -240,7 +240,7 @@ write_launcher() {
   local name="$1" entry="$2" what="$3" launcher="$prefix/bin/$1"
   {
     echo '#!/bin/sh'
-    echo "# $what, as installed by dev/stage-install.sh. Sets EDIABASD_PATH and"
+    echo "# $what, as installed by scripts/stage-install.sh. Sets EDIABASD_PATH and"
     if [ -n "$node_path" ]; then
       echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs it with the node named below.'
     else

@@ -4,7 +4,7 @@
  * task 18): the desk sessions of the desk gate.
  *
  *   (cd mac-mcp && npm run build)
- *   EDIABAS_BACKEND=native EDIABASD_PATH=<a replay build> … node --import ./dev/ts-resolve.mjs dev/mcp-desk.ts \
+ *   EDIABAS_BACKEND=native EDIABASD_PATH=<a replay build> … node --import ./tools/ts-resolve.mjs tools/mcp-desk.ts \
  *     --calls FILE.json --out DIR
  *
  * It starts mac-mcp/dist/index.js with this Node over stdio, giving it this process's whole
@@ -41,7 +41,7 @@ import { outProblem } from "./out-path.ts";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const USAGE =
-  "usage: node --import ./dev/ts-resolve.mjs dev/mcp-desk.ts --calls FILE.json --out DIR\n" +
+  "usage: node --import ./tools/ts-resolve.mjs tools/mcp-desk.ts --calls FILE.json --out DIR\n" +
   '  FILE: a JSON array of {"tool": NAME, "args": {…}}; DIR must not exist.\n' +
   "  Needs EDIABAS_BACKEND=native and EDIABASD_PATH, EDIABAS_AUDIT_LOG, XDG_CONFIG_HOME, XDG_STATE_HOME set.\n" +
   "  Exit 0 every call made, 1 a call threw or the run failed, 2 a usage error or missing environment,\n" +

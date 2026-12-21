@@ -16,7 +16,7 @@ console.info = (...args: unknown[]) => console.error(...args);
 
 async function main(): Promise<void> {
   // EDIABAS_LOCAL_CONFIG names another settings file than the checkout's config.local.json: an
-  // installed bridge's bridge.json (its launcher sets it), or a test's (dev/test/startup.test.ts).
+  // installed bridge's bridge.json (its launcher sets it), or a test's (tools/test/startup.test.ts).
   const { config, warnings, fatal } = loadConfig(process.env, undefined, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle());
   // Before anything is written or started (a HOME that is not absolute, with a path left to it).
   if (fatal !== undefined) throw new Error(`${fatal} Then restart Claude. The server did not start.`);

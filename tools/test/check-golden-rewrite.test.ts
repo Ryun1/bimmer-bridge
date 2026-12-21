@@ -1,5 +1,5 @@
-// dev/test/check-golden-rewrite.test.ts
-// dev/check-golden-rewrite.sh, run in a temporary git repository: after the writers have written the
+// tools/test/check-golden-rewrite.test.ts
+// scripts/check-golden-rewrite.sh, run in a temporary git repository: after the writers have written the
 // golden files again, every file must say what the commit says. A .gz file is compared unpacked (the
 // compressor of another machine packs the same text into other bytes); every other file byte for byte.
 // A new untracked file, or a committed file that is gone, fails.
@@ -30,7 +30,7 @@ function otherRepo(files: Record<string, string | Buffer>, commit: boolean): Tem
 }
 const runIn = (o: TempRepo) => spawnSync("bash", [SCRIPT], { cwd: o.dir, env: o.env, encoding: "utf8", timeout: 20_000 });
 
-const SCRIPT = join(resolve(fileURLToPath(new URL("../..", import.meta.url))), "dev/check-golden-rewrite.sh");
+const SCRIPT = join(resolve(fileURLToPath(new URL("../..", import.meta.url))), "scripts/check-golden-rewrite.sh");
 const TEXT = "a trace line\nanother trace line\n".repeat(50);
 
 let t: TempRepo;
@@ -52,7 +52,7 @@ afterEach(() => {
 
 const run = () => spawnSync("bash", [SCRIPT], { cwd: repo, env: t.env, encoding: "utf8", timeout: 20_000 });
 
-describe("dev/check-golden-rewrite.sh", () => {
+describe("scripts/check-golden-rewrite.sh", () => {
   it("passes when the writers wrote every file as committed, and says how many files it compared", () => {
     const r = run();
     expect(r.status).toBe(0);

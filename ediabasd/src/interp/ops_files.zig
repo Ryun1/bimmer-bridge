@@ -411,7 +411,7 @@ test "fopen: the name is found without case" {
 
 test "fopen: two names that differ only by case are BIP-0006 (D16)" {
     // The SGBD loader's rule (ecu_folder.findFile), through the same lookup. A Mac's default
-    // volume cannot hold both names: this skips there; Linux runs it (dev/linux-suite.sh fails
+    // volume cannot hold both names: this skips there; Linux runs it (scripts/linux-suite.sh fails
     // on a skip).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

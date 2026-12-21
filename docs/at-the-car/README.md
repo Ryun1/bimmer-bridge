@@ -24,9 +24,9 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
 
 - [ ] The bridge is the build meant for the session, and Claude runs it. Installed (Homebrew,
       tarball, or a source install staged into `<prefix>`): the last update as
-      [install.md](../install.md#updating) says, a staged one staged again after `dev/update-mac.sh`.
+      [install.md](../install.md#updating) says, a staged one staged again after `scripts/update-mac.sh`.
       The checkout's own server ([development.md](../development.md#the-native-backend)):
-      `dev/update-mac.sh` on the commit for the session, which builds the engine and the MCP server
+      `scripts/update-mac.sh` on the commit for the session, which builds the engine and the MCP server
       and pins the engine it built (`Pinned: <path> (sha256 …)`). Then quit Claude Desktop with
       Cmd+Q and open it again; a server that was not restarted after an update shows
       `WARNING: this Mac server is running …, but the server files on disk are …: quit Claude completely (Cmd+Q) and open it again.`
@@ -37,7 +37,7 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
   - `Engine pin: matches (commit …, pinned …)` for the checkout's own server, with the commit you
     meant to install (`Engine pin: not pinned (…)` for an installed or staged bridge). A
     `WARNING: engine pin: the next start of the engine is refused: …` means the binary changed
-    after it was pinned (another `zig build` in `ediabasd/`): run `dev/update-mac.sh` again and
+    after it was pinned (another `zig build` in `ediabasd/`): run `scripts/update-mac.sh` again and
     restart Claude;
   - `Ecu folder:` the folder with the car's SGBD files;
   - `cable: free (<port>, …)`;
@@ -62,12 +62,12 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
       too. On a Mac that also runs the Windows VM, the cable must not be ticked for the VM in UTM's
       USB menu. If it is, first make sure nothing in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar): if something is, or you are not sure, leave the cable and the VM alone until it has finished, since interrupting a flash can leave a module unusable; then untick it.
 - [ ] Warm the pre-flight cache at the desk, after any update (a new engine version empties it):
-      from a checkout, `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm` from the
+      from a checkout, `node --import ./tools/ts-resolve.mjs tools/preflight-check.ts warm` from the
       repo root. It asks the engine to read SGBD files and opens no cable. It reads the modules of
       the skill's `ecu-map.md` × `FS_LESEN`, `IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL` and
       `IDENT`, and saves the verdicts in `<data dir>/preflight-cache.json`, so the car pays nothing
       for them. Other jobs planned for the session are warmed by describing them, or cost one file
-      read each at the car. Before a release, `dev/preflight-check.ts regression` must list no
+      read each at the car. Before a release, `tools/preflight-check.ts regression` must list no
       `would_latch` among the jobs that ran OKAY ([safety.md](../safety.md#the-pre-flight-telegram-check)).
 - [ ] Claude needs a steady internet link at the car: a phone hotspot close to the computer, or
       Wi-Fi. On 2026-11-23 mobile data dropped the Claude Desktop link for 3 minutes. If the

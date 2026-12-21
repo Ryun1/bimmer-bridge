@@ -1,4 +1,4 @@
-// dev/test/removed.test.ts
+// tools/test/removed.test.ts
 // What P11 removed stays removed. A task adds its paths and words here first, then deletes.
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
@@ -35,6 +35,20 @@ export const REMOVED_PATHS: string[] = [
   "dev/describe-diff-lib.ts",
   "dev/test/describe-diff.test.ts",
   "dev/coverage-vm/",
+  // dev/ became tools/ and scripts/ (repo layout, task 5): the same files stay gone at their new home.
+  "tools/fixtures/",
+  "tools/replay-agent.ts",
+  "tools/recorder.ts",
+  "tools/record-server.ts",
+  "tools/scrub-fixtures.ts",
+  "tools/test/replay.test.ts",
+  "tools/test/scrub.test.ts",
+  "tools/test/record-server.test.ts",
+  "tools/test/fixtures-clean.test.ts",
+  "tools/test/synthetic.ts",
+  "tools/describe-diff.ts",
+  "tools/describe-diff-lib.ts",
+  "tools/test/describe-diff.test.ts",
   // Task 6: the VM agent's EDIABAS path (api32.dll, the runner, the /ediabas/* handlers, the
   // telegram check and the gate's state) and its tests.
   "watch/agent/EdiabasAgent/Ediabas/",
@@ -78,7 +92,7 @@ type AllowedSection = { file: string; from: string; to: string[] };
 
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[]; allowedInSection?: AllowedSection[] }[] = [
   // Task 4.
-  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/", "policy/cases/golden/", "reference/harness/", "reference/reference-engine.sh", "reference/reference-replay.sh"] },
+  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/", "tools/", "scripts/", "policy/cases/golden/", "reference/harness/", "reference/reference-engine.sh", "reference/reference-replay.sh"] },
   ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/"] })),
   // config.ts reads EDIABAS_AGENT_URL only to refuse it (R10); EDIABAS_BACKEND it reads to refuse vm.
   { word: "EDIABAS_AGENT_URL", why: "the VM agent's address (task 4)", under: ["mac-mcp/src/"], allowedIn: ["mac-mcp/src/config.ts"] },
@@ -98,14 +112,15 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
     // watch/agent/README.md lists the removed keys an old agent config may still hold (task 12).
     allowedIn: ["watch/agent/EdiabasAgent.Core/AgentConfig.cs", "watch/agent/EdiabasAgent.Tests/AgentConfigTests.cs", "watch/agent/README.md"],
   },
-  // The reference and the engine name reference/engine/Core now; dev/README.md links the agent's deploy
-  // contract, watch/agent/deploy.md (task 12). The agent's folder was vm-agent/ and is watch/agent/
-  // (the deploy server, which serves the agent, moved out of dev/ to watch/deploy/): both names.
+  // The reference and the engine name reference/engine/Core now; tools/README.md (was dev/README.md)
+  // links the agent's deploy contract, watch/agent/deploy.md (task 12). The agent's folder was
+  // vm-agent/ and is watch/agent/ (the deploy server, which serves the agent, moved out of dev/ to
+  // watch/deploy/): both names. dev/ is tools/ and scripts/ now: all three are scanned.
   ...["vm-agent", "watch/agent"].map((word) => ({
     word,
     why: "EdiabasAgent.Core's reference half moved to reference/engine/Core (task 6)",
-    under: ["ediabasd/", "reference/", "dev/", "policy/cases/golden/", "kline/", "mac-mcp/"],
-    allowedIn: ["dev/README.md"],
+    under: ["ediabasd/", "reference/", "dev/", "tools/", "scripts/", "policy/cases/golden/", "kline/", "mac-mcp/"],
+    allowedIn: ["tools/README.md"],
   })),
   // Task 7. The two shared case files keep their text (each names the implementations that run it);
   // watch/agent/README.md tells the owner what the removed DLL leaves in the VM.
@@ -118,12 +133,13 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   // Task 10: release.sh builds the native release only. The agent's zip, the .ps1 parse, the Update
   // line and the agent's version are the watch side's own (watch/agent/build.sh, watch/deploy/serve.py,
   // CI's "VM watch" job), so only release.sh (and, for the flag, the workflows) is scanned. The
-  // agent's build was vm-agent/build.sh: both names.
-  { word: "--skip-dotnet", why: "release.sh's old flag; --no-reference leaves out the reference (task 10)", under: ["release.sh", ".github/"] },
+  // agent's build was vm-agent/build.sh: both names. release.sh was at the root and is in scripts/
+  // (repo layout, task 5): both paths.
+  { word: "--skip-dotnet", why: "release.sh's old flag; --no-reference leaves out the reference (task 10)", under: ["release.sh", "scripts/release.sh", ".github/"] },
   ...["Update line", "EdiabasAgent.zip", "vm-agent/build.sh", "watch/agent/build.sh", "Directory.Build.props", "pwsh"].map((word) => ({
     word,
     why: "the watch side's release steps, out of release.sh (task 10)",
-    under: ["release.sh"],
+    under: ["release.sh", "scripts/release.sh"],
   })),
   // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
   ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
@@ -148,7 +164,7 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
 ];
 // History, plans, trip results and spikes are the record of what was true then and keep their
 // wording; so does the changelog a skill carries. Every other document is scanned (task 12).
-const NOT_SCANNED = ["docs/history/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
+const NOT_SCANNED = ["docs/history/", "third_party/", ".gitignore", "tools/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
 /**
  * Parts of a scanned file that are records, for every word: CHANGELOG.md from the 0.12.0 notes to its
  * end is what the history folder's release notes held (0.12.0 and older, and the at-the-car records).

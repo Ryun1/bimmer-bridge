@@ -6,7 +6,7 @@
  * after an instruction is found at that instruction. A trace that is a prefix of the other
  * differs at its end.
  *
- *   node dev/trace-diff.ts A.trc B.trc [--context N]
+ *   node tools/trace-diff.ts A.trc B.trc [--context N]
  *
  * On a difference it prints the N (default 5) steps before it, from A, then the differing step
  * of each side, each as FILE:LINE and the line as the trace has it. Exit 0 when the traces are

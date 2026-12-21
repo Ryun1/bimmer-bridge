@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Fails if anything that must not be public is in the tree: run before every commit and in CI.
 #
-#   dev/check-public-tree.sh                  every path in the index (what the next commit holds)
-#   dev/check-public-tree.sh --history        every blob reachable from any ref, and every path any
+#   scripts/check-public-tree.sh                  every path in the index (what the next commit holds)
+#   scripts/check-public-tree.sh --history        every blob reachable from any ref, and every path any
 #                                             commit ever held; each hit names the commit that added it
-#   dev/check-public-tree.sh --show-allowed   also print the hits the allow list below passes over
+#   scripts/check-public-tree.sh --show-allowed   also print the hits the allow list below passes over
 #
 # Exit 0 when nothing breaks a rule, 1 with one line per hit on stdout, 2 on a bad option.
 # A hit never prints the value it found (a VIN, a user name), only where it is.
 #
 # The rules (plan 11, task 13):
-#   bmw-file      a path ending .prg, .grp or .lib (as dev/check-no-bmw-files.sh), .dll, .exe or .ini,
+#   bmw-file      a path ending .prg, .grp or .lib (as scripts/check-no-bmw-files.sh), .dll, .exe or .ini,
 #                 or a file name starting api32, in any case
 #   vin           a VIN-shaped run anywhere in any file, text or binary, and inside a gzip file: WB and
 #                 15 more characters of the VIN alphabet (no I, O or Q), at least one a digit, all upper
@@ -21,8 +21,9 @@
 #                 docs/history/ (but docs/history/spikes/ is read), unless <name> is one the tests use
 #                 (TEST_USERS below), and outside the old names of the folders now in docs/history/
 #                 (docs/{superpowers,research,native}/), which only older commits hold (--history)
-#   recording     a .json, .jsonl or .ndjson file under dev/, reference/harness/, policy/cases/golden/
-#                 or mac-mcp/test/data/ with a key that names
+#   recording     a .json, .jsonl or .ndjson file under tools/, scripts/, reference/harness/,
+#                 policy/cases/golden/ or mac-mcp/test/data/ (or dev/, where the first four were,
+#                 which only older commits hold: --history) with a key that names
 #                 a VIN, chassis or serial number (as the fixture scrubber's isIdentifierField did) or an
 #                 identification result (an ID_* key, as an IDENT job returns, but ID_SG_ADR: the
 #                 module's address); the hit names only the key's first part
@@ -37,7 +38,7 @@ for arg in "$@"; do
     --history) mode=history ;;
     --show-allowed) show_allowed=1 ;;
     *)
-      echo "usage: dev/check-public-tree.sh [--history] [--show-allowed]" >&2
+      echo "usage: scripts/check-public-tree.sh [--history] [--show-allowed]" >&2
       exit 2
       ;;
   esac
@@ -51,12 +52,12 @@ TEST_USERS="test test-home me o t suite synthuser user"
 # Hits that are deliberate, or that a later task removes, each with its reason. One entry per line:
 # rule<TAB>path<TAB>reason, where a path ending in / covers everything under it; or, for the vin rule,
 # rule<TAB>value:<VIN><TAB>reason, which passes that one value in any file and nothing else on its line.
-# In the index check every entry must still match a hit (dev/test/check-public-tree.test.ts), so the task that removes a file
+# In the index check every entry must still match a hit (tools/test/check-public-tree.test.ts), so the task that removes a file
 # removes its entry too.
 # read, not $(cat <<...): bash 3.2 (macOS) misreads an apostrophe in a here-document inside $(...).
 IFS= read -r -d '' allow_list <<'ALLOW' || true
 # ALLOW-BEGIN
-vin	value:WBASYNTH0TEST1234	the removed fixture scrubber's synthetic VIN, not a car's (dev/test/check-public-tree.test.ts; the publish plan; this list)
+vin	value:WBASYNTH0TEST1234	the removed fixture scrubber's synthetic VIN, not a car's (tools/test/check-public-tree.test.ts; the publish plan; this list)
 # ALLOW-END
 ALLOW
 
@@ -215,7 +216,7 @@ sub scan {
   }
   $inner //= "";
   my $owner_exempt = $path =~ m{^docs/(?:history/(?!spikes/)|superpowers/|research/|native/)};
-  my $recording = $path =~ m{^(dev|reference/harness|policy/cases/golden|mac-mcp/test/data)/} && $path =~ /\.(json|jsonl|ndjson)$/i;
+  my $recording = $path =~ m{^(dev|tools|scripts|reference/harness|policy/cases/golden|mac-mcp/test/data)/} && $path =~ /\.(json|jsonl|ndjson)$/i;
   my $n = 0;
   for my $line (split /\n/, $data, -1) {
     $n++;

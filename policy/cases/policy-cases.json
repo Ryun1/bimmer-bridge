@@ -1228,7 +1228,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "ACSM60",
@@ -1236,7 +1236,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "ANT_60",
@@ -1244,7 +1244,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "ANT_60",
@@ -1252,7 +1252,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "ANT_60",
@@ -1260,7 +1260,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "CICMR",
@@ -1268,7 +1268,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "CICR",
@@ -1276,7 +1276,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "CICR",
@@ -1284,7 +1284,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "CID_LVDS",
@@ -1292,7 +1292,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "DAB_60",
@@ -1300,7 +1300,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "DSC_E65",
@@ -1308,7 +1308,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "DSC_E65",
@@ -1316,7 +1316,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "DSC_E65",
@@ -1324,7 +1324,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "FLA_65",
@@ -1332,7 +1332,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "FLA_R",
@@ -1340,7 +1340,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "TELE60_3",
@@ -1348,7 +1348,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "VID_E65",
@@ -1356,7 +1356,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "VMSW65",
@@ -1364,7 +1364,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by dev/sgbd-sweep.ts"
+   "note": "deny.ecuJobs (policy version 5): the SGBD sends a write service, found by tools/sgbd-sweep.ts"
   },
   {
    "ecu": "acsm60",
@@ -1748,7 +1748,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "PGS_65_2",
@@ -1756,7 +1756,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_PGS",
@@ -1764,7 +1764,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_PGS",
@@ -1772,7 +1772,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1780,7 +1780,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1788,7 +1788,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1796,7 +1796,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1804,7 +1804,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1812,7 +1812,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1820,7 +1820,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1828,7 +1828,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1836,7 +1836,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1844,7 +1844,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1852,7 +1852,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1860,7 +1860,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -1868,7 +1868,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1876,7 +1876,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1884,7 +1884,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1892,7 +1892,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1900,7 +1900,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1908,7 +1908,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1916,7 +1916,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1924,7 +1924,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1932,7 +1932,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1940,7 +1940,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1948,7 +1948,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1956,7 +1956,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -1964,7 +1964,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "GS19B",
@@ -1972,7 +1972,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_EGS",
@@ -1980,7 +1980,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "PDC_65_2",
@@ -1988,7 +1988,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "PDC_65_2",
@@ -1996,7 +1996,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_PDC",
@@ -2004,7 +2004,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_PDC",
@@ -2012,7 +2012,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ACC2",
@@ -2020,7 +2020,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ACC",
@@ -2028,7 +2028,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0021",
@@ -2036,7 +2036,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "IHKA60",
@@ -2044,7 +2044,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_KLIMA",
@@ -2052,7 +2052,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "AFS_90",
@@ -2060,7 +2060,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "AFS_90",
@@ -2068,7 +2068,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "AFS_90",
@@ -2076,7 +2076,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "AFS_90",
@@ -2084,7 +2084,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_AFS",
@@ -2092,7 +2092,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_AFS",
@@ -2100,7 +2100,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_AFS",
@@ -2108,7 +2108,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_AFS",
@@ -2116,7 +2116,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0016",
@@ -2124,7 +2124,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0016",
@@ -2132,7 +2132,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0016",
@@ -2140,7 +2140,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0016",
@@ -2148,7 +2148,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "AMP_60",
@@ -2156,7 +2156,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_AMP",
@@ -2164,7 +2164,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, the job actuates rather than reads ($30 with no report-current-state byte, a self-test routine, or a non-default session), found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60B",
@@ -2172,7 +2172,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60B",
@@ -2180,7 +2180,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60B",
@@ -2188,7 +2188,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60B",
@@ -2196,7 +2196,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60B",
@@ -2204,7 +2204,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60F",
@@ -2212,7 +2212,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60F",
@@ -2220,7 +2220,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60F",
@@ -2228,7 +2228,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60F",
@@ -2236,7 +2236,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "ALBV60F",
@@ -2244,7 +2244,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -2252,7 +2252,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -2260,7 +2260,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -2268,7 +2268,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -2276,7 +2276,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0032",
@@ -2284,7 +2284,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0059",
@@ -2292,7 +2292,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0059",
@@ -2300,7 +2300,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0059",
@@ -2308,7 +2308,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0059",
@@ -2316,7 +2316,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_0059",
@@ -2324,7 +2324,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_005A",
@@ -2332,7 +2332,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_005A",
@@ -2340,7 +2340,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_005A",
@@ -2348,7 +2348,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_005A",
@@ -2356,7 +2356,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_005A",
@@ -2364,7 +2364,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVB",
@@ -2372,7 +2372,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVB",
@@ -2380,7 +2380,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVB",
@@ -2388,7 +2388,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVB",
@@ -2396,7 +2396,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVB",
@@ -2404,7 +2404,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVF",
@@ -2412,7 +2412,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVF",
@@ -2420,7 +2420,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVF",
@@ -2428,7 +2428,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVF",
@@ -2436,7 +2436,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_ALBVF",
@@ -2444,7 +2444,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -2452,7 +2452,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -2460,7 +2460,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -2468,7 +2468,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -2476,7 +2476,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "D_RLS",
@@ -2484,7 +2484,7 @@
    "allowed": false,
    "rule": "deny.ecuJob",
    "screen": false,
-   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by dev/sgbd-sweep.ts; or a group that resolves to such a module"
+   "note": "deny.ecuJobs (policy version 5): on the E61's modules, ALBV60 (active backrest width) routines ($31 31 25..2A) tagged \"Standard Codierjob\" or reading motor current on a motor module: the bytes cannot show they only read, found by tools/sgbd-sweep.ts; or a group that resolves to such a module"
   },
   {
    "ecu": "CAS",

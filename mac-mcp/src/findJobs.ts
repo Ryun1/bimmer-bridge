@@ -15,7 +15,7 @@ const JOBS_MAX = 25;
 /** At most this many matching results print per job. */
 const RESULTS_MAX = 6;
 /** Said when the engine's reader has no `detail`, so arguments and results were not searched. */
-const NOT_SEARCHED = "results not searched: this ediabasd's describeFile has no detail (rebuild or reinstall the bridge so the server and the engine come from the same build, from a source checkout with dev/update-mac.sh, and restart Claude with Cmd+Q)";
+const NOT_SEARCHED = "results not searched: this ediabasd's describeFile has no detail (rebuild or reinstall the bridge so the server and the engine come from the same build, from a source checkout with scripts/update-mac.sh, and restart Claude with Cmd+Q)";
 /** Where the SGBD file was read, in the per-ECU line. */
 const READ_FROM = "read from the SGBD file; nothing sent to the car";
 

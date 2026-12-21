@@ -5,13 +5,13 @@
  * split a recording into one file per session. Talks to nothing; only split writes, and only new
  * files.
  *
- *   node dev/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl… [--at N]
+ *   node tools/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl… [--at N]
  *
  * Several recordings (one run's, in order: their names sort by time) are joined into one. IFH.trc
  * keeps earlier sessions, so compare starts at the trace exchange whose request is the recording's
  * first and from which the most exchanges match (or at exchange N with --at), and lists the
  * other candidates.
- *   node dev/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl [--requests] [--labels a,b]
+ *   node tools/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl [--requests] [--labels a,b]
  *
  * recordings pairs the two sides' sessions in order, and their calls (every event but open and
  * close, without its time) in order. Each side's files are parsed one by one and their sessions
@@ -27,7 +27,7 @@
  * writes the concept in force on every send), a send is compared by its bytes alone, its
  * concept left out on both sides, and one line after the counts says so with each side's formats.
  * Between two format 3 sessions the concept is part of the send; between older ones nothing changes.
- *   node dev/telegrams.ts timing ~/m2/b/*.jsonl
+ *   node tools/telegrams.ts timing ~/m2/b/*.jsonl
  *
  * timing's tenth column is the gap from the last receive before a send to that send. The last two
  * read the recorder's diagnostics (device recordings from 2026-12-11; "-" in older ones): from the
@@ -36,7 +36,7 @@
  * sessions cannot be read is an error on stderr, and exit 1 (the other rows still print): an event
  * before its first open or after a close, a send or recv whose hex is not whole bytes, an op with
  * a space, a line that is not an event, or a file that cannot be read.
- *   node dev/telegrams.ts split ~/m2/b/kline-….jsonl… --out DIR
+ *   node tools/telegrams.ts split ~/m2/b/kline-….jsonl… --out DIR
  *
  * split writes each input's sessions (a session starts at each "open" event) to
  * DIR/<stem>-s<N>.jsonl, N from 1, even a file with one session, and prints `<file>: N sessions`

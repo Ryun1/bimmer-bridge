@@ -209,7 +209,7 @@ export interface Policy {
   byteArgs: Map<string, Map<string, number>>;
   denySubstrings: string[];
   denyTokens: string[];
-  /** deny.ecuJobs: jobs refused on one ECU only (they send write services; dev/sgbd-sweep.ts). */
+  /** deny.ecuJobs: jobs refused on one ECU only (they send write services; tools/sgbd-sweep.ts). */
   denyEcuJobs: Map<string, Set<string>>;
   /** descriptionScreen.ignore: validated here, used only by the agent's screen. */
   screenIgnore: string[];

@@ -174,13 +174,13 @@ from it, and refuses every `ediabas_*` tool on it unless `EDIABAS_DATA_DIR`, `ED
 and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder
 (`mac-mcp/src/server.ts`), so a recording's reads never reach the owner's store.
 
-**The engine pin.** In a checkout, `dev/update-mac.sh` pins the one binary it builds,
+**The engine pin.** In a checkout, `scripts/update-mac.sh` pins the one binary it builds,
 `ediabasd/zig-out/bin/ediabasd`, in `engine-pin.json` at the repo root (git-ignored, mode 0600: its
 real path, SHA-256, commit and time). Before each start of an engine the MCP server resolves the
 binary's real path and checks it (`mac-mcp/src/enginePin.ts`, called from `ensureChild` in
 `mac-mcp/src/nativeClient.ts`): the checkout's build whose SHA-256 differs from its pin, or with no
 pin for it, starts nothing and answers `engine_unavailable`. So any other `zig build` in
-`ediabasd/` makes the bridge refuse until `dev/update-mac.sh` runs again. Every other engine path is
+`ediabasd/` makes the bridge refuse until `scripts/update-mac.sh` runs again. Every other engine path is
 not pinned and runs, an installed bridge's engine among them: its `bridge_health` says
 `Engine pin: not pinned (<path> is not the checkout's build)`, and the engine is the one the
 package manager or the tarball put there (from release 0.16.0). The pin guards against a build nobody meant to install, not against
@@ -226,7 +226,7 @@ name at run time, so a change under `watch/server/src` still needs a reviewer.
 ## What is outside these layers
 
 The layers above are the path of a tool call from Claude. Two programs that come with every
-install (`bin/ediabasd` and `bin/kline`, `dev/stage-install.sh`) can also be run by a person in a
+install (`bin/ediabasd` and `bin/kline`, `scripts/stage-install.sh`) can also be run by a person in a
 terminal, and they do not pass all of them.
 
 - **The `kline` command line** (`kline/src/cli.zig`) is a cable test, run by hand. It writes to
@@ -292,7 +292,7 @@ In order, the first step that decides wins:
    `deny.ecuJobs`: jobs whose names and descriptions look like reads but whose SGBD sends a
    write service (for example `ACSM60` `STATUS_ROC`, airbag, "Status ... lesen", which writes
    `$2E` twice). The list names each SGBD and every group that can resolve to it (`D_SIM` for
-   `ACSM60`), since the Mac's policy sees only the name it is given. The engine (ediabasd/README.md D70) applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to as well, before the job runs, and answers `job_not_allowed`; the .NET reference judges the requested name only. `dev/sgbd-sweep.ts` finds them
+   `ACSM60`), since the Mac's policy sees only the name it is given. The engine (ediabasd/README.md D70) applies `deny.ecuJobs` and restricted ECUs to the variant a group resolves to as well, before the job runs, and answers `job_not_allowed`; the .NET reference judges the requested name only. `tools/sgbd-sweep.ts` finds them
    in the SGBD and group files; it cannot follow every request (on 2026-11-24, about 10,700
    allowed jobs in UDS/ASAM engine files, none on the E61's own modules), so a job missing
    from the list is not proven to be a read.
@@ -425,7 +425,7 @@ the Mac judges the code first (`mac-mcp/src/preflight.ts`, since 0.14.0).
   saves, so a warm done while Claude is open is used and kept. A cold entry costs one file read,
   which the sweep and census count against their budget and the car-session clock; warm the cache
   at the desk ([at-the-car/README.md](at-the-car/README.md#before-going-to-the-car)).
-- **Regression check (release step).** `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts
+- **Regression check (release step).** `node --import ./tools/ts-resolve.mjs tools/preflight-check.ts
   regression` runs the pre-flight over every `ECU:JOB` that read `OKAY` in the stored sessions and
   `last-reads.json`, plus the jobs `ediabas_vehicle_status` sends, and lists the jobs the audit log
   names in calls that returned (weaker evidence, shown apart). It exits 1 if a proven job is

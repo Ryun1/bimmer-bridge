@@ -74,7 +74,7 @@ export function enginePolicyMismatch(engine: string, engineSha256: string, macSh
   return new BridgeError(
     "policy_mismatch",
     `The engine's (${cleanText(engine, 40)}) job policy (sha256 ${cleanText(engineSha256.slice(0, 12), 40)}) differs from this Mac's (${macSha256.slice(0, 12)}). Nothing was sent. ` +
-      "They must carry the same policy/policy.json: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q).",
+      "They must carry the same policy/policy.json: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q).",
   );
 }
 
@@ -84,7 +84,7 @@ export function engineWithoutPolicy(engine: string, version: string): BridgeErro
     "policy_mismatch",
     `The engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac ` +
       "(an engine whose built-in policy did not load reports none). Nothing was sent. " +
-      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q); do not retry.",
+      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q); do not retry.",
   );
 }
 
@@ -96,7 +96,7 @@ export function gateMismatch(engineList: string | null, macList: string | null):
   return new BridgeError(
     "gate_mismatch",
     `The engine's frame gate (list ${engineList ? cleanText(engineList, 40) : "not reported"}) is not built from this Mac's policy/telegrams.json ` +
-      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude. Do not retry.`,
+      `(list ${macList ?? "unreadable"}). Nothing was sent. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry.`,
   );
 }
 
@@ -158,13 +158,13 @@ export function telegramRuleUnavailable(loadError: string): BridgeError {
 export function engineWithoutSentLog(engine: string, version: string): BridgeError {
   return configError(
     `This engine (${cleanText(engine, 40)} ${cleanText(version, 40)}) does not report what it sends, so this Mac cannot check it. Nothing was sent. ` +
-      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude.",
+      "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude.",
   );
 }
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
 export const ENGINE_UNAVAILABLE_HINT =
-  "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of reference/reference-engine.sh runs the .NET reference engine;";
+  "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of reference/reference-engine.sh runs the .NET reference engine;";
 
 /**
  * The native engine could not be started, or failed a request that cannot reach the car; the
@@ -183,7 +183,7 @@ export function engineUnavailable(binary: string, detail?: string, stderrLine?: 
 }
 
 /**
- * The engine binary is not the one dev/update-mac.sh pinned (enginePin.ts), so it was not started.
+ * The engine binary is not the one scripts/update-mac.sh pinned (enginePin.ts), so it was not started.
  * engine_unavailable, as an engine that will not start; the message is the pin check's own text.
  */
 export function enginePinMismatch(message: string): BridgeError {
@@ -238,7 +238,7 @@ export function isGroupFile(e: unknown): boolean {
 
 /**
  * The check before any advice to take the cable back from the VM, in every message that gives that
- * advice (bridge_health's cable lines, cable_not_found, dev/car-compare-lib.ts): one wording.
+ * advice (bridge_health's cable lines, cable_not_found, tools/car-compare-lib.ts): one wording.
  */
 export const FLASH_CHECK =
   "If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: " +
@@ -295,7 +295,7 @@ function describeEngineError(code: string, message: string | undefined, details:
     }
     case "telegram_check_unavailable":
       // On native the engine's own libkline is not the one it was built with (reason gate_mismatch).
-      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then.`;
+      return `${engineSaid(message, "The engine's frame gate is not the one it was built with, so nothing was sent.")} Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then.`;
     default:
       return null;
   }
@@ -326,7 +326,7 @@ export function engineItemErrorText(code: string | undefined, message: string | 
  * The end of both engines' errorText for a send libkline could not record: the Zig engine's
  * request-end literal and its withReason over kline's Reason tag (ediabasd engine_runner.zig),
  * the reference's WithReason and Snake (reference/engine/ediabasd-net/NativeEdiabasApi.cs).
- * dev/test/not-recorded-tie.test.ts reads those sources and fails if either words it otherwise.
+ * tools/test/not-recorded-tie.test.ts reads those sources and fails if either words it otherwise.
  */
 export const ENGINE_NOT_RECORDED_SUFFIX = "(libkline: not_recorded)";
 
@@ -580,7 +580,7 @@ export function describeAgentError(code: string, message: string | undefined, de
         // A Zig engine built before it had the interpreter answers job and jobs so (docs/api.md, D1).
         return (
           "The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. " +
-          "The user rebuilds or reinstalls the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restarts Claude (Cmd+Q). Tell the user; do not retry."
+          "The user rebuilds or reinstalls the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restarts Claude (Cmd+Q). Tell the user; do not retry."
         );
       }
       return (

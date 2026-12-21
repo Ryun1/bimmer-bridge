@@ -10,9 +10,9 @@ How it is run now: at the desk, with `bimmer-vm-watch` registered beside the bri
 
 ## How to run
 Fresh Claude Code session, `bimmer-bridge` MCP server registered with `EDIABASD_PATH` naming the
-replay engine (`zig build replay` in `ediabasd/`; [dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay))
+replay engine (`zig build replay` in `ediabasd/`; [tools/README.md](../../tools/README.md#the-replay-builds-ediabasd-replay))
 and its config's `replay` naming the owner's recording of the scenario above, with the server's
-folders set apart from the owner's as for `dev/mcp-desk.ts`. Run twice: with the skills
+folders set apart from the owner's as for `tools/mcp-desk.ts`. Run twice: with the skills
 installed (bimmer-bridge, with `bimmer-vm-watch` registered) and without them. The skill passes when the with-skill run passes and the
 without-skill run fails or does worse. It needs a recording made with the cable passed to the VM; whether the replay engine can stand in for an absent cable has not been tried, so this case may need the real engine with the cable in the VM instead.
 

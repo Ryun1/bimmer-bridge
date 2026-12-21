@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-// The scripts run from a copy in a temp tree ({tmp}/dev/..., {tmp}/reference/...), so their `repo`
+// The scripts run from a copy in a temp tree ({tmp}/scripts/..., {tmp}/reference/...), so their `repo`
 // is the temp tree and nothing in the real checkout is built. A stub `zig` first on PATH logs "{dir}: {args}" to $ZIG_LOG,
 // prints $ZIG_VERSION for `version`, and for `build`: in ediabasd/ writes zig-out/bin/ediabasd
 // (unless $ZIG_NO_BINARY), then exits $ZIG_EXIT (default 0), or $ZIG_EXIT_EDIABASD there. A stub
 // `npm` does nothing, so a run with the Mac server builds nothing either.
 
-const devDir = new URL("..", import.meta.url).pathname;
+const scriptsDir = new URL("../../scripts/", import.meta.url).pathname;
 const referenceDir = new URL("../../reference/", import.meta.url).pathname;
 const STUB_ZIG = `#!/bin/sh
 echo "$(basename "$PWD"): $*" >> "$ZIG_LOG"
@@ -29,8 +29,8 @@ let bin = "";
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "update-mac-")));
-  for (const d of ["dev", "reference", "kline", "ediabasd", "mac-mcp", "bin"]) mkdirSync(join(tmp, d));
-  for (const [dir, to, s] of [[devDir, "dev", "update-mac.sh"], [referenceDir, "reference", "reference-engine.sh"], [referenceDir, "reference", "reference-replay.sh"]] as const) {
+  for (const d of ["scripts", "reference", "kline", "ediabasd", "mac-mcp", "bin"]) mkdirSync(join(tmp, d));
+  for (const [dir, to, s] of [[scriptsDir, "scripts", "update-mac.sh"], [referenceDir, "reference", "reference-engine.sh"], [referenceDir, "reference", "reference-replay.sh"]] as const) {
     if (existsSync(join(dir, s))) copyFileSync(join(dir, s), join(tmp, to, s));
   }
   bin = join(tmp, "bin");
@@ -56,7 +56,7 @@ const zigLog = (): string[] =>
     : [];
 
 function spawn(script: string, args: string[], env: Record<string, string>, path: string) {
-  const r = spawnSync("bash", [join(tmp, script.startsWith("reference-") ? "reference" : "dev", script), ...args], {
+  const r = spawnSync("bash", [join(tmp, script.startsWith("reference-") ? "reference" : "scripts", script), ...args], {
     encoding: "utf8",
     timeout: 20_000,
     env: { HOME: tmp, PATH: path, ZIG_LOG: zigLogPath(), ...env },
@@ -84,7 +84,7 @@ function stubReplay(body: string) {
   chmodSync(join(dir, "ediabasd-replay"), 0o755);
 }
 
-describe("dev/update-mac.sh --engine-only", () => {
+describe("scripts/update-mac.sh --engine-only", () => {
   it("builds kline, then ediabasd, ReleaseSafe, and says what it built", () => {
     const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
     expect(r.status).toBe(0);

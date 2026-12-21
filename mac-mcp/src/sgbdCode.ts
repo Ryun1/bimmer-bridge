@@ -1,5 +1,5 @@
 // Replays an SGBD job's BEST2 bytecode to find the diagnostic requests it sends.
-// Erasable TypeScript only: dev/sgbd-sweep.ts runs this under Node type stripping.
+// Erasable TypeScript only: tools/sgbd-sweep.ts runs this under Node type stripping.
 
 /**
  * write: changes stored data or the ECU's state (write, clear, reset, security, download).

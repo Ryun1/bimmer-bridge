@@ -3,12 +3,12 @@
  * M2's recordings as one job and one recording per session (corpus e, plan 4 task 11). Talks to
  * nothing; writes only new files under --out.
  *
- *   node dev/m2-corpus.ts build --trip NAME --recordings DIR --jobs FILE.json [--repeat N] --out DIR
+ *   node tools/m2-corpus.ts build --trip NAME --recordings DIR --jobs FILE.json [--repeat N] --out DIR
  *
  * Splits every *.jsonl of --recordings (but names starting with ".", such as macOS's "._" files)
  * into sessions (a session starts at each "open" event:
  * telegrams-lib.ts splitSessions), in file-name order then session order, and pairs session k
- * with job k of --jobs (an array of { "ecu", "job" }, as dev/m2/session-*.json), the list taken
+ * with job k of --jobs (an array of { "ecu", "job" }, as tools/sessions/session-*.json), the list taken
  * --repeat times over (default 1). It writes OUT/sessions/<trip>-<kk>.jsonl, kk from 01, and
  * OUT/jobs-<trip>.json, a `coverage run` job list of one run per session (run <trip>-<kk>, sgbd
  * the job's ecu, jobs its one job), so that `coverage run --replay-dir OUT/sessions` and

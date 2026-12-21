@@ -5,7 +5,7 @@
 import type { SpawnFn } from "../mac-mcp/src/nativeClient.ts";
 import { FLASH_CHECK } from "../mac-mcp/src/errors.ts";
 
-/** One job as the job lists (dev/m2/*.json) give it. */
+/** One job as the job lists (tools/sessions/*.json) give it. */
 export interface JobSpec {
   ecu: string;
   job: string;
@@ -178,7 +178,7 @@ export interface GateRefusedFile {
   unscreened?: { ecu: string; reason: string }[];
 }
 
-/** Parses dev/m2/gate-refused.json. */
+/** Parses tools/sessions/gate-refused.json. */
 export function readGateRefused(text: string): GateRefusedFile {
   const v = JSON.parse(text) as Partial<GateRefusedFile>;
   if (!Array.isArray(v.refused)) throw new Error('gate-refused.json needs a "refused" array');

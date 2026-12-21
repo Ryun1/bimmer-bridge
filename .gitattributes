@@ -1,4 +1,4 @@
-# What a source archive (git archive, release.sh) leaves out: the watch side (watch/), which has
+# What a source archive (git archive, scripts/release.sh) leaves out: the watch side (watch/), which has
 # its own life outside the release (the watch server, the agent in the VM, its installer and its
 # deploy server), and the .NET reference's sources and build files. The archive still builds the
 # engines and the MCP server with no .NET (CI's "Release build" jobs). policy/cases/golden and

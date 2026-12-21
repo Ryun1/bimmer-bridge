@@ -97,7 +97,7 @@ describe("findJobs", () => {
     const s = stub((q) => (q.detail ? engineError("bad_request", "unknown key", { parameter: "detail" }) : list("CAS_4", [job("STATUS_FBD", { comment: "x" })])));
     const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], false);
     expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }, { ecu: "CAS_4" }]);
-    expect(text).toContain("results not searched: this ediabasd's describeFile has no detail (rebuild or reinstall the bridge so the server and the engine come from the same build, from a source checkout with dev/update-mac.sh, and restart Claude with Cmd+Q)");
+    expect(text).toContain("results not searched: this ediabasd's describeFile has no detail (rebuild or reinstall the bridge so the server and the engine come from the same build, from a source checkout with scripts/update-mac.sh, and restart Claude with Cmd+Q)");
     expect(text).toContain("STATUS_FBD  [1 term]");
     expect(text).not.toContain("VM");
   });

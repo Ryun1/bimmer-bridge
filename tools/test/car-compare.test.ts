@@ -539,7 +539,7 @@ describe("stopsRun", () => {
 });
 
 describe("job lists", () => {
-  const files = ["session-b.json", "session-c.json", "session-e-volts.json", "session-d-warm.json"].map((f) => new URL(`../m2/${f}`, import.meta.url));
+  const files = ["session-b.json", "session-c.json", "session-e-volts.json", "session-d-warm.json"].map((f) => new URL(`../sessions/${f}`, import.meta.url));
 
   it.each(files.map((f) => [f.pathname.split("/").pop()!, f] as const))("%s reads and has no gate-refused read", (_name, file) => {
     const jobs = readJobList(readFileSync(file, "utf8"));
@@ -550,7 +550,7 @@ describe("job lists", () => {
   });
 
   it.each(files.map((f) => [f.pathname.split("/").pop()!, f] as const))("%s has no read the gate screen refused (gate-refused.json)", (_name, file) => {
-    const refused = readGateRefused(readFileSync(new URL("../m2/gate-refused.json", import.meta.url), "utf8"));
+    const refused = readGateRefused(readFileSync(new URL("../sessions/gate-refused.json", import.meta.url), "utf8"));
     expect(gateRefusedIn(readJobList(readFileSync(file, "utf8")), refused)).toEqual([]);
   });
 
@@ -567,7 +567,7 @@ describe("job lists", () => {
   });
 
   it("trip E sends nothing the .NET engine did not run on this car on 2026-12-04", async () => {
-    const read = (f: string) => readJobList(readFileSync(new URL(`../m2/${f}`, import.meta.url), "utf8"));
+    const read = (f: string) => readJobList(readFileSync(new URL(`../sessions/${f}`, import.meta.url), "utf8"));
     const c = read("session-c.json");
     expect(c).toHaveLength(20);
     // The voltage read and the MCP step's fault read are two of session C's twenty.
@@ -615,14 +615,14 @@ describe("job lists", () => {
   });
 
   // Ruling P6-F18 and P6-R6. The trip's one MCP read takes its tool and arguments from
-  // dev/m2/session-e-mcp.json, shaped { "tool": NAME, "args": { ...the tool's arguments } }, so a
+  // tools/sessions/session-e-mcp.json, shaped { "tool": NAME, "args": { ...the tool's arguments } }, so a
   // script passes `.tool` to mcp-call's --tool and `.args`, as compact JSON, to --args unchanged.
   // The test calls that tool on the real server (buildServer, native, as mac-mcp's
   // nativeTools.test.ts does) with those args unchanged, over an in-memory transport. The fake
   // engine records every backend call and answers FS_LESEN with one synthetic fault, so a
   // `details` would reach FS_LESEN_DETAIL. Its data folder is a temp folder the test removes.
-  // Trip F's status step (P1) is called the same way from dev/m2/session-f-status.json.
-  const mcpStep = (file = "session-e-mcp.json") => JSON.parse(readFileSync(new URL(`../m2/${file}`, import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
+  // Trip F's status step (P1) is called the same way from tools/sessions/session-f-status.json.
+  const mcpStep = (file = "session-e-mcp.json") => JSON.parse(readFileSync(new URL(`../sessions/${file}`, import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
   async function callMcpStep(file?: string): Promise<{ jobs: JobRequest[]; other: string[]; healths: number; isError: boolean; text: string }> {
     const step = mcpStep(file);
     const jobs: JobRequest[] = [];
@@ -720,7 +720,7 @@ describe("job lists", () => {
       { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
     ];
     expect(r.jobs).toEqual(four);
-    expect(readJobList(readFileSync(new URL("../m2/session-c.json", import.meta.url), "utf8")).slice(0, 4)).toEqual(four);
+    expect(readJobList(readFileSync(new URL("../sessions/session-c.json", import.meta.url), "utf8")).slice(0, 4)).toEqual(four);
     // What reaches no ECU: the engine's health once, and the pre-flight's read of each job in its SGBD file.
     expect(r.healths).toBe(1);
     expect(r.other).toEqual(four.map((j) => `describeFileJob ${j.ecu} ${j.job}`));
@@ -827,10 +827,10 @@ describe("trip E fix 1: run() checks the reference before the engine starts, and
 // Ruling P6-R4 (Minor 1): a Node without import.meta.main must not exit 0 having done nothing.
 describe("trip E fix 1: entryMode", () => {
   it("runs as the entry script, stays quiet when imported, and refuses a Node without import.meta.main", () => {
-    expect(entryMode(true, "/x/dev/car-compare.ts", "/x/dev/car-compare.ts")).toBe("run");
-    expect(entryMode(false, "/x/vitest.mjs", "/x/dev/car-compare.ts")).toBe("imported");
-    expect(entryMode(undefined, "/x/dev/car-compare.ts", "/x/dev/car-compare.ts")).toBe("unsupported");
-    expect(entryMode(undefined, "/x/vitest.mjs", "/x/dev/car-compare.ts")).toBe("imported");
+    expect(entryMode(true, "/x/tools/car-compare.ts", "/x/tools/car-compare.ts")).toBe("run");
+    expect(entryMode(false, "/x/vitest.mjs", "/x/tools/car-compare.ts")).toBe("imported");
+    expect(entryMode(undefined, "/x/tools/car-compare.ts", "/x/tools/car-compare.ts")).toBe("unsupported");
+    expect(entryMode(undefined, "/x/vitest.mjs", "/x/tools/car-compare.ts")).toBe("imported");
   });
 });
 

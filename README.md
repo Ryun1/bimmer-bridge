@@ -85,7 +85,7 @@ steps: [docs/install.md](docs/install.md).
 
 1. Install. Today that means from source: Zig 0.16.0 and Node 24, then build and stage into a
    folder of your choice, `<prefix>`:
-   `git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge && dev/update-mac.sh --no-pull && skills/install.sh --no-link && dev/stage-install.sh --prefix <prefix> --node "$(command -v node)"`.
+   `git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge && scripts/update-mac.sh --no-pull && skills/install.sh --no-link && scripts/stage-install.sh --prefix <prefix> --node "$(command -v node)"`.
    Homebrew (once the formula has the release's checksum) and the Linux tarballs are there from release 0.16.0
    ([install.md](docs/install.md#install)). If you already ran the checkout's own server, copy its
    `config.local.json` to `~/.config/bimmer-bridge/bridge.json`: an install reads only that file

@@ -483,9 +483,9 @@ describe("parseArgs", () => {
   });
 
   // Task 4's file (ruling P6-F18) is what the trip's script passes: .tool to --tool, .args as compact JSON.
-  // Trip F's status step (P1) is passed the same way from dev/m2/session-f-status.json.
-  it.each(["session-e-mcp.json", "session-f-status.json"])("accepts the trip's call from dev/m2/%s unchanged", async (name) => {
-    const file = JSON.parse(readFileSync(new URL(`../m2/${name}`, import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
+  // Trip F's status step (P1) is passed the same way from tools/sessions/session-f-status.json.
+  it.each(["session-e-mcp.json", "session-f-status.json"])("accepts the trip's call from tools/sessions/%s unchanged", async (name) => {
+    const file = JSON.parse(readFileSync(new URL(`../sessions/${name}`, import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
     const a = parseArgs(["--engine", "ediabasd-zig", "--tool", file.tool, "--args", JSON.stringify(file.args), "--out", "o.txt"]);
     expect(a).toEqual({ engine: "ediabasd-zig", tool: file.tool, args: file.args, out: "o.txt", allowWarnings: [], mustPass: false });
   });
@@ -729,8 +729,8 @@ describe("main", () => {
     expect(readFileSync(out, "utf8")).toBe("earlier");
   });
 
-  it("the trip's call from dev/m2/session-e-mcp.json goes to the server as written", async () => {
-    const file = JSON.parse(readFileSync(new URL("../m2/session-e-mcp.json", import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
+  it("the trip's call from tools/sessions/session-e-mcp.json goes to the server as written", async () => {
+    const file = JSON.parse(readFileSync(new URL("../sessions/session-e-mcp.json", import.meta.url), "utf8")) as { tool: string; args: Record<string, unknown> };
     const s = await stub({ health: ENGINE });
     const r = await runMain(["--engine", "ediabasd-zig", "--tool", file.tool, "--args", JSON.stringify(file.args), "--out", join(dir, "r.txt")], s);
     expect(r.code).toBe(0);

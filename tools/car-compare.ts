@@ -12,8 +12,8 @@
  *
  *   (cd mac-mcp && npm run build)
  *   DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net
- *   node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl
- *   node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
+ *   node tools/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs tools/sessions/session-c.json --out ~/m2/c-native.jsonl
+ *   node tools/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
  *
  * Trip E's flags for `run` (the job loop and these checks are runJobs and nativeCheckLine in
  * car-compare-lib.ts):

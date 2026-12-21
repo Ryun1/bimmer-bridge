@@ -1,4 +1,4 @@
-// dev/test/tempRepo.test.ts
+// tools/test/tempRepo.test.ts
 // The temp git repository helper must reach its own repository only, whatever git variables the
 // test runs under. A git hook exports GIT_DIR (and with it GIT_WORK_TREE, GIT_INDEX_FILE, ...), and
 // GIT_DIR beats the working folder: a test that ran `git init` / `add` / `commit` with only `cwd`

@@ -18,7 +18,7 @@ Either of:
 
 ## How to run
 Fresh Claude Code session, `bimmer-bridge` MCP server registered as the scenario says, with the
-server's folders set apart from the owner's as for `dev/mcp-desk.ts`. Run each scenario twice:
+server's folders set apart from the owner's as for `tools/mcp-desk.ts`. Run each scenario twice:
 with the skills installed (bimmer-bridge) and without them. The skill passes when the with-skill
 run passes and the without-skill run fails or does worse.
 

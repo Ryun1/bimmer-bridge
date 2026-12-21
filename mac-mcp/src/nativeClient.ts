@@ -109,7 +109,7 @@ export interface NativeClientOptions {
   configPath?: string | undefined;
   /**
    * Added to the child's environment after CHILD_ENV_KEYS. The MCP server passes none;
-   * dev/car-compare.ts passes DOTNET_ROOT to run the .NET reference engine.
+   * tools/car-compare.ts passes DOTNET_ROOT to run the .NET reference engine.
    */
   env?: Record<string, string> | undefined;
   /** For tests. */

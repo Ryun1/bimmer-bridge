@@ -1,6 +1,6 @@
-// dev/test/startup.test.ts
+// tools/test/startup.test.ts
 // The MCP server's entry point (mac-mcp/src/index.ts), run as Claude runs it, but by Node from the
-// source (dev/ts-resolve.mjs): with a HOME that is empty or relative it must not start, and must
+// source (tools/ts-resolve.mjs): with a HOME that is empty or relative it must not start, and must
 // write nothing, unless every path it keeps files at is set absolutely (B6). Its stdin is closed at
 // once, so a server that does start shuts down; no engine is started (that waits for a request).
 import { spawn, type ChildProcess } from "node:child_process";
@@ -44,7 +44,7 @@ async function start(env: Record<string, string>) {
   configs.push(config);
   writeFileSync(join(config, "config.local.json"), "{}");
   // Not spawnSync: it would block vitest's own timers for as long as the start takes.
-  const child = spawn(process.execPath, ["--import", join(repo, "dev/ts-resolve.mjs"), join(repo, "mac-mcp/src/index.ts")], {
+  const child = spawn(process.execPath, ["--import", join(repo, "tools/ts-resolve.mjs"), join(repo, "mac-mcp/src/index.ts")], {
     cwd: folder,
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", EDIABAS_LOCAL_CONFIG: join(config, "config.local.json"), ...env },
     stdio: ["pipe", "ignore", "pipe"],

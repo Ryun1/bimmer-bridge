@@ -18,7 +18,7 @@ opens the device. `unlatch` removes a latch either engine wrote.
 
 ## Build and test
 
-Zig 0.16.0. To install it for the Mac server, run `dev/update-mac.sh` from the repo root: it builds
+Zig 0.16.0. To install it for the Mac server, run `scripts/update-mac.sh` from the repo root: it builds
 `kline/` and then this folder with `zig build -Doptimize=ReleaseSafe` (each runs its tests first),
 then the Mac server, whose default `ediabasdPath` is `zig-out/bin/ediabasd` here
 ([docs/install.md](../docs/install.md#updating)). The commands below are for working
@@ -34,8 +34,8 @@ zig build replay # every test, then zig-out/dev/ediabasd-replay: the dev build o
 
 `check-linux` compiles the tests reached from `src/root.zig` (the engine's Linux branches:
 `health` reads `/proc`, `config` the XDG folders, and kline's), not those of the CLI and the dev
-runner. The whole suite runs on Linux through `dev/linux-suite.sh` (in a Docker container, aarch64
-at the desk and x86_64 in CI; [dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)),
+runner. The whole suite runs on Linux through `scripts/linux-suite.sh` (in a Docker container, aarch64
+at the desk and x86_64 in CI; [scripts/README.md](../scripts/README.md#zig-suites-on-linux-linux-suitesh-p9)),
 where none of its tests may be skipped. What that proves: the suites pass on Linux x86_64 in CI,
 and the Zig suites on Linux aarch64 in a Docker container at the desk; CI builds and checks both Linux
 tarballs (x86_64 and aarch64) on every change; no Linux machine has ever been on a cable; the udev rule and group are
@@ -172,7 +172,7 @@ finding. These were short runs only; the release's longer run is task 13's.
 (`workflow_dispatch`), with run counts (1M, 1M, 150K) sized for about 5 minutes each on the dev
 Mac, inside a 30-minute window. It is not required for a pull request. It fails on a finding
 (and uploads the input), on a run that ends without the report, and on a run that reaches 30
-minutes, which is how an input that hangs shows. While it runs, `dev/fuzz-progress.sh` prints
+minutes, which is how an input that hangs shows. While it runs, `scripts/fuzz-progress.sh` prints
 the fuzzer's run counter every 60 seconds, and on a timeout it says whether the counter froze
 (an input that hangs) or was still moving (too slow for the count); a failed run uploads
 `fuzz.log`, the samples (`fuzz-progress.txt`), `f/crash` if there is one and `f/in*`, each fuzz
@@ -452,7 +452,7 @@ step never builds it, and `zig-out/bin` holds only `ediabasd`. It is the command
 `src/cli.zig` with the config keys `replay` and `replayStrict` and a cable that replays a
 recording (`src/dev/replay_cable.zig`), as `reference/harness/ediabasd-replay` is the .NET engine's: what
 each key means, the stderr lines and what it refuses are in
-[dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay). Its tests run the compiled
+[tools/README.md](../tools/README.md#the-replay-builds-ediabasd-replay). Its tests run the compiled
 build on the fixtures and `policy/cases/golden/job-cases.json`'s recordings.
 
 ## How it differs from the .NET engine

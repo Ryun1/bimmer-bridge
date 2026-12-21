@@ -626,7 +626,7 @@ public static class RecordingNames
         var files = Directory.Exists(folder) ? Directory.GetFileSystemEntries(folder) : [];
         var why = files.Length != 1 ? $"{folder} holds {files.Length} files, not one"
             : !File.Exists(files[0]) ? $"{files[0]} is not a file"
-            : Opens(files[0]) is var n && n != 1 ? $"{files[0]} holds {n} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split"
+            : Opens(files[0]) is var n && n != 1 ? $"{files[0]} holds {n} sessions (\"open\" events), not one: split it with node tools/telegrams.ts split"
             : Path.Exists(target) ? $"{target} already exists"
             : null;
         if (why == null)

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// dev/formula-for-archive.mjs: writes a copy of the Homebrew formula that installs a local source
+// scripts/formula-for-archive.mjs: writes a copy of the Homebrew formula that installs a local source
 // archive: its top-level url becomes file://ARCHIVE and the sha256 on the line after it the
 // archive's SHA-256. Nothing else changes (the Zig resources keep their own url and sha256). CI's
 // "Homebrew formula" job installs that copy from a scratch tap, so the formula's install and test
 // are proven on every pull request before any release asset exists.
 //
-// Usage: node dev/formula-for-archive.mjs FORMULA ARCHIVE OUT
+// Usage: node scripts/formula-for-archive.mjs FORMULA ARCHIVE OUT
 // Exit 0 when OUT is written; 1 when FORMULA has no top-level url line followed by a sha256 line,
 // or a file cannot be read; 2 on a usage error.
 import { createHash } from "node:crypto";
@@ -14,7 +14,7 @@ import { dirname, resolve } from "node:path";
 
 const say = (msg) => process.stderr.write(`formula-for-archive: ${msg}\n`);
 if (process.argv.length !== 5) {
-  say("usage: node dev/formula-for-archive.mjs FORMULA ARCHIVE OUT");
+  say("usage: node scripts/formula-for-archive.mjs FORMULA ARCHIVE OUT");
   process.exit(2);
 }
 const [formulaPath, archiveArg, outPath] = process.argv.slice(2);

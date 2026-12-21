@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeTempRepo, type TempRepo } from "./tempRepo.ts";
 
-// The script runs from a copy in a scratch git repo ({tmp}/dev/check-public-tree.sh), so the tree it
+// The script runs from a copy in a scratch git repo ({tmp}/scripts/check-public-tree.sh), so the tree it
 // checks is the scratch repo's. Offending values are built at run time: written out in this file, a
 // VIN or an owner path would be a hit in the real tree.
 
-const devDir = new URL("..", import.meta.url).pathname;
+const scriptsDir = new URL("../../scripts/", import.meta.url).pathname;
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const SCRIPT = "check-public-tree.sh";
 
@@ -35,7 +35,7 @@ function commit(message: string, ...paths: string[]): void {
 }
 
 function check(args: string[] = [], cwd = tmp) {
-  const r = spawnSync("bash", [join(cwd, "dev", SCRIPT), ...args], {
+  const r = spawnSync("bash", [join(cwd, "scripts", SCRIPT), ...args], {
     cwd,
     encoding: "utf8",
     timeout: 30_000,
@@ -46,15 +46,15 @@ function check(args: string[] = [], cwd = tmp) {
 
 const lines = (s: string) => s.split("\n").filter((l) => l !== "");
 // The script's own allow list holds the synthetic VIN, so the copy in each scratch repo is an allowed hit.
-const notTheScript = (l: string) => !l.startsWith(`allowed: vin: dev/${SCRIPT}:`);
+const notTheScript = (l: string) => !l.startsWith(`allowed: vin: scripts/${SCRIPT}:`);
 
 beforeEach(() => {
   repo = makeTempRepo("public-tree-", { parentEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, extraEnv: (dir) => ({ HOME: dir }) });
   tmp = repo.dir;
-  mkdirSync(join(tmp, "dev"));
-  copyFileSync(join(devDir, SCRIPT), join(tmp, "dev", SCRIPT));
+  mkdirSync(join(tmp, "scripts"));
+  copyFileSync(join(scriptsDir, SCRIPT), join(tmp, "scripts", SCRIPT));
   put("README.md", "A clean tree.\n");
-  commit("start", "dev", "README.md");
+  commit("start", "scripts", "README.md");
 });
 
 afterEach(() => {
@@ -65,10 +65,10 @@ describe("check-public-tree.sh on a clean tree", () => {
   it("exits 0 and prints nothing", () => {
     put("src/a.ts", 'const home = "/Users/test/.config";\nconst me = "/Users/me/My Tools/x";\n');
     put("docs/history/old.md", `Built in ${OWNER_PATH} at the time.\n`);
-    put("dev/session.json", '{"job": "STATUS_LESEN", "STAT_UBATT_WERT": 12.4}\n');
+    put("tools/session.json", '{"job": "STATUS_LESEN", "STAT_UBATT_WERT": 12.4}\n');
     put("notes/words.txt", "WBABCDEFGHJKLMNPR has no digit; sha512-xyzWbtAHNua4XJzUKca3OzKU mixes case.\n");
     put("examples/Settings.ini.example", "[x]\n");
-    commit("clean files", "src", "docs", "dev/session.json", "notes", "examples");
+    commit("clean files", "src", "docs", "tools/session.json", "notes", "examples");
     const r = check();
     expect(r.stdout).toBe("");
     expect(r.status).toBe(0);
@@ -89,11 +89,14 @@ describe("check-public-tree.sh with one offender per rule", () => {
     ["notes/dump.txt", `first line\nresult 00${VIN_HEX.toUpperCase()}FF\n`, /^vin: notes\/dump\.txt:2 /],
     ["notes/raw.bin", Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(VIN, "latin1"), Buffer.from([0])]), /^vin: notes\/raw\.bin:1 /],
     ["src/paths.ts", `export const p = "${OWNER_PATH}";\n`, /^owner-path: src\/paths\.ts:1 /],
+    ["tools/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: tools\/ident\.json /],
+    ["scripts/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: scripts\/ident\.json /],
+    // dev/ held tools/ and scripts/ (and reference/harness/, policy/cases/golden/) before: older commits.
     ["dev/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: dev\/ident\.json /],
     ["reference/harness/coverage/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: reference\/harness\/coverage\/ident\.json /],
     ["policy/cases/golden/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: policy\/cases\/golden\/ident\.json /],
     ["mac-mcp/test/data/fg.json", '{"results": [{"FG_NR": "XXXXXXX"}]}\n', /^recording: mac-mcp\/test\/data\/fg\.json /],
-    ["dev/vin-key.json", '{"vin": "redacted"}\n', /^recording: dev\/vin-key\.json /],
+    ["tools/sessions/vin-key.json", '{"vin": "redacted"}\n', /^recording: tools\/sessions\/vin-key\.json /],
     ["config.local.json", "{}\n", /^local-config: config\.local\.json /],
     ["vm/agent.token", "x\n", /^local-config: vm\/agent\.token /],
     ["token.txt", "x\n", /^local-config: token\.txt /],
@@ -153,10 +156,10 @@ describe("check-public-tree.sh with one offender per rule", () => {
 
   it("passes over an allowed hit, and lists it with its reason under --show-allowed", () => {
     // A path entry added to the scratch copy's list (the script's own list has none left since plan 11 task 6).
-    const copy = join(tmp, "dev", SCRIPT);
+    const copy = join(tmp, "scripts", SCRIPT);
     writeFileSync(copy, readFileSync(copy, "utf8").replace("# ALLOW-BEGIN\n", "# ALLOW-BEGIN\nbmw-file\tsrc/Api32Wrapper.cs\ta wrapper's source, not a BMW file\n"));
     put("src/Api32Wrapper.cs", "class Api32 {}\n");
-    commit("allowed", "dev", "src");
+    commit("allowed", "scripts", "src");
     expect(check()).toMatchObject({ status: 0, stdout: "" });
     const shown = check(["--show-allowed"]);
     expect(shown.status).toBe(0);
@@ -218,13 +221,13 @@ describe("check-public-tree.sh after review", () => {
   it("passes the synthetic VIN by its value, in any file, but not another VIN in an allowed file (I3)", () => {
     put("notes/synth.md", `the scrubber's ${SYNTH_VIN}\n`);
     put("docs/history/plans/2026-12-05-publish.md", `synthetic ${SYNTH_VIN}\nreal ${VIN}\n`);
-    put("dev/test/scrub.test.ts", `const v = "${VIN}";\n`);
-    commit("a", "notes", "docs", "dev/test");
+    put("tools/test/scrub.test.ts", `const v = "${VIN}";\n`);
+    commit("a", "notes", "docs", "tools/test");
     const r = check(["--show-allowed"]);
     const out = lines(r.stdout);
     expect(out.filter((l) => !l.startsWith("allowed: ")).sort()).toEqual([
-      expect.stringMatching(/^vin: dev\/test\/scrub\.test\.ts:1 /),
       expect.stringMatching(/^vin: docs\/history\/plans\/2026-12-05-publish\.md:2 /),
+      expect.stringMatching(/^vin: tools\/test\/scrub\.test\.ts:1 /),
     ]);
     expect(out.filter((l) => l.startsWith("allowed: ")).filter(notTheScript).sort()).toEqual([
       expect.stringMatching(/^allowed: vin: docs\/history\/plans\/2026-12-05-publish\.md:1 /),
@@ -280,13 +283,13 @@ describe("check-public-tree.sh after review", () => {
   });
 
   it("names a recording's key only by its first part (M5), and reads .jsonl and .ndjson (M6)", () => {
-    put("dev/a.jsonl", '{"ID_BMW_NR": "1"}\n');
+    put("tools/a.jsonl", '{"ID_BMW_NR": "1"}\n');
     put("mac-mcp/test/data/b.ndjson", '{"SERIENNUMMER": "1"}\n');
-    commit("a", "dev", "mac-mcp");
+    commit("a", "tools", "mac-mcp");
     const r = check();
     expect(lines(r.stdout).sort()).toEqual([
-      expect.stringMatching(/^recording: dev\/a\.jsonl /),
       expect.stringMatching(/^recording: mac-mcp\/test\/data\/b\.ndjson /),
+      expect.stringMatching(/^recording: tools\/a\.jsonl /),
     ]);
     expect(r.stdout).not.toContain("BMW_NR");
     expect(r.stdout).not.toContain("SERIENNUMMER");
@@ -326,7 +329,7 @@ describe("check-public-tree.sh on this repo", () => {
     expect(fails).toEqual([]);
     expect(r.status).toBe(0);
     // The list's entries are the lines `rule<TAB>path<TAB>reason` between the ALLOW markers.
-    const script = readFileSync(join(devDir, SCRIPT), "utf8");
+    const script = readFileSync(join(scriptsDir, SCRIPT), "utf8");
     const block = script.split("# ALLOW-BEGIN\n")[1]?.split("# ALLOW-END")[0] ?? "";
     const entries = block
       .split("\n")

@@ -112,7 +112,7 @@
       ]
     }
   },
-  "dev": {
+  "tools": {
     "macos": { "count": 0, "sites": [] },
     "linux": { "count": 0, "sites": [] }
   },

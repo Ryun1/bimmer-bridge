@@ -16,8 +16,8 @@
     "build": "tsc -p tsconfig.build.json && chmod +x dist/index.js dist/obdlogd.js dist/obdlog.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "typecheck:dev": "tsc -p ../dev/tsconfig.json",
-    "test:dev": "vitest run --root .. --config dev/vitest.config.ts"
+    "typecheck:tools": "tsc -p ../tools/tsconfig.json",
+    "test:tools": "vitest run --root .. --config tools/vitest.config.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -2,7 +2,7 @@
 /**
  * Pre-flight regression and warm-up (spec 2026-12-03-addendum-n8-n15, 1.3).
  *
- *   node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm
+ *   node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm
  *
  * Serves the engine the way the MCP server does (the same Preflight and the same cache stamp),
  * but only reads SGBD files: nothing is sent to the car. The engine at ediabasdPath is asked
@@ -129,7 +129,7 @@ export async function openBackend(
 async function main(): Promise<number> {
   const mode = process.argv[2];
   if (mode !== "regression" && mode !== "warm") {
-    console.error("usage: node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm");
+    console.error("usage: node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm");
     return 2;
   }
   const log = (m: string) => console.error(m);

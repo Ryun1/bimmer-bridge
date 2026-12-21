@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Holds the number of tests a suite skipped to its pin in dev/skips.json.
-# Usage: dev/check-skips.sh SUITE OS < summary-text      (OS: macos or linux)
+# Holds the number of tests a suite skipped to its pin in scripts/skips.json.
+# Usage: scripts/check-skips.sh SUITE OS < summary-text      (OS: macos or linux)
 #
 # The text is the suite's output, or any part of it that holds its summary line: Zig's
-# `--summary all` "Build Summary" line (kline, gate, ediabasd), vitest's "Tests" line (mcp, dev,
+# `--summary all` "Build Summary" line (kline, gate, ediabasd), vitest's "Tests" line (mcp, tools,
 # vm-watch) or dotnet test's result lines, one per test assembly, added up (core, native,
 # ediabasd-net, coverage, census, agent), or python3 -m unittest's "Ran N tests" and the result
 # line after it (serve). kline-archive and ediabasd-archive are the Release build's installs from
 # the source archive, which run the tests first (Zig's summary). Exit 0 when the skipped count equals
-# dev/skips.json's [SUITE][OS].count; 1 when it differs (both numbers are printed), when the text
+# scripts/skips.json's [SUITE][OS].count; 1 when it differs (both numbers are printed), when the text
 # holds no summary the script can read, or none it can tell is the suite's (two), or there is no
 # pin; 2 on a usage error. It reads skips only: a failed test fails the suite's own step.
 # SKIPS_JSON names another pins file (the tests use it).
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
-  echo "usage: dev/check-skips.sh SUITE OS < summary-text" >&2
+  echo "usage: scripts/check-skips.sh SUITE OS < summary-text" >&2
   exit 2
 fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +30,7 @@ const fail = (msg) => { process.stderr.write(`check-skips: ${suite} on ${os}: ${
 
 const FORMAT = {
   kline: "zig", gate: "zig", ediabasd: "zig", "kline-archive": "zig", "ediabasd-archive": "zig",
-  mcp: "vitest", dev: "vitest", "vm-watch": "vitest",
+  mcp: "vitest", tools: "vitest", "vm-watch": "vitest",
   core: "dotnet", native: "dotnet", "ediabasd-net": "dotnet", coverage: "dotnet", census: "dotnet", agent: "dotnet",
   serve: "unittest",
 };
@@ -52,7 +52,7 @@ const skippedIn = (text) => Number(/(\d+) skipped/.exec(text)?.[1] ?? 0);
 let skipped;
 if (format === "zig") {
   // "Build Summary: 9/9 steps succeeded; 166/169 tests passed (3 skipped)", also inside
-  // dev/linux-suite.sh's result line ("kline: pass: Build Summary: …")
+  // scripts/linux-suite.sh's result line ("kline: pass: Build Summary: …")
   const found = lines.filter((l) => /Build Summary: .*\d+\/\d+ tests passed/.test(l));
   if (found.length !== 1) fail(`${found.length === 0 ? "no" : found.length} Zig Build Summary line${found.length === 0 ? "" : "s"} with a test count`);
   skipped = skippedIn(found[0].slice(found[0].indexOf("tests passed")));

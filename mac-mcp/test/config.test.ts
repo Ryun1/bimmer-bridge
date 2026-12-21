@@ -896,7 +896,7 @@ describe("path style", () => {
     // A new caller that forgot the style would get macOS paths on Linux without anyone noticing.
     // car-compare.ts loaded the config only for the VM backend's client (removed after 0.15.0):
     // it loads none now, and is checked to stay so.
-    const callers = ["../src/index.ts", "../../dev/preflight-check.ts", "../../dev/car-compare.ts"];
+    const callers = ["../src/index.ts", "../../tools/preflight-check.ts", "../../tools/car-compare.ts"];
     const lines = callers.flatMap((rel) =>
       readFileSync(new URL(rel, import.meta.url), "utf8")
         .split("\n")
@@ -905,6 +905,6 @@ describe("path style", () => {
     );
     expect(lines).toHaveLength(2);
     for (const { rel, line } of lines) expect(line, rel).toContain("hostPathStyle()");
-    expect(lines.map((l) => l.rel)).toEqual(["../src/index.ts", "../../dev/preflight-check.ts"]);
+    expect(lines.map((l) => l.rel)).toEqual(["../src/index.ts", "../../tools/preflight-check.ts"]);
   });
 });

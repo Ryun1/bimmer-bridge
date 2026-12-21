@@ -1,5 +1,5 @@
 /**
- * For dev/trace-diff.ts and dev/trace-opcodes.ts: reads EdiabasLib's job trace at IfhTrace 3
+ * For tools/trace-diff.ts and tools/trace-opcodes.ts: reads EdiabasLib's job trace at IfhTrace 3
  * (pure functions). Before each instruction it writes `>XXXXXXXX: mnemonic arg0, arg1` (the
  * instruction's address, then GetOpText), after it `<XXXXXXXX: …` with the next address and the
  * arguments as they are now (EdiabasNet.cs, the OpFunc call in the job loop); every other line

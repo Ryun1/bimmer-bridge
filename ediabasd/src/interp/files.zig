@@ -451,7 +451,7 @@ test "files: a FIFO swapped in after the lookup, or a link to one, is Outside an
 
 test "files: two names that differ only by case are Ambiguous (D16)" {
     // A Mac's default volume cannot hold both names: this skips there; Linux runs it
-    // (dev/linux-suite.sh fails on a skip).
+    // (scripts/linux-suite.sh fails on a skip).
     const f = try Folder.create();
     defer f.destroy();
     if (!try caseSensitive(testing.io, f.ecu)) return error.SkipZigTest;

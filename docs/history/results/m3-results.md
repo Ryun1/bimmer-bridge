@@ -6,7 +6,7 @@ task 11. The Zig `ediabasd` (`ediabasd/`) reads SGBD files directly and runs no 
 `describe`, built from the file with no interpreter, must give the answer the .NET engine's
 `describe` gives. `describeFile` is the same algorithm on both sides and must match exactly.
 
-**Nothing here talks to a car.** The tool, [`dev/engine-diff.ts`](../../../dev/README.md#engine-comparison-engine-diffts-m3),
+**Nothing here talks to a car.** The tool, [`dev/engine-diff.ts`](../../../tools/README.md#engine-comparison-engine-diffts-m3),
 sends only `ecus`, `describe` and `describeFile`, which read files in offline mode and open no
 cable. Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory, so the owner's
 audit log, latch and variant cache are neither read nor written; with that empty variant cache a

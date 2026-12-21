@@ -4,13 +4,13 @@ The .NET tools that hold the Zig engine (`ediabasd/`) to the .NET reference engi
 (`reference/engine/`), and their tests. None of them is built by a release or installed, and none
 opens a device. The golden files they write and check are in `policy/cases/golden/`
 ([policy/cases/golden/README.md](../../policy/cases/golden/README.md)); the desk tools beside them (comparisons,
-traces, MCP calls on a replay build) are in `dev/` ([dev/README.md](../../dev/README.md)).
+traces, MCP calls on a replay build) are in `tools/` ([tools/README.md](../../tools/README.md)).
 
 | Folder | What |
 |---|---|
 | `coverage/`, `coverage.Tests/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its job lists (`jobs.json`, `tail-jobs.json`, `fixture-jobs.json`, `fixture-jobs-replay.json`, which `ediabasd/build.zig` also reads), and its tests, which hold the golden files |
 | `census/`, `census.Tests/` | offline surveys of an SGBD folder (`census concepts`, `opcodes`, `ds2`), and upstream BESTDIS's listing of an SGBD and its hash per file (`listing`, `listing-hashes`), the reference for the Zig decoder |
-| `ediabasd-replay/` | the .NET engine on a libkline recording in place of the cable ([dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay)) |
+| `ediabasd-replay/` | the .NET engine on a libkline recording in place of the cable ([tools/README.md](../../tools/README.md#the-replay-builds-ediabasd-replay)) |
 | `gate-screen/` | the gate screen (below) |
 
 ## Gate screen (`gate-screen/`, M2)
@@ -20,7 +20,7 @@ argument through EdiabasLib and `KlineInterface` into an empty libkline replay, 
 libkline's frame gate did with the first telegram: refused (with its service byte), let through,
 or nothing sent. An SGBD whose `INITIALISIERUNG` sends first is reported as not screened past
 it; a group is screened by its identification telegram. `--with-args SGBD:JOB` also runs a job
-whose arguments are optional. `--refused` writes the refused pairs for `dev/m2/gate-refused.json`
+whose arguments are optional. `--refused` writes the refused pairs for `tools/sessions/gate-refused.json`
 (names and service bytes only), which the job-list test checks every M2 list against. Results:
 [m2-results.md](../../docs/history/results/m2-results.md), section 2.
 
@@ -37,7 +37,7 @@ DIR (exit 2).
 ```sh
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build reference/harness/gate-screen
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec reference/harness/gate-screen/bin/Debug/net10.0/gate-screen \
-  --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json --refused dev/m2/gate-refused.json \
+  --ecu ~/ediabas-ecu/Ecu --out ~/m2/gate-screen.json --refused tools/sessions/gate-refused.json \
   --with-args E60:IDENT_FUNKTIONAL --with-args E60:FS_LESEN_FUNKTIONAL NVE_65 CAS …
 (cd ediabasd && zig build runner)
 ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu ~/ediabas-ecu/Ecu --rows ~/m3/d/zig.jsonl \
@@ -398,8 +398,8 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   $D run --project reference/harness/coverage -- run --interface offline --trace /tmp/trc-net --out /tmp/a.jsonl
   ediabasd/zig-out/dev/ediabasd-run follow policy/cases/golden/trace-offline.txt.gz \
     --ecu third_party/ediabaslib/EdiabasLib/Test/Ecu --trace /tmp/trc-zig
-  node dev/trace-diff.ts /tmp/trc-net/results12.trc /tmp/trc-zig/results12.trc   # same: 46 steps
-  node dev/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc   # differs at the Zig trace's last line, past TEST_CFG_FLAGS' cfgis
+  node tools/trace-diff.ts /tmp/trc-net/results12.trc /tmp/trc-zig/results12.trc   # same: 46 steps
+  node tools/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc   # differs at the Zig trace's last line, past TEST_CFG_FLAGS' cfgis
   ```
 
   `trace-diff` counts `>` and `<` lines, `follow` only `>` lines, so `results12`'s 23 steps are
@@ -479,7 +479,7 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   ```
 
   Corpus e (M2's recordings, one job and one recording per run) is run with `--strict-replay-dir`:
-  [dev/README.md](../../dev/README.md#m2s-recordings-as-a-corpus-m2-corpusts-m3-corpus-e).
+  [tools/README.md](../../tools/README.md#m2s-recordings-as-a-corpus-m2-corpusts-m3-corpus-e).
 
 - `init-census DIR --out FILE`: `census concepts DIR --rows FILE` on the Zig engine. It writes the
   same rows, byte for byte, with the same refusals and the same temp-file-and-rename
@@ -522,7 +522,7 @@ in [policy/cases/golden/README.md](../../policy/cases/golden/README.md).
 ### `trace-diff.ts`
 
 ```sh
-node dev/trace-diff.ts A.trc B.trc [--context N]
+node tools/trace-diff.ts A.trc B.trc [--context N]
 ```
 
 Finds the first instruction where two level-3 job traces disagree, for example the .NET engine
@@ -537,7 +537,7 @@ are never "the same".
 ### `trace-opcodes.ts`
 
 ```sh
-node dev/trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...
+node tools/trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...
 ```
 
 Counts the opcodes a set of traces executed, most frequent first. It then lists the implemented
@@ -551,7 +551,7 @@ instruction. The account for corpus a:
 
 ```sh
 $D run --project reference/harness/coverage -- run --interface offline --trace /tmp/trc-a --out /tmp/a.jsonl
-node dev/trace-opcodes.ts --table policy/cases/golden/opcodes.json --json /tmp/trc-a/*.trc > /tmp/opcodes-a.json
+node tools/trace-opcodes.ts --table policy/cases/golden/opcodes.json --json /tmp/trc-a/*.trc > /tmp/opcodes-a.json
 ```
 
 ### Make a strict recording from an old one
@@ -576,7 +576,7 @@ libkline's text for the first mismatch. Its exit code stays 0.
 The glob must name one file. The new recording may be more than one file (one per second in
 which a session opened), or one file with more than one session (several `open` events) if the
 run connected more than once: a strict replay is one session (see "Known limits"), so split it
-first (`node dev/telegrams.ts split`). The second command must exit 0. A send the old recording
+first (`node tools/telegrams.ts split`). The second command must exit 0. A send the old recording
 does not hold is a mismatch: it is not written, and no later send of that session is either,
 though the session's other calls and receives are. In that case the strict replay stops at the
 first missing send (exit 3, `the strict replay did not go as recorded: event N …`). The old
@@ -591,7 +591,7 @@ recording did not cover what the engine did.
   command exits 3. A strict recording is for a one-run job list whose run connects once. A
   recording file can also hold several sessions (libkline appends every session a process opens
   within the same second to one file, each beginning with an `open` event): split it into one
-  file per session (`node dev/telegrams.ts split`) before replaying it strictly
+  file per session (`node tools/telegrams.ts split`) before replaying it strictly
   ([kline/README.md](../../kline/README.md), replay rule 7). For a job list of several runs, give
   each run its own recording with `--strict-replay-dir`.
 - The SGBD guard of `--ecu` compares full paths without resolving symlinks. A symlink to

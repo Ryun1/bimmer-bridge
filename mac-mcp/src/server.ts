@@ -299,7 +299,7 @@ function engineBeforeStateDir(engine: string, version: string, stateDir: string 
   const line = stateDir !== null ? `"stateDir": "${stateDir}"` : `"stateDir" (an absolute folder for its latch)`;
   return (
     `This engine (${engine} ${version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with dev/update-mac.sh; ` +
+    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with scripts/update-mac.sh; ` +
     `docs/development.md, "The native backend"), then add ${line} to ${config} and restart Claude.`
   );
 }
@@ -485,7 +485,7 @@ const LOG_ROOT_NAMES = ["state", "trace", "record"] as const;
 
 const NO_LOG_FOLDERS =
   "The engine is older than this Mac server: this ediabasd does not report its folders, so its log files cannot be listed or read: " +
-  "rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q). Nothing was read.";
+  "rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q). Nothing was read.";
 
 const NO_LOG_FOLDER_SET = "The engine reports no state, trace or record folder (bridge_logs_list shows them as not reported), so there is no log file to read. Nothing was read.";
 

@@ -40,3 +40,10 @@ The records use these names for folders and files that have since moved:
 | `dev/README.md`'s "Parity harness (M3)" and "Gate screen" sections | [`reference/harness/README.md`](../../reference/harness/README.md) |
 | `policy/obd-cases.json`, `policy/policy-cases.json`, `policy/policy-parse-cases.json`, `policy/screen-cases.json`, `policy/telegram-cases.json`, `policy/telegrams-parse-cases.json`, `policy/win1252-cases.json` | [`policy/cases/`](../../policy/cases/) (the same file names) |
 | `dev/golden/` | [`policy/cases/golden/`](../../policy/cases/golden/) |
+| `dev/update-mac.sh`, `dev/stage-install.sh`, `dev/make-source-archive.sh`, `dev/make-tarball.sh`, `dev/make-skill-files.sh`, `dev/write-sha256sums.sh`, `dev/formula-for-archive.mjs`, `dev/check-staged-server.mjs`, `dev/check-no-bmw-files.sh`, `dev/check-public-tree.sh`, `dev/check-release-assets.sh`, `dev/check-release-tag.sh`, `dev/check-golden-rewrite.sh`, `dev/check-skips.sh`, `dev/skips.json`, `dev/fetch-zig.sh`, `dev/zig-pin.json`, `dev/linux-suite.sh`, `dev/fuzz-progress.sh` | [`scripts/`](../../scripts/) (the same file names) |
+| `release.sh`, `./release.sh` (at the root) | [`scripts/release.sh`](../../scripts/release.sh) |
+| `dev/*.ts`, `dev/ts-resolve.mjs`, `dev/tsconfig.json`, `dev/vitest.config.ts`, `dev/package.json`, `dev/test/` | [`tools/`](../../tools/) (the same names; the package is `bimmer-bridge-tools`, was `bimmer-bridge-dev`) |
+| `dev/m2/` | [`tools/sessions/`](../../tools/sessions/) |
+| `dev/README.md` | [`tools/README.md`](../../tools/README.md); its "Zig suites on Linux" and "The engine's fuzz targets" sections and the `update-mac.sh` lines are in [`scripts/README.md`](../../scripts/README.md) |
+| `npm run typecheck:dev`, `npm run test:dev` (in `mac-mcp/`); the suite `dev` (`skips.json`, `release.sh`, CI) | `npm run typecheck:tools`, `npm run test:tools`; the suite `tools` |
+| `docs/development.md`'s "The `dev/` folder" | [its "The `scripts/`, `tools/` and `reference/harness/` folders"](../development.md#the-scripts-tools-and-referenceharness-folders) |

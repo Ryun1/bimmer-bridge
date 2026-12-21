@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// dev/check-staged-server.mjs: starts the MCP server of a staged install tree (dev/stage-install.sh)
+// scripts/check-staged-server.mjs: starts the MCP server of a staged install tree (scripts/stage-install.sh)
 // as a user would, and asks it for bridge_health. release.sh runs it on release/stage, and CI's
 // "Release build" jobs on the tree staged from the source archive.
 //
-// Usage: node dev/check-staged-server.mjs PREFIX
+// Usage: node scripts/check-staged-server.mjs PREFIX
 //
 // The server is started through a RELATIVE symlink to <prefix>/bin/bimmer-bridge-mcp in another
 // folder (as Homebrew links bin/), from a third folder, with the real node, a scratch HOME and
@@ -50,7 +50,7 @@ const EXPECTED_TOOLS = [
 const say = (msg) => process.stderr.write(`check-staged-server: ${msg}\n`);
 
 if (process.argv.length !== 3) {
-  say("usage: node dev/check-staged-server.mjs PREFIX");
+  say("usage: node scripts/check-staged-server.mjs PREFIX");
   process.exit(2);
 }
 const prefix = resolve(process.argv[2]);

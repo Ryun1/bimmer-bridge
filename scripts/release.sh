@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
 # One command for a release (docs/development.md, "Releasing"): checks that the versions agree, the
 # tree is clean and Zig is 0.16.0, runs every suite with each skipped count held to its pin
-# (dev/check-skips.sh, dev/skips.json), builds the engines in ReleaseSafe, the MCP server and the
-# skill files, lays them out under release/stage (dev/stage-install.sh) and checks the staged
+# (scripts/check-skips.sh, scripts/skips.json), builds the engines in ReleaseSafe, the MCP server and the
+# skill files, lays them out under release/stage (scripts/stage-install.sh) and checks the staged
 # engine's health, then writes the source archive release/bimmer-bridge-VERSION.tar.gz and its
-# SHA-256 (dev/make-source-archive.sh, the script .github/workflows/release.yml makes the release's
+# SHA-256 (scripts/make-source-archive.sh, the script .github/workflows/release.yml makes the release's
 # own archive with, from a pushed tag). Stops at the first failure. It writes nothing outside
 # release/ and the build folders, and never pushes, tags, uploads or deploys anything.
 #
-#   ./release.sh                 everything
-#   ./release.sh --no-build      versions and suites only: no build, no stage, no archive
-#   ./release.sh --no-reference  leave out the .NET reference's suites (not a release)
-#   ./release.sh --dry-run       check the versions, the git tree and Zig, print every step, run
-#                                nothing else
-#   ./release.sh --allow-dirty   build although the git tree has uncommitted changes, or untracked
-#                                files under a release input (not a release: the archive is HEAD's)
+#   scripts/release.sh                 everything
+#   scripts/release.sh --no-build      versions and suites only: no build, no stage, no archive
+#   scripts/release.sh --no-reference  leave out the .NET reference's suites (not a release)
+#   scripts/release.sh --dry-run       check the versions, the git tree and Zig, print every step, run
+#                                      nothing else
+#   scripts/release.sh --allow-dirty   build although the git tree has uncommitted changes, or untracked
+#                                      files under a release input (not a release: the archive is HEAD's)
+#
+# It runs from any folder: the repo is the parent of this script's folder.
 #
 # Versions that must agree: VERSION, mac-mcp/package.json and both of mac-mcp/package-lock.json's.
 # ediabasd embeds VERSION when it is built; libkline's own version is printed, not compared. The
@@ -22,7 +24,7 @@
 # and its own build and CI job, and is not part of this release.
 set -euo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
 ZIG_WANTED="0.16.0"
@@ -36,7 +38,7 @@ for arg in "$@"; do
     --no-reference) NO_REFERENCE=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "release.sh: unknown argument $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -71,7 +73,7 @@ fi
 case "$(uname -s)" in
   Darwin) PINS_OS=macos ;;
   Linux) PINS_OS=linux ;;
-  *) die "no skip pins for $(uname -s) (dev/skips.json has macos and linux)" ;;
+  *) die "no skip pins for $(uname -s) (scripts/skips.json has macos and linux)" ;;
 esac
 
 # ------------------------------------------------------------------------------ versions
@@ -113,9 +115,9 @@ DIRTY_STOP=0
 # The tree is dirty if a tracked file anywhere has uncommitted changes, or if an untracked file
 # that .gitignore does not cover sits under a path the release reads: the Zig builds read policy/
 # (its cases/ and cases/golden/ too), gate/ and reference/harness/coverage, the stage and the archive take mac-mcp/,
-# policy/ and skills/, and the suites read reference/ and dev/. Untracked scratch elsewhere (notes under docs/, say) does
+# policy/ and skills/, and the suites read reference/, scripts/ and tools/. Untracked scratch elsewhere (notes under docs/, say) does
 # not count. Read-only git commands only, here and in the archive step.
-RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd mac-mcp dev skills reference)
+RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd mac-mcp scripts tools skills reference)
 CHANGED="$(git status --porcelain --untracked-files=no)" || die "not a git checkout"
 UNTRACKED="$(git status --porcelain --untracked-files=normal -- "${RELEASE_INPUTS[@]}" | sed -n 's/^?? //p')" \
   || die "git status failed"
@@ -164,12 +166,12 @@ SUITES_RUN=()
 suite() {
   local name="$1" line="$2" log="release/logs/$1.log"
   echo "+ $line 2>&1 | tee $log"
-  echo "+ dev/check-skips.sh $name $PINS_OS < $log"
+  echo "+ scripts/check-skips.sh $name $PINS_OS < $log"
   if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
   mkdir -p release/logs
   # Its own bash with -e and pipefail, as run_line: `if !` would switch set -e off inside an eval.
   if ! bash -e -o pipefail -c "$line" 2>&1 | tee "$log"; then die "the $name suite failed (its output: $log)"; fi
-  dev/check-skips.sh "$name" "$PINS_OS" < "$log" || die "the $name suite's skipped count is not its pin (dev/skips.json)"
+  scripts/check-skips.sh "$name" "$PINS_OS" < "$log" || die "the $name suite's skipped count is not its pin (scripts/skips.json)"
   SUITES_RUN+=("$name")
 }
 
@@ -200,7 +202,7 @@ if [ "$NO_REFERENCE" -eq 0 ]; then
   suite census "dotnet test reference/harness/census.Tests"
 fi
 
-step "MCP server and dev tools: typecheck and tests"
+step "MCP server and desk tools: typecheck and tests"
 # npm ci first, so the packages tested are the ones built and staged (package-lock.json's). No
 # package's install script runs: the one package that has one is fsevents, a dev package that
 # ships its binary.
@@ -211,16 +213,16 @@ run npm --prefix mac-mcp run typecheck
 # pinned skip).
 if [ "$DRY_RUN" -eq 0 ]; then mkdir -p release/home; fi
 suite mcp "HOME=\"\$PWD/release/home\" npm --prefix mac-mcp test"
-run npm --prefix mac-mcp run typecheck:dev
-# dev/test/mcp-session.test.ts runs the real MCP server on ediabasd's replay build and the fixture
-# SGBDs, and skips without them, which the dev pin (0) refuses: a clean worktree has neither, so
+run npm --prefix mac-mcp run typecheck:tools
+# tools/test/mcp-session.test.ts runs the real MCP server on ediabasd's replay build and the fixture
+# SGBDs, and skips without them, which the tools pin (0) refuses: a clean worktree has neither, so
 # both are built first, as CI's "MCP server, dev tools" job does. Each install waits for every
 # ediabasd test; neither is staged (zig-out/dev/ and the fixtures are not release inputs).
 run_line "(cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)"
-suite dev "npm --prefix mac-mcp run test:dev"
-run dev/check-no-bmw-files.sh
-run dev/check-public-tree.sh
-# The golden rewrite check (dev/check-golden-rewrite.sh) needs the five golden writers run in write
+suite tools "npm --prefix mac-mcp run test:tools"
+run scripts/check-no-bmw-files.sh
+run scripts/check-public-tree.sh
+# The golden rewrite check (scripts/check-golden-rewrite.sh) needs the five golden writers run in write
 # mode (BIMMER_WRITE_FIXTURES=1), which this script does not do: CI's "Parity harness" job runs both.
 
 # ------------------------------------------------------------------------------ build
@@ -238,7 +240,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
   run_line "(cd ediabasd && zig build -Doptimize=ReleaseSafe)"
 
   # tsc never clears dist/, so the output of a removed source would be staged: it is built afresh.
-  # The path is the script's own root, never an argument (REPO is this script's folder, checked).
+  # The path is the script's own root, never an argument (REPO is this script's folder's parent, checked).
   step "Building the MCP server (mac-mcp/dist, from nothing)"
   [ -n "$REPO" ] && [ -f "$REPO/mac-mcp/package.json" ] || die "no mac-mcp/package.json under '$REPO'"
   run rm -rf "$REPO/mac-mcp/dist"
@@ -252,7 +254,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
 
   step "Staging the installed layout ($STAGE)"
   run rm -rf "$STAGE"
-  run dev/stage-install.sh --prefix "$STAGE"
+  run scripts/stage-install.sh --prefix "$STAGE"
 
   # On a config that names no device: health never opens the cable, and the bare environment
   # shows the binary needs nothing from this one.
@@ -281,13 +283,13 @@ if [ "$NO_BUILD" -eq 0 ]; then
   # The staged server as a user starts it: through a relative link from another folder, with a
   # scratch HOME, over MCP: initialize, tools/list and bridge_health only (no ediabas_* tool).
   step "The staged MCP server (its tools, and bridge_health on a config that names no device)"
-  run node dev/check-staged-server.mjs "$STAGE"
+  run node scripts/check-staged-server.mjs "$STAGE"
 
   # git archive of HEAD under bimmer-bridge-VERSION/; .gitattributes marks export-ignore what a
   # release does not hold, and the script lists the archive and refuses it if it holds any of that
   # (the same script makes the release's archive in .github/workflows/release.yml).
   step "The source archive ($ARCHIVE)"
-  run dev/make-source-archive.sh --out release --name "$(basename "$ARCHIVE" .tar.gz)"
+  run scripts/make-source-archive.sh --out release --name "$(basename "$ARCHIVE" .tar.gz)"
   if [ "$DRY_RUN" -eq 0 ]; then
     LISTING="$(tar -tzf "$ARCHIVE")" || die "$ARCHIVE does not list"
     ARCHIVE_SHA="$(sha256 "$ARCHIVE")"
@@ -307,7 +309,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-echo "Suites (each skipped count as pinned in dev/skips.json, $PINS_OS):"
+echo "Suites (each skipped count as pinned in scripts/skips.json, $PINS_OS):"
 for name in "${SUITES_RUN[@]}"; do
   # Zig's Build Summary, vitest's Tests line or dotnet's result lines: the line that has the counts.
   counts="$(sed $'s/\x1b\\[[0-9;]*m//g' "release/logs/$name.log" \

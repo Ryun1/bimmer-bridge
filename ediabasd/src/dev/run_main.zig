@@ -73,7 +73,7 @@ const usage_text =
     \\  --interface: the interface each run gets, fresh, as the trace's (default offline); replay is the
     \\  live interface (the one the cable will have) over an empty recording, as the .NET traces were made.
     \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
-    \\  `node dev/trace-diff.ts` against the .NET engine's (reference/harness/coverage run --trace). DIR, and each
+    \\  `node tools/trace-diff.ts` against the .NET engine's (reference/harness/coverage run --trace). DIR, and each
     \\  trace file, must be outside --ecu DIR (real paths, links resolved, without ASCII case): exit 2
     \\  for DIR, before it is made; exit 1 for a trace file (a link in DIR into the Ecu folder).
     \\run: runs a job list (default reference/harness/coverage/jobs.json) on the Zig engine over the SGBDs of --ecu DIR
@@ -883,7 +883,7 @@ test "ediabasd-run follow on corpus a's steps and upstream's folder: a line per 
 }
 
 test "ediabasd-run follow on every committed golden trace, with its job list, interface and folder: exit 0, each pin" {
-    // What dev/README.md's recipes run. With --jobs the engine decides which jobs run
+    // What tools/README.md's recipes run. With --jobs the engine decides which jobs run
     // (followJobs), and the job and end lines it wrote are counted: corpus a's 424 job lines
     // are the plan's (128 init, 176 own, 119 exit, 1 ident); its 423 end lines are one fewer,
     // results11's last job (the trace closes inside it). The fixtures' folder is `zig build fixtures`' output

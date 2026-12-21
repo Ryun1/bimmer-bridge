@@ -13,7 +13,7 @@ lists in `harness/coverage/`, which `ediabasd/build.zig` reads. The bridge runs 
 | `reference-replay.sh` | the same for the .NET replay build (`reference-engine.sh --replay`), for a desk run through the MCP server |
 
 Their suites (`D=/opt/homebrew/opt/dotnet@10/bin/dotnet` with
-`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec`), run by `release.sh` unless `--no-reference`:
+`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec`), run by `scripts/release.sh` unless `--no-reference`:
 
 ```sh
 $D test reference/engine/Core.Tests && $D test reference/engine/EdiabasLib.Native.Tests && $D test reference/engine/ediabasd-net.Tests

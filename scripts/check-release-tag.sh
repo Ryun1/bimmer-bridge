@@ -2,7 +2,7 @@
 # The ref a release is built from must be the tag v + VERSION, on a commit of main: every job of
 # .github/workflows/release.yml runs this first, with $GITHUB_REF.
 #
-# Usage: dev/check-release-tag.sh REF      (REF as GITHUB_REF gives it: refs/tags/vX.Y.Z)
+# Usage: scripts/check-release-tag.sh REF      (REF as GITHUB_REF gives it: refs/tags/vX.Y.Z)
 # Exit 0 when REF is refs/tags/v<VERSION> and the commit it names is one origin/main has pointed
 # at: its last commit, or any before it on main's own line (its first-parent history). 1 when REF
 # is anything else (another version, a branch, a bare name), VERSION is not x.y.z, the tag is not
@@ -14,11 +14,11 @@
 # The second half reads this checkout only (no fetch): it needs the whole history, which
 # release.yml's checkouts fetch (fetch-depth: 0, which also brings every branch). In a shallow
 # checkout a commit of main can look as if it were not on main, and the check then fails: closed.
-# It does not ask whether CI passed on the commit: `./release.sh` green on the commit, then the
+# It does not ask whether CI passed on the commit: `scripts/release.sh` green on the commit, then the
 # tag, is the owner's order at the desk (docs/development.md, "Releasing").
 set -euo pipefail
 
-[ $# -eq 1 ] || { echo "usage: dev/check-release-tag.sh REF" >&2; exit 2; }
+[ $# -eq 1 ] || { echo "usage: scripts/check-release-tag.sh REF" >&2; exit 2; }
 die() { echo "check-release-tag.sh: $*" >&2; exit 1; }
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

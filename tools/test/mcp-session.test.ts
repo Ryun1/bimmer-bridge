@@ -1,4 +1,4 @@
-// dev/test/mcp-session.test.ts
+// tools/test/mcp-session.test.ts
 // The one test that runs the real MCP server (mac-mcp/src, createAppServer) against a real engine
 // process: ediabasd's replay build (`zig build replay`: ediabasd/zig-out/dev/ediabasd-replay) on an
 // empty replay, its Ecu folder the fixture SGBDs (`zig build fixtures`: ediabasd/zig-out/fixtures/Ecu).

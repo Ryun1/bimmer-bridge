@@ -1,7 +1,7 @@
 # reference/engine
 
 This is the reference engine, not what the MCP server starts: the server starts the Zig
-`ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built by `dev/update-mac.sh`). To run this one from
+`ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built by `scripts/update-mac.sh`). To run this one from
 Claude instead, build it in Release (`dotnet build -c Release reference/engine/ediabasd-net`, below) and set
 `ediabasdPath` in `config.local.json` to `reference/reference-engine.sh` (an `EDIABASD_PATH` in the
 server's environment overrides it): the script sets `DOTNET_ROOT` (its own value if set, else
@@ -48,7 +48,7 @@ unless you mean to read that car.
 ## The replay build's three seams
 
 `reference/harness/ediabasd-replay` is this engine on a libkline recording in place of the cable, for golden
-files and engine comparisons ([dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay)).
+files and engine comparisons ([tools/README.md](../../tools/README.md#the-replay-builds-ediabasd-replay)).
 It is not a project of this folder and is never installed. Plan 5 gave `ediabasd-net` three
 seams that only it uses:
 

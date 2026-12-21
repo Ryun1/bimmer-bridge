@@ -234,7 +234,7 @@ public sealed class JobPolicy
         policy._denySubstrings.AddRange(UpperArray(deny["substrings"], "deny.substrings"));
         policy._denyTokens.AddRange(UpperArray(deny["tokens"], "deny.tokens"));
         // Jobs refused on one ECU only: their names pass, but they send write services
-        // (found by dev/sgbd-sweep.ts). Same shape and checks as allow.restrictedEcus.
+        // (found by tools/sgbd-sweep.ts). Same shape and checks as allow.restrictedEcus.
         var ecuJobsEl = deny["ecuJobs"];
         if (ecuJobsEl.ValueKind != JsonValueKind.Object)
         {

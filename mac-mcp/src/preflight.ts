@@ -223,7 +223,7 @@ const keyOf = (ecu: string, job: string) => `${ecu}:${job}`.toUpperCase();
  * changes). A verdict on code that could not be read is kept in memory only, and only while the
  * stored variant for the name stays the same.
  *
- * Another process (dev/preflight-check.ts warm) may write the same file while a server runs: a
+ * Another process (tools/preflight-check.ts warm) may write the same file while a server runs: a
  * miss reads the file again before asking the agent, and a save merges what the file holds under
  * the same stamp (this process's verdict wins for the same job), so neither drops the other's.
  */
@@ -508,7 +508,7 @@ const NO_CODE_ERRORS: ReadonlySet<string> = new Set(["sgbd_unreadable", "job_not
 export type StampHealth = { version?: string | undefined; telegramsSha256?: string | null | undefined; sgbdFolder?: string | undefined };
 
 /**
- * The Preflight the server and dev/preflight-check.ts both use: codes read through the agent's
+ * The Preflight the server and tools/preflight-check.ts both use: codes read through the agent's
  * describe-file, the stored variant from the snapshots, the cache at `<dataDir>/preflight-cache.json`
  * under the stamp of the agent version and telegrams.json hash from /health (on native also the
  * Ecu folder; each verdict then keeps its SGBD file's hash).

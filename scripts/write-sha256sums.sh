@@ -12,15 +12,15 @@
 #                     and fails on a file without one or a .sha256 without its file.
 #
 # .github/workflows/release.yml: each build job runs --each on what it uploads; the linux job runs
-# --check-each on the source archive it downloads; the last job runs dev/check-release-assets.sh
+# --check-each on the source archive it downloads; the last job runs scripts/check-release-assets.sh
 # (which runs --check-each) and then this script on the assets, before the draft release is made.
 #
-# Usage: dev/write-sha256sums.sh [--each | --check-each] DIR
+# Usage: scripts/write-sha256sums.sh [--each | --check-each] DIR
 # Exit 0 when written (and checked) or checked; 1 when DIR is not a folder, holds no file, holds a
 # folder or a checksum does not hold (each named); 2 on a usage error.
 set -euo pipefail
 
-usage() { echo "usage: dev/write-sha256sums.sh [--each | --check-each] DIR" >&2; exit 2; }
+usage() { echo "usage: scripts/write-sha256sums.sh [--each | --check-each] DIR" >&2; exit 2; }
 die() { echo "write-sha256sums.sh: $*" >&2; exit 1; }
 mode=sums
 case "${1-}" in
@@ -79,7 +79,7 @@ case "$mode" in
     printf '%s\n' "$files" | sed 's/$/: checked against its .sha256/'
     ;;
   sums)
-    [ -z "$sidecars" ] || die "$dir still holds .sha256 files (dev/check-release-assets.sh removes them once checked): $(printf '%s\n' "$sidecars" | paste -sd ' ' -)"
+    [ -z "$sidecars" ] || die "$dir still holds .sha256 files (scripts/check-release-assets.sh removes them once checked): $(printf '%s\n' "$sidecars" | paste -sd ' ' -)"
     printf '%s\n' "$files" | while IFS= read -r f; do
       printf '%s  %s\n' "$(hash_of "$f")" "$f"
     done > SHA256SUMS.partial

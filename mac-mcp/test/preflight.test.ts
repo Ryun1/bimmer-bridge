@@ -311,7 +311,7 @@ describe("Preflight", () => {
     });
   });
 
-  describe("another process writing the same cache (dev/preflight-check.ts warm)", () => {
+  describe("another process writing the same cache (tools/preflight-check.ts warm)", () => {
     const entriesOf = () => (JSON.parse(readFileSync(cachePath, "utf8")) as { entries: Record<string, PreflightVerdict> }).entries;
 
     it("an entry the warm wrote survives the running server's save", async () => {

@@ -1,5 +1,5 @@
 /**
- * For dev/engine-diff.ts: compares two `ediabasd` engines' answers (pure functions), a JSON-lines
+ * For tools/engine-diff.ts: compares two `ediabasd` engines' answers (pure functions), a JSON-lines
  * client that can only send the read-only methods (`Engine`), and one that may send `job` and
  * `jobs` but starts only on an engine whose `health` says its cable is a recording
  * (`ReplayEngine`).

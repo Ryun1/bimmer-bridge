@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 
 /**
  * Test helper: the RESULT / RESULTCOMMENT strings of an SGBD's info section, per job
- * (same BEST2 reading as dev/sgbd-sweep.ts parsePrg: header, job table at 0x88, every byte
- * after it XOR 0xF7). Kept here because mac-mcp's tsconfig cannot import dev/.
+ * (same BEST2 reading as tools/sgbd-sweep.ts parsePrg: header, job table at 0x88, every byte
+ * after it XOR 0xF7). Kept here because mac-mcp's tsconfig cannot import tools/.
  */
 const XOR = 0xf7;
 const ENTRY = 0x44;

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Fetches the pinned Zig (dev/zig-pin.json) for this machine's platform into DIR, checks the
+# Fetches the pinned Zig (scripts/zig-pin.json) for this machine's platform into DIR, checks the
 # tarball's SHA-256 against the pin before unpacking it, and prints the folder that holds the zig
 # binary (one line on stdout; a workflow appends it to $GITHUB_PATH). A mismatch fails before
 # anything is unpacked, and the download is removed. .github/workflows/release.yml gets its Zig
 # this way (no third-party action), and so does CI's "Release build" job on every change.
 #
-# Usage: dev/fetch-zig.sh DIR
+# Usage: scripts/fetch-zig.sh DIR
 # Needs curl, tar with xz, node (to read the pin) and sha256sum or shasum. It reads only the
 # zig-pin.json beside it: nothing on the command line or in the environment names another (the
 # tests run a copy beside a stand-in pin).
@@ -13,7 +13,7 @@
 # mismatch or a zig that does not report the pinned version; 2 on a usage error.
 set -euo pipefail
 
-[ $# -eq 1 ] || { echo "usage: dev/fetch-zig.sh DIR" >&2; exit 2; }
+[ $# -eq 1 ] || { echo "usage: scripts/fetch-zig.sh DIR" >&2; exit 2; }
 die() { echo "fetch-zig.sh: $*" >&2; exit 1; }
 unset CDPATH
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

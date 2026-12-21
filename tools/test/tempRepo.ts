@@ -1,4 +1,4 @@
-// dev/test/tempRepo.ts
+// tools/test/tempRepo.ts
 // A throwaway git repository for the dev tests, which can reach nothing but itself.
 //
 // Inside a git hook, git exports GIT_DIR (and GIT_WORK_TREE, GIT_INDEX_FILE, GIT_PREFIX, ...), and

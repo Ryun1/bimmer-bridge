@@ -1,6 +1,6 @@
-// dev/test/stage-install.test.ts
-// dev/stage-install.sh lays an already built tree out under a prefix (docs/development.md,
-// "Releasing"). It runs from a copy in a fake tree under the system temp folder ({tmp}/tree/dev/),
+// tools/test/stage-install.test.ts
+// scripts/stage-install.sh lays an already built tree out under a prefix (docs/development.md,
+// "Releasing"). It runs from a copy in a fake tree under the system temp folder ({tmp}/tree/scripts/),
 // so its tree is the fake one: a two-line "ediabasd" and "kline", a dist/index.js, and a
 // node_modules with one runtime package and three dev ones that `npm prune --omit=dev` must take
 // out. Nothing in the real checkout is read or written. The launcher is run with a fake `node`
@@ -12,7 +12,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-const devDir = dirname(dirname(fileURLToPath(import.meta.url)));
+const scriptsDir = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), "scripts");
 
 let tmp = "";
 let tree = "";
@@ -27,9 +27,9 @@ function put(path: string, content: string, mode?: number) {
 
 /** The fake built tree: what release.sh's build leaves, plus what a prefix must never hold. */
 function fakeTree() {
-  mkdirSync(join(tree, "dev"), { recursive: true });
-  copyFileSync(join(devDir, "stage-install.sh"), join(tree, "dev", "stage-install.sh"));
-  chmodSync(join(tree, "dev", "stage-install.sh"), 0o755);
+  mkdirSync(join(tree, "scripts"), { recursive: true });
+  copyFileSync(join(scriptsDir, "stage-install.sh"), join(tree, "scripts", "stage-install.sh"));
+  chmodSync(join(tree, "scripts", "stage-install.sh"), 0o755);
   put("VERSION", "9.8.7\n");
   put("ediabasd/zig-out/bin/ediabasd", "#!/bin/sh\necho fake ediabasd\n", 0o755);
   put("kline/zig-out/bin/kline", "#!/bin/sh\necho fake kline\n", 0o755);
@@ -87,12 +87,12 @@ function baseEnv(): Record<string, string> {
 }
 
 function stage(dir: string, ...extra: string[]) {
-  const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--prefix", dir, ...extra], { encoding: "utf8", timeout: 60_000, env: baseEnv() });
+  const r = spawnSync("bash", [join(tree, "scripts", "stage-install.sh"), "--prefix", dir, ...extra], { encoding: "utf8", timeout: 60_000, env: baseEnv() });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
 function check(dir: string) {
-  const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--check-only", dir], { encoding: "utf8", timeout: 20_000, env: baseEnv() });
+  const r = spawnSync("bash", [join(tree, "scripts", "stage-install.sh"), "--check-only", dir], { encoding: "utf8", timeout: 20_000, env: baseEnv() });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
@@ -125,7 +125,7 @@ function runWithFakeNode(launcher: string, o: { cwd?: string; env?: Record<strin
   return { ...got, argv: [got.argv0] };
 }
 
-describe("dev/stage-install.sh", () => {
+describe("scripts/stage-install.sh", () => {
   it("lays out the prefix", () => {
     stageOk(prefix);
     for (const p of [
@@ -303,7 +303,7 @@ describe("dev/stage-install.sh", () => {
     const dir = join(tmp, "listed");
     mkdirSync(dir);
     writeFileSync(join(dir, "a.txt"), "x");
-    const script = join(tree, "dev", "stage-install.sh");
+    const script = join(tree, "scripts", "stage-install.sh");
     const only = spawnSync("bash", [script, "--check-only", dir, "--node", join(fakeBin, "node")], { encoding: "utf8", env: baseEnv() });
     expect(only.status).toBe(2);
     expect(only.stderr).toContain("usage:");
@@ -350,9 +350,9 @@ describe("dev/stage-install.sh", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("not empty");
     expect(readFileSync(join(prefix, "keep"), "utf8")).toBe("x");
-    const usage = spawnSync("bash", [join(tree, "dev", "stage-install.sh")], { encoding: "utf8", env: baseEnv() });
+    const usage = spawnSync("bash", [join(tree, "scripts", "stage-install.sh")], { encoding: "utf8", env: baseEnv() });
     expect(usage.status).toBe(2);
-    const unknown = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--prefix", join(tmp, "p2"), "--frob"], { encoding: "utf8", env: baseEnv() });
+    const unknown = spawnSync("bash", [join(tree, "scripts", "stage-install.sh"), "--prefix", join(tmp, "p2"), "--frob"], { encoding: "utf8", env: baseEnv() });
     expect(unknown.status).toBe(2);
   });
 
@@ -428,7 +428,7 @@ describe("dev/stage-install.sh", () => {
   });
 });
 
-describe("dev/stage-install.sh --check-only: what a release must not hold, defined once", () => {
+describe("scripts/stage-install.sh --check-only: what a release must not hold, defined once", () => {
   function treeWith(...files: string[]) {
     const dir = join(tmp, "checked");
     for (const f of files) {
@@ -481,9 +481,9 @@ describe("dev/stage-install.sh --check-only: what a release must not hold, defin
   });
 });
 
-describe("dev/stage-install.sh --check-list: the same patterns over a listing on stdin (tar -tzf of a tarball)", () => {
+describe("scripts/stage-install.sh --check-list: the same patterns over a listing on stdin (tar -tzf of a tarball)", () => {
   function checkList(listing: string) {
-    const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--check-list"], { input: listing, encoding: "utf8", timeout: 20_000, env: baseEnv() });
+    const r = spawnSync("bash", [join(tree, "scripts", "stage-install.sh"), "--check-list"], { input: listing, encoding: "utf8", timeout: 20_000, env: baseEnv() });
     return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   }
   it("passes a clean listing, its folders and a runtime package's fixtures included", () => {

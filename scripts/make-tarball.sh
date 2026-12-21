@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a binary tarball of the installed layout from a source archive (dev/make-source-archive.sh)
+# Builds a binary tarball of the installed layout from a source archive (scripts/make-source-archive.sh)
 # on this machine, and proves it: OUT/bimmer-bridge-VERSION-OS-ARCH.tar.gz, OS linux or macos (from
 # uname), ARCH x86_64 or aarch64. .github/workflows/release.yml makes the two Linux tarballs with it;
 # CI's "Release build" jobs run it on every pull request, on Linux and on macOS (whose tarball is
@@ -8,20 +8,20 @@
 # In a temp folder it unpacks the archive (no submodule, no .NET, no owner file), builds kline/ and
 # ediabasd/ with `zig build -Doptimize=ReleaseSafe` (each runs its tests first and installs nothing
 # if one fails; the skipped counts are held to the kline-archive and ediabasd-archive pins of
-# dev/skips.json), the MCP server (npm ci --ignore-scripts, npm run build) and the skill files, lays them out with
-# the archive's dev/stage-install.sh under bimmer-bridge-VERSION-OS-ARCH/ and packs that folder.
+# scripts/skips.json), the MCP server (npm ci --ignore-scripts, npm run build) and the skill files, lays them out with
+# the archive's scripts/stage-install.sh under bimmer-bridge-VERSION-OS-ARCH/ and packs that folder.
 # Then it holds the tarball's listing (tar -tzf) to what a release must not hold (stage-install.sh
 # --check-list), unpacks it in another folder and checks the unpacked tree: every path of the
 # layout, --check-only, the engine's `health` on a config that names no device (engine
 # ediabasd-zig, this version, its gate matching) and the MCP server started as a user starts it
-# (dev/check-staged-server.mjs). Nothing talks to a cable. The temp folder is removed at the end;
+# (scripts/check-staged-server.mjs). Nothing talks to a cable. The temp folder is removed at the end;
 # a tarball that failed a check is removed too.
 #
-# Usage: dev/make-tarball.sh --source DIR/bimmer-bridge-x.y.z.tar.gz --out DIR
+# Usage: scripts/make-tarball.sh --source DIR/bimmer-bridge-x.y.z.tar.gz --out DIR
 # Exit 0 when the tarball is written and passes; 1 on any failure (named); 2 on a usage error.
 set -euo pipefail
 
-usage() { echo "usage: dev/make-tarball.sh --source DIR/bimmer-bridge-x.y.z.tar.gz --out DIR" >&2; exit 2; }
+usage() { echo "usage: scripts/make-tarball.sh --source DIR/bimmer-bridge-x.y.z.tar.gz --out DIR" >&2; exit 2; }
 die() { echo "make-tarball.sh: $*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 
@@ -43,12 +43,12 @@ version="${base#bimmer-bridge-}"
 version="${version%.tar.gz}"
 case "$base" in bimmer-bridge-*.tar.gz) ;; *) version="" ;; esac
 printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
-  || die "$source_archive is not named bimmer-bridge-x.y.z.tar.gz (dev/make-source-archive.sh names it so)"
+  || die "$source_archive is not named bimmer-bridge-x.y.z.tar.gz (scripts/make-source-archive.sh names it so)"
 
 # Homebrew's zig moves on; a newer one must not silently build a different engine. The version is
-# dev/zig-pin.json's (dev/fetch-zig.sh fetches that Zig and checks its SHA-256).
+# scripts/zig-pin.json's (scripts/fetch-zig.sh fetches that Zig and checks its SHA-256).
 zig_wanted="$(sed -n 's/^  "version": "\([^"]*\)",$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/zig-pin.json")"
-[ -n "$zig_wanted" ] || die "no version in dev/zig-pin.json"
+[ -n "$zig_wanted" ] || die "no version in scripts/zig-pin.json"
 zig_found="$(zig version 2>/dev/null || echo "not found")"
 [ "$zig_found" = "$zig_wanted" ] || die "zig is $zig_found; the release needs $zig_wanted"
 for tool in node npm tar zip; do
@@ -93,7 +93,7 @@ if [ -n "$(ls -A "$src/third_party/ediabaslib" 2>/dev/null)" ]; then die "the ar
 step "Building kline/ and ediabasd/ in ReleaseSafe (tests first; skipped counts held to their archive pins, $os)"
 for component in kline ediabasd; do
   (cd "$src/$component" && zig build -Doptimize=ReleaseSafe --summary all) 2>&1 | tee "$work/$component.log"
-  "$src/dev/check-skips.sh" "$component-archive" "$os" < "$work/$component.log"
+  "$src/scripts/check-skips.sh" "$component-archive" "$os" < "$work/$component.log"
 done
 
 step "Building the MCP server and the skill files"
@@ -102,7 +102,7 @@ step "Building the MCP server and the skill files"
 bash "$src/skills/install.sh" --no-link
 
 step "Staging $name"
-bash "$src/dev/stage-install.sh" --prefix "$work/$name"
+bash "$src/scripts/stage-install.sh" --prefix "$work/$name"
 
 step "Packing $tarball"
 rm -f "$tarball"
@@ -112,7 +112,7 @@ step "What the tarball holds (tar -tzf)"
 listing="$(tar -tzf "$tarball")" || die "$tarball does not list"
 outside="$(printf '%s\n' "$listing" | grep -v "^$name/" | grep -vx "$name" || true)"
 [ -z "$outside" ] || die "$tarball holds paths outside $name/: $(printf '%s\n' "$outside" | head -n 5 | paste -sd ' ' -)"
-printf '%s\n' "$listing" | sed "s|^$name/||" | grep -v '^$' | bash "$src/dev/stage-install.sh" --check-list
+printf '%s\n' "$listing" | sed "s|^$name/||" | grep -v '^$' | bash "$src/scripts/stage-install.sh" --check-list
 
 step "The tarball unpacked in another folder"
 mkdir "$work/unpacked"
@@ -128,7 +128,7 @@ for f in libexec/bimmer-bridge/VERSION libexec/bimmer-bridge/policy/policy.json 
   [ -f "$u/$f" ] || die "the unpacked tree has no $f"
 done
 ls "$u"/share/bimmer-bridge/skills/*.skill >/dev/null 2>&1 || die "the unpacked tree has no share/bimmer-bridge/skills/*.skill"
-bash "$src/dev/stage-install.sh" --check-only "$u"
+bash "$src/scripts/stage-install.sh" --check-only "$u"
 
 # On a config that names no device: health never opens the cable, and the bare environment shows
 # the binary needs nothing from this one.
@@ -147,7 +147,7 @@ health_line="$(node -e '
   console.log(`${h.engine} ${h.version}, libkline ${h.kline}, policy v${h.policyVersion}, gate rule v${h.gate.ruleVersion} matching`);
 ' "$h/health.json" "$version")" || die "the unpacked engine's health is not this release's: $(cat "$h/health.json")"
 echo "health: $health_line"
-node "$src/dev/check-staged-server.mjs" "$u"
+node "$src/scripts/check-staged-server.mjs" "$u"
 
 passed=1
 step "Done"

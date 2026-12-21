@@ -1,6 +1,6 @@
-// dev/test/check-skips.test.ts
-// dev/check-skips.sh SUITE OS < summary: the skipped count a suite's summary reports, held to its pin in
-// dev/skips.json. The summary lines below are copied from real runs on the dev Mac (2026-12-13); the
+// tools/test/check-skips.test.ts
+// scripts/check-skips.sh SUITE OS < summary: the skipped count a suite's summary reports, held to its pin in
+// scripts/skips.json. The summary lines below are copied from real runs on the dev Mac (2026-12-13); the
 // ones with a count that run did not have are the same line with the numbers changed.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,10 +10,10 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 const repo = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const SCRIPT = join(repo, "dev/check-skips.sh");
-const SKIPS = join(repo, "dev/skips.json");
+const SCRIPT = join(repo, "scripts/check-skips.sh");
+const SKIPS = join(repo, "scripts/skips.json");
 
-const SUITES = ["kline", "gate", "ediabasd", "kline-archive", "ediabasd-archive", "mcp", "dev", "core", "native", "ediabasd-net", "coverage", "census", "agent", "vm-watch", "serve"];
+const SUITES = ["kline", "gate", "ediabasd", "kline-archive", "ediabasd-archive", "mcp", "tools", "core", "native", "ediabasd-net", "coverage", "census", "agent", "vm-watch", "serve"];
 const OSES = ["macos", "linux"];
 
 const tmp = mkdtempSync(join(tmpdir(), "check-skips-"));
@@ -37,7 +37,7 @@ const ZIG_GATE = "Build Summary: 5/5 steps succeeded; 14/14 tests passed";
 const ZIG_EDIABASD = "Build Summary: 25/25 steps succeeded; 1062/1073 tests passed (11 skipped)";
 // dotnet test's result line (xunit 2 on VSTest, .NET 10).
 const DOTNET_CORE = "Passed!  - Failed:     0, Passed:  1261, Skipped:     0, Total:  1261, Duration: 1 s - EdiabasAgent.Core.Tests.dll (net10.0)";
-// vitest 5.1.0's Tests line (mac-mcp, and the dev suite, which is vitest too: `vitest run --root .. --config dev/vitest.config.ts`).
+// vitest 5.1.0's Tests line (mac-mcp, and the tools suite, which is vitest too: `vitest run --root .. --config tools/vitest.config.ts`).
 const VITEST_MCP = "      Tests  2302 passed (2302)";
 const VITEST_SKIP = "      Tests  22 passed | 1 skipped (23)";
 const VITEST_DEV = "      Tests  539 passed (539)";
@@ -47,7 +47,7 @@ const UNITTEST_SERVE = "Ran 82 tests in 2.262s\n\nOK\n";
 const UNITTEST_SKIP = "Ran 3 tests in 0.000s\n\nOK (skipped=1)\n";
 const UNITTEST_FAILED = "Ran 3 tests in 0.000s\n\nFAILED (failures=1, skipped=1)\n";
 
-describe("dev/check-skips.sh", () => {
+describe("scripts/check-skips.sh", () => {
   it.each([
     [ZIG_KLINE, "kline", "macos", 3, 0],
     [ZIG_KLINE.replace("166/169", "165/169").replace("3 skipped", "4 skipped"), "kline", "macos", 3, 1],
@@ -60,7 +60,7 @@ describe("dev/check-skips.sh", () => {
     [VITEST_SKIP, "mcp", "linux", 1, 0],
     [VITEST_SKIP, "mcp", "linux", 2, 1],
     [VITEST_MCP, "mcp", "macos", 0, 0],
-    [VITEST_DEV, "dev", "linux", 0, 0],
+    [VITEST_DEV, "tools", "linux", 0, 0],
     ["no summary here", "kline", "macos", 3, 1],
     ["no summary here", "mcp", "linux", 0, 1],
     ["no summary here", "core", "macos", 0, 1],
@@ -92,7 +92,7 @@ describe("dev/check-skips.sh", () => {
     expect(run(`${ZIG_KLINE}\n+- run test 166/169 passed, 3 skipped\n`, "kline", "macos", pinsWith("kline", "macos", 3)).status).toBe(0);
   });
 
-  it("reads dev/linux-suite.sh's result line, which holds the Build Summary after the suite's name", () => {
+  it("reads scripts/linux-suite.sh's result line, which holds the Build Summary after the suite's name", () => {
     const line = "kline: pass: Build Summary: 9/9 steps succeeded; 165/169 tests passed (4 skipped)";
     expect(run(line, "kline", "linux", pinsWith("kline", "linux", 4)).status).toBe(0);
     expect(run("ediabasd: FAIL: no build summary", "ediabasd", "linux", pinsWith("ediabasd", "linux", 0)).status).toBe(1);
@@ -144,7 +144,7 @@ describe("dev/check-skips.sh", () => {
   });
 });
 
-describe("dev/skips.json", () => {
+describe("scripts/skips.json", () => {
   /** `conditional`: skips that happen only in a setting no pinned run has (not counted). */
   type Pin = { count: number; sites: { at: string; why: string }[]; conditional?: { at: string; why: string }[]; note?: string };
   const pins = JSON.parse(readFileSync(SKIPS, "utf8")) as Record<string, Record<string, Pin>>;

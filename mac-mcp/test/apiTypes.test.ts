@@ -1,4 +1,4 @@
-// The VM client (agentClient.ts) is gone, and the tombstone (dev/test/removed.test.ts) keeps its path
+// The VM client (agentClient.ts) is gone, and the tombstone (tools/test/removed.test.ts) keeps its path
 // and its class name out of the tree, so no file can take a shared API type from it.
 import { expect, it } from "vitest";
 import { JobResultSchema } from "../src/apiTypes.js";

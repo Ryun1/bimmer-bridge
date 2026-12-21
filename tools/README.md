@@ -1,16 +1,15 @@
-# dev: tools for testing without the car
+# tools: desk tools for testing without the car
 
 The engine's desk tools (comparisons, MCP calls on a replay build) and their
-tests. What each file is and how to run it:
-[docs/development.md](../docs/development.md#the-dev-folder). The parity harness and the gate
+tests (`test/`, which also holds the tests of the scripts in `scripts/` and the repo-wide checks),
+and `sessions/`, the job lists and calls of the trips to the car. What each file is and how to
+run it: [docs/development.md](../docs/development.md#the-scripts-tools-and-referenceharness-folders). The build, install, release
+and check scripts are in `scripts/` ([scripts/README.md](../scripts/README.md)). The parity harness and the gate
 screen, the .NET tools in `reference/harness/`, are described in
 [reference/harness/README.md](../reference/harness/README.md). The deploy server for the watch agent
 in the VM is `watch/deploy/serve.py`; its contract is
 [watch/agent/deploy.md](../watch/agent/deploy.md).
 
-- `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the MCP
-  server: `dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
-  ([docs/install.md](../docs/install.md#updating)).
 - `reference-engine.sh` is a value for `ediabasdPath` (or `EDIABASD_PATH`, which wins): it starts
   the .NET reference engine (`reference/engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set (from
   Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine
@@ -18,14 +17,14 @@ in the VM is `watch/deploy/serve.py`; its contract is
   prints the build command.
   `reference-replay.sh` (`reference-engine.sh --replay`) does the same for the .NET replay build
   (`reference/harness/ediabasd-replay`), for a desk run through the MCP server (below, `mcp-desk.ts`).
-- `preflight-check.ts` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts regression|warm`)
+- `preflight-check.ts` (`node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm`)
   asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
   opens no cable, and its cache stamp is the engine's name and version, as the MCP server's is. A
   setting that asks for the VM backend (removed after 0.15.0) is refused as the server refuses it.
 
 ## Car comparison (`car-compare.ts`, M2)
 
-`run` sends a job list (`dev/m2/session-b.json`, `session-c.json`) through `ediabasd`, each job
+`run` sends a job list (`tools/sessions/session-b.json`, `session-c.json`) through `ediabasd`, each job
 alone and once, one JSON line per job (an empty list is an error: nothing is sent, exit 1). **It
 talks to the car**: only at the car, with Ryan's go for that session (M2 plan, tasks 8 and 9).
 Before the first job it checks the engine: its cable is `free`. The VM side (`--side vm`) was
@@ -41,8 +40,8 @@ field name (type and value), system results and `durationMs` ignored, EdiabasLib
 noted as the EDIABAS 7.7.3 emulation difference. It also counts IFH-0003 per side.
 
 ```sh
-node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl
-node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
+node tools/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs tools/sessions/session-c.json --out ~/m2/c-native.jsonl
+node tools/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
 ```
 
 Needs `mac-mcp` built (`npm run build`) and `ediabasd`'s Release build. Outputs stay
@@ -132,17 +131,17 @@ exists, two inputs share a stem, or an input cannot be read, it writes nothing a
 usage error).
 
 ```sh
-node dev/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl
-node dev/telegrams.ts timing ~/m2/b/*.jsonl
-node dev/telegrams.ts split ~/m2/b/kline-….jsonl --out ~/m3/sessions
+node tools/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl
+node tools/telegrams.ts timing ~/m2/b/*.jsonl
+node tools/telegrams.ts split ~/m2/b/kline-….jsonl --out ~/m3/sessions
 ```
 
 `recordings` compares one engine's libkline recording with another's, call by call (trip E's
 tripwire: the next step is sent only on exit 0):
 
 ```sh
-node dev/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl --labels first,second
-node dev/telegrams.ts recordings NET-RUN/*.jsonl --with ZIG-RUN/*.jsonl --requests --labels net,zig
+node tools/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl --labels first,second
+node tools/telegrams.ts recordings NET-RUN/*.jsonl --with ZIG-RUN/*.jsonl --requests --labels net,zig
 ```
 
 A session starts at each `open` and ends at its `close`; every event in between is a call. A
@@ -260,7 +259,7 @@ history and audit log in its own folders under `~/m2/e`:
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DATA_DIR=$E/mcp-data \
   EDIABAS_HISTORY_FILE=$E/mcp-data/last-reads.json EDIABAS_AUDIT_LOG=$E/mcp-audit.log \
-  node --import ./dev/ts-resolve.mjs dev/mcp-call.ts --engine ediabasd-zig --must-pass \
+  node --import ./tools/ts-resolve.mjs tools/mcp-call.ts --engine ediabasd-zig --must-pass \
   --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out $E/zig-faults.txt
 ```
 
@@ -268,9 +267,9 @@ It sets no `XDG_STATE_HOME`, by design: the engine the server starts (car mode) 
 audit lines and `variants.json` in the owner's state folder, where its latch is, so both engines
 share one latch. Only the Mac server's own data, history and audit log are the trip's.
 
-The trip's call is kept in `dev/m2/session-e-mcp.json` (`{ "tool": …, "args": { … } }`): a script
+The trip's call is kept in `tools/sessions/session-e-mcp.json` (`{ "tool": …, "args": { … } }`): a script
 passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. Trip F's status step is kept
-the same way in `dev/m2/session-f-status.json` (`ediabas_vehicle_status`, no arguments); with no
+the same way in `tools/sessions/session-f-status.json` (`ediabas_vehicle_status`, no arguments); with no
 `voltageSources` configured it sends exactly `UTILITY STATUS_ZUENDUNG`, `UTILITY STATUS_UBATT`,
 `TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15` (`mac-mcp/src/faults.ts`,
 `runVehicleSplit`), session C's first four, as a test pins. On a replay build (the
@@ -331,7 +330,7 @@ once on purpose. To show nothing reached the owner's folders, list
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIGR XDG_CONFIG_HOME=… XDG_STATE_HOME=… EDIABAS_DATA_DIR=… \
   EDIABAS_HISTORY_FILE=… EDIABAS_AUDIT_LOG=… \
-  node --import ./dev/ts-resolve.mjs dev/mcp-desk.ts --calls calls.json --out DIR
+  node --import ./tools/ts-resolve.mjs tools/mcp-desk.ts --calls calls.json --out DIR
 ```
 
 `--calls` is a JSON array of `{ "tool": NAME, "args": { … } }` (`args` may be left out). It lists
@@ -372,7 +371,7 @@ exits 78 and prints the build command.
 Talks to nothing. `build` splits every `*.jsonl` of `--recordings` (but names starting with `.`,
 such as macOS's `._` files) into sessions (as `telegrams.ts split`), in file-name order then
 session order, and pairs session k with job k of `--jobs` (an M2 job list,
-`dev/m2/session-*.json`), the list taken `--repeat N` times over (default 1). It writes
+`tools/sessions/session-*.json`), the list taken `--repeat N` times over (default 1). It writes
 `OUT/sessions/<trip>-<kk>.jsonl` (kk from 01) and then `OUT/jobs-<trip>.json`, a `coverage run`
 job list of one run per session (`run` `<trip>-<kk>`, `sgbd` the job's `ecu`, `jobs` its one
 job), and prints counts only: sessions per file, then the totals. It writes nothing unless the
@@ -397,7 +396,7 @@ means the pairing is wrong or the job did not run here as it ran at the car. Eve
 under `~/m3/e`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
 
 ```sh
-node dev/m2-corpus.ts build --trip c --recordings ~/m2/c --jobs dev/m2/session-c.json --out ~/m3/e
+node tools/m2-corpus.ts build --trip c --recordings ~/m2/c --jobs tools/sessions/session-c.json --out ~/m3/e
 $D run --project reference/harness/coverage -- run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-ecu/Ecu --interface replay \
   --replay-dir ~/m3/e/sessions --record ~/m3/e/derived --out ~/m3/e/net-c.jsonl
 $D run --project reference/harness/coverage -- run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-ecu/Ecu --interface replay \
@@ -436,7 +435,7 @@ exits 1 when anything differed, 2 when the listings differ. Results:
 ```sh
 (cd ediabasd && zig build)
 DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build reference/engine/ediabasd-net -c Release
-node dev/engine-diff.ts --net reference/engine/ediabasd-net/bin/Release/net10.0/ediabasd \
+node tools/engine-diff.ts --net reference/engine/ediabasd-net/bin/Release/net10.0/ediabasd \
   --zig ediabasd/zig-out/bin/ediabasd --config CONFIG.json --out ~/m3/engine-diff.jsonl \
   --jobs 3 --tables 2 [--only NAME]… [--limit N] [--dotnet-root DIR] [--timeout SECONDS]
 ```
@@ -451,9 +450,9 @@ and nothing more (exit 2). Each engine gets its own config, since the recording 
 config key (`"replay"`).
 
 ```sh
-node dev/engine-diff.ts jobs   --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl \
+node tools/engine-diff.ts jobs   --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl \
                                [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
-node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl \
+node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl \
                                [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
 ```
 
@@ -617,55 +616,3 @@ Where the two builds still differ, so that a comparison of them is read with the
    libkline's bound, 256 MiB (`kline/src/recording.zig`, `max_load_bytes`), and fails a larger
    one's open as an I/O error.
 5. A `recordDir` inside the Ecu folder or the recording folder: the Zig build refuses it.
-
-## Zig suites on Linux (`linux-suite.sh`, P9)
-
-Runs the three Zig suites (`kline`, `gate`, `ediabasd`, or the one named) on Linux in a Docker
-container, with the commands of [docs/development.md](../docs/development.md#test-suites). **It
-opens no device**: no USB device is passed into the container (Docker Desktop cannot), so it
-proves the code on Linux, not the cable. The cable on Linux was the bench of plan 9 (tasks 4 and
-5), which never ran: the rest of plan 9 was dropped on 2026-12-11.
-
-- Debian bookworm, `linux/arm64` by default; `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64. On
-  an Apple Silicon Mac x86_64 runs under Rosetta, where kline's test build stops in Zig's
-  `translate-c` ("rosetta error: bss_size overflow", an emulator fault; gate and ediabasd pass):
-  x86_64 is proven by CI, which runs this script on an x86_64 runner.
-- Zig 0.16.0 is fetched once into the Docker volume `bimmer-bridge-zig` and checked against the
-  SHA-256 pinned in the script. The suites then run with no network, on a copy of the repo inside
-  the container (a case-sensitive folder; nothing is written back), as uid 1000, not root: root
-  can read a file of mode 0, which a latch test relies on not being possible.
-- The ediabasd suite fails if any of its tests is skipped. Its tests that need a case-sensitive
-  folder (two SGBD names that differ only by letter case) run nowhere else.
-- Exit 0 when every suite it ran passed, 1 when one failed, 2 when it could not run them (no
-  `docker`, the submodule's test Ecu folder missing, a bad argument or platform, a Zig download
-  that failed or did not match its SHA-256).
-
-```sh
-dev/linux-suite.sh                    # all three, linux/arm64
-dev/linux-suite.sh ediabasd           # one suite
-LINUX_SUITE_PLATFORM=linux/amd64 dev/linux-suite.sh gate
-```
-
-Its first run on Linux found one bug: `health` gave every cable holder's name as `?`, because
-`/proc/<pid>/comm` reports a size of 0 and was read as an empty file (fixed in
-`ediabasd/src/health.zig`).
-
-## The engine's fuzz targets (`.github/workflows/fuzz.yml`, publish plan task 9)
-
-The Zig engine's mutation test runs in every ediabasd suite. Its three fuzz targets (`fuzz
-sgbd.parse`, `fuzz container.open`, `fuzz every job`) run on Linux, weekly and from
-`workflow_dispatch`, each for a fixed run count inside a 30-minute window, in a workflow that no
-pull request waits for. At the desk they run
-on macOS too, without a container (Zig 0.16's `--fuzz` works there), one target at a time:
-
-```sh
-cd ediabasd
-zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true -Dtest-filter="fuzz every job" --fuzz=30K
-```
-
-A finding prints `input saved to '<cache>/f/crash'` (or `test process unexpectedly`) while the
-build still exits 0, and an input that hangs stops the search silently: give a run count and
-expect `FUZZING REPORT` at the end. The property,
-the seeds (builder-made, and upstream's five test SGBDs read from the submodule; no BMW file),
-what counts as a finding and how one is fixed are in
-[ediabasd/README.md](../ediabasd/README.md#mutation-and-fuzzing). Nothing opens a device.

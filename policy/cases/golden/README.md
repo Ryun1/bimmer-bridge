@@ -394,7 +394,7 @@ The job service's two files are the clearest case:
   a temp folder each test makes), compared as strings, so a path one engine normalised and the
   other did not (a doubled or trailing `/`) fails. Both engines' tests read it,
   `reference/engine/ediabasd-net.Tests/FrontTests.cs` (`Health_FolderCases`) and `ediabasd/src/health.zig`
-  ("health: the shared folder cases"), so they are held to one expectation, as `dev/engine-diff.ts`
+  ("health: the shared folder cases"), so they are held to one expectation, as `tools/engine-diff.ts`
   never asks `health`.
 - `mac-latch.json`: written by hand, not by an engine. The latch file the Mac server writes at the
   engine's `latchPath` (`what` `mac` or `mac_check`, `ediabasd/README.md` D72): each case's
@@ -488,7 +488,7 @@ is refused by the Zig engine at its `fopen`, so its last three steps are not com
 (the tests and `ediabasd-run follow`) replaces that job's lines by name, and the one line of
 `FILE_PRESENT` that shows the register the refused open left, with the reason (`withFileOutside`
 in `trace_follow.zig`), and nothing else differs. `ediabasd-run follow` with the trace's job list
-(`--jobs`) and interface exits 0 on each trace file; dev/README.md has the commands.
+(`--jobs`) and interface exits 0 on each trace file; tools/README.md has the commands.
 
 Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this order:
 

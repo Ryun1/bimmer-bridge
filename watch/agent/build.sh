@@ -27,7 +27,7 @@ PROJECT="$HERE/EdiabasAgent/EdiabasAgent.csproj"
 die() { echo "build.sh: ERROR: $*" >&2; exit 1; }
 
 # The .NET 10 SDK: the Homebrew keg first (Homebrew's plain `dotnet` may be a newer major, which
-# global.json refuses), then PATH. Keep this the same as in release.sh.
+# global.json refuses), then PATH. Keep this the same as in scripts/release.sh.
 if [ -x /opt/homebrew/opt/dotnet@10/bin/dotnet ]; then
   export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec
   export PATH="/opt/homebrew/opt/dotnet@10/bin:$PATH"

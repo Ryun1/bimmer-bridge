@@ -10,7 +10,7 @@
  * log, latch or variant cache of the owner's is read or written. With that empty variant cache a
  * group file's `describe` is `needs_car` on both engines, and its `describeFile` `group_file`.
  *
- *   node dev/engine-diff.ts --net reference/engine/ediabasd-net/bin/Release/net10.0/ediabasd \
+ *   node tools/engine-diff.ts --net reference/engine/ediabasd-net/bin/Release/net10.0/ediabasd \
  *     --zig ediabasd/zig-out/bin/ediabasd --config CONFIG.json --out FILE.jsonl \
  *     [--only NAME]… [--limit N] [--jobs N] [--tables N] [--dotnet-root DIR] [--timeout SECONDS]
  *
@@ -34,9 +34,9 @@
  * `cable.state` is "replay", asked of every child before anything else), and the installed
  * binaries never say so. Each engine has a config of its own (the replay source is a config key):
  *
- *   node dev/engine-diff.ts jobs   --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl
+ *   node tools/engine-diff.ts jobs   --net BIN --zig BIN --config-net FILE --config-zig FILE --requests FILE.jsonl --out FILE.jsonl
  *                                  [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
- *   node dev/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl
+ *   node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-zig FILE --out FILE.jsonl
  *                                  [--only NAME]… [--limit N] [--state DIR] [--dotnet-root DIR] [--timeout SECONDS]
  *
  * `jobs`: each line of --requests is { "method": "job" | "jobs", "params": {…} }, sent to both in

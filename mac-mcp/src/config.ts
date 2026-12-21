@@ -46,7 +46,7 @@ export const RETIRED_KEYS: Readonly<Record<string, string>> = {
   describeEnginePath: "the one engine (ediabasdPath) answers every request",
 };
 
-/** ediabasd's Zig build in this repo, the one binary dev/update-mac.sh pins (enginePin.ts). */
+/** ediabasd's Zig build in this repo, the one binary scripts/update-mac.sh pins (enginePin.ts). */
 export const DEFAULT_EDIABASD_PATH = PINNED_ENGINE_PATH;
 
 /** One extra voltage reading for ediabas_vehicle_status (config.local.json `voltageSources`). */
