@@ -12,7 +12,7 @@ module. `ediabasd-net` is `reference/engine/ediabasd-net`, the .NET reference en
 ported from, which runs the service in `reference/engine/Core` on EdiabasLib and
 libkline and is never installed. Both are called `ediabasd`, take the same command line and
 config, and share the state directory. Each way the engine differs from the reference has a
-number, D1 to D74, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
+number, D1 to D75, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
 them by number (D69, D70, …), and the ones a client can see are under
 [Differences from the .NET reference engine](#differences-from-the-net-reference-engine).
 
@@ -176,12 +176,23 @@ config above it).
 `ediabasd job` runs one from a terminal ([Config and command line](#config-and-command-line)).
 
 ### `jobs`
-`params` `{ "items": [ { "ecu", "job", "args"?, "results"? } ], "timeoutSeconds"?: 30 }`, 1 to 20
-items. `timeoutSeconds` is per item. An item gets `not_run` (with `details: null` and a message
-saying why) when it was not started, or was stopped, because:
+`params` `{ "items": [ { "ecu", "job", "args"?, "results"? } ], "timeoutSeconds"?: 30, "startWithinSeconds"?: 20 }`,
+1 to 20 items. `timeoutSeconds` is per item. An item gets `not_run` (with `details: null` and a
+message saying why) when it was not started, or was stopped, because:
 - the request's `maxJobTimeoutSeconds` budget ran out;
 - an earlier item's job did not stop after the break (see [A job that does not
-  stop](#a-job-that-does-not-stop)).
+  stop](#a-job-that-does-not-stop));
+- the request had run for its `startWithinSeconds` (below).
+
+`startWithinSeconds` (optional; absent or `null` is no limit; else a whole number of seconds, at
+least 1, read as `timeoutSeconds` is) bounds when an item may start: once the request has run that
+long, each item not yet started is `not_run` with the message `The request reached its 20 s start
+limit before this job started.` A job already running is not cut by it: its `timeoutSeconds` and
+the request's `maxJobTimeoutSeconds` apply as before. The limit is checked once per item, when
+the engine turns to it and before its policy verdict: an item let through then runs its
+description screen, a group's resolution at the car and the job under its own `timeoutSeconds`,
+and those may begin after the limit has passed. Only the Zig engine has it (D75); the .NET
+reference refuses it as an unknown property, and on `job` it is an unknown property in both.
 
 `result`:
 ```json
@@ -366,7 +377,7 @@ each code: [tools.md](tools.md#errors).
 | `cable_permission` | the device cannot be opened for lack of permission (on Linux, the udev rule) | `{ errorCode, errorText }` | item |
 | `ediabas_error` | EDIABAS reported an error for the job; or the job finished but its results could not be read (message "The job finished but its results could not be read.", with whatever EDIABAS reported in `details` and `resultsUnread: true` there); or IFH-0003, no valid echo ([IFH-0003](#ifh-0003-no-valid-echo)) | `{ errorCode: 19, errorText: "IFH-0009: …" }`; plus `resultsUnread: true` only in the unread-results case | item |
 | `ediabas_unavailable` | `ecus`: the Ecu folder cannot be read (message "The Ecu folder cannot be read.", reason "Ecu folder cannot be read"). `job`, `jobs`: an earlier job in this process did not stop after the break, so no job starts until the process is replaced. `no_interpreter` is a reason only an older engine gave, one built before it could run jobs; this engine never gives it, and the Mac still reads it | `{ reason }` | whole |
-| `not_run` | the engine did not start the job, or stopped it: the request's budget ran out, or an earlier job did not stop after the break. The message says which | `null` | item |
+| `not_run` | the engine did not start the job, or stopped it: the request's budget ran out, an earlier job did not stop after the break, or the request reached its `startWithinSeconds`. The message says which | `null` | item |
 | `job_timeout` | the job was still busy at its timeout; it was broken off | `{ timeoutSeconds }` | item |
 | `frame_refused` | see [`frame_refused`](#frame_refused) below | `{ errorCode: 9005, errorText }`, or while latched `{ what, reason, concept, frame, latched: true }` | whole |
 | `needs_car` | a describe on a group file whose variant is not cached yet | `{ errorCode: 9006, errorText }` | — |
@@ -781,7 +792,7 @@ of `_JOBCOMMENTS`. Checked against seven of the E61's files, a group file among 
 ## Differences from the .NET reference engine
 
 Where the engine answers otherwise than the .NET reference. Each is a numbered difference (D1 to
-D74) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
+D75) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
 contract can see:
 - **D69, a refusal at the request's end.** A request at whose end the cable is latched by a
   frame-gate refusal, in its `ENDE` or in a job that ran out of time and stopped, is answered
@@ -821,8 +832,11 @@ contract can see:
 - **The gate's identity is fixed when the engine is built.** libkline is a linked module, so it
   cannot fail to answer; `telegram_check_unavailable` (`gate_mismatch`) still fires when the
   `policy/telegrams.json` built into `ediabasd` is not the one built into its libkline.
-- **`not_run`** has two reasons: an earlier job that did not stop, and the request's time
-  budget. The .NET engine also gives it for a request abandoned before a job started.
+- **`not_run`** has three reasons: an earlier job that did not stop, the request's time
+  budget, and the request's `startWithinSeconds`. The .NET engine also gives it for a request
+  abandoned before a job started.
+- **D75, `startWithinSeconds`.** `jobs` takes a start limit, after which no further item is
+  started ([`jobs`](#jobs)). The .NET engine refuses the parameter as an unknown property.
 - **`ENDE`'s time.** The engine gives `ENDE` the same 10 s grace as a job (D66); the .NET engine
   bounds a job the same way but not its `ENDE`.
 - **Stdio lines and threads**: a line is measured in bytes (D60), ill-formed UTF-8 is not a

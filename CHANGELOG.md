@@ -9,26 +9,33 @@ link targets are updated, so links still resolve). For the current layout and st
 
 On main since 0.17.0; the version stays 0.17.0 until a release is made.
 
-- **The sweep and the census send modules in groups.** Each module is still asked its own job, one
-  module at a time, but up to six go to the engine as one `jobs` request, not one request each, so the cable is opened once per group. The request
-  carries `startWithinSeconds`, so no module starts later than it could have alone under the time
-  budget and the car-session limit; a module not started stays to do. The battery voltage is still
-  read at least every six modules, a later read riding as the last item of a request. A stop in the
-  middle of a group keeps the answers already read; a module whose own info memory or fault details
-  read hit the stop is marked with its note, as before, and a module handled after the stop that
-  still wanted those reads is read again on the next call (except under a time-budget stop in a
-  call that has marked nothing yet, where the first is kept, so each call makes progress). A group's request that fails whole with a code that stops the sweep marks
-  none of its modules. This needs the Zig engine from the same version of the repo: an engine that
-  does not know `startWithinSeconds` rejects the request whole with `bad_request`, which stops the
-  sweep or census for good, marks nothing, and says to update the engine and the server together,
-  then call with `restart: true`. The .NET reference engine does not have it. Not yet run at the car
-  ([tools.md](docs/tools.md#the-sweep)).
-- **`ediabas_sweep` with `census: true` reads the idents in the same pass.** After each group's
-  `FS_LESEN` request it asks `IDENT` of the group's modules that were not silent or skipped, and when the sweep is done it
-  prints, compares and stores the census as `ediabas_census` does, so one pass does what took two.
-  Each module line ends `; IDENT: <text>`; a call that stops with reads owed says `IDENT owed: …`,
-  and the next call asks them first. The choice is fixed when the sweep starts. `ediabas_census`
-  stays for a census alone. Not yet run at the car.
+**The Zig engine's `jobs` takes `startWithinSeconds`**: once the request has run that long, no
+further item starts (each is `not_run`); a running job is not cut. The sweep and the census
+send it with each group of modules, below ([docs/api.md](docs/api.md#jobs); difference D75 in
+[ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md)).
+
+**The sweep and the census send modules in groups.** Each module is still asked its own job, one
+module at a time, but up to six go to the engine as one `jobs` request, not one request each, so the
+cable is opened once per group. The request carries `startWithinSeconds`, so no module starts later
+than it could have alone under the time budget and the car-session limit; a module not started stays
+to do. The battery voltage is still read at least every six modules, a later read riding as the last
+item of a request. A stop in the middle of a group keeps the answers already read; a module whose
+own info memory or fault details read hit the stop is marked with its note, as before, and a module
+handled after the stop that still wanted those reads is read again on the next call (except under a
+time-budget stop in a call that has marked nothing yet, where the first is kept, so each call makes
+progress). A group's request that fails whole with a code that stops the sweep marks none of its
+modules. This needs the Zig engine from the same version of the repo: an engine that does not know
+`startWithinSeconds` rejects the request whole with `bad_request`, which stops the sweep or census
+for good, marks nothing, and says to update the engine and the server together, then call with
+`restart: true`. The .NET reference engine does not have it. Not yet run at the car
+([tools.md](docs/tools.md#the-sweep)).
+
+**`ediabas_sweep` with `census: true` reads the idents in the same pass.** After each group's
+`FS_LESEN` request it asks `IDENT` of the group's modules that were not silent or skipped, and when
+the sweep is done it prints, compares and stores the census as `ediabas_census` does, so one pass
+does what took two. Each module line ends `; IDENT: <text>`; a call that stops with reads owed says
+`IDENT owed: …`, and the next call asks them first. The choice is fixed when the sweep starts.
+`ediabas_census` stays for a census alone. Not yet run at the car.
 
 ## What changed in 0.17.0
 

@@ -647,6 +647,6 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
 
 The Zig engine answers as the .NET reference engine does, but for a numbered list of differences
 made on purpose: bounds the reference lacks, refusals where it would read on, and fixes for
-safety. Each has a D number (D1 to D74), a stable ID that is never reused. Code comments and other
+safety. Each has a D number (D1 to D75), a stable ID that is never reused. Code comments and other
 docs cite them as `README D<n>` or `D<n>`. The list, each entry with its reason and its status, is
 [DIFFERENCES.md](DIFFERENCES.md).
