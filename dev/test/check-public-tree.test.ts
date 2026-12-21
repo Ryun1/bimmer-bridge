@@ -129,12 +129,24 @@ describe("check-public-tree.sh with one offender per rule", () => {
   });
 
   it("does not read an owner path in the docs folders that keep history, but does read a VIN there", () => {
-    for (const d of ["history", "superpowers", "research", "native"]) put(`docs/${d}/a.md`, `${OWNER_PATH}\n`);
-    put("docs/native/b.md", `${VIN}\n`);
+    // docs/history/ and its folders, and the old names of those folders that older commits hold.
+    for (const d of ["history", "history/plans", "history/specs", "history/results", "history/research", "superpowers", "research", "native"]) put(`docs/${d}/a.md`, `${OWNER_PATH}\n`);
+    put("docs/history/results/b.md", `${VIN}\n`);
     commit("docs", "docs");
     const r = check();
-    expect(lines(r.stdout)).toEqual([expect.stringMatching(/^vin: docs\/native\/b\.md:1 /)]);
+    expect(lines(r.stdout)).toEqual([expect.stringMatching(/^vin: docs\/history\/results\/b\.md:1 /)]);
     expect(r.status).toBe(1);
+  });
+
+  it("reads an owner path in docs/history/spikes/, which was not exempt before it moved there", () => {
+    put("docs/history/spikes/a.md", `${OWNER_PATH}\n`);
+    put("docs/history/spikes-old/a.md", `${OWNER_PATH}\n`);
+    commit("docs", "docs");
+    const r = check();
+    // Only spikes/ itself: another folder under docs/history/ stays exempt as before.
+    expect(lines(r.stdout)).toEqual([expect.stringMatching(/^owner-path: docs\/history\/spikes\/a\.md:1 /)]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain("alice");
   });
 
   it("passes over an allowed hit, and lists it with its reason under --show-allowed", () => {
@@ -203,17 +215,17 @@ describe("check-public-tree.sh after review", () => {
 
   it("passes the synthetic VIN by its value, in any file, but not another VIN in an allowed file (I3)", () => {
     put("notes/synth.md", `the scrubber's ${SYNTH_VIN}\n`);
-    put("docs/superpowers/plans/2026-12-05-publish.md", `synthetic ${SYNTH_VIN}\nreal ${VIN}\n`);
+    put("docs/history/plans/2026-12-05-publish.md", `synthetic ${SYNTH_VIN}\nreal ${VIN}\n`);
     put("dev/test/scrub.test.ts", `const v = "${VIN}";\n`);
     commit("a", "notes", "docs", "dev/test");
     const r = check(["--show-allowed"]);
     const out = lines(r.stdout);
     expect(out.filter((l) => !l.startsWith("allowed: ")).sort()).toEqual([
       expect.stringMatching(/^vin: dev\/test\/scrub\.test\.ts:1 /),
-      expect.stringMatching(/^vin: docs\/superpowers\/plans\/2026-12-05-publish\.md:2 /),
+      expect.stringMatching(/^vin: docs\/history\/plans\/2026-12-05-publish\.md:2 /),
     ]);
     expect(out.filter((l) => l.startsWith("allowed: ")).filter(notTheScript).sort()).toEqual([
-      expect.stringMatching(/^allowed: vin: docs\/superpowers\/plans\/2026-12-05-publish\.md:1 /),
+      expect.stringMatching(/^allowed: vin: docs\/history\/plans\/2026-12-05-publish\.md:1 /),
       expect.stringMatching(/^allowed: vin: notes\/synth\.md:1 /),
     ]);
     expect(r.status).toBe(1);

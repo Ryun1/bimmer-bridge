@@ -23,7 +23,7 @@
 //!
 //! Diagnostics (2026-12-11, still version 3): a device session's recv may carry fields that say
 //! how the bytes reached the host, for telling apart why an echo came late
-//! (docs/spikes/2026-12-11-late-first-echo.md). They are observations only: written only by a
+//! (docs/history/spikes/2026-12-11-late-first-echo.md). They are observations only: written only by a
 //! device session with a recording (a replay, or a session not recording, asks nothing), never
 //! a call, never compared, and ignored by `load` and by replay. Times are µs on the t_us clock.
 //! - reads [[t_us, n], ...]: each read() of the receive that returned bytes, when it returned and

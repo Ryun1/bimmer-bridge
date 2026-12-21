@@ -321,7 +321,7 @@ byte can't be trusted from the name, so each one needs the same at-car check `NV
 
 A separate tool (`ediabas_activate`) that `ediabas_job` can't reach. Off by default, switched on
 in the VM or native config by the owner. The owner confirms each call at the car and watches.
-Audit lines on both sides mark it as an activation. This changes [safety.md](../safety.md)
+Audit lines on both sides mark it as an activation. This changes [safety.md](../../safety.md)
 rule 2 ("no … activations"), so it needs its own safety review before any code.
 
 ### 6.6 Against #50

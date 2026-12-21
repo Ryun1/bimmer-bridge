@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * One OBD log session as a JSONL file (spike §2, docs/spikes/2026-12-05-obd-logging-location-dashboard.md):
+ * One OBD log session as a JSONL file (spike §2, docs/history/spikes/2026-12-05-obd-logging-location-dashboard.md):
  * a header, then samples, gaps, errors and an `end` line, one JSON object per line, each appended
  * on its own so a crash can only tear the last line. Files live in `<dataDir>/obd-logs/`.
  */

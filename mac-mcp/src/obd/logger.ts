@@ -8,7 +8,7 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
 
 /**
  * The OBD logger: polls service-01 PIDs one at a time in the weighted scheduler's order and appends
- * each reading to a session file (spike §2 and §3, docs/spikes/2026-12-05-obd-logging-location-dashboard.md).
+ * each reading to a session file (spike §2 and §3, docs/history/spikes/2026-12-05-obd-logging-location-dashboard.md).
  * - A sample's `t` is the wall clock at the middle of the request, `lat` its round trip, `m`
  *   monotonic ms since the start. `ATRV` is sampled every `voltsEverySec` as pid `ATRV`.
  * - A reply is a sample only if a frame's data starts `41 <pid>` with the PID's bytes; anything

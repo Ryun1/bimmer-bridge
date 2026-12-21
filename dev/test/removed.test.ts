@@ -62,8 +62,12 @@ export const REMOVED_PATHS: string[] = [
   "policy/xgate-ini-cases.json",
 ];
 // `under`: the folders the word is gone from (everywhere, when left out). The watch side keeps its own words.
-/** The bridge's own documents (task 12); NOT_SCANNED keeps docs/history/, docs/spikes/ and the other records out. */
-const DOCS = ["docs/", "README.md", "skills/bimmer-bridge/"];
+/**
+ * The bridge's own documents (task 12); NOT_SCANNED keeps docs/history/ and the other records out.
+ * CHANGELOG.md holds the release notes that were in the README (scanned as they were there) and,
+ * from RECORD_SECTIONS on, the older notes that were in the history folder (not scanned).
+ */
+const DOCS = ["docs/", "README.md", "CHANGELOG.md", "skills/bimmer-bridge/"];
 /**
  * A part of one file where a word may stay: from the first line that starts with `from` up to (not
  * including) the next line that starts with one of `to`, or the end of the file.
@@ -135,7 +139,12 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
 ];
 // History, plans, trip results and spikes are the record of what was true then and keep their
 // wording; so does the changelog a skill carries. Every other document is scanned (task 12).
-const NOT_SCANNED = ["docs/history/", "docs/superpowers/", "docs/native/", "docs/spikes/", "docs/research/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
+const NOT_SCANNED = ["docs/history/", "third_party/", ".gitignore", "dev/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
+/**
+ * Parts of a scanned file that are records, for every word: CHANGELOG.md from the 0.12.0 notes to its
+ * end is what the history folder's release notes held (0.12.0 and older, and the at-the-car records).
+ */
+const RECORD_SECTIONS: AllowedSection[] = [{ file: "CHANGELOG.md", from: "## What changed in 0.12.0", to: [] }];
 
 let trackedFiles: string[] | undefined;
 /** `git ls-files`, run once. */
@@ -221,7 +230,7 @@ export function scannedFor(w: RemovedWord, files: string[]): string[] {
  */
 export function saysOutsideAllowed(w: RemovedWord, path: string, body: string): boolean {
   let lines = body.split("\n");
-  for (const sec of (w.allowedInSection ?? []).filter((x) => x.file === path)) {
+  for (const sec of [...(w.allowedInSection ?? []), ...RECORD_SECTIONS].filter((x) => x.file === path)) {
     const start = lines.findIndex((l) => l.startsWith(sec.from));
     if (start < 0) throw new Error(`${path}: no heading ${JSON.stringify(sec.from)} for the allowed section of ${JSON.stringify(w.word)}`);
     let end = lines.findIndex((l, i) => i > start && sec.to.some((t) => l.startsWith(t)));
@@ -272,14 +281,14 @@ describe("the tombstone's helpers, on synthetic input", () => {
   });
   it("scans the documents and the skills, but not the records under docs/ (history, plans, results, spikes)", () => {
     const w = { word: "x", why: "t" };
-    const files = ["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md", "docs/history/PLAN.md", "docs/spikes/a.md", "docs/superpowers/plans/a.md", "docs/native/m3-results.md"];
-    expect(scannedFor(w, files)).toEqual(["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md"]);
+    const files = ["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md", "CHANGELOG.md", "docs/history/PLAN.md", "docs/history/spikes/a.md", "docs/history/plans/a.md", "docs/history/results/m3-results.md"];
+    expect(scannedFor(w, files)).toEqual(["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md", "CHANGELOG.md"]);
   });
   it("scopes the documents' words to docs/, the README and the bridge's skill, and keeps the watch side out", () => {
     const w = REMOVED_WORDS.find((r) => r.word === "VM backend");
     expect(w).toBeDefined();
-    const files = ["docs/safety.md", "README.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md", "vm-agent/README.md", "vm-watch/README.md", "skills/bmw-standard-tools/SKILL.md", "docs/history/PLAN.md"];
-    expect(scannedFor(w!, files)).toEqual(["docs/safety.md", "README.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md"]);
+    const files = ["docs/safety.md", "README.md", "CHANGELOG.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md", "vm-agent/README.md", "vm-watch/README.md", "skills/bmw-standard-tools/SKILL.md", "docs/history/PLAN.md"];
+    expect(scannedFor(w!, files)).toEqual(["docs/safety.md", "README.md", "CHANGELOG.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md"]);
   });
   it("allows VM backend only in install.md's last section and the README's status lines", () => {
     const w = REMOVED_WORDS.find((r) => r.word === "VM backend")!;
@@ -292,6 +301,16 @@ describe("the tombstone's helpers, on synthetic input", () => {
     expect(saysOutsideAllowed(w, "README.md", readme.replace("- the VM backend", "- gone"))).toBe(false);
     expect(saysOutsideAllowed(w, "README.md", readme.replace("# R", "# R, the VM backend"))).toBe(true);
     expect(saysOutsideAllowed(w, "docs/safety.md", "## If you used the VM backend\n")).toBe(true);
+  });
+  it("scans the changelog's notes from the README, but not the older notes that were in the history folder", () => {
+    const w = REMOVED_WORDS.find((r) => r.word === "VM backend")!;
+    const log = "# Changelog\n\n## What changed in 0.13.0\n\nnew\n\n## What changed in 0.12.0\n\nthe VM backend\n\n## What changed in 0.3.0\n\nthe VM backend\n";
+    expect(saysOutsideAllowed(w, "CHANGELOG.md", log)).toBe(false);
+    expect(saysOutsideAllowed(w, "CHANGELOG.md", log.replace("new", "the VM backend"))).toBe(true);
+    expect(saysOutsideAllowed(w, "CHANGELOG.md", log.replace("# Changelog", "# Changelog, the VM backend"))).toBe(true);
+    const xgate = REMOVED_WORDS.find((r) => r.word === "XGate32")!;
+    expect(saysOutsideAllowed(xgate, "CHANGELOG.md", log.replace("new", "XGate32.dll"))).toBe(true);
+    expect(saysOutsideAllowed(xgate, "CHANGELOG.md", log.replace("## What changed in 0.3.0\n\nthe VM backend", "## What changed in 0.3.0\n\nXGate32.dll"))).toBe(false);
   });
   it("refuses an allowed section whose heading the file does not have", () => {
     const w = REMOVED_WORDS.find((r) => r.word === "VM backend")!;

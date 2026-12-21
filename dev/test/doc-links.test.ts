@@ -1,8 +1,8 @@
 // Every relative link in the repo's markdown resolves: the file (or folder) exists and, for a
 // `#anchor`, the target file has a heading with that GitHub-style slug (or an explicit
 // `<a id="...">`). Only inline `](target)` links are checked (not reference-style links or
-// HTML `href`s). Links to the web are not checked. docs/superpowers/ holds point-in-time
-// plans and is left as written.
+// HTML `href`s). Links to the web are not checked. The records under docs/history/ are
+// checked too: their text is left as written, but a link whose target moved is retargeted.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const SKIP = [/^docs\/superpowers\//, /^research_notes\//, /^\.superpowers\//];
+const SKIP = [/^research_notes\//, /^\.superpowers\//];
 
 function markdownFiles(): string[] {
   const out = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "--", "*.md"], {

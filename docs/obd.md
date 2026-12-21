@@ -9,7 +9,7 @@ use it.
 
 **Status:** stage 1 (desk work) is done. No real reader has been opened by the bridge yet: the
 code was tested against a scripted reader and a pseudo-terminal. The first run at the car is
-[obd-at-car-checklist.md](obd-at-car-checklist.md). Everything below marked "to be checked at
+[at-the-car/obd-checklist.md](at-the-car/obd-checklist.md). Everything below marked "to be checked at
 the car" is not known yet.
 
 ## What it is for, and what it is not
@@ -168,4 +168,4 @@ The same rule as the cable: nothing that writes to the car.
 
 The policy and its cases: `policy/obd.json`, `policy/obd-cases.json`
 ([policy/README.md](../policy/README.md)). The design:
-[superpowers/specs/2026-12-15-obd-bluetooth-logging-design.md](superpowers/specs/2026-12-15-obd-bluetooth-logging-design.md).
+[history/specs/2026-12-15-obd-bluetooth-logging-design.md](history/specs/2026-12-15-obd-bluetooth-logging-design.md).

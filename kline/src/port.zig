@@ -443,7 +443,7 @@ pub const Port = struct {
 /// The latency timer the driver reports for a device, in ms: on Linux the ftdi_sio
 /// `latency_timer` in sysfs (what the chip was set to, whatever kline asked for); null when
 /// the device or the file is missing or unreadable. macOS: always null, Apple's driver does
-/// not report it (docs/native/m0-results.md, section 9). Opens nothing but the sysfs file.
+/// not report it (docs/history/results/m0-results.md, section 9). Opens nothing but the sysfs file.
 pub fn reportedLatencyMs(device: []const u8) ?u8 {
     if (!is_linux) return null;
     var given: [std.fs.max_path_bytes]u8 = undefined;

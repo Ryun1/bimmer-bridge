@@ -237,7 +237,7 @@ terminal, and they do not pass all of them.
   keep-awake command, `caffeinate` or `systemd-inhibit`, `keepAwake.ts`), and neither
   starts `kline`. The install and at-the-car pages agree about it: run it by hand, at a desk
   ([install.md](install.md#the-cable)), and close any terminal running a `kline` command before a
-  session at the car ([at-the-car.md](at-the-car.md#before-going-to-the-car)). Its subcommands:
+  session at the car ([at-the-car/README.md](at-the-car/README.md#before-going-to-the-car)). Its subcommands:
   - `kline list` sends nothing and opens no port: it lists `/dev/cu.usbserial-*` (macOS) or
     `/dev/ttyUSB*` (Linux) and reads each one's USB identity.
   - `kline probe <device>` opens the port and sends no byte, but it drives the line: it sets
@@ -424,7 +424,7 @@ the Mac judges the code first (`mac-mcp/src/preflight.ts`, since 0.14.0).
   reads the file again before asking the engine on a miss, and merges what it holds under the same stamp when it
   saves, so a warm done while Claude is open is used and kept. A cold entry costs one file read,
   which the sweep and census count against their budget and the car-session clock; warm the cache
-  at the desk ([at-the-car.md](at-the-car.md#before-going-to-the-car)).
+  at the desk ([at-the-car/README.md](at-the-car/README.md#before-going-to-the-car)).
 - **Regression check (release step).** `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts
   regression` runs the pre-flight over every `ECU:JOB` that read `OKAY` in the stored sessions and
   `last-reads.json`, plus the jobs `ediabas_vehicle_status` sends, and lists the jobs the audit log

@@ -18,8 +18,8 @@ import { SessionWriter, type EndLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
 /**
- * `obdlogd`, the OBD recorder (design §5.3, docs/superpowers/specs/2026-12-15-obd-bluetooth-logging-design.md;
- * logging spike §1, docs/spikes/2026-12-05-obd-logging-location-dashboard.md). One per user: it
+ * `obdlogd`, the OBD recorder (design §5.3, docs/history/specs/2026-12-15-obd-bluetooth-logging-design.md;
+ * logging spike §1, docs/history/spikes/2026-12-05-obd-logging-location-dashboard.md). One per user: it
  * holds an flock on `<dataDir>/obd/obdlogd.lock` for its lifetime: the exclusion between obdlogd
  * processes, taken before any reader is opened (it dies with the process, so a crash leaves no
  * stale lock). The device's own O_EXLOCK (port.ts) keeps out other programs that ask for a lock.

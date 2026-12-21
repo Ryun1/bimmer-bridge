@@ -1,5 +1,5 @@
 // The telegram tool's parsing and comparison. Synthetic trace text in the format of the VM's
-// IFH.trc (docs/native/m0-results.md section 4; the VM's IFH.trc.m0run1), and synthetic
+// IFH.trc (docs/history/results/m0-results.md section 4; the VM's IFH.trc.m0run1), and synthetic
 // recordings in libkline's format (kline/src/recording.zig). No car data.
 import { execFileSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

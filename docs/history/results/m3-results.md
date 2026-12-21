@@ -1,12 +1,12 @@
 # Native engine M3: the Zig policy and SGBD reader against the .NET engine
 
-Plan: [Zig policy and SGBD front](../superpowers/plans/2026-12-01-zig-policy-sgbd-front.md),
+Plan: [Zig policy and SGBD front](../plans/2026-12-01-zig-policy-sgbd-front.md),
 task 11. The Zig `ediabasd` (`ediabasd/`) reads SGBD files directly and runs no job; the .NET
 `ediabasd` (`engine/ediabasd-net`, on EdiabasLib) is the reference. Decision D3: the Zig
 `describe`, built from the file with no interpreter, must give the answer the .NET engine's
 `describe` gives. `describeFile` is the same algorithm on both sides and must match exactly.
 
-**Nothing here talks to a car.** The tool, [`dev/engine-diff.ts`](../../dev/README.md#engine-comparison-engine-diffts-m3),
+**Nothing here talks to a car.** The tool, [`dev/engine-diff.ts`](../../../dev/README.md#engine-comparison-engine-diffts-m3),
 sends only `ecus`, `describe` and `describeFile`, which read files in offline mode and open no
 cable. Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory, so the owner's
 audit log, latch and variant cache are neither read nor written; with that empty variant cache a
@@ -162,16 +162,16 @@ a `describe` of such a file.
 
 # Part 2: the parity harness
 
-Plan: [parity harness](../superpowers/plans/2026-12-04-parity-harness.md), the roadmap's phase P1
-([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md), units
+Plan: [parity harness](../plans/2026-12-04-parity-harness.md), the roadmap's phase P1
+([remaining roadmap](../specs/2026-12-04-native-engine-remaining-roadmap.md), units
 H1 to H8, corpora a and f, decision K). The plan changes no engine: it builds what the Zig
 interpreter, the BMW-FAST link and the job service will be judged against. The .NET engine
 (EdiabasLib on libkline) is the reference. Its answers are committed as golden files under
-[`dev/golden/`](../../dev/golden/README.md). The .NET test that writes each file compares
+[`dev/golden/`](../../../dev/golden/README.md). The .NET test that writes each file compares
 against it on every run of the suite. libkline's replay can now check every cable call against a
 recording, and can record what an engine did on a replay. There are tools that find the first
 instruction where two engines differ and count which opcodes ran. How to run the tools:
-[dev/README.md](../../dev/README.md#parity-harness-m3).
+[dev/README.md](../../../dev/README.md#parity-harness-m3).
 
 **Nothing here talks to a car.** Every engine run used the offline interface or a replay file.
 No device was opened, and the VM was not used.
@@ -439,7 +439,7 @@ SGBDs is skipped. With `-Drequire_test_ecu=true` it fails and names the submodul
 
 ### The roadmap's amendments, checked
 
-The roadmap's ["Amendments from the P1 plan"](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-the-p1-plan-2026-12-04)
+The roadmap's ["Amendments from the P1 plan"](../specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-the-p1-plan-2026-12-04)
 was checked line by line against what was built, on 2026-12-05. The changes:
 
 - **H5**: kept. Added that a strict open refuses such a recording, and that re-recording gives a
@@ -484,17 +484,17 @@ was checked line by line against what was built, on 2026-12-05. The changes:
 
 # Part 3: the interpreter core
 
-Plan: [Zig interpreter core](../superpowers/plans/2026-12-05-zig-interpreter-core.md), the
+Plan: [Zig interpreter core](../plans/2026-12-05-zig-interpreter-core.md), the
 roadmap's phase P2, units I1 to I5
-([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md), with
-its [amendments from plan 2](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-2-2026-12-05)).
+([remaining roadmap](../specs/2026-12-04-native-engine-remaining-roadmap.md), with
+its [amendments from plan 2](../specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-2-2026-12-05)).
 The plan ports the BEST/2 machine, its decoder and trace line, and the 97 opcodes that need
 nothing outside the machine, 1:1 from EdiabasLib at `5e9efc532`, quirks included. Each
 instruction is held to what the .NET engine did on the same code: the .NET engine's level-3
 trace of corpus a and of the fixture SGBDs is committed as a steps file, and a Zig follower runs
 the same jobs and compares every line its run loop writes (`>`, `<` and `SetError:`) with the
 file's next line as it is written. How to run the tools:
-[dev/README.md](../../dev/README.md#ediabasd-run-the-zig-runner).
+[dev/README.md](../../../dev/README.md#ediabasd-run-the-zig-runner).
 
 The installed `ediabasd` does not change: `job` and `jobs` still answer `no_interpreter`. The
 interpreter is reached only from tests and from the dev runner `ediabasd-run`, which `zig
@@ -560,7 +560,7 @@ gained one test in this plan (`JsonRealTests`), `dev/coverage.Tests` 20 and `dev
 New and changed in this plan. Every count below was taken from the files as task 12 left them
 (task 13 changes no golden file).
 Each file is written by its .NET test under `BIMMER_WRITE_FIXTURES=1` and compared by the same
-test otherwise ([dev/golden/README.md](../../dev/golden/README.md)).
+test otherwise ([dev/golden/README.md](../../../dev/golden/README.md)).
 
 | File | What | Count | Written by |
 |---|---|---|---|
@@ -928,7 +928,7 @@ EdiabasNet.cs is `Net`.
 ## 18. The bounds this engine adds
 
 Where EdiabasLib has no bound and its absence would be a crash or unbounded memory in Zig. Each
-is listed in [ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine).
+is listed in [ediabasd/README.md](../../../ediabasd/README.md#how-it-differs-from-the-net-engine).
 No reference run reaches one.
 
 - The stack holds at most 65,536 bytes: a push past it fails the job (upstream's `Stack<byte>`
@@ -984,17 +984,17 @@ The build option `-Dfixtures_untested=true`, which the .NET tests pass only unde
 
 # Part 4: jobs and the outside
 
-Plan: [Zig interpreter: jobs and the outside](../superpowers/plans/2026-12-05-zig-interpreter-jobs-outside.md),
+Plan: [Zig interpreter: jobs and the outside](../plans/2026-12-05-zig-interpreter-jobs-outside.md),
 the roadmap's phase P2, units I6 to I8
-([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md), with
-its [amendments from plan 3](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-3-2026-12-06)).
+([remaining roadmap](../specs/2026-12-04-native-engine-remaining-roadmap.md), with
+its [amendments from plan 3](../specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-3-2026-12-06)).
 Plan 2 left 71 opcodes behind a `Host` seam. This plan ports them 1:1 from EdiabasLib at
 `5e9efc532`, quirks included: results, config, tables, the clock and waits, the plugin opcodes,
 user files and the interface. Above them it ports EdiabasNet's job level: open an SGBD, run
 `INITIALISIERUNG` and `ENDE`, resolve a group through `IDENTIFIKATION`, run a job of a used
 file, three virtual jobs, set 0. The dev runner `ediabasd-run` gains `run`, which writes the
 record `coverage run` writes for each job, and `init-census`, which writes corpus c's rows. How
-to run the tools: [dev/README.md](../../dev/README.md#ediabasd-run-the-zig-runner).
+to run the tools: [dev/README.md](../../../dev/README.md#ediabasd-run-the-zig-runner).
 
 The installed `ediabasd` does not change. `job` and `jobs` still answer `no_interpreter`, and
 section 28 says which tests hold that.
@@ -1091,7 +1091,7 @@ again alone. On the merged tree it passed on every run of this task (three).
 
 New and changed in this plan. Each file is written by its .NET test under
 `BIMMER_WRITE_FIXTURES=1` and compared by the same test otherwise
-([dev/golden/README.md](../../dev/golden/README.md)). The counts were read from the files as
+([dev/golden/README.md](../../../dev/golden/README.md)). The counts were read from the files as
 committed. A "job line" is a steps file's `job FILE NAME KIND ARGS` line.
 
 | File | What | Count | Written by |
@@ -1364,7 +1364,7 @@ test that runs on Linux.
 
 ## 26. The bounds and differences added
 
-[ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine) holds each one
+[ediabasd/README.md](../../../ediabasd/README.md#how-it-differs-from-the-net-engine) holds each one
 in full. Tasks 3 to 13 added D17 to D31, task 15 numbered D32, and the final fix wave added D33
 and D34. D16, two SGBD names that differ only by case, came from `main` (plan 9).
 
@@ -1727,10 +1727,10 @@ share.
 
 # Part 5: the BMW-FAST link
 
-Plan: [Zig BMW-FAST link](../superpowers/plans/2026-12-05-zig-bmw-fast-link.md), the roadmap's
+Plan: [Zig BMW-FAST link](../plans/2026-12-05-zig-bmw-fast-link.md), the roadmap's
 phase P3, units L1 to L5
-([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md), with
-its [amendments from plan 4](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-4-2026-12-06)).
+([remaining roadmap](../specs/2026-12-04-native-engine-remaining-roadmap.md), with
+its [amendments from plan 4](../specs/2026-12-04-native-engine-remaining-roadmap.md#amendments-from-plan-4-2026-12-06)).
 Plan 3 left the interpreter's 23 interface opcodes behind an interface table with two fakes,
 offline and capture. This plan ports the external-transport path of EdiabasLib's
 `EdInterfaceObd` at `5e9efc532`, and the .NET binding over it (`KlineInterface.cs`,
@@ -1739,7 +1739,7 @@ KWP2000\* (`0x010D`), the line, the send and the receive, the transact loop, the
 live interface that puts them behind the interface table. The link calls `kline.Session`
 directly, with no comm thread. Above it, the dev runner `ediabasd-run` runs job lists on a
 recording and the gate screen on the Zig engine. How to run the tools:
-[dev/README.md](../../dev/README.md#ediabasd-run-the-zig-runner).
+[dev/README.md](../../../dev/README.md#ediabasd-run-the-zig-runner).
 
 The installed `ediabasd` does not change. `job` and `jobs` still answer `no_interpreter`. The
 link is never handed anything but a replay session: the only opener of a session that exists is
@@ -1828,7 +1828,7 @@ when there was room. No failure was put down to load: none was seen.
 
 New and changed in this plan. Each `expect` is written by its .NET test under
 `BIMMER_WRITE_FIXTURES=1` and compared by the same test otherwise; each `given` is written by
-hand ([dev/golden/README.md](../../dev/golden/README.md)). Each file was written twice and was
+hand ([dev/golden/README.md](../../../dev/golden/README.md)). Each file was written twice and was
 byte-identical both times (tasks 1 and 10), and task 1 checked its six for a path, a date and a
 temp name: none holds one.
 
@@ -2149,7 +2149,7 @@ the final review, the response-pending cap (D48).
 
 ## 35. The bounds and differences added
 
-[ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine) holds each one
+[ediabasd/README.md](../../../ediabasd/README.md#how-it-differs-from-the-net-engine) holds each one
 in full. This plan numbers from D40 (rulings P4-R1 and P4-R13: `main` holds D17 to D34, and the
 job-service plan uses D60 and up). D35 to D39 are unused.
 
@@ -2339,7 +2339,7 @@ decide what reaches a cable.
     executable now links the job service, the link and the interpreter; it is given no cable
     and holds no opener. The rules that replace the closure test and the symbol check's
     needles, and what each cannot see, are in
-    [ediabasd/README.md](../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable).
+    [ediabasd/README.md](../../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable).
 
   Each rule was broken once and reverted, and each failed its test (tasks 4, 5 and 8 and the
   merge list the mutations in their reports). One check task 5 removed failed no test: an ELF
@@ -2490,10 +2490,10 @@ were not changed by the wave. The suites of `engine/ediabasd-net.Tests`, `vm-age
 
 # Part 6: the job service and the desk gate
 
-Plans: [Zig job service](../superpowers/plans/2026-12-05-zig-job-service.md) (the roadmap's
-phase P4, tasks 1 to 15) and [Zig desk gate](../superpowers/plans/2026-12-05-zig-desk-gate.md)
+Plans: [Zig job service](../plans/2026-12-05-zig-job-service.md) (the roadmap's
+phase P4, tasks 1 to 15) and [Zig desk gate](../plans/2026-12-05-zig-desk-gate.md)
 (phase P5, tasks 16 to 20), one task numbering across the two
-([remaining roadmap](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md)). The job
+([remaining roadmap](../specs/2026-12-04-native-engine-remaining-roadmap.md)). The job
 service ports what a native `job` or `jobs` request goes through in the .NET engine
 (`EdiabasService.cs` and the files beside it, `NativeEdiabasApi.cs` under them), 1:1, messages
 included: request parsing, the error map, the run-time screen and its pins, the worker, the
@@ -2503,7 +2503,7 @@ desk gate runs both of them on every corpus, on the job lists the sweep and the 
 in tool sessions through this checkout's MCP server.
 
 The installed `ediabasd` links the job service but is given no cable: `job` and `jobs` still
-answer `no_interpreter` ([ediabasd/README.md](../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable)).
+answer `no_interpreter` ([ediabasd/README.md](../../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable)).
 The device opener (task 15, `service/device.zig`) is built and held, unmerged, on the branch
 `native/zig-9-device-opener` for trip E (ruling PROG-R1).
 
@@ -2563,7 +2563,7 @@ Nothing below has been confirmed by Ryan unless it says so. Each item can be cha
    audit line in his audit log, where nothing tells it from a car read.
 3. **`traceDir` without `api.trc`.** With `traceDir` set, the Zig engine writes `ifh.trc` only,
    and cuts one job's trace at 64 MiB (D67); the .NET engine sets EdiabasLib's `TracePath` there,
-   which writes its API trace too ([docs/api.md](../api.md#ediabasd-stdio-native-engine)). Keep,
+   which writes its API trace too ([docs/api.md](../../api.md#ediabasd-stdio-native-engine)). Keep,
    or add an API trace.
 4. **Any class task 14 left open: none.** Both passes ended with every job row `same` and 0 rows
    in the stopping class (section 43). The one class that is not `same` is a failed file list on
@@ -2579,7 +2579,7 @@ Nothing below has been confirmed by Ryan unless it says so. Each item can be cha
 
 **Also open from plan 5** (its follow-ups for task 20, and its list for Ryan):
 
-- **D60 to D68**, each proposed in [ediabasd/README.md](../../ediabasd/README.md#how-it-differs-from-the-net-engine)
+- **D60 to D68**, each proposed in [ediabasd/README.md](../../../ediabasd/README.md#how-it-differs-from-the-net-engine)
   with what rejecting it costs: D60 (a stdio line measured in bytes), D61 (the flag), D62 (three
   answers of the screen's file reading), D63 (ill-formed UTF-8 refuses the line), D64 (a lone
   surrogate escape read as U+FFFD), D65 (a `wait` sleeps in slices and stops at the cancel), D66
@@ -2654,7 +2654,7 @@ not part of this run. PR #82 reported 982 of 993 in Debug and in ReleaseSafe on 
 
 Each `expect` is written by its .NET test under `BIMMER_WRITE_FIXTURES=1` and compared by the
 same test otherwise; each `given` is written by hand
-([dev/golden/README.md](../../dev/golden/README.md)). None changed after plan 5's pull request.
+([dev/golden/README.md](../../../dev/golden/README.md)). None changed after plan 5's pull request.
 
 | File | What | Count | Written by |
 |---|---|---|---|
@@ -3025,7 +3025,7 @@ From plan 5's ledger, rulings and reviews, and the runs after it.
 
 # Part 7: Trip E
 
-Plan: [trip E](../superpowers/plans/2026-12-05-trip-e.md) (the roadmap's phase P6). Sections 50 to 54 are
+Plan: [trip E](../plans/2026-12-05-trip-e.md) (the roadmap's phase P6). Sections 50 to 54 are
 tasks 5 to 7: the assumptions checked, the trip worktree and its builds, `~/m2/trip-e.sh`, the
 rehearsals on replay and the bare-cable desk run. Sections 55 to 60 are tasks 8 and 9: the car
 on 2026-12-11 and the desk comparison.
@@ -3058,7 +3058,7 @@ that does not hold as written.
 | | Verdict |
 |---|---|
 | A1: plans 3 to 5 merged, P5's desk gate written up and read by Ryan | **Holds except** that part 6 (sections 39 to 49) is on PR #84 (`docs/m3-part6-desk-gate`, `913ee43`), not yet merged, and **Ryan's read of it is pending**. Plans 3 and 4: PRs #72 and #73; plan 5's tasks 1 to 13: PR #76; tasks 18 (steps 1 to 4) and 19: PR #77; task 14's fix: PR #82; trip E's tasks 1 to 4: PR #74. |
-| A2: the installed Zig engine runs jobs on a real device | **Holds only on the held branch**: plan 5's task 15, the device opener, is on `native/zig-9-device-opener` at `dd7684d` (`main` `c07cf69` merged in, every suite green), unpushed; on `main` the installed binary answers `no_interpreter`. At `dd7684d`: `zig build -Doptimize=ReleaseSafe` installs `ediabasd/zig-out/bin/ediabasd` (with `-Drequire_test_ecu=true` too, since PR #79); `health` names `ediabasd-zig` and gives `cable.state`, `cable.holders`, `gate.matches` and `latch`; the config keys include `ecuPath`, `recordDir` and `latencyMs`; the state folder's `latch.json` and `variants.json` are the .NET engine's; the opener checks the latch, the gate's identity, the port and the holders, in that order, before it opens the device ([ediabasd/README.md](../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable)). The bare-cable desk pre-run of 2026-12-07 (`~/m2/e-desk-pre`, on an earlier commit of the held branch) saw both engines' `health` `free` with no holders and the gate matching, a latch file that cannot be read answered `frame_refused` with `latched: true`, a holder answered `cable_in_use` naming it, and the two engines made the same 11 cable calls. |
+| A2: the installed Zig engine runs jobs on a real device | **Holds only on the held branch**: plan 5's task 15, the device opener, is on `native/zig-9-device-opener` at `dd7684d` (`main` `c07cf69` merged in, every suite green), unpushed; on `main` the installed binary answers `no_interpreter`. At `dd7684d`: `zig build -Doptimize=ReleaseSafe` installs `ediabasd/zig-out/bin/ediabasd` (with `-Drequire_test_ecu=true` too, since PR #79); `health` names `ediabasd-zig` and gives `cable.state`, `cable.holders`, `gate.matches` and `latch`; the config keys include `ecuPath`, `recordDir` and `latencyMs`; the state folder's `latch.json` and `variants.json` are the .NET engine's; the opener checks the latch, the gate's identity, the port and the holders, in that order, before it opens the device ([ediabasd/README.md](../../../ediabasd/README.md#what-keeps-the-installed-binary-from-the-cable)). The bare-cable desk pre-run of 2026-12-07 (`~/m2/e-desk-pre`, on an earlier commit of the held branch) saw both engines' `health` `free` with no holders and the gate matching, a latch file that cannot be read answered `frame_refused` with `latched: true`, a holder answered `cable_in_use` naming it, and the two engines made the same 11 cable calls. |
 | A3: P5's replay builds | **Holds.** Both build as the plan names them (section 51). Their `health` on an empty recording: `cable.state` `replay`, the engine names `ediabasd-zig` and `ediabasd-net`, `latch` null, `gate.matches` true. `mac-mcp/src/format.ts` prints `WARNING: this engine is a replay build` for a replay cable and `Engine: <name> <version>, libkline …`, which `mcp-call --engine` reads. Both builds need `XDG_STATE_HOME` set to a folder of their own (one `replay-build` marker, the same name in both), which the script's rehearsal mode sets. |
 | A4: corpus e | **Holds.** `dev/m2-corpus.ts` split trips B, C and D into 26 sessions from 14 files (part 5, section 33); the outputs, the derived recordings and each engine's runs are under `~/m3/e`. |
 | A5: `EDIABASD_PATH` chooses the engine | **Holds.** Plan 7 (PR #83, draft) has not landed: at `dd7684d`, `mac-mcp/src/config.ts` takes `enginePath("ediabasdPath", "EDIABASD_PATH")`, the variable before `config.local.json`, else the .NET Release build. |
@@ -3500,7 +3500,7 @@ Findings:
 
 # Part 8: Trip F
 
-Plan: [trip F](../superpowers/plans/2026-12-11-trip-f.md). Sections 61 and 62 are task 1: the
+Plan: [trip F](../plans/2026-12-11-trip-f.md). Sections 61 and 62 are task 1: the
 gates, the pin, the trip worktree, its builds and the suites on it. Section 63 is task 2, the
 script `~/m2/trip-f.sh`, and section 64 is task 3, its rehearsals on replay.
 
@@ -3766,7 +3766,7 @@ made the Desktop calls; a Claude Code session ran the Terminal steps 1, 2 and 7 
 | 4. Restart | Desktop starts `node <repo>/mac-mcp/dist/index.js` | Ryan quit and reopened Claude Desktop; its bridge servers were new processes on the rebuilt `dist` |
 | 5. `bridge_health` | `Engine: ediabasd-zig {VERSION}, libkline …`; no `Note:`; no `WARNING`; the cable may be absent | `Mac server 0.15.0 …; backend: native`, `Engine: ediabasd-zig 0.15.0, libkline 0.1.0`, `Engine pin: matches (commit c857bcf…, pinned 2026-12-12T13:18:58Z)`, `cable: absent: …`, `Frame gate: rule v2, list 5582f713aa89; Mac list 5582f713aa89.`, `Job policy: engine version 8 (sha256 5248f2d593ea); Mac version 8 (sha256 5248f2d593ea).`, `Approved jobs: 0 pinned, 0 ignored.` No `Note:` line and no `WARNING` line |
 | 6. Describe | the source line names the engine on this Mac; a sends line for each job; the tables; rows for `FORTTEXTE`; a group gives its line or `[needs_car]` | `ediabas_describe` `NVE_65`: `59 jobs, 21 runnable through the bridge`, `(read from the SGBD file NVE_65.prg by the engine on this Mac; nothing was sent to the car)`, the analyser's note, and under each job a `sends …` line; the write jobs are `not allowed` by the Mac's policy and their sends lines are marked `!`. `table: FORTTEXTE`: `26 rows`, the same source line, the columns and the rows. A group name from `ediabas_list_ecus` (1604 files: groups and SGBDs): `[needs_car] This is a group file: which variant it means is found only by asking the car. …`. The answer pasted for the first call ended inside the job list, so the list of tables at its end is not recorded here |
-| 7. The pre-flight under the Zig engine | `regression` exits 0 with no `would_latch`; `warm` fills the cache | `regression`: exit 0; the jobs seen `OKAY`: 20, clear 11, not checked 9, would latch 0; audit-only: 73, clear 23, not checked 49, would latch 1, `CAS STATUS_WAKEUP_HISTORY`, the job [safety.md](../safety.md) already names (sent on 2026-11-23, before the gate existed). `warm`: exit 0; 215 jobs, clear 28, not checked 187, would latch 0. `latch` null afterwards |
+| 7. The pre-flight under the Zig engine | `regression` exits 0 with no `would_latch`; `warm` fills the cache | `regression`: exit 0; the jobs seen `OKAY`: 20, clear 11, not checked 9, would latch 0; audit-only: 73, clear 23, not checked 49, would latch 1, `CAS STATUS_WAKEUP_HISTORY`, the job [safety.md](../../safety.md) already names (sent on 2026-11-23, before the gate existed). `warm`: exit 0; 215 jobs, clear 28, not checked 187, would latch 0. `latch` null afterwards |
 | 8. The way back, once | on `dev/reference-engine.sh`: `Engine: ediabasd-net 0.1.0` and the `Note:` line, nothing else new; with the key removed: step 5's answer again | The reference engine was built again (`dotnet build -c Release engine/ediabasd-net`: succeeded) and its `health` gave `ediabasd-net` 0.1.0, policy 8 with the same SHA-256, gate `matches` true, `latch` null. With `ediabasdPath` set and Desktop restarted: `Engine: ediabasd-net 0.1.0, libkline 0.1.0`, `Note: the engine is ediabasd-net, not the default ediabasd-zig: ediabasdPath in config.local.json (or EDIABASD_PATH) names it.`, `Engine pin: not pinned (…/dev/reference-engine.sh is not the checkout's build)`, and the cable, gate and policy lines as in step 5. With the key removed and Desktop restarted: step 5's answer, line for line apart from the start time |
 | 9. The skill | `skills/dist/bimmer-bridge.skill` uploaded to Claude Desktop | The file in `skills/dist/` was from 2026-12-04; `skills/install.sh` built it again from `6bb550a` (the skill text of PR #107), and Ryan uploaded it on claude.ai as a new version |
 
@@ -3775,7 +3775,7 @@ no `WARNING` line appeared.
 
 Surprises:
 
-- **The pre-flight's counts are not those of 2026-12-03.** [safety.md](../safety.md) records 19
+- **The pre-flight's counts are not those of 2026-12-03.** [safety.md](../../safety.md) records 19
   proven jobs (10 clear, 9 not checked) and 72 audit-only jobs with the same one `would_latch`;
   today there is one more job in each group, and one more `clear`. The data folder has grown
   since. The verdicts were not compared job for job with the .NET engine's file reads on the
@@ -3860,7 +3860,7 @@ the end of an empty echo read at its receive path or `poll` (the spike's section
 
 **`ERROR_UBATT` in step 8's `mcp-status`.** It is the ignition job's own answer, not a bridge
 error: `UTILITY STATUS_ZUENDUNG` returns `JOB_STATUS` `"OKAY"` or `"ERROR_UBATT"`
-([job cookbook](../../skills/bimmer-bridge/references/job-cookbook.md)), the second when the
+([job cookbook](../../../skills/bimmer-bridge/references/job-cookbook.md)), the second when the
 adapter has no 12 V. The reading has no `: error:`, which is what the script's `mcp-status` step
 tests. The cable-only voltages (`STAT_UBATT`, KL30, KL15) read zero.
 

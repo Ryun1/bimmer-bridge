@@ -277,7 +277,7 @@ cable, and its tests `testing/scripted_runner.zig`; `stdio.zig`'s tests may impo
 text scan cannot see (a name built at comptime, a new name in `root.zig`, a module from
 `build.zig`) is in section 28, and the symbol check in `src/main.zig` reads what the compiler
 kept. The tests that hold this are in
-[m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
+[m3-results.md, section 28](../docs/history/results/m3-results.md#28-what-this-does-not-cover).
 
 It is reached from tests, from the job service's files under `src/service/` (which the front
 builds, on the device's cable in the installed binary), and from the dev runner
@@ -295,8 +295,8 @@ one of the virtual jobs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO` (D29); it too
 from tests and the runner, whose `follow --jobs` holds the order of the jobs it runs, their job
 lines and their end lines to the .NET engine's trace.
 The runner's `run` writes a job list's records as `coverage run` does, and `init-census` corpus
-c's rows. Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core)
-and [part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). The runner:
+c's rows. Results: [m3-results.md, part 3](../docs/history/results/m3-results.md#part-3-the-interpreter-core)
+and [part 4](../docs/history/results/m3-results.md#part-4-jobs-and-the-outside). The runner:
 [dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
 
 ## The link
@@ -344,7 +344,7 @@ The structure tests in `src/root.zig` hold that: only `src/link/`, `src/testing/
 stated list of its names, with no reflection; libkline's device open is named once, in
 `src/service/device.zig`, as `open_device`, and `open_device` is named only there and in
 `main.zig` (no test names it); the replay open is named only in `src/testing/replay.zig`. Results:
-[m3-results.md, part 5](../docs/native/m3-results.md#part-5-the-bmw-fast-link).
+[m3-results.md, part 5](../docs/history/results/m3-results.md#part-5-the-bmw-fast-link).
 
 ## What keeps the installed binary from the cable
 
@@ -669,7 +669,7 @@ interpreter reachable:
   the lower-cased name without its extension, so a name with a space, parentheses or a
   non-ASCII letter runs there. The rule decides which files run: on the owner's Ecu folder it
   accounted for the 5 of 1,251 `INITIALISIERUNG` census rows that differed between the two
-  engines, files whose names hold a hyphen, a space or parentheses (`docs/native/m3-results.md`,
+  engines, files whose names hold a hyphen, a space or parentheses (`docs/history/results/m3-results.md`,
   section 24); with the hyphen let in, the 2 of those whose names hold a hyphen should now agree
   (not re-run), and the 3 with a space or parentheses still differ. The hyphen was let in on
   2026-12-08 (plan 5 task 14's screen): a group's variant
@@ -749,7 +749,7 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   the interface is latched from then on; DS1, DS2 and `0x010C` are the three whose own checks
   pass, so their answer comes from the latched line (D42). On the owner's Ecu folder this is the
   one row of 948 where the two engines' gate screens differ (its error only;
-  `docs/native/m3-results.md`, section 33). The cost if rejected: a `0x0110` branch in the
+  `docs/history/results/m3-results.md`, section 33). The cost if rejected: a `0x0110` branch in the
   parameter table that hands the ported BMW-FAST transact those values at 115200 baud, with
   upstream's 30-value check and link cases of its own (the .NET test writes them); no new
   transport. Or, keeping `IFH-0014`, only upstream's 30-value check, so a shorter block answers
@@ -832,7 +832,7 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   SGBDs plan 4 screened on the owner's folder has such a name. Nor does any of the folder's 1,604
   files: the rule has been the installed reader's since plan 1, and part 1 compared `describe` on
   every one of them with the .NET engine's and found
-  one difference, of another class (`docs/native/m3-results.md`, part 1). The cost if rejected: the
+  one difference, of another class (`docs/history/results/m3-results.md`, part 1). The cost if rejected: the
   reader accepts such a name, which changes `describe`'s answer for those files and needs its own
   tests.
 - D47 (task 9's review; proposed, to be confirmed by Ryan): `ediabasd-run run` departs from

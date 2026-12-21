@@ -6,7 +6,7 @@ import { parseReply, type Protocol, type Reply } from "./reply.js";
 /**
  * One conversation with an ELM327 over a `Port`: write a line, collect everything up to the `>`
  * prompt, parse it. The pitfalls it handles are the transport spike's §5
- * (docs/spikes/2026-12-05-obd-reader-and-transport.md):
+ * (docs/history/spikes/2026-12-05-obd-reader-and-transport.md):
  * - the prompt can come in a chunk of its own (#8): replies are buffered until `>`;
  * - any character written while the ELM works aborts it with `STOPPED` (#3): one line at a time
  *   (an in-process FIFO), and after a timeout nothing is written "to unstick" it;

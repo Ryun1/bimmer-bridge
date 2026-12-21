@@ -10,7 +10,7 @@
 # folder; nothing is written to the host's checkout), as an ordinary user, not root (root reads a file of mode
 # 0, which a latch test relies on not). The ediabasd suite fails if any of its tests is skipped: on
 # Linux none may be, and its case-sensitive folder tests run nowhere else. No USB device is passed
-# in: Docker Desktop cannot (docs/native/m0-results.md, section 7). CI runs this script too.
+# in: Docker Desktop cannot (docs/history/results/m0-results.md, section 7). CI runs this script too.
 # Exit 0 when every suite it ran passed, 1 when one failed, 2 when it could not run them.
 set -euo pipefail
 

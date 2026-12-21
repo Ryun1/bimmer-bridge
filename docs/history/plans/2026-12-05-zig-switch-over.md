@@ -802,7 +802,7 @@ git add docs/native/m3-results.md
 git commit -m "M3 results: the switch-over at the desk"
 ```
 
-**Run 2026-12-12** on `c857bcf`; no stop. The record is [section 65 of `m3-results.md`](../../native/m3-results.md#65-the-switch-over-at-the-desk-plan-7-task-8). Step 8's `bridge_health` on the reference engine also shows `Engine pin: not pinned (…)`, the engine pin of PR #94, which this plan predates. Step 9 needs `skills/install.sh` first: `dev/update-mac.sh` does not build `skills/dist/`.
+**Run 2026-12-12** on `c857bcf`; no stop. The record is [section 65 of `m3-results.md`](../results/m3-results.md#65-the-switch-over-at-the-desk-plan-7-task-8). Step 8's `bridge_health` on the reference engine also shows `Engine pin: not pinned (…)`, the engine pin of PR #94, which this plan predates. Step 9 needs `skills/install.sh` first: `dev/update-mac.sh` does not build `skills/dist/`.
 
 ---
 

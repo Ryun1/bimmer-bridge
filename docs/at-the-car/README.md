@@ -12,20 +12,20 @@ with `ediabas_list_ecus` and `ediabas_describe` instead.
 The engine, `ediabasd`, runs on this machine as the MCP server's child process, and the K+DCAN
 cable is plugged into this machine. `bridge_health` is the first call of every session. If the
 session runs in Claude Desktop, its MCP config is its own file
-([install.md](install.md#register-the-mcp-server)).
+([install.md](../install.md#register-the-mcp-server)).
 
 The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Trips BC and D
 (2026-12-04) ran the .NET reference engine on the Mac over libkline; trips E (2026-12-11) and F
 (2026-12-13) ran the Zig engine that ships. Details:
-[history/changes.md](history/changes.md#phase-6-at-the-car-2026-11-23) and
-[native/](native/).
+[CHANGELOG.md](../../CHANGELOG.md#phase-6-at-the-car-2026-11-23) and
+[history/results/](../history/results/).
 
 ## Before going to the car
 
 - [ ] The bridge is the build meant for the session, and Claude runs it. Installed (Homebrew,
       tarball, or a source install staged into `<prefix>`): the last update as
-      [install.md](install.md#updating) says, a staged one staged again after `dev/update-mac.sh`.
-      The checkout's own server ([development.md](development.md#the-native-backend)):
+      [install.md](../install.md#updating) says, a staged one staged again after `dev/update-mac.sh`.
+      The checkout's own server ([development.md](../development.md#the-native-backend)):
       `dev/update-mac.sh` on the commit for the session, which builds the engine and the MCP server
       and pins the engine it built (`Pinned: <path> (sha256 …)`). Then quit Claude Desktop with
       Cmd+Q and open it again; a server that was not restarted after an update shows
@@ -50,10 +50,10 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
       Find it here, not at the car: note what was refused, then run that command (the server's own
       `ediabasd` and `--config`) in a terminal. It prints `ediabasd: removed <path>`; `ediabasd:
       not latched (<path>)` means it looked at another state directory than the engine's
-      ([install.md](install.md#the-latch-and-ediabasd-unlatch)).
+      ([install.md](../install.md#the-latch-and-ediabasd-unlatch)).
 - [ ] Nothing else holds the cable or can reach it. Any process of the owner's user (a shell, or
       a Claude Code session with a shell tool) goes around every rule
-      ([safety.md](safety.md#the-rules-and-what-enforces-them), rule 1): close every Claude Code
+      ([safety.md](../safety.md#the-rules-and-what-enforces-them), rule 1): close every Claude Code
       session and any terminal running `ediabasd` or a `kline` command, so only Claude Desktop uses
       the cable. `bridge_health` names each other program of this user that has it open
       (`WARNING: <name> (pid <n>) has the cable open. Close it before a session.`), says
@@ -68,7 +68,7 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
       `IDENT`, and saves the verdicts in `<data dir>/preflight-cache.json`, so the car pays nothing
       for them. Other jobs planned for the session are warmed by describing them, or cost one file
       read each at the car. Before a release, `dev/preflight-check.ts regression` must list no
-      `would_latch` among the jobs that ran OKAY ([safety.md](safety.md#the-pre-flight-telegram-check)).
+      `would_latch` among the jobs that ran OKAY ([safety.md](../safety.md#the-pre-flight-telegram-check)).
 - [ ] Claude needs a steady internet link at the car: a phone hotspot close to the computer, or
       Wi-Fi. On 2026-11-23 mobile data dropped the Claude Desktop link for 3 minutes. If the
       tools disappear, switch the ignition off until they return.
@@ -152,7 +152,7 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
 - [ ] If a job is refused with `job_needs_review`, note the quoted description. Approving it is
       the owner's decision and never routine: `ediabas_describe` on the job prints the line to add
       to `reviewedJobs` in the engine's config, which the engine re-reads before every request
-      ([safety.md](safety.md#approving-one-job)). Decide away from the clock if in doubt.
+      ([safety.md](../safety.md#approving-one-job)). Decide away from the clock if in doubt.
 - [ ] If a call is refused with `job_would_latch`, nothing was sent: the pre-flight found a request
       in the job's code that the gate would refuse. Do not retry it or look for another job; go on
       with the rest. Whether it is a false alarm is decided at the desk afterwards
@@ -162,7 +162,7 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
       owner runs `ediabasd unlatch` (the command `bridge_health` prints) in a terminal: do that at
       the desk afterwards, not at the car, and never let Claude do it. Note the `WARNING: LATCHED`
       line (what was refused, the reason, ECU, job and frame). Whether that telegram should ever
-      be allowed is a reviewed policy change ([api.md](api.md#telegram-rule)), never decided at
+      be allowed is a reviewed policy change ([api.md](../api.md#telegram-rule)), never decided at
       the car.
 - [ ] `telegram_not_allowed` or `telegram_check_unavailable` after a job is the MCP server's own
       check of what the engine says it sent: the call's result is not shown and the bridge is

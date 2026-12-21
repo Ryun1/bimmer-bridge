@@ -271,7 +271,7 @@ a `$30`/`$31` read runs only once its exact telegram is on `policy/telegrams.jso
 (`NVE_65 STATUS_BORDNETZSPANNUNG` and `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` are; `NVE_65
 STATUS_PAIRING` was from 2026-11-24 and was taken off on 2026-11-29). The others are refused;
 `dev/m2/gate-refused.json` lists the refused first telegrams (regenerated with policy version 5 and the new rule:
-253 pairs). The M1 results ([m1-results.md](native/m1-results.md), section 2) record the
+253 pairs). The M1 results ([m1-results.md](history/results/m1-results.md), section 2) record the
 earlier deny-list gate.
 
 ## Policy fixtures: both sides must agree
@@ -519,8 +519,8 @@ What stays the owner's:
    commit of `main`, and push the tag `vX.Y.Z` on it (the workflow refuses a tag whose commit
    `main` never pointed at; that `release.sh` and CI passed on it is not checked by anything but this
    order);
-2. read the draft the workflow made, write its notes from the README's
-   [Status](../README.md#status) section, and publish it;
+2. read the draft the workflow made, write its notes from the release's section of
+   [CHANGELOG.md](../CHANGELOG.md), and publish it;
 3. the follow-up commit on `main` that sets the formula's `sha256` to the line of
    `bimmer-bridge-X.Y.Z.tar.gz` in that release's `SHA256SUMS`, after checking that its `url`
    names that file (not `release.sh`'s local archive, which another git version may pack into other

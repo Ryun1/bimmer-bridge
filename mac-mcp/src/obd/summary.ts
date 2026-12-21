@@ -7,7 +7,7 @@ import { SESSION_FORMAT, type EndLine, type ErrorLine, type GapLine, type Header
 
 /**
  * Reads OBD session files and summarises them as compact text for Claude (spike §4,
- * docs/spikes/2026-12-05-obd-logging-location-dashboard.md): a header line, a per-PID table,
+ * docs/history/spikes/2026-12-05-obd-logging-location-dashboard.md): a header line, a per-PID table,
  * events in time order (threshold runs with their peak, steps, gaps, the end or its absence) and
  * min/mean/max per time bucket. Times in events and buckets are offsets from the start (`+07:01`,
  * the file's monotonic `m`), so a Mac that slept or an NTP step does not reorder them.

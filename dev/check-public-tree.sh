@@ -18,8 +18,9 @@
 #                 every start; or the same in hex-encoded bytes, with or without spaces, commas, dashes
 #                 or 0x. As the fixture scrubber did, it may touch other letters: a field's text can run into it
 #   owner-path    /Users/<name>, /home/<name> or C:\Users\<name> (one or two backslashes) outside
-#                 docs/history/, docs/superpowers/, docs/research/ and docs/native/, unless <name> is
-#                 one the tests use (TEST_USERS below)
+#                 docs/history/ (but docs/history/spikes/ is read), unless <name> is one the tests use
+#                 (TEST_USERS below), and outside the old names of the folders now in docs/history/
+#                 (docs/{superpowers,research,native}/), which only older commits hold (--history)
 #   recording     a .json, .jsonl or .ndjson file under dev/ or mac-mcp/test/data/ with a key that names
 #                 a VIN, chassis or serial number (as the fixture scrubber's isIdentifierField did) or an
 #                 identification result (an ID_* key, as an IDENT job returns, but ID_SG_ADR: the
@@ -212,7 +213,7 @@ sub scan {
     return scan($oid, $path, $out, " (in its gzip content)") if gunzip(\$data => \$out, MultiStream => 1);
   }
   $inner //= "";
-  my $owner_exempt = $path =~ m{^docs/(history|superpowers|research|native)/};
+  my $owner_exempt = $path =~ m{^docs/(?:history/(?!spikes/)|superpowers/|research/|native/)};
   my $recording = $path =~ m{^(dev|mac-mcp/test/data)/} && $path =~ /\.(json|jsonl|ndjson)$/i;
   my $n = 0;
   for my $line (split /\n/, $data, -1) {

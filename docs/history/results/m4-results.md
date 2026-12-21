@@ -1,7 +1,7 @@
 # Native engine M4: publish, one backend
 
-Plan: [publish](../superpowers/plans/2026-12-05-publish.md) (plan 11, the roadmap's
-[P11](../superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md#p11-publish-m4)). The
+Plan: [publish](../plans/2026-12-05-publish.md) (plan 11, the roadmap's
+[P11](../specs/2026-12-04-native-engine-remaining-roadmap.md#p11-publish-m4)). The
 plan removes the VM backend from the bridge, makes the Zig `ediabasd` the only engine the MCP
 server starts, and adds what a release without the VM needs: CI for one backend, pinned skip
 counts, a `release.sh` that runs every suite and stages an installed layout, a Homebrew formula,

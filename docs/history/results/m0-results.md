@@ -1,7 +1,7 @@
 # Native engine M0: desk session results
 
-Plan: [M0 plan](../superpowers/plans/2026-11-22-native-engine-m0.md). Design:
-[native engine](../superpowers/specs/2026-11-22-native-engine-design.md), "Milestones and
+Plan: [M0 plan](../plans/2026-11-22-native-engine-m0.md). Design:
+[native engine](../specs/2026-11-22-native-engine-design.md), "Milestones and
 acceptance", M0.
 
 M0 answers, without the car, the questions that decide M1 and M3: which protocol concepts the
@@ -85,7 +85,7 @@ Tally (concept → files, bauds):
 | **total** | | **1,251** | |
 
 The folder is the whole EDIABAS SGBD set, not only this car's modules, so the tally covers every
-BMW of the era. The modules in [at-the-car.md](../at-the-car.md):
+BMW of the era. The modules in [at-the-car.md](../../at-the-car/README.md):
 
 | SGBD | Status | Concept | Baud | Parameters |
 |---|---|---|---|---|
@@ -298,7 +298,7 @@ the dext (open risk 3 in the design); the fallback is longer receive timeouts
 
 On a Linux machine (a UTM Linux VM with the cable passed through is fine), with Zig 0.16.0:
 
-1. Install the udev rule from [kline/README.md](../../kline/README.md#linux-permissions) and
+1. Install the udev rule from [kline/README.md](../../../kline/README.md#linux-permissions) and
    replug the cable.
 2. Run:
    ```sh

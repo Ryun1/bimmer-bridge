@@ -113,7 +113,7 @@ byte in either layout, the `PGS_65_2` self-test and antenna test, and a non-defa
 `GS19B` `STATUS_RAUS`), and the five `$31` routine jobs of each `ALBV60B`/`ALBV60F` backrest
 module, whose bytes cannot show they only read (`31 25` to `31 2A`, two tagged "Standard
 Codierjob", one reading motor current), with their groups; a reviewed exact telegram can bring one back once the
-telegram gate exists ([spikes/2026-11-24-write-gate.md](spikes/2026-11-24-write-gate.md)). Version 2 added `descriptionScreen.ignore`, which a version 1 file
+telegram gate exists ([spikes/2026-11-24-write-gate.md](history/spikes/2026-11-24-write-gate.md)). Version 2 added `descriptionScreen.ignore`, which a version 1 file
 does not have (so this build refuses it). Version 4 makes `E65`, `E70`, `E89X`, `F01` and `R56`
 (the chassis SGBDs present in the owner's Ecu folder) restricted ECUs with the same list as `E60`,
 and adds the screen terms `schaltet`, `einschalt`, `ausschalt`, `umschalt`, `ausloes`, `auslös`,
@@ -557,7 +557,7 @@ Where it answers otherwise than the .NET reference (each a numbered difference i
   parsed as an SGBD file answers `sgbd_unreadable` (reason as `describeFile` gives it), where the
   .NET engine answers `ediabas_error` (EdiabasLib's error 90 for a file that is not an SGBD). Both refuse; the Zig
   answer is the one both engines' `describeFile` give. The not-an-SGBD case is the one difference
-  in `describe`'s answers the M3 comparison found ([m3-results.md](native/m3-results.md),
+  in `describe`'s answers the M3 comparison found ([m3-results.md](history/results/m3-results.md),
   section 4); accepted 2026-12-01. An Ecu folder that cannot be listed is `ecu_not_found` from
   `describe` and `sgbd_unreadable` ("the file could not be read") from `describeFile`, as from
   the .NET engine.

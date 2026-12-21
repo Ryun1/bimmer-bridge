@@ -1,7 +1,7 @@
 # Native engine M2: at the car
 
-Plan: [M2 plan](../superpowers/plans/2026-11-23-native-engine-m2.md). Design:
-[native engine](../superpowers/specs/2026-11-22-native-engine-design.md), "Milestones and
+Plan: [M2 plan](../plans/2026-11-23-native-engine-m2.md). Design:
+[native engine](../specs/2026-11-22-native-engine-design.md), "Milestones and
 acceptance", M2, with its "M1 amendments". M1's results and notes for M2:
 [m1-results.md](m1-results.md), section 5. M0's echo-timing question:
 [m0-results.md](m0-results.md), section 6.
@@ -10,7 +10,7 @@ The spec's M2 list:
 
 1. `IDENT` on one BMW-FAST module (`NVE_65`). Results match the VM's, and the telegrams in the
    native recording match those in the VM's IFH trace.
-2. `FS_LESEN` on the [at-the-car](../at-the-car.md) modules, then vehicle status, then the E60
+2. `FS_LESEN` on the [at-the-car](../../at-the-car/README.md) modules, then vehicle status, then the E60
    whole-car reads, all matching the VM in the same session. Count IFH-0003 and short reads.
 3. One fast-init module, if M0 found any (it found none: dropped).
 4. A shorter repeat on Linux (dropped in M0, section 9).
@@ -18,7 +18,7 @@ The spec's M2 list:
 **Rules for every session below.** Nothing talks to the car unless Ryan is there and has said go
 for that session. A charger is on the car for the whole session and its voltage is noted.
 Ignition-on time stays under 10 minutes per trip; anything left over goes to another trip.
-[at-the-car.md](../at-the-car.md)'s rules hold: no retry after a refusal or a lost request, and
+[at-the-car.md](../../at-the-car/README.md)'s rules hold: no retry after a refusal or a lost request, and
 restart the VM if a job will not stop. `kline loopback` never runs on a car. The 24 reads the
 gate refuses natively (M1, section 2) are in no native job list. Recordings, traces and run
 outputs stay under `~/m2/`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
@@ -277,7 +277,7 @@ job boundary, and Ryan can run the commands directly if Claude's link drops.
 
 The native engine changed after the parity review (2026-11-30): the frame gate is rule v2, a
 refusal latches until the owner clears it, and the engine refuses a cable another process
-holds ([safety.md, "Native engine"](../safety.md#native-engine)). Before the trip, with the cable
+holds ([safety.md, "Native engine"](../../safety.md#native-engine)). Before the trip, with the cable
 on the Mac and not in the car:
 
 - [x] `ediabasd` and `mac-mcp` rebuilt from this checkout after the parity fixes.
@@ -361,7 +361,7 @@ on the Mac and not in the car:
       the engine's holder lookup changed in the merge.
 
 - [x] (2026-12-04.) No ssh into the VM during the trip: sshd stays off at the car
-      ([at-the-car.md](../at-the-car.md)). `trip.sh` copies `IFH.trc` and `ifhold.trc` with
+      ([at-the-car.md](../../at-the-car/README.md)). `trip.sh` copies `IFH.trc` and `ifhold.trc` with
       `~/m2/fetch-trace.mjs` through the agent's `/logs/read` (64 KB ranges; a copy whose size is
       not the file's is not kept): desk test 206822 and 524189 bytes, the sizes the VM lists, ASCII
       with CRLF kept. `vm-state.mjs` (the `check` and `check-ini` steps) is not ready while a remote
@@ -494,7 +494,7 @@ not.
 | 3. Fast init | M0: no module uses 0x010C | dropped |
 | 4. Linux repeat | M0, section 9 | dropped |
 
-**Native is the default backend** (Ryan, 2026-12-04; [design](../superpowers/specs/2026-12-04-native-default-design.md)).
+**Native is the default backend** (Ryan, 2026-12-04; [design](../specs/2026-12-04-native-default-design.md)).
 On 2026-11-23 the VM stayed the default because the strict gate refused reads natively that the VM
 allowed (M1, section 2). That reason is gone: since 0.10 the VM runs `XGate32.dll`, and the native
 frame gate (`kline/src/gate.zig`) is built from the same rule (`gate/src/rule.zig`) and list

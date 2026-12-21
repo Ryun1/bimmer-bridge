@@ -1,6 +1,6 @@
 /**
  * The logger's PID presets with their scheduler weights (spike §3,
- * docs/spikes/2026-12-05-obd-logging-location-dashboard.md). Keys are `PIDS` keys (pids.ts).
+ * docs/history/spikes/2026-12-05-obd-logging-location-dashboard.md). Keys are `PIDS` keys (pids.ts).
  */
 export type PresetName = "drive" | "warmup" | "trims";
 

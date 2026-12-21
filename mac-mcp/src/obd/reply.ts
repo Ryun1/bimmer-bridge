@@ -2,7 +2,7 @@
  * The ELM327 reply parser: turns everything the reader printed before its `>` prompt into frames
  * (OBD data, per source, checksum checked), text (AT/ST replies) or a status (`NO DATA`, `?`, …).
  * The pitfalls it handles are the transport spike's §5 "Tricky parts found"
- * (docs/spikes/2026-12-05-obd-reader-and-transport.md); each has a test in test/obd/reply.test.ts.
+ * (docs/history/spikes/2026-12-05-obd-reader-and-transport.md); each has a test in test/obd/reply.test.ts.
  */
 
 export type Status =

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { cleanText } from "./errors.js";
 
 /**
- * The Mac server's own latch (S2 of docs/superpowers/plans/2026-12-09-native-sweep-hardening.md,
+ * The Mac server's own latch (S2 of docs/history/plans/2026-12-09-native-sweep-hardening.md,
  * README D72 in ediabasd/README.md): when this Mac decides the cable must stop, it writes the
  * engine's own latch file, at the `latchPath` the engine last reported in `health`, in the
  * engines' format. Every engine run then refuses every job, `bridge_health` shows the latch and

@@ -8,7 +8,7 @@ import { judgeLine, type ObdPolicy } from "./policy.js";
  * The byte link to the OBD reader. One implementation here (Bluetooth Classic SPP, a /dev/cu.*
  * serial device) and a scripted fake for tests (test/obd/fakeElm.ts). Every implementation runs
  * `judgeLine` inside `write`, last thing before a byte leaves the Mac: a refused line throws
- * `[obd_line_refused]` and nothing is written (spike §3, docs/spikes/2026-12-05-obd-reader-and-transport.md).
+ * `[obd_line_refused]` and nothing is written (spike §3, docs/history/spikes/2026-12-05-obd-reader-and-transport.md).
  */
 export interface Port {
   /** Writes `line` + CR after the gate; throws `[obd_line_refused]` with nothing written. */

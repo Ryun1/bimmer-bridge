@@ -147,5 +147,5 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" --draft --verify-tag --title "bimmer-bridge ${TAG#v}" \
-            --notes "Draft made by .github/workflows/release.yml from $TAG. SHA256SUMS lists every file. The notes come from the README's Status section before this is published." \
+            --notes "Draft made by .github/workflows/release.yml from $TAG. SHA256SUMS lists every file. The notes come from CHANGELOG.md before this is published." \
             "$RUNNER_TEMP"/assets/*

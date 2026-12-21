@@ -120,7 +120,7 @@ or nothing sent. An SGBD whose `INITIALISIERUNG` sends first is reported as not 
 it; a group is screened by its identification telegram. `--with-args SGBD:JOB` also runs a job
 whose arguments are optional. `--refused` writes the refused pairs for `dev/m2/gate-refused.json`
 (names and service bytes only), which the job-list test checks every M2 list against. Results:
-[m2-results.md](../docs/native/m2-results.md), section 2.
+[m2-results.md](../docs/history/results/m2-results.md), section 2.
 
 `--rows FILE` writes one JSON line per probe (format: [golden/README.md](golden/README.md),
 `gate-rows.jsonl`); `ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]...
@@ -458,7 +458,7 @@ counted again under it (and again under `describe` or `describeFile job=` when t
 the same field): one broken file can count more than once. ECUs
 already in `--out` are skipped, so a run resumes. It ends with a tally of the whole file and
 exits 1 when anything differed, 2 when the listings differ. Results:
-[m3-results.md](../docs/native/m3-results.md). Outputs from the owner's Ecu folder stay under
+[m3-results.md](../docs/history/results/m3-results.md). Outputs from the owner's Ecu folder stay under
 `~/m3/`, never in the repo.
 
 ```sh
@@ -652,9 +652,9 @@ These tools judge the Zig engine against the .NET engine (EdiabasLib on libkline
 reference. **None of them opens a device**: every engine run uses the offline interface, the
 capture interface (which connects in memory and stops a job at the first call that would reach a
 car) or a libkline replay file. Results:
-[m3-results.md](../docs/native/m3-results.md#part-2-the-parity-harness), and for the interpreter
-held to them, [part 3](../docs/native/m3-results.md#part-3-the-interpreter-core) and
-[part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). In the commands below,
+[m3-results.md](../docs/history/results/m3-results.md#part-2-the-parity-harness), and for the interpreter
+held to them, [part 3](../docs/history/results/m3-results.md#part-3-the-interpreter-core) and
+[part 4](../docs/history/results/m3-results.md#part-4-jobs-and-the-outside). In the commands below,
 `D=/opt/homebrew/opt/dotnet@10/bin/dotnet` with `DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec`.
 
 ### `coverage run`
@@ -843,7 +843,7 @@ cmp ~/m3/c/rows-net.jsonl ~/m3/c/rows-zig.jsonl
 $D run --project dev/census -- ds2 DIR [--json OUT [--resume]] [--only a.prg,b.prg] [--run-seconds N]
 ```
 
-The DS2 plan's census (`docs/superpowers/plans/2026-12-05-ds2.md`, task 1): the evidence for which
+The DS2 plan's census (`docs/history/plans/2026-12-05-ds2.md`, task 1): the evidence for which
 DS2 read jobs may ever be exact telegram entries. Only status `constant` can make a job eligible,
 and every doubt keeps a job from it.
 

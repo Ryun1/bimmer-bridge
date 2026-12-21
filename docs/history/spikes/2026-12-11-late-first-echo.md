@@ -1,10 +1,10 @@
 # Spike: the late first echo after a cable move (2026-12-11)
 
-Trip F's car sequence (section 5.2, run on 2026-12-13): [m3-results, part 8](../native/m3-results.md#part-8-trip-f), [section 70](../native/m3-results.md#70-the-first-exchanges-b) for the reading against section 4's causes. Two more late first echoes, both after a USB attach, both with echo and reply in one `read()`: four late in six now, not the two in four of section 1.2.
+Trip F's car sequence (section 5.2, run on 2026-12-13): [m3-results, part 8](../results/m3-results.md#part-8-trip-f), [section 70](../results/m3-results.md#70-the-first-exchanges-b) for the reading against section 4's causes. Two more late first echoes, both after a USB attach, both with echo and reply in one `read()`: four late in six now, not the two in four of section 1.2.
 
-Finding 1 of [m3-results.md, section 60](../native/m3-results.md#60-result). Earlier write-ups:
-[m2-results.md, section 3](../native/m2-results.md#3-trip-bc-nve_65-ident-with-telegrams-and-echo-timing-then-session-c-ryan-at-the-car)
-("The 1 ms IDENT") and [section 7](../native/m2-results.md#7-trip-d-the-first-exchange-after-the-cable-moves-planned-2026-12-04)
+Finding 1 of [m3-results.md, section 60](../results/m3-results.md#60-result). Earlier write-ups:
+[m2-results.md, section 3](../results/m2-results.md#3-trip-bc-nve_65-ident-with-telegrams-and-echo-timing-then-session-c-ryan-at-the-car)
+("The 1 ms IDENT") and [section 7](../results/m2-results.md#7-trip-d-the-first-exchange-after-the-cable-moves-planned-2026-12-04)
 (trip D); m3-results sections 56, 59 and 60.
 
 Desk only: recordings and code were read; no engine ran, nothing opened the cable. No telegram

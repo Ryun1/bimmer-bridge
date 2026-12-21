@@ -2,10 +2,10 @@
 
 The first run of the owner's Bluetooth OBD reader, a **Veepeak OBDCheck BLE+**, on the 2005 E61
 550i, with Claude. It answers the open questions of the design
-([§8](superpowers/specs/2026-12-15-obd-bluetooth-logging-design.md)), which decide stage 2 of
+([§8](../history/specs/2026-12-15-obd-bluetooth-logging-design.md)), which decide stage 2 of
 the work: the protocol, the PIDs in the presets, the timeouts and the poll rate. It is steps 0–4
 of the transport spike's checklist
-([§2](spikes/2026-12-05-obd-reader-and-transport.md#2-at-car-checklist-for-the-owner-39)),
+([§2](../history/spikes/2026-12-05-obd-reader-and-transport.md#2-at-car-checklist-for-the-owner-39)),
 rewritten for this reader, then the first check through the bridge (step 5).
 
 It comes in two parts. **[Part A](#part-a-the-bluetooth-link-ignition-off)** checks the Bluetooth
@@ -82,7 +82,7 @@ answer to "what does opening the port do"). Type:
 Quit with Ctrl-A, then K, then y.
 
 **A6. Through the bridge.** Ask Claude to put the device from A4 in `obdReader` in the settings
-file ([obd.md](obd.md#settings)) if it differs from what is there, leaving `protocol` out. Quit
+file ([obd.md](../obd.md#settings)) if it differs from what is there, leaving `protocol` out. Quit
 Claude Desktop (Cmd+Q) and reopen it, then ask for `obd_health`. Copy the whole answer.
 
 | `obd_health` gives, ignition off | Means |

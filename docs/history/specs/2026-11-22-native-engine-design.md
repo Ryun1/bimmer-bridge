@@ -500,7 +500,7 @@ Where this spec says otherwise above, these hold:
 
 The [Zig policy and SGBD front plan](../plans/2026-12-01-zig-policy-sgbd-front.md) ported the
 engine's read-only layers to Zig (`ediabasd/`, `ediabasd-zig`); the M3 results
-([m3-results.md](../../native/m3-results.md)) compare it with the .NET engine. Where this spec
+([m3-results.md](../results/m3-results.md)) compare it with the .NET engine. Where this spec
 says otherwise above, these hold:
 
 - **D1. The Zig engine runs no job.** Its `job` and `jobs` methods answer `ediabas_unavailable`

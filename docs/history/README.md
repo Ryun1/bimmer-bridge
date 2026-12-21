@@ -1,0 +1,31 @@
+# History
+
+The record of how the bridge was built: what was planned, what was decided, and what was found at
+the desk and at the car.
+
+| Folder or file | What it holds |
+|---|---|
+| [plans/](plans/) | the build plans, one per piece of work |
+| [specs/](specs/) | the designs and reviews the plans were written from |
+| [results/](results/) | the results of each milestone (M0 to M4), at the desk and at the car |
+| [spikes/](spikes/) | short investigations of one question |
+| [research/](research/) | the research done before the native engine was built |
+| the files in this folder | the older records: the first plan (`PLAN.md`), its reviews, the phase results, an evals run, the gate's old README |
+
+These are point-in-time records, left as written: the paths, commands and folder names in them are
+the ones the repo had when they were written. Only link targets are updated, so links still
+resolve. Release notes are in [CHANGELOG.md](../../CHANGELOG.md).
+
+## Old names
+
+The records use these names for folders and files that have since moved:
+
+| Name in the records | Where it is now |
+|---|---|
+| `docs/superpowers/plans/`, `docs/superpowers/specs/` | [`docs/history/plans/`](plans/), [`docs/history/specs/`](specs/) |
+| `docs/native/` | [`docs/history/results/`](results/) |
+| `docs/spikes/` | [`docs/history/spikes/`](spikes/) |
+| `docs/research/` | [`docs/history/research/`](research/) |
+| `docs/at-the-car.md` | [`docs/at-the-car/README.md`](../at-the-car/README.md) |
+| `docs/obd-at-car-checklist.md` | [`docs/at-the-car/obd-checklist.md`](../at-the-car/obd-checklist.md) |
+| `docs/history/changes.md` | [`CHANGELOG.md`](../../CHANGELOG.md) |

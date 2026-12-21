@@ -8,7 +8,7 @@
 
 **Tech Stack:** Zig 0.16 (`ediabasd/`), C# on .NET 10 for the reference side (`dev/coverage`, `dev/census` and their tests), TypeScript on Node 24 (`dev/trace-diff.ts`, unchanged).
 
-**Spec:** [docs/superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md](../specs/2026-12-04-native-engine-remaining-roadmap.md), phase P2, units I6 to I8 and its "Pass" line, with "Amendments from plan 2" and "Follow-ups for plan 3". What exists is described in [docs/native/m3-results.md, part 3](../../native/m3-results.md#part-3-the-interpreter-core) and [ediabasd/README.md](../../../ediabasd/README.md).
+**Spec:** [docs/superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md](../specs/2026-12-04-native-engine-remaining-roadmap.md), phase P2, units I6 to I8 and its "Pass" line, with "Amendments from plan 2" and "Follow-ups for plan 3". What exists is described in [docs/native/m3-results.md, part 3](../results/m3-results.md#part-3-the-interpreter-core) and [ediabasd/README.md](../../../ediabasd/README.md).
 
 ## What this plan changes in the roadmap's P2
 

@@ -1,7 +1,7 @@
 # bimmer-bridge changelog (short)
 
 For "what changed" questions in a session without the repo. One to four lines per version; the
-full notes are the README's "What changed" section and `docs/history/changes.md` in the repo.
+full notes are `CHANGELOG.md` in the repo.
 `bridge_health` shows which version the MCP server and the engine run.
 
 - **0.16.0** (update the Mac server only; the agent in the VM needs no update). One

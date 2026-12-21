@@ -2449,11 +2449,11 @@ EDIABAS reinstall.") become:
 `docs/tools.md` line 115-116: "dropped when the agent version or `telegrams.json` hash changes"
 becomes "dropped when the agent (or engine) version, the `telegrams.json` hash or, on native, the
 engine's Ecu folder changes; on native a verdict is also judged again when its SGBD file's content
-changes ([safety.md](safety.md#the-pre-flight-telegram-check-mac-0140))".
+changes ([safety.md](../../safety.md))".
 
 `docs/api.md` line 620: "so each `ECU:JOB` is read once per agent version." becomes "so each
 `ECU:JOB` is read once per agent version (on native, again whenever the SGBD file it was read from
-changes; [safety.md](safety.md#the-pre-flight-telegram-check-mac-0140))."
+changes; [safety.md](../../safety.md))."
 
 - [ ] **Step 6: All suites.** Expected: all green. If a test in `nativeTools.test.ts` counted
 describe reads after a judged verdict on native, it now sees one per check (the test health's

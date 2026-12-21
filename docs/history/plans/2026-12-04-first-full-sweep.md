@@ -15,7 +15,7 @@ the bug that dropped the option modules (`fa.trc` read, PR #47) is fixed on `mai
 **Who:** Ryan at the car; Claude runs the tools (Claude Desktop or Claude Code, see "Which
 client" below) and stops on every rule in this file. The tool rules are in
 [`docs/tools.md`](../../tools.md) (`ediabas_sweep`, "Rules the server enforces"), the session checklist
-in [`docs/at-the-car.md`](../../at-the-car.md), and the skill's routine in
+in [`docs/at-the-car.md`](../../at-the-car/README.md), and the skill's routine in
 `skills/bimmer-bridge/SKILL.md` ("Sweeping the whole car").
 
 ## What will be read

@@ -1,7 +1,7 @@
 # Native engine M1: `ediabasd` (.NET) at the desk
 
-Plan: [M1 plan](../superpowers/plans/2026-11-22-native-engine-m1.md). Design:
-[native engine](../superpowers/specs/2026-11-22-native-engine-design.md), "Milestones and
+Plan: [M1 plan](../plans/2026-11-22-native-engine-m1.md). Design:
+[native engine](../specs/2026-11-22-native-engine-design.md), "Milestones and
 acceptance", M1, and its "M1 amendments". M0's results: [m0-results.md](m0-results.md).
 
 M1 builds `ediabasd`: EdiabasLib, unmodified, on the Zig cable layer `libkline`, behind the

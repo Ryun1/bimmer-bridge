@@ -418,7 +418,7 @@ the same text as the tools; on failure the bracketed error on stderr and exit 1;
   2026-12-11). Three things about it are from memory and unconfirmed: what `idle:sleep` holds off, including whether a
   suspend the user asks for is refused while the hold is up (`caffeinate -i` does not refuse one),
   that stopping `systemd-inhibit` releases the hold, and whether closing the lid suspends the
-  machine regardless of the hold (on the Mac it does, as said above). The Mac also needs to be on power and the Claude app open: see [at-the-car.md](at-the-car.md#at-the-car-ignition-still-off).
+  machine regardless of the hold (on the Mac it does, as said above). The Mac also needs to be on power and the Claude app open: see [at-the-car/README.md](at-the-car/README.md#at-the-car-ignition-still-off).
 
 ## Errors
 A failed tool call returns `isError` and one message that says what happened and what to do.

@@ -1,6 +1,6 @@
 /**
  * Smooth weighted round-robin (the nginx algorithm), spike §3
- * (docs/spikes/2026-12-05-obd-logging-location-dashboard.md): each pick adds every key's weight
+ * (docs/history/spikes/2026-12-05-obd-logging-location-dashboard.md): each pick adds every key's weight
  * to its credit, takes the key with most credit (the first listed on a tie) and charges it the
  * total. A key of weight w gets w/Σw of the picks, spread evenly (4:2:1 gives A B A C A B A).
  */

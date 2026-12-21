@@ -229,7 +229,7 @@ and was not worked out per module. Every kind except `Keine` is a seed and key.
   again and show what came back.
 - **Owner at the car, confirming each call**, off by default through the VM config, audit lines
   marked as writes on both sides, as #46 sets out.
-- This changes [safety.md](../safety.md) rule 2 ("no writes"), so it needs its own safety
+- This changes [safety.md](../../safety.md) rule 2 ("no writes"), so it needs its own safety
   review before any code.
 
 ## 6. Step 2, at the car, by the owner (not done)
@@ -239,7 +239,7 @@ trip E (the Zig engine's first reads, roadmap P6).
 
 One fault clear, traced, on a low-stakes module whose faults the bridge has already read and
 stored. `IfhTrace` is already 3 in the VM's `EDIABAS.INI`, because the bridge's telegram check
-needs it ([install.md](../install.md), step 3a). **Leave it at 3**: below 3 the bridge refuses
+needs it ([install.md](../../install.md), step 3a). **Leave it at 3**: below 3 the bridge refuses
 every EDIABAS request. Tool32 runs on `STD:OBD`, not through the bridge's gate, and writes the
 same `IFH.trc`.
 
