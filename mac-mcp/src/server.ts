@@ -32,7 +32,7 @@ import { CAR_EVENT_KINDS, CAR_LOG_FILE, CarLogStore, carLogList, eventLine, open
 import { labelLogged, silentFor } from "./carLogViews.js";
 import { sessionsDir as obdSessionsDir } from "./obd/protocol.js";
 import { listSessions as listObdSessions } from "./obd/summary.js";
-import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
+import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_NO_ANSWER, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus, NO_ANSWER as CENSUS_NO_ANSWER } from "./census.js";
 import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP2_ECU, DRAIN_STEP3_ECU, drainExtras, drainReadsMissing, drainStepText, drainStepsLeft, mayStart, type DrainStep } from "./drainRead.js";
 import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
@@ -296,9 +296,6 @@ function earlierReads(store: SnapshotStore, sessions: { start: string }[], read:
     return undefined;
   };
 }
-
-/** The sweep's line for a module that gives no answer (sweep.ts noAnswerText): a car-log module's gets its reason. */
-const SWEEP_NO_ANSWER = "silent (no answer)";
 
 /** A car-session start as SnapshotStore names its files: `YYYY-MM-DDTHH:mm:ssZ`. */
 function sessionStartText(ms: number): string {
