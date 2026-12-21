@@ -12,15 +12,16 @@ use it.
 reader's Bluetooth serial port the bridge read the car, but macOS gave it only one working open
 per pairing, so a log could not start. The bridge can now also reach the reader over its
 Bluetooth LE side ([below](#bluetooth-le-ble)). That way is built and checked at the desk only:
-it has not yet run against the reader, which is powered only from the car. Everything below
-marked "to be checked at the car" is not known yet.
+it has not yet run against the reader, which is powered only from the car. The first run's
+results are in [the checklist](obd-at-car-checklist.md#results) and win where they answer a
+point; everything below still marked "to be checked at the car" is not known yet.
 
 ## What it is for, and what it is not
 
 - **Generic engine data only.** The reader speaks generic OBD-II (SAE J1979): current data
   (service 01), stored and pending codes (03, 07), the freeze frame (02) and vehicle information
-  such as the VIN (09). On this car the engine module (the DME) is expected to answer; whether the gearbox
-  module answers too is to be checked at the car.
+  such as the VIN (09). On this car two modules answered on the first run: the engine module
+  (the DME, `12`) and the gearbox module (`18`).
 - **BMW work stays on the cable.** Fault memory in every module, `STATUS_` jobs, sweeps and the
   census are the `ediabas_*` tools over the K+DCAN cable, parked. The reader cannot carry BMW's
   own protocol, so it never replaces the cable.
@@ -172,9 +173,10 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 | `warmup` | engine speed, coolant, intake air temperature, short- and long-term fuel trims, both banks |
 | `trims` | short- and long-term fuel trims and upstream O2 sensors, both banks, air flow, load |
 
-K-line asks one PID per request, a few requests a second in all, so each PID in a preset gets
-about one reading a second. The real rate is to be checked at the car; until then
-`obd_log_start` gives its rates as estimates.
+K-line asks one PID per request. On the first run, engine idling, a request took about 250 ms
+(236 to 307 ms), so a round of the eight PIDs of `drive` took about 2 s: each PID gets about one
+reading every 2 s. The presets' rates are not yet set from that measurement, so
+`obd_log_start` still gives its rates as estimates.
 
 ## Logging a drive
 

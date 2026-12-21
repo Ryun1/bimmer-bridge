@@ -67,9 +67,11 @@ one fails), and depends on Homebrew's `node`. It installs:
 
 `brew info bimmer-bridge` prints the same next steps as below (the formula's caveats). The
 formula also builds on Linux; the Linux words above hold for it. On macOS the formula also builds
-the OBD reader's Bluetooth LE helper, into `opt/bimmer-bridge/libexec/bimmer-bridge/obd-ble` (not
-linked into `bin/`), but only from a source archive that has it: release 0.16.0's has not, so an
-install from 0.16.0 has no LE reader kind.
+the OBD reader's Bluetooth LE helper, into the formula's own folder as
+`$(brew --prefix bimmer-bridge)/libexec/bimmer-bridge/obd-ble` (not linked into `bin/`; the
+launchers set `OBD_BLE_PATH` to it, by its versioned path in Homebrew's Cellar), but only from a
+source archive that has it: release 0.16.0's has not, so an install from 0.16.0 has no LE reader
+kind.
 
 ### From a release tarball (Linux)
 

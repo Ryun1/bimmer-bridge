@@ -8,13 +8,13 @@ of the transport spike's checklist
 ([§2](spikes/2026-12-05-obd-reader-and-transport.md#2-at-car-checklist-for-the-owner-39)),
 rewritten for this reader, then the first check through the bridge (step 5).
 
-It comes in two parts. **[Part A](#part-a-the-bluetooth-link-ignition-off)** checks the Bluetooth
+It comes in three parts. **[Part A](#part-a-the-bluetooth-link-ignition-off)** checks the Bluetooth
 link alone, with the car parked and the **ignition off**: about 10 minutes, and it can be done on
 any day. The OBD socket has permanent 12 V, so the reader is on as soon as it is in, and it answers
 its own `AT` commands with no ECU awake. **Part B** (steps 1–5) needs the ignition on and, for
 step 3, the engine running. Do Part A first: if the link fails, Part B cannot run.
 
-Both parts are for the reader's Bluetooth serial port (SPP). A third part,
+Parts A and B are for the reader's Bluetooth serial port (SPP). The third part,
 **[Bluetooth LE](#bluetooth-le-not-yet-run)**, is for the reader's LE side, which the bridge can
 use since the first run; it has not been run yet.
 
@@ -314,18 +314,26 @@ Still to run: A7 (power cycle), A8 (the phone) and step 4 (standby).
 **Not yet run.** The second way to the reader, over its Bluetooth LE side
 ([obd.md](obd.md#bluetooth-le-ble)), built after the first run because of its point 1. Nothing of
 it has met the reader: the helper (`obd-ble`) and the bridge's side were checked at the desk with
-no reader present. This part is one visit, steps L1 to L4 in order, and it answers the questions
-of the design's §3 that only the car can answer
+no reader present. This part is one visit, steps L1 to L4 in order and L5 if there is time; it
+answers the questions of the design's §3 that only the car can answer
 ([2026-12-20-obd-ble-helper-design.md](superpowers/specs/2026-12-20-obd-ble-helper-design.md)).
 The rules above still hold: never the VIN in this file, only the lines a step names, the reader
 and the cable never in the socket together.
 
 **Before the visit, at the desk.**
 
-1. In `config.local.json`: `"obdReader": {"kind": "ble", "name": "VEEPEAK"}`, no `service` (the
-   default `FFF0`), no `protocol`.
-2. `dev/update-mac.sh`: it builds the engine, then the helper (`Built: <repo>/obd-ble/out/obd-ble`),
-   then the server.
+1. `"obdReader": {"kind": "ble", "name": "VEEPEAK"}`, no `service` (the default `FFF0`), no
+   `protocol`, in the settings file of the server Claude Desktop runs: `config.local.json` at the
+   checkout's root when Desktop runs the checkout's own server, or `bridge.json` in
+   `~/.config/bimmer-bridge/` (or `$XDG_CONFIG_HOME/bimmer-bridge/`) when it runs an installed
+   bridge's `bimmer-bridge-mcp` ([install.md](install.md#the-bridges-settings)).
+2. In the checkout, `dev/update-mac.sh`: it builds the engine, then the helper
+   (`Built: <repo>/obd-ble/out/obd-ble`), then the server. That is enough for the checkout's own
+   server, which uses `obd-ble/out/obd-ble`. It stages nothing: for an install made from source,
+   then run `skills/install.sh --no-link` and stage again into an empty folder with the same
+   `dev/stage-install.sh` line as at install, which puts the helper in
+   `<prefix>/libexec/bimmer-bridge/obd-ble` ([install.md](install.md#updating)). A Homebrew
+   install of 0.16.0 has no helper: use the checkout's server or a source install for this visit.
 3. Quit Claude Desktop (Cmd+Q) and reopen it.
 4. System Settings > Bluetooth: forget `VEEPEAK` (the pairing from the first run).
 5. Phone's Bluetooth off.
@@ -339,10 +347,15 @@ the write type and the times. **If the reader does not connect over LE from
 this Mac, stop here** and write down what the probe printed: the rest cannot run, and what
 remains is SPP with the pairing made again for each connection.
 
-**L2. Through the bridge.** Quit the probe. Ask Claude for `obd_health`, then `obd_read` with
-`rpm` and `coolant`, then `obd_read_dtcs`. Copy each whole answer. The first `obd_health` may
-take up to 20 s (the scan), and the first time macOS may ask to allow Bluetooth for Claude: note
-whether it asked, and allow it.
+**L2. Through the bridge.** Quit the probe. In Claude Desktop (not Claude Code, which already had
+Bluetooth with no prompt at the desk), ask for `obd_health`, then `obd_read` with `rpm` and
+`coolant`, then `obd_read_dtcs`. Make no `obd_*` call and no `bimmer-bridge-obdlog` call from
+any other app in the 5 minutes before: a recorder still running from another app would start the
+helper under that app's permission, and the Desktop question would go unanswered. Copy each whole
+answer. The first `obd_health` may take up to 20 s (the scan). The first time, macOS may ask to
+allow Bluetooth for Claude: note whether it asked, and allow it at once. The helper's time runs
+from its start, so a prompt still unanswered when it runs out fails the call with "Bluetooth is
+not allowed for the app that started the bridge": then allow it and ask again.
 
 | `obd_health` gives | Means |
 |---|---|
@@ -364,6 +377,11 @@ app and let it connect to the reader. Then ask Claude for `obd_health` and copy 
 message: whether it is "not found" or a failed connect. Close the app and turn the phone's
 Bluetooth off again.
 
+**L5. The Classic pairing (optional, if there is time).** Pair the reader again as at A3 (System
+Settings > Bluetooth, `VEEPEAK`, PIN `1234`), leave `obdReader` as it is, and ask Claude for one
+`obd_health` over LE. Copy the whole answer: it says whether the pairing gets in the way of LE.
+Then forget the pairing again.
+
 Then take the reader out until the owner decides it may stay in.
 
 ### Results (Bluetooth LE)
@@ -373,13 +391,13 @@ Empty until the visit.
 | Question | Step | Answer |
 |---|---|---|
 | Does the reader advertise and connect over LE from this Mac? | L1 | |
-| Does the Classic pairing get in the way (forgotten before the visit; if it was left, say so)? | L1, L2 | |
+| Does the Classic pairing get in the way? (Answered only by L5; the pairing is forgotten before the visit) | L5 | |
 | Service and characteristic UUIDs, and the write type (the `ready` line's values) | L1 | |
 | Scan-to-ready time | L1, L2 | |
 | First-reply time: are the `ATZ` and first-request timeouts long enough? | L1, L2 | |
 | Does a second connection work with no pairing? | L2 | |
 | Does it connect again after a power cycle? | L3 | |
 | What the phone holding the link looks like (not found, or a failed connect) | L4 | |
-| Does Claude Desktop show the macOS Bluetooth prompt when the recorder starts the helper? | L2 | |
+| Does Claude Desktop show the macOS Bluetooth prompt when the recorder starts the helper (no recorder from another app alive)? | L2 | |
 | Does a log start? | L3 | |
 | The gap and the reconnect (length, attempts, last open error) | L3 | |
