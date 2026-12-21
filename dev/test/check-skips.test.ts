@@ -41,7 +41,7 @@ const DOTNET_CORE = "Passed!  - Failed:     0, Passed:  1261, Skipped:     0, To
 const VITEST_MCP = "      Tests  2302 passed (2302)";
 const VITEST_SKIP = "      Tests  22 passed | 1 skipped (23)";
 const VITEST_DEV = "      Tests  539 passed (539)";
-// python3 -m unittest's last two lines (dev/test_serve.py: "Ran 82 tests in 2.262s", "OK"; the
+// python3 -m unittest's last two lines (watch/deploy/test_serve.py: "Ran 82 tests in 2.262s", "OK"; the
 // skipped and failed forms from a scratch test file with the same Python 3.15).
 const UNITTEST_SERVE = "Ran 82 tests in 2.262s\n\nOK\n";
 const UNITTEST_SKIP = "Ran 3 tests in 0.000s\n\nOK (skipped=1)\n";

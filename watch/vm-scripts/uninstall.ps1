@@ -1,7 +1,7 @@
 # bimmer-bridge - remove the VM agent.
 #
 # Run in an elevated Windows PowerShell 5.1 window inside the VM: paste the Uninstall line that
-# dev/serve.py prints (it checks this file's SHA-256 before running it).
+# watch/deploy/serve.py prints (it checks this file's SHA-256 before running it).
 #
 # Stops and removes the scheduled task and the firewall rule and removes the program files from
 # C:\ProgramData\EdiabasBridge, keeping config.json, token.txt and logs\ for a later

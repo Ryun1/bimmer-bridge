@@ -1,10 +1,10 @@
 # The watch agent's HTTP API — contract
 
-The contract between the watch agent in the Windows VM (`vm-agent/`, server) and the watch server
-`bimmer-vm-watch` (`vm-watch/`, client). Both sides are built against this file. Change it here
+The contract between the watch agent in the Windows VM (`watch/agent/`, server) and the watch server
+`bimmer-vm-watch` (`watch/server/`, client). Both sides are built against this file. Change it here
 first. The agent has no EDIABAS path since its version 0.16.0 (the agent's own version number, not a release of the bridge; that agent has not yet been run in a VM): it serves the six paths below,
 all `GET`, and nothing that reaches the cable or the car. The bridge's own engine has its own
-contract, [docs/api.md](../docs/api.md). How files and the token reach the VM:
+contract, [docs/api.md](../../docs/api.md). How files and the token reach the VM:
 [deploy.md](deploy.md).
 
 ## Transport

@@ -1,4 +1,4 @@
-# vm-watch — the watch server
+# watch/server — the watch server
 
 A second, small MCP server for Claude Code and the Claude desktop app, named `bimmer-vm-watch`.
 It only watches the Windows VM: it offers the five `vm_*` tools and nothing else. It reads no
@@ -12,10 +12,10 @@ Everything it does is read-only; it has no way to click, type or change anything
 
 Add it when you want watching mode or the VM's trace files beside the bridge. The bridge has no
 `vm_*` tools of its own (`EDIABAS_BACKEND=vm` or `"backend": "vm"` now makes the bridge answer
-`config_error`; [docs/install.md](../docs/install.md#if-you-used-the-vm-backend)).
+`config_error`; [docs/install.md](../../docs/install.md#if-you-used-the-vm-backend)).
 
 It needs the watch agent installed and running in the VM
-([vm-agent/README.md](../vm-agent/README.md#install-in-the-vm)), and the agent's token in
+([watch/agent/README.md](../agent/README.md#install-in-the-vm)), and the agent's token in
 the Keychain on the Mac.
 
 ## Tools
@@ -32,7 +32,7 @@ until 0.15.0, with the same names and arguments, and `vm_health` shows only the 
 | `vm_logs_read` | part of one of them (`tailBytes`, or `offset` and `length`; at most 65,536 bytes; `grep`). The file's text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call, so text in a file cannot end the block or pass for the server's own words |
 
 The server asks the agent for six paths, all with GET and no body: `/hello`, `/health`,
-`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([vm-agent/api.md](../vm-agent/api.md)). It
+`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([watch/agent/api.md](../agent/api.md)). It
 asks for none of the agent's EDIABAS paths.
 
 ## What it shares with the bridge
@@ -57,19 +57,19 @@ asks for none of the agent's EDIABAS paths.
 The VM is found this way: the VM's MAC from `EDIABAS_VM_MAC`, `vmMac` or UTM's
 config for the VM, then the newest DHCP lease for that MAC on a `bridge1NN` interface, and the
 token is sent only to an address that proves it holds the same token with `GET /hello`
-([docs/architecture.md](../docs/architecture.md#the-watch-server)).
+([docs/architecture.md](../../docs/architecture.md#the-watch-server)).
 
 ## Install
 
 Node 20 or later. From the repo root:
 
 ```sh
-(cd vm-watch && npm ci && npm run build)
-claude mcp add --scope user bimmer-vm-watch -- /opt/homebrew/bin/node "$PWD/vm-watch/dist/index.js"
+(cd watch/server && npm ci && npm run build)
+claude mcp add --scope user bimmer-vm-watch -- /opt/homebrew/bin/node "$PWD/watch/server/dist/index.js"
 ```
 
-The build writes `vm-watch/dist/index.js` (executable; `bin` in `package.json` names it
-`bimmer-vm-watch`). The server must stay at `vm-watch/dist/index.js` inside the repo: it reads
+The build writes `watch/server/dist/index.js` (executable; `bin` in `package.json` names it
+`bimmer-vm-watch`). The server must stay at `watch/server/dist/index.js` inside the repo: it reads
 `config.local.json` from two folders up.
 
 **Claude desktop app:** quit the app, then add a `bimmer-vm-watch` entry under `mcpServers` in
@@ -81,14 +81,14 @@ every other key in the file as it is. `<repo>` is the absolute path of this repo
   "mcpServers": {
     "bimmer-vm-watch": {
       "command": "/opt/homebrew/bin/node",
-      "args": ["<repo>/vm-watch/dist/index.js"]
+      "args": ["<repo>/watch/server/dist/index.js"]
     }
   }
 }
 ```
 
 Start the app again. If the tools report `local_network_blocked`, allow `node` on the local
-network ([vm-agent/README.md, Troubleshooting](../vm-agent/README.md#troubleshooting)).
+network ([watch/agent/README.md, Troubleshooting](../agent/README.md#troubleshooting)).
 
 To update it, pull and run the build line again, then restart Claude (Cmd+Q in the desktop
 app). To remove it: `claude mcp remove --scope user bimmer-vm-watch`, and delete the

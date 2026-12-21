@@ -44,7 +44,7 @@ git -C "$repo" archive --format=tar.gz "--prefix=bimmer-bridge-$version/" -o "$a
 listing="$(tar -tzf "$archive")" || { rm -f "$archive"; die "$archive does not list"; }
 outside="$(printf '%s\n' "$listing" | grep -v "^bimmer-bridge-$version/" || true)"
 bad="$(printf '%s\n' "$listing" | sed "s|^bimmer-bridge-$version/||" \
-  | grep -Ei '\.(cs|csproj|sln|ps1|dll|exe|prg|grp)$|^vm-|(^|/)(serve\.py|test_serve\.py|global\.json|Directory\.Build\.props)$|^third_party/[^/]+/.' || true)"
+  | grep -Ei '\.(cs|csproj|sln|ps1|dll|exe|prg|grp)$|^vm-|(^|/)watch/(server|agent|vm-scripts|deploy)(/|$)|(^|/)(serve\.py|test_serve\.py|global\.json|Directory\.Build\.props)$|^third_party/[^/]+/.' || true)"
 if [ -n "$outside$bad" ]; then
   rm -f "$archive"
   die "the archive would hold what a release must not (the watch side, .NET sources or build files, a BMW file, the submodule's files, or a path outside bimmer-bridge-$version/): $(printf '%s\n%s\n' "$outside" "$bad" | grep -v '^$' | head -n 5 | paste -sd ' ' -)"

@@ -73,7 +73,7 @@ forbidden_paths() {
   paths="$(cat)"
   {
     printf '%s\n' "$paths" \
-      | grep -Ei '\.(dll|exe|prg|grp|lib|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|vm-(watch|agent|setup)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/|node_modules/\.(vite|vite-temp|vitest-cache|cache)/'
+      | grep -Ei '\.(dll|exe|prg|grp|lib|pdb|jsonl|gz)$|third_party|\.zig-cache|golden|vm-(watch|agent|setup)|(^|/)watch/(server|agent|vm-scripts|deploy)(/|$)|config\.local\.json$|engine-pin|node_modules/(vitest|typescript|@types)/|node_modules/\.(vite|vite-temp|vitest-cache|cache)/'
     printf '%s\n' "$paths" | grep -v '/node_modules/' | grep -Ei 'fixtures'
   } || true
 }

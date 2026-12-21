@@ -76,7 +76,7 @@ describe("config.local.json", () => {
   const write = (value: unknown) => writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
 
   it("is at the repo root", () => {
-    expect(DEFAULT_LOCAL_CONFIG_PATH).toBe(join(import.meta.dirname, "..", "..", "config.local.json"));
+    expect(DEFAULT_LOCAL_CONFIG_PATH).toBe(join(import.meta.dirname, "..", "..", "..", "config.local.json"));
   });
 
   it("reads the VM's keys and passes over the bridge's", () => {

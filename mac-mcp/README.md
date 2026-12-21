@@ -6,7 +6,7 @@ Local stdio MCP server for Claude Code and the Claude desktop app. It starts the
 this machine. Everything it offers is read-only: it has no way to clear faults, code or flash
 anything. An installed bridge runs it through the launcher `bimmer-bridge-mcp`; a checkout runs
 `dist/index.js`. The five `vm_*` tools are not here: they are the separate watch server's,
-[`vm-watch/`](../vm-watch/README.md).
+[`watch/server/`](../watch/server/README.md).
 
 ## Tools
 

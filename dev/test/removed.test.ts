@@ -37,20 +37,20 @@ export const REMOVED_PATHS: string[] = [
   "dev/coverage-vm/",
   // Task 6: the VM agent's EDIABAS path (api32.dll, the runner, the /ediabas/* handlers, the
   // telegram check and the gate's state) and its tests.
-  "vm-agent/EdiabasAgent/Ediabas/",
-  "vm-agent/EdiabasAgent/EdiabasEndpoints.cs",
-  "vm-agent/EdiabasAgent.Core/TelegramCheck.cs",
-  "vm-agent/EdiabasAgent.Core/GateLog.cs",
-  "vm-agent/EdiabasAgent.Core/GateState.cs",
-  "vm-agent/EdiabasAgent.Core/EdiabasIni.cs",
-  "vm-agent/EdiabasAgent.Core/IfhTrace.cs",
-  "vm-agent/EdiabasAgent.Core/DllProbeSkip.cs",
-  "vm-agent/EdiabasAgent.Tests/TelegramCheckTests.cs",
-  "vm-agent/EdiabasAgent.Tests/GateLogTests.cs",
-  "vm-agent/EdiabasAgent.Tests/AgentConfigGateTests.cs",
-  "vm-agent/EdiabasAgent.Tests/IfhTraceTests.cs",
-  "vm-agent/EdiabasAgent.Tests/DllProbeSkipTests.cs",
-  "vm-agent/EdiabasAgent.Tests/Fixtures/",
+  "watch/agent/EdiabasAgent/Ediabas/",
+  "watch/agent/EdiabasAgent/EdiabasEndpoints.cs",
+  "watch/agent/EdiabasAgent.Core/TelegramCheck.cs",
+  "watch/agent/EdiabasAgent.Core/GateLog.cs",
+  "watch/agent/EdiabasAgent.Core/GateState.cs",
+  "watch/agent/EdiabasAgent.Core/EdiabasIni.cs",
+  "watch/agent/EdiabasAgent.Core/IfhTrace.cs",
+  "watch/agent/EdiabasAgent.Core/DllProbeSkip.cs",
+  "watch/agent/EdiabasAgent.Tests/TelegramCheckTests.cs",
+  "watch/agent/EdiabasAgent.Tests/GateLogTests.cs",
+  "watch/agent/EdiabasAgent.Tests/AgentConfigGateTests.cs",
+  "watch/agent/EdiabasAgent.Tests/IfhTraceTests.cs",
+  "watch/agent/EdiabasAgent.Tests/DllProbeSkipTests.cs",
+  "watch/agent/EdiabasAgent.Tests/Fixtures/",
   // Task 7: the gate's Windows DLL (XGate32.dll), its interface handler, its ini file and its export check.
   "gate/src/dll.zig",
   "gate/src/gate.zig",
@@ -87,39 +87,46 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   // Task 5.
   { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
   // Task 6.
-  ...["/ediabas/", "apiJob", "apiInit", "TelegramCheck", "JobPolicy"].map((word) => ({ word, why: "the VM agent's EDIABAS path (task 6)", under: ["vm-agent/", "vm-setup/"] })),
+  ...["/ediabas/", "apiJob", "apiInit", "TelegramCheck", "JobPolicy"].map((word) => ({ word, why: "the VM agent's EDIABAS path (task 6)", under: ["watch/agent/", "watch/vm-scripts/"] })),
   // The agent's AgentConfig.cs and its test name the removed key only to warn about it.
   {
     word: "reviewedJobs",
     why: "the VM agent's EDIABAS path (task 6)",
-    under: ["vm-agent/", "vm-setup/"],
-    // vm-agent/README.md lists the removed keys an old agent config may still hold (task 12).
-    allowedIn: ["vm-agent/EdiabasAgent.Core/AgentConfig.cs", "vm-agent/EdiabasAgent.Tests/AgentConfigTests.cs", "vm-agent/README.md"],
+    under: ["watch/agent/", "watch/vm-scripts/"],
+    // watch/agent/README.md lists the removed keys an old agent config may still hold (task 12).
+    allowedIn: ["watch/agent/EdiabasAgent.Core/AgentConfig.cs", "watch/agent/EdiabasAgent.Tests/AgentConfigTests.cs", "watch/agent/README.md"],
   },
-  // The reference and the engine name engine/Core now; the deploy server still serves the agent,
-  // and dev/README.md links its contract, vm-agent/deploy.md (task 12).
-  { word: "vm-agent", why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)", under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"], allowedIn: ["dev/serve.py", "dev/test_serve.py", "dev/README.md"] },
+  // The reference and the engine name engine/Core now; dev/README.md links the agent's deploy
+  // contract, watch/agent/deploy.md (task 12). The agent's folder was vm-agent/ and is watch/agent/
+  // (the deploy server, which serves the agent, moved out of dev/ to watch/deploy/): both names.
+  ...["vm-agent", "watch/agent"].map((word) => ({
+    word,
+    why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)",
+    under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"],
+    allowedIn: ["dev/README.md"],
+  })),
   // Task 7. The two shared case files keep their text (each names the implementations that run it);
-  // vm-agent/README.md tells the owner what the removed DLL leaves in the VM.
+  // watch/agent/README.md tells the owner what the removed DLL leaves in the VM.
   // "XGate" also finds XGate.ini and XGate.log; XGate32 needs its own entry (see the helper tests).
   ...["XGate32", "XGate"].map((word) => ({
     word,
     why: "the gate's Windows DLL (task 7)",
-    allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "vm-agent/README.md"],
+    allowedIn: ["policy/telegram-cases.json", "policy/telegrams-parse-cases.json", "watch/agent/README.md"],
   })),
   // Task 10: release.sh builds the native release only. The agent's zip, the .ps1 parse, the Update
-  // line and the agent's version are the watch side's own (vm-agent/build.sh, dev/serve.py, CI's
-  // "VM watch" job), so only release.sh (and, for the flag, the workflows) is scanned.
+  // line and the agent's version are the watch side's own (watch/agent/build.sh, watch/deploy/serve.py,
+  // CI's "VM watch" job), so only release.sh (and, for the flag, the workflows) is scanned. The
+  // agent's build was vm-agent/build.sh: both names.
   { word: "--skip-dotnet", why: "release.sh's old flag; --no-reference leaves out the reference (task 10)", under: ["release.sh", ".github/"] },
-  ...["Update line", "EdiabasAgent.zip", "vm-agent/build.sh", "Directory.Build.props", "pwsh"].map((word) => ({
+  ...["Update line", "EdiabasAgent.zip", "vm-agent/build.sh", "watch/agent/build.sh", "Directory.Build.props", "pwsh"].map((word) => ({
     word,
     why: "the watch side's release steps, out of release.sh (task 10)",
     under: ["release.sh"],
   })),
   // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
   ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
-  // Task 12: the bridge's documents and its skill describe one backend. vm-agent/, vm-setup/ and
-  // vm-watch/ are not under these entries: they are where the VM is still written about. The last
+  // Task 12: the bridge's documents and its skill describe one backend. The watch side (watch/agent/,
+  // watch/vm-scripts/, watch/server/) is not under these entries: they are where the VM is still written about. The last
   // section of docs/install.md and the README's status lines (the "## Status" paragraph, before its
   // first "###") say the VM backend was removed; anywhere else in those two files it fails.
   ...["update.ps1", "EdiabasAgent.zip", "telegramCheck", "requireGate"].map((word) => ({
@@ -287,7 +294,7 @@ describe("the tombstone's helpers, on synthetic input", () => {
   it("scopes the documents' words to docs/, the README and the bridge's skill, and keeps the watch side out", () => {
     const w = REMOVED_WORDS.find((r) => r.word === "VM backend");
     expect(w).toBeDefined();
-    const files = ["docs/safety.md", "README.md", "CHANGELOG.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md", "vm-agent/README.md", "vm-watch/README.md", "skills/bmw-standard-tools/SKILL.md", "docs/history/PLAN.md"];
+    const files = ["docs/safety.md", "README.md", "CHANGELOG.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md", "watch/agent/README.md", "watch/server/README.md", "skills/bmw-standard-tools/SKILL.md", "docs/history/PLAN.md"];
     expect(scannedFor(w!, files)).toEqual(["docs/safety.md", "README.md", "CHANGELOG.md", "skills/bimmer-bridge/SKILL.md", "docs/install.md"]);
   });
   it("allows VM backend only in install.md's last section and the README's status lines", () => {
@@ -317,8 +324,8 @@ describe("the tombstone's helpers, on synthetic input", () => {
     expect(() => saysOutsideAllowed(w, "docs/install.md", "# Install\n\nnothing here\n")).toThrow(/heading/);
   });
   it("allows a whole folder named in allowedIn, and only that folder", () => {
-    const w = { word: "x", why: "t", allowedIn: ["vm-agent/", "dev/serve.py"] };
-    expect(scannedFor(w, ["vm-agent/a.cs", "vm-agent-old/a.cs", "dev/serve.py", "dev/serve.pyc"])).toEqual(["vm-agent-old/a.cs", "dev/serve.pyc"]);
+    const w = { word: "x", why: "t", allowedIn: ["watch/agent/", "watch/deploy/serve.py"] };
+    expect(scannedFor(w, ["watch/agent/a.cs", "watch/agent-old/a.cs", "watch/deploy/serve.py", "watch/deploy/serve.pyc"])).toEqual(["watch/agent-old/a.cs", "watch/deploy/serve.pyc"]);
   });
 });
 

@@ -1,4 +1,4 @@
-// A cut copy of part of this file is vm-watch/src/server.ts (docs/development.md): a change to the shared part is made in both.
+// A cut copy of part of this file is watch/server/src/server.ts (docs/development.md): a change to the shared part is made in both.
 import { lowVoltageWarning } from "./batteryGuard.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, type Hash } from "node:crypto";

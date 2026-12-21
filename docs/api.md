@@ -3,7 +3,7 @@
 The contract between the engine, `ediabasd`, and the MCP server (`mac-mcp`) that starts it. Both
 sides are built against this file. Change it here first. The MCP tools built on it are
 [tools.md](tools.md). <a id="get-health-additions"></a>The watch agent in the Windows VM, which has no EDIABAS path, has its own
-HTTP contract: [vm-agent/api.md](../vm-agent/api.md) (the VM's `/health` fields, `remoteShells`
+HTTP contract: [watch/agent/api.md](../watch/agent/api.md) (the VM's `/health` fields, `remoteShells`
 among them, are there).
 
 The request and response lines, the methods and `health` are under

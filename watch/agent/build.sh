@@ -6,7 +6,7 @@
 # Refuses a git tree with uncommitted changes, or with untracked files under a release input,
 # unless --allow-dirty (commit.txt then says -dirty).
 #
-#   vm-agent/build.sh [--allow-dirty]
+#   watch/agent/build.sh [--allow-dirty]
 set -euo pipefail
 
 ALLOW_DIRTY=0
@@ -18,7 +18,7 @@ for arg in "$@"; do
 done
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$HERE/.." && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
 # From the repo root, so dotnet finds global.json (the SDK pin) wherever this is run from.
 cd "$REPO"
 RELEASE="$REPO/release"
@@ -47,11 +47,11 @@ done
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "$REPO is not a git checkout"
 COMMIT="$(git -C "$REPO" rev-parse --short HEAD)" || die "could not read the git commit"
 # Dirty: a tracked file anywhere has uncommitted changes, or an untracked file that .gitignore
-# does not cover sits under a release input (the build compiles every .cs under vm-agent/, so an
+# does not cover sits under a release input (the build compiles every .cs under watch/agent/, so an
 # untracked one would ship in an exe that the commit cannot rebuild). Untracked scratch elsewhere
 # does not count. RELEASE_INPUTS is what the agent is built from: the SDK pin, its own source,
 # and the scripts that install it.
-RELEASE_INPUTS=(global.json vm-agent vm-setup)
+RELEASE_INPUTS=(global.json watch/agent watch/vm-scripts)
 CHANGED="$(git -C "$REPO" status --porcelain --untracked-files=no)" || die "git status failed"
 UNTRACKED="$(git -C "$REPO" status --porcelain --untracked-files=normal -- "${RELEASE_INPUTS[@]}" | sed -n 's/^?? //p')" \
   || die "git status failed"

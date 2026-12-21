@@ -24,14 +24,14 @@ changes, which read them and ran nothing, found none that changes what is sent o
 
 The agent in the VM needs no update for this release: the `ediabas_*` tools no longer reach it.
 Only `bimmer-vm-watch` talks to it, and the agent of 0.14.0 or 0.15.0 goes on serving that
-([vm-agent/README.md](vm-agent/README.md#updating) for its own Update, when you want it).
+([vm-agent/README.md](watch/agent/README.md#updating) for its own Update, when you want it).
 
 - **One backend.** The `ediabas_*` tools reach the car only through the engine and the cable on
   this machine. `"backend": "vm"`, `EDIABAS_BACKEND=vm` and an `EDIABAS_AGENT_URL` without
   `"backend": "native"` answer `config_error` until they are removed; nothing is sent.
 - **The watch side is apart.** The five `vm_*` tools come from `bimmer-vm-watch` only. The agent in
   the VM (its own version 0.16.0) has no EDIABAS path: it never loads `api32.dll` and runs no job
-  ([vm-agent/README.md](vm-agent/README.md)). Its suites run in CI's "VM watch" job, not in a
+  ([vm-agent/README.md](watch/agent/README.md)). Its suites run in CI's "VM watch" job, not in a
   release.
 - **Installing.** A layout an installer can use (`bimmer-bridge-mcp`, `ediabasd`, `kline`), a
   Homebrew formula and Linux tarballs; an installed bridge reads its settings from `bridge.json`
@@ -130,7 +130,7 @@ then untick it in UTM so that the Mac has it.
   ([tools.md](docs/tools.md#errors)).
 - **The watch server.** `vm-watch/` is a second MCP server with only the five `vm_*` tools, for
   looking into the VM while the bridge runs on native. It is built and registered on its own
-  ([vm-watch/README.md](vm-watch/README.md#install)); `dev/update-mac.sh` does not build
+  ([vm-watch/README.md](watch/server/README.md#install)); `dev/update-mac.sh` does not build
   it.
 - **Licence:** GPL-3.0-only (it was MIT).
 - **At the car.** The Zig engine first read the car on 2026-12-11 (trip E): two `IDENT`s that
@@ -174,7 +174,7 @@ the file's tables. The way back to the .NET engine is in
 
 Safety for the CAS reads, a pre-flight telegram check, and better reading of stored sessions.
 **Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
-Desktop and reopen; the Update line in the VM (release v0.15.0's `docs/install.md`, "Updating"; today's watch agent: [vm-agent/README.md](vm-agent/README.md#updating)).
+Desktop and reopen; the Update line in the VM (release v0.15.0's `docs/install.md`, "Updating"; today's watch agent: [vm-agent/README.md](watch/agent/README.md#updating)).
 The agent's code is unchanged, but it embeds the job policy, which is now version 7: without
 the Update line `vm_health` warns that the policy versions differ and every `ediabas_*` call is
 refused (`policy_mismatch`). The telegram rule and the gate are unchanged. After the update, warm
@@ -216,7 +216,7 @@ the pre-flight cache at the desk ([at-the-car.md](docs/at-the-car/README.md#befo
 
 Whole-car sweep, fault history and expected-module check, plus the wake and fault-state reads
 below. **Update the Mac server and the agent:** `dev/update-mac.sh` on the Mac, then quit Claude
-Desktop and reopen; the Update line in the VM (release v0.15.0's `docs/install.md`, "Updating"; today's watch agent: [vm-agent/README.md](vm-agent/README.md#updating)).
+Desktop and reopen; the Update line in the VM (release v0.15.0's `docs/install.md`, "Updating"; today's watch agent: [vm-agent/README.md](watch/agent/README.md#updating)).
 The agent's code is unchanged, but its version is 0.13.0, so without the Update line `vm_health`
 warns that the versions differ. The policy and the telegram rule are unchanged.
 

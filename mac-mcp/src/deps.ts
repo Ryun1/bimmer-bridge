@@ -1,4 +1,4 @@
-// A cut copy of part of this file is vm-watch/src/index.ts (docs/development.md): a change to the shared part is made in both.
+// A cut copy of part of this file is watch/server/src/index.ts (docs/development.md): a change to the shared part is made in both.
 import { spawn } from "node:child_process";
 import { awakeCommandFor, KeepAwake, watchAwakeChild } from "./keepAwake.js";
 import type { AppDeps } from "./server.js";

@@ -1,13 +1,13 @@
-# vm-agent: the watch agent in the VM
+# watch/agent: the watch agent in the VM
 
 `EdiabasAgent.exe`, the HTTP agent that runs in the Windows VM so that Claude can watch BMW
 Standard Tools while the owner drives them by hand: it lists the desktop's windows, captures a
 screenshot and reads the trace and log files of EDIABAS and NCS Expert. It has no EDIABAS path:
 it never loads `api32.dll`, never runs a job and never uses the cable. Reading the car is the Mac's
-engine's work ([ediabasd/README.md](../ediabasd/README.md)). C# on .NET 10, published as a
+engine's work ([ediabasd/README.md](../../ediabasd/README.md)). C# on .NET 10, published as a
 self-contained win-x86 single file. Its HTTP contract is [api.md](api.md), and how its files reach the VM is
-[deploy.md](deploy.md); how it fits with the rest is [docs/architecture.md](../docs/architecture.md).
-The MCP server that asks it is `bimmer-vm-watch` ([vm-watch/README.md](../vm-watch/README.md)).
+[deploy.md](deploy.md); how it fits with the rest is [docs/architecture.md](../../docs/architecture.md).
+The MCP server that asks it is `bimmer-vm-watch` ([watch/server/README.md](../server/README.md)).
 
 It answers six paths, all `GET`:
 
@@ -26,22 +26,22 @@ It answers six paths, all `GET`:
 | `EdiabasAgent/` | the Windows host: Kestrel, request pipeline, window capture, log access, the watchdog, `--selftest` |
 | `EdiabasAgent.Tests/` | xUnit tests of `EdiabasAgent.Core` |
 | `Directory.Build.props` | the version (`<Version>`) |
-| `build.sh` | writes `release/EdiabasAgent.zip` (exe, `version.txt`, `commit.txt`) and its `.sha256`; stops on uncommitted changes, or on untracked files under a release input (`global.json`, `vm-agent/`, `vm-setup/`), unless `--allow-dirty` |
+| `build.sh` | writes `release/EdiabasAgent.zip` (exe, `version.txt`, `commit.txt`) and its `.sha256`; stops on uncommitted changes, or on untracked files under a release input (`global.json`, `watch/agent/`, `watch/vm-scripts/`), unless `--allow-dirty` |
 
 `EdiabasAgent.Core` here is the watch agent's half of the library the agent had until 0.15.0.
 The other half, the EDIABAS service, job policy and description screen, is the .NET reference
-engine's and lives in `engine/Core` under the same name ([engine/README.md](../engine/README.md));
+engine's and lives in `engine/Core` under the same name ([engine/README.md](../../engine/README.md));
 nothing references both.
 
 ```sh
-(cd vm-agent && dotnet test EdiabasAgent.Tests)   # tests, on the Mac
-vm-agent/build.sh                                 # the release zip
+(cd watch/agent && dotnet test EdiabasAgent.Tests)   # tests, on the Mac
+watch/agent/build.sh                                  # the release zip
 ```
 
 Both find the .NET 10 SDK in the Homebrew folder if `dotnet` is not on `PATH`. To deploy, build
-the zip, then run `python3 dev/serve.py` on the Mac: it serves the zip and prints the pinned
+the zip, then run `python3 watch/deploy/serve.py` on the Mac: it serves the zip and prints the pinned
 Install and Update lines to paste into PowerShell in the VM. The scripts they run are in
-`vm-setup/` ([The scripts in the VM](#the-scripts-in-the-vm)).
+`watch/vm-scripts/` ([The scripts in the VM](#the-scripts-in-the-vm)).
 
 ## Command line
 
@@ -89,7 +89,7 @@ their tests, not output anyone has seen; report anything that differs.
 
 For the owner of a VM that ran an agent of 0.15.0 or before.
 
-**What an Update changes.** The Update line from `python3 dev/serve.py` replaces the agent's
+**What an Update changes.** The Update line from `python3 watch/deploy/serve.py` replaces the agent's
 exe and restarts it. `config.json` is kept as it is, so the EDIABAS keys above stay in it and
 each becomes one warning in `agent.log` and in the self-test's config line; delete them when
 convenient, nothing depends on them.
@@ -122,7 +122,7 @@ older exe.
 
 INPA, Tool32 and NCS Expert always used `STD:OBD` and never loaded the gate, so none of this
 affects hand work in the VM. To remove the gate, follow
-[the old gate page, "Install"](../docs/history/gate-xgate32-readme.md#install-in-the-vm-the-owners-call)
+[the old gate page, "Install"](../../docs/history/gate-xgate32-readme.md#install-in-the-vm-the-owners-call)
 (Uninstall). Removing the
 gate's files is the owner's choice. The trace setting is worth keeping: those traces are what
 `vm_logs_read` shows.
@@ -135,17 +135,17 @@ in a VM. What follows is what the code and the scripts are written to print, rea
 their tests, not output anyone has seen; report anything that differs.
 
 The agent is only needed for watching mode, with `bimmer-vm-watch` registered on the Mac
-([vm-watch/README.md](../vm-watch/README.md)). It needs a checkout of this repository on the Mac
+([watch/server/README.md](../server/README.md)). It needs a checkout of this repository on the Mac
 (the deploy server and the zip are not in a release), the .NET 10 SDK to build the zip, and a
 Windows VM in UTM on the shared network.
 
-1. On the Mac, build the zip: `vm-agent/build.sh`. It prints the zip's SHA-256.
+1. On the Mac, build the zip: `watch/agent/build.sh`. It prints the zip's SHA-256.
 2. Start the VM in UTM and log in to Windows. The agent runs in the logged-in session, so
    someone must be logged in for it to work at all.
 3. On the Mac, start the deploy server so that it will accept the agent's token:
 
    ```sh
-   python3 dev/serve.py --accept-token
+   python3 watch/deploy/serve.py --accept-token
    ```
 
    It binds to the Mac's UTM bridge address on port 8000, serves only the VM's address (the
@@ -156,7 +156,7 @@ Windows VM in UTM on the shared network.
    running yet. If it says `error: no DHCP lease for the VM's MAC`, start the VM, or pass
    `--client` with the address `ipconfig` shows in the VM. If it says
    `(release/EdiabasAgent.zip not built; install/update lines not shown)`, run step 1 first.
-   Start `serve.py` after the build and after any change to `vm-setup/`: the hashes it prints
+   Start `serve.py` after the build and after any change to `watch/vm-scripts/`: the hashes it prints
    are those of the files at start-up.
 4. In the VM, open **Windows PowerShell** (not PowerShell 7) with **Run as administrator**, and
    paste the **Install** line (copy it from the terminal, do not type it).
@@ -189,8 +189,8 @@ It sends no network traffic and does not use the cable.
 
 **Not yet seen in a VM** (as under Install). What the Update line is written to print, below, has not been seen.
 
-1. On the Mac: `vm-agent/build.sh`. It prints the new SHA-256.
-2. Start the VM and log in if it is not running, then on the Mac: `python3 dev/serve.py` (no
+1. On the Mac: `watch/agent/build.sh`. It prints the new SHA-256.
+2. Start the VM and log in if it is not running, then on the Mac: `python3 watch/deploy/serve.py` (no
    `--accept-token` needed; the token does not change on an update).
 3. In the VM, in **Windows PowerShell run as administrator**, paste the **Update** line. It
    verifies the hash, replaces the exe (keeping the old one as `EdiabasAgent.exe.bak`), adds the
@@ -206,7 +206,7 @@ It sends no network traffic and does not use the cable.
 
 ## Uninstalling
 
-Start `python3 dev/serve.py` on the Mac first, then in the VM, in **Windows PowerShell run as
+Start `python3 watch/deploy/serve.py` on the Mac first, then in the VM, in **Windows PowerShell run as
 administrator**, paste the **Uninstall** line `serve.py` printed. It stops and removes the
 scheduled task, the firewall rule and the program files in `C:\ProgramData\EdiabasBridge`, and
 keeps `config.json`, `token.txt` and `logs\` for a later reinstall. To remove those too, put
@@ -214,13 +214,13 @@ keeps `config.json`, `token.txt` and `logs\` for a later reinstall. To remove th
 as the installer set it, and prints how to restore it (for example
 `powercfg /change standby-timeout-ac 30`).
 
-On the Mac, remove the watch server ([vm-watch/README.md](../vm-watch/README.md#install)) and,
+On the Mac, remove the watch server ([watch/server/README.md](../server/README.md#install)) and,
 unless you mean to reinstall with the kept `token.txt`, the token:
 `security delete-generic-password -s ediabas-bridge -a agent`.
 
 ## The scripts in the VM
 
-PowerShell scripts in `vm-setup/`, run in the VM by pasting one line that `dev/serve.py` prints
+PowerShell scripts in `watch/vm-scripts/`, run in the VM by pasting one line that `watch/deploy/serve.py` prints
 on the Mac. Each line downloads its script, checks its SHA-256 against the value printed on the
 Mac, and only then runs it ([deploy.md](deploy.md#the-pasted-lines)). Install, Update and
 Uninstall must run in an elevated **Windows PowerShell** (5.1) window, not PowerShell 7.
@@ -290,7 +290,7 @@ The `vm_*` tools' errors carry a code (in **bold**) and a message that already s
 | **vm_not_running** | The VM is off, UTM's shared network is not up, or the watch server is looking for a different VM (not named `Windows` and no `vmName`, or a `vmMac` that is not this VM's), or the VM has no DHCP lease yet | Start the VM and log in. If it runs, set `vmName` (or `vmMac`) in `config.local.json` and restart Claude |
 | **agent_not_answering** | Nobody is logged in to Windows, the agent is not installed or has stopped, or its `config.json` is invalid (it then logs why and re-reads the file every 30 s) | Log in and wait about 30 s; read `agent.log`; re-run the Install line |
 | **local_network_blocked**, or macOS asks whether node may find devices on the local network | macOS Local Network permission for `node` | System Settings > Privacy & Security > Local Network: allow `node`, then ask again |
-| **wrong_service**, **unauthorized** or **no_token** | The Keychain token does not match the VM's `token.txt`, or there is none. The proof is checked before the token is sent, so a mismatch sends nothing | On the Mac `python3 dev/serve.py --accept-token`, then paste the Install line again |
+| **wrong_service**, **unauthorized** or **no_token** | The Keychain token does not match the VM's `token.txt`, or there is none. The proof is checked before the token is sent, so a mismatch sends nothing | On the Mac `python3 watch/deploy/serve.py --accept-token`, then paste the Install line again |
 | **forbidden** | The agent or its firewall refused the Mac's address (only the VM's default gateway is served) | Re-run the Install or Update line; both make the firewall rule again |
 | **agent_outdated** | The agent in the VM is an older build that lacks that path | [Updating](#updating) |
 | **desktop_unavailable** | Windows is locked, showing a secure desktop (a UAC prompt), or nobody is logged in | Log in to or unlock Windows |
@@ -298,6 +298,6 @@ The `vm_*` tools' errors carry a code (in **bold**) and a message that already s
 | Script says it must run in "Windows PowerShell" (5.1), or in an elevated PowerShell | Pasted into PowerShell 7, or not as administrator | Open Windows PowerShell as administrator and paste again. Nothing was changed |
 | Script says `SHA-256 mismatch`, or `... is not the file serve.py checked; it was NOT run` | The zip or a script changed after `serve.py` started, or something else answered on the Mac's address | Restart `serve.py` and paste the line it prints now. If it happens again, stop: something else is answering on port 8000 |
 | `iwr` cannot connect, or `download failed: the Mac did not serve <script>` | `serve.py` is not running, or the address is wrong | Start `serve.py` and copy its line exactly |
-| `iwr` gets `403 Forbidden` (`only the VM's address is served`) | `serve.py` took a different address for the VM (an old lease) | `python3 dev/serve.py --client <VM address>` |
+| `iwr` gets `403 Forbidden` (`only the VM's address is served`) | `serve.py` took a different address for the VM (an old lease) | `python3 watch/deploy/serve.py --client <VM address>` |
 | Install prints `Could not send the token to the Mac (HTTP 403)` | `serve.py` was started without `--accept-token` | Restart it with `--accept-token` and paste the Install line again |
 | Install prints `The agent did not answer within 20 s` | The agent could not start or bind | Read `agent.log`, run `--selftest` |

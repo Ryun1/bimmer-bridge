@@ -155,7 +155,7 @@ describe("dev/check-release-tag.sh: the tag a release is made from is v + VERSIO
 });
 
 describe("dev/make-source-archive.sh, on a scratch repository", () => {
-  const KEEP_OUT = "/vm-watch export-ignore\n*.cs export-ignore\n";
+  const KEEP_OUT = "/watch export-ignore\n*.cs export-ignore\n";
   let repo: TempRepo;
   beforeEach(() => {
     repo = makeTempRepo("source-archive-");
@@ -166,7 +166,7 @@ describe("dev/make-source-archive.sh, on a scratch repository", () => {
     repo.put("README.md", "readme\n");
     repo.put("kline/src/root.zig", "// zig\n");
     repo.put(".gitattributes", KEEP_OUT);
-    repo.put("vm-watch/index.ts", "// the watch side\n");
+    repo.put("watch/server/index.ts", "// the watch side\n");
     repo.put("engine/Core/A.cs", "// .NET\n");
   });
   afterEach(() => {
@@ -194,7 +194,7 @@ describe("dev/make-source-archive.sh, on a scratch repository", () => {
     expect(files).toContain("bimmer-bridge-1.2.3/README.md");
     expect(files).toContain("bimmer-bridge-1.2.3/kline/src/root.zig");
     expect(files.filter((f) => !f.startsWith("bimmer-bridge-1.2.3/"))).toEqual([]);
-    expect(files.filter((f) => /vm-watch|\.cs$/.test(f))).toEqual([]);
+    expect(files.filter((f) => /\/watch\/|\.cs$/.test(f))).toEqual([]);
   });
 
   it("holds HEAD, not the work tree", () => {
@@ -214,10 +214,12 @@ describe("dev/make-source-archive.sh, on a scratch repository", () => {
   });
 
   it.each([
-    ["a .cs file the attributes do not leave out", "tools/X.cs", "/vm-watch export-ignore\n"],
+    ["a .cs file the attributes do not leave out", "tools/X.cs", "/watch export-ignore\n"],
     ["a .ps1 script", "setup/install.ps1", KEEP_OUT],
     ["a BMW file", "ecu/D_MOTOR.PRG", KEEP_OUT],
     ["a path under vm-", "vm-setup/a.txt", KEEP_OUT],
+    // The watch side's four folders, when the attributes do not leave them out.
+    ...["server", "agent", "vm-scripts", "deploy"].map((d): [string, string, string] => [`a path under watch/${d}/`, `watch/${d}/a.txt`, "*.cs export-ignore\n"]),
     ["the submodule's folder with a file in it", "third_party/ediabaslib/a.txt", KEEP_OUT],
   ])("refuses an archive holding %s, naming it, and leaves no file", (_what, path, attributes) => {
     repo.put(".gitattributes", attributes);
@@ -228,6 +230,17 @@ describe("dev/make-source-archive.sh, on a scratch repository", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(path);
     expect(existsSync(join(out, "bimmer-bridge-1.2.3.tar.gz"))).toBe(false);
+  });
+
+  it("does not take the MCP server's own watch.js or approvalWatch.js for the watch side", () => {
+    repo.put("mac-mcp/dist/watch.js", "x\n");
+    repo.put("mac-mcp/dist/approvalWatch.js", "x\n");
+    commit();
+    const r = archive("--out", join(tmp, "out"));
+    expect(r.status, r.out).toBe(0);
+    const files = listing(join(tmp, "out", "bimmer-bridge-1.2.3.tar.gz"));
+    expect(files).toContain("bimmer-bridge-1.2.3/mac-mcp/dist/watch.js");
+    expect(files).toContain("bimmer-bridge-1.2.3/mac-mcp/dist/approvalWatch.js");
   });
 
   it("is a usage error without --out, or with a name that is a path", () => {

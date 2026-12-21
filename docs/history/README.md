@@ -29,3 +29,8 @@ The records use these names for folders and files that have since moved:
 | `docs/at-the-car.md` | [`docs/at-the-car/README.md`](../at-the-car/README.md) |
 | `docs/obd-at-car-checklist.md` | [`docs/at-the-car/obd-checklist.md`](../at-the-car/obd-checklist.md) |
 | `docs/history/changes.md` | [`CHANGELOG.md`](../../CHANGELOG.md) |
+| `vm-watch/` | [`watch/server/`](../../watch/server/) |
+| `vm-agent/` | [`watch/agent/`](../../watch/agent/) |
+| `vm-agent/BimmerBridge.sln` | [`watch/agent/EdiabasAgent.sln`](../../watch/agent/EdiabasAgent.sln) |
+| `vm-setup/` | [`watch/vm-scripts/`](../../watch/vm-scripts/) |
+| `dev/serve.py`, `dev/test_serve.py` | [`watch/deploy/serve.py`](../../watch/deploy/serve.py), [`watch/deploy/test_serve.py`](../../watch/deploy/test_serve.py) |

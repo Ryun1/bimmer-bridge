@@ -402,7 +402,7 @@ describe("config.local.json", () => {
   });
 
   it("unknown keys and bad values are warnings; the valid keys still apply", () => {
-    // vmName, vmMac and agentPort are the watch server's (vm-watch/): passed over, whatever their values.
+    // vmName, vmMac and agentPort are the watch server's (watch/server/): passed over, whatever their values.
     write({ vmname: "x", vmName: "Win11", vmMac: "", agentPort: "8000", preflight: "off", ediabasdPath: "/opt/ediabasd" });
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(config.ediabasdPath).toBe("/opt/ediabasd");

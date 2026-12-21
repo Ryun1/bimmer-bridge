@@ -218,8 +218,8 @@ If you also drive BMW Standard Tools (INPA, Tool32, NCS Expert) by hand in a Win
 a second, small MCP server, `bimmer-vm-watch`, lets Claude look at it: a screenshot, the open
 windows, the VM's log and trace files (the `vm_*` tools). It has no job, no policy and no cable,
 it talks only to a small agent installed in the VM, and it is not part of a release: it is built
-from a checkout. Setup: [vm-watch/README.md](../vm-watch/README.md) (the server) and
-[vm-agent/README.md](../vm-agent/README.md) (the agent in the VM). The cable cannot be in the VM
+from a checkout. Setup: [watch/server/README.md](../watch/server/README.md) (the server) and
+[watch/agent/README.md](../watch/agent/README.md) (the agent in the VM). The cable cannot be in the VM
 and on the Mac at once: give it to the VM only while a BMW tool there uses it, and before you take
 it back, first make sure nothing in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar): if something is, or you are not sure, leave the cable and the VM alone until it has finished, since interrupting a flash can leave a module unusable.
 
@@ -302,7 +302,7 @@ still loads. Restart Claude after editing. `config.local.example.json` (in an in
 | `trend` | `{ "codes": [ { "ecu", "code" (hex), "info"?: true, "label" (1 to 20 characters) } ] }`, at most 8: one `ediabas_trend` column per code |
 | `capturesDir` | where `ediabas_session_report` and `ediabas_trend` save (absolute or `~/…`); default `<data dir>/captures` |
 | `backend` | only `"native"` is accepted. `"vm"` is refused ([below](#if-you-used-the-vm-backend)) |
-| `vmName`, `vmMac`, `agentPort` | read only by `bimmer-vm-watch` and `dev/serve.py`; this server passes over them |
+| `vmName`, `vmMac`, `agentPort` | read only by `bimmer-vm-watch` and `watch/deploy/serve.py`; this server passes over them |
 
 Not a key: `ediabas_trend`'s hand-kept rows go in `<data dir>/trend-seed.json`, a JSON list of
 `{ "date": "YYYY-MM-DD", "dashMi"?, "soc"?, "restingV"?, "ibsV"?, "note"?, "source": "…" }`, and
@@ -463,4 +463,4 @@ The bridge now needs, on this machine, what the VM had: the engine's config with
 
 <a id="upgrading-to-060"></a><a id="upgrading-to-050"></a>The notes on updating an agent of
 0.4.x or 0.5.x, and the VM agent's own setup as it was, are in release v0.15.0's `docs/install.md`.
-The watch agent's setup now is [vm-agent/README.md](../vm-agent/README.md).
+The watch agent's setup now is [watch/agent/README.md](../watch/agent/README.md).

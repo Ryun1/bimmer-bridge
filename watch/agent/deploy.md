@@ -1,15 +1,15 @@
 # Deploy and discovery — contract
 
-How files move between the Mac and the VM. `dev/serve.py`, the `vm-setup/*.ps1` scripts and
-`vm-agent/build.sh` are all built against this file. What each script does in the VM, what it
+How files move between the Mac and the VM. `watch/deploy/serve.py`, the `watch/vm-scripts/*.ps1` scripts and
+`watch/agent/build.sh` are all built against this file. What each script does in the VM, what it
 leaves there, and the steps to run them: [README.md](README.md#the-scripts-in-the-vm).
 
-## The Mac-side server: `dev/serve.py`
+## The Mac-side server: `watch/deploy/serve.py`
 - Listens on the Mac's UTM bridge address, port **8000**. Never `0.0.0.0`.
 - Serves **only the VM's address**; every request from any other address (another VM on the
   same UTM network included) is 403. The address is the one given with `--client <IPv4>`, or
   else the newest DHCP lease for the VM's MAC, the address the watch server uses (see
-  [The watch server](../docs/architecture.md#the-watch-server)) except when that newest lease is
+  [The watch server](../../docs/architecture.md#the-watch-server)) except when that newest lease is
   off UTM's network: the watch server then takes the newest lease on it, while `serve.py` does not
   start. No lease and no `--client`: it does not start. It must be a host address on the bind
   address's /24. It never trusts whoever
@@ -21,7 +21,7 @@ leaves there, and the steps to run them: [README.md](README.md#the-scripts-in-th
 
 | Request | Behaviour |
 |---|---|
-| `GET /discover.ps1`, `/install.ps1`, `/update.ps1`, `/uninstall.ps1` | the file of that name from `vm-setup/`, as `text/plain; charset=utf-8` |
+| `GET /discover.ps1`, `/install.ps1`, `/update.ps1`, `/uninstall.ps1` | the file of that name from `watch/vm-scripts/`, as `text/plain; charset=utf-8` |
 | `GET /EdiabasAgent.zip` | `release/EdiabasAgent.zip`; 404 if not built |
 | `PUT /upload/<name>` | saved as `discovery/<UTC yyyyMMdd-HHmmss>-<name>`. `<name>` must match `^[A-Za-z0-9._-]{1,80}$`. Body limit 20 MB. Replies 201 `{"saved": "<file name>", "bytes": <n>}` |
 | `PUT /token` | only when started with `--accept-token`, otherwise 403. Body is the agent token, which must match `^[A-Za-z0-9_-]{43}$` (surrounding whitespace is ignored). Stored in the macOS Keychain (service `ediabas-bridge`, account `agent`), never written to disk or printed, then read back with `security find-generic-password -w` and compared; a mismatch is 500. Replies 204. Exactly one well-formed token per run, whether or not storing it worked: any later `PUT /token` is 403 until `serve.py` is restarted |
@@ -64,7 +64,7 @@ variables set earlier on the same pasted line.
 | `$KeepData` | uninstall | ignored: keeping the data is now the default. The script says so if it is set |
 
 ## The release artefact
-`vm-agent/build.sh` writes:
+`watch/agent/build.sh` writes:
 - `release/EdiabasAgent.zip` — `EdiabasAgent.exe`, `version.txt` and `commit.txt` at the zip
   root. `commit.txt` holds the short git commit hash, ending in `-dirty` when built with
   `--allow-dirty` from a tree with uncommitted changes or with untracked files under a release
@@ -77,6 +77,6 @@ variables set earlier on the same pasted line.
 lands in the Mac's Keychain and nobody copies it by hand; `serve.py` then puts
 `$SendToken=$true` on the Install line. The token is never printed. If sending fails (without
 the flag the server answers 403), the script says: "Could not send the token to the Mac (HTTP
-<status>). On the Mac, start: python3 dev/serve.py --accept-token, then paste the Install line
+<status>). On the Mac, start: python3 watch/deploy/serve.py --accept-token, then paste the Install line
 it prints again." To re-send a token, do exactly that.
 

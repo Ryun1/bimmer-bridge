@@ -209,7 +209,7 @@ on the path to the car.
 ## `bimmer-vm-watch`'s errors (the `vm_*` tools)
 
 These appear only when the optional second server `bimmer-vm-watch` is registered: the five
-`vm_*` tools are its, and it only watches the Windows VM. Its errors (`vm-watch/src/errors.ts` in
+`vm_*` tools are its, and it only watches the Windows VM. Its errors (`watch/server/src/errors.ts` in
 the repo) (`vm_not_running`, `local_network_blocked`, `no_token`, `unauthorized`,
 `wrong_service`, `agent_outdated`, `window_minimized`, …) never concern the car or the bridge's
 latch: relay the fix the message gives, and carry on with the car tools if the user wants.
@@ -219,10 +219,10 @@ latch: relay the fix the message gives, and carry on with the car tools if the u
   node can bring the prompt back.
 - **`[no_token]`, `[unauthorized]`, or `[wrong_service]` saying the agent "could not prove it
   holds this Mac's token".** Relay the fix from the message: on the Mac, in the repo,
-  `python3 dev/serve.py --accept-token`, then paste the **Install** line it prints in the VM
+  `python3 watch/deploy/serve.py --accept-token`, then paste the **Install** line it prints in the VM
   (it keeps the VM's token and sends it to the Keychain; the installer never shows the token).
   Never ask the user to paste the token into the chat or write it into a file.
 - **`[agent_outdated]`**: the watch agent in the VM is older than the watch server. The user runs
-  the **Update** line `python3 dev/serve.py` prints, in the VM in **Windows PowerShell** run as
+  the **Update** line `python3 watch/deploy/serve.py` prints, in the VM in **Windows PowerShell** run as
   administrator (not PowerShell 7), one line at a time, then stops `serve.py` (Ctrl-C). Do not get
   the result another way.

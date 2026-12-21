@@ -10,7 +10,7 @@ over a K+DCAN cable plugged into it, through the cable layer `libkline` (`kline/
 gate judges every telegram before it is sent. Skills in `skills/` teach Claude how to run a
 diagnostic session.
 
-A second, optional MCP server, `bimmer-vm-watch` (`vm-watch/`), offers five `vm_*` tools that
+A second, optional MCP server, `bimmer-vm-watch` (`watch/server/`), offers five `vm_*` tools that
 only watch a Windows VM kept beside the bridge: screenshots of INPA while you press the keys, and
 the VM's trace files. It reads no car.
 
@@ -32,8 +32,8 @@ flowchart LR
   MCP -- "JSON lines, stdio" --> Engine["ediabasd<br/>ediabasd/"]
   Engine --> Kline["libkline<br/>kline/: cable layer + frame gate"]
   Kline -- "K+DCAN cable" --> Car["BMW"]
-  Claude -. "optional, MCP" .-> Watch["bimmer-vm-watch<br/>vm-watch/"]
-  Watch -. "HTTP, six read-only paths" .-> Agent["watch agent<br/>vm-agent/, in the Windows VM"]
+  Claude -. "optional, MCP" .-> Watch["bimmer-vm-watch<br/>watch/server/"]
+  Watch -. "HTTP, six read-only paths" .-> Agent["watch agent<br/>watch/agent/, in the Windows VM"]
 ```
 
 How the pieces fit, with the request path and trust boundaries drawn out:
@@ -123,7 +123,7 @@ Every release's notes, newest first, are in [CHANGELOG.md](CHANGELOG.md).
 | [docs/at-the-car/](docs/at-the-car/README.md) | checklist for a session at the car |
 | [docs/obd.md](docs/obd.md) | the optional Bluetooth OBD reader: generic engine data and drive logs (`obd_*` tools, `bimmer-bridge-obdlog`); its first run at the car is [docs/at-the-car/obd-checklist.md](docs/at-the-car/obd-checklist.md) |
 | [docs/development.md](docs/development.md) | building and testing without the car, CI, releasing |
-| [vm-watch/README.md](vm-watch/README.md), [vm-agent/README.md](vm-agent/README.md) | the optional watch server and the agent in the VM: the five `vm_*` tools, installing and updating them; the agent's contract is [vm-agent/api.md](vm-agent/api.md), its deploy contract [vm-agent/deploy.md](vm-agent/deploy.md) |
+| [watch/server/README.md](watch/server/README.md), [watch/agent/README.md](watch/agent/README.md) | the optional watch server and the agent in the VM: the five `vm_*` tools, installing and updating them; the agent's contract is [watch/agent/api.md](watch/agent/api.md), its deploy contract [watch/agent/deploy.md](watch/agent/deploy.md) |
 | [skills/README.md](skills/README.md) | the skills, their evals and how to install them |
 | [CHANGELOG.md](CHANGELOG.md) | every release's notes, newest first |
 | [docs/history/](docs/history/README.md) | the build plans, specs, results, spikes, research and older records, kept as written |

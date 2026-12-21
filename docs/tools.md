@@ -14,7 +14,7 @@ There are 19 tools without `obdReader` in the settings file: `bridge_health`, `b
 `obd_*` tools of the Bluetooth OBD reader are added ([below](#obd-bluetooth-reader)); without it
 they are not registered at all. The `vm_*` tools (a screenshot of the Windows VM, its windows and its log
 files) are not this server's: they come from the separate watch server `bimmer-vm-watch`
-([vm-watch/README.md](../vm-watch/README.md)), which has no job, no policy and no cable.
+([watch/server/README.md](../watch/server/README.md)), which has no job, no policy and no cable.
 
 **The engine.** Every `ediabas_*` tool that reads an SGBD file or the car goes to `ediabasd serve`
 ([api.md](api.md#ediabasd-stdio-native-engine)), a child process the server starts on this

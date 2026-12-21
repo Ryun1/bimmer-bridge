@@ -93,7 +93,7 @@ describe("the package cannot reach EDIABAS or the car", () => {
     // Every alternative of each pattern, built at run time so this file does not hold them.
     expect(word("GET ", "/edia", "bas/jobs")).toMatch(EDIABAS_PATH);
     expect(word("GET ", "/EDIA", "BAS/describe")).toMatch(EDIABAS_PATH);
-    expect(word("../../", "mac-", "mcp/src/server.js")).toMatch(BRIDGE_NAMES);
+    expect(word("../../../", "mac-", "mcp/src/server.js")).toMatch(BRIDGE_NAMES);
     expect(word("policy/", "pol", "icy.json")).toMatch(BRIDGE_NAMES);
     expect(word("policy/", "tele", "grams.json")).toMatch(BRIDGE_NAMES);
     expect(word("edia", "basd/zig-out/bin/", "edia", "basd")).toMatch(BRIDGE_NAMES);

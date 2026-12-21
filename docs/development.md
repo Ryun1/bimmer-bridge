@@ -3,7 +3,7 @@
 How to build, test and release the bridge with no car. Installing and updating a build:
 [install.md](install.md). The watch side (the watch server, the agent in the VM, its scripts and
 its deploy server) is built and tested apart and is not part of a release: its suites are listed
-below, its setup is [vm-agent/README.md](../vm-agent/README.md).
+below, its setup is [watch/agent/README.md](../watch/agent/README.md).
 
 ## Prerequisites
 
@@ -14,14 +14,14 @@ below, its setup is [vm-agent/README.md](../vm-agent/README.md).
   fetches the pinned build (`dev/zig-pin.json`), checks its SHA-256 and prints the folder that
   holds `zig`.
 - **.NET 10 SDK** (`brew install dotnet@10`), for the reference engine, the parity harness and the
-  watch agent only. It is keg-only; `release.sh` and `vm-agent/build.sh` use it from the Homebrew
+  watch agent only. It is keg-only; `release.sh` and `watch/agent/build.sh` use it from the Homebrew
   folder by themselves, ahead of any other `dotnet` on `PATH`. `global.json` pins the SDK to
   10.0.x (any 10.0 feature band), so a newer major is refused, not silently used. For `dotnet` by
   hand, see below.
-- **Python 3** (the macOS one is enough), for `dev/serve.py` and its tests (the watch side).
+- **Python 3** (the macOS one is enough), for `watch/deploy/serve.py` and its tests (the watch side).
 - The MCP server's dependencies, once: `(cd mac-mcp && npm ci)`. `dev/` has none of its own; its
-  tests run from `mac-mcp` and use its packages. The watch server (`vm-watch/`) has its own:
-  `(cd vm-watch && npm ci)`.
+  tests run from `mac-mcp` and use its packages. The watch server (`watch/server/`) has its own:
+  `(cd watch/server && npm ci)`.
 
 ## Test suites
 
@@ -41,9 +41,9 @@ The watch side's suites, which `release.sh` does not run (CI runs them in the "V
 
 | Suite | Command (from the repo root) | Covers |
 |---|---|---|
-| watch server | `(cd vm-watch && npm run typecheck && npm test)` | vitest: the `vm-watch/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client) |
-| watch agent | `(cd vm-agent && dotnet test EdiabasAgent.Tests)` | xUnit tests of the agent's `EdiabasAgent.Core` against fakes: config, token and hello proof, bind address and firewall rules, path rules and log reading, capture rules, process matching, remote shells, the watchdog, audit lines |
-| deploy server | `python3 -m unittest dev/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
+| watch server | `(cd watch/server && npm run typecheck && npm test)` | vitest: the `watch/server/` server's five `vm_*` tools, its VM client, config, token and VM finder against a fake agent, and its boundary test (no EDIABAS path, only GETs, networking only through the client) |
+| watch agent | `(cd watch/agent && dotnet test EdiabasAgent.Tests)` | xUnit tests of the agent's `EdiabasAgent.Core` against fakes: config, token and hello proof, bind address and firewall rules, path rules and log reading, capture rules, process matching, remote shells, the watchdog, audit lines |
+| deploy server | `python3 -m unittest watch/deploy/test_serve.py` | routes, address rules, upload caps, token hand-off, the pasted lines |
 
 The Zig suites need Zig 0.16 (`/opt/homebrew/bin/zig`), the reference and parity suites the .NET
 10 SDK; `release.sh` runs them too. For `dotnet` by hand:
@@ -55,10 +55,10 @@ The Zig suites need Zig 0.16 (`/opt/homebrew/bin/zig`), the reference and parity
 (cd kline && zig build check-linux) && (cd ediabasd && zig build check-linux)
 dev/linux-suite.sh   # needs Docker
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
-$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test vm-agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
+$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test watch/agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
 dev/check-no-bmw-files.sh && dev/check-public-tree.sh
-python3 -m unittest dev/test_serve.py
+python3 -m unittest watch/deploy/test_serve.py
 ```
 
 `-Drequire_test_ecu=true` makes a missing `third_party/ediabaslib` submodule a failure. Without
@@ -72,14 +72,14 @@ that a changed fixture can get its new golden trace ([dev/golden/README.md](../d
 
 ### The watch server's copies
 
-`vm-watch/src` holds cut copies of parts of the MCP server's code, not imports of it, so the
+`watch/server/src` holds cut copies of parts of the MCP server's code, not imports of it, so the
 watch server stays its own package. The VM client, the token reader and the VM finder left the MCP
-server after 0.15.0: `vm-watch/src/client.ts`, `token.ts` and `locate.ts` are
+server after 0.15.0: `watch/server/src/client.ts`, `token.ts` and `locate.ts` are
 the only copies now. For the rest, a change to the shared part of one is made in both. Each source's
-first comment line names its copy; files in `vm-watch/` cannot name the other package (its boundary
+first comment line names its copy; files in `watch/server/` cannot name the other package (its boundary
 test refuses the name), so this table is the way back.
 
-| `vm-watch/src/` | Cut from `mac-mcp/src/` | What was kept |
+| `watch/server/src/` | Cut from `mac-mcp/src/` | What was kept |
 |---|---|---|
 | `client.ts` | (none left) | the `/hello` proof, the request and the six watch paths; no EDIABAS path, no queue |
 | `locate.ts` | (none left) | the VM finder |
@@ -110,7 +110,7 @@ fakes and replay recordings.
 | Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
 | Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
-| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
+| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`watch/agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `watch/vm-scripts/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `watch/deploy/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
 | Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`dev/make-tarball.sh`: built, staged with `dev/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `dev/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
 | Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`dev/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
 
@@ -160,15 +160,13 @@ engine) only if they pass. It does not build the dev runner: `zig build runner` 
 and installs `ediabasd/zig-out/dev/ediabasd-run` ([dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner)).
 
 The watch agent's tests cover only its `EdiabasAgent.Core`, which has no Windows dependencies.
-The Windows host (`vm-agent/EdiabasAgent/`: Kestrel, window capture, file handles) is built by
-`vm-agent/build.sh` but can only be exercised in the VM, by `EdiabasAgent.exe --selftest`.
+The Windows host (`watch/agent/EdiabasAgent/`: Kestrel, window capture, file handles) is built by
+`watch/agent/build.sh` but can only be exercised in the VM, by `EdiabasAgent.exe --selftest`.
 
 ## The `dev/` folder
 
 | File | What |
 |---|---|
-| `serve.py` | the Mac-side deploy server: serves `vm-setup/*.ps1` and the agent's zip to the VM's address only, takes the agent token into the Keychain with `--accept-token` (and then puts `$SendToken=$true` on the Install line), prints the hash-checked lines to paste (the watch side). Contract: [vm-agent/deploy.md](../vm-agent/deploy.md) |
-| `test_serve.py` | its tests: `python3 -m unittest dev/test_serve.py` |
 | `ts-resolve.mjs` | lets Node run a dev entry point that imports `mac-mcp/src` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts`) |
 | `sgbd-sweep.ts` | reads copies of the owner's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
 | `coverage/`, `coverage.Tests/`, `golden/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its tests, and the golden files: [dev/README.md](../dev/README.md#parity-harness-m3) |
@@ -177,8 +175,17 @@ The Windows host (`vm-agent/EdiabasAgent/`: Kestrel, window capture, file handle
 | `test/` | vitest tests for the dev tools, run from `mac-mcp`; `mcp-session.test.ts` runs the real MCP server on the replay build; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
 
 ```sh
-python3 dev/serve.py [--accept-token] [--client <VM IPv4>] [--bind <Mac IPv4>] [--port 8000]
 (cd mac-mcp && npm run typecheck:dev && npm run test:dev)
+```
+
+The deploy server is in `watch/deploy/` (the watch side): `serve.py` serves `watch/vm-scripts/*.ps1`
+and the agent's zip to the VM's address only, takes the agent token into the Keychain with
+`--accept-token` (and then puts `$SendToken=$true` on the Install line), and prints the
+hash-checked lines to paste. Contract: [watch/agent/deploy.md](../watch/agent/deploy.md). Its
+tests: `python3 -m unittest watch/deploy/test_serve.py`.
+
+```sh
+python3 watch/deploy/serve.py [--accept-token] [--client <VM IPv4>] [--bind <Mac IPv4>] [--port 8000]
 ```
 
 `serve.py` needs only Python 3's standard library. It refuses to start without the VM running
@@ -321,7 +328,7 @@ them.
    `mac-mcp/package.json` and both fields of `mac-mcp/package-lock.json`. To bump, change all of
    them (`npm --prefix mac-mcp version <x.y.z> --no-git-tag-version` updates both `mac-mcp`
    files). `ediabasd` embeds `VERSION` when it is built; libkline's own version
-   (`kline/src/root.zig`) is printed, not compared. The watch side (`vm-watch/`, the agent in the
+   (`kline/src/root.zig`) is printed, not compared. The watch side (`watch/server/`, the agent in the
    VM) has versions of its own and is not compared;
 2. refuses a git tree that is not clean unless `--allow-dirty` is given (the build and the stage
    then hold the changes, the archive, which is `HEAD`, does not; not a release). Not clean means a
@@ -365,8 +372,8 @@ them.
    `bimmer-bridge-VERSION/`; the release workflow makes the release's own archive with the same
    script) and its SHA-256 in a `.sha256` file beside it. A run that is not a release (`--no-reference`, a
    tree that is not clean) names both `bimmer-bridge-VERSION-not-a-release.tar.gz`. The root `.gitattributes` marks `export-ignore`
-   what a release does not hold: `vm-watch/`, `vm-agent/`, `vm-setup/`, `dev/serve.py`,
-   `dev/test_serve.py`, and every `*.cs`, `*.csproj`, `*.sln`, `Directory.Build.props` and
+   what a release does not hold: `watch/server/`, `watch/agent/`, `watch/vm-scripts/`, `watch/deploy/serve.py`,
+   `watch/deploy/test_serve.py`, and every `*.cs`, `*.csproj`, `*.sln`, `Directory.Build.props` and
    `global.json` (the submodule's files are never in a `git archive`). The script lists the
    archive and removes it and stops if it holds a `.cs`, `.csproj`, `.sln` or `.ps1`, a path that starts `vm-`,
    `serve.py`, `test_serve.py`, `global.json`, `Directory.Build.props`, an assembly, a BMW file or
@@ -379,7 +386,7 @@ them.
 
 It never pushes, tags, uploads or deploys anything, never touches the VM, and runs `ediabasd` only
 for that `health` and the staged server's `bridge_health`. The agent in the VM (its zip, the `.ps1` parse, the Update line) is the watch
-side's own: `vm-agent/build.sh`, `dev/serve.py` and CI's "VM watch" job.
+side's own: `watch/agent/build.sh`, `watch/deploy/serve.py` and CI's "VM watch" job.
 
 ### The installed layout
 
@@ -539,7 +546,7 @@ dev/make-source-archive.sh --out /tmp/bb-dist
 dev/make-tarball.sh --source /tmp/bb-dist/bimmer-bridge-$(cat VERSION).tar.gz --out /tmp/bb-dist
 ```
 
-`serve.py` also prints a **Discovery** line for the watch side: it runs `vm-setup/discover.ps1`,
+`serve.py` also prints a **Discovery** line for the watch side: it runs `watch/vm-scripts/discover.ps1`,
 which only reads, and uploads its report into `discovery/` (git-ignored). It was used once, for
 Phase 0 ([history/phase-results.md](history/phase-results.md)).
 

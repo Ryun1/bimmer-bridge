@@ -6,7 +6,7 @@
 import { hostPort } from "./locate.js";
 
 export const TOKEN_FIX =
-  "Hand the VM's token to this Mac again: in the repo run python3 dev/serve.py --accept-token and paste the Install line it prints " +
+  "Hand the VM's token to this Mac again: in the repo run python3 watch/deploy/serve.py --accept-token and paste the Install line it prints " +
   "into an Administrator Windows PowerShell in the VM (the installer never shows the token). Or set EDIABAS_AGENT_TOKEN in the server's environment.";
 
 export const MESSAGES = {
@@ -128,7 +128,7 @@ export function agentError(status: number, code: string | undefined, message: st
 }
 
 const AGENT_UPDATE =
-  "The user needs to install the current agent build in the VM: run the Update line (start `python3 dev/serve.py` in the bimmer-bridge repo on the Mac and paste the Update line it prints into Windows PowerShell run as administrator in the VM; see docs/install.md).";
+  "The user needs to install the current agent build in the VM: run the Update line (start `python3 watch/deploy/serve.py` in the bimmer-bridge repo on the Mac and paste the Update line it prints into Windows PowerShell run as administrator in the VM; see docs/install.md).";
 
 /** The agent has no such endpoint: it is an older build. */
 export function agentOutdated(path: string): BridgeError {

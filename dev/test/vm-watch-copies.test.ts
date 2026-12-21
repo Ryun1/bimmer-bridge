@@ -1,7 +1,7 @@
-// vm-watch/ holds cut copies of parts of the MCP server's code (docs/development.md, "The watch
+// watch/server/ holds cut copies of parts of the MCP server's code (docs/development.md, "The watch
 // server's copies"). Each source says where its copy lives, and the parts copied word for word, the
 // ones that decide how a file's text is fenced, must stay the same in both. The VM client, the token
-// reader and the VM finder left the MCP server with the VM backend (after 0.15.0): vm-watch's copies
+// reader and the VM finder left the MCP server with the VM backend (after 0.15.0): watch/server's copies
 // are the only ones now.
 // A change to one that this test catches is made in both, or the difference is made on purpose
 // here, in sight of a reviewer.
@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
-/** Each mac-mcp/src file with a cut copy in vm-watch/src, and the copy. */
+/** Each mac-mcp/src file with a cut copy in watch/server/src, and the copy. */
 const COPIES: [source: string, copy: string][] = [
   ["config.ts", "config.ts"],
   ["errors.ts", "errors.ts"],
@@ -23,7 +23,7 @@ const COPIES: [source: string, copy: string][] = [
 ];
 
 /** The provenance line a source carries, which the whole-file comparisons below leave out. */
-const MARKER = /^\/\/ A cut copy of part of this file is vm-watch\/src\/[\w.]+ \(docs\/development\.md\): a change to the shared part is made in both\.\n/m;
+const MARKER = /^\/\/ A cut copy of part of this file is watch\/server\/src\/[\w.]+ \(docs\/development\.md\): a change to the shared part is made in both\.\n/m;
 
 /** The source of the top-level function `name`, from `function` to its closing brace. */
 function fn(text: string, name: string): string {
@@ -32,18 +32,18 @@ function fn(text: string, name: string): string {
   return m[0];
 }
 
-describe("vm-watch's copies of the MCP server's code", () => {
+describe("watch/server's copies of the MCP server's code", () => {
   it("each source names its copy in its first comment line", () => {
     for (const [source, copy] of COPIES) {
       const text = read(`mac-mcp/src/${source}`);
       const m = MARKER.exec(text);
-      expect(m?.[0], source).toContain(`vm-watch/src/${copy} `);
+      expect(m?.[0], source).toContain(`watch/server/src/${copy} `);
       expect(text.slice(0, m!.index).replace(/^#!.*\n/, ""), `${source}: the line comes first`).toBe("");
     }
   });
 
   it("the file-text fence, the text cleaning and the text budget are the same functions", () => {
-    const [source, budget, copy] = [read("mac-mcp/src/format.ts"), read("mac-mcp/src/textBudget.ts"), read("vm-watch/src/format.ts")];
+    const [source, budget, copy] = [read("mac-mcp/src/format.ts"), read("mac-mcp/src/textBudget.ts"), read("watch/server/src/format.ts")];
     for (const name of ["clean", "cleanLogText", "fileTextTag", "formatLogRead"]) expect(fn(copy, name), name).toBe(fn(source, name));
     expect(fn(copy, "fitText")).toBe(fn(budget, "fitText"));
   });

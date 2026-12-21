@@ -188,12 +188,13 @@ jobs:
           ${{ matrix.run }}
 
   watch:
-    # The watch side, which stays in this repo outside the release: bimmer-vm-watch (vm-watch/),
-    # the agent in the VM it talks to (vm-agent/), the agent's installer (vm-setup/) and its
-    # deploy server (dev/serve.py). It builds no engine and runs nothing of policy/, engine/ or
-    # mac-mcp/; it does read mac-mcp/src/config.ts, as text: dev/test_serve.py compares that file's
-    # key lists with serve.py's copy of them. The agent tests need a case-insensitive file system, as in the VM and on a
-    # Mac, so they run here rather than on Linux.
+    # The watch side (watch/), which stays in this repo outside the release: bimmer-vm-watch
+    # (watch/server/), the agent in the VM it talks to (watch/agent/), the agent's installer
+    # (watch/vm-scripts/) and its deploy server (watch/deploy/serve.py). It builds no engine and
+    # runs nothing of policy/, engine/ or mac-mcp/; it does read mac-mcp/src/config.ts, as text:
+    # watch/deploy/test_serve.py compares that file's key lists with serve.py's copy of them. The
+    # agent tests need a case-insensitive file system, as in the VM and on a Mac, so they run here
+    # rather than on Linux.
     name: VM watch
     runs-on: macos-latest
     timeout-minutes: 20
@@ -203,14 +204,14 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: vm-watch/package-lock.json
+          cache-dependency-path: watch/server/package-lock.json
       - run: npm ci
-        working-directory: vm-watch
+        working-directory: watch/server
       - name: Watch server (typecheck, tests)
         run: |
           set -euo pipefail
-          npm --prefix vm-watch run typecheck
-          npm --prefix vm-watch test 2>&1 | tee "$RUNNER_TEMP/vm-watch.log"
+          npm --prefix watch/server run typecheck
+          npm --prefix watch/server test 2>&1 | tee "$RUNNER_TEMP/vm-watch.log"
           dev/check-skips.sh vm-watch macos < "$RUNNER_TEMP/vm-watch.log"
       - uses: actions/setup-dotnet@v5
         with:
@@ -218,25 +219,25 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-watch-${{ hashFiles('vm-agent/**/*.csproj', 'vm-agent/Directory.Build.props') }}
+          key: nuget-${{ runner.os }}-watch-${{ hashFiles('watch/agent/**/*.csproj', 'watch/agent/Directory.Build.props') }}
       - name: Agent tests
         run: |
           set -euo pipefail
-          dotnet test vm-agent/EdiabasAgent.Tests 2>&1 | tee "$RUNNER_TEMP/agent.log"
+          dotnet test watch/agent/EdiabasAgent.Tests 2>&1 | tee "$RUNNER_TEMP/agent.log"
           dev/check-skips.sh agent macos < "$RUNNER_TEMP/agent.log"
       - name: Agent build (win-x86, into the git-ignored release/)
-        run: vm-agent/build.sh --allow-dirty
+        run: watch/agent/build.sh --allow-dirty
       - name: Deploy server
         run: |
           set -euo pipefail
-          python3 -m unittest dev/test_serve.py 2>&1 | tee "$RUNNER_TEMP/serve.log"
+          python3 -m unittest watch/deploy/test_serve.py 2>&1 | tee "$RUNNER_TEMP/serve.log"
           dev/check-skips.sh serve macos < "$RUNNER_TEMP/serve.log"
       # PowerShell 7 parses the scripts; they run in Windows PowerShell 5.1 in the VM, so this
       # catches syntax errors, not every 5.1 difference.
-      - name: The vm-setup scripts parse
+      - name: The watch/vm-scripts scripts parse
         run: |
           set -euo pipefail
-          for ps1 in vm-setup/discover.ps1 vm-setup/install.ps1 vm-setup/update.ps1 vm-setup/uninstall.ps1; do
+          for ps1 in watch/vm-scripts/discover.ps1 watch/vm-scripts/install.ps1 watch/vm-scripts/update.ps1 watch/vm-scripts/uninstall.ps1; do
             EB_PS1="$ps1" pwsh -NoProfile -NonInteractive -Command '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $env:EB_PS1).Path, [ref]$null, [ref]$errs); if ($errs) { $errs | ForEach-Object { Write-Host ($env:EB_PS1 + ": " + $_.Extent.StartLineNumber + ": " + $_.Message) }; exit 1 }'
           done
 

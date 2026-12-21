@@ -1,9 +1,10 @@
-# dev: tools for deploying and for testing without the car
+# dev: tools for testing without the car
 
-`serve.py` (the deploy server for the watch agent in the VM), the engine's desk tools (comparisons, the parity
-harness, MCP calls on a replay build) and their tests. What each file is and how to run it:
-[docs/development.md](../docs/development.md#the-dev-folder). The deploy server's contract:
-[vm-agent/deploy.md](../vm-agent/deploy.md).
+The engine's desk tools (comparisons, the parity harness, MCP calls on a replay build) and their
+tests. What each file is and how to run it:
+[docs/development.md](../docs/development.md#the-dev-folder). The deploy server for the watch agent
+in the VM is `watch/deploy/serve.py`; its contract is
+[watch/agent/deploy.md](../watch/agent/deploy.md).
 
 - `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the MCP
   server: `dev/update-mac.sh [--no-pull] [--no-engine | --engine-only]`

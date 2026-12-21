@@ -1,7 +1,7 @@
 # bimmer-bridge - install or upgrade the VM agent.
 #
 # Run in an elevated Windows PowerShell 5.1 window inside the VM: paste the Install line that
-# dev/serve.py prints. That line downloads this file, checks its SHA-256 against the value in
+# watch/deploy/serve.py prints. That line downloads this file, checks its SHA-256 against the value in
 # the line, and only then runs it (with iex), with these variables set:
 #   $sha      SHA-256 of EdiabasAgent.zip (required)
 # Optional variables set before it on the same line:
@@ -71,7 +71,7 @@
     }
 
     # shared:begin
-    # This block is the same in install.ps1 and update.ps1 (dev/test_serve.py checks it).
+    # This block is the same in install.ps1 and update.ps1 (watch/deploy/test_serve.py checks it).
     # A new, empty folder that only SYSTEM and Administrators can write to, created with that
     # ACL in one step (no window in which another process could put a file in it). The zip is
     # downloaded, checked and expanded here, never in the user's %TEMP%, so a non-elevated
@@ -536,7 +536,7 @@
             if ($put.Status -ge 200 -and $put.Status -lt 300) {
                 Write-Note "token stored in the Mac's Keychain"
             } else {
-                Write-Warn ('Could not send the token to the Mac (HTTP ' + $put.Status + '). On the Mac, start: python3 dev/serve.py --accept-token, then paste the Install line it prints again.')
+                Write-Warn ('Could not send the token to the Mac (HTTP ' + $put.Status + '). On the Mac, start: python3 watch/deploy/serve.py --accept-token, then paste the Install line it prints again.')
             }
         } else {
             Write-Note 'The token was not sent to the Mac. To send it, start serve.py on the Mac with --accept-token and paste the Install line it prints.'

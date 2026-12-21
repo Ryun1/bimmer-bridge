@@ -1,4 +1,4 @@
-// A cut copy of part of this file is vm-watch/src/config.ts (docs/development.md): a change to the shared part is made in both.
+// A cut copy of part of this file is watch/server/src/config.ts (docs/development.md): a change to the shared part is made in both.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -14,7 +14,7 @@ export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.loc
 
 /**
  * Keys config.local.json may set. Keys starting with "_" are comments and ignored. vmName, vmMac
- * and agentPort are the watch server's (vm-watch/) and dev/serve.py's: this server knows them and
+ * and agentPort are the watch server's (watch/server/) and watch/deploy/serve.py's: this server knows them and
  * does not read them, so they are passed over without a word. `backend` is read only to refuse "vm".
  */
 const LOCAL_KEYS = [

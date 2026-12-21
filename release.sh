@@ -18,7 +18,7 @@
 #
 # Versions that must agree: VERSION, mac-mcp/package.json and both of mac-mcp/package-lock.json's.
 # ediabasd embeds VERSION when it is built; libkline's own version is printed, not compared. The
-# watch side (vm-watch/, the agent in the VM, its installer and deploy server) has its own versions
+# watch side (watch/: its server, the agent in the VM, its installer and deploy server) has its own versions
 # and its own build and CI job, and is not part of this release.
 set -euo pipefail
 
@@ -323,7 +323,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
   echo "It holds $IN_ARCHIVE files of the $TRACKED git tracks; .gitattributes leaves out:"
   sed -n 's/^\([^#[:space:]][^[:space:]]*\)[[:space:]]\{1,\}export-ignore.*/\1/p' .gitattributes | paste -sd ' ' - | sed 's/^/  /'
   echo "  (and the submodule's files: git archive never holds them). Checked: no .cs, .csproj, .sln, .ps1,"
-  echo "  vm- path, serve.py, global.json, MSBuild props file, assembly or BMW file."
+  echo "  vm- path, watch-side folder, serve.py, global.json, MSBuild props file, assembly or BMW file."
   echo
   echo "Staged tree:    $STAGE ($(du -sh "$STAGE" | awk '{print $1}')), engine $HEALTH_LINE"
   echo "Staged server:  started through a relative link, every tool listed, bridge_health matching (above)"

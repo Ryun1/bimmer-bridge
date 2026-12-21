@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Mac-side deploy/discovery server for bimmer-bridge.
 
-Implements the routes in vm-agent/deploy.md and nothing else:
+Implements the routes in watch/agent/deploy.md and nothing else:
 
-  GET /discover.ps1, /install.ps1, /update.ps1, /uninstall.ps1   files from vm-setup/
+  GET /discover.ps1, /install.ps1, /update.ps1, /uninstall.ps1   files from watch/vm-scripts/
   GET /EdiabasAgent.zip                                           release/EdiabasAgent.zip
   PUT /upload/<name>                                              saved into discovery/
   PUT /token                                                      only with --accept-token
@@ -14,7 +14,7 @@ finds it the same way, but skips a lease that is off UTM's network: docs/archite
 request path").
 
 Standard library only. Run from anywhere:
-  python3 dev/serve.py [--bind IP] [--client VM-IP] [--port N] [--accept-token]
+  python3 watch/deploy/serve.py [--bind IP] [--client VM-IP] [--port N] [--accept-token]
 """
 
 import argparse
@@ -32,7 +32,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 DEFAULT_PORT = 8000
 UPLOAD_LIMIT = 20 * 1024 * 1024  # 20 MB per upload
@@ -330,7 +330,7 @@ class Config:
         self.bind = bind
         self.client = client  # the VM: the only address served
         self.port = port
-        self.setup_dir = Path(setup_dir) if setup_dir else REPO_ROOT / "vm-setup"
+        self.setup_dir = Path(setup_dir) if setup_dir else REPO_ROOT / "watch" / "vm-scripts"
         self.release_dir = Path(release_dir) if release_dir else REPO_ROOT / "release"
         self.discovery_dir = Path(discovery_dir) if discovery_dir else REPO_ROOT / "discovery"
         self.accept_token = accept_token
@@ -647,7 +647,7 @@ def pinned_line(base, script, script_sha, zip_sha=None, prefix=""):
 
 def startup_lines(bind, port, release_dir, accept_token=False, setup_dir=None, client=None):
     base = "http://%s:%d" % (bind, port)
-    setup_dir = Path(setup_dir) if setup_dir else REPO_ROOT / "vm-setup"
+    setup_dir = Path(setup_dir) if setup_dir else REPO_ROOT / "watch" / "vm-scripts"
     script_sha = {}
     for name in SCRIPT_NAMES:
         path = setup_dir / name
@@ -656,7 +656,7 @@ def startup_lines(bind, port, release_dir, accept_token=False, setup_dir=None, c
 
     def line(script, zip_sha=None, prefix=""):
         if script not in script_sha:
-            return ["  (%s not found in vm-setup; no line)" % script]
+            return ["  (%s not found in watch/vm-scripts; no line)" % script]
         return ["  " + pinned_line(base, script, script_sha[script], zip_sha, prefix)]
 
     lines = ["bimmer-bridge serve.py listening on %s:%d (Ctrl-C to stop)" % (bind, port)]

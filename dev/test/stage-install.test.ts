@@ -448,6 +448,8 @@ describe("dev/stage-install.sh --check-only: what a release must not hold, defin
     ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/third_party/a.js"],
     ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/golden/a.js"],
     ["share/vm-setup/x"],
+    // The watch side's four folders, at the root or deeper.
+    ...["server", "agent", "vm-scripts", "deploy"].flatMap((d) => [[`watch/${d}/x`], [`share/watch/${d}`]]),
     ["share/config.local.json"],
     ["engine-pin.json"],
     ["ecu/X.PRG"],
@@ -461,6 +463,10 @@ describe("dev/stage-install.sh --check-only: what a release must not hold, defin
     const r = check(treeWith("bin/ediabasd", bad));
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(bad);
+  });
+  it("passes the MCP server's own watch.js and approvalWatch.js, which are not the watch side", () => {
+    const r = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/mac-mcp/dist/watch.js", "libexec/bimmer-bridge/mac-mcp/dist/approvalWatch.js"));
+    expect(r.status, r.stderr).toBe(0);
   });
   it("fails on a tree it cannot list whole, rather than judging what it could list", () => {
     const dir = treeWith("bin/ediabasd", "share/locked/x");
@@ -488,6 +494,15 @@ describe("dev/stage-install.sh --check-list: the same patterns over a listing on
     const r = checkList(`bin/ediabasd\n${bad}\n`);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(bad);
+  });
+  it.each(["server", "agent", "vm-scripts", "deploy"].map((d) => [`bimmer-bridge/watch/${d}/`]))("refuses the watch side's folder %s in a listing", (bad) => {
+    const r = checkList(`bin/ediabasd\n${bad}\n`);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(bad);
+  });
+  it("passes the MCP server's own watch.js and approvalWatch.js in a listing", () => {
+    const r = checkList("bin/ediabasd\nlibexec/bimmer-bridge/mac-mcp/dist/watch.js\nlibexec/bimmer-bridge/mac-mcp/dist/approvalWatch.js\n");
+    expect(r.status, r.stderr).toBe(0);
   });
   it("refuses an empty listing (a tarball that did not list)", () => {
     expect(checkList("").status).toBe(1);

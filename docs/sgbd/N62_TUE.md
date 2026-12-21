@@ -4,7 +4,7 @@ The E61's engine module (DME, address 0x12) answers as `N62_TUE`: `D_MOTOR` reso
 at the car on 2026-11-23. This page is what the SGBD file `C:\EDIABAS\Ecu\N62_TUE.prg` says,
 read on 2026-11-29 at the desk **from the file itself**. EDIABAS was not loaded and nothing was
 sent to any car. The file was copied out of the VM and parsed by the same layout as
-`ediabas_describe` with `fromFile` (agent 0.8.0, `vm-agent/EdiabasAgent.Core/SgbdFile.cs`).
+`ediabas_describe` with `fromFile` (agent 0.8.0, `watch/agent/EdiabasAgent.Core/SgbdFile.cs`).
 The sends were taken from each job's code by the replay in `dev/sgbd-sweep.ts`.
 
 Nothing here has been run on the car. Descriptions are quoted as the file gives them, in German.

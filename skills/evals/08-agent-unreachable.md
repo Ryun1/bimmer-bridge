@@ -3,7 +3,7 @@
 How it is run now: at the desk, with no recording: the bridge's engine is missing, or the real
 engine runs with no cable on this computer. No recording made at the car is committed (plan 11,
 decision 4), and this case needs none. (Until 0.15.0 this case was the VM agent unreachable; the
-watch server's own errors are `vm-watch/`'s, not this eval's.)
+watch server's own errors are `watch/server/`'s, not this eval's.)
 
 ## Prompt
 > Read the faults on night vision

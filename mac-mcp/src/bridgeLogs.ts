@@ -1,4 +1,4 @@
-// A cut copy of part of this file is vm-watch/src/server.ts (docs/development.md): a change to the shared part is made in both.
+// A cut copy of part of this file is watch/server/src/server.ts (docs/development.md): a change to the shared part is made in both.
 /**
  * The native engine's own files on this machine: its state folder (audit log, variants, latch),
  * its trace folder (EDIABAS traces) and its record folder (cable recordings), as its `health`

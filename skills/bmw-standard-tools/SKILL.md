@@ -45,7 +45,7 @@ When the user wants help with a screen ("what do I press", "what does this show"
 
 The `vm_*` tools come from the `bimmer-vm-watch` server, a second MCP server beside the bridge
 that only watches the VM. If the session does not offer them, watching mode is not available: say so, and that the user can
-add it by installing `vm-watch/` from the bridge's repo (its README says how). Then help from
+add it by installing `watch/server/` from the bridge's repo (its README says how). Then help from
 what the user describes, and do not use computer use or screen control instead.
 
 1. `vm_list_windows` to see what is open, then `vm_screenshot` of that window.

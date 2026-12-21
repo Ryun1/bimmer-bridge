@@ -810,7 +810,7 @@ repo, outside the release inputs) were answered the same day, so the design is a
   (part C, PR #69). Both fronts accept it now (`engine/ediabasd-net/Front.cs`,
   `ediabasd/src/front.zig`), and `ediabas_find_jobs` searches arguments and results on native.
 - **The watch server is its own package with its own copies**, `vm-watch/` (part D, PR #71): the
-  five `vm_*` tools, six `GET` paths and no EDIABAS path ([vm-watch/README.md](../../../vm-watch/README.md),
+  five `vm_*` tools, six `GET` paths and no EDIABAS path ([vm-watch/README.md](../../../watch/server/README.md),
   [safety.md](../../safety.md#native-engine)). The agent in the VM was not changed.
 
 ### Part E as built (2026-12-12)

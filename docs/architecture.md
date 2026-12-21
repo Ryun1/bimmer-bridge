@@ -45,7 +45,7 @@ optional watch server reads the VM ([below](#the-watch-server)).
 | job policy (`policy/policy.json`) | the engine and the MCP server | default-deny list of what may run, by ECU and job name. Embedded in the engine at build time; read by the MCP server at start-up |
 | reference engine (`engine/`) | a checkout only, never installed | the .NET engine the Zig one was ported from, on EdiabasLib; the golden files in `dev/golden/` hold its answers ([engine/README.md](../engine/README.md)) |
 | skills (`skills/`) | Claude | guidance on running a session; they enforce nothing |
-| watch server (`vm-watch/`), agent (`vm-agent/`), VM scripts (`vm-setup/`), deploy server (`dev/serve.py`) | the Mac and the Windows VM, optional | watching mode only: screenshots, window lists and trace files of the VM. No EDIABAS path ([below](#the-watch-server)) |
+| watch server (`watch/server/`), agent (`watch/agent/`), VM scripts (`watch/vm-scripts/`), deploy server (`watch/deploy/serve.py`) | the Mac and the Windows VM, optional | watching mode only: screenshots, window lists and trace files of the VM. No EDIABAS path ([below](#the-watch-server)) |
 
 ### Inside the MCP server
 
@@ -178,17 +178,17 @@ engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
 
 ## The watch server
 
-`bimmer-vm-watch` (`vm-watch/`) is a second, optional MCP server for watching mode: Claude reads a
+`bimmer-vm-watch` (`watch/server/`) is a second, optional MCP server for watching mode: Claude reads a
 screenshot of INPA in the Windows VM while the owner presses the keys, and reads the VM's trace
-files. It asks the agent in the VM (`vm-agent/`) for six read-only paths over HTTP
-([vm-agent/api.md](../vm-agent/api.md)) and nothing else; its boundary is held by
-`vm-watch/test/boundary.test.ts`. The agent has no EDIABAS path: it never loads `api32.dll` and
+files. It asks the agent in the VM (`watch/agent/`) for six read-only paths over HTTP
+([watch/agent/api.md](../watch/agent/api.md)) and nothing else; its boundary is held by
+`watch/server/test/boundary.test.ts`. The agent has no EDIABAS path: it never loads `api32.dll` and
 never uses the cable. Neither shares a file or a process with the bridge.
 
 It finds the VM by its MAC (`EDIABAS_VM_MAC`, `vmMac`, or UTM's config for the VM named by
 `vmName`, default `Windows`), then the newest DHCP lease for that MAC in `/var/db/dhcpd_leases`
 that is on UTM's network (a `bridge1NN` interface; a newer lease off that network is skipped).
-`dev/serve.py` reads the leases the same way but takes the newest lease even when it is off
+`watch/deploy/serve.py` reads the leases the same way but takes the newest lease even when it is off
 UTM's network, and then refuses to start (pass `--client`). The token goes to that address only
 after it proves it holds the token with `GET /hello` (an HMAC of a fresh nonce). Setup:
-[vm-watch/README.md](../vm-watch/README.md) and [vm-agent/README.md](../vm-agent/README.md).
+[watch/server/README.md](../watch/server/README.md) and [watch/agent/README.md](../watch/agent/README.md).

@@ -1,4 +1,4 @@
-"""Tests for dev/serve.py.  Run from the repo root:  python3 -m unittest dev/test_serve.py"""
+"""Tests for watch/deploy/serve.py.  Run from the repo root:  python3 -m unittest watch/deploy/test_serve.py"""
 
 import re
 import hashlib
@@ -32,7 +32,7 @@ class ServerTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
-        self.setup_dir = root / "vm-setup"
+        self.setup_dir = root / "vm-scripts"
         self.release_dir = root / "release"
         self.discovery_dir = root / "discovery"
         self.setup_dir.mkdir()
@@ -125,7 +125,7 @@ class GetRoutes(ServerTestCase):
         self.assertEqual(body, data)
 
     def test_unknown_paths_404(self):
-        for path in ["/", "/index.html", "/vm-setup/discover.ps1", "/discover.ps1/",
+        for path in ["/", "/index.html", "/vm-scripts/discover.ps1", "/discover.ps1/",
                      "/discover.ps1?x=1", "/DISCOVER.PS1", "/release/EdiabasAgent.zip",
                      "/upload/x.txt", "/token"]:
             self.assertEqual(self.request("GET", path)[0], 404, path)
@@ -541,18 +541,18 @@ class BindAndClients(unittest.TestCase):
             self.assertIsNone(cfg, bad)
 
     def test_local_config_keys_match_the_mcp_server(self):
-        config_ts = (Path(__file__).resolve().parent.parent / "mac-mcp" / "src" / "config.ts"
+        config_ts = (Path(__file__).resolve().parent.parent.parent / "mac-mcp" / "src" / "config.ts"
                      ).read_text(encoding="utf-8")
         block = re.search(r"const LOCAL_KEYS = \[(.*?)\] as const;", config_ts, re.S).group(1)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
         # The VM's default name: the MCP server no longer reads vmName (VM backend removed after
         # 0.15.0); the watch server, which still finds the VM, holds the default serve.py shares.
-        watch_ts = (Path(__file__).resolve().parent.parent / "vm-watch" / "src" / "config.ts"
+        watch_ts = (Path(__file__).resolve().parent.parent.parent / "watch" / "server" / "src" / "config.ts"
                     ).read_text(encoding="utf-8")
         self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, watch_ts)
 
     def test_retired_keys_match_the_mcp_server(self):
-        config_ts = (Path(__file__).resolve().parent.parent / "mac-mcp" / "src" / "config.ts"
+        config_ts = (Path(__file__).resolve().parent.parent.parent / "mac-mcp" / "src" / "config.ts"
                      ).read_text(encoding="utf-8")
         block = re.search(r"export const RETIRED_KEYS[^=]*= \{(.*?)\};", config_ts, re.S).group(1)
         self.assertEqual(tuple(re.findall(r"^\s*(\w+):", block, re.M)), serve.RETIRED_KEYS)
@@ -686,7 +686,7 @@ class Startup(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.release = Path(self.tmp.name) / "release"
-        self.setup = Path(self.tmp.name) / "vm-setup"
+        self.setup = Path(self.tmp.name) / "vm-scripts"
         self.release.mkdir()
         self.setup.mkdir()
         self.script_sha = {}
@@ -761,7 +761,7 @@ class Startup(unittest.TestCase):
             self.assertNotIn("SendToken", self.line_for(accepting, script))
 
     def test_install_script_never_prints_the_token(self):
-        text = (serve.REPO_ROOT / "vm-setup" / "install.ps1").read_text(encoding="ascii")
+        text = (serve.REPO_ROOT / "watch" / "vm-scripts" / "install.ps1").read_text(encoding="ascii")
         self.assertNotIn("add-generic-password", text)
         self.assertNotIn("-w '", text)
         self.assertIn("'SendToken'", text)
@@ -769,7 +769,7 @@ class Startup(unittest.TestCase):
     def test_options_do_not_stick_in_the_window(self):
         # The pasted line sets its options in the global session; each script removes the ones
         # it read, so a later paste in the same window does not inherit them.
-        setup = serve.REPO_ROOT / "vm-setup"
+        setup = serve.REPO_ROOT / "watch" / "vm-scripts"
         for script, names in (("install.ps1", ("Elevated", "SendToken")),
                               ("uninstall.ps1", ("KeepData", "Purge"))):
             text = (setup / script).read_text(encoding="ascii")
@@ -780,7 +780,7 @@ class Startup(unittest.TestCase):
 
     def test_left_over_staging_folders_are_removed_first(self):
         # A closed window skips the finally that removes the staging folder.
-        setup = serve.REPO_ROOT / "vm-setup"
+        setup = serve.REPO_ROOT / "watch" / "vm-scripts"
         for script in ("install.ps1", "update.ps1", "uninstall.ps1"):
             text = (setup / script).read_text(encoding="ascii")
             self.assertIn("function Remove-StaleStaging", text, script)
@@ -797,7 +797,7 @@ class Startup(unittest.TestCase):
         # both scripts; a fix to one must reach the other.
         blocks = []
         for script in ("install.ps1", "update.ps1"):
-            text = (serve.REPO_ROOT / "vm-setup" / script).read_text(encoding="ascii")
+            text = (serve.REPO_ROOT / "watch" / "vm-scripts" / script).read_text(encoding="ascii")
             self.assertEqual(text.count("    # shared:begin\n"), 1, script)
             self.assertEqual(text.count("    # shared:end\n"), 1, script)
             block = text.split("    # shared:begin\n", 1)[1].split("    # shared:end\n", 1)[0]
@@ -811,7 +811,7 @@ class Startup(unittest.TestCase):
     def test_firewall_rule_is_made_in_the_shared_block_only(self):
         # Install and Update both pin the rule to the current gateway (F10).
         for script in ("install.ps1", "update.ps1"):
-            text = (serve.REPO_ROOT / "vm-setup" / script).read_text(encoding="ascii")
+            text = (serve.REPO_ROOT / "watch" / "vm-scripts" / script).read_text(encoding="ascii")
             block = text.split("    # shared:begin\n", 1)[1].split("    # shared:end\n", 1)[0]
             rest = text.replace(block, "")
             self.assertIn("function Set-FirewallRule([int]$Port)", block, script)
@@ -821,14 +821,14 @@ class Startup(unittest.TestCase):
 
     def test_a_bad_copy_is_not_deleted_by_the_copy(self):
         # Copy-VerifiedExe reports a hash mismatch with $false; the caller restores the backup.
-        text = (serve.REPO_ROOT / "vm-setup" / "update.ps1").read_text(encoding="ascii")
+        text = (serve.REPO_ROOT / "watch" / "vm-scripts" / "update.ps1").read_text(encoding="ascii")
         copy = text.split("function Copy-VerifiedExe", 1)[1].split("\n    }\n", 1)[0]
         self.assertNotIn("Remove-Item", copy)
         self.assertNotIn("throw", copy)
 
     def test_update_backs_up_rolls_back_and_merges(self):
         # F10, F13: the update order, the backup, the rollback and the conflict-name merge.
-        text = (serve.REPO_ROOT / "vm-setup" / "update.ps1").read_text(encoding="ascii")
+        text = (serve.REPO_ROOT / "watch" / "vm-scripts" / "update.ps1").read_text(encoding="ascii")
         body = text[text.index("    $tmp = $null\n"):]
         order = ["Disable-ScheduledTask", "        Stop-Agent\n", "$BackupPath $oldHash",
                  "Copy-VerifiedExe $newExe $ExePath $exeHash", "Merge-ConflictDefaults\n",
@@ -851,7 +851,7 @@ class Startup(unittest.TestCase):
     def test_update_keeps_and_restores_the_config_backup(self):
         # Review fix: a merge keeps config.json.bak, checks the new text before the swap, and a
         # rollback puts config.json back when the merge wrote it.
-        text = (serve.REPO_ROOT / "vm-setup" / "update.ps1").read_text(encoding="ascii")
+        text = (serve.REPO_ROOT / "watch" / "vm-scripts" / "update.ps1").read_text(encoding="ascii")
         self.assertIn("$ConfigBackupPath = Join-Path $Root 'config.json.bak'", text)
         self.assertIn("[System.IO.File]::Replace($newPath, $ConfigPath, $ConfigBackupPath)", text)
         self.assertNotIn("Replace($newPath, $ConfigPath, $null)", text)
@@ -868,7 +868,7 @@ class Startup(unittest.TestCase):
     def test_update_rechecks_the_restored_agent_and_survives_a_failed_merge(self):
         # Final review: after a rollback /health is asked once more, and a restored agent that
         # does not answer either is named; an exception in the merge never stops the update.
-        text = (serve.REPO_ROOT / "vm-setup" / "update.ps1").read_text(encoding="ascii")
+        text = (serve.REPO_ROOT / "watch" / "vm-scripts" / "update.ps1").read_text(encoding="ascii")
         after = text[text.index("'Rolled back to ' + $oldVersion"):]
         after = after[:after.index("Write-Step ('Updated to bimmer-bridge agent '")]
         self.assertIn("$restored = Wait-AgentAnswer $url $token 60", after)
@@ -886,13 +886,13 @@ class Startup(unittest.TestCase):
 
     def test_a_403_counts_as_up_only_with_the_forbidden_body(self):
         for script in ("install.ps1", "update.ps1"):
-            text = (serve.REPO_ROOT / "vm-setup" / script).read_text(encoding="ascii")
+            text = (serve.REPO_ROOT / "watch" / "vm-scripts" / script).read_text(encoding="ascii")
             for line in text.splitlines():
                 if "Status -eq 403" in line:
                     self.assertIn("[string]$result.Body -like '*forbidden*'", line, script)
 
     def test_update_warns_about_a_task_it_enabled_and_a_missing_rule(self):
-        text = (serve.REPO_ROOT / "vm-setup" / "update.ps1").read_text(encoding="ascii")
+        text = (serve.REPO_ROOT / "watch" / "vm-scripts" / "update.ps1").read_text(encoding="ascii")
         self.assertIn("$wasDisabled = ([string]$task.State -eq 'Disabled')", text)
         self.assertEqual(text.count("if ($wasDisabled) {"), 2)
         self.assertIn("is in place, but the firewall rule", text)
@@ -928,12 +928,12 @@ class Startup(unittest.TestCase):
         # The pasted line decodes the script as UTF-8; the scripts stay ASCII so no BOM or
         # code page question arises.
         for name in serve.SCRIPT_NAMES:
-            (serve.REPO_ROOT / "vm-setup" / name).read_bytes().decode("ascii")
+            (serve.REPO_ROOT / "watch" / "vm-scripts" / name).read_bytes().decode("ascii")
 
     def test_default_paths_from_repo_root(self):
         c = serve.Config(bind="127.0.0.1")
-        root = Path(__file__).resolve().parent.parent
-        self.assertEqual(c.setup_dir, root / "vm-setup")
+        root = Path(__file__).resolve().parent.parent.parent
+        self.assertEqual(c.setup_dir, root / "watch" / "vm-scripts")
         self.assertEqual(c.release_dir, root / "release")
         self.assertEqual(c.discovery_dir, root / "discovery")
 

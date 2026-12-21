@@ -135,7 +135,7 @@ export function parseLeases(text: string): Lease[] {
     const comma = hw.indexOf(",");
     const hwAddress = comma >= 0 ? hw.slice(comma + 1) : hw;
     const expiry = /^0x[0-9a-fA-F]+$/.test(lease) ? parseInt(lease.slice(2), 16) : Number(lease);
-    if (!Number.isFinite(expiry)) continue; // dev/serve.py skips a lease whose expiry is not a number
+    if (!Number.isFinite(expiry)) continue; // watch/deploy/serve.py skips a lease whose expiry is not a number
     out.push({ ipAddress: ip, hwAddress, lease: expiry });
   }
   return out;
@@ -143,7 +143,7 @@ export function parseLeases(text: string): Lease[] {
 
 /**
  * The addresses of every lease for `mac`, newest first: the largest `lease` (expiry) first, and
- * on a tie the earlier entry in the file first, as in `vm_lease_address` in dev/serve.py. The
+ * on a tie the earlier entry in the file first, as in `vm_lease_address` in watch/deploy/serve.py. The
  * caller contacts only one of them: the first that is on-link (`VmLocator.discover`).
  */
 export function leaseCandidates(text: string, mac: string): string[] {

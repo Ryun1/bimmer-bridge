@@ -1,7 +1,7 @@
 # bimmer-bridge - replace the VM agent's exe with a new build.
 #
 # Run in an elevated Windows PowerShell 5.1 window inside the VM: paste the Update line that
-# dev/serve.py prints. That line downloads this file, checks its SHA-256 against the value in
+# watch/deploy/serve.py prints. That line downloads this file, checks its SHA-256 against the value in
 # the line, and only then runs it (with iex), with $sha (SHA-256 of EdiabasAgent.zip) set.
 # Optional: $base (default http://<IPv4 default gateway>:8000).
 #
@@ -64,7 +64,7 @@
     }
 
     # shared:begin
-    # This block is the same in install.ps1 and update.ps1 (dev/test_serve.py checks it).
+    # This block is the same in install.ps1 and update.ps1 (watch/deploy/test_serve.py checks it).
     # A new, empty folder that only SYSTEM and Administrators can write to, created with that
     # ACL in one step (no window in which another process could put a file in it). The zip is
     # downloaded, checked and expanded here, never in the user's %TEMP%, so a non-elevated

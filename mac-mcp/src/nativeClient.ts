@@ -96,7 +96,7 @@ export function gateMatches(gate: NativeHealth["gate"], macTelegramsSha256: stri
 
 /**
  * The variables the child inherits from this process, when set. Nothing else is passed on, so a
- * DYLD_INSERT_LIBRARIES, LD_PRELOAD, KLINE_LIB or a setting of the watch server (vm-watch/) here never reaches the engine.
+ * DYLD_INSERT_LIBRARIES, LD_PRELOAD, KLINE_LIB or a setting of the watch server (watch/server/) here never reaches the engine.
  */
 export const CHILD_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
 

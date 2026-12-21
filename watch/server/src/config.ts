@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** config.local.json at the repo root (git-ignored): two levels above both src/ and dist/. */
-export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../config.local.json", import.meta.url));
+/** config.local.json at the repo root (git-ignored): three levels above both src/ and dist/. */
+export const DEFAULT_LOCAL_CONFIG_PATH = fileURLToPath(new URL("../../../config.local.json", import.meta.url));
 
 /**
  * The keys of config.local.json this server reads. The file is shared with the bridge's own MCP
