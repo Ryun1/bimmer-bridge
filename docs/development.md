@@ -115,8 +115,7 @@ fakes and replay recordings.
 | Zig (kline, gate, ediabasd) | macOS | the three Zig suites, with the submodule and `-Drequire_test_ecu=true` |
 | Zig on Linux (kline, gate, ediabasd) | Linux | the same through `scripts/linux-suite.sh` on x86_64 (Debian, uid 1000, a case-sensitive folder); it fails if any ediabasd test is skipped |
 | Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
-| Reference | macOS | the .NET reference engine: `reference/engine/Core.Tests`, `reference/engine/EdiabasLib.Native.Tests`, `reference/engine/ediabasd-net.Tests` |
-| Parity harness | macOS | `reference/harness/coverage.Tests` and `reference/harness/census.Tests`, then the golden rewrite check |
+| Reference and parity harness | macOS | the .NET reference engine and the parity harness: `reference/harness/coverage.Tests`, `reference/harness/census.Tests`, `reference/engine/EdiabasLib.Native.Tests`, `reference/engine/Core.Tests`, `reference/engine/ediabasd-net.Tests`, each run once, in write mode (`BIMMER_WRITE_FIXTURES=1`), then the golden rewrite check and a `git diff` that fails if a writer changed a tracked file outside `policy/`. A write pass and the rewrite check find what a plain pass finds, in half the runs. In write mode the fixtures are built with `-Dfixtures_untested=true`, so this job does not run the Zig suite (the Zig jobs do); the plain pass runs at the desk (`scripts/release.sh`) |
 | obd-ble helper | macOS | `obd-ble/test.sh` with the runner's `swiftc`, without its Bluetooth checks (the runners have no Bluetooth); no Zig, no .NET |
 | VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`watch/agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `watch/vm-scripts/*.ps1` scripts. It builds no engine and runs nothing of `server/`, `reference/engine/` or `policy/`; `watch/deploy/test_serve.py` does read `server/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
 | Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `server/`, the skill files, a `.sha256` beside each file checked by `scripts/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`scripts/make-tarball.sh`: built, staged with `scripts/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `scripts/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
@@ -138,16 +137,17 @@ Two tests run on no CI job: `server/test/valueMeanings.test.ts:91` needs the own
 (by design), and `server/test/enginePin.test.ts:105` needs a case-insensitive volume, which the
 MCP server's suite has only on a Mac, while CI runs that suite on Linux. Both run at the desk.
 
-**The golden rewrite check** ends the parity job. The five .NET suites that write golden files
-run again under `BIMMER_WRITE_FIXTURES=1` (`reference/harness/coverage.Tests`, `reference/harness/census.Tests`,
-`reference/engine/EdiabasLib.Native.Tests`, `reference/engine/Core.Tests`, `reference/engine/ediabasd-net.Tests`), and git must
-then `scripts/check-golden-rewrite.sh` holds every file under `policy/cases/golden/` and `policy/` to the
+**The golden rewrite check** ends the reference and parity harness job. The five .NET suites
+that write golden files run under `BIMMER_WRITE_FIXTURES=1` (`reference/harness/coverage.Tests`, `reference/harness/census.Tests`,
+`reference/engine/EdiabasLib.Native.Tests`, `reference/engine/Core.Tests`, `reference/engine/ediabasd-net.Tests`), where a
+golden-backed test writes its file instead of comparing it, and then `scripts/check-golden-rewrite.sh` holds every file under `policy/cases/golden/` and `policy/` to the
 commit: byte for byte, but a `.gz` by its unpacked text, and no new or missing file. The `.gz`
 files are unpacked because their bytes depend on the machine: the writer (`GZipStream` at
 `SmallestSize`, no time stamp, no name) is deterministic on one machine, yet the .NET runtime's
 zlib on a CI runner packed the same seven traces into other bytes (first CI run, 2026-12-14), so a
 byte comparison fails for no reason. This proves the committed files say what the writers write
-today; the ordinary run compares what they say too, but not that a rewrite adds or drops nothing.
+today, and so finds what a plain run finds; a plain run (at the desk, `scripts/release.sh`) compares
+what they say too, but not that a rewrite adds or drops nothing.
 
 A second workflow, `.github/workflows/fuzz.yml`, fuzzes the Zig engine's SGBD reader and
 interpreter on Linux weekly and by hand; no pull request waits for it
@@ -373,8 +373,8 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    `HOME` under `release/`, as on a CI runner: one of its tests reads the SGBDs in `~/ediabas-ecu`
    when they are there, so a release run reads none of the owner's files and the test is the
    suite's one pinned skip. The golden rewrite check (`scripts/check-golden-rewrite.sh`) needs the
-   golden writers run in write mode, which `scripts/release.sh` does not do: CI's "Parity harness" job
-   runs it;
+   golden writers run in write mode, which `scripts/release.sh` does not do: CI's "Reference and parity
+   harness" job runs it;
 5. builds `kline/` and `ediabasd/` with `zig build -Doptimize=ReleaseSafe` (each runs its tests
    first and installs nothing if one fails), on a Mac the OBD reader's Bluetooth LE helper
    (`obd-ble/test.sh`, which builds `obd-ble/out/obd-ble` and checks it with no reader present;
