@@ -7,7 +7,11 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-Nothing on main since 0.17.0 yet.
+On main since 0.17.0; the version stays 0.17.0 until a release is made.
+
+**The Zig engine's `jobs` takes `startWithinSeconds`**: once the request has run that long, no
+further item starts (each is `not_run`); a running job is not cut. Nothing sends it yet
+([docs/api.md](docs/api.md#jobs); difference D75 in [ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md)).
 
 ## What changed in 0.17.0
 
@@ -187,10 +191,6 @@ stopped at "Staging", and a run on a used checkout staged whatever helper was bu
 runs `obd-ble/test.sh` (build and checks, never the Bluetooth checks) after the engines, and a run
 that builds stops before the suites when `swiftc` is missing. Nothing changes on Linux or with
 `--no-build`.
-
-**The Zig engine's `jobs` takes `startWithinSeconds`**: once the request has run that long, no
-further item starts (each is `not_run`); a running job is not cut. Nothing sends it yet
-([docs/api.md](docs/api.md#jobs)).
 
 ## What changed in 0.16.0
 
