@@ -132,7 +132,10 @@ must not stop the day's batch.
   records, 9445 and 9446 the corresponding RES records (same notes). `KOMB60` `A559` shows
   "frequency: not counted" and keeps its old stamp (the KOMB does not count repeats), so its stamp
   does not date the latest cut (same notes). The bridge reads no clock: "Rel. time" in the KGM tables is the
-  instrument cluster's seconds counter, and the SGBD does not say what it counts from.
+  instrument cluster's seconds counter, and the SGBD does not say what it counts from. The `When`
+  column dates the wake-up rows from that counter, anchored on the read's own wake-up (`about …`
+  when checked against the earlier read, `no later than …` otherwise; `–` before a counter
+  restart): see `wake-cause.md`.
 - **The fuse-pull pattern.** Per the owner's 2026-11-30 session notes (read through the bridge on
   29/11 and 30/11; the raw reads are not in this repo), with F36 = PGS out: `PM_INFO_1`'s newest
   sleep cycles read 0, `2DED` (the DME's quiescent-current fault, CDKPMRUHV; see the cookbook) did not come back, PGS no longer appears among block 3's wakers, and

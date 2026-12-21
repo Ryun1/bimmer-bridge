@@ -371,10 +371,29 @@ the same text as the tools; on failure the bracketed error on stderr and exit 1;
   `buffer wrapped since the earlier read: <k> of its rows are gone (oldest first: …); rows written
   and pushed out in between are lost too`; with none gone, a full later read in which every row is
   new adds `every row is new: the buffer wrapped at least once; how many rows were lost is
-  unknown`. Under new rows: `rows cannot be dated: rel. time is the cluster's own counter, and no
-  job here reads its current value (checked in KGM_60, KOMB60, CAS)`, and in the read view each new
-  row's time is given as `+N h of cluster time after the newest earlier row`, never as wall time. These lines
-  appear only when there are new rows.
+  unknown`. In the read view each new row's rel. time also carries `+N h of cluster time after the
+  newest earlier row`. These lines appear only when there are new rows.
+- **Wake-up row times.** No allowed job reads the cluster's counter now (checked in `KGM_60`,
+  `KOMB60`, `CAS`, `N62_TUE`), but block 3's newest row is the wake-up the read itself caused, so
+  a row's time is the read's time minus the counter difference (`mac-mcp/src/wakeDating.ts`). The
+  block 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as
+  `    about 2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own
+  time. When the newest row's counter advanced within 15 minutes of the clock since the earlier
+  stored read, times print as `about …` and the note under the table names the check (`Times: the
+  cluster's counter, anchored on the newest row as this read's own wake-up; checked against the
+  read of 2026-12-04 20:13: 2 min apart over 16.1 days.`); otherwise (no earlier read, a restart
+  in between, a larger gap) they print as `no later than …` and the note says why. The counter
+  restarts: going from the newest row to older ones, the first row with a higher counter than the
+  row before it and every older row print `–` ("Rows from row N on are older than a counter
+  restart and are not dated."), as do placeholder counters (0xFF…). Block 1 rows are dated from
+  the same call's block 3 anchor (no block 3 in the call: no column, and the note says so), only
+  when the row's km is at or above the oldest dated block 3 row's (a row with no km is not
+  dated), with the same check against block 3's earlier stored read, so both tables say `about`
+  or both say `no later than`. While the table has times, the `Highest rel. time` line is left
+  out (after a counter restart it can name an old row). A view given no read time prints no
+  times and keeps the `Highest rel. time` line. Desk evidence: between the stored reads of 2026-12-04
+  20:13:03Z and 2026-12-20 22:29:03Z the newest row's counter advanced 1,390,436 s against
+  1,390,560 s on the clock.
 - **List vs detail (0.14.0).** When one read (a batch, a stored session) has both a code's list
   entry and its detail and they give different present/stored states, the list line gets `(the
   detail read says: <state>; the module sent status <xx> in the list and <yy> in the detail)`, in

@@ -190,6 +190,26 @@ describe("runJobBatch with the history store", () => {
     expect(JSON.parse(readFileSync(path, "utf8"))[KEY].current.sets).toEqual(ROWS);
   });
 
+  it("hands the formatter the read's time from the history clock (for the wake-up rows' times)", async () => {
+    const store = new HistoryStore(path, () => 5);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    await runJobBatch({ ...deps([block3()], store), history: { store, sessionStart: () => DAY, now: () => 2 * DAY } }, [req()]);
+    expect(spy.mock.calls[0]![1]?.readAt).toBe(2 * DAY);
+  });
+
+  it("hands block 1's view block 3's earlier read, so both tables check the counter alike", async () => {
+    const store = new HistoryStore(path, () => 5);
+    store.record(KEY, 1, [{ ROW: 3 }]);
+    store.record("KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", 1, [{ ROW: 1 }]);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const b1 = result("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", ROWS);
+    await runJobBatch(deps([b1, block3()], store), [{ ecu: "KGM_60", job: "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1" }, req()]);
+    const ctxOf = (job: string) => spy.mock.calls.find((c) => c[0].job === job)![1];
+    expect(ctxOf("STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1")?.block3Previous).toEqual({ at: new Date(5).toISOString(), sets: [{ ROW: 3 }] });
+    expect(ctxOf("STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3")?.block3Previous).toBeUndefined();
+    expect(ctxOf("STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3")?.previous?.sets).toEqual([{ ROW: 3 }]);
+  });
+
   it("says there is no read from an earlier car session on the first read", async () => {
     const store = new HistoryStore(path);
     const spy = vi.spyOn(formatEdiabas, "formatJobResult");

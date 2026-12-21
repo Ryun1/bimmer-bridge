@@ -61,9 +61,14 @@ export interface BatchDeps {
 /** An item of ediabas_read_faults not sent because the client cancelled the call before its request. */
 const CANCELLED_ITEM = "not read: the client cancelled this call before this request; it was not sent.";
 
+const KGM_BLOCK_1 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
+const KGM_BLOCK_3 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
+
 export interface History {
   store: HistoryStore;
   sessionStart: () => number | null;
+  /** The clock (ms since the epoch), for the read's time; default Date.now. */
+  now?: () => number;
 }
 
 /**
@@ -85,6 +90,8 @@ export function historyView(
   const key = history ? historyKey(r, requestedEcu) : null;
   const session = history?.sessionStart() ?? null;
   const ctx: ViewContext = batch ? { batch } : {};
+  // The view is built as the answer arrives: now is the read's time.
+  ctx.readAt = (history?.now ?? Date.now)();
   if (offsets) ctx.offsets = offsets;
   if (meanings?.size) ctx.meanings = meanings;
   let previous: StoredRead | undefined;
@@ -98,6 +105,11 @@ export function historyView(
       const stored = history.store.record(key, session, r.sets);
       if (previous) ctx.previous = previous;
       else ctx.notCompared = !stored ? NOT_COMPARED_UNSTORED : comparesWithLastRead(key) ? NOT_COMPARED_NONE : NOT_COMPARED_FIRST;
+      // Block 1 is dated from block 3's anchor: block 3's earlier read checks the counter for both.
+      if (!raw && key === KGM_BLOCK_1) {
+        const b3 = history.store.baseline(KGM_BLOCK_3, session);
+        if (b3) ctx.block3Previous = b3;
+      }
     }
   }
   if (raw) return { text: formatJobRaw(r) };

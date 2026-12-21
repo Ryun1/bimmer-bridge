@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
 import { formatJobResult } from "../src/formatEdiabas.js";
 import { addressNames, BLOCK3_CAPACITY, formatHistoryResult, isHistoryResult, parseBlock, wrapLines } from "../src/formatHistory.js";
+import { localTime } from "../src/formatCommon.js";
 import { allNew, BLOCK3_JOB, block3Sets, earlierRead } from "./kgmBlock3Fixture.js";
 
 /**
@@ -437,11 +438,14 @@ describe("block 3 wrap warning (2026-12-02 read)", () => {
     expect(wrapLines(short, cur, BLOCK3_CAPACITY)).toEqual([]);
   });
 
-  it("the view: wrap line, dating note and hours after the newest earlier row", () => {
+  it("the view: wrap line and hours after the newest earlier row; no read time, no times", () => {
     const at = new Date(2026, 11, 1, 9, 0, 0).toISOString();
     const t = formatHistoryResult(result(BLOCK3_JOB, sets), { previous: { at, sets: earlierRead(sets, 3) } });
     expect(t).toContain("buffer wrapped since the earlier read: 3 of its rows are gone");
-    expect(t).toContain("rows cannot be dated: rel. time is the cluster's own counter, and no job here reads its current value (checked in KGM_60, KOMB60, CAS)");
+    // Without the read's time (an old caller) the view prints no times and no dating note.
+    expect(t).not.toContain("cannot be dated");
+    expect(t).not.toContain("When");
+    expect(t).not.toContain("Times:");
     // Newest earlier row has rel 860075 (the made-up lost PGS row); the new rows are all lower: no hours claim.
     expect(t).not.toContain("h of cluster time");
   });
@@ -460,5 +464,108 @@ describe("block 3 wrap warning (2026-12-02 read)", () => {
     const t = formatHistoryResult(result(BLOCK3_JOB, sets), { previous: { at, sets } });
     expect(t).not.toContain("wrapped");
     expect(t).not.toContain("cannot be dated");
+  });
+});
+
+describe("wake-up row times (wakeDating.ts)", () => {
+  const sets = block3Sets();
+  const minute = (ms: number): string => localTime(new Date(ms)).slice(0, 16);
+  // The 2026-12-02 read: slot 1 rel 199849, slot 2 199714 … slot 13 rel 5, slot 14 1558 (a restart).
+  const readAt = Date.parse("2026-12-02T09:00:00Z");
+
+  it("block 3 prints a When column, upper bounds without an earlier read, nothing past the restart", () => {
+    const t = formatHistoryResult(result(BLOCK3_JOB, sets), { readAt });
+    expect(t).toContain("| # | Module(s) | Diag id | CAN id | km (dash, 8 km steps) | Rel. time (s) | When |");
+    expect(t).toMatch(new RegExp(`^\\| 1 \\| .* \\| 199849 \\| no later than ${minute(readAt)} \\|$`, "m"));
+    expect(t).toMatch(new RegExp(`^\\| 2 \\| .* \\| 199714 \\| no later than ${minute(readAt - 135_000)} \\|$`, "m"));
+    expect(t).toMatch(new RegExp(`^\\| 13 \\| .* \\| 5 \\| no later than ${minute(readAt - 199844_000)} \\|$`, "m"));
+    expect(t).toMatch(/^\| 14 \| .* \| 1558 \| – \|$/m);
+    expect(t).toMatch(/^\| 26 \| .* \| – \|$/m);
+    expect(t).toContain(`${FOOTER}\nTimes: the cluster's counter, anchored on the newest row as this read's own wake-up; not checked: no earlier read to check the counter against; times are upper bounds ("no later than"). Rows from row 14 on are older than a counter restart and are not dated.`);
+    expect(t).not.toContain("cannot be dated");
+    expect(t).not.toMatch(/NaN|Invalid Date/);
+  });
+
+  it("the Highest rel. time line is left out when the view dates rows, kept without a read time", () => {
+    expect(formatHistoryResult(result(BLOCK3_JOB, sets), { readAt })).not.toContain("Highest rel. time");
+    expect(formatHistoryResult(result(BLOCK3_JOB, sets))).toContain("Highest rel. time (860075): row 19 PGS");
+  });
+
+  it("one call with blocks 1 and 3 and an earlier block-3 read inside the tolerance: about in both, the same check", () => {
+    const b3 = block3([{ can: 0x4e0, senders: [PGS], km: 160100, rel: 200010 }, { can: 0x4e0, senders: [KBM], km: 160092, rel: 199000 }]);
+    const b1 = block1([0x27, 0x72]); // rel 200001, 200002; km 160101, 160102
+    const earlier = block3([{ can: 0x4e0, senders: [KBM], km: 160092, rel: 199000 }]);
+    const prevAt = readAt - 1010_000 - 120_000; // the counter 1010 s on, the clock 1130 s: 2 min apart
+    const previous = { at: new Date(prevAt).toISOString(), sets: earlier.sets };
+    const check = `checked against the read of ${minute(prevAt)}: 2 min apart over 0.0 days.`;
+    const t3 = formatHistoryResult(b3, { batch: [b1, b3], readAt, previous });
+    const t1 = formatHistoryResult(b1, { batch: [b1, b3], readAt, block3Previous: previous });
+    expect(t3).toContain(`| about ${minute(readAt)} |`);
+    expect(t3).toContain(check);
+    expect(t1).toMatch(new RegExp(`^\\| 1 \\| .* \\| 200001 \\| about ${minute(readAt - 9_000)} \\|$`, "m"));
+    expect(t1).toContain(`Times: the cluster's counter, anchored on block 3's newest row as this read's own wake-up; ${check}`);
+    // Without an earlier block-3 read both tables are upper bounds.
+    expect(formatHistoryResult(b1, { batch: [b1, b3], readAt })).toContain(`| no later than ${minute(readAt - 9_000)} |`);
+  });
+
+  it("block 1 with block 3 in the call but no row in it: block 3's own note", () => {
+    const b1 = block1([0x27]);
+    const empty = block3([{ can: 0, senders: [], km: 0, rel: 0 }]);
+    const t = formatHistoryResult(b1, { batch: [b1, empty], readAt });
+    expect(t).toContain("Times, from block 3: no row to date.");
+    expect(t).not.toContain("no counter or time");
+  });
+
+  it("block 3 checked against the earlier read: about, and the check named", () => {
+    const earlier = earlierRead(sets, 2, false); // its newest row is slot 3: rel 181561, 18288 s before slot 1
+    const prevAt = readAt - 18288_000 - 60_000;
+    const t = formatHistoryResult(result(BLOCK3_JOB, sets), { readAt, previous: { at: new Date(prevAt).toISOString(), sets: earlier } });
+    expect(t).toMatch(new RegExp(`^\\| 1\\* \\| .* \\| about ${minute(readAt)} \\|$`, "m"));
+    expect(t).toContain(`checked against the read of ${minute(prevAt)}: 1 min apart over 0.2 days.`);
+    expect(t).not.toContain("cannot be dated");
+  });
+
+  it("block 3 with placeholder counters, one row, or no row: no NaN", () => {
+    const one = block3([{ can: 0x4e0, senders: [PGS], km: 160000, rel: 0xffffffff }, { can: 0x4e0, senders: [PGS], km: 159992, rel: 5000 }]);
+    const t = formatHistoryResult(one, { readAt });
+    expect(t).toContain("Times: not dated: the newest row, the anchor, has no counter.");
+    expect(t).not.toMatch(/NaN|Invalid Date/);
+    const single = formatHistoryResult(block3([{ can: 0x4e0, senders: [PGS], km: 160000, rel: 5000 }]), { readAt });
+    expect(single).toContain(`| no later than ${minute(readAt)} |`);
+    const none = formatHistoryResult(block3([{ can: 0, senders: [], km: 0, rel: 0 }]), { readAt });
+    expect(none).toContain("Times: no row to date.");
+    expect(none).not.toMatch(/NaN|Invalid Date/);
+  });
+
+  it("block 3's unused all-zero slots do not lower block 1's km floor", () => {
+    // Two used rows, then 24 unused slots (CAN id, km and rel. time all 0).
+    const b3 = block3([
+      { can: 0x4e0, senders: [PGS], km: 160100, rel: 200010 },
+      { can: 0x4e0, senders: [KBM], km: 160092, rel: 199000 },
+      ...Array.from({ length: 24 }, () => ({ can: 0, senders: [] as [number, string][], km: 0, rel: 0 })),
+    ]);
+    expect(parseBlock(b3).records).toHaveLength(2);
+    // Address 0x55 at km 150000 is below the oldest dated block-3 row (160092): not dated.
+    const b1 = result(B1, [{ STAT_VERURSACHER_1: 0x27, STAT_RELATIVZEIT_WERT_1: 200001, STAT_KM_STAND_WERT_1: 160101, STAT_VERURSACHER_2: 0x55, STAT_RELATIVZEIT_WERT_2: 1000, STAT_KM_STAND_WERT_2: 150000 }]);
+    const t = formatHistoryResult(b1, { batch: [b1, b3], readAt });
+    expect(t).toMatch(new RegExp(`^\\| 1 \\| .* \\| 200001 \\| no later than ${minute(readAt - 9_000)} \\|$`, "m"));
+    expect(t).toMatch(/^\| 2 \| 0x55 \| .* \| 1000 \| – \|$/m);
+    expect(t).toContain("Rows below the oldest dated block-3 row's km are not dated");
+  });
+
+  it("block 1 dated from the same call's block 3; without block 3, a reason and no column", () => {
+    const b3 = block3(block3Records()); // slot 1 rel 100000, km 160000 … slot 13 rel 107200, km 160096: a restart from slot 2
+    const b1 = block1([0x27, 0x72]); // rel 200001, 200002 (above the anchor), km 160101, 160102
+    const t = formatHistoryResult(b1, { batch: [b1, b3], readAt });
+    expect(t).toContain("| # | Caused by (address) | km | Rel. time (s) | When |");
+    expect(t).toMatch(/^\| 1 \| 0x27 PGS \(name from block 3\) \| .* \| 200001 \| – \|$/m);
+    expect(t).toContain("Rows with a counter above the anchor's are older than a counter restart and are not dated.");
+    const anchor = block3([{ can: 0x4e0, senders: [PGS], km: 160100, rel: 200010 }, { can: 0x4e0, senders: [KBM], km: 160092, rel: 199000 }]);
+    const t2 = formatHistoryResult(b1, { batch: [b1, anchor], readAt });
+    expect(t2).toMatch(new RegExp(`^\\| 1 \\| .* \\| 200001 \\| no later than ${minute(readAt - 9_000)} \\|$`, "m"));
+    expect(t2).toContain("anchored on block 3's newest row as this read's own wake-up");
+    const alone = formatHistoryResult(b1, { batch: [b1], readAt });
+    expect(alone).toContain("| # | Caused by (address) | km | Rel. time (s) |\n");
+    expect(alone).toContain("Times: not dated: block 3 is not in this call (its newest row is the anchor).");
   });
 });
