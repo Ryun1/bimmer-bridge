@@ -268,8 +268,10 @@
 
 ### Task 5: Prove it (the controller, no code)
 
-- [ ] Pull request 1's run: "Reference and parity harness" green, five `check-skips: ... as pinned` lines, `check-golden-rewrite: 46 files ... say what HEAD says`, the job under 9 minutes.
-- [ ] Pull request 2's run: both restore steps ran; no "Saving Zig cache" line. After its merge, `main`'s run saves four `zig-cache-` keys on `refs/heads/main`.
-- [ ] Pull request 3's run: `plan` prints `macos=true` and two legs; five macOS jobs; the obd-ble step ran in the Zig leg; the restore steps hit `main`'s `zig-cache-` keys.
+- [x] Pull request 1 (#160), run 50797259952: "Reference and parity harness" green in 5 min 30 s (the Parity harness alone took 13 min 41 s), five `check-skips: ... as pinned` lines, `check-golden-rewrite: 46 files ... say what HEAD says`. The run took 7.5 min, against 15.6.
+- [x] Pull request 2 (#161), run 50799630501: the restore steps ran and found no cache (a cold build, once: the macOS Zig leg took 6 min 18 s); the clear and save steps were skipped. After its merge, `main`'s run 50801360346 saved four `zig-cache-` keys on `refs/heads/main`, 51 to 101 MB each (setup-zig's were 150 to 470 MB).
+- [x] Pull request 3 (#171), run 50802908123: `Plan` took 5 s and gave two legs; five macOS jobs and no "Release build (macOS)"; the obd-ble step ran in the Zig leg; the restore steps hit `main`'s `zig-cache-` keys (the macOS Zig leg took 3 min 52 s). The longest job was the Homebrew formula, 6 min 31 s. The run itself took 15.8 min: its macOS jobs waited up to 11 min for a runner behind three other runs.
 - [ ] Pull request 4 (this plan, docs only): `plan` prints `macos=false`; `native`, `watch` and `formula` skipped; no macOS job ran.
-- [ ] Wall time of a lone run on `main` after pull request 3, against 15.6 min.
+- [x] `main`'s run after pull request 3 (50810266249): 8.9 min, against 15.6. It has six macOS jobs (the five and the macOS Release leg, its longest job at 7 min 20 s), and three of them waited about 80 s for a runner.
+
+Changed while building: pull request 3 also corrects two sentences of `docs/development.md` outside its CI section (when the macOS Release leg and the Homebrew job run), and one existing test's pattern for first-party actions now accepts a sub-action (`actions/cache/restore@v4`).
