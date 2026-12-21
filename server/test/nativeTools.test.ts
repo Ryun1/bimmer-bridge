@@ -1717,6 +1717,15 @@ describe("bridge_logs on native", () => {
     const { instructions } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     expect(instructions).toContain("bridge_logs_list and bridge_logs_read read the engine's audit log, traces and recordings; traces and recordings hold the VIN.");
   });
+
+  it("the instructions and the sweep's description say census: true reads the idents in the same pass", async () => {
+    const { client, instructions } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
+    expect(instructions).toContain("ediabas_sweep (census: true reads the idents in the same pass) and ediabas_census: after ediabas_vehicle_status, repeat until done.");
+    const sweep = (await client.listTools()).tools.find((t) => t.name === "ediabas_sweep")!;
+    const props = sweep.inputSchema.properties as Record<string, { description?: string; type?: string }>;
+    expect(props.census).toMatchObject({ type: "boolean", description: "Also ask each module that is not silent or skipped for IDENT in the same pass and store the census, so ediabas_census is not needed." });
+    expect(sweep.description).toContain("census: true");
+  });
 });
 
 /**

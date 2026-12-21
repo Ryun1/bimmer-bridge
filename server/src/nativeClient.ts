@@ -27,7 +27,7 @@ import {
 } from "./apiTypes.js";
 import type { EdiabasBackend, JobRequest } from "./backend.js";
 import type { MacLatchEvent } from "./macLatch.js";
-import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, sentRecordUnusable, sentRecordUnusableUnlatched } from "./errors.js";
+import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, invalidArguments, sentRecordUnusable, sentRecordUnusableUnlatched } from "./errors.js";
 
 // gate, latch, approvals and cable.holders are absent from an engine before them: a missing
 // gate is a mismatch (gateMatches), the others say nothing.
@@ -293,8 +293,17 @@ export class NativeClient implements EdiabasBackend {
    * Each item's error gets its text here, worded for the native engine as a whole request's is,
    * so the formatters show it as it is rather than in the VM's words.
    */
-  async runJobs(items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
-    const params = timeoutSeconds === undefined ? { items: items.map(defined) } : { items: items.map(defined), timeoutSeconds };
+  async runJobs(items: JobRequest[], timeoutSeconds?: number, startWithinSeconds?: number): Promise<JobsResponse> {
+    // The engine starts no item later than this many seconds after the request began; one not
+    // started comes back ok: false with code not_run (docs/api.md, "jobs").
+    if (startWithinSeconds !== undefined && (!Number.isInteger(startWithinSeconds) || startWithinSeconds < 1)) {
+      throw invalidArguments(`startWithinSeconds must be a whole number of at least 1 (got ${String(startWithinSeconds)}). Nothing was sent.`);
+    }
+    const params = {
+      items: items.map(defined),
+      ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      ...(startWithinSeconds === undefined ? {} : { startWithinSeconds }),
+    };
     const r = await this.request("jobs", params, JobsResponseSchema, true);
     if (r.items.length !== items.length) throw engineAnswerUnreadable("jobs");
     return {

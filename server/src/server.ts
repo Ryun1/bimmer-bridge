@@ -33,7 +33,7 @@ import { labelLogged, silentFor } from "./carLogViews.js";
 import { sessionsDir as obdSessionsDir } from "./obd/protocol.js";
 import { listSessions as listObdSessions } from "./obd/summary.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_NO_ANSWER, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
-import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus, NO_ANSWER as CENSUS_NO_ANSWER } from "./census.js";
+import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus, NO_ANSWER as CENSUS_NO_ANSWER, sweepCensusRecord, type CensusRecord } from "./census.js";
 import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP2_ECU, DRAIN_STEP3_ECU, drainExtras, drainReadsMissing, drainStepRan, drainStepText, drainStepsLeft, mayStart, type DrainStep } from "./drainRead.js";
 import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
 import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
@@ -79,7 +79,7 @@ export const NATIVE_INSTRUCTIONS = [
   "If the engine or the cable is unavailable, relay the message's fix rather than retrying.",
   "bridge_logs_list and bridge_logs_read read the engine's audit log, traces and recordings; traces and recordings hold the VIN.",
   "ediabas_fault_text, ediabas_find_jobs, ediabas_trend read files only, no car needed; run ediabas_changes after a car read.",
-  "ediabas_sweep and ediabas_census: after ediabas_vehicle_status, repeat until done.",
+  "ediabas_sweep (census: true reads the idents in the same pass) and ediabas_census: after ediabas_vehicle_status, repeat until done.",
   "car_log_add records what the user did to the car (a fuse out or in, locked, a drive); it writes a file on this Mac and sends nothing.",
 ].join(" ");
 
@@ -206,6 +206,14 @@ interface CallContext {
    * final-class error part-way (FINAL_CODES: the first such code); unset means `ok`.
    */
   outcome?: string | undefined;
+}
+
+/**
+ * A sweep's or census's final code (ModuleRunResult.finalCode, final by construction: FINAL_CODES,
+ * or a batch the engine rejected as bad_request) as the call's audit outcome, when none is set.
+ */
+function noteRunFinal(ctx: CallContext, code: string | null): void {
+  if (ctx.outcome === undefined && code !== null) ctx.outcome = code;
 }
 
 /** Keeps the first final-class code (FINAL_CODES) as the call's audit outcome. */
@@ -1482,7 +1490,7 @@ export function buildServer(parts: ServerParts): McpServer {
     if (d.kind === "resume" && d.note) notes.push(d.note.replace("the sweep's own list", `the ${w.noun}'s own list`).replace("since the sweep started", `since the ${w.noun} started`));
     // A fresh start names the order's source (a copied fa.trc can be stale); a missing order was named above.
     if (d.kind === "new" && "order" in fa) notes.push(orderLine(fa, fa.order.options.filter((o) => cfg.byOption[o]).length, settingsFile));
-    return { fa, notes, state: d.state };
+    return { fa, notes, state: d.state, resumed: d.kind === "resume" };
   };
 
   /**
@@ -1500,7 +1508,7 @@ export function buildServer(parts: ServerParts): McpServer {
     if (order.stop !== undefined) return { kind: "stopped" as const, text: [...order.notes, `Stopped: ${order.stop.reason} — ${order.stop.advice}`].join("\n") };
     try {
       const r = await startRun(w, p);
-      return { kind: "run" as const, ...p, fa: r.fa, state: r.state, notes: [...order.notes, ...r.notes], order };
+      return { kind: "run" as const, ...p, fa: r.fa, state: r.state, resumed: r.resumed, notes: [...order.notes, ...r.notes], order };
     } catch (e) {
       throw withOrderLines(e, order);
     }
@@ -1532,6 +1540,16 @@ export function buildServer(parts: ServerParts): McpServer {
       onResult(req, r);
       return r;
     },
+    runJobs: async (reqs, o) => {
+      const r = await ediabas.runJobs(reqs, SWEEP_JOB_TIMEOUT_SECONDS, o.startWithinSeconds);
+      r.items.forEach((it, i) => {
+        if (it.ok && it.result) {
+          onOk(reqs[i]!.ecu);
+          onResult(reqs[i]!, it.result);
+        }
+      });
+      return r.items;
+    },
     allowed: (req) => {
       const v = policy.evaluate(req);
       return v.allowed ? null : v.rule;
@@ -1554,6 +1572,17 @@ export function buildServer(parts: ServerParts): McpServer {
     stopBelowVolts,
     signal,
   });
+
+  /**
+   * A finished census (ediabas_census, or a sweep with the census): the table compared with the
+   * newest stored census before it, then stored under `<dataDir>/census`, and the Stored: line.
+   */
+  const storeCensus = (record: CensusRecord, finishedAt: string, dataDir: string): string[] => {
+    const censuses = new CensusStore(join(dataDir, "census"), parts.log);
+    const prev = censuses.latest(finishedAt);
+    const path = censuses.save(finishedAt, record);
+    return [formatCensus(record, prev, parts.moduleLabels ?? {}, parts.settingsName), "", path === null ? "This census could not be stored (see the server log); the next one is compared with an older one." : `Stored: ${path}`];
+  };
 
   /**
    * One sweep or census call at a time: a second (Claude Desktop gave up waiting and called again)
@@ -1580,10 +1609,12 @@ export function buildServer(parts: ServerParts): McpServer {
         "It stops at the time budget (budgetSeconds, default 25, counted from the start of the call), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
         "Call it again to continue where it stopped; a final stop needs restart: true once its cause is dealt with. " +
         "Prints one line per module and, when every module is done, the expected-module check. " +
+        "With census: true it also asks each module that is not silent or skipped for IDENT in the same pass (fixed when the sweep starts; restart: true changes it) and, when every module is done, prints and stores the census as ediabas_census does. " +
         "Full fault tables are in ediabas_session_report. Read-only: it cannot clear faults.",
       inputSchema: {
         details: z.boolean().optional().describe("Also run FS_LESEN_DETAIL for each fault found (more reads from the car)."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
+        census: z.boolean().optional().describe("Also ask each module that is not silent or skipped for IDENT in the same pass and store the census, so ediabas_census is not needed."),
         restart: z.boolean().optional().describe("Start a new sweep instead of continuing the stored one."),
         budgetSeconds: z.number().int().min(10).max(30).optional().describe("Seconds this call may use, 10-30 (default 25)."),
       },
@@ -1598,20 +1629,30 @@ export function buildServer(parts: ServerParts): McpServer {
           return oneRun("sweep", async () => {
             const begun = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             if (begun.kind === "stopped") return begun.text;
-            const { cfg, fa, store, notes, state, stopBelowVolts, order } = begun;
+            const { cfg, fa, store, notes, state, stopBelowVolts, order, resumed, dataDir } = begun;
+            // D7: a new sweep takes the argument; a resumed one keeps its own, and a differing argument is a note.
+            const censusNotes: string[] = [];
+            if (!resumed) {
+              if (a.census === true) state.census = true;
+            } else if (a.census !== undefined && a.census !== (state.census === true)) {
+              censusNotes.push(`This sweep was started ${state.census === true ? "with" : "without"} the census. Call with restart: true to change that.`);
+            }
             const res = await sweepCall(runDeps(store, stopBelowVolts, ctx.signal), state, {
               details: a.details === true,
               includeInfoMemory: a.includeInfoMemory === true,
               budgetSeconds: a.budgetSeconds ?? 25,
               startedAt,
+              census: state.census === true,
             }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
-            noteFinal(ctx, res.finalCode);
+            noteRunFinal(ctx, res.finalCode);
             const silent = silentNow();
-            const out = [...notes, ...labelLogged(res.lines, silent, SWEEP_NO_ANSWER), "Full fault tables are in ediabas_session_report."];
+            const out = [...notes, ...censusNotes, ...labelLogged(res.lines, silent, SWEEP_NO_ANSWER), "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
               out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent: silent, settingsName: settingsFile }));
+              // D6: the census, as ediabas_census ends; nothing is written to census.json.
+              if (res.state.census === true) out.push("", ...storeCensus(sweepCensusRecord(res.state), res.state.stopped!.at, dataDir));
             }
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
@@ -1651,16 +1692,9 @@ export function buildServer(parts: ServerParts): McpServer {
             const res = await censusCall(runDeps(store, stopBelowVolts, ctx.signal), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
-            noteFinal(ctx, res.finalCode);
+            noteRunFinal(ctx, res.finalCode);
             const out = [...notes, ...labelLogged(res.lines, silentNow(), CENSUS_NO_ANSWER)];
-            if (res.finished) {
-              const finishedAt = res.state.stopped!.at;
-              const censuses = new CensusStore(join(dataDir, "census"), parts.log);
-              const record = censusRecord(res.state);
-              const prev = censuses.latest(finishedAt);
-              const path = censuses.save(finishedAt, record);
-              out.push("", formatCensus(record, prev, parts.moduleLabels ?? {}, parts.settingsName), "", path === null ? "This census could not be stored (see the server log); the next one is compared with an older one." : `Stored: ${path}`);
-            }
+            if (res.finished) out.push("", ...storeCensus(censusRecord(res.state), res.state.stopped!.at, dataDir));
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
             return warning ? `${warning}\n\n${text}` : text;

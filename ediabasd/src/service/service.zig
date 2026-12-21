@@ -6,19 +6,25 @@
 //! `Poisoned`, `Dispose`). Messages are copied from there. policy/cases/golden/service-cases.json holds the
 //! reference's answers, run here through src/testing/scripted_runner.zig on a clock.Fixed.
 //!
-//! One item, in RunItem's order: an earlier job that did not stop is `not_run`; a budget that
-//! is used up is `not_run`; the policy verdict; the file exists (`ecu_not_found`); `begin` once
-//! per request (EnsureInit); if the verdict asks for the screen, the SGBD it is screened
-//! against (`runner.file`: a group with no stored variant is first resolved at the car, as the
-//! reference's `_JOBCOMMENTS` resolved it, under the item's timeout) and `job_screen.screenJob`;
-//! then the job. A `frame_refused` from the screen (the group's resolution included) or from
-//! the job fails the whole request. `execute` is the one loop the job and the resolution run
-//! in: start, then the state after each wait on the runner (`runner.wait`: up to 50 ms of the
-//! clock, the reference's poll, ended early by a runner whose job has finished, README D74); at
-//! the limit (the timeout, or what is left of the request's budget) a cancel, then up to 10 s
-//! more of the same waits; a job still busy then poisons the request: nothing more is started,
-//! `end` is never called, and the service is stuck for good. `end` is called once, when the request ends, if `begin` was and
-//! no job is stuck.
+//! One item, in RunItem's order: an earlier job that did not stop is `not_run`; a budget that is
+//! used up is `not_run`; a `jobs` request that has run for its `startWithinSeconds` is `not_run`
+//! (the Zig engine's own; the reference has no such limit); the policy verdict; the file exists
+//! (`ecu_not_found`); `begin` once per request (EnsureInit); if the verdict asks for the screen,
+//! the SGBD it is screened against (`runner.file`: a group with no stored variant is first resolved
+//! at the car, as the reference's `_JOBCOMMENTS` resolved it, under the item's timeout) and
+//! `job_screen.screenJob`; then the job. A `frame_refused` from the screen (the group's resolution
+//! included) or from the job fails the whole request. `execute` is the one loop the job and the
+//! resolution run in: start, then the state after each wait on the runner (`runner.wait`: up to 50
+//! ms of the clock, the reference's poll, ended early by a runner whose job has finished, README
+//! D74); at the limit (the timeout, or what is left of the request's budget) a cancel, then up to
+//! 10 s more of the same waits; a job still busy then poisons the request: nothing more is started,
+//! `end` is never called, and the service is stuck for good. `end` is called once, when the request
+//! ends, if `begin` was and no job is stuck.
+//!
+//! "Start" in `startWithinSeconds` is the moment the engine turns to the item: the limit is
+//! checked once, there, before the policy verdict, so an item it lets through may then run its
+//! description screen, a group's resolution at the car and the job, under the item's own
+//! timeout, after the limit has passed.
 //!
 //! Left out of EdiabasService.cs, statement by statement (line numbers at this branch):
 //!
@@ -149,7 +155,7 @@ pub const Service = struct {
         var session: Session = .init(self);
         errdefer self.last_sent = session.sent();
         errdefer _ = session.dispose();
-        const run = try self.runItem(&session, arena, body.request, self.effectiveTimeout(body.timeout_seconds));
+        const run = try self.runItem(&session, arena, body.request, self.effectiveTimeout(body.timeout_seconds), null);
         audit.ecu = run.ecu;
         audit.job = run.job;
         audit.rule = run.rule;
@@ -192,7 +198,7 @@ pub const Service = struct {
         defer audit.items = audits.items;
         for (body.items, 0..) |item, i| {
             const item_start = self.nowMs();
-            const run = try self.runItem(session, arena, item, timeout);
+            const run = try self.runItem(session, arena, item, timeout, body.start_within_seconds);
             const code: ?[]const u8 = if (run.whole) |w| w.code else switch (run.item) {
                 .ok => null,
                 .failure => |f| f.code,
@@ -213,14 +219,22 @@ pub const Service = struct {
     /// audit, and the failure of the whole request when there is one.
     const ItemRun = struct { item: describe.Outcome(Value), ecu: ?[]const u8, job: ?[]const u8, rule: ?[]const u8 = null, whole: ?Failure = null };
 
-    /// RunItem (:779).
-    fn runItem(self: *Service, session: *Session, arena: Allocator, req: request.JobRequest, timeout: i32) Allocator.Error!ItemRun {
+    /// RunItem (:779). `start_within` is a `jobs` request's `startWithinSeconds` (null for no
+    /// limit, and for a `job`): the Zig engine's own, with no counterpart in RunItem.
+    fn runItem(self: *Service, session: *Session, arena: Allocator, req: request.JobRequest, timeout: i32, start_within: ?i32) Allocator.Error!ItemRun {
         const item_start = self.nowMs();
         var run: ItemRun = .{ .item = undefined, .ecu = req.ecu, .job = req.job };
 
         if (session.poisoned) return fail(run, notRun(earlier_job_message), null);
         if (session.budgetLeftMs() <= 0) {
             return fail(run, notRun(try std.fmt.allocPrint(arena, "The request reached its {d} s limit before this job started.", .{self.max_timeout_seconds})), null);
+        }
+        // Not in the reference: `startWithinSeconds` bounds when an item may start, never how
+        // long a started job runs (its timeout and the request's budget do that, as above).
+        if (start_within) |limit| {
+            if (self.nowMs() -| session.start_ms >= @as(i64, limit) * 1000) {
+                return fail(run, notRun(try std.fmt.allocPrint(arena, "The request reached its {d} s start limit before this job started.", .{limit})), null);
+            }
         }
 
         const verdict = try self.options.policy.evaluate(arena, req.ecu, req.job, req.args, req.results);
@@ -1178,6 +1192,85 @@ test "the request's budget starts when the request does, and binds the screen's 
     try testing.expectEqual(1, b.scripted.started.items.len);
     try testing.expect(!b.service.stuck());
     try testing.expectEqual(2, b.scripted.ended);
+}
+
+test "startWithinSeconds: no item starts once the request has run that long; a running job is not cut; absent is no limit" {
+    // The Zig engine's own parameter: EdiabasService has no counterpart.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const items = [_]request.JobRequest{ .{ .ecu = "E1", .job = "IDENT" }, .{ .ecu = "E1", .job = "IDENT" }, .{ .ecu = "E1", .job = "IDENT" } };
+
+    // (a) Three 3 s jobs within 5 s: items 1 and 2 start (at 0 and 3 s), item 3 (at 6 s) does not.
+    {
+        var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+        defer fixed.deinit();
+        var b = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": 3000}}", "[\"E1\"]", 30, 60);
+        fixed.mono_ms = 1_000_000;
+        var audit: Audit = .{};
+        const got = (try b.service.runJobs(a, .{ .items = &items, .timeout_seconds = null, .start_within_seconds = 5 }, &audit)).ok;
+        const answered = got.object.get("items").?.array.items;
+        try testing.expect(answered[0].object.get("ok").?.bool);
+        try testing.expect(answered[1].object.get("ok").?.bool);
+        const late = try failureOf(answered[2]);
+        try testing.expectEqualStrings("not_run", late.object.get("code").?.string);
+        try testing.expectEqualStrings("The request reached its 5 s start limit before this job started.", late.object.get("message").?.string);
+        try testing.expect(late.object.get("details").? == .null);
+        try testing.expectEqual(2, b.scripted.started.items.len);
+        try testing.expectEqual(3, audit.items.len);
+        try testing.expectEqual(null, audit.items[0].error_code);
+        try testing.expectEqualStrings("not_run", audit.items[2].error_code.?);
+        try testing.expectEqualStrings("E1", audit.items[2].ecu.?);
+        try testing.expectEqualStrings("IDENT", audit.items[2].job.?);
+        try testing.expectEqual(1_006_000, fixed.mono_ms);
+        try testing.expectEqual(1, b.scripted.ended);
+    }
+
+    // (b) One 8 s job under startWithinSeconds 1 and timeoutSeconds 10: it started in time, so
+    // it runs to its end.
+    {
+        var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+        defer fixed.deinit();
+        var b = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": 8000}}", "[\"E1\"]", 30, 60);
+        var audit: Audit = .{};
+        const got = (try b.service.runJobs(a, .{ .items = items[0..1], .timeout_seconds = 10, .start_within_seconds = 1 }, &audit)).ok;
+        const only = got.object.get("items").?.array.items[0];
+        try testing.expect(only.object.get("ok").?.bool);
+        try testing.expectEqual(8000, only.object.get("result").?.object.get("durationMs").?.integer);
+        try testing.expectEqual(0, b.scripted.breaks);
+    }
+
+    // (c) No startWithinSeconds: all three 3 s jobs run.
+    {
+        var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+        defer fixed.deinit();
+        var b = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": 3000}}", "[\"E1\"]", 30, 60);
+        var audit: Audit = .{};
+        const got = (try b.service.runJobs(a, .{ .items = &items, .timeout_seconds = null }, &audit)).ok;
+        for (got.object.get("items").?.array.items) |i| try testing.expect(i.object.get("ok").?.bool);
+        try testing.expectEqual(3, b.scripted.started.items.len);
+        try testing.expectEqual(9000, got.object.get("durationMs").?.integer);
+    }
+
+    // (d) On the boundary: three 5 s jobs within 5 s. Item 2 would start at exactly 5 s, which
+    // is the limit reached (>=): it and item 3 are not_run.
+    {
+        var fixed: clock.Fixed = .{ .gpa = testing.allocator, .local = clock.localAt(0, 0) };
+        defer fixed.deinit();
+        var b = try bare(a, &fixed, "{\"E1 IDENT\": {\"busyMs\": 5000}}", "[\"E1\"]", 30, 60);
+        var audit: Audit = .{};
+        const got = (try b.service.runJobs(a, .{ .items = &items, .timeout_seconds = null, .start_within_seconds = 5 }, &audit)).ok;
+        const answered = got.object.get("items").?.array.items;
+        try testing.expect(answered[0].object.get("ok").?.bool);
+        for (answered[1..]) |late_item| {
+            const late = try failureOf(late_item);
+            try testing.expectEqualStrings("not_run", late.object.get("code").?.string);
+            try testing.expectEqualStrings("The request reached its 5 s start limit before this job started.", late.object.get("message").?.string);
+            try testing.expect(late.object.get("details").? == .null);
+        }
+        try testing.expectEqual(1, b.scripted.started.items.len);
+        try testing.expectEqual(5000, fixed.mono_ms);
+    }
 }
 
 test "once stuck, a further runJob or runJobs asks the runner for nothing" {

@@ -174,6 +174,29 @@ describe("NativeClient", () => {
     );
   });
 
+  it("a jobs line carries startWithinSeconds only when it is given", async () => {
+    const answer = { answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } };
+    const c = client([answer, answer]);
+    await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, 7);
+    await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10);
+    const params = readLog()
+      .filter((e) => e.kind === "req")
+      .map((e) => (JSON.parse(e.line!) as { params: Record<string, unknown> }).params);
+    expect(params[0]).toEqual({ items: [{ ecu: "NVE_65", job: "IDENT" }], timeoutSeconds: 10, startWithinSeconds: 7 });
+    expect(params[1]).toEqual({ items: [{ ecu: "NVE_65", job: "IDENT" }], timeoutSeconds: 10 });
+    expect("startWithinSeconds" in params[1]!).toBe(false);
+  });
+
+  it("a startWithinSeconds that is not a whole number of at least 1 is invalid_arguments, and nothing is written", async () => {
+    const c = client([{ answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } }]);
+    for (const bad of [0, -3, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, bad));
+      expect(e.code).toBe("invalid_arguments");
+      expect(e.message).toContain("startWithinSeconds");
+    }
+    expect(readLog().filter((e) => e.kind === "req")).toEqual([]);
+  });
+
   it("a job answer that fails its schema is ediabas_request_lost; a describe's stays bad_response", async () => {
     const c = client([{ answer: { ok: true, result: { ecu: "NVE_65", sets: "nope" } } }, { answer: { ok: true, result: { nonsense: true } } }]);
     const e = await rejection(c.runJob({ ecu: "NVE_65", job: "IDENT" }));

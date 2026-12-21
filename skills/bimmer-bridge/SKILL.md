@@ -49,9 +49,9 @@ detail of `ediabas_describe`, are in `references/car-tools.md`.
 | `ediabas_find_jobs` | keyword search over the job names, descriptions, arguments and results of 1–10 SGBDs, from the files: no car, nothing sent. Search in German (see below); it shows the policy verdict of each hit |
 | `ediabas_changes` | this car session against the one before it (at least 6 h earlier; sessions less than 6 h apart are one read and are merged): new, gone and still faults, new wake-ups and sleep cycles, battery and mileage. Reads the bridge's own snapshots; nothing is sent |
 | `ediabas_session_report` | a car session as markdown; `save: true` writes it to the captures folder. Nothing is sent |
-| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time; `ediabas_vehicle_status` first, then repeat until done (`references/car-tools.md`) |
+| `ediabas_sweep` | `FS_LESEN` of every module in the owner's expected list, one module at a time (the engine requests carry up to six modules each); `census: true` also reads each module's `IDENT` in the same pass and ends with the census; `ediabas_vehicle_status` first, then repeat until done (`references/car-tools.md`) |
 | `ediabas_drain_read` | the daily battery-drain read in one tool, up to three steps; `ediabas_vehicle_status` first, then repeat while it says to (`references/car-tools.md`) |
-| `ediabas_census` | `IDENT` of every module in the expected list, on the sweep's loop and rules; once after the clear-down, not every session (`references/car-tools.md`) |
+| `ediabas_census` | `IDENT` of every module in the expected list, on the sweep's loop and rules; for a census alone (a sweep with `census: true` already gives it); once after the clear-down, not every session (`references/car-tools.md`) |
 | `ediabas_trend` | one row per stored read, oldest first: dash miles, `Q SOC (Ah)`, `SOC fit`, sleep cycles, IBS volts, new KGM wake-up rows, the owner's watched codes (`trend.codes`), plus hand-kept rows marked `hand:` from `trend-seed.json`. For "is the fix holding?" in one call. Nothing is sent |
 | `car_log_add` | records what the user did to the car, dated: a fuse out or in (`item` F36; on `fuse_out`, `modules` it powers), locked, unlocked, a drive, battery registered, faults cleared, charger on or off, a note. `at` defaults to now. Writes a file on the Mac; nothing is sent |
 | `car_log_list` | the car log oldest first with ids, the bridge's own cable sessions and reader logs between the events (marked `bridge`), and which fuses are out now. Nothing is sent |
@@ -188,9 +188,13 @@ poll the car for a long time.
 
 **The sweep, the drain read and the census.** `ediabas_sweep` is for "read every module", after
 the clear-down or the recall work; `ediabas_drain_read` is the daily drain read;
-`ediabas_census` is for "which modules, which part numbers", once after the clear-down. Each
-starts only in a car session, so `ediabas_vehicle_status` comes first, and each is called again
-until it says it is done. How to run each and what its stops mean: `references/car-tools.md`.
+`ediabas_census` is for "which modules, which part numbers", once after the clear-down. When the
+user wants both, start the sweep with `census: true`: it reads each module's `IDENT` in the same
+pass and ends with the census table, so do not run `ediabas_census` after it. The choice is fixed
+when the sweep starts: a resumed sweep keeps it, and only `restart: true` changes it. Use
+`ediabas_census` for a census alone. Each starts only in a car session, so
+`ediabas_vehicle_status` comes first, and each is called again until it says it is done. A sweep
+call that stops with `IDENT owed: …` asks those reads first on the next call. How to run each and what its stops mean: `references/car-tools.md`.
 `ediabas_fault_history` and `ediabas_module_check` send nothing to the car: use them at the desk,
 for "when did this code first appear" and "is a module missing". A history row "not in memory"
 does not say whether the code was cleared or healed.

@@ -27,8 +27,21 @@
 //!
 //! The port is resolved twice for a request: once by the engine runner's holder check
 //! (`holdersFn`, before the first live job) and again by the open. That is benign: the open
-//! checks the holders again on the path it is about to open, so a cable found the second time
-//! that differs from the first is still checked before anything opens it.
+//! checks the holders on the path it is about to open, so a cable found the second time that
+//! differs from the first is still checked before anything opens it.
+//!
+//! The open does not scan a second time in one case only (the sweep plan's D10; a scan walks
+//! every process's descriptors, up to about 13 ms): the Device's last holder check answered
+//! none, for a port byte for byte the one the open has just resolved, less than
+//! `holder_reuse_ms` (100 ms) before, on the Device's monotonic clock, which counts sleep. What
+//! is reused is that one answer, "none on this path", and it is used by one open at most: every
+//! open clears it first, whether it reaches the holder step or stops at an earlier door, and
+//! every check replaces it. A busy answer, a check that could not answer, no port, a clock that cannot be
+//! read, another port, or an older answer is not reused: the open scans as before. The Device
+//! does not know which request asked the check; within a request the engine runner's check
+//! comes just before the first live job's open, and requests are served one at a time. A
+//! process that opens the cable in the window is still kept out by libkline's lock file and
+//! `TIOCEXCL` (rule 4 in docs/safety.md), which the open always takes.
 //!
 //! Threads: an open runs on the job's worker, inside the link's connect; a close runs where
 //! the link disconnects, under the link's handle lock (link/obd.zig), and takes no lock of its
@@ -113,6 +126,22 @@ fn resolveWith(cfg: config.Config, buf: []u8, find: FindFn, log: ?*std.Io.Writer
     return null;
 }
 
+/// How long a holder check's "none" may stand in for the open's own scan of the same port, in
+/// milliseconds (the head: what is reused and when it is not).
+pub const holder_reuse_ms: u64 = 100;
+
+/// A monotonic clock in milliseconds, or null when it gives no such count.
+const MonotonicMsFn = *const fn (io: std.Io) ?u64;
+
+/// The machine's monotonic clock that counts sleep (`boot`: CLOCK_MONOTONIC_RAW on macOS,
+/// CLOCK_BOOTTIME on Linux), in milliseconds, so a "none" from before the machine slept is old
+/// after it; null if its reading is not a count from zero, so nothing is remembered and nothing
+/// reused on it.
+fn bootMs(io: std.Io) ?u64 {
+    const ns = std.Io.Timestamp.now(io, .boot).nanoseconds;
+    return std.math.cast(u64, @divFloor(ns, std.time.ns_per_ms));
+}
+
 pub const Device = struct {
     io: std.Io,
     gpa: Allocator,
@@ -126,6 +155,31 @@ pub const Device = struct {
     /// Where a port is looked for when none is configured; tests only (outside a test build this
     /// field is `void`, as the front's test options).
     find: if (builtin.is_test) FindFn else void = if (builtin.is_test) findCable else {},
+    /// The monotonic clock the remembered holder answer is timed on; tests only (outside a test
+    /// build this field is `void`, and the Device reads `bootMs`).
+    monotonic_ms: if (builtin.is_test) MonotonicMsFn else void = if (builtin.is_test) bootMs else {},
+    /// The last holder check's "none" and the port it was about, or null (the head says when
+    /// the open uses it). Under `remembered_lock`.
+    remembered: ?Remembered = null,
+    /// Guards `remembered`: the check runs where the engine runner asks it, the open on the
+    /// job's worker. Held only to copy or clear the answer; nothing else is waited on under it.
+    remembered_lock: std.Io.Mutex = .init,
+
+    /// A holder check's "none": a copy of the port it scanned and when it answered.
+    const Remembered = struct {
+        buf: [std.fs.max_path_bytes]u8,
+        len: usize,
+        at_ms: u64,
+
+        /// True when `p` is byte for byte the port this answer was about and the answer is less
+        /// than `holder_reuse_ms` old at `now_ms`. A clock that cannot be read, or reads earlier
+        /// than `at_ms`, is not fresh.
+        fn serves(self: *const Remembered, p: []const u8, now_ms: ?u64) bool {
+            if (!std.mem.eql(u8, self.buf[0..self.len], p)) return false;
+            const now = now_ms orelse return false;
+            return now >= self.at_ms and now - self.at_ms < holder_reuse_ms;
+        }
+    };
 
     /// The only constructor. A device cable cannot be made without the latch it reads before it
     /// opens, the gate's identity and the holder check. `cfg` and `l` must outlive the Device.
@@ -150,6 +204,9 @@ pub const Device = struct {
     /// check (src/main.zig) requires it by name, ReleaseSafe included.
     noinline fn openFn(ctx: *anyopaque) live.OpenResult {
         const self: *Device = @ptrCast(@alignCast(ctx));
+        // The holder check's remembered answer is taken here, before any door, so every open
+        // uses it up, whether it reaches the holder step or not.
+        const remembered = self.take();
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();
         // Each door below has its own line on stderr; the code stays gate_refused (B24).
@@ -179,12 +236,14 @@ pub const Device = struct {
         }
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const p = self.port(&buf, self.log) orelse return .{ .failed = .no_device };
-        // The holders are checked again here, on the path this open is about to take, whatever
-        // the engine runner's check found before (the port is resolved anew).
-        switch (self.holders_fn(self.io, scratch.allocator(), p) catch return .{ .failed = .locked }) {
+        // The holders are checked here, on the path this open is about to take (the port is
+        // resolved anew), unless the engine runner's check answered none for this same path
+        // less than holder_reuse_ms ago (the head). libkline's lock and TIOCEXCL follow either way.
+        const reuse = if (remembered) |*m| m.serves(p, self.nowMs()) else false;
+        if (!reuse) switch (self.holders_fn(self.io, scratch.allocator(), p) catch return .{ .failed = .locked }) {
             .busy => return .{ .failed = .locked },
             .none => {},
-        }
+        };
         // A second lock beside config.zig's: 1 or 16 ms, else unsupported before anything is
         // opened, as libkline's C API does (kline/src/capi.zig).
         if (self.cfg.latency_ms != 1 and self.cfg.latency_ms != 16) return .{ .failed = .unsupported };
@@ -208,11 +267,43 @@ pub const Device = struct {
 
     /// NativeEdiabasApi's `_cableBusy`: CableBusy on the port this Device would open; none when
     /// no port resolves (the open then fails with its own reason), as the reference.
+    /// A "none" is remembered for the open that follows (the head); any other answer, or no
+    /// port, leaves nothing remembered.
     fn holdersFn(ctx: *anyopaque, arena: Allocator) Allocator.Error!cable_mod.Holders {
         const self: *Device = @ptrCast(@alignCast(ctx));
+        _ = self.take();
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const p = self.port(&buf, null) orelse return .none;
-        return self.holders_fn(self.io, arena, p);
+        const answer = try self.holders_fn(self.io, arena, p);
+        if (answer == .none) self.remember(p);
+        return answer;
+    }
+
+    /// Keeps a copy of `p` and the time, as the answer "none" on it. A port longer than the
+    /// copy can hold, or a clock that cannot be read, leaves nothing remembered (the open then
+    /// scans).
+    fn remember(self: *Device, p: []const u8) void {
+        const at_ms = self.nowMs() orelse return;
+        self.remembered_lock.lockUncancelable(self.io);
+        defer self.remembered_lock.unlock(self.io);
+        self.remembered = null;
+        if (p.len > std.fs.max_path_bytes) return;
+        self.remembered = .{ .buf = undefined, .len = p.len, .at_ms = at_ms };
+        @memcpy(self.remembered.?.buf[0..p.len], p);
+    }
+
+    /// The remembered answer, cleared: each is used by one open at most.
+    fn take(self: *Device) ?Remembered {
+        self.remembered_lock.lockUncancelable(self.io);
+        defer self.remembered_lock.unlock(self.io);
+        const r = self.remembered;
+        self.remembered = null;
+        return r;
+    }
+
+    /// The Device's monotonic clock, in milliseconds, or null (`bootMs`).
+    fn nowMs(self: *Device) ?u64 {
+        return if (builtin.is_test) self.monotonic_ms(self.io) else bootMs(self.io);
     }
 };
 
@@ -547,6 +638,180 @@ test "open: all clear calls the device function once, with the port, recordDir, 
     try expectFailed(.no_device, r.open());
     try testing.expectEqual(1, Probe.now.latency_ms);
     try testing.expectEqual(3, Probe.now.opens);
+}
+
+/// The monotonic clock a test sets (`Device.monotonic_ms`): milliseconds, moved by hand.
+const TestClock = struct {
+    var ms: u64 = 1_000;
+
+    fn now(io: std.Io) ?u64 {
+        _ = io;
+        return ms;
+    }
+};
+
+/// A Rig on the test clock, for the holder-reuse tests.
+fn reuseRig(r: *Rig) !void {
+    try r.init(no_device_port, own_gate);
+    TestClock.ms = 1_000;
+    r.device.monotonic_ms = TestClock.now;
+}
+
+/// The engine runner's holder check, as it asks before a request's first live job.
+fn check(r: *Rig) !cable_mod.Holders {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    return switch (try r.device.cable().holders(arena.allocator())) {
+        .none => .none,
+        // The sentence lives in the probe, not the arena.
+        .busy => |s| .{ .busy = s },
+    };
+}
+
+test "open: a check that answered none on the same port less than 100 ms before is the open's own; the open does not scan again" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    try testing.expectEqual(cable_mod.Holders.none, try check(&r));
+    try testing.expectEqual(1, Probe.now.holder_checks);
+    TestClock.ms += holder_reuse_ms - 1;
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(1, Probe.now.holder_checks);
+    try testing.expectEqual(1, Probe.now.opens);
+    try testing.expectEqualStrings(no_device_port, Probe.openedPath());
+}
+
+test "open: with no check before it, the open scans" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(1, Probe.now.holder_checks);
+    try testing.expectEqual(1, Probe.now.opens);
+}
+
+test "open: a check 100 ms old or more is not reused; the open scans" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    _ = try check(&r);
+    TestClock.ms += holder_reuse_ms;
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(2, Probe.now.holder_checks);
+    // And older still.
+    _ = try check(&r);
+    TestClock.ms += 60_000;
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(4, Probe.now.holder_checks);
+    try testing.expectEqual(2, Probe.now.opens);
+}
+
+test "open: a check on one port is not reused by an open that resolves another; the open scans" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    _ = try check(&r);
+    r.device.cfg.port = "/dev/does-not-exist-ediabasd-2";
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(2, Probe.now.holder_checks);
+    try testing.expectEqualStrings("/dev/does-not-exist-ediabasd-2", Probe.openedPath());
+    // A port that only begins as the checked one does is another port too.
+    r.device.cfg.port = no_device_port;
+    _ = try check(&r);
+    r.device.cfg.port = no_device_port ++ "x";
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(4, Probe.now.holder_checks);
+}
+
+test "open: a busy check is not remembered; the next open scans and refuses on its own answer" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    Probe.now.holders = .{ .busy = "screen (pid 42) has the cable open; close it first." };
+    try testing.expectEqualStrings("screen (pid 42) has the cable open; close it first.", (try check(&r)).busy);
+    try expectFailed(.locked, r.open());
+    try testing.expectEqual(2, Probe.now.holder_checks);
+    try testing.expectEqual(0, Probe.now.opens);
+    // A none, then a busy: the busy replaces the none, so the open scans.
+    Probe.now.holders = .none;
+    _ = try check(&r);
+    Probe.now.holders = .{ .busy = "screen (pid 42) has the cable open; close it first." };
+    _ = try check(&r);
+    try expectFailed(.locked, r.open());
+    try testing.expectEqual(5, Probe.now.holder_checks);
+    try testing.expectEqual(0, Probe.now.opens);
+    // A check that cannot answer is not remembered either.
+    Probe.now.holders = .none;
+    _ = try check(&r);
+    Probe.now.holders = .out_of_memory;
+    try testing.expectError(error.OutOfMemory, check(&r));
+    try expectFailed(.locked, r.open());
+    try testing.expectEqual(8, Probe.now.holder_checks);
+    try testing.expectEqual(0, Probe.now.opens);
+}
+
+test "open: a clock that cannot be read means nothing is reused; the open scans" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    r.device.monotonic_ms = struct {
+        fn none(io: std.Io) ?u64 {
+            _ = io;
+            return null;
+        }
+    }.none;
+    _ = try check(&r);
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(2, Probe.now.holder_checks);
+    // A clock that reads earlier at the open than at the check is not fresh either.
+    r.device.monotonic_ms = TestClock.now;
+    _ = try check(&r);
+    TestClock.ms -= 1;
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(4, Probe.now.holder_checks);
+}
+
+test "open: the Device's own clock reads a count that does not go back" {
+    // The boot clock (it counts sleep); a test cannot make the machine sleep, so this holds
+    // only that it is read and monotonic.
+    const first = bootMs(testing.io) orelse return error.TestUnexpectedResult;
+    const second = bootMs(testing.io) orelse return error.TestUnexpectedResult;
+    try testing.expect(second >= first);
+}
+
+test "open: one check serves one open; the second open scans" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    _ = try check(&r);
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(1, Probe.now.holder_checks);
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(2, Probe.now.holder_checks);
+    try testing.expectEqual(2, Probe.now.opens);
+}
+
+test "open: an open that stops before the holder step still uses up the remembered answer" {
+    var r: Rig = undefined;
+    try reuseRig(&r);
+    defer r.deinit();
+    _ = try check(&r);
+    // Refused at the gate's identity: no scan, and the check is spent.
+    r.device.gate = .{ .rule_version = 1, .list = "ffffffffffff", .matches = false, .problem = "libkline enforces rule v1 where this engine has rule v2" };
+    try expectFailed(.gate_refused, r.open());
+    try testing.expectEqual(1, Probe.now.holder_checks);
+    r.device.gate = own_gate;
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(2, Probe.now.holder_checks);
+    // No port at the open: no scan, and the check is spent there too.
+    _ = try check(&r);
+    r.device.cfg.port = null;
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(3, Probe.now.holder_checks);
+    r.device.cfg.port = no_device_port;
+    try expectFailed(.no_device, r.open());
+    try testing.expectEqual(4, Probe.now.holder_checks);
+    try testing.expectEqual(2, Probe.now.opens);
 }
 
 test "open: the device function's errors become libkline's reasons" {
