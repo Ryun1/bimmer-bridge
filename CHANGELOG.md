@@ -57,10 +57,9 @@ runs `obd-ble/test.sh` (build and checks, never the Bluetooth checks) after the 
 that builds stops before the suites when `swiftc` is missing. Nothing changes on Linux or with
 `--no-build`.
 
-**The engine scans for the cable's holders once a request, not twice.** The open no longer walks
-every process's descriptors again (up to about 13 ms) when the request's own holder check found
-none on the same port less than 100 ms before; in every other case it scans as before, and
-libkline's lock and exclusive open are unchanged.
+**The engine's cable open skips its own holder scan when the request's check of the same port
+answered none less than 100 ms earlier.** In every other case it scans as before; libkline's lock
+and exclusive open are unchanged.
 
 ## What changed in 0.16.0
 
