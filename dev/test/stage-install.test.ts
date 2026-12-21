@@ -4,7 +4,9 @@
 // so its tree is the fake one: a two-line "ediabasd" and "kline", a dist/index.js, and a
 // node_modules with one runtime package and three dev ones that `npm prune --omit=dev` must take
 // out. Nothing in the real checkout is read or written. The launcher is run with a fake `node`
-// first on PATH, which prints its environment and arguments as JSON.
+// first on PATH, which prints its environment and arguments as JSON. The tree also holds a fake
+// obd-ble helper (obd-ble/out/obd-ble), which the script stages on macOS only; stageOn() puts a
+// fake `uname` first on PATH, so both platforms' layouts are checked on either.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +20,7 @@ let tmp = "";
 let tree = "";
 let prefix = "";
 let fakeBin = "";
+let fakeUname = "";
 
 function put(path: string, content: string, mode?: number) {
   mkdirSync(dirname(join(tree, path)), { recursive: true });
@@ -33,6 +36,7 @@ function fakeTree() {
   put("VERSION", "9.8.7\n");
   put("ediabasd/zig-out/bin/ediabasd", "#!/bin/sh\necho fake ediabasd\n", 0o755);
   put("kline/zig-out/bin/kline", "#!/bin/sh\necho fake kline\n", 0o755);
+  put("obd-ble/out/obd-ble", "#!/bin/sh\necho fake obd-ble\n", 0o755);
   for (const f of ["policy.json", "deny-reasons.json", "telegrams.json", "obd.json", "policy-cases.json"]) put(`policy/${f}`, "{}\n");
   put("mac-mcp/dist/index.js", "#!/usr/bin/env node\n");
   put("mac-mcp/dist/obdlog.js", "#!/usr/bin/env node\n");
@@ -68,12 +72,18 @@ beforeEach(() => {
   prefix = join(tmp, "prefix");
   fakeBin = join(tmp, "fake-bin");
   mkdirSync(fakeBin);
-  // The fake node: its environment's two variables and its arguments, as JSON on stdout.
+  // The fake node: its environment's three variables and its arguments, as JSON on stdout
+  // (OBD_BLE_PATH as "(unset)" when it is unset).
   writeFileSync(
     join(fakeBin, "node"),
-    `#!/bin/sh\nprintf '{"EDIABASD_PATH": "%s", "EDIABAS_LOCAL_CONFIG": "%s", "argv0": "%s"}\\n' "$EDIABASD_PATH" "$EDIABAS_LOCAL_CONFIG" "$1"\n`,
+    `#!/bin/sh\nprintf '{"EDIABASD_PATH": "%s", "EDIABAS_LOCAL_CONFIG": "%s", "OBD_BLE_PATH": "%s", "argv0": "%s"}\\n' "$EDIABASD_PATH" "$EDIABAS_LOCAL_CONFIG" "\${OBD_BLE_PATH-(unset)}" "$1"\n`,
   );
   chmodSync(join(fakeBin, "node"), 0o755);
+  // The fake uname: prints $FAKE_UNAME_S for -s (stageOn() puts it first on PATH).
+  fakeUname = join(tmp, "fake-uname");
+  mkdirSync(fakeUname);
+  writeFileSync(join(fakeUname, "uname"), '#!/bin/sh\necho "$FAKE_UNAME_S"\n');
+  chmodSync(join(fakeUname, "uname"), 0o755);
   fakeTree();
 });
 
@@ -88,6 +98,14 @@ function baseEnv(): Record<string, string> {
 
 function stage(dir: string, ...extra: string[]) {
   const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--prefix", dir, ...extra], { encoding: "utf8", timeout: 60_000, env: baseEnv() });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+/** stage() as on `os`: a fake uname, first on PATH, says it is Darwin or Linux. */
+function stageOn(os: "Darwin" | "Linux", dir: string, ...extra: string[]) {
+  const env = { ...baseEnv(), FAKE_UNAME_S: os };
+  env.PATH = `${fakeUname}:${env.PATH}`;
+  const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--prefix", dir, ...extra], { encoding: "utf8", timeout: 60_000, env });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
@@ -121,7 +139,7 @@ function runWithFakeNode(launcher: string, o: { cwd?: string; env?: Record<strin
     env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: "/test-home", ...o.env },
   });
   expect(r.status, r.stderr).toBe(0);
-  const got = JSON.parse(r.stdout) as { EDIABASD_PATH: string; EDIABAS_LOCAL_CONFIG: string; argv0: string };
+  const got = JSON.parse(r.stdout) as { EDIABASD_PATH: string; EDIABAS_LOCAL_CONFIG: string; OBD_BLE_PATH: string; argv0: string };
   return { ...got, argv: [got.argv0] };
 }
 
@@ -160,6 +178,49 @@ describe("dev/stage-install.sh", () => {
     expect(env.argv0).toBe(join(prefix, "libexec/bimmer-bridge/mac-mcp/dist/obdlog.js"));
     expect(env.EDIABAS_LOCAL_CONFIG).toBe("/test-home/.config/bimmer-bridge/bridge.json");
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
+  });
+
+  it("on macOS stages the obd-ble helper as bin/obd-ble, mode 755, and both launchers set OBD_BLE_PATH to it", () => {
+    const r = stageOn("Darwin", prefix);
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(prefix, "bin/obd-ble"), "utf8")).toBe("#!/bin/sh\necho fake obd-ble\n");
+    expect(statSync(join(prefix, "bin/obd-ble")).mode & 0o777).toBe(0o755);
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) {
+      expect(readFileSync(join(prefix, l), "utf8"), l).toContain("OBD_BLE_PATH");
+      expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe(join(prefix, "bin/obd-ble"));
+    }
+    expect(check(prefix).status).toBe(0);
+  });
+
+  it("on macOS a tree without obd-ble/out/obd-ble is not built: it stops, naming it, and leaves no prefix", () => {
+    rmSync(join(tree, "obd-ble"), { recursive: true });
+    const r = stageOn("Darwin", prefix);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`not built, or missing: ${tree}/obd-ble/out/obd-ble`);
+    expect(r.stderr).toContain("obd-ble/build.sh");
+    expect(existsSync(prefix)).toBe(false);
+  });
+
+  it("on Linux a built helper is not copied, and the launchers leave OBD_BLE_PATH unset", () => {
+    const r = stageOn("Linux", prefix);
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(join(prefix, "bin/obd-ble"))).toBe(false);
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
+  });
+
+  it("on Linux the helper is not required: a tree without it stages, saying nothing of it", () => {
+    rmSync(join(tree, "obd-ble"), { recursive: true });
+    const r = stageOn("Linux", prefix);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout + r.stderr).not.toContain("obd-ble");
+    expect(existsSync(join(prefix, "bin/obd-ble"))).toBe(false);
+  });
+
+  it("an OBD_BLE_PATH the user set wins, in both launchers", () => {
+    expect(stageOn("Darwin", prefix).status).toBe(0);
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) {
+      expect(runWithFakeNode(join(prefix, l), { env: { OBD_BLE_PATH: "/x/obd-ble" } }).OBD_BLE_PATH, l).toBe("/x/obd-ble");
+    }
   });
 
   it("with no .skill file built, stages no skills, says so on stderr with how to build them, and still exits 0", () => {

@@ -2,13 +2,15 @@
 # Lays an already built tree out under a prefix: the installed layout of a release tarball and of
 # the Homebrew formula (docs/development.md, "Releasing"). It builds nothing: the engines
 # (kline/ and ediabasd/, `zig build -Doptimize=ReleaseSafe`) and the MCP server (`npm ci && npm run
-# build` in mac-mcp/) must be built first; the skill files (skills/install.sh --no-link) are copied
-# when they are there.
+# build` in mac-mcp/), and on macOS the obd-ble helper (obd-ble/build.sh), must be built first; the
+# skill files (skills/install.sh --no-link) are copied when they are there.
 #
 #   <prefix>/bin/ediabasd                  the engine
 #   <prefix>/bin/kline                     the cable CLI (probe)
-#   <prefix>/bin/bimmer-bridge-mcp         the launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG
-#                                          when unset, then execs node (or --node) on the MCP server
+#   <prefix>/bin/obd-ble                   macOS only: the Bluetooth LE helper for the OBD reader
+#   <prefix>/bin/bimmer-bridge-mcp         the launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG,
+#                                          and OBD_BLE_PATH when bin/obd-ble is there, when unset,
+#                                          then execs node (or --node) on the MCP server
 #   <prefix>/bin/bimmer-bridge-obdlog      the same launcher for the OBD logger's CLI (dist/obdlog.js)
 #   <prefix>/libexec/bimmer-bridge/        VERSION, policy/ (the four files the server reads) and
 #                                          mac-mcp/ (dist/, package.json, node_modules/ without the
@@ -141,8 +143,15 @@ required=(
   NOTICE.md
   README.md
 )
+# The obd-ble helper (CoreBluetooth) is macOS only: there it is required and staged; on Linux it is
+# neither, and the launchers' OBD_BLE_PATH line does nothing, as bin/obd-ble is absent.
+helper=0
+if [ "$(uname -s)" = Darwin ]; then
+  helper=1
+  required+=(obd-ble/out/obd-ble)
+fi
 for f in "${required[@]}"; do
-  [ -e "$repo/$f" ] || die "not built, or missing: $repo/$f (build first: zig build -Doptimize=ReleaseSafe in kline/ and ediabasd/, npm ci && npm run build in mac-mcp/)"
+  [ -e "$repo/$f" ] || die "not built, or missing: $repo/$f (build first: zig build -Doptimize=ReleaseSafe in kline/ and ediabasd/, npm ci && npm run build in mac-mcp/, obd-ble/build.sh on macOS)"
 done
 command -v npm >/dev/null 2>&1 || die "npm not found (it takes the dev packages out of the staged node_modules)"
 
@@ -200,6 +209,10 @@ mkdir -p "$prefix/bin" "$lib/policy" "$lib/mac-mcp" "$share" "$doc"
 
 cp "$repo/ediabasd/zig-out/bin/ediabasd" "$repo/kline/zig-out/bin/kline" "$prefix/bin/"
 chmod 755 "$prefix/bin/ediabasd" "$prefix/bin/kline"
+if [ "$helper" -eq 1 ]; then
+  cp "$repo/obd-ble/out/obd-ble" "$prefix/bin/obd-ble"
+  chmod 755 "$prefix/bin/obd-ble"
+fi
 cp "$repo/VERSION" "$lib/VERSION"
 cp "$repo/policy/policy.json" "$repo/policy/deny-reasons.json" "$repo/policy/telegrams.json" "$repo/policy/obd.json" "$lib/policy/"
 
@@ -233,18 +246,20 @@ cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 # With neither absolute it is left unset: a HOME that is set but relative then stops the server at
 # its HOME check (B6); with HOME unset or empty, Node takes the home folder from the user database,
 # nothing stops, and the server reads its default config.local.json under libexec/bimmer-bridge/
-# (an edge case: Claude always passes HOME). bimmer-bridge-obdlog, the OBD logger's CLI
+# (an edge case: Claude always passes HOME). OBD_BLE_PATH, when unset, is bin/obd-ble when that file
+# is there (macOS); otherwise it stays unset. bimmer-bridge-obdlog, the OBD logger's CLI
 # (mac-mcp/src/obdlog.ts), reads the same settings, so it gets the same launcher.
 # write_launcher NAME ENTRY WHAT: bin/NAME runs mac-mcp/dist/ENTRY; WHAT names it in its messages.
 write_launcher() {
   local name="$1" entry="$2" what="$3" launcher="$prefix/bin/$1"
   {
     echo '#!/bin/sh'
-    echo "# $what, as installed by dev/stage-install.sh. Sets EDIABASD_PATH and"
+    echo "# $what, as installed by dev/stage-install.sh. Sets EDIABASD_PATH,"
+    echo '# EDIABAS_LOCAL_CONFIG and OBD_BLE_PATH (when bin/obd-ble is there) when they are unset,'
     if [ -n "$node_path" ]; then
-      echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs it with the node named below.'
+      echo '# then runs it with the node named below.'
     else
-      echo '# EDIABAS_LOCAL_CONFIG when they are unset, then runs it with the node on PATH.'
+      echo '# then runs it with the node on PATH.'
     fi
     echo 'set -e'
     echo 'unset CDPATH'
@@ -287,6 +302,10 @@ if [ -z "${EDIABAS_LOCAL_CONFIG:-}" ]; then
       esac
       ;;
   esac
+fi
+if [ -z "${OBD_BLE_PATH:-}" ] && [ -f "$prefix/bin/obd-ble" ]; then
+  OBD_BLE_PATH="$prefix/bin/obd-ble"
+  export OBD_BLE_PATH
 fi
 ENV
     if [ -n "$node_path" ]; then

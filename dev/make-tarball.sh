@@ -8,7 +8,8 @@
 # In a temp folder it unpacks the archive (no submodule, no .NET, no owner file), builds kline/ and
 # ediabasd/ with `zig build -Doptimize=ReleaseSafe` (each runs its tests first and installs nothing
 # if one fails; the skipped counts are held to the kline-archive and ediabasd-archive pins of
-# dev/skips.json), the MCP server (npm ci --ignore-scripts, npm run build) and the skill files, lays them out with
+# dev/skips.json), the MCP server (npm ci --ignore-scripts, npm run build), the skill files and, on
+# macOS only, the obd-ble helper (obd-ble/build.sh, which needs swiftc), lays them out with
 # the archive's dev/stage-install.sh under bimmer-bridge-VERSION-OS-ARCH/ and packs that folder.
 # Then it holds the tarball's listing (tar -tzf) to what a release must not hold (stage-install.sh
 # --check-list), unpacks it in another folder and checks the unpacked tree: every path of the
@@ -64,6 +65,9 @@ case "$(uname -m)" in
   aarch64 | arm64) arch=aarch64 ;;
   *) die "no tarball for $(uname -m): x86_64 and aarch64 only" ;;
 esac
+if [ "$os" = macos ]; then
+  command -v swiftc >/dev/null 2>&1 || die "swiftc not found: the obd-ble helper needs it on macOS (install the Xcode Command Line Tools: xcode-select --install)"
+fi
 if command -v sha256sum >/dev/null 2>&1; then
   sha256() { sha256sum "$1" | awk '{print $1}'; }
 else
@@ -100,6 +104,10 @@ step "Building the MCP server and the skill files"
 # No package's install script runs (only fsevents, a dev package, has one; release.sh's npm ci too).
 (cd "$src/mac-mcp" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 bash "$src/skills/install.sh" --no-link
+if [ "$os" = macos ]; then
+  step "Building the obd-ble helper (macOS only)"
+  "$src/obd-ble/build.sh"
+fi
 
 step "Staging $name"
 bash "$src/dev/stage-install.sh" --prefix "$work/$name"
@@ -121,6 +129,9 @@ u="$work/unpacked/$name"
 for f in bin/ediabasd bin/kline bin/bimmer-bridge-mcp bin/bimmer-bridge-obdlog; do
   [ -x "$u/$f" ] || die "the unpacked tree has no executable $f"
 done
+if [ "$os" = macos ]; then
+  [ -x "$u/bin/obd-ble" ] || die "the unpacked tree has no executable bin/obd-ble"
+fi
 for f in libexec/bimmer-bridge/VERSION libexec/bimmer-bridge/policy/policy.json libexec/bimmer-bridge/policy/deny-reasons.json \
   libexec/bimmer-bridge/policy/telegrams.json libexec/bimmer-bridge/policy/obd.json libexec/bimmer-bridge/mac-mcp/dist/index.js libexec/bimmer-bridge/mac-mcp/dist/obdlog.js libexec/bimmer-bridge/mac-mcp/dist/obdlogd.js libexec/bimmer-bridge/mac-mcp/package.json \
   share/bimmer-bridge/config.local.example.json share/doc/bimmer-bridge/LICENSE share/doc/bimmer-bridge/NOTICE.md \

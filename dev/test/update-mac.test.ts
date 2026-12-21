@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // nothing in the real checkout is built. A stub `zig` first on PATH logs "{dir}: {args}" to $ZIG_LOG,
 // prints $ZIG_VERSION for `version`, and for `build`: in ediabasd/ writes zig-out/bin/ediabasd
 // (unless $ZIG_NO_BINARY), then exits $ZIG_EXIT (default 0), or $ZIG_EXIT_EDIABASD there. A stub
-// `npm` does nothing, so a run with the Mac server builds nothing either.
+// `npm` does nothing, so a run with the Mac server builds nothing either. A stub `uname` prints
+// $UNAME_S (Linux when unset), so the macOS-only step, the obd-ble helper, runs only where a test
+// asks for Darwin: there a stub obd-ble/test.sh logs "obd-ble: test.sh" to $ZIG_LOG and exits
+// $OBD_BLE_EXIT (default 0), and a stub `swiftc` stands for the Xcode Command Line Tools.
 
 const devDir = new URL("..", import.meta.url).pathname;
 const STUB_ZIG = `#!/bin/sh
@@ -22,13 +25,15 @@ fi
 exit "\${ZIG_EXIT:-0}"
 `;
 const STUB_NPM = "#!/bin/sh\nexit 0\n";
+const STUB_UNAME = '#!/bin/sh\necho "${UNAME_S:-Linux}"\n';
+const STUB_OBD_BLE_TEST = '#!/bin/sh\necho "obd-ble: test.sh" >> "$ZIG_LOG"\nexit "${OBD_BLE_EXIT:-0}"\n';
 
 let tmp = "";
 let bin = "";
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "update-mac-")));
-  for (const d of ["dev", "kline", "ediabasd", "mac-mcp", "bin"]) mkdirSync(join(tmp, d));
+  for (const d of ["dev", "kline", "ediabasd", "mac-mcp", "bin", "obd-ble"]) mkdirSync(join(tmp, d));
   for (const s of ["update-mac.sh", "reference-engine.sh", "reference-replay.sh"]) {
     if (existsSync(join(devDir, s))) copyFileSync(join(devDir, s), join(tmp, "dev", s));
   }
@@ -37,6 +42,12 @@ beforeEach(() => {
   chmodSync(join(bin, "zig"), 0o755);
   writeFileSync(join(bin, "npm"), STUB_NPM);
   chmodSync(join(bin, "npm"), 0o755);
+  writeFileSync(join(bin, "uname"), STUB_UNAME);
+  chmodSync(join(bin, "uname"), 0o755);
+  writeFileSync(join(bin, "swiftc"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "swiftc"), 0o755);
+  writeFileSync(join(tmp, "obd-ble", "test.sh"), STUB_OBD_BLE_TEST);
+  chmodSync(join(tmp, "obd-ble", "test.sh"), 0o755);
 });
 
 afterEach(() => {
@@ -125,6 +136,7 @@ describe("dev/update-mac.sh --engine-only", () => {
     const which = (c: string) => spawnSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).stdout.trim();
     for (const c of ["bash", "dirname", "basename", "cut", "date", "mv", "mkdir"]) symlinkSync(which(c), join(tools, c));
     symlinkSync(join(bin, "zig"), join(tools, "zig"));
+    symlinkSync(join(bin, "uname"), join(tools, "uname"));
     const sha256sum = which("sha256sum");
     if (sha256sum !== "") {
       symlinkSync(sha256sum, join(tools, "sha256sum"));
@@ -165,6 +177,36 @@ describe("dev/update-mac.sh --engine-only", () => {
     expect(r.status).not.toBe(0);
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe"]);
     expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
+  });
+  it("on macOS builds and checks the obd-ble helper (obd-ble/test.sh) after ediabasd", () => {
+    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin" });
+    expect(r.status, r.stderr).toBe(0);
+    expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
+    expect(r.stdout).toContain(`Built: ${tmp}/obd-ble/out/obd-ble`);
+  });
+  it("on Linux leaves the obd-ble helper alone", () => {
+    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Linux" });
+    expect(r.status, r.stderr).toBe(0);
+    expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe"]);
+    expect(r.stdout + r.stderr).not.toContain("obd-ble");
+  });
+  it("on macOS a failing obd-ble/test.sh stops it before the Mac server", () => {
+    const r = run(["--no-pull"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", OBD_BLE_EXIT: "1" });
+    expect(r.status).not.toBe(0);
+    expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
+    expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
+  });
+  it("on macOS with no swiftc says to install the Xcode Command Line Tools, and stops before anything is built", () => {
+    // A PATH of only the tools the script uses up to there, and the stubs: no swiftc.
+    const tools = join(tmp, "tools");
+    mkdirSync(tools);
+    const which = (c: string) => spawnSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).stdout.trim();
+    for (const c of ["bash", "dirname", "basename"]) symlinkSync(which(c), join(tools, c));
+    for (const s of ["zig", "uname"]) symlinkSync(join(bin, s), join(tools, s));
+    const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin" }, { path: tools });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("update-mac.sh: swiftc not found. The OBD reader's Bluetooth helper (obd-ble/) needs it on macOS: install the Xcode Command Line Tools (xcode-select --install), or pass --no-engine to rebuild only the Mac server.");
+    expect(zigLog()).toEqual([]);
   });
   it("--no-engine with --engine-only, or an unknown argument, is usage", () => {
     expect(run(["--no-engine", "--engine-only"], {}).status).toBe(2);

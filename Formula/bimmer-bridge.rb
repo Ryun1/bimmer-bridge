@@ -58,6 +58,9 @@ class BimmerBridge < Formula
     # that "checking the state does not open the device" needs (dev/skips.json, "conditional").
     cd("kline") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     cd("ediabasd") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
+    # The OBD reader's Bluetooth LE helper (CoreBluetooth), with the system's swiftc: macOS only,
+    # and the stage below then puts it in bin/. On Linux there is no helper.
+    system "obd-ble/build.sh" if OS.mac?
     cd "mac-mcp" do
       # No package's install script runs: the one package that has one is fsevents, a dev package
       # that ships its binary.
