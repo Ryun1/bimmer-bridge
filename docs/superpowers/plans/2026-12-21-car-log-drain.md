@@ -266,7 +266,7 @@ Branch `feat/car-log-views`. Spec §5 "Use in the views" and §7 "Sleep windows"
 
 ```ts
 // sessionDiff.ts
-export interface DiffExtras { carLog?: CarEvent[] }
+export interface DiffExtras { carLog?: CarEvent[]; earlier?: (ecu: string, job: string, args: string) => SnapshotRead | undefined }
 export function diffSessions(cur: MergedSnapshot, prev: MergedSnapshot, offsets: OdometerOffsets, extras?: DiffExtras): string;
 // trend.ts: TrendOptions gains `carLog?: CarEvent[]`
 // historyStore.ts: ViewContext gains `carLog?: CarEvent[]`
@@ -274,6 +274,7 @@ export function diffSessions(cur: MergedSnapshot, prev: MergedSnapshot, offsets:
 
 Behaviour:
 
+- **The read each line compares with** (spec §6, last paragraph): `DiffExtras` gains `earlier?: (ecu: string, job: string, args: string) => SnapshotRead | undefined`, which the server builds over the stored sessions older than the previous one, newest first. `pairOf` and every other place that takes the previous session's read use it when the previous session lacks the read; such a line ends ` (not read in the session of 2026-12-13 19:09)`. `ediabas_changes` and `ediabas_session_report` pass it. Test with the shape of the owner's reads: a session with the drain jobs, then a sweep-only session, then a session with both: the sleep-cycle, charge and wake-up lines compare the third with the first and say so; the fault lines compare the third with the second.
 - `server.ts`: one function gives the silent list for a call: the settings' `expectedSilent`, then `unpowered(carLog.events(), now)` for modules the settings do not name. Every place that passes `expectedSilent` today uses it.
 - `ediabas_changes`: a `Car log` section after the first line: `between the reads:` with `eventLine` per event (or `no event logged`), then `out at <earlier read>:` and `out at <later read>:` lists. In the fault and info sections, a `not compared: … not read in this session` line for a module unpowered at that read gains ` (F51 out since 2026-12-16, car log)`.
 - Sleep windows: under `Sleep cycles`, when block 3 was read in both sessions, did not wrap (`wrapLines` is empty) and the number of sleeps since the earlier read equals the number of new cycles: `  estimate, paired in order (wake-up rows under 60 min apart are one wake-up):` then per cycle `    1 no violation…: about 2026-12-17 20:37 → 2026-12-20 22:24; out: F36, F51`. Otherwise one line: `  not paired with wake-ups: N new cycles, M sleeps between dated wake-ups` (or the reason there are no dated rows).

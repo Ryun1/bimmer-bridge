@@ -157,6 +157,14 @@ the reads are less than 6 h apart; the line then says why.
 **`ediabas_trend`** gains two columns: "New cycles" (count, then the non-zero codes with counts)
 and "Off-drain mA (calc)", each against the previous bridge row.
 
+**The read each line compares with.** `ediabas_changes` compares with the previous car session,
+and prints "not read in the previous session" for a job that session lacks. On 20/12 that hid the
+whole drain comparison: the session before it (13/12) was a fault sweep, and the last drain read
+was on 04/12. Every line of `ediabas_changes` (faults, info memory, wake-ups, sleep cycles,
+battery, charge, mileage) therefore falls back, for a job the previous session lacks, to the
+newest earlier session that holds it. Each line already prints the two reads' times, so the line
+says which read it used; a line that fell back adds "(not read in the session of <previous>)".
+
 ## 7. Part 3: dated wake-up rows
 
 `wakeDating.ts`: `dateRows(records, readAt, check?)` for block 3.
