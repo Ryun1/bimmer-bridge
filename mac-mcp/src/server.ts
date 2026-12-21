@@ -1335,6 +1335,14 @@ export function buildServer(parts: ServerParts): McpServer {
   /** Which car run (sweep or census) has a call running now (this process only); null when none. */
   let carRun: "sweep" | "census" | null = null;
 
+  /**
+   * The steps ediabas_drain_read ran to their end (no throw) in the current car session, keyed by
+   * its start, each with the extra modules it read (step 2) and its "Not stored in step N: …" line
+   * (null when it stored everything). Such a step is not run again in that car session. In this
+   * process only: after a restart a step may run once more.
+   */
+  let drainRan: { session: string; steps: Map<DrainStep, { extras: string[]; notStored: string | null }> } | null = null;
+
   /** The stored sessions with these starts; one that cannot be read is left out. */
   const loadSessions = (starts: string[]): SessionSnapshot[] => starts.flatMap((st) => parts.snapshots.load(st) ?? []);
 
@@ -1667,7 +1675,7 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "The daily battery-drain read, in up to three steps, each through the same checks as ediabas_jobs and ediabas_read_faults: 1) KGM_60 history blocks 1 and 3 and N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1, PM_INFO_2 and STATUS_IBS_MESSWERTE in one request; " +
         "2) the fault memory of N62_TUE and of `ecus`, with details; 3) the fault and info memory of KGM_60, with details. Run ediabas_vehicle_status first, as it starts only in a car session. " +
-        "A step whose reads the car session already holds is skipped; a step that fails is done again by the next call. A call starts no step that might not end within its time budget (budgetSeconds, default 25): call it again until it says complete. " +
+        "A step whose reads the car session already holds (fault lists with the details of their codes) is skipped, and so is one it already ran in this car session (a read it did not store is listed, not tried again); a step that throws is done again by the next call. A call starts no step that might not end within its time budget (budgetSeconds, default 25): call it again until it says complete. " +
         "When complete it prints what changed since the previous read (ediabas_changes' text); the full views are in ediabas_session_report. Read-only: it cannot clear faults.",
       inputSchema: {
         ecus: z.array(Name).max(DRAIN_MAX_EXTRA).optional().describe("Up to 5 more modules (SGBD or group names) whose fault memory step 2 reads."),
@@ -1691,7 +1699,15 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const extras = drainExtras(a.ecus ?? []);
           const session = sessionStartText(start);
-          const todo = drainStepsLeft(parts.snapshots.load(session), extras);
+          if (drainRan?.session !== session) drainRan = { session, steps: new Map() };
+          const ran = drainRan.steps;
+          // Step 2 counts as run only when it read every extra module asked for now.
+          const ranAlready = (step: DrainStep): boolean => {
+            const r = ran.get(step);
+            return r !== undefined && extras.every((e) => r.extras.includes(e.toUpperCase()));
+          };
+          const toRun = (held: SessionSnapshot | null) => drainStepsLeft(held, extras).filter((st) => !ranAlready(st));
+          const todo = toRun(parts.snapshots.load(session));
           // The pre-flight's warning lines, printed first, as the two tools print them.
           const warnings: string[] = [];
           const deps = {
@@ -1708,7 +1724,7 @@ export function buildServer(parts: ServerParts): McpServer {
             expectedSilent: silentNow(),
             odometerOffsets,
           };
-          const done: { step: DrainStep; text: string; codes: string[] }[] = [];
+          const done: { step: DrainStep; text: string }[] = [];
           for (const [i, step] of todo.entries()) {
             if (ctx.signal?.aborted === true || !mayStart(nowMs() - startedAt, budget, i === 0)) break;
             const codes: string[] = [];
@@ -1722,33 +1738,41 @@ export function buildServer(parts: ServerParts): McpServer {
               const reads = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
               const low = lowVoltageWarning(reads, warnBelowVolts);
               if (low) warnings.push(low);
-              done.push({ step, text: drainStepText(1, extras, reads.length), codes });
+              done.push({ step, text: drainStepText(1, extras, reads.length) });
             } else if (step === 2) {
               await readFaults({ ...deps, signal: ctx.signal, onError }, [DRAIN_STEP2_ECU, ...extras], false, true);
-              done.push({ step, text: drainStepText(2, extras.map((e) => cleanText(e, 64))), codes });
+              done.push({ step, text: drainStepText(2, extras.map((e) => cleanText(e, 64))) });
             } else {
               await readFaults({ ...deps, signal: ctx.signal, onError }, [DRAIN_STEP3_ECU], true, true);
-              done.push({ step, text: drainStepText(3, extras), codes });
+              done.push({ step, text: drainStepText(3, extras) });
             }
+            // Run to its end: remembered for this car session, with what it did not store. The
+            // extras are the caller's names: printed cleaned, as the other tools print a name.
+            const missing = drainReadsMissing(parts.snapshots.load(session), step, extras).map((k) => cleanText(k, 100));
+            const errors = [...new Set(codes)].map((c) => `[${c}]`).join(", ");
+            const notStored = missing.length ? `Not stored in step ${step}: ${missing.join(", ")}${errors ? ` (${errors})` : ""}; it is not run again in this car session.` : null;
+            ran.set(step, { extras: step === 2 ? extras.map((e) => e.toUpperCase()) : [], notStored });
             // A latch or a refusal of the cable or telegram check: no further step is started.
             if (ctx.outcome !== undefined) break;
           }
           const held = parts.snapshots.load(session);
-          const lines = done.map((d) => {
-            // The extras are the caller's names: printed cleaned, as the other tools print a name.
-            const missing = drainReadsMissing(held, d.step, extras).map((k) => cleanText(k, 100));
-            const errors = [...new Set(d.codes)].map((c) => `[${c}]`).join(", ");
-            const not = missing.length ? ` Not stored: ${missing.join(", ")}${errors ? ` (${errors})` : ""}; the next call does this step again.` : "";
-            return `Step ${d.step} done: ${d.text}.${not}`;
-          });
           const head = warnings.length ? `${warnings.join("\n\n")}\n\n` : "";
+          const notStoredOf = (st: DrainStep) => ran.get(st)?.notStored ?? null;
+          const withNotStored = done.flatMap((d) => [`Step ${d.step} done: ${d.text}.`, ...(notStoredOf(d.step) !== null ? [notStoredOf(d.step)!] : [])]);
           if (ctx.outcome !== undefined) {
-            lines.push(`Stopped: step ${done.at(-1)!.step} ended with [${ctx.outcome}]. Do not call ediabas_drain_read again until the cause is dealt with (run bridge_health on its own and follow what it says).`);
-            return head + lines.join("\n");
+            withNotStored.push(`Stopped: step ${done.at(-1)!.step} ended with [${ctx.outcome}]. Do not call ediabas_drain_read again until the cause is dealt with (run bridge_health on its own and follow what it says).`);
+            return head + withNotStored.join("\n");
           }
-          const left = drainStepsLeft(held, extras);
-          if (left.length) return head + [...lines, `Steps left: ${left.join(", ")}. Call ediabas_drain_read again.`].join("\n");
-          const complete = [...lines, `Drain read complete (car session of ${localTime(new Date(start)).slice(0, 16)}).`].join("\n");
+          const left = toRun(held);
+          if (left.length) return head + [...withNotStored, `Steps left: ${left.join(", ")}. Call ediabas_drain_read again.`].join("\n");
+          // Every step held or run: the reads a run step did not store, every time, while they are still not held.
+          const missingLines = ([1, 2, 3] as const).flatMap((st) => {
+            const line = notStoredOf(st);
+            return line !== null && drainReadsMissing(held, st, extras).length > 0 ? [line] : [];
+          });
+          const when = localTime(new Date(start)).slice(0, 16);
+          const first = missingLines.length ? `Drain read done, with reads missing (car session of ${when}).` : `Drain read complete (car session of ${when}).`;
+          const complete = [...done.map((d) => `Step ${d.step} done: ${d.text}.`), first, ...missingLines].join("\n");
           return `${head}${complete}\n\n${changesText(session)}\n\nFull views: ediabas_session_report.`;
         },
         { job: "(drain read)" },

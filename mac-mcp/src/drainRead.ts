@@ -1,5 +1,6 @@
+import { detailCodes, MAX_DETAILS } from "./formatEdiabas.js";
 import { findRead } from "./sessionDiff.js";
-import type { SessionSnapshot } from "./snapshotStore.js";
+import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
 /**
  * ediabas_drain_read's pure parts: the standard drain read's three steps, which of them the car
@@ -46,26 +47,43 @@ export function drainExtras(ecus: string[]): string[] {
   });
 }
 
-/** The reads a step leaves in the session when it is done. */
-function stepReads(step: DrainStep, extras: string[]): { ecu: string; job: string }[] {
-  if (step === 1) return [...DRAIN_BATCH];
-  if (step === 2) return [DME, ...drainExtras(extras)].map((ecu) => ({ ecu, job: "FS_LESEN" }));
-  return [
-    { ecu: KGM, job: "FS_LESEN" },
-    { ecu: KGM, job: "IS_LESEN" },
-  ];
+/** The fault reads of step 2 or 3: the modules, as readFaults is asked for them, and whether the info memory is read too. */
+function listStep(step: 2 | 3, extras: string[]): { ecus: string[]; info: boolean } {
+  return step === 2 ? { ecus: [DME, ...drainExtras(extras)], info: false } : { ecus: [KGM], info: true };
+}
+
+/** The codes readFaults asks the details of from a stored FS_LESEN or IS_LESEN read (detailCodes; stored reads are all job status OKAY). */
+function storedDetailCodes(r: SnapshotRead | undefined): number[] {
+  return r ? detailCodes({ ok: true, result: { ecu: r.ecu, job: r.job, variant: r.variant, jobStatus: "OKAY", sets: r.sets } }) : [];
 }
 
 /**
- * The reads of `step` the session does not hold, as `ECU:JOB` (upper case). A read counts when it
- * is stored under the name asked for or the variant that answered (sessionDiff findRead, as the
- * views find it), without arguments.
+ * The reads of `step` the session does not hold, as `ECU:JOB` or `ECU:JOB:<code>` (upper case), in
+ * the order the step sends them. A read counts when it is stored under the name asked for or the
+ * variant that answered (sessionDiff findRead, as the views find it). A fault list of step 2 or 3
+ * counts only with the detail read of every code readFaults with details would ask for from the
+ * stored list: all fault details first, then the info details, at most MAX_DETAILS, as it does.
+ * `session` null holds nothing.
  */
 export function drainReadsMissing(session: SessionSnapshot | null, step: DrainStep, extraEcus: string[]): string[] {
-  return stepReads(step, extraEcus)
-    .map((r) => ({ ecu: r.ecu.toUpperCase(), job: r.job }))
-    .filter((r) => session === null || findRead(session, r.ecu, r.job) === undefined)
-    .map((r) => `${r.ecu}:${r.job}`);
+  const find = (ecu: string, job: string, args = "") => (session === null ? undefined : findRead(session, ecu, job, args));
+  if (step === 1) return DRAIN_BATCH.filter((b) => find(b.ecu, b.job) === undefined).map((b) => `${b.ecu}:${b.job}`);
+  const { ecus, info } = listStep(step, extraEcus);
+  const lists = ecus.map((e) => {
+    const ecu = e.toUpperCase();
+    return { ecu, fs: find(ecu, "FS_LESEN"), is: info ? find(ecu, "IS_LESEN") : undefined };
+  });
+  const missing: string[] = [];
+  for (const l of lists) {
+    if (!l.fs) missing.push(`${l.ecu}:FS_LESEN`);
+    if (info && !l.is) missing.push(`${l.ecu}:IS_LESEN`);
+  }
+  const wanted = [
+    ...lists.flatMap((l) => storedDetailCodes(l.fs).map((code) => ({ ecu: l.ecu, job: "FS_LESEN_DETAIL", code }))),
+    ...lists.flatMap((l) => storedDetailCodes(l.is).map((code) => ({ ecu: l.ecu, job: "IS_LESEN_DETAIL", code }))),
+  ].slice(0, MAX_DETAILS);
+  for (const w of wanted) if (find(w.ecu, w.job, String(w.code)) === undefined) missing.push(`${w.ecu}:${w.job}:${w.code}`);
+  return missing;
 }
 
 /** The steps the car session's stored reads do not cover yet, in order. `session` null = nothing held. */

@@ -74,9 +74,9 @@ export function pickPair(sessions: { start: string }[], chosen?: string): { cur:
 // Reads
 // ---------------------------------------------------------------------------
 
-/** The read of `job` (no args) from `sgbd`, by the requested name or the variant that answered. */
-export function findRead(s: SessionSnapshot, sgbd: string, job: string): SnapshotRead | undefined {
-  return Object.values(s.reads).find((r) => r.args === "" && r.job.toUpperCase() === job && [r.ecu, r.variant].some((n) => n?.toUpperCase() === sgbd));
+/** The read of `job` with `args` (default none) from `sgbd`, by the requested name or the variant that answered. */
+export function findRead(s: SessionSnapshot, sgbd: string, job: string, args = ""): SnapshotRead | undefined {
+  return Object.values(s.reads).find((r) => r.args === args && r.job.toUpperCase() === job && [r.ecu, r.variant].some((n) => n?.toUpperCase() === sgbd));
 }
 
 /**

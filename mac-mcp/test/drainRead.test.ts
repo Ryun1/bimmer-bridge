@@ -10,8 +10,12 @@ const session = (reads: SnapshotRead[]): SessionSnapshot => ({
   reads: Object.fromEntries(reads.map((r) => [r.args === "" ? `${r.ecu}:${r.job}` : `${r.ecu}:${r.job}:${r.args}`, r])),
 });
 const step1 = () => DRAIN_BATCH.map((b) => read(b.ecu, b.job));
-const step2 = () => [read("N62_TUE", "FS_LESEN"), read("N62_TUE", "FS_LESEN_DETAIL", { args: "11757" })];
-const step3 = () => [read("KGM_60", "FS_LESEN"), read("KGM_60", "IS_LESEN")];
+/** A fault list read with these codes (no code: the status set alone). */
+const list = (ecu: string, job: string, codes: number[], o: Partial<SnapshotRead> = {}) =>
+  read(ecu, job, { sets: [...codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` })), { JOB_STATUS: "OKAY" }], ...o });
+const detail = (ecu: string, job: string, code: number) => read(ecu, job, { args: String(code) });
+const step2 = () => [list("N62_TUE", "FS_LESEN", [0x2ded]), detail("N62_TUE", "FS_LESEN_DETAIL", 0x2ded)];
+const step3 = () => [list("KGM_60", "FS_LESEN", [37836]), list("KGM_60", "IS_LESEN", [37960, 37966]), detail("KGM_60", "FS_LESEN_DETAIL", 37836), detail("KGM_60", "IS_LESEN_DETAIL", 37960), detail("KGM_60", "IS_LESEN_DETAIL", 37966)];
 
 describe("the drain read's constants", () => {
   it("are the brief's", () => {
@@ -51,12 +55,12 @@ describe("drainStepsLeft", () => {
     const s = session([...step1(), ...step2(), ...step3()]);
     expect(drainStepsLeft(s, ["IHKA60"])).toEqual([2]);
     expect(drainReadsMissing(s, 2, ["ihka60"])).toEqual(["IHKA60:FS_LESEN"]);
-    expect(drainStepsLeft(session([...step1(), ...step2(), ...step3(), read("IHKA60", "FS_LESEN")]), ["ihka60"])).toEqual([]);
+    expect(drainStepsLeft(session([...step1(), ...step2(), ...step3(), list("IHKA60", "FS_LESEN", [])]), ["ihka60"])).toEqual([]);
   });
 
   it("a read stored under the name asked for is found by the variant that answered, and the other way round", () => {
     // ediabas_read_faults on a group name: stored under the group, the variant that answered beside it.
-    const s = session([...step1(), ...step2(), ...step3(), read("D_KLIMA", "FS_LESEN", { variant: "IHKA60" })]);
+    const s = session([...step1(), ...step2(), ...step3(), list("D_KLIMA", "FS_LESEN", [], { variant: "IHKA60" })]);
     expect(drainStepsLeft(s, ["IHKA60"])).toEqual([]);
     expect(drainStepsLeft(s, ["D_KLIMA"])).toEqual([]);
   });
@@ -64,6 +68,29 @@ describe("drainStepsLeft", () => {
   it("a read with arguments does not stand for the read without", () => {
     const s = session([...step1(), read("N62_TUE", "FS_LESEN_DETAIL", { args: "11757" }), ...step3()]);
     expect(drainStepsLeft(s, [])).toEqual([2]);
+  });
+
+  it("fault lists read without details (a sweep) do not hold steps 2 and 3; the first missing read is the first detail", () => {
+    const s = session([...step1(), list("N62_TUE", "FS_LESEN", [0x2ded, 0x2ef4]), list("KGM_60", "FS_LESEN", [37836]), list("KGM_60", "IS_LESEN", [37960])]);
+    expect(drainStepsLeft(s, [])).toEqual([2, 3]);
+    expect(drainReadsMissing(s, 2, [])).toEqual(["N62_TUE:FS_LESEN_DETAIL:11757", "N62_TUE:FS_LESEN_DETAIL:12020"]);
+    // Fault details first, then info details, as readFaults sends them.
+    expect(drainReadsMissing(s, 3, [])).toEqual(["KGM_60:FS_LESEN_DETAIL:37836", "KGM_60:IS_LESEN_DETAIL:37960"]);
+  });
+
+  it("with the detail of every listed code the steps are held; a list with no fault needs no detail", () => {
+    expect(drainStepsLeft(session([...step1(), ...step2(), ...step3()]), [])).toEqual([]);
+    const none = session([...step1(), list("N62_TUE", "FS_LESEN", []), list("KGM_60", "FS_LESEN", []), list("KGM_60", "IS_LESEN", [])]);
+    expect(drainStepsLeft(none, [])).toEqual([]);
+  });
+
+  it("an extra module's codes need their details too, after N62_TUE's; the details stop at 20, as readFaults stops", () => {
+    const s = session([...step1(), ...step2(), ...step3(), list("IHKA60", "FS_LESEN", [7])]);
+    expect(drainReadsMissing(s, 2, ["IHKA60"])).toEqual(["IHKA60:FS_LESEN_DETAIL:7"]);
+    const many = Array.from({ length: 21 }, (_, i) => 0x1000 + i);
+    const capped = session([...step1(), list("N62_TUE", "FS_LESEN", many), ...many.slice(0, 20).map((c) => detail("N62_TUE", "FS_LESEN_DETAIL", c)), ...step3(), list("IHKA60", "FS_LESEN", [7])]);
+    // The 21st code of N62_TUE and IHKA60's code are past the 20 a call details: not needed.
+    expect(drainStepsLeft(capped, ["IHKA60"])).toEqual([]);
   });
 
   it("N62_TUE or KGM_60 among the extras is not read twice, and asks for nothing more", () => {

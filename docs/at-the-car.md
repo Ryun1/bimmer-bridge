@@ -132,7 +132,8 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
       the fault memory with details of `N62_TUE` and of any modules named in `ecus`, then
       `KGM_60`'s fault and info memory with details, skipping what the car session already holds,
       and ends with `ediabas_changes`' comparison with the previous read. A step that is refused
-      ends the call, and the next call does it again; after `Stopped: step N ended with [code]`
+      ends the call, and the next call does it again; a read a step did not get is listed
+      (`Not stored in step N: …`) and not tried again in that car session; after `Stopped: step N ended with [code]`
       Claude does not call it again. Nothing stays plugged into the car overnight: the cable comes
       out after every read (below).
 - [ ] After the clear-down, to read every module: `ediabas_vehicle_status` (the sweep starts only in

@@ -93,9 +93,12 @@ to three steps of at most about 12 s each, within its time budget (25 s by defau
 3. `KGM_60` fault and info memory with details, in its own request, so its info details never
    compete with the other modules' fault details for the 20-detail cap.
 
-A step the car session already holds is skipped, so a call after a pause in the same car session
-does only what is left. A step that is refused ends the call with the refusal and is done again by
-the next call; a step whose read did not come back says `Not stored: …`. After `Stopped: step N
+A step the car session already holds is skipped (a fault list counts only with the details of its
+codes, so a sweep's lists do not), and so is a step the tool already ran in it, so a call after a
+pause in the same car session does only what is left. A step that is refused ends the call with the
+refusal and is done again by the next call; a step whose read did not come back says `Not stored in
+step N: …`, is not run again in that car session, and the end reads `Drain read done, with reads
+missing` with those lines: report them, do not retry. After `Stopped: step N
 ended with [code]` (a latch, `cable_in_use`, a timeout) do not call it again: report it. When
 complete, the answer is `ediabas_changes`' comparison with the previous read (or its text when
 there is nothing to compare); the full views are in `ediabas_session_report`. Add block 2, when the

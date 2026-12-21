@@ -3916,18 +3916,33 @@ describe("ediabas_drain_read", () => {
     expect(jobsSent()[1]).toEqual([{ ecu: "N62_TUE", job: "FS_LESEN" }]);
   });
 
-  it("a module that gives no answer in step 2: its read is named as not stored, and step 2 is left", async () => {
+  it("a module that never answers in step 2: step 2 runs once in the car session; the end says what is missing, every time", async () => {
     const c = await drainCar({ fail: { item: (it) => it.ecu === "IHKA60", code: "ediabas_error" } });
     await openSession(c);
+    const NOT_STORED = "Not stored in step 2: IHKA60:FS_LESEN ([ediabas_error]); it is not run again in this car session.";
     const r = await c.call("ediabas_drain_read", { ecus: ["IHKA60"], budgetSeconds: 30 });
     expect(r.isError).toBeFalsy();
-    expect(r.text).toMatch(
-      new RegExp(
-        `^${escapeRe(`${STEP_1}\nStep 2 done: fault memory of N62_TUE and IHKA60, with details. Not stored: IHKA60:FS_LESEN ([ediabas_error]); the next call does this step again.\nSteps left: 2, 3. Call ediabas_drain_read again.\n\nCar session: `)}`,
-      ),
-    );
-  });
+    expect(r.text.startsWith(`${STEP_1}\nStep 2 done: fault memory of N62_TUE and IHKA60, with details.\n${NOT_STORED}\nSteps left: 3. Call ediabas_drain_read again.\n\nCar session: `)).toBe(true);
+    expect(jobsSent()).toHaveLength(3);
 
+    // The second call does not send step 2 again: step 3 only.
+    const second = await c.call("ediabas_drain_read", { ecus: ["IHKA60"] });
+    expect(jobsSent().slice(3)).toEqual([
+      [
+        { ecu: "KGM_60", job: "FS_LESEN" },
+        { ecu: "KGM_60", job: "IS_LESEN" },
+      ],
+    ]);
+    const start = localTime(new Date(NOW)).slice(0, 16);
+    expect(second.text.split("\n\n")[0]).toBe(`${STEP_3}\nDrain read done, with reads missing (car session of ${start}).\n${NOT_STORED}`);
+    expect(second.text).toContain("\n\nFull views: ediabas_session_report.");
+
+    // A third sends nothing and still says what is missing.
+    const before = agent.requests.length;
+    const third = await c.call("ediabas_drain_read", { ecus: ["IHKA60"] });
+    expect(agent.requests).toHaveLength(before);
+    expect(third.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${NOT_STORED}`);
+  });
   it("a final-class error in a step: no further step is started, and the call does not ask to be called again", async () => {
     const c = await drainCar({ fail: { item: (it) => it.job === "STATUS_IBS_MESSWERTE", code: "job_timeout" } });
     await openSession(c);
@@ -3935,7 +3950,7 @@ describe("ediabas_drain_read", () => {
     expect(r.isError).toBeFalsy();
     expect(jobsSent()).toHaveLength(1);
     expect(r.text).toMatch(
-      /^Step 1 done: [^\n]*\(4 of 5 read\)\. Not stored: N62_TUE:STATUS_IBS_MESSWERTE \(\[job_timeout\]\); the next call does this step again\.\nStopped: step 1 ended with \[job_timeout\]\. Do not call ediabas_drain_read again until the cause is dealt with \(run bridge_health on its own and follow what it says\)\.\n\nCar session: /,
+      /^Step 1 done: [^\n]*\(4 of 5 read\)\.\nNot stored in step 1: N62_TUE:STATUS_IBS_MESSWERTE \(\[job_timeout\]\); it is not run again in this car session\.\nStopped: step 1 ended with \[job_timeout\]\. Do not call ediabas_drain_read again until the cause is dealt with \(run bridge_health on its own and follow what it says\)\.\n\nCar session: /,
     );
     expect((await c.auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tjob_timeout\t/);
   });
