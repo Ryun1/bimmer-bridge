@@ -15,7 +15,7 @@ export type Outcome = "read" | "silent" | "error" | "skipped" | "no_job";
 export interface IdentMark {
   outcome: "read" | "silent" | "no_job" | "error";
   code?: string;
-  /** The IDENT read's variant (written for a read only); absent in a file from before it. */
+  /** The IDENT result's variant, whenever the job ran and gave a result (a read, or a job status other than OKAY); absent in a file from before it. */
   variant?: string;
 }
 

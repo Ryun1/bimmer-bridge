@@ -106,7 +106,8 @@ export function censusRecord(state: SweepState): CensusRecord {
  * The finished census of a sweep with the census (SweepState.census): every module on its list, in
  * list order. A module silent on FS_LESEN is `no answer` and a skipped one skipped, as the census
  * marks them; the rest by its IDENT read (`ident`), as censusRecord maps a census's marks. The
- * variant is the IDENT read's (`ident.variant`); an entry without a read has none.
+ * variant is the IDENT result's (`ident.variant`), as a census keeps it; an entry without one has
+ * none. Each entry's time (`at`) is when the module's FS_LESEN was marked, not its IDENT read.
  */
 export function sweepCensusRecord(state: SweepState): CensusRecord {
   const out: CensusRecord = {};
@@ -115,15 +116,16 @@ export function sweepCensusRecord(state: SweepState): CensusRecord {
     const d = state.done[k];
     if (d === undefined || out[k] !== undefined) continue;
     const i = d.ident;
-    // The variant is the IDENT read's, as a census stores it (formatCensus compares it), never FS_LESEN's.
+    // The variant is the IDENT result's, as a census stores it (formatCensus compares it), never FS_LESEN's.
+    const variant = i?.variant ?? null;
     if (d.outcome === "silent") out[k] = { at: d.at, variant: null, error: NO_ANSWER };
     else if (d.outcome === "skipped") out[k] = { at: d.at, variant: null, error: SKIPPED };
     // Not reached in a finished sweep (every module that answered has its read); named rather than dropped.
     else if (i === undefined) out[k] = { at: d.at, variant: null, error: "IDENT not asked" };
-    else if (i.outcome === "read") out[k] = { at: d.at, variant: i.variant ?? null, fields: d.fields ?? {} };
-    else if (i.outcome === "silent") out[k] = { at: d.at, variant: null, error: NO_ANSWER };
-    else if (i.outcome === "no_job") out[k] = { at: d.at, variant: null, error: NO_JOB };
-    else out[k] = { at: d.at, variant: null, error: i.code ?? "error" };
+    else if (i.outcome === "read") out[k] = { at: d.at, variant, fields: d.fields ?? {} };
+    else if (i.outcome === "silent") out[k] = { at: d.at, variant, error: NO_ANSWER };
+    else if (i.outcome === "no_job") out[k] = { at: d.at, variant, error: NO_JOB };
+    else out[k] = { at: d.at, variant, error: i.code ?? "error" };
   }
   return out;
 }

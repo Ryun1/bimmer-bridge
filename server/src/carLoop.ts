@@ -824,6 +824,8 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     lines[l.at] = `${lines[l.at]}; ${job}: ${text}`;
     lineAt.delete(up(ecu));
   };
+  /** The `also` result's own variant, kept whenever the job ran and gave a result (as a census keeps it: its record compares variants). */
+  const variantOf = (r: JobResult): { variant?: string } => (typeof r.variant === "string" ? { variant: r.variant } : {});
   const markAlso = (ecu: string, ident: IdentMark, fields?: Record<string, string>) => {
     const k = up(ecu);
     state.done[k] = { ...state.done[k]!, ident, ...(fields === undefined ? {} : { fields }) };
@@ -951,13 +953,12 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       }
       const r = it.result;
       if (r.jobStatus !== "OKAY") {
-        markAlso(ecu, { outcome: "error", code: "job_status" });
+        markAlso(ecu, { outcome: "error", code: "job_status", ...variantOf(r) });
         texts.set(ecu, `${a.job} ended with ${jobStatusText(r.jobStatus)}`);
         return;
       }
       const read = a.onRead(r);
-      // The read's own variant, as a census stores it: the census record compares variants.
-      markAlso(ecu, typeof r.variant === "string" ? { outcome: "read", variant: r.variant } : { outcome: "read" }, read.fields);
+      markAlso(ecu, { outcome: "read", ...variantOf(r) }, read.fields);
       texts.set(ecu, read.text);
     });
     stop = found?.stop ?? null;
@@ -1030,6 +1031,10 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
         stop = await gate(false);
         if (stop) return;
       }
+      // A group's first request holds up to VOLTAGE_EVERY modules whatever the count: the group's own
+      // modules were counted by its request. A module whose FS_LESEN the policy refused was never
+      // counted, so it can take the count past VOLTAGE_EVERY; this request then carries the voltage
+      // read as its last item whenever more follows, and a read that passes sets the count to 0.
       const room = first || sinceVoltage >= VOLTAGE_EVERY ? VOLTAGE_EVERY : VOLTAGE_EVERY - sinceVoltage;
       const batch: string[] = [];
       let n = 0;
