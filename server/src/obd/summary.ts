@@ -70,10 +70,10 @@ const STEP_WINDOW_MS = 10_000;
 /** How much of a file's start and end `listSessions` reads. */
 const PEEK_BYTES = 64 * 1024;
 
-const isSample = (l: SessionLine): l is SampleLine => !("type" in l);
-const isGap = (l: SessionLine): l is GapLine => "type" in l && l.type === "gap";
+export const isSample = (l: SessionLine): l is SampleLine => !("type" in l);
+export const isGap = (l: SessionLine): l is GapLine => "type" in l && l.type === "gap";
 const isError = (l: SessionLine): l is ErrorLine => "type" in l && l.type === "error";
-const isEnd = (l: SessionLine): l is EndLine => "type" in l && l.type === "end";
+export const isEnd = (l: SessionLine): l is EndLine => "type" in l && l.type === "end";
 
 function parseLine(text: string): SessionLine | null {
   try {
@@ -136,14 +136,14 @@ function gapLengthMs(g: GapLine): number {
 }
 
 /** The last monotonic ms the file reaches. */
-function lastM(lines: SessionLine[]): number {
+export function lastM(lines: SessionLine[]): number {
   let m = 0;
   for (const l of lines) m = Math.max(m, isGap(l) ? l.m1 : mOf(l));
   return m;
 }
 
 /** Wall-clock ms of the start: the header's `started`, else the first timed line's `t - m`. */
-function startWall(header: HeaderLine, lines: SessionLine[]): number {
+export function startWall(header: HeaderLine, lines: SessionLine[]): number {
   const s = typeof header.started === "string" ? Date.parse(header.started) : NaN;
   if (!Number.isNaN(s)) return s;
   for (const l of lines) {
@@ -159,7 +159,7 @@ function off(ms: number): string {
 }
 
 /** `10:00` or `2:00:00`. */
-function clock(ms: number): string {
+export function clock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   const p = (n: number) => String(n).padStart(2, "0");
   const h = Math.floor(s / 3600);
@@ -560,7 +560,7 @@ export function coldStart(lines: SessionLine[]): ColdStart | null {
 }
 
 /** Columns: the first left-aligned, the rest right-aligned. */
-function columns(rows: string[][]): string[] {
+export function columns(rows: string[][]): string[] {
   const widths = rows[0]?.map((_, c) => Math.max(...rows.map((r) => (r[c] ?? "").length))) ?? [];
   return rows.map((r) => r.map((cell, c) => (c === 0 ? pad(cell, widths[c] ?? 0) : padLeft(cell, widths[c] ?? 0))).join("  ").trimEnd());
 }

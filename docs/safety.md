@@ -317,7 +317,7 @@ name at run time, so a change under `watch/server/src` still needs a reviewer.
 
 ## The OBD reader (optional, `obdReader`)
 
-With `obdReader` in the settings, the MCP server also offers eight `obd_*` tools that read a
+With `obdReader` in the settings, the MCP server also offers nine `obd_*` tools that read a
 Bluetooth ELM327 reader in the car's OBD port ([obd.md](obd.md); the contract is in
 [tools.md](tools.md#obd-bluetooth-reader)). It is a second path to the car. It does not go
 through the engine, so the job policy, the frame gate, the second check and the latch do not

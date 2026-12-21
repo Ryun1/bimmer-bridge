@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Logger } from "../../src/obd/logger.js";
 import { pidByKey } from "../../src/obd/pids.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
-import { COLDSTART_MAX_MINUTES, PRESETS, presetWeights } from "../../src/obd/presets.js";
+import { COLDSTART_MAX_MINUTES } from "../../src/obd/presets.js";
 import { ElmSession } from "../../src/obd/session.js";
 import { SessionWriter } from "../../src/obd/sessionFile.js";
 import { FakeElm, type FakeReply } from "./fakeElm.js";
@@ -88,11 +88,28 @@ function replyFor(key: string, s: number): string {
   }
 }
 
+/**
+ * The fixture's own PIDs and weights: the `coldstart` preset as it was when the file was generated
+ * (before it gained the fuel system status), so the committed file and the summary tests that read
+ * it do not move when a preset changes.
+ */
+const FIXTURE_PIDS: { key: string; weight: number }[] = [
+  { key: "rpm", weight: 4 },
+  { key: "stft_b1", weight: 3 },
+  { key: "stft_b2", weight: 3 },
+  { key: "load", weight: 2 },
+  { key: "coolant", weight: 1 },
+  { key: "iat", weight: 1 },
+  { key: "ltft_b1", weight: 1 },
+  { key: "ltft_b2", weight: 1 },
+  { key: "throttle", weight: 1 },
+];
+
 /** Writes the fixture session into `dir` and returns its path. */
 export async function generateColdstartSession(dir: string): Promise<string> {
   const clock = new FakeClock();
   const policy = loadObdPolicy(defaultObdPolicyPath());
-  const preset = PRESETS.coldstart;
+  const preset = FIXTURE_PIDS;
   const header = {
     label: "cold start",
     preset: "coldstart",
@@ -139,7 +156,7 @@ export async function generateColdstartSession(dir: string): Promise<string> {
         return s;
       },
     },
-    { weights: presetWeights("coldstart"), maxDurationMs: COLDSTART_MAX_MINUTES * 60_000 },
+    { weights: Object.fromEntries(FIXTURE_PIDS.map((p) => [p.key, p.weight])), maxDurationMs: COLDSTART_MAX_MINUTES * 60_000 },
   );
   await logger.run();
   return writer.path;

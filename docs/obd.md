@@ -172,13 +172,14 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 | `obd_log_stop` | stops the log and returns its summary |
 | `obd_log_list` | the recorded sessions, newest first |
 | `obd_log_read` | the summary of any session, optionally a time window and bucket size |
+| `obd_log_compare` | the fuel trims of two sessions side by side, by engine speed and load |
 
 | Preset | PIDs |
 |---|---|
 | `drive` | engine speed, vehicle speed, load, throttle, air flow (MAF), timing advance, coolant, intake air temperature |
-| `warmup` | engine speed, coolant, intake air temperature, short- and long-term fuel trims, both banks |
-| `trims` | short- and long-term fuel trims and upstream O2 sensors, both banks, air flow, load |
-| `coldstart` | engine speed (weight 4), short-term fuel trims both banks (3), load (2), coolant, intake air temperature, long-term fuel trims both banks, throttle (1 each); stops after 10 minutes unless `maxMinutes` is given |
+| `warmup` | engine speed, coolant, intake air temperature, short- and long-term fuel trims, both banks, load, fuel system status |
+| `trims` | short- and long-term fuel trims and upstream O2 sensors, both banks, air flow, load, engine speed, coolant, fuel system status |
+| `coldstart` | engine speed (weight 4), short-term fuel trims both banks (3), load (2), coolant, intake air temperature, long-term fuel trims both banks, throttle, fuel system status (1 each); stops after 10 minutes unless `maxMinutes` is given |
 
 K-line asks one PID per request. On the first run, engine idling, a request took about 250 ms
 (236 to 307 ms), so one pass over eight PIDs took about 2 s: about four requests a second in
@@ -219,8 +220,8 @@ and read by Claude.
 
 ## A cold-start log
 
-The `coldstart` preset records the engine from key-on: idle speed, coolant, intake air, load and
-both banks' fuel trims. At about 250 ms a request, engine speed comes about every second, the
+The `coldstart` preset records the engine from key-on: idle speed, coolant, intake air, load,
+both banks' fuel trims, the throttle and the fuel system status. At about 250 ms a request, engine speed comes about every second, the
 short-term trims every 1.5 s and the slow values every 4 to 5 s.
 
 1. That morning, before the first start, plug the reader in.
@@ -264,6 +265,19 @@ The summary (`obd_log_stop`, `obd_log_read`, the CLI's `summary`) is what Claude
 one row per PID (count, rate, min, mean, max, last), events in time order (thresholds crossed,
 sudden steps, gaps, how the log ended) and min/mean/max per time bucket. Claude can file it with
 your own car notes and compare drives.
+
+**Comparing two logs.** Two drives never line up by time, so `obd_log_compare` (the CLI's
+`compare <a> <b>`) compares the fuel trims of two sessions by operating condition: for each bank
+and each cell of engine speed and load, the number of samples and the mean short-term, long-term
+and total trim in each log, and the difference of the totals (the second log minus the first).
+It uses warm samples only (coolant at or above 80 °C) and closed loop only (fuel system status
+2), each when the log holds that PID, and says which filters it applied to each log. The log
+holds the first fuel system's status only, so both banks are filtered on it. A cell with
+fewer than 10 samples in either log shows its numbers and `too few` in place of a difference.
+The answer is readings, not a verdict. The `trims`, `warmup` and `coldstart` presets log the
+PIDs it needs; whether this car's engine answers the fuel system status (PID 03, which its
+supported list does not name) is not known until a log at the car, and a log without it is
+compared on the warm filter alone.
 
 ## Battery
 

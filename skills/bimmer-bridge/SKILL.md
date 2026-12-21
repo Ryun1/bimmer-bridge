@@ -386,11 +386,11 @@ readings to it, with the date and mileage, rather than interpreting them here.
 
 ## Bluetooth OBD reader
 
-Only when the settings have `obdReader`: eight `obd_*` tools read a Bluetooth OBD-II reader in
+Only when the settings have `obdReader`: nine `obd_*` tools read a Bluetooth OBD-II reader in
 the car's OBD port, for logging engine data while driving. `obd_health` first (the reader, its
 protocol, the port voltage, the supported PIDs); `obd_read` (1–12 PIDs once), `obd_read_dtcs`;
-`obd_log_start`, `obd_log_status`, `obd_log_stop`, `obd_log_list`, `obd_log_read`. What each
-error means and what to tell the user: `references/errors.md`, "The OBD reader".
+`obd_log_start`, `obd_log_status`, `obd_log_stop`, `obd_log_list`, `obd_log_read`,
+`obd_log_compare`. What each error means and what to tell the user: `references/errors.md`, "The OBD reader".
 
 - **Generic engine data from the DME only.** Every BMW read (fault memory in any module,
   `STATUS_` jobs, sweeps, the census) stays on the cable with `ediabas_*`, parked. The car has
@@ -408,6 +408,13 @@ error means and what to tell the user: `references/errors.md`, "The OBD reader".
 - **Before interpreting a drive,** call `obd_log_stop` (a running log) or `obd_log_read` (a
   finished one, a session name from `obd_log_list`) and work from that summary, not from
   `obd_log_status`'s last values. A session that "ended without an end line" was cut off: say so.
+- **Before and after:** to compare the fuel trims of two logs (before and after a repair), call
+  `obd_log_compare` with the two session names, the earlier one as `a`: it gives each bank's
+  trims per cell of engine speed and load in both logs and the difference, `b − a`. Compare logs
+  of the same preset. Say which filters it applied to each log (warm, closed loop), and say so
+  when the two were not filtered alike. A cell marked `too few` or `n/a` is no reading: do not
+  draw a difference from it. The numbers are readings: what they mean is yours to say, as a
+  likelihood, not a finding.
 - **Filing:** the bridge's job ends at the summary. If the user has a car-specific skill that
   keeps drive logs, file the drive summary with it, with the date, label and what you made of
   it; compare with earlier drives there.
