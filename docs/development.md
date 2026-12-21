@@ -114,21 +114,34 @@ the other copy.
 ### CI and git hooks
 
 CI (`.github/workflows/ci.yml`) runs every suite above except `scripts/release.sh` on each push to
-`main` and each pull request, as parallel jobs. No job reads a BMW file, the owner's Ecu folder
+`main` and each pull request, as parallel jobs, with two exceptions: a pull request that changes
+only docs runs no macOS job, and the Release build's macOS leg runs on pushes to `main` and manual
+runs only (**Which jobs run**, below). No job reads a BMW file, the owner's Ecu folder
 or a trip folder: the suites run on corpora a and f (upstream's test SGBDs and the fixtures),
 fakes and replay recordings.
 
 | Job | Runs on | What |
 |---|---|---|
+| Plan | Linux | `scripts/ci-plan.mjs` on the event and, for a pull request, its changed paths (`git diff --name-only --no-renames -z` of the merge commit and its first parent): whether the macOS jobs run, and the Release build's legs. The macOS jobs and the Release build wait for it |
 | MCP server, dev tools | Linux | the BMW-file and public-tree checks; `zig build replay fixtures` in `ediabasd/` (so `tools/test/mcp-session.test.ts` runs, not skips); the MCP server's and the desk tools' typecheck and tests |
-| Zig (kline, gate, ediabasd) | macOS | the three Zig suites, with the submodule and `-Drequire_test_ecu=true` |
+| Zig (kline, gate, ediabasd), obd-ble helper | macOS | the three Zig suites, with the submodule and `-Drequire_test_ecu=true`; then, in a step of its own that runs even when a Zig suite failed, `obd-ble/test.sh` with the runner's `swiftc`, without the helper's Bluetooth checks (the runners have no Bluetooth) |
 | Zig on Linux (kline, gate, ediabasd) | Linux | the same through `scripts/linux-suite.sh` on x86_64 (Debian, uid 1000, a case-sensitive folder); it fails if any ediabasd test is skipped |
 | Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
 | Reference and parity harness | macOS | the .NET reference engine and the parity harness: `reference/harness/coverage.Tests`, `reference/harness/census.Tests`, `reference/engine/EdiabasLib.Native.Tests`, `reference/engine/Core.Tests`, `reference/engine/ediabasd-net.Tests`, each run once, in write mode (`BIMMER_WRITE_FIXTURES=1`), then the golden rewrite check and a `git diff` that fails if a writer changed a tracked file outside `policy/`. A write pass and the rewrite check find what a plain pass finds, in half the runs. In write mode the fixtures are built with `-Dfixtures_untested=true`, so this job does not run the Zig suite (the Zig jobs do); the plain pass runs at the desk (`scripts/release.sh`) |
-| obd-ble helper | macOS | `obd-ble/test.sh` with the runner's `swiftc`, without its Bluetooth checks (the runners have no Bluetooth); no Zig, no .NET |
 | VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`watch/agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `watch/vm-scripts/*.ps1` scripts. It builds no engine and runs nothing of `server/`, `reference/engine/` or `policy/`; `watch/deploy/test_serve.py` does read `server/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
-| Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `server/`, the skill files, a `.sha256` beside each file checked by `scripts/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`scripts/make-tarball.sh`: built, staged with `scripts/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `scripts/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
+| Release build (Linux), Release build (Linux aarch64), and on pushes to `main` and manual runs Release build (macOS) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `server/`, the skill files, a `.sha256` beside each file checked by `scripts/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`scripts/make-tarball.sh`: built, staged with `scripts/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `scripts/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases, built on every change; the macOS tarball is not released, and the Homebrew job builds the same archive on macOS in every run that has macOS jobs |
 | Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`scripts/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
+
+**Which jobs run.** Only five macOS jobs run at once for the account, so the macOS jobs are what a
+run waits for. A pull request takes five: the three legs of the Zig and reference matrix (Zig with
+the obd-ble helper, the Zig engine in ReleaseSafe, the reference and parity harness), VM watch and
+the Homebrew formula. A pull request whose every changed path is a doc (under `docs/`, or any
+`.md` file) takes none: no suite that runs only on macOS reads a doc, and the suites that do run
+in "MCP server, dev tools", on Linux, in every run. A file moved into `docs/` counts under its old
+path too. A push to `main` and a manual run run every job. To run every job on a docs-only pull
+request, start CI by hand on its branch (Actions, CI, "Run workflow", or
+`gh workflow run ci.yml --ref BRANCH`). If the Plan job fails, the jobs that wait for it are
+skipped and the run is red.
 
 **Skip pins.** Each suite's summary line goes through `scripts/check-skips.sh SUITE OS`, which fails
 when the number of tests the suite skipped differs from its pin in `scripts/skips.json` (per suite,
@@ -145,7 +158,7 @@ The deploy server's suite is pinned too (`serve`, Python's unittest summary).
 **Zig cache.** setup-zig can only restore and save its cache together, so it does neither; it
 still points `ZIG_GLOBAL_CACHE_DIR` and `ZIG_LOCAL_CACHE_DIR` at `.zig-cache` in the checkout's
 root, and `actions/cache/restore` and `actions/cache/save` steps keep that folder instead. Every
-run of the MCP server job and of each macOS matrix leg but the obd-ble helper's restores the newest cache `main`
+run of the MCP server job and of each macOS matrix leg restores the newest cache `main`
 saved for that job or leg; only a run on `main` saves, since a pull request's cache can be read by
 no other pull request and counts against the repository's 10 GB. The folder is emptied before a
 save once it passes 2048 MiB, as setup-zig did, since a cache only grows.
@@ -602,7 +615,7 @@ any composite action under `.github/actions/`). The jobs:
 Every step of the release workflow but the draft-release step runs one script under `scripts/` (a
 test in `tools/test/` holds it so). CI's "Release build" jobs run `scripts/fetch-zig.sh`,
 `scripts/make-source-archive.sh`, `scripts/make-skill-files.sh`, `scripts/make-tarball.sh` (on Linux x86_64 and
-aarch64, the two runners the workflow uses, and on macOS, whose tarball is not released) and every mode of `scripts/write-sha256sums.sh` on every
+aarch64, the two runners the workflow uses; on macOS too, whose tarball is not released, but only on pushes to `main` and manual runs) and every mode of `scripts/write-sha256sums.sh` on every
 push, and `scripts/check-release-tag.sh` and `scripts/check-release-assets.sh` have their tests. What only
 a tag runs: those scripts' calls in the workflow, the artifacts moved between its jobs, and the
 draft-release step (the check that no release of the tag exists, then `gh release create`). A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
@@ -634,7 +647,7 @@ asset `…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz` and its `sha256`
 that release is published. Between a version bump and that commit the formula names an asset
 that does not exist yet, then one whose checksum it does not have: `brew install` stops at the
 download or at the checksum, before anything is built or installed. (An older formula's `sha256`:
-[older setups](history/research/2026-12-older-setups.md#the-formulas-sha256-before-0160).) CI's "Homebrew formula" job proves the formula on every push without a release:
+[older setups](history/research/2026-12-older-setups.md#the-formulas-sha256-before-0160).) CI's "Homebrew formula" job proves the formula without a release, on every push but a pull request that changes only docs:
 `scripts/formula-for-archive.mjs` writes a copy whose `url` is the commit's source archive
 (`file://`) and whose `sha256` is its SHA-256 into a scratch tap, then `brew install
 --build-from-source` and `brew test` run on it, and the installed tree is held to `--check-only`
