@@ -1,5 +1,5 @@
 // The job list, job strings, the JSONL record and the comparator of the M1 coverage comparison.
-// It was shared by the Mac runner (dev/coverage) and the VM runner (dev/coverage-vm, removed after
+// It was shared by the Mac runner (reference/harness/coverage) and the VM runner (dev/coverage-vm, removed after
 // release 0.15.0), so it depends on nothing but the BCL.
 
 using System.Globalization;
@@ -200,16 +200,16 @@ public static class JobList
 
     static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    /// dev/coverage/jobs.json, found by walking up from the binary.
+    /// reference/harness/coverage/jobs.json, found by walking up from the binary.
     public static string DefaultPath()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var p = Path.Combine(dir.FullName, "dev", "coverage", "jobs.json");
+            var p = Path.Combine(dir.FullName, "reference", "harness", "coverage", "jobs.json");
             if (File.Exists(p)) return p;
         }
 
-        throw new FileNotFoundException("dev/coverage/jobs.json not found above " + AppContext.BaseDirectory);
+        throw new FileNotFoundException("reference/harness/coverage/jobs.json not found above " + AppContext.BaseDirectory);
     }
 
     /// checkSgbds: refuse any SGBD but upstream's test SGBDs (on for upstream's Ecu folder).

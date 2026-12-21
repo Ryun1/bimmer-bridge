@@ -1,6 +1,6 @@
-//! Job and jobs request bodies, parsed as engine/Core/RequestParsing.cs parses
+//! Job and jobs request bodies, parsed as reference/engine/Core/RequestParsing.cs parses
 //! them (ParseJob, ParseJobs and the helpers they call), and a job's argument text turned into
-//! the bytes engine/ediabasd-net/NativeEdiabasApi.cs gives the job (Win1252.Encoding.GetBytes).
+//! the bytes reference/engine/ediabasd-net/NativeEdiabasApi.cs gives the job (Win1252.Encoding.GetBytes).
 //!
 //! A body is judged as the bytes that arrived, in the reference's order: its length, a
 //! byte-order mark, strict UTF-8, then one JSON value as System.Text.Json reads it (RFC 8259:

@@ -1,5 +1,5 @@
 //! The front: dispatches the methods `ecus`, `describe`, `describeFile`, `job`, `jobs` and
-//! `health` as engine/ediabasd-net/Front.cs `Handle` and `Dispatch` do, with their parameter
+//! `health` as reference/engine/ediabasd-net/Front.cs `Handle` and `Dispatch` do, with their parameter
 //! checks, in their order and with their texts. `reviewedJobs` is re-read from the config
 //! before every request (EdiabasdHost.RefreshApprovals), and every request writes one audit
 //! line; a `jobs` request one more per item (Front.cs:77-80).

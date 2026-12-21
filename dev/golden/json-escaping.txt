@@ -1,4 +1,4 @@
-# What coverage run's writers escape (dev/coverage.Tests/JsonEscapingTests.cs); never edited by hand.
+# What coverage run's writers escape (reference/harness/coverage.Tests/JsonEscapingTests.cs); never edited by hand.
 calls 0000-001F
 calls 0022-0022
 calls 0026-0027

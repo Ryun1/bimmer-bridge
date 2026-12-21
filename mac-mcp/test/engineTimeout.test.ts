@@ -27,8 +27,8 @@ describe("the native request timeout", () => {
   });
 
   it("the .NET reference engine's service has the same limit and grace", () => {
-    expect(numberIn("engine/Core/AgentConfig.cs", /public const int MaxJobTimeoutLimitSeconds = (\d[\d_]*);/)).toBe(ENGINE_MAX_JOB_SECONDS);
-    expect(numberIn("engine/Core/EdiabasService.cs", /public const int BreakGraceMs = (\d[\d_]*);/)).toBe(ENGINE_BREAK_GRACE_MS);
+    expect(numberIn("reference/engine/Core/AgentConfig.cs", /public const int MaxJobTimeoutLimitSeconds = (\d[\d_]*);/)).toBe(ENGINE_MAX_JOB_SECONDS);
+    expect(numberIn("reference/engine/Core/EdiabasService.cs", /public const int BreakGraceMs = (\d[\d_]*);/)).toBe(ENGINE_BREAK_GRACE_MS);
   });
 
   it("a request queued behind one whole request is still sent", () => {

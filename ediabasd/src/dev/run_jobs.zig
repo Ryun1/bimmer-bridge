@@ -1,5 +1,5 @@
-//! `ediabasd-run run`: a coverage job list (dev/coverage/*.json) through the Zig engine, one
-//! JSONL record per job, byte for byte as `coverage run` (dev/coverage/Program.cs) writes them
+//! `ediabasd-run run`: a coverage job list (reference/harness/coverage/*.json) through the Zig engine, one
+//! JSONL record per job, byte for byte as `coverage run` (reference/harness/coverage/Program.cs) writes them
 //! for the .NET engine, so that `coverage compare --exact` can hold one engine to the other.
 //!
 //! As Program.cs's Run and RunOne: one shared memory for the process (emptied as each run's
@@ -113,7 +113,7 @@ pub const lacks_sends = "the recording written lacks this send and every later s
 
 /// Upstream's test folder (the build's `-Dtest_ecu_dir`, by default the submodule's).
 pub const default_ecu: []const u8 = build_options.test_ecu_dir;
-/// dev/coverage/jobs.json, corpus a.
+/// reference/harness/coverage/jobs.json, corpus a.
 pub const default_jobs: []const u8 = build_options.coverage_jobs;
 
 /// Upstream's own test SGBDs (Sgbds.Allowed), the only ones a run on upstream's folder may name.
@@ -560,7 +560,7 @@ fn firstUnusedIn(io: std.Io, arena: Allocator, scratch: Allocator, path: []const
     return try arena.dupe(u8, first);
 }
 
-/// StrictReplay.Problem (dev/coverage/CoverageModel.cs:123): null when the strict replay went
+/// StrictReplay.Problem (reference/harness/coverage/CoverageModel.cs:123): null when the strict replay went
 /// as recorded, else the message for exit 3. `opens` is how many times the recording was opened;
 /// `first_unused`, firstUnused's answer for the events left over.
 pub fn strictProblem(arena: Allocator, run_name: []const u8, was_opened: bool, mismatch: ?[]const u8, remaining: usize, opens: u32, first_unused: ?[]const u8) !?[]const u8 {
@@ -656,7 +656,7 @@ pub fn wouldBe(io: std.Io, arena: Allocator, path: []const u8) error{OutOfMemory
 /// default volume ignores case; on Linux this refuses more, never less). `dir` ends in a
 /// separator only when it is the root, which holds every path. The one check of ruling R-outreal
 /// for every dev tool that writes beside a folder it reads (`run`, `follow`, `init-census`,
-/// `listing-hashes`); `coverage run` and `census` have its C# twin (dev/coverage/RealPaths.cs).
+/// `listing-hashes`); `coverage run` and `census` have its C# twin (reference/harness/coverage/RealPaths.cs).
 pub fn isInside(dir: []const u8, path: []const u8) bool {
     if (path.len < dir.len or !std.ascii.eqlIgnoreCase(path[0..dir.len], dir)) return false;
     if (path.len == dir.len) return true;

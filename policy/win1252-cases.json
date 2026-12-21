@@ -1,5 +1,5 @@
 {
-  "comment": "Each Windows-1252 byte as .NET sees it: cp is Win1252.Encoding.GetString, upper and lower are char.ToUpperInvariant and char.ToLowerInvariant, the flags are char.IsLower, char.IsLetterOrDigit and char.IsWhiteSpace. Written and checked by engine/Core.Tests/Win1252CasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes it).",
+  "comment": "Each Windows-1252 byte as .NET sees it: cp is Win1252.Encoding.GetString, upper and lower are char.ToUpperInvariant and char.ToLowerInvariant, the flags are char.IsLower, char.IsLetterOrDigit and char.IsWhiteSpace. Written and checked by reference/engine/Core.Tests/Win1252CasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes it).",
   "bytes": [
     {"byte": "00", "cp": "0000", "upper": "0000", "lower": "0000", "isLower": false, "letterOrDigit": false, "whiteSpace": false},
     {"byte": "01", "cp": "0001", "upper": "0001", "lower": "0001", "isLower": false, "letterOrDigit": false, "whiteSpace": false},

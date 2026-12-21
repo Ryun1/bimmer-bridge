@@ -1,6 +1,6 @@
 //! dev/golden/job-cases.json through the Zig front: every case's requests sent to a fresh
 //! `front.Front` given a cable over the case's recordings (one per Live, in order, then no
-//! device), as dev/coverage.Tests/JobCasesTests.cs sends them to the .NET front; the answers,
+//! device), as reference/harness/coverage.Tests/JobCasesTests.cs sends them to the .NET front; the answers,
 //! the audit lines, the latch file, the variant cache and the count of Lives are held to the
 //! case's `expect`. A test root of its own, built with `zig build fixtures`' folder (the fixture
 //! SGBDs the reference ran), as testing/fixtures.zig is.

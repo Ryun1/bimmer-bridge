@@ -28,13 +28,13 @@ below, its setup is [watch/agent/README.md](../watch/agent/README.md).
 | Suite | Command (from the repo root) | Covers |
 |---|---|---|
 | MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub engine and a fake `ediabasd` process, policy (every shared case), the pre-flight, the second check and the Mac's latch, the engine client, formatting (km to miles), audit |
-| dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `dev/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `dev/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
+| dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `dev/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `reference/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
 | telegram gate | `(cd gate && zig build test --summary all)` | the telegram rule libkline's frame gate is built from, every case in `policy/telegram-cases.json` |
 | Zig suites on Linux | `dev/linux-suite.sh [kline\|gate\|ediabasd]` (needs Docker) | the cable layer, Zig engine and telegram gate suites above, run on Linux (Debian, aarch64 by default, `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64) in a container with no network and no device, as an ordinary user; the ediabasd suite may skip nothing there, so its case-sensitive folder tests run. `zig build check-linux` in `kline/` and `ediabasd/` only compiles the Linux tests from the Mac ([dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)) |
-| reference engine | `$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
-| parity harness | `$D test dev/coverage.Tests && $D test dev/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
+| reference engine | `$D test reference/engine/Core.Tests && $D test reference/engine/EdiabasLib.Native.Tests && $D test reference/engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`reference/engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
+| parity harness | `$D test reference/harness/coverage.Tests && $D test reference/harness/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([reference/harness/README.md](../reference/harness/README.md#parity-harness-m3)) |
 | everything | `./release.sh --no-build` | every suite above, each skipped count held to its pin (`dev/check-skips.sh`), plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and the Zig version check ([Releasing](#releasing)) |
 
 The watch side's suites, which `release.sh` does not run (CI runs them in the "VM watch" job):
@@ -55,7 +55,7 @@ The Zig suites need Zig 0.16 (`/opt/homebrew/bin/zig`), the reference and parity
 (cd kline && zig build check-linux) && (cd ediabasd && zig build check-linux)
 dev/linux-suite.sh   # needs Docker
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
-$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests && $D test watch/agent/EdiabasAgent.Tests && $D test dev/coverage.Tests && $D test dev/census.Tests
+$D test reference/engine/Core.Tests && $D test reference/engine/EdiabasLib.Native.Tests && $D test reference/engine/ediabasd-net.Tests && $D test watch/agent/EdiabasAgent.Tests && $D test reference/harness/coverage.Tests && $D test reference/harness/census.Tests
 (cd mac-mcp && npx vitest run && npm run test:dev)
 dev/check-no-bmw-files.sh && dev/check-public-tree.sh
 python3 -m unittest watch/deploy/test_serve.py
@@ -65,7 +65,7 @@ python3 -m unittest watch/deploy/test_serve.py
 it, the tests that read upstream's test SGBDs (`ediabasd/src/testing/ecu.zig`) are skipped, which
 suits a build made only to install: from `git archive` output on a Mac, `zig build
 -Doptimize=ReleaseSafe` in `ediabasd/` ran 997 tests with 32 skipped (22 of them for the
-submodule, 10 for a case-sensitive folder). `$D test dev/coverage.Tests` and `$D test dev/census.Tests` run `zig build fixtures` in
+submodule, 10 for a case-sensitive folder). `$D test reference/harness/coverage.Tests` and `$D test reference/harness/census.Tests` run `zig build fixtures` in
 `ediabasd/` first, which runs the ediabasd Zig tests (all but the dev runner's CLI tests).
 Under `BIMMER_WRITE_FIXTURES=1` they pass `-Dfixtures_untested=true`, which skips those tests, so
 that a changed fixture can get its new golden trace ([dev/golden/README.md](../dev/golden/README.md)).
@@ -108,9 +108,9 @@ fakes and replay recordings.
 | Zig (kline, gate, ediabasd) | macOS | the three Zig suites, with the submodule and `-Drequire_test_ecu=true` |
 | Zig on Linux (kline, gate, ediabasd) | Linux | the same through `dev/linux-suite.sh` on x86_64 (Debian, uid 1000, a case-sensitive folder); it fails if any ediabasd test is skipped |
 | Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
-| Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
-| Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
-| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`watch/agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `watch/vm-scripts/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `watch/deploy/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
+| Reference | macOS | the .NET reference engine: `reference/engine/Core.Tests`, `reference/engine/EdiabasLib.Native.Tests`, `reference/engine/ediabasd-net.Tests` |
+| Parity harness | macOS | `reference/harness/coverage.Tests` and `reference/harness/census.Tests`, then the golden rewrite check |
+| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`watch/agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `watch/vm-scripts/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `reference/engine/` or `policy/`; `watch/deploy/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
 | Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`dev/make-tarball.sh`: built, staged with `dev/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `dev/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
 | Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`dev/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
 
@@ -131,8 +131,8 @@ Two tests run on no CI job: `mac-mcp/test/valueMeanings.test.ts:91` needs the ow
 MCP server's suite has only on a Mac, while CI runs that suite on Linux. Both run at the desk.
 
 **The golden rewrite check** ends the parity job. The five .NET suites that write golden files
-run again under `BIMMER_WRITE_FIXTURES=1` (`dev/coverage.Tests`, `dev/census.Tests`,
-`engine/EdiabasLib.Native.Tests`, `engine/Core.Tests`, `engine/ediabasd-net.Tests`), and git must
+run again under `BIMMER_WRITE_FIXTURES=1` (`reference/harness/coverage.Tests`, `reference/harness/census.Tests`,
+`reference/engine/EdiabasLib.Native.Tests`, `reference/engine/Core.Tests`, `reference/engine/ediabasd-net.Tests`), and git must
 then `dev/check-golden-rewrite.sh` holds every file under `dev/golden/` and `policy/` to the
 commit: byte for byte, but a `.gz` by its unpacked text, and no new or missing file. The `.gz`
 files are unpacked because their bytes depend on the machine: the writer (`GZipStream` at
@@ -154,10 +154,10 @@ server, dev tools and deploy server suites, in parallel, which take about 10 sec
 `--no-verify` skips a hook once.
 
 `zig build` in `kline/` runs the tests first and installs nothing (`zig-out/`) if one fails;
-building `engine/` runs it, so a failing kline test fails the engine build too. `zig build` in
+building `reference/engine/` runs it, so a failing kline test fails the engine build too. `zig build` in
 `ediabasd/` likewise runs its tests first and installs `ediabasd/zig-out/bin/ediabasd` (the Zig
 engine) only if they pass. It does not build the dev runner: `zig build runner` runs every test
-and installs `ediabasd/zig-out/dev/ediabasd-run` ([dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner)).
+and installs `ediabasd/zig-out/dev/ediabasd-run` ([reference/harness/README.md](../reference/harness/README.md#ediabasd-run-the-zig-runner)).
 
 The watch agent's tests cover only its `EdiabasAgent.Core`, which has no Windows dependencies.
 The Windows host (`watch/agent/EdiabasAgent/`: Kestrel, window capture, file handles) is built by
@@ -169,9 +169,8 @@ The Windows host (`watch/agent/EdiabasAgent/`: Kestrel, window capture, file han
 |---|---|
 | `ts-resolve.mjs` | lets Node run a dev entry point that imports `mac-mcp/src` (`node --import ./dev/ts-resolve.mjs dev/preflight-check.ts`) |
 | `sgbd-sweep.ts` | reads copies of the owner's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
-| `coverage/`, `coverage.Tests/`, `golden/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its tests, and the golden files: [dev/README.md](../dev/README.md#parity-harness-m3) |
-| `census/`, `census.Tests/` | offline surveys of an SGBD folder (`census concepts`, `opcodes`), and upstream BESTDIS's listing of an SGBD and its hash per file (`listing`, `listing-hashes`), the reference for the Zig decoder: [dev/README.md](../dev/README.md#census-listing-and-listing-hashes) |
-| `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([dev/README.md](../dev/README.md#trace-diffts)) |
+| `golden/` | the golden files of the parity harness, whose runner (`coverage run`, `compare`, `opcodes`), `census` (offline surveys of an SGBD folder, and upstream BESTDIS's listing of an SGBD and its hash per file, the reference for the Zig decoder) and their tests are in `reference/harness/`: [reference/harness/README.md](../reference/harness/README.md#parity-harness-m3), [census](../reference/harness/README.md#census-listing-and-listing-hashes) |
+| `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([reference/harness/README.md](../reference/harness/README.md#trace-diffts)) |
 | `test/` | vitest tests for the dev tools, run from `mac-mcp`; `mcp-session.test.ts` runs the real MCP server on the replay build; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
 
 ```sh
@@ -242,7 +241,7 @@ unknown key and exits 78 at start, so every `ediabas_*` tool and `bridge_health`
 
 1. Rebuild every engine that reads that config: the Zig engine through `dev/update-mac.sh` (which
    also pins it), and the .NET reference engine if you keep it (the `dotnet build -c Release
-   engine/ediabasd-net` below; `dev/update-mac.sh` does not build it).
+   reference/engine/ediabasd-net` below; `dev/update-mac.sh` does not build it).
 2. Add `"stateDir"` to the config.
 3. Restart Claude.
 
@@ -253,10 +252,10 @@ The pre-flight cache is stamped with the engine's name and version, so it emptie
 engine (or a new version): refill it with `node --import ./dev/ts-resolve.mjs dev/preflight-check.ts warm`
 ([dev/README.md](../dev/README.md)), which asks the engine to read SGBD files and opens no cable.
 
-**Going back to the .NET engine.** The .NET engine (`engine/ediabasd-net`) is kept as the reference.
-Build it with the command `dev/reference-engine.sh` prints when it is not built
+**Going back to the .NET engine.** The .NET engine (`reference/engine/ediabasd-net`) is kept as the reference.
+Build it with the command `reference/reference-engine.sh` prints when it is not built
 (`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release <repo>/engine/ediabasd-net`),
-set `"ediabasdPath": "<repo>/dev/reference-engine.sh"` in `config.local.json` (an
+set `"ediabasdPath": "<repo>/reference/reference-engine.sh"` in `config.local.json` (an
 `EDIABASD_PATH` in Claude Desktop's environment for the server overrides the file's
 `ediabasdPath`, so leave it unset or point it there too; the script sets
 `DOTNET_ROOT` itself; the Mac server passes the engine none), and restart Claude (Cmd+Q).
@@ -271,7 +270,7 @@ A frame-gate refusal latches until the owner runs `ediabasd unlatch` in a termin
 always starts the engine with `--config` (`ediabasdConfig`, else the engines' default), and that
 config's `stateDir` chooses the state directory, so `bridge_health` prints the command with the
 server's `ediabasd` and `--config` and it clears the same latch from any terminal; a run that
-prints `not latched (<path>)` looked at another directory ([engine/README.md](../engine/README.md#the-latch-and-the-state-files)).
+prints `not latched (<path>)` looked at another directory ([reference/engine/README.md](../reference/engine/README.md#the-latch-and-the-state-files)).
 
 The frame gate enforces the shared telegram rule ([api.md "Telegram rule"](api.md#telegram-rule)):
 a `$30`/`$31` read runs only once its exact telegram is on `policy/telegrams.json`
@@ -285,11 +284,11 @@ earlier deny-list gate.
 
 `policy/policy.json` is read by three parsers and evaluators: the engine's in Zig
 (`ediabasd/src/policy.zig`), the MCP server's in TypeScript (`mac-mcp/src/policy.ts`) and the .NET
-reference's in C# (`engine/Core/JobPolicy.cs`). Two shared files keep them identical:
+reference's in C# (`reference/engine/Core/JobPolicy.cs`). Two shared files keep them identical:
 
 - `policy/policy-cases.json`: ECU, job, and the expected `allowed`, `rule` and `screen`.
   `ediabasd/src/policy.zig`'s tests, `mac-mcp/test/policy.test.ts` and
-  `engine/Core.Tests/JobPolicyTests.cs` run every case.
+  `reference/engine/Core.Tests/JobPolicyTests.cs` run every case.
 - `policy/policy-parse-cases.json`: whole policy texts each parser must accept or refuse
   (unknown or duplicate keys, bad `descriptionScreen.ignore`, ...).
 
@@ -334,7 +333,7 @@ them.
    then hold the changes, the archive, which is `HEAD`, does not; not a release). Not clean means a
    tracked file with uncommitted changes anywhere, or an untracked file that `.gitignore` does not
    cover under a release input: `VERSION`, `global.json`, `policy/`, `gate/`, `kline/`,
-   `ediabasd/`, `mac-mcp/`, `dev/`, `skills/` or `engine/`. The message names the untracked
+   `ediabasd/`, `mac-mcp/`, `dev/`, `skills/` or `reference/`. The message names the untracked
    files;
 3. refuses any Zig but 0.16.0, naming the version it found: a newer Homebrew `zig` must not
    silently build a different engine;

@@ -26,7 +26,7 @@
        ediabasd/zig-out/fixtures/Ecu for GoldenTests. zig build fixtures runs the ediabasd Zig tests
        first (cached when nothing changed) and writes nothing when one fails. -->
   <PropertyGroup>
-    <EdiabasdDir>$(MSBuildThisFileDirectory)../../ediabasd</EdiabasdDir>
+    <EdiabasdDir>$(MSBuildThisFileDirectory)../../../ediabasd</EdiabasdDir>
     <ZigExe Condition="'$(ZigExe)' == '' And Exists('/opt/homebrew/bin/zig')">/opt/homebrew/bin/zig</ZigExe>
     <ZigExe Condition="'$(ZigExe)' == ''">zig</ZigExe>
   </PropertyGroup>

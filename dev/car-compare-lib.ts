@@ -164,7 +164,7 @@ export function countIfh0003(lines: RunLine[]): number {
   return lines.filter((l) => !l.response.ok && /IFH[-_]0003/.test(l.response.message)).length;
 }
 
-/** One read the gate screen (M2 task 7b, dev/gate-screen) found refused natively. */
+/** One read the gate screen (M2 task 7b, reference/harness/gate-screen) found refused natively. */
 export interface GateRefusal {
   ecu: string;
   job: string;

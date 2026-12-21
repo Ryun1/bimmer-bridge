@@ -186,11 +186,11 @@ not pinned and runs, an installed bridge's engine among them: its `bridge_health
 package manager or the tarball put there (from release 0.16.0). The pin guards against a build nobody meant to install, not against
 someone who can write the checkout.
 
-**The reference engine.** The .NET engine (`engine/ediabasd-net`) stays in the checkout as the
+**The reference engine.** The .NET engine (`reference/engine/ediabasd-net`) stays in the checkout as the
 reference; it is never installed. The MCP server starts it only when the owner's own
-`ediabasdPath` (or `EDIABASD_PATH`, which wins) names `dev/reference-engine.sh`; no default, tool or
+`ediabasdPath` (or `EDIABASD_PATH`, which wins) names `reference/reference-engine.sh`; no default, tool or
 setting the bridge writes leads to it. It enforces the same job policy and the same frame gate
-(`engine/Core`, over the same libkline), the Mac's checks before each request are the same, and
+(`reference/engine/Core`, over the same libkline), the Mac's checks before each request are the same, and
 `bridge_health` names it in a `Note:` line. It is not pinned.
 
 ## The watch server (optional, `watch/server/`)

@@ -1,5 +1,5 @@
 //! The hand-assembled test SGBDs, for the ops upstream's own test SGBDs never run. The .NET
-//! engine runs them as the reference (dev/coverage/fixture-jobs.json; golden files
+//! engine runs them as the reference (reference/harness/coverage/fixture-jobs.json; golden files
 //! dev/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz on the offline interface,
 //! fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz on the
 //! capture interface); the Zig engine is judged against what it gives.
@@ -20,7 +20,7 @@
 //! job) before it reads it.
 //!
 //! fix_ds2.prg, fix_ds2i.prg, fix_ds2x.prg and fix_ds2w.prg are the DS2 plan's (task 1): what the DS2 census
-//! (dev/census/Ds2Census.cs) is tested on, and the first two what the DS2 tasks after it run.
+//! (reference/harness/census/Ds2Census.cs) is tested on, and the first two what the DS2 tasks after it run.
 //!
 //! fix_host.prg, fix_iface.prg and fix_clock.prg are for plan 3: the host opcodes corpus a's trace
 //! never runs (etag, ergsysi, the plugin, wait and config opcodes; the 23 interface opcodes,
@@ -1238,7 +1238,7 @@ pub fn fixGateDcan(arena: std.mem.Allocator) []u8 {
 }
 
 // fix_ds2.prg, fix_ds2i.prg, fix_ds2x.prg and fix_ds2w.prg (the DS2 plan, task 1): synthetic DS2 SGBDs for the
-// DS2 census (dev/census/Ds2Census.cs) and the DS2 tasks after it. The address and commands follow
+// DS2 census (reference/harness/census/Ds2Census.cs) and the DS2 tasks after it. The address and commands follow
 // the DS2 example in policy/telegram-cases.json (12 05 0B 03 1F). Each telegram is as the SGBD
 // hands it to the interface: the interface adds the XOR (in brackets) unless the parameter block's
 // tenth value says the SGBD supplies it, as fix_ds2i's does. All four are built listable(), so
@@ -1802,7 +1802,7 @@ fn fixtureJobs(interface: ediabasd.testing.trace_follow.Interface) []const u8 {
 test "followJobs, the tail and the fixtures on an empty replay: the steps task 1 pinned, no mismatch" {
     // The live interface (link/live.zig) over an empty recording, a fresh one per run, as
     // `coverage run --interface replay` gives KlineInterface. The tail: 37 job lines (8 init, 24
-    // own, 4 exit, 1 ident), 37 end lines, 30,179 steps (dev/coverage.Tests pins
+    // own, 4 exit, 1 ident), 37 end lines, 30,179 steps (reference/harness/coverage.Tests pins
     // trace-tail-replay.txt.gz so). The fixtures, from fixture-jobs-replay.json: 56 job lines (4
     // init, 52 own), 56 end lines, 1,895 steps less FILE_OUTSIDE's last three (decision C).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -3131,7 +3131,7 @@ fn rawLines(a: std.mem.Allocator, ran: Ran) ![]const []const u8 {
 
 /// The description the reference's screen judges, ported from the C# source (ruling P5-R30 a),
 /// not read through Files, sgbd.zig or job_screen:
-/// - engine/Core/EdiabasService.cs ReadDescription: the values of every
+/// - reference/engine/Core/EdiabasService.cs ReadDescription: the values of every
 ///   job set (sets 1..n, ResultShaping.ReadAll), in order, as text (ResultShaping.AsText), those
 ///   that are not null and not empty.
 /// - ResultShaping.cs ReadSet: for each entry in the set's order (apiResultName,

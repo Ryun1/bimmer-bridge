@@ -23,6 +23,6 @@
   </ItemGroup>
   <ItemGroup>
     <!-- BESTDIS (MIT, tacotruck), unmodified, called by reflection from OpcodeCensus. -->
-    <Compile Include="../../third_party/ediabaslib/Tools/BESTDIS/Program.cs" Link="upstream/BESTDIS/Program.cs" />
+    <Compile Include="../../../third_party/ediabaslib/Tools/BESTDIS/Program.cs" Link="upstream/BESTDIS/Program.cs" />
   </ItemGroup>
 </Project>

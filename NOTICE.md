@@ -12,7 +12,7 @@ KWP2000\* (`ediabasd/src/link/`) are ported from [EdiabasLib](https://github.com
 (mostly its `EdiabasNet.cs`, `EdOperations.cs` and `EdInterfaceObd.cs`), at the commit this
 repository pins as the submodule `third_party/ediabaslib`
 (`5e9efc5322eb01ac9703cf1fcafd0b2c37571ca0`), and from this repository's .NET reference engine
-(`engine/`), which runs EdiabasLib. Their comments name, part by part, the source file and function
+(`reference/engine/`), which runs EdiabasLib. Their comments name, part by part, the source file and function
 each part follows, most of them with its line. EdiabasLib is licensed under the GNU General Public
 License, version 3 (its `license.md`).
 

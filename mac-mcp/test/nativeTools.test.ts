@@ -55,7 +55,7 @@ function nativeHealth(o: Partial<NativeHealth> = {}, cable: Partial<NativeHealth
   };
 }
 
-/** The .NET reference engine (dev/reference-engine.sh), the rollback case. */
+/** The .NET reference engine (reference/reference-engine.sh), the rollback case. */
 const netHealth = (o: Partial<NativeHealth> = {}) => nativeHealth({ engine: "ediabasd-net", version: "0.1.0", ...o });
 
 /** A backend that answers every item OKAY, or as `answer` says, and records each runJobs call and each describe. */
@@ -411,7 +411,7 @@ describe("native preflight", () => {
       expect(r.isError).toBe(true);
       expect(r.text).toBe(
         `[config_error] This engine (ediabasd-zig ${SERVER_VERSION}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with dev/update-mac.sh; " +
+          "Tell the user to rebuild every engine that reads /m2/e.json (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with dev/update-mac.sh; " +
           'docs/development.md, "The native backend"), then add "stateDir": "/Users/test/.local/state/bimmer-bridge" to /m2/e.json and restart Claude.',
       );
       expect(r.text).not.toContain("comes from the environment");

@@ -757,7 +757,7 @@ public class Ds2CensusTests
         Assert.Matches(new Regex(@"\d  conflicts\n"), all);
     }
 
-    /// dev/census's own build of the census, beside this test project's.
+    /// reference/harness/census's own build of the census, beside this test project's.
     static string CensusDll()
     {
         var dll = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory.Replace("census.Tests", "census"), "census.dll"));

@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-// Both scripts run from a copy in a temp tree ({tmp}/dev/...), so their `repo` is the temp tree and
-// nothing in the real checkout is built. A stub `zig` first on PATH logs "{dir}: {args}" to $ZIG_LOG,
+// The scripts run from a copy in a temp tree ({tmp}/dev/..., {tmp}/reference/...), so their `repo`
+// is the temp tree and nothing in the real checkout is built. A stub `zig` first on PATH logs "{dir}: {args}" to $ZIG_LOG,
 // prints $ZIG_VERSION for `version`, and for `build`: in ediabasd/ writes zig-out/bin/ediabasd
 // (unless $ZIG_NO_BINARY), then exits $ZIG_EXIT (default 0), or $ZIG_EXIT_EDIABASD there. A stub
 // `npm` does nothing, so a run with the Mac server builds nothing either.
 
 const devDir = new URL("..", import.meta.url).pathname;
+const referenceDir = new URL("../../reference/", import.meta.url).pathname;
 const STUB_ZIG = `#!/bin/sh
 echo "$(basename "$PWD"): $*" >> "$ZIG_LOG"
 if [ "$1" = version ]; then echo "$ZIG_VERSION"; exit 0; fi
@@ -28,9 +29,9 @@ let bin = "";
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "update-mac-")));
-  for (const d of ["dev", "kline", "ediabasd", "mac-mcp", "bin"]) mkdirSync(join(tmp, d));
-  for (const s of ["update-mac.sh", "reference-engine.sh", "reference-replay.sh"]) {
-    if (existsSync(join(devDir, s))) copyFileSync(join(devDir, s), join(tmp, "dev", s));
+  for (const d of ["dev", "reference", "kline", "ediabasd", "mac-mcp", "bin"]) mkdirSync(join(tmp, d));
+  for (const [dir, to, s] of [[devDir, "dev", "update-mac.sh"], [referenceDir, "reference", "reference-engine.sh"], [referenceDir, "reference", "reference-replay.sh"]] as const) {
+    if (existsSync(join(dir, s))) copyFileSync(join(dir, s), join(tmp, to, s));
   }
   bin = join(tmp, "bin");
   writeFileSync(join(bin, "zig"), STUB_ZIG);
@@ -55,7 +56,7 @@ const zigLog = (): string[] =>
     : [];
 
 function spawn(script: string, args: string[], env: Record<string, string>, path: string) {
-  const r = spawnSync("bash", [join(tmp, "dev", script), ...args], {
+  const r = spawnSync("bash", [join(tmp, script.startsWith("reference-") ? "reference" : "dev", script), ...args], {
     encoding: "utf8",
     timeout: 20_000,
     env: { HOME: tmp, PATH: path, ZIG_LOG: zigLogPath(), ...env },
@@ -69,15 +70,15 @@ const run = (args: string[], env: Record<string, string>, opts: { path?: string 
 const runRef = (args: string[], env: Record<string, string>) => spawn("reference-engine.sh", args, env, "/usr/bin:/bin");
 
 function stubEngine(body: string) {
-  const dir = join(tmp, "engine", "ediabasd-net", "bin", "Release", "net10.0");
+  const dir = join(tmp, "reference", "engine", "ediabasd-net", "bin", "Release", "net10.0");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "ediabasd"), `#!/bin/sh\n${body}\n`);
   chmodSync(join(dir, "ediabasd"), 0o755);
 }
 
-/** The .NET replay build (dev/ediabasd-replay), as a stub. */
+/** The .NET replay build (reference/harness/ediabasd-replay), as a stub. */
 function stubReplay(body: string) {
-  const dir = join(tmp, "dev", "ediabasd-replay", "bin", "Release", "net10.0");
+  const dir = join(tmp, "reference", "harness", "ediabasd-replay", "bin", "Release", "net10.0");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "ediabasd-replay"), `#!/bin/sh\n${body}\n`);
   chmodSync(join(dir, "ediabasd-replay"), 0o755);
@@ -172,7 +173,7 @@ describe("dev/update-mac.sh --engine-only", () => {
   });
 });
 
-describe("dev/reference-engine.sh", () => {
+describe("reference/reference-engine.sh", () => {
   it("execs the Release build with its arguments and a DOTNET_ROOT", () => {
     stubEngine('echo "$DOTNET_ROOT|$*"');
     expect(runRef(["serve", "--config", "/a b/c.json"], {}).stdout.trim()).toBe("/opt/homebrew/opt/dotnet@10/libexec|serve --config /a b/c.json");
@@ -182,7 +183,7 @@ describe("dev/reference-engine.sh", () => {
     const r = runRef(["serve"], {});
     expect(r.status).toBe(78);
     expect(r.stderr.trim().split("\n")).toHaveLength(1);
-    expect(r.stderr).toMatch(/reference-engine\.sh: .*net10\.0\/ediabasd is not built\. Build it: DOTNET_ROOT=\S+ \/opt\/homebrew\/opt\/dotnet@10\/bin\/dotnet build -c Release .*engine\/ediabasd-net/);
+    expect(r.stderr).toMatch(/reference-engine\.sh: .*net10\.0\/ediabasd is not built\. Build it: DOTNET_ROOT=\S+ \/opt\/homebrew\/opt\/dotnet@10\/bin\/dotnet build -c Release .*reference\/engine\/ediabasd-net/);
   });
   // m3-results section 69: the .NET replay build under the MCP server needs DOTNET_ROOT, which the
   // server does not pass on.
@@ -198,7 +199,7 @@ describe("dev/reference-engine.sh", () => {
     expect(r.status).toBe(78);
     expect(r.stdout).toBe("");
     expect(r.stderr.trim().split("\n")).toHaveLength(1);
-    expect(r.stderr).toMatch(/reference-engine\.sh: .*net10\.0\/ediabasd-replay is not built\. Build it: DOTNET_ROOT=\S+ \/opt\/homebrew\/opt\/dotnet@10\/bin\/dotnet build -c Release .*dev\/ediabasd-replay/);
+    expect(r.stderr).toMatch(/reference-engine\.sh: .*net10\.0\/ediabasd-replay is not built\. Build it: DOTNET_ROOT=\S+ \/opt\/homebrew\/opt\/dotnet@10\/bin\/dotnet build -c Release .*reference\/harness\/ediabasd-replay/);
   });
   it("reference-replay.sh, a value for EDIABASD_PATH (which takes no flag), is --replay", () => {
     stubReplay('echo "$DOTNET_ROOT|replay|$*"');

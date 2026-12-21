@@ -171,7 +171,7 @@ interpreter, the BMW-FAST link and the job service will be judged against. The .
 against it on every run of the suite. libkline's replay can now check every cable call against a
 recording, and can record what an engine did on a replay. There are tools that find the first
 instruction where two engines differ and count which opcodes ran. How to run the tools:
-[dev/README.md](../../../dev/README.md#parity-harness-m3).
+[dev/README.md](../../../reference/harness/README.md#parity-harness-m3).
 
 **Nothing here talks to a car.** Every engine run used the offline interface or a replay file.
 No device was opened, and the VM was not used.
@@ -494,7 +494,7 @@ instruction is held to what the .NET engine did on the same code: the .NET engin
 trace of corpus a and of the fixture SGBDs is committed as a steps file, and a Zig follower runs
 the same jobs and compares every line its run loop writes (`>`, `<` and `SetError:`) with the
 file's next line as it is written. How to run the tools:
-[dev/README.md](../../../dev/README.md#ediabasd-run-the-zig-runner).
+[dev/README.md](../../../reference/harness/README.md#ediabasd-run-the-zig-runner).
 
 The installed `ediabasd` does not change: `job` and `jobs` still answer `no_interpreter`. The
 interpreter is reached only from tests and from the dev runner `ediabasd-run`, which `zig
@@ -994,7 +994,7 @@ user files and the interface. Above them it ports EdiabasNet's job level: open a
 `INITIALISIERUNG` and `ENDE`, resolve a group through `IDENTIFIKATION`, run a job of a used
 file, three virtual jobs, set 0. The dev runner `ediabasd-run` gains `run`, which writes the
 record `coverage run` writes for each job, and `init-census`, which writes corpus c's rows. How
-to run the tools: [dev/README.md](../../../dev/README.md#ediabasd-run-the-zig-runner).
+to run the tools: [dev/README.md](../../../reference/harness/README.md#ediabasd-run-the-zig-runner).
 
 The installed `ediabasd` does not change. `job` and `jobs` still answer `no_interpreter`, and
 section 28 says which tests hold that.
@@ -1739,7 +1739,7 @@ KWP2000\* (`0x010D`), the line, the send and the receive, the transact loop, the
 live interface that puts them behind the interface table. The link calls `kline.Session`
 directly, with no comm thread. Above it, the dev runner `ediabasd-run` runs job lists on a
 recording and the gate screen on the Zig engine. How to run the tools:
-[dev/README.md](../../../dev/README.md#ediabasd-run-the-zig-runner).
+[dev/README.md](../../../reference/harness/README.md#ediabasd-run-the-zig-runner).
 
 The installed `ediabasd` does not change. `job` and `jobs` still answer `no_interpreter`. The
 link is never handed anything but a replay session: the only opener of a session that exists is

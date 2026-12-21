@@ -117,14 +117,14 @@ public static class Golden
     /// The files of the fixture Ecu folder the fixture jobs read.
     public static readonly string[] FixtureFiles = ["fix_core.prg", "fix_files.prg", "fix_host.prg", "fix_iface.prg", "fix_clock.prg", "fixture.txt"];
 
-    /// dev/coverage/fixture-jobs.json.
+    /// reference/harness/coverage/fixture-jobs.json.
     public static string FixtureJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs.json");
 
-    /// dev/coverage/fixture-jobs-replay.json: the fixture job list as run on the replay interface,
+    /// reference/harness/coverage/fixture-jobs-replay.json: the fixture job list as run on the replay interface,
     /// fix_iface's jobs ordered so the ones that latch the transport come last.
     public static string FixtureJobsReplay() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "fixture-jobs-replay.json");
 
-    /// dev/coverage/tail-jobs.json: results11's jobs after TEST_CFG_FLAGS, and a group resolved twice.
+    /// reference/harness/coverage/tail-jobs.json: results11's jobs after TEST_CFG_FLAGS, and a group resolved twice.
     public static string TailJobs() => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(JobList.DefaultPath())!, "tail-jobs.json");
 
     /// A new folder dir/elsewhere/Ecu holding a copy of these files of the folder from.

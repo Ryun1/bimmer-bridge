@@ -1,18 +1,18 @@
-# engine
+# reference/engine
 
 This is the reference engine, not what the MCP server starts: the server starts the Zig
 `ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built by `dev/update-mac.sh`). To run this one from
-Claude instead, build it in Release (`dotnet build -c Release engine/ediabasd-net`, below) and set
-`ediabasdPath` in `config.local.json` to `dev/reference-engine.sh` (an `EDIABASD_PATH` in the
+Claude instead, build it in Release (`dotnet build -c Release reference/engine/ediabasd-net`, below) and set
+`ediabasdPath` in `config.local.json` to `reference/reference-engine.sh` (an `EDIABASD_PATH` in the
 server's environment overrides it): the script sets `DOTNET_ROOT` (its own value if set, else
 Homebrew's dotnet@10; started from Claude it is always Homebrew's, as the server passes none), and execs
-`engine/ediabasd-net/bin/Release/net10.0/ediabasd` with the server's arguments; unbuilt, it exits 78
+`reference/engine/ediabasd-net/bin/Release/net10.0/ediabasd` with the server's arguments; unbuilt, it exits 78
 and prints the build command. `bridge_health` then names it in a `Note:` line
-([docs/development.md](../docs/development.md#the-native-backend)).
+([docs/development.md](../../docs/development.md#the-native-backend)).
 
 The native engine, stage 1 (GPL-3.0): EdiabasLib, linked unmodified from the pinned submodule
 `third_party/ediabaslib`, on the Zig cable layer `kline/` (`libkline`), behind the service and
-policy of `engine/Core`.
+policy of `reference/engine/Core`.
 
 | Project | What it is |
 |---|---|
@@ -21,7 +21,7 @@ policy of `engine/Core`.
 | `ediabasd-net` | `ediabasd`: the native `IEdiabasApi`, its config, the JSON-lines stdio front and the CLI (docs/api.md, "`ediabasd` stdio") |
 
 `ediabasd-net` is the reference for the Zig engine in `ediabasd/` (`ediabasd-zig`), a port of it
-that answers the same stdio lines and command line ([ediabasd/README.md](../ediabasd/README.md)).
+that answers the same stdio lines and command line ([ediabasd/README.md](../../ediabasd/README.md)).
 The golden files in `dev/golden/` hold this engine's answers, and the Zig engine is held to them.
 
 Building runs `zig build` in `kline/` (which runs libkline's tests first and installs nothing
@@ -34,10 +34,10 @@ refuses every job when they differ (`gate_mismatch`), so build both from one che
 ```sh
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec
 DOTNET=/opt/homebrew/opt/dotnet@10/bin/dotnet
-$DOTNET test engine/Core.Tests
-$DOTNET test engine/EdiabasLib.Native.Tests
-$DOTNET test engine/ediabasd-net.Tests
-$DOTNET run --project engine/ediabasd-net -- describe NVE_65
+$DOTNET test reference/engine/Core.Tests
+$DOTNET test reference/engine/EdiabasLib.Native.Tests
+$DOTNET test reference/engine/ediabasd-net.Tests
+$DOTNET run --project reference/engine/ediabasd-net -- describe NVE_65
 ```
 
 Tests use upstream's test SGBDs in place (`cmd_test1`, `cmd_test2`, `base1`, `base2`,
@@ -47,8 +47,8 @@ unless you mean to read that car.
 
 ## The replay build's three seams
 
-`dev/ediabasd-replay` is this engine on a libkline recording in place of the cable, for golden
-files and engine comparisons ([dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay)).
+`reference/harness/ediabasd-replay` is this engine on a libkline recording in place of the cable, for golden
+files and engine comparisons ([dev/README.md](../../dev/README.md#the-replay-builds-ediabasd-replay)).
 It is not a project of this folder and is never installed. Plan 5 gave `ediabasd-net` three
 seams that only it uses:
 
@@ -70,7 +70,7 @@ default `~/.local/state/bimmer-bridge`), and every `job` and
 `jobs` is refused until the owner clears it in a terminal:
 
 ```sh
-$DOTNET run --project engine/ediabasd-net -- unlatch [--config PATH]
+$DOTNET run --project reference/engine/ediabasd-net -- unlatch [--config PATH]
 ```
 
 It prints what was refused and `ediabasd: removed <path>`, or `ediabasd: not latched (<path>)`,

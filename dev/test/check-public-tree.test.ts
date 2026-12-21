@@ -90,6 +90,7 @@ describe("check-public-tree.sh with one offender per rule", () => {
     ["notes/raw.bin", Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(VIN, "latin1"), Buffer.from([0])]), /^vin: notes\/raw\.bin:1 /],
     ["src/paths.ts", `export const p = "${OWNER_PATH}";\n`, /^owner-path: src\/paths\.ts:1 /],
     ["dev/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: dev\/ident\.json /],
+    ["reference/harness/coverage/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: reference\/harness\/coverage\/ident\.json /],
     ["mac-mcp/test/data/fg.json", '{"results": [{"FG_NR": "XXXXXXX"}]}\n', /^recording: mac-mcp\/test\/data\/fg\.json /],
     ["dev/vin-key.json", '{"vin": "redacted"}\n', /^recording: dev\/vin-key\.json /],
     ["config.local.json", "{}\n", /^local-config: config\.local\.json /],

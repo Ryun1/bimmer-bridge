@@ -15,7 +15,7 @@ public sealed class LinkCasesTests
 {
     const string FileName = "link-cases.json";
 
-    const string Comment = "BMW-FAST (0x010F) and KWP2000* (0x010D) link cases. given (params, a libkline recording, the calls) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives on a lenient replay of the recording: the results, the transport's last reason, and strict, every cable call it made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly. Written and checked by engine/EdiabasLib.Native.Tests/LinkCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).";
+    const string Comment = "BMW-FAST (0x010F) and KWP2000* (0x010D) link cases. given (params, a libkline recording, the calls) is written by hand; expect is what the .NET engine (EdiabasLib on libkline) gives on a lenient replay of the recording: the results, the transport's last reason, and strict, every cable call it made (the recording of the replay, open and close dropped, t_us and start_us removed), which replays strictly. Written and checked by reference/engine/EdiabasLib.Native.Tests/LinkCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as it is).";
 
     static readonly string[] Names =
     [

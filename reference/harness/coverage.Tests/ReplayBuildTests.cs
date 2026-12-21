@@ -9,7 +9,7 @@ using Replay = EdiabasdReplay.Program;
 
 namespace Coverage.Tests;
 
-/// dev/ediabasd-replay, in process: Program.Run (what its Main runs) and Program.MakeHost. Every
+/// reference/harness/ediabasd-replay, in process: Program.Run (what its Main runs) and Program.MakeHost. Every
 /// test gives it a HOME, XDG_STATE_HOME and XDG_CONFIG_HOME inside its own temp folder, and a
 /// config whose port is a path in that folder that does not exist, so nothing here can reach the
 /// owner's state or a device. Live jobs run fix_iface's jobs (ediabasd/zig-out/fixtures/Ecu)
@@ -576,7 +576,7 @@ public sealed class ReplayBuildTests : IDisposable
         // refuses_a_config_that_names_a_recording (CliTests) cover the way in a config gives.
         var root = RepoRoot();
         string[] names = ["LiveCable.Replay", "KlineTransport.Replay"];
-        var engine = Sources(Path.Combine(root, "engine", "ediabasd-net")).ToList();
+        var engine = Sources(Path.Combine(root, "reference", "engine", "ediabasd-net")).ToList();
         Assert.Contains(engine, f => Path.GetFileName(f) == "Program.cs");
         foreach (var file in engine)
         {
@@ -601,7 +601,7 @@ public sealed class ReplayBuildTests : IDisposable
         Assert.True(ReachesAReplay("Func<string, KlineTransport> f = KlineTransport.Replay;"));
         Assert.False(ReachesAReplay("KlineReason.ReplayMismatch => \"replay_mismatch\","));
 
-        var replay = Sources(Path.Combine(root, "dev", "ediabasd-replay")).ToList();
+        var replay = Sources(Path.Combine(root, "reference", "harness", "ediabasd-replay")).ToList();
         Assert.Equal(["Program.cs"], replay.Select(Path.GetFileName));
         Assert.Contains("KlineTransport.Replay", File.ReadAllText(replay[0]));
     }
@@ -617,7 +617,7 @@ public sealed class ReplayBuildTests : IDisposable
     public void The_installed_project_does_not_reference_the_replay_build()
     {
         var root = RepoRoot();
-        var installed = File.ReadAllText(Path.Combine(root, "engine", "ediabasd-net", "Ediabasd.csproj"));
+        var installed = File.ReadAllText(Path.Combine(root, "reference", "engine", "ediabasd-net", "Ediabasd.csproj"));
         Assert.DoesNotContain("ediabasd-replay", installed, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("EdiabasdReplay", installed, StringComparison.OrdinalIgnoreCase);
 
@@ -627,7 +627,7 @@ public sealed class ReplayBuildTests : IDisposable
             .Where(p => File.ReadAllText(p).Contains("EdiabasdReplay.csproj", StringComparison.OrdinalIgnoreCase))
             .Select(p => Path.GetRelativePath(root, p).Replace(Path.DirectorySeparatorChar, '/'))
             .ToList();
-        Assert.Equal(["dev/coverage.Tests/Coverage.Tests.csproj"], referencing);
+        Assert.Equal(["reference/harness/coverage.Tests/Coverage.Tests.csproj"], referencing);
     }
 
     static bool Skipped(string relative)
@@ -640,13 +640,13 @@ public sealed class ReplayBuildTests : IDisposable
         Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories)
             .Where(f => !Skipped(Path.GetRelativePath(dir, f)));
 
-    /// The checkout's root: the folder above the test binary holding engine/ediabasd-net and dev/ediabasd-replay.
+    /// The checkout's root: the folder above the test binary holding reference/engine/ediabasd-net and reference/harness/ediabasd-replay.
     static string RepoRoot()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "engine", "ediabasd-net", "Ediabasd.csproj"))
-                && Directory.Exists(Path.Combine(dir.FullName, "dev", "ediabasd-replay")))
+            if (File.Exists(Path.Combine(dir.FullName, "reference", "engine", "ediabasd-net", "Ediabasd.csproj"))
+                && Directory.Exists(Path.Combine(dir.FullName, "reference", "harness", "ediabasd-replay")))
             {
                 return dir.FullName;
             }

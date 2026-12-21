@@ -21,7 +21,8 @@
 #                 docs/history/ (but docs/history/spikes/ is read), unless <name> is one the tests use
 #                 (TEST_USERS below), and outside the old names of the folders now in docs/history/
 #                 (docs/{superpowers,research,native}/), which only older commits hold (--history)
-#   recording     a .json, .jsonl or .ndjson file under dev/ or mac-mcp/test/data/ with a key that names
+#   recording     a .json, .jsonl or .ndjson file under dev/, reference/harness/ or mac-mcp/test/data/
+#                 with a key that names
 #                 a VIN, chassis or serial number (as the fixture scrubber's isIdentifierField did) or an
 #                 identification result (an ID_* key, as an IDENT job returns, but ID_SG_ADR: the
 #                 module's address); the hit names only the key's first part
@@ -214,7 +215,7 @@ sub scan {
   }
   $inner //= "";
   my $owner_exempt = $path =~ m{^docs/(?:history/(?!spikes/)|superpowers/|research/|native/)};
-  my $recording = $path =~ m{^(dev|mac-mcp/test/data)/} && $path =~ /\.(json|jsonl|ndjson)$/i;
+  my $recording = $path =~ m{^(dev|reference/harness|mac-mcp/test/data)/} && $path =~ /\.(json|jsonl|ndjson)$/i;
   my $n = 0;
   for my $line (split /\n/, $data, -1) {
     $n++;

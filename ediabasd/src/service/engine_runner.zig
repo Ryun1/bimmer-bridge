@@ -1,5 +1,5 @@
 //! The engine runner (plan 5, task 9): the job service's `runner_mod.Runner` on the native engine, a
-//! port of engine/ediabasd-net/NativeEdiabasApi.cs. An offline engine for jobs whose name starts
+//! port of reference/engine/ediabasd-net/NativeEdiabasApi.cs. An offline engine for jobs whose name starts
 //! with '_' (made once, kept for the process), a live engine made fresh for each request on a
 //! Live over the front's cable, and one worker thread per job.
 //!

@@ -1,6 +1,6 @@
 <Project>
   <!-- A copy of the VM watch agent's Directory.Build.props without its <Version>: the build
-       settings of the reference's projects under engine/. -->
+       settings of the reference's projects under reference/engine/. -->
   <PropertyGroup>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

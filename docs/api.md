@@ -44,7 +44,7 @@ under "Errors only the native engine gives" below. What the Mac makes of each co
 ## Job policy
 `policy/policy.json` is the single source. The Zig engine (and the .NET reference) embed it at
 build time; the Mac server reads the same file. The three parsers (`mac-mcp/src/policy.ts`,
-`engine/Core/JobPolicy.cs`, `ediabasd/src/policy.zig`) evaluate it the same way
+`reference/engine/Core/JobPolicy.cs`, `ediabasd/src/policy.zig`) evaluate it the same way
 and all run `policy/policy-cases.json`. They also load it the same way: a file with an unknown or duplicate key, a `version` below 1, an
 empty name, no `descriptionScreen.terms`, or a missing or bad `descriptionScreen.ignore` (it must
 be a list of non-empty lower-case strings, none listed twice; it may be empty) is invalid. So is
@@ -204,7 +204,7 @@ good read is picked up.
 The job policy decides by name; the telegram rule decides by the bytes. `policy/telegrams.json`
 is the single source, version 2. `gate/src/rule.zig` implements it and libkline builds it in as
 the frame gate, which judges every frame before it is written to the cable; it runs
-`policy/telegram-cases.json`, and so does the .NET reference's port (`engine/Core`). The Mac server
+`policy/telegram-cases.json`, and so does the .NET reference's port (`reference/engine/Core`). The Mac server
 carries a TypeScript port (`mac-mcp/src/telegramRule.ts`), tested against the same cases, for its
 pre-flight: before it sends a job it judges the requests in the job's code (read with
 `describeFile` and `code: true`) and refuses one the gate would refuse
@@ -346,7 +346,7 @@ telegrams. The Mac's `ediabas_describe` uses this method by default; `fromFile: 
   with the reason; an unknown table `table_not_found` (details `{ ecu, job }` holding
   the table name); an unknown job `job_not_found`; no file `ecu_not_found`.
 
-The file layout (`ediabasd/src/sgbd.zig`; the reference's `engine/Core/SgbdFile.cs`): `@EDIABAS OBJECT` at the start, a plain
+The file layout (`ediabasd/src/sgbd.zig`; the reference's `reference/engine/Core/SgbdFile.cs`): `@EDIABAS OBJECT` at the start, a plain
 header up to `0xA0` and every later byte XOR `0xF7`. At `0x88` the offset of the job table (a
 plain int32 count, then 0x44-byte entries: the name in 0x40 bytes, the code's offset); at
 `0x90` the info section (a plain int32 length, then Windows-1252 text, one `KEY:value` a line:
@@ -407,15 +407,15 @@ vehicle-status method of its own.
 ## `ediabasd` stdio (native engine)
 
 Two engines answer these lines, and `health`'s `engine` says which: `ediabasd-zig` is
-`ediabasd/`, the engine the bridge ships and starts; `ediabasd-net` is `engine/ediabasd-net`, the
-reference it was ported from, which runs the service in `engine/Core` on EdiabasLib and the cable
+`ediabasd/`, the engine the bridge ships and starts; `ediabasd-net` is `reference/engine/ediabasd-net`, the
+reference it was ported from, which runs the service in `reference/engine/Core` on EdiabasLib and the cable
 layer `libkline` and is never installed. `ediabasd-zig` is a port of that engine to Zig, which reads SGBD files itself and calls libkline as a
 Zig module. Both are called `ediabasd`, take the same command line and config, and share the
 state directory. Where they differ is under "The Zig engine" below. Neither has a listener: the
 MCP server starts the `ediabasd` its `ediabasdPath` names, as `ediabasd serve`, as a child
 process (by default the Zig engine: the one beside the launcher in an installed bridge, which
-sets `EDIABASD_PATH`, else `ediabasd/zig-out/bin/ediabasd` in a checkout; `engine/ediabasd-net` is
-the reference, which `dev/reference-engine.sh` starts when `ediabasdPath`, or `EDIABASD_PATH`, which wins, names that script) and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
+sets `EDIABASD_PATH`, else `ediabasd/zig-out/bin/ediabasd` in a checkout; `reference/engine/ediabasd-net` is
+the reference, which `reference/reference-engine.sh` starts when `ediabasdPath`, or `EDIABASD_PATH`, which wins, names that script) and speaks JSON lines on its stdin and stdout, one request at a time. A job is never
 resent. Log lines go to stderr.
 
 Request, one per line: `{"id": <any JSON value>, "method": "<name>", "params": {…}}`.
@@ -643,7 +643,7 @@ say which they are too: `ediabasd: the latch <path> holds a refusal; the cable i
 is no stdio method
 to clear it: the owner runs `ediabasd unlatch` in a terminal (below). Any other process of the
 same user can remove the file too; the bridge does not stop that ([safety.md](safety.md#the-latch)).
-The .NET engine keeps it in `engine/ediabasd-net/RefusalLatch.cs`; the Zig engine in
+The .NET engine keeps it in `reference/engine/ediabasd-net/RefusalLatch.cs`; the Zig engine in
 `ediabasd/src/latch.zig`, written by its job service's engine runner
 (`ediabasd/src/service/engine_runner.zig`: at the refusal, after the job, after `ENDE`) and once
 more before a stuck exit (`ediabasd/src/stdio.zig`, `ediabasd/src/cli.zig`). The two
@@ -672,14 +672,14 @@ user asks. The MCP server shows its own text in its place, from `details` (`mac-
 the native IFH-0003 advice), saying the same. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
 or the engine gave the reason (`no_device`, `locked` or another process holding the cable,
 `not_ftdi`, `permission`, `gate_refused`, a group with no cached variant, an echo mismatch, a
-changed variant; `NativeErrorCodes` in `engine/Core/EdiabasErrorMap.cs`, and
+changed variant; `NativeErrorCodes` in `reference/engine/Core/EdiabasErrorMap.cs`, and
 `ediabasd/src/service/error_map.zig` in the Zig engine, held to the same answers by
 `dev/golden/error-cases.json`).
 
 **A job that does not stop.** If a job is still busy 10 s after it was broken off
 (`EdiabasService.BreakGraceMs`; in the Zig engine `break_grace_ms` in
 `ediabasd/src/service/service.zig`), `ediabasd` writes that request's response, latches any
-refusal its cable holds, and exits with code 3 (`engine/ediabasd-net/StdioServer.cs`;
+refusal its cable holds, and exits with code 3 (`reference/engine/ediabasd-net/StdioServer.cs`;
 `exit_stuck` in `ediabasd/src/stdio.zig`); the next request starts a fresh one.
 
 **How long the Mac waits.** The MCP server waits 90 s for the answer to each request, counted from
@@ -705,7 +705,7 @@ cable opens; 16 is for M2's echo measurement), `stateDir` (the folder for `latch
 `audit.log` and `variants.json`, an absolute path used as written; absent,
 `$XDG_STATE_HOME/bimmer-bridge`, else `~/.local/state/bimmer-bridge`; a path that is not
 absolute is a config error). These are both engines' keys
-(`engine/ediabasd-net/NativeConfig.cs`, `ediabasd/src/config.zig`). Unknown keys are errors, and
+(`reference/engine/ediabasd-net/NativeConfig.cs`, `ediabasd/src/config.zig`). Unknown keys are errors, and
 so is a key given twice. A dev replay build reads two more, `replay` (the recording, or a folder
 of them) and `replayStrict`, and refuses to start unless its state folder (`stateDir`, else
 `XDG_STATE_HOME`'s) is a folder of its own, not the default one under `HOME`; an installed engine of either kind refuses both as unknown keys (exit 78), so a

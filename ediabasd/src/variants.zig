@@ -1,5 +1,5 @@
 //! The variant cache the .NET engine keeps in `<state>/variants.json`, read as
-//! engine/ediabasd-net/VariantCache.cs reads it: which SGBD a group file (.grp) resolved to at
+//! reference/engine/ediabasd-net/VariantCache.cs reads it: which SGBD a group file (.grp) resolved to at
 //! the car, keyed by the group's name and the .grp file's SHA-256; written as VariantCache.Store
 //! writes it.
 

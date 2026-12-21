@@ -15,7 +15,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <PropertyGroup>
-    <Up>$(MSBuildThisFileDirectory)../../third_party/ediabaslib/EdiabasLib/EdiabasLib</Up>
+    <Up>$(MSBuildThisFileDirectory)../../../third_party/ediabaslib/EdiabasLib/EdiabasLib</Up>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(Up)/EdiabasNet.cs" Link="upstream/EdiabasNet.cs" />
@@ -52,7 +52,7 @@
 
   <!-- libkline, built from kline/ and copied beside the assembly. -->
   <PropertyGroup>
-    <KlineDir>$(MSBuildThisFileDirectory)../../kline</KlineDir>
+    <KlineDir>$(MSBuildThisFileDirectory)../../../kline</KlineDir>
     <ZigExe Condition="'$(ZigExe)' == '' And Exists('/opt/homebrew/bin/zig')">/opt/homebrew/bin/zig</ZigExe>
     <ZigExe Condition="'$(ZigExe)' == ''">zig</ZigExe>
     <KlineLibName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libkline.dylib</KlineLibName>

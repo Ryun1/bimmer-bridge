@@ -11,7 +11,7 @@
  * gate-refused reads (m1-results section 2) out of every native job list.
  *
  *   (cd mac-mcp && npm run build)
- *   DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release engine/ediabasd-net
+ *   DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net
  *   node dev/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs dev/m2/session-c.json --out ~/m2/c-native.jsonl
  *   node dev/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
  *
@@ -123,7 +123,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
     side: a.side,
     jobs: a.jobs,
     out: a.out,
-    ediabasd: a.ediabasd ?? join(repo, "engine/ediabasd-net/bin/Release/net10.0/ediabasd"),
+    ediabasd: a.ediabasd ?? join(repo, "reference/engine/ediabasd-net/bin/Release/net10.0/ediabasd"),
     ediabasdConfig: a.ediabasdConfig,
     engine: a.engine,
     rehearsal: a.rehearsal ?? false,
@@ -164,7 +164,7 @@ const dist = (name: string) => new URL(`../mac-mcp/dist/${name}.js`, import.meta
 async function nativeSide(args: RunArgs): Promise<{ side: RunSide; close: () => void }> {
   const { NativeClient } = (await import(dist("nativeClient"))) as typeof NativeModule;
   const { BridgeError } = (await import(dist("errors"))) as typeof ErrorsModule;
-  if (!existsSync(args.ediabasd)) throw new Error(`${args.ediabasd} not found; build engine/ediabasd-net (Release) first`);
+  if (!existsSync(args.ediabasd)) throw new Error(`${args.ediabasd} not found; build reference/engine/ediabasd-net (Release) first`);
   // One engine process per run: the one the check sees is the one every job goes to.
   const guard = oneEngineProcess((c, a, o) => nodeSpawn(c, a, o));
   // No checkSent: this dev script does not run the Mac's second check of the frames sent (PR C,

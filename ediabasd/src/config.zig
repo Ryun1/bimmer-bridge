@@ -1,4 +1,4 @@
-//! ediabasd's config.json, read as engine/ediabasd-net/NativeConfig.cs reads it: the same keys,
+//! ediabasd's config.json, read as reference/engine/ediabasd-net/NativeConfig.cs reads it: the same keys,
 //! defaults, checks and error texts, so a file one engine accepts the other accepts. The one
 //! difference (D6): this engine reads strict JSON, and refuses comments and trailing commas
 //! with a message that says so.

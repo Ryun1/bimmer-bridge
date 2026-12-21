@@ -6,15 +6,15 @@
 | `policy-cases.json` | ECU/job pairs with the expected verdict (`allowed`, `rule`, `screen`) |
 | `policy-parse-cases.json` | whole policy texts each parser must accept or refuse |
 | `telegrams.json` | the telegram rule, version 2: which bytes may be sent ([docs/api.md "Telegram rule"](../docs/api.md#telegram-rule)). libkline's frame gate is built from it (`gate/`'s generator turns it into Zig source); the MCP server reads it at start-up for its pre-flight and its check of the frames sent, and `bridge_health` compares the gate's list with it |
-| `telegram-cases.json` | concept and telegram with the expected `allowed` and `reason`; run by `engine/Core.Tests/TelegramRuleTests.cs` (and by `gate/`'s tests and the native engine) |
-| `win1252-cases.json` | each Windows-1252 byte as .NET sees it: its character, invariant upper and lower case, and `char.IsLower`, `IsLetterOrDigit` and `IsWhiteSpace`. Written and checked by `engine/Core.Tests/Win1252CasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` rewrites it); the Zig engine's table (`ediabasd/src/win1252.zig`) is checked against it |
-| `screen-cases.json` | the description screen, description hash and `reviewedJobs` approvals list, judged with `policy.json`: hand-written descriptions and entries, with what the engine gives for each (`passed` and `matched`, `hash`, the pinned and ignored counts, entries, their hash and each lookup's pinned hashes). Checked by `engine/Core.Tests/ScreenCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` fills in the computed fields, keeping the inputs and notes) and `ediabasd/src/screen.zig` |
+| `telegram-cases.json` | concept and telegram with the expected `allowed` and `reason`; run by `reference/engine/Core.Tests/TelegramRuleTests.cs` (and by `gate/`'s tests and the native engine) |
+| `win1252-cases.json` | each Windows-1252 byte as .NET sees it: its character, invariant upper and lower case, and `char.IsLower`, `IsLetterOrDigit` and `IsWhiteSpace`. Written and checked by `reference/engine/Core.Tests/Win1252CasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` rewrites it); the Zig engine's table (`ediabasd/src/win1252.zig`) is checked against it |
+| `screen-cases.json` | the description screen, description hash and `reviewedJobs` approvals list, judged with `policy.json`: hand-written descriptions and entries, with what the engine gives for each (`passed` and `matched`, `hash`, the pinned and ignored counts, entries, their hash and each lookup's pinned hashes). Checked by `reference/engine/Core.Tests/ScreenCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` fills in the computed fields, keeping the inputs and notes) and `ediabasd/src/screen.zig` |
 | `obd.json` | the Bluetooth OBD reader's read-only line policy, version 1: the `AT` and `ST` commands, OBD services and PIDs that may be written to the reader, judged on the exact line; everything else is refused, and services `04`, `05`, `06`, `08` and `0A` with a reason each ([the transport spike, §4](../docs/history/spikes/2026-12-05-obd-reader-and-transport.md#4-the-policy-files-draft)). The MCP server reads it (`mac-mcp/src/obd/policy.ts`) |
 | `obd-cases.json` | lines with the expected `allowed` and `reason`, and requests (as numbers) with the line built or the reason refused; run by `mac-mcp/test/obd/policy.test.ts`. As with the job policy, a change to `obd.json` without a case change here is a bug |
 
-The three parsers' tests (`engine/Core.Tests/JobPolicyTests.cs`,
+The three parsers' tests (`reference/engine/Core.Tests/JobPolicyTests.cs`,
 `mac-mcp/test/policy.test.ts` and the tests in `ediabasd/src/policy.zig`; also
-`engine/ediabasd-net.Tests/PolicyCaseTests.cs`) run every case in both case files, so the C#,
+`reference/engine/ediabasd-net.Tests/PolicyCaseTests.cs`) run every case in both case files, so the C#,
 TypeScript and Zig sides cannot drift apart.
 
 Changing the policy:
@@ -22,7 +22,7 @@ Changing the policy:
    case change is a bug.
 2. If the file's shape or meaning changes, update [docs/api.md "Job policy"](../docs/api.md#job-policy)
    first, raise `version`, and change all three parsers: `mac-mcp/src/policy.ts`,
-   `engine/Core/JobPolicy.cs` and `ediabasd/src/policy.zig`. Change `revision`
+   `reference/engine/Core/JobPolicy.cs` and `ediabasd/src/policy.zig`. Change `revision`
    too, and the tests that pin the version and the revision's start.
 3. The Zig engine embeds the file and is pinned: run `dev/update-mac.sh` and restart Claude, so
    that the MCP server and the engine run the same version (`bridge_health` shows both), or every

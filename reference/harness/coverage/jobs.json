@@ -1,5 +1,5 @@
 {
- "comment": "Upstream's coverage.bat (third_party/ediabaslib/EdiabasLib/Test/Scripts/coverage.bat, lines 89-160): the runs on its own test SGBDs only, for the M1 comparison of real EDIABAS (dev/coverage-vm) and ediabasd's engine (dev/coverage). Each run is a fresh process/instance; its jobs run in order on it. Job strings: job#args#results#stdargs#sgbd, an argument starting | is hex binary. Left out: the runs on BMW SGBDs (d_motor, d_ccc, tmode, ...), and TEST_TIME_FLAGS (line 101), whose argument is the current time. The two 'for' loops are expanded. --alltypes is not carried (it prints API conversions, not EdiabasNet's values).",
+ "comment": "Upstream's coverage.bat (third_party/ediabaslib/EdiabasLib/Test/Scripts/coverage.bat, lines 89-160): the runs on its own test SGBDs only, for the M1 comparison of real EDIABAS (dev/coverage-vm) and ediabasd's engine (reference/harness/coverage). Each run is a fresh process/instance; its jobs run in order on it. Job strings: job#args#results#stdargs#sgbd, an argument starting | is hex binary. Left out: the runs on BMW SGBDs (d_motor, d_ccc, tmode, ...), and TEST_TIME_FLAGS (line 101), whose argument is the current time. The two 'for' loops are expanded. --alltypes is not carried (it prints API conversions, not EdiabasNet's values).",
  "runs": [
   {
    "run": "results10",

@@ -1,5 +1,5 @@
 //! The device opener (plan 5, task 15): the cable the installed `ediabasd` gives its front, as
-//! engine/ediabasd-net/EdiabasdHost.cs makes its live cable (`LiveCable.Device(ResolvePort(),
+//! reference/engine/ediabasd-net/EdiabasdHost.cs makes its live cable (`LiveCable.Device(ResolvePort(),
 //! RecordDir, LatencyMs)`) and asks `CableBusy`. This is the one file that names libkline's
 //! device open (`open_device`), and `Device.init`, which takes the open as a function, is the
 //! only way to a cable over it: it cannot be made without the latch it reads before it opens,

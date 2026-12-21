@@ -62,7 +62,7 @@ public sealed class JsonEscapingTests
     {
         var lines = new List<string>
         {
-            "# What coverage run's writers escape (dev/coverage.Tests/JsonEscapingTests.cs); never edited by hand.",
+            "# What coverage run's writers escape (reference/harness/coverage.Tests/JsonEscapingTests.cs); never edited by hand.",
         };
         lines.AddRange(Ranges("calls", Calls));
         lines.AddRange(Ranges("record", Record));

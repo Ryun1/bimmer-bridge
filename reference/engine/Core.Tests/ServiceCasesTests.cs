@@ -19,7 +19,7 @@ public sealed class ServiceCasesTests
     private const string FileName = "service-cases.json";
 
     private const string Comment =
-        "What the reference EdiabasService (engine/Core) answers over a scripted engine (FakeEdiabasApi) on a fixed clock (FakeClock), built as engine/ediabasd-net's EdiabasdHost builds it " +
+        "What the reference EdiabasService (reference/engine/Core) answers over a scripted engine (FakeEdiabasApi) on a fixed clock (FakeClock), built as reference/engine/ediabasd-net's EdiabasdHost builds it " +
         "(the embedded policy, no BMW-tool conflicts, a CommentScreen over reviewedJobs). shaping: given.sets is a job's result sets, set 0 first (each result {name, format, value}: format char, byte, integer, word, long, dword, real, text, binary or none, " +
         "none being a result whose format cannot be read; value null: the read of that value fails; a real's value a number or \"NaN\", \"Infinity\", \"-Infinity\"; a binary's hex), or given.unreadable {code, text}: the job ends ready but its result sets cannot be read and " +
         "EDIABAS's error is then that code and text; each runs as job E1 IDENT and expect is the answer's variant, jobStatus, systemResults and sets (or its error). cases: given is the config (jobTimeoutSeconds, maxJobTimeoutSeconds, reviewedJobs), the Ecu folder " +
@@ -31,7 +31,7 @@ public sealed class ServiceCasesTests
         "the screen's read of that table for every job of the group (on the native engine, the read that resolves the group at the car). Times are multiples of 50 ms; the clock moves only by the service's own 50 ms polls, so every time is a fixed fake-clock number, " +
         "not a measured one (dev/golden/README.md has the tie rules). expect: response is the answer ({ok, result} or {ok, error}, the error with its HTTP status); started is every job the engine was asked to run whose name does not start with _, " +
         "as ECU JOB in call order; breaks counts apiBreak; begins counts the engine's opening (apiInit), ended is whether it was closed (apiEnd) and ends how often; stuck is the service's stuck flag; elapsedMs is the clock's time from the request to its answer; audit is the request's audit (ecu, job, rule, " +
-        "and per batch item index, ecu, job, rule, errorCode, durationMs); next is the same for the next request. Written and checked by engine/Core.Tests/ServiceCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as written).";
+        "and per batch item index, ecu, job, rule, errorCode, durationMs); next is the same for the next request. Written and checked by reference/engine/Core.Tests/ServiceCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes expect; given is kept as written).";
 
     private static readonly string[] ShapingNames =
     [
@@ -429,7 +429,7 @@ public sealed class ServiceCasesTests
     // ------------------------------------------------------------------ cases
 
     private static EdiabasService NewService(FakeEdiabasApi api, FakeClock clock, DllLoadState dll, JobPolicy policy, IEnumerable<string> reviewed, string[] ecus, int jobTimeout, int maxTimeout) =>
-        // As EdiabasdHost builds it (engine/ediabasd-net/EdiabasdHost.cs): no BMW-tool conflicts
+        // As EdiabasdHost builds it (reference/engine/ediabasd-net/EdiabasdHost.cs): no BMW-tool conflicts
         // (FakeConflicts with nothing running, for its NoConflicts), the policy's screen over
         // reviewedJobs, the shortest idle release.
         new(

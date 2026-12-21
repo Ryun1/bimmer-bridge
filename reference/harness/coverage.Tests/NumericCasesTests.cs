@@ -64,7 +64,7 @@ public sealed class NumericCasesTests
 
     static double[] CastInputs() => [.. Reals, .. ExtraCasts];
 
-    /// "" first, then every distinct format of dev/coverage/jobs.json's runs (the text after "="),
+    /// "" first, then every distinct format of reference/harness/coverage/jobs.json's runs (the text after "="),
     /// then the extra ones, each once, in that order.
     static List<string> Formats()
     {
@@ -152,7 +152,7 @@ public sealed class NumericCasesTests
     static List<string> JsonRealCases() =>
         JsonRealInputs().Select(d => "\"bits\": " + Bits(d) + ", \"text\": " + Str(JsonSerializer.Serialize(d))).ToList();
 
-    /// As NativeEdiabasApi's Int64 and dev/coverage's Int: (long)d, then each result accessor's
+    /// As NativeEdiabasApi's Int64 and reference/harness/coverage's Int: (long)d, then each result accessor's
     /// unchecked narrowing of that long.
     static List<string> CastCases() => CastInputs().Select(d =>
     {
@@ -236,7 +236,7 @@ public sealed class NumericCasesTests
         var sb = new StringBuilder();
         sb.Append("{\n");
         sb.Append("  \"comment\": ").Append(Str(
-            "What the .NET engine (EdiabasLib) gives, written by dev/coverage.Tests/NumericCasesTests.cs; never edit by hand. "
+            "What the .NET engine (EdiabasLib) gives, written by reference/harness/coverage.Tests/NumericCasesTests.cs; never edit by hand. "
             + "Integers are decimal strings, doubles their 16 hex digits (IEEE 754 bits, upper case). "
             + "stringToValue/stringToFloat: EdiabasNet.StringToValue/StringToFloat(in, out valid). "
             + "formatResult: EdiabasNet.FormatResult on a result of that type (B W D C I L store an Int64, R a double, S the text, Y bytes given as hex); out null when it returns null. "

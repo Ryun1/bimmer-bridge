@@ -259,16 +259,16 @@ public sealed class CliTests : IDisposable
         Assert.DoesNotContain("replay", program, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// engine/ediabasd-net, found by walking up from the test binary.
+    /// reference/engine/ediabasd-net, found by walking up from the test binary.
     internal static string EngineSources()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "engine", "ediabasd-net");
+            var candidate = Path.Combine(dir.FullName, "reference", "engine", "ediabasd-net");
             if (File.Exists(Path.Combine(candidate, "Ediabasd.csproj"))) return candidate;
         }
 
-        throw new DirectoryNotFoundException("engine/ediabasd-net not found above " + AppContext.BaseDirectory);
+        throw new DirectoryNotFoundException("reference/engine/ediabasd-net not found above " + AppContext.BaseDirectory);
     }
 }
 

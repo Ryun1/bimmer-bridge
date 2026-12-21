@@ -34,7 +34,7 @@ public static class Cli
     static readonly JsonSerializerOptions Pretty = new(ApiJson.Options) { WriteIndented = true };
 
     /// The installed engine passes the first five arguments only (Program.Main). A dev build
-    /// (dev/ediabasd-replay) passes the extra config keys it accepts (devKeys, see
+    /// (reference/harness/ediabasd-replay) passes the extra config keys it accepts (devKeys, see
     /// <see cref="NativeConfig.Load"/>), its own host factory (makeHost; a
     /// <see cref="NativeConfigException"/> from it is a config error, exit 78) and a prefix
     /// for its audit lines' origin, so they cannot be read as the installed engine's, and a look

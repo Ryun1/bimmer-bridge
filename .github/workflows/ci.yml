@@ -137,13 +137,13 @@ jobs:
               (cd ediabasd && zig build -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all && test -x zig-out/bin/ediabasd)
           - name: Reference
             key: engine
-            # The .NET reference engine (engine/): what the Zig engine's golden files come from.
+            # The .NET reference engine (reference/engine/): what the Zig engine's golden files come from.
             run: |
-              dotnet test engine/Core.Tests 2>&1 | tee "$RUNNER_TEMP/core.log"
+              dotnet test reference/engine/Core.Tests 2>&1 | tee "$RUNNER_TEMP/core.log"
               dev/check-skips.sh core macos < "$RUNNER_TEMP/core.log"
-              dotnet test engine/EdiabasLib.Native.Tests 2>&1 | tee "$RUNNER_TEMP/native.log"
+              dotnet test reference/engine/EdiabasLib.Native.Tests 2>&1 | tee "$RUNNER_TEMP/native.log"
               dev/check-skips.sh native macos < "$RUNNER_TEMP/native.log"
-              dotnet test engine/ediabasd-net.Tests 2>&1 | tee "$RUNNER_TEMP/ediabasd-net.log"
+              dotnet test reference/engine/ediabasd-net.Tests 2>&1 | tee "$RUNNER_TEMP/ediabasd-net.log"
               dev/check-skips.sh ediabasd-net macos < "$RUNNER_TEMP/ediabasd-net.log"
           - name: Parity harness
             key: parity
@@ -153,15 +153,15 @@ jobs:
             # other bytes), every other file byte for byte, and no new file. health-folders.json
             # and mac-latch.json are written by hand.
             run: |
-              dotnet test dev/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
+              dotnet test reference/harness/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
               dev/check-skips.sh coverage macos < "$RUNNER_TEMP/coverage.log"
-              dotnet test dev/census.Tests 2>&1 | tee "$RUNNER_TEMP/census.log"
+              dotnet test reference/harness/census.Tests 2>&1 | tee "$RUNNER_TEMP/census.log"
               dev/check-skips.sh census macos < "$RUNNER_TEMP/census.log"
-              BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test engine/EdiabasLib.Native.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test engine/Core.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test engine/ediabasd-net.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/harness/coverage.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/harness/census.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/EdiabasLib.Native.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/Core.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/ediabasd-net.Tests
               git status --short --untracked-files=all -- dev/golden policy
               dev/check-golden-rewrite.sh
     steps:
@@ -181,7 +181,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'engine/Directory.Build.props', '!third_party/**') }}
+          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'reference/engine/Directory.Build.props', '!third_party/**') }}
       - name: Test
         run: |
           set -euo pipefail
@@ -191,7 +191,7 @@ jobs:
     # The watch side (watch/), which stays in this repo outside the release: bimmer-vm-watch
     # (watch/server/), the agent in the VM it talks to (watch/agent/), the agent's installer
     # (watch/vm-scripts/) and its deploy server (watch/deploy/serve.py). It builds no engine and
-    # runs nothing of policy/, engine/ or mac-mcp/; it does read mac-mcp/src/config.ts, as text:
+    # runs nothing of policy/, reference/engine/ or mac-mcp/; it does read mac-mcp/src/config.ts, as text:
     # watch/deploy/test_serve.py compares that file's key lists with serve.py's copy of them. The
     # agent tests need a case-insensitive file system, as in the VM and on a Mac, so they run here
     # rather than on Linux.

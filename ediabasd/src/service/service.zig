@@ -1,5 +1,5 @@
 //! The job service: what screens, runs, times and audits a `job` or `jobs` request, over a
-//! `runner.Runner`. A port of engine/Core/EdiabasService.cs as a native request
+//! `runner.Runner`. A port of reference/engine/Core/EdiabasService.cs as a native request
 //! goes through it: `EffectiveTimeout`, `RunJob` and `RunJobIn`, `RunJobs`, `RunBatch`,
 //! `RunItem`, `AgentJob` (the screen's group read), `Execute`, `UnreadableResults`,
 //! `BreakAndSettle`, `EdiabasFailure`, and the nested `Session` (`BudgetLeftMs`, `EnsureInit`,
@@ -34,7 +34,7 @@
 //!     :1400 and :1530, `_lastUseMs` :1529, `_handleMayBeOpen` :1189), `DllLoadState`
 //!     (`_dll.Stuck` :1190, `_dll.Loaded`), an `apiEnd` that throws (:1513-1524).
 //! - Dead on the native host, which builds its service without them
-//!   (engine/ediabasd-net/EdiabasdHost.cs:46-58; NativeEdiabasApi.Init, NativeEdiabasApi.cs:115,
+//!   (reference/engine/ediabasd-net/EdiabasdHost.cs:46-58; NativeEdiabasApi.Init, NativeEdiabasApi.cs:115,
 //!   answers true for no interface): `RequestRefusal` (:1276; called :231, :278: the telegram
 //!   check's latch and `requireGate`; the Zig front's latch and gate identity are front.zig's),
 //!   `TelegramCheck` Begin (:1470-1479) and End (`InSession` :1254-1267), `apiInitExt` and the

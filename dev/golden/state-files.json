@@ -1,5 +1,5 @@
 {
-  "comment": "The bytes the .NET engine writes to its state files: latch[].text is latch.json as RefusalLatch.Set writes latch[].given, variants[].text is variants.json as VariantCache.Store leaves it after variants[].stores (in order, into an empty folder), and variants[].lookups what VariantCache.Lookup then answers. Written and checked by engine/ediabasd-net.Tests/StateFilesTests.cs (BIMMER_WRITE_FIXTURES=1 writes the file); the Zig engine\u0027s latch.zig and variants.zig tests compare their own writes with each text.",
+  "comment": "The bytes the .NET engine writes to its state files: latch[].text is latch.json as RefusalLatch.Set writes latch[].given, variants[].text is variants.json as VariantCache.Store leaves it after variants[].stores (in order, into an empty folder), and variants[].lookups what VariantCache.Lookup then answers. Written and checked by reference/engine/ediabasd-net.Tests/StateFilesTests.cs (BIMMER_WRITE_FIXTURES=1 writes the file); the Zig engine\u0027s latch.zig and variants.zig tests compare their own writes with each text.",
   "latch": [
     {
       "name": "RefusalLatchTests.Info()",

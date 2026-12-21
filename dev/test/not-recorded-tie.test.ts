@@ -37,7 +37,7 @@ describe("the not_recorded suffix the Mac keys on is the one both engines build"
   });
 
   it(".NET reference: WithReason over Snake, which names NotRecorded with the word", () => {
-    const api = source("engine/ediabasd-net/NativeEdiabasApi.cs");
+    const api = source("reference/engine/ediabasd-net/NativeEdiabasApi.cs");
     expect(api).toContain('"(libkline: " + Snake(reason) + ")"');
     expect(api).toContain(`KlineReason.NotRecorded => "${word}",`);
   });

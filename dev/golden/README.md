@@ -12,15 +12,15 @@ The job service's two files are the clearest case:
 
 | File | Written by (.NET) | Read by (Zig) |
 |---|---|---|
-| `service-cases.json` | `engine/Core.Tests/ServiceCasesTests.cs`, the agent's `EdiabasService` over a scripted engine | `ediabasd/src/service/shaping.zig` (`readServiceCases`), `service.zig` and `job_screen.zig`, over `ediabasd/src/testing/scripted_runner.zig` |
-| `job-cases.json` | `dev/coverage.Tests/JobCasesTests.cs`, the .NET engine's whole front on fixtures and recordings | `ediabasd/src/testing/job_cases.zig` (through the Zig front), `ediabasd/src/latch.zig`, `ediabasd/src/testing/fixtures.zig`, and the replay build's tests (`ediabasd/src/dev/replay_main.zig`) |
+| `service-cases.json` | `reference/engine/Core.Tests/ServiceCasesTests.cs`, the agent's `EdiabasService` over a scripted engine | `ediabasd/src/service/shaping.zig` (`readServiceCases`), `service.zig` and `job_screen.zig`, over `ediabasd/src/testing/scripted_runner.zig` |
+| `job-cases.json` | `reference/harness/coverage.Tests/JobCasesTests.cs`, the .NET engine's whole front on fixtures and recordings | `ediabasd/src/testing/job_cases.zig` (through the Zig front), `ediabasd/src/latch.zig`, `ediabasd/src/testing/fixtures.zig`, and the replay build's tests (`ediabasd/src/dev/replay_main.zig`) |
 
-- `coverage-offline.jsonl`: `dev/coverage/jobs.json` (upstream's coverage jobs) run by
+- `coverage-offline.jsonl`: `reference/harness/coverage/jobs.json` (upstream's coverage jobs) run by
   `coverage run --interface offline`, one JSON record per job (217 jobs in 125 runs).
 - `coverage-replay.jsonl`: the same jobs on an empty libkline replay (`coverage run --interface
   replay`, no recording named): the M1 configuration, where an xconnect opens no device and every
   send fails.
-- `fixtures-offline.jsonl`: `dev/coverage/fixture-jobs.json` run by `coverage run --interface
+- `fixtures-offline.jsonl`: `reference/harness/coverage/fixture-jobs.json` run by `coverage run --interface
   offline --ecu ediabasd/zig-out/fixtures/Ecu`: this repo's own hand-assembled fixture SGBDs, for
   the ops upstream's coverage jobs never run: `fix_core.prg` (the 22 core opcodes corpus a does not
   reach under comparison, and the quirks the roadmap names, in 13 jobs), `fix_files.prg` (the
@@ -32,7 +32,7 @@ The job service's two files are the clearest case:
   blocks and `xawlen` of three) and `fix_clock.prg` (`date`, `time` and `ticks`, their values
   `<volatile>`), 51 records. The fixture SGBDs are built by `zig build fixtures` in `ediabasd/`
   (from `ediabasd/src/testing/fixtures.zig`, with the BEST/2 assembler `best_asm.zig`) and never
-  tracked; building `dev/coverage.Tests` runs it. The test also checks, from the run's trace, that
+  tracked; building `reference/harness/coverage.Tests` runs it. The test also checks, from the run's trace, that
   the engine ran `FILE_READ`'s instructions as listed in `fixtures.zig`.
 - `fixtures-capture.jsonl` and `fixtures-capture-calls.jsonl`: the same job list on the capture
   interface (`coverage run --interface capture --calls FILE`; `CaptureInterface` connects in
@@ -46,23 +46,23 @@ The job service's two files are the clearest case:
   block gives, and its `IFACE_AWLEN` lines the signed words an even block gives (`0100FFFF` is
   `[1,-1]`). Written by `GoldenTests.cs`.
 - `tail-offline.jsonl`, `tail-capture.jsonl` and `tail-capture-calls.jsonl`:
-  `dev/coverage/tail-jobs.json` on upstream's test SGBDs, on offline and on capture (24 records
+  `reference/harness/coverage/tail-jobs.json` on upstream's test SGBDs, on offline and on capture (24 records
   each): `results11_tail`, `results11`'s 21 jobs after `TEST_CFG_FLAGS` (which closes
   `results11`'s trace) on a fresh engine, and `group_twice`, the group `cmd_ident` resolved,
   another SGBD, then the group again (the group map stores the name the group was asked for by
   as its family, `EdiabasNet.cs:5368`). Written by `GoldenTests.cs`.
 - `trace-offline.txt.gz`: the .NET engine's level-3 trace (`IfhTrace 3`) of the same jobs as
-  `coverage-offline.jsonl`, as a steps file (`dev/coverage/TraceSteps.cs`): 125 runs, 424 job
+  `coverage-offline.jsonl`, as a steps file (`reference/harness/coverage/TraceSteps.cs`): 125 runs, 424 job
   lines, 58,920 `>` lines. Per run, `run NAME`, then for each job that ran an instruction `job FILE
   NAME KIND ARGS` (KIND `own`, `init`, `exit` or `ident`, ARGS the bytes the job's argument opcodes
   read, in hex, or `-`), the trace's `>`, `<` and `SetError:` lines as EdiabasLib wrote them, and
   `end ok`, `end error NAME` or `end failed`. A job the trace stops inside has no end line: in
   `results11`, `TEST_CFG_FLAGS` sets `IfhTrace`, which closes the trace (EdiabasNet.cs:3705). The
   Zig interpreter's follower (`ediabasd/src/testing/trace_follow.zig`) and `ediabasd-run follow`
-  hold the Zig run loop to it, line by line. Written by `dev/coverage.Tests/TraceGoldenTests.cs`.
+  hold the Zig run loop to it, line by line. Written by `reference/harness/coverage.Tests/TraceGoldenTests.cs`.
   An `exit` job line names the file the `ENDE` closes (the trace's own line names the new file
   when the SGBD changed; `TraceSteps` takes the file the job before opened).
-- `trace-fixtures.txt.gz`: the same for `dev/coverage/fixture-jobs.json` on the fixture SGBDs:
+- `trace-fixtures.txt.gz`: the same for `reference/harness/coverage/fixture-jobs.json` on the fixture SGBDs:
   four runs, `fix_core` (13 jobs, 1,289 `>` lines), `fix_files` (5 jobs, 46), `fix_host` (8
   jobs, 245) and `fix_iface` (28 jobs, 250), 1,830 `>` lines in all. `fix_clock` has
   `"trace": false` in the job list (a steps file holds no clock value): `coverage run --trace`
@@ -71,10 +71,10 @@ The job service's two files are the clearest case:
   `>` lines (`fix_iface` 263). With `trace-fixtures.txt.gz` it gives each of the 23 interface
   opcodes a `>` line on both interfaces. Written by `TraceGoldenTests.cs`.
 - `trace-tail-offline.txt.gz` and `trace-tail-capture.txt.gz`: the same for
-  `dev/coverage/tail-jobs.json`: 2 runs each, 10,991 and 20,390 `>` lines (on capture
+  `reference/harness/coverage/tail-jobs.json`: 2 runs each, 10,991 and 20,390 `>` lines (on capture
   `TEST_IFACE_FLAGS` connects and runs on to its first `xsend`). Written by `TraceGoldenTests.cs`.
-- `tail-replay.jsonl` and `fixtures-replay.jsonl`: `dev/coverage/tail-jobs.json` and
-  `dev/coverage/fixture-jobs-replay.json` (on the fixture SGBDs) on an empty libkline replay
+- `tail-replay.jsonl` and `fixtures-replay.jsonl`: `reference/harness/coverage/tail-jobs.json` and
+  `reference/harness/coverage/fixture-jobs-replay.json` (on the fixture SGBDs) on an empty libkline replay
   (`coverage run --interface replay`), 24 and 53 records: the interface opcodes on EdiabasLib's own
   `EdInterfaceObd` over libkline, the live interface the Zig link layer ports. `cmd_test2`'s
   `TEST_IFACE_FLAGS` connects, sets BMW-FAST parameters and runs to its end (its two `xsend`s set
@@ -102,8 +102,8 @@ The job service's two files are the clearest case:
   (`ediabasd/src/dev/listing.zig`) must give the same bytes. The fixture SGBDs are not in it:
   BESTDIS cannot list a file with -1 at header 0x94 or 0x7C, and the fixture writer leaves both at
   -1 (but in the DS2 census's fixtures, which `SgbdBuilder.listable()` makes listable and this file
-  does not cover). Written by `dev/census.Tests/ListingTests.cs`.
-- `gate-rows.jsonl`: `gate-screen --rows FILE` (`dev/gate-screen/Program.cs`) on the gate fixtures
+  does not cover). Written by `reference/harness/census.Tests/ListingTests.cs`.
+- `gate-rows.jsonl`: `gate-screen --rows FILE` (`reference/harness/gate-screen/Program.cs`) on the gate fixtures
   `fix_gate.prg` (a BMW-FAST SGBD), `fix_gate_dcan.prg` (the same jobs, D-CAN), `fix_gate_grp.grp`
   (a group whose identification sends), `fix_gate_grp_dcan.grp` (a group whose identification sends,
   then sets D-CAN and sends again), `fix_gate_sends.prg` (its `INITIALISIERUNG` sends) and
@@ -117,8 +117,8 @@ The job service's two files are the clearest case:
   `ediabasd/README.md` D41: this engine answers a D-CAN block with IFH-0014): each of
   `fix_gate_dcan`'s rows is `nothing_sent` with error `EDIABAS_IFH_0014`, and `fix_gate_grp_dcan`'s
   `<ident>` keeps its outcome, frame and service with error `EDIABAS_IFH_0014`. Written by
-  `dev/coverage.Tests/GateRowsTests.cs`.
-- `init-rows.jsonl`: `census concepts DIR --rows FILE` (`dev/census/ConceptCensus.cs`) on a copy
+  `reference/harness/coverage.Tests/GateRowsTests.cs`.
+- `init-rows.jsonl`: `census concepts DIR --rows FILE` (`reference/harness/census/ConceptCensus.cs`) on a copy
   of upstream's five test SGBDs: each `.prg`'s `INITIALISIERUNG` run on the capture interface,
   one row per file, sorted by the bytes of the name: `{"file","status","concept","params","calls",
   "error","sets"}` (status `ok`, `no_xsetpar`, `job_error` or `error`; error null, the EDIABAS
@@ -137,7 +137,7 @@ The job service's two files are the clearest case:
   link to a file (D31). A file the Zig engine refuses by a bound of `ediabasd/README.md` (a name
   outside "the rule an SGBD name a caller gives follows", D30 and D20: 1 to 64 ASCII letters,
   digits and `_`) has an `error` row there only. Written by
-  `dev/census.Tests/ConceptCensusTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests
+  `reference/harness/census.Tests/ConceptCensusTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test reference/harness/census.Tests
   --filter "FullyQualifiedName~InitRowsTests"`), which also builds it from a copy in a second
   folder and gets the same text.
 - `opcodes.json`: upstream's opcode table (`coverage opcodes`, EdiabasNet's private `OcList` read by
@@ -154,7 +154,7 @@ The job service's two files are the clearest case:
   `StringToFloat`, `FormatResult` (every result type, value and format) and `GetErrorDescription`
   (every `ErrorCodes` member), System.Text.Json's text for a real, and the engine's double to `long`
   to narrower integer casts. Integers are decimal strings, doubles their 16 hex digits. Written by
-  `dev/coverage.Tests/NumericCasesTests.cs`, which also builds it under other cultures and gets the
+  `reference/harness/coverage.Tests/NumericCasesTests.cs`, which also builds it under other cultures and gets the
   same text. Error codes that share a number (the `*_LAST` aliases) appear in `Enum.GetNames` order:
   a reader keys on `name`, not on position. Two sections serve the interpreter: `errorNames`, what
   `ErrorCodes.ToString()` gives for each of the 391 numbers (for a number with two names .NET
@@ -173,8 +173,8 @@ The job service's two files are the clearest case:
   gives on a lenient replay of the recording: the results, the transport's last reason, and
   `strict`, every cable call it made (the replay's own recording, `open` and `close` dropped,
   `t_us` and `start_us` removed), which replays strictly with the same results. Written by
-  `engine/EdiabasLib.Native.Tests/LinkCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
-  engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
+  `reference/engine/EdiabasLib.Native.Tests/LinkCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  reference/engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests"`), which keeps
   each `given` byte for byte, replaces only `expect`, and builds the text twice in separate temp
   folders to prove it the same.
 - `concept-cases.json`: 42 hand-written communication parameter blocks (`given.params`, what an
@@ -187,8 +187,8 @@ The job service's two files are the clearest case:
   at their lengths and checksum flags 0 to 4, D-CAN short and full, every other concept EdiabasLib
   names short and long enough, four concepts of the default branch, one above `0xFFFF`
   (`0x0001010F`), a baud of 0 and a TimeoutStd of `0xFFFFFFFF`.
-  Written by `engine/EdiabasLib.Native.Tests/ConceptCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1
-  dotnet test engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~ConceptCasesTests"`),
+  Written by `reference/engine/EdiabasLib.Native.Tests/ConceptCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1
+  dotnet test reference/engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~ConceptCasesTests"`),
   which keeps each `given` byte for byte, replays each case's `strict` strictly to the same
   answers, and builds the text twice to prove it the same. The Zig link reads it (below).
 - `request-cases.json`: 157 job and jobs request bodies and what the agent's parser
@@ -203,7 +203,7 @@ The job service's two files are the clearest case:
   `64 KiB exactly` and `64 KiB + 1`, hold their bodies written out, so the file is about 230 KB.
   `argBytes` lists job argument texts (`args`, by hand) and their Windows-1252 bytes (`hex`,
   `Win1252.Encoding.GetBytes`: `?` for a character Windows-1252 lacks, two for one outside the BMP).
-  Written by `engine/Core.Tests/RequestCasesTests.cs`, which keeps each `given` and `args`
+  Written by `reference/engine/Core.Tests/RequestCasesTests.cs`, which keeps each `given` and `args`
   byte for byte and replaces only `expect` and `hex`. The Zig parser
   (`ediabasd/src/service/request.zig`) is held to it.
 - `stdio-cases.json`: each case of `request-cases.json` sent to the .NET stdio front as the line
@@ -214,8 +214,8 @@ The job service's two files are the clearest case:
   four lines are longer than 65,536 bytes and are read by the reference, which the Zig front,
   measuring bytes, refuses. `line` is the line as text, `lineHex` its bytes for a line that is not
   UTF-8 or holds a line end. The front runs over an empty Ecu folder with the cable and holder
-  lookup failing the test if asked for. Written by `engine/ediabasd-net.Tests/StdioCasesTests.cs`
-  (`BIMMER_WRITE_FIXTURES=1 dotnet test engine/ediabasd-net.Tests --filter
+  lookup failing the test if asked for. Written by `reference/engine/ediabasd-net.Tests/StdioCasesTests.cs`
+  (`BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/ediabasd-net.Tests --filter
   "FullyQualifiedName~StdioCasesTests"`); the Zig stdio front reads it (`ediabasd/src/stdio.zig`,
   `test "stdio-cases.json: …"`), its named differences D60, D63 and D64 in `ediabasd/README.md`.
 - `job-cases.json`: 60 cases of job requests and what the .NET engine's whole front (`Front`
@@ -240,7 +240,7 @@ The job service's two files are the clearest case:
   (one live instance per request that runs a live job). Each case runs on a fresh host, state folder
   and audit log, with the replay build's cable and the host's cable health, gate identity and holder
   lookup given, so nothing asks libkline about a device. Written by
-  `dev/coverage.Tests/JobCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
+  `reference/harness/coverage.Tests/JobCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test reference/harness/coverage.Tests
   --filter "FullyQualifiedName~JobCasesTests"`), which keeps each `given` byte for byte and builds
   the text twice to prove it the same; one case (`timeout:`) runs a real second. The Zig job service
   (plan 5, task 10) is held to it case by case (`ediabasd/src/testing/job_cases.zig`).
@@ -259,8 +259,8 @@ The job service's two files are the clearest case:
   (`FakeEdiabasApi`) on a fixed clock (`FakeClock`), built as `EdiabasdHost` builds it (the
   embedded policy, no BMW-tool conflicts, the description screen over `reviewedJobs`), for what
   the fixture SGBDs cannot reach cheaply. Written by
-  `engine/Core.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
-  engine/Core.Tests --filter "FullyQualifiedName~ServiceCasesTests"`; without the
+  `reference/engine/Core.Tests/ServiceCasesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  reference/engine/Core.Tests --filter "FullyQualifiedName~ServiceCasesTests"`; without the
   variable it only compares), which keeps each `given` byte for byte; the Zig job service (plan
   5, task 7) is held to it case by case (`ediabasd/src/service/service.zig`, `shaping.zig`,
   `job_screen.zig`). The rules a runner needs, in full:
@@ -372,9 +372,9 @@ The job service's two files are the clearest case:
 - `error-cases.json`: the failure `EdiabasErrorMap.Failure` gives for every EDIABAS error code
   from 0 to 400 and every code from 9000 to 9010 (the native engine's own are 9001 to 9008), each
   with the text `T`, as the stdio front writes the error, preceded by the failure's HTTP status.
-  Written by `engine/Core.Tests/ErrorCasesTests.cs`.
+  Written by `reference/engine/Core.Tests/ErrorCasesTests.cs`.
 
-  Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test engine/Core.Tests --filter
+  Both are written with `BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/Core.Tests --filter
   "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"`.
 - `state-files.json`: the exact bytes the .NET engine writes to its state folder:
   `latch[].text` is `latch.json` as `RefusalLatch.Set` writes `latch[].given` (null ecu, job and
@@ -385,25 +385,25 @@ The job service's two files are the clearest case:
   after `variants[].stores` into an empty folder (one variant, two, one replaced keeping its
   place, escaped names), with `variants[].lookups` what `VariantCache.Lookup` then answers. Each
   run builds it twice in new folders and requires the same bytes. Written by
-  `engine/ediabasd-net.Tests/StateFilesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
-  engine/ediabasd-net.Tests --filter "FullyQualifiedName~StateFilesTests"`; without the variable
+  `reference/engine/ediabasd-net.Tests/StateFilesTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test
+  reference/engine/ediabasd-net.Tests --filter "FullyQualifiedName~StateFilesTests"`; without the variable
   it checks the file); the Zig engine's `ediabasd/src/latch.zig` and `variants.zig` tests write
   each case and compare byte for byte, then read it back.
 - `health-folders.json`: written by hand, not by an engine. `health`'s keys in order, and its
   `latchPath`, `stateDir`, `traceDir` and `recordDir`, for six configs and environments (`$ROOT` is
   a temp folder each test makes), compared as strings, so a path one engine normalised and the
   other did not (a doubled or trailing `/`) fails. Both engines' tests read it,
-  `engine/ediabasd-net.Tests/FrontTests.cs` (`Health_FolderCases`) and `ediabasd/src/health.zig`
+  `reference/engine/ediabasd-net.Tests/FrontTests.cs` (`Health_FolderCases`) and `ediabasd/src/health.zig`
   ("health: the shared folder cases"), so they are held to one expectation, as `dev/engine-diff.ts`
   never asks `health`.
 - `mac-latch.json`: written by hand, not by an engine. The latch file the Mac server writes at the
   engine's `latchPath` (`what` `mac` or `mac_check`, `ediabasd/README.md` D72): each case's
   `text` is the file `mac-mcp/src/macLatch.ts` writes for `given`, and `message` the
   `frame_refused` message both engines give while it holds. Read by `mac-mcp/test/macLatch.test.ts`,
-  `ediabasd/src/latch.zig` and `engine/ediabasd-net.Tests/RefusalLatchTests.cs`.
+  `ediabasd/src/latch.zig` and `reference/engine/ediabasd-net.Tests/RefusalLatchTests.cs`.
 
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
-`dev/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
+`reference/harness/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
 write back byte for byte, and each pins its own count (217 records in each file; 217 jobs in 125
 runs in the job list). They read the rest of plan 3's files as well:
 
@@ -432,7 +432,7 @@ runs in the job list). They read the rest of plan 3's files as well:
 - The two Zig JSON writers take their escaping from `json-escaping.txt` at compile time, and a
   test holds them to its every case.
 
-`dev/coverage.Tests` builds through `zig build fixtures`, which runs those tests first, so a
+`reference/harness/coverage.Tests` builds through `zig build fixtures`, which runs those tests first, so a
 failing Zig test stops the .NET tests from building.
 
 Changing the job list, in this order. The same order holds for the other two job lists:
@@ -441,13 +441,13 @@ Changing the job list, in this order. The same order holds for the other two job
 `fixture-jobs.json`, for which "Changing a fixture SGBD's code" below gives the steps, since a new
 fixture run is usually a fixture change too.
 
-1. Edit `dev/coverage/jobs.json`; in the same change update the job-list count in
+1. Edit `reference/harness/coverage/jobs.json`; in the same change update the job-list count in
    `coverage_model.zig` ("the job list names ...") and the counts `GoldenTests.cs` asserts before it
    writes (217 lines, 125 runs). The Zig record count still matches the old golden files, so
    `zig build fixtures` passes.
 2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command below).
 3. Update the Zig record count (217) in `coverage_model.zig` to the new files'. Until then the Zig
-   tests, and so every `dev/coverage.Tests` build, fail. If a new record does not write back byte
+   tests, and so every `reference/harness/coverage.Tests` build, fail. If a new record does not write back byte
    for byte, fix `writeRecord` there.
 
 A run's `"trace": false` (default true; a JSON boolean, anything else is refused) runs and records
@@ -464,15 +464,15 @@ both .NET test projects now build the fixtures with `zig build fixtures -Dfixtur
 which does not run the Zig tests first, so either order works. An ordinary build still fails
 until the count and the files agree.
 
-The files are written by the .NET tests in `dev/coverage.Tests/GoldenTests.cs`,
+The files are written by the .NET tests in `reference/harness/coverage.Tests/GoldenTests.cs`,
 `TraceGoldenTests.cs`, `NumericCasesTests.cs` and `JsonEscapingTests.cs` (`BIMMER_WRITE_FIXTURES=1
-dotnet test dev/coverage.Tests --filter
+dotnet test reference/harness/coverage.Tests --filter
 "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~JsonEscapingTests"`,
 whose `~GoldenTests` also matches `TraceGoldenTests`), `bestdis-listings.json` by
-`dev/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests --filter
+`reference/harness/census.Tests/ListingTests.cs` (`BIMMER_WRITE_FIXTURES=1 dotnet test reference/harness/census.Tests --filter
 "FullyQualifiedName~ListingTests"`) and `init-rows.jsonl` by
-`dev/census.Tests/ConceptCensusTests.cs` (the filter `FullyQualifiedName~InitRowsTests`), and
-`gate-rows.jsonl` by `dev/coverage.Tests/GateRowsTests.cs` (the filter
+`reference/harness/census.Tests/ConceptCensusTests.cs` (the filter `FullyQualifiedName~InitRowsTests`), and
+`gate-rows.jsonl` by `reference/harness/coverage.Tests/GateRowsTests.cs` (the filter
 `FullyQualifiedName~GateRowsTests`). Otherwise they check that the engine still gives exactly these
 files. Never edit them by hand (`health-folders.json` and `mac-latch.json` apart, which no test
 writes).
@@ -495,7 +495,7 @@ Changing a fixture SGBD's code (`ediabasd/src/testing/fixtures.zig`), in this or
 1. Edit the fixture. The fixtures' follower test now fails: it holds every fixture run to the old
    `trace-fixtures.txt.gz` and `trace-fixtures-capture.txt.gz` to its end. So `zig build fixtures`
    writes nothing, and an ordinary
-   `dotnet test dev/coverage.Tests` or `dev/census.Tests` fails at its build.
+   `dotnet test reference/harness/coverage.Tests` or `reference/harness/census.Tests` fails at its build.
 2. Regenerate the golden files with `BIMMER_WRITE_FIXTURES=1` (the command above). Under that
    variable both .NET test projects build the fixtures with
    `zig build fixtures -Dfixtures_untested=true`, which writes them without running the Zig tests

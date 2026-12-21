@@ -1,6 +1,6 @@
 //! L2 and L3, the link over a session: EdInterfaceObd's external-transport state
 //! (EdInterfaceObd.cs, `Obd:` below; EdiabasLib at the pinned commit) as the .NET binding wires it
-//! to libkline (engine/EdiabasLib.Native/KlineInterface.cs and KlineTransport.cs). L2 is the
+//! to libkline (reference/engine/EdiabasLib.Native/KlineInterface.cs and KlineTransport.cs). L2 is the
 //! communication-parameter setter that declares the block to libkline and sets the line, and the
 //! raw send and receive. L3 is TransmitData over a send buffer that outlives each request, and one
 //! BMW-FAST attempt (`transOnce`). L4 is ObdTrans's retries around the attempt, and what the
@@ -241,7 +241,7 @@ const nr2x = struct {
     const retry_nr23: i32 = 0;
 };
 
-/// How C#'s KlineReason spells a reason (engine/EdiabasLib.Native/KlineNative.cs:11): the only
+/// How C#'s KlineReason spells a reason (reference/engine/EdiabasLib.Native/KlineNative.cs:11): the only
 /// mapping between libkline's reason names and the .NET engine's.
 pub fn reasonName(r: Reason) []const u8 {
     return switch (r) {
@@ -308,7 +308,7 @@ pub const Obd = struct {
     /// interface's, task 8).
     comm_repeats: u32 = 0,
     /// The first telegram handed to the binding's send (InterfaceSendDataFunc) since `init` or
-    /// `clearFirstSent`, as dev/gate-screen/Program.cs's Capture keeps it (ruling P4-F9):
+    /// `clearFirstSent`, as reference/harness/gate-screen/Program.cs's Capture keeps it (ruling P4-F9):
     /// `first_sent_len` bytes of `first_sent`, or none while null.
     first_sent: [trans_buffer_size]u8 = @splat(0),
     first_sent_len: ?usize = null,

@@ -21,7 +21,7 @@ public sealed class StateFilesTests : IDisposable
     const string Comment =
         "The bytes the .NET engine writes to its state files: latch[].text is latch.json as RefusalLatch.Set writes latch[].given, variants[].text is variants.json as VariantCache.Store " +
         "leaves it after variants[].stores (in order, into an empty folder), and variants[].lookups what VariantCache.Lookup then answers. Written and checked by " +
-        "engine/ediabasd-net.Tests/StateFilesTests.cs (BIMMER_WRITE_FIXTURES=1 writes the file); the Zig engine's latch.zig and variants.zig tests compare their own writes with each text.";
+        "reference/engine/ediabasd-net.Tests/StateFilesTests.cs (BIMMER_WRITE_FIXTURES=1 writes the file); the Zig engine's latch.zig and variants.zig tests compare their own writes with each text.";
 
     readonly string _dir = Directory.CreateTempSubdirectory("ediabasd-state-files-").FullName;
     int _folders;

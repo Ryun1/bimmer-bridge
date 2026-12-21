@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- ediabasd-replay: a dev build of the .NET engine (engine/ediabasd-net) that answers the
+  <!-- ediabasd-replay: a dev build of the .NET engine (reference/engine/ediabasd-net) that answers the
        same requests on a libkline recording in place of the cable. Never installed: the
        installed engine does not reference this project and refuses a config that names a
        recording. It refuses to start without a state folder of its own (XDG_STATE_HOME). GPL-3.0. -->

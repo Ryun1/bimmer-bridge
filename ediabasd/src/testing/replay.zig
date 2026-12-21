@@ -1,7 +1,7 @@
 //! The only place a recording is opened in place of a cable: for tests and the dev runner, never
 //! the installed ediabasd (the structure tests in src/root.zig and the symbol check in
 //! src/main.zig hold that). It is KlineTransport.Replay's half of the .NET binding
-//! (engine/EdiabasLib.Native/KlineTransport.cs:56): the recording, strict or lenient and
+//! (reference/engine/EdiabasLib.Native/KlineTransport.cs:56): the recording, strict or lenient and
 //! recorded or not, opened afresh at each connect, with what each session leaves behind kept
 //! across sessions.
 

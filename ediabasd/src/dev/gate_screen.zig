@@ -1,4 +1,4 @@
-//! `ediabasd-run gate-screen`: corpus d. The gate screen of dev/gate-screen/Program.cs on the Zig
+//! `ediabasd-run gate-screen`: corpus d. The gate screen of reference/harness/gate-screen/Program.cs on the Zig
 //! engine: for each SGBD named, every job the policy allows by name that takes no argument (and
 //! each `--with-args SGBD:JOB`) runs on the live interface (link/live.zig) over an empty
 //! recording, and what libkline's frame gate did with the first telegram the job handed the

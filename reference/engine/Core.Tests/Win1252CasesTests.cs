@@ -30,7 +30,7 @@ public class Win1252CasesTests
     {
         var sb = new StringBuilder();
         sb.Append("{\n");
-        sb.Append("  \"comment\": \"Each Windows-1252 byte as .NET sees it: cp is Win1252.Encoding.GetString, upper and lower are char.ToUpperInvariant and char.ToLowerInvariant, the flags are char.IsLower, char.IsLetterOrDigit and char.IsWhiteSpace. Written and checked by engine/Core.Tests/Win1252CasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes it).\",\n");
+        sb.Append("  \"comment\": \"Each Windows-1252 byte as .NET sees it: cp is Win1252.Encoding.GetString, upper and lower are char.ToUpperInvariant and char.ToLowerInvariant, the flags are char.IsLower, char.IsLetterOrDigit and char.IsWhiteSpace. Written and checked by reference/engine/Core.Tests/Win1252CasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes it).\",\n");
         sb.Append("  \"bytes\": [\n");
         for (var b = 0; b < 256; b++)
         {

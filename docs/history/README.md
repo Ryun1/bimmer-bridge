@@ -34,3 +34,7 @@ The records use these names for folders and files that have since moved:
 | `vm-agent/BimmerBridge.sln` | [`watch/agent/EdiabasAgent.sln`](../../watch/agent/EdiabasAgent.sln) |
 | `vm-setup/` | [`watch/vm-scripts/`](../../watch/vm-scripts/) |
 | `dev/serve.py`, `dev/test_serve.py` | [`watch/deploy/serve.py`](../../watch/deploy/serve.py), [`watch/deploy/test_serve.py`](../../watch/deploy/test_serve.py) |
+| `engine/` | [`reference/engine/`](../../reference/engine/) |
+| `dev/coverage/`, `dev/coverage.Tests/`, `dev/census/`, `dev/census.Tests/`, `dev/ediabasd-replay/`, `dev/gate-screen/` | [`reference/harness/`](../../reference/harness/) (the same folder names) |
+| `dev/reference-engine.sh`, `dev/reference-replay.sh` | [`reference/reference-engine.sh`](../../reference/reference-engine.sh), [`reference/reference-replay.sh`](../../reference/reference-replay.sh) |
+| `dev/README.md`'s "Parity harness (M3)" and "Gate screen" sections | [`reference/harness/README.md`](../../reference/harness/README.md) |

@@ -88,7 +88,7 @@ describe("release.sh --dry-run", () => {
       "(cd kline && zig build test --summary all)",
       "(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)",
       "dev/check-skips.sh ediabasd",
-      "dotnet test engine/Core.Tests",
+      "dotnet test reference/engine/Core.Tests",
       "dev/check-skips.sh census",
       "(cd mac-mcp && npm ci --ignore-scripts)",
       'HOME="$PWD/release/home" npm --prefix mac-mcp test',

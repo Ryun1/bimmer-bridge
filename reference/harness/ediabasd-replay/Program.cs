@@ -8,7 +8,7 @@ using EdiabasLib.Native;
 namespace EdiabasdReplay;
 
 /// <summary>
-/// ediabasd-replay: the .NET engine's CLI and stdio front (engine/ediabasd-net, unchanged) on a
+/// ediabasd-replay: the .NET engine's CLI and stdio front (reference/engine/ediabasd-net, unchanged) on a
 /// libkline recording in place of the cable, for golden files and engine comparisons. Its config
 /// is the installed engine's plus two keys: <c>"replay"</c> (required: a recording file, which
 /// every open replays from its first event, or a folder whose <c>*.jsonl</c> files the opens take

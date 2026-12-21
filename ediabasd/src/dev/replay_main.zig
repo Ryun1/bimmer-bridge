@@ -1,5 +1,5 @@
 //! ediabasd-replay: the Zig engine's command line (src/cli.zig) on a recording in place of the
-//! cable, for golden files and engine comparisons, as dev/ediabasd-replay is the .NET engine's.
+//! cable, for golden files and engine comparisons, as reference/harness/ediabasd-replay is the .NET engine's.
 //! Never installed by `zig build`'s default step; `zig build replay` installs
 //! zig-out/dev/ediabasd-replay once every test passes.
 //!

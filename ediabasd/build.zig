@@ -23,7 +23,7 @@ pub fn build(b: *std.Build) void {
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
     // Corpus a's job list, the dev runner's default for `run --jobs` (src/dev/run_jobs.zig).
-    options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../dev/coverage/jobs.json"));
+    options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../reference/harness/coverage/jobs.json"));
 
     // The C library: the interpreter's clock (src/interp/clock.zig) asks it for the local time
     // zone, as DateTime.Now is local time.
@@ -90,9 +90,9 @@ pub fn build(b: *std.Build) void {
     // The same on an empty replay, from the fixtures' replay list: the live interface is held to
     // it (plan 4, task 9).
     fixtures_mod.addAnonymousImport("trace_fixtures_replay_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures-replay.txt.gz") });
-    fixtures_mod.addAnonymousImport("fixture_jobs_replay", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs-replay.json") });
+    fixtures_mod.addAnonymousImport("fixture_jobs_replay", .{ .root_source_file = b.path("../reference/harness/coverage/fixture-jobs-replay.json") });
     // The fixtures' job list, for the results requests a steps file does not carry (plan 3, task 9).
-    fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs.json") });
+    fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../reference/harness/coverage/fixture-jobs.json") });
     // The .NET front's answers on the job fixtures: its screen cases, through the job service's
     // file-reading screen (plan 5, task 6).
     fixtures_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
@@ -158,10 +158,10 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("trace_fixtures_capture_gz", b.path("../dev/golden/trace-fixtures-capture.txt.gz"));
     runner_options.addOptionPath("trace_tail_replay_gz", b.path("../dev/golden/trace-tail-replay.txt.gz"));
     runner_options.addOptionPath("trace_fixtures_replay_gz", b.path("../dev/golden/trace-fixtures-replay.txt.gz"));
-    runner_options.addOptionPath("coverage_jobs", b.path("../dev/coverage/jobs.json"));
-    runner_options.addOptionPath("tail_jobs", b.path("../dev/coverage/tail-jobs.json"));
-    runner_options.addOptionPath("fixture_jobs", b.path("../dev/coverage/fixture-jobs.json"));
-    runner_options.addOptionPath("fixture_jobs_replay", b.path("../dev/coverage/fixture-jobs-replay.json"));
+    runner_options.addOptionPath("coverage_jobs", b.path("../reference/harness/coverage/jobs.json"));
+    runner_options.addOptionPath("tail_jobs", b.path("../reference/harness/coverage/tail-jobs.json"));
+    runner_options.addOptionPath("fixture_jobs", b.path("../reference/harness/coverage/fixture-jobs.json"));
+    runner_options.addOptionPath("fixture_jobs_replay", b.path("../reference/harness/coverage/fixture-jobs-replay.json"));
     runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
     // The two artifacts no test of their own can read by symbol: the CLI's test binary (its
     // main.zig cannot import the symbol check) and the fixtures executable, whose module is its
@@ -280,7 +280,7 @@ fn addEngineImports(
     // (src/testing/coverage_model.zig); numeric-cases.json for System.Text.Json's text of a real.
     mod.addAnonymousImport("coverage_offline", .{ .root_source_file = b.path("../dev/golden/coverage-offline.jsonl") });
     mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
-    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
+    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../reference/harness/coverage/jobs.json") });
     mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
     // What `coverage run`'s two JSON writers escape (System.Text.Json's relaxed and default
     // encoders), which the Zig record and calls writers take their tables from.
@@ -291,7 +291,7 @@ fn addEngineImports(
     // The .NET engine's level-3 trace of corpus a as a steps file, which the interpreter's
     // follower (src/testing/trace_follow.zig) holds the Zig run loop to.
     mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-offline.txt.gz") });
-    // The same of the tail (dev/coverage/tail-jobs.json), on offline and on capture (plan 3).
+    // The same of the tail (reference/harness/coverage/tail-jobs.json), on offline and on capture (plan 3).
     mod.addAnonymousImport("trace_tail_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-offline.txt.gz") });
     mod.addAnonymousImport("trace_tail_capture_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-capture.txt.gz") });
     // And on an empty replay, the live interface's (plan 4, task 9).
@@ -303,7 +303,7 @@ fn addEngineImports(
     // strict replay (src/testing/link_cases.zig, plan 4).
     mod.addAnonymousImport("link_cases", .{ .root_source_file = b.path("../dev/golden/link-cases.json") });
     // The tail's job list, which followJobs runs on the engine (plan 3, task 11).
-    mod.addAnonymousImport("tail_jobs", .{ .root_source_file = b.path("../dev/coverage/tail-jobs.json") });
+    mod.addAnonymousImport("tail_jobs", .{ .root_source_file = b.path("../reference/harness/coverage/tail-jobs.json") });
     // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
     // listing (src/dev/listing.zig) is held to.
     mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });

@@ -17,8 +17,8 @@ public class ErrorCasesTests
 
     private const string Comment =
         "The failure the agent reports for an EDIABAS error code and text: EdiabasErrorMap.Failure(code, text) for every code from 0 to 400 and from 9000 to 9010, each with the text T. " +
-        "expect is the error as the stdio front (engine/ediabasd-net) writes it, preceded by the failure's HTTP status. " +
-        "Written and checked by engine/Core.Tests/ErrorCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes it).";
+        "expect is the error as the stdio front (reference/engine/ediabasd-net) writes it, preceded by the failure's HTTP status. " +
+        "Written and checked by reference/engine/Core.Tests/ErrorCasesTests.cs (BIMMER_WRITE_FIXTURES=1 writes it).";
 
     private const string Text = "T";
 

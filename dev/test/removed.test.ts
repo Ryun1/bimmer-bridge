@@ -76,7 +76,7 @@ type AllowedSection = { file: string; from: string; to: string[] };
 
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[]; allowedInSection?: AllowedSection[] }[] = [
   // Task 4.
-  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/"] },
+  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/", "reference/harness/", "reference/reference-engine.sh", "reference/reference-replay.sh"] },
   ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/"] })),
   // config.ts reads EDIABAS_AGENT_URL only to refuse it (R10); EDIABAS_BACKEND it reads to refuse vm.
   { word: "EDIABAS_AGENT_URL", why: "the VM agent's address (task 4)", under: ["mac-mcp/src/"], allowedIn: ["mac-mcp/src/config.ts"] },
@@ -96,13 +96,13 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
     // watch/agent/README.md lists the removed keys an old agent config may still hold (task 12).
     allowedIn: ["watch/agent/EdiabasAgent.Core/AgentConfig.cs", "watch/agent/EdiabasAgent.Tests/AgentConfigTests.cs", "watch/agent/README.md"],
   },
-  // The reference and the engine name engine/Core now; dev/README.md links the agent's deploy
+  // The reference and the engine name reference/engine/Core now; dev/README.md links the agent's deploy
   // contract, watch/agent/deploy.md (task 12). The agent's folder was vm-agent/ and is watch/agent/
   // (the deploy server, which serves the agent, moved out of dev/ to watch/deploy/): both names.
   ...["vm-agent", "watch/agent"].map((word) => ({
     word,
-    why: "EdiabasAgent.Core's reference half moved to engine/Core (task 6)",
-    under: ["ediabasd/", "engine/", "dev/", "kline/", "mac-mcp/"],
+    why: "EdiabasAgent.Core's reference half moved to reference/engine/Core (task 6)",
+    under: ["ediabasd/", "reference/", "dev/", "kline/", "mac-mcp/"],
     allowedIn: ["dev/README.md"],
   })),
   // Task 7. The two shared case files keep their text (each names the implementations that run it);

@@ -25,14 +25,14 @@ public sealed class JobCasesTests : IDisposable
     const string FileName = "job-cases.json";
 
     const string Comment =
-        "Job requests and what the .NET engine's front (engine/ediabasd-net Front over EdiabasdHost) answers to them on the fixture SGBDs (ediabasd/src/testing/fixtures.zig: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp, fix_job_uses.prg, fix_shapes.prg) " +
+        "Job requests and what the .NET engine's front (reference/engine/ediabasd-net Front over EdiabasdHost) answers to them on the fixture SGBDs (ediabasd/src/testing/fixtures.zig: fix_job.prg, fix_job2.prg, fix_ende.prg, fix_group.grp, fix_job_uses.prg, fix_shapes.prg) " +
         "and hand-written recordings. given is written by hand: config holds the keys the case sets (ecuPath is the fixture folder; port names no device); variants and latch are the state files' contents before the first request " +
         "(null for no file; latch \"unreadable\" for a file that is not JSON; a variant's sha256 \"sha256(fix_group.grp)\" stands for that file's hash); holders is what the holder lookup answers for the port (null or a list of {pid, name}: those " +
         "processes; a string: the lookup fails with that message); recordings is one recording per open of the cable, in order (each event a line with t_us 0; an open past the list fails as no device, as the replay build's folder does); " +
         "requests are sent to the front in order. expect: responses are the front's answers ({ok, result} or {ok, error}, then for job and jobs sent, what the request handed to the cable) with every durationMs removed, and in a health answer the values that depend on the build or the machine " +
         "(version, kline, ecuPath, policySha256, gate.list, latchPath, stateDir) written as \"(varies)\" and latch.at removed, and the time of a latch the case wrote, which a frame_refused message quotes, written as \"(the latch's time)\"; audit is each audit line's method, status, error code, ECU, job and rule; latch is latch.json after the " +
         "last request without its at (null for no file, \"unreadable\" for a file that is not JSON); variants is variants.json (null for no file, the group's hash written as in given); opens is how many times the cable factory was " +
-        "called (one live instance per request that runs a live job). Written and checked by dev/coverage.Tests/JobCasesTests.cs; rebuild the fixtures with zig build fixtures -Dfixtures_untested=true before rewriting it.";
+        "called (one live instance per request that runs a live job). Written and checked by reference/harness/coverage.Tests/JobCasesTests.cs; rebuild the fixtures with zig build fixtures -Dfixtures_untested=true before rewriting it.";
 
     /// The cases, by name, in file order.
     static readonly string[] Names =

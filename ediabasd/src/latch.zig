@@ -1,5 +1,5 @@
 //! The refusal latch the .NET engine keeps in `<state>/latch.json`, read and written as
-//! engine/ediabasd-net/RefusalLatch.cs reads and writes it. While the file exists every job is
+//! reference/engine/ediabasd-net/RefusalLatch.cs reads and writes it. While the file exists every job is
 //! refused. A refusal reaches it as `Refusal`, a plain struct in the shape of the binding's
 //! KlineRefusal (what LatchInfo.From takes), which the link fills from a session's refusal: this
 //! file names no session type and nothing of `link/`, because the installed front reaches it
@@ -50,7 +50,7 @@ pub fn clear(io: std.Io, path: []const u8) error{Unremovable}!bool {
 // ---- writing: RefusalLatch.Set, MemoryLatch, LatchInfo.Failure -----------------------------
 
 /// What the frame gate refused, in the reference's own shape: the binding's plain KlineRefusal
-/// (engine/EdiabasLib.Native/KlineTransport.cs:12, filled at :194-200), which LatchInfo.From
+/// (reference/engine/EdiabasLib.Native/KlineTransport.cs:12, filled at :194-200), which LatchInfo.From
 /// takes. The link fills it from a session's refusal (task 9); this file names nothing of
 /// libkline's session module or of `link/`, so the installed front reaches no session type
 /// through it and the structure tests (D1 here, R-nointerp on the fast-link branch) hold.

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Zig 0.16 (`ediabasd/`), C# on .NET 10 for the reference side (`dev/coverage`, `dev/census` and their tests), TypeScript on Node 24 (`dev/trace-diff.ts`, unchanged).
 
-**Spec:** [docs/superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md](../specs/2026-12-04-native-engine-remaining-roadmap.md), phase P2, units I1 to I5, with its "Amendments from the P1 plan" and "Follow-ups the P1 reviews left for later plans: Plan 2". The harness it uses is described in [docs/native/m3-results.md, part 2](../results/m3-results.md#part-2-the-parity-harness) and [dev/README.md](../../../dev/README.md#parity-harness-m3).
+**Spec:** [docs/superpowers/specs/2026-12-04-native-engine-remaining-roadmap.md](../specs/2026-12-04-native-engine-remaining-roadmap.md), phase P2, units I1 to I5, with its "Amendments from the P1 plan" and "Follow-ups the P1 reviews left for later plans: Plan 2". The harness it uses is described in [docs/native/m3-results.md, part 2](../results/m3-results.md#part-2-the-parity-harness) and [dev/README.md](../../../reference/harness/README.md#parity-harness-m3).
 
 ## What this plan changes in the roadmap's P2
 

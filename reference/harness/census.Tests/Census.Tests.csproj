@@ -19,10 +19,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <!-- The hand-assembled fixture SGBDs (ediabasd/src/testing/fixtures.zig), written to
-       ediabasd/zig-out/fixtures/Ecu for ListingTests, as dev/coverage.Tests does. zig build fixtures
+       ediabasd/zig-out/fixtures/Ecu for ListingTests, as reference/harness/coverage.Tests does. zig build fixtures
        runs the ediabasd Zig tests first (cached when nothing changed) and writes nothing when one fails. -->
   <PropertyGroup>
-    <EdiabasdDir>$(MSBuildThisFileDirectory)../../ediabasd</EdiabasdDir>
+    <EdiabasdDir>$(MSBuildThisFileDirectory)../../../ediabasd</EdiabasdDir>
     <ZigExe Condition="'$(ZigExe)' == '' And Exists('/opt/homebrew/bin/zig')">/opt/homebrew/bin/zig</ZigExe>
     <ZigExe Condition="'$(ZigExe)' == ''">zig</ZigExe>
   </PropertyGroup>

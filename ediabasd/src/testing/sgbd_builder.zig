@@ -1,5 +1,5 @@
 //! Writes a small SGBD file in the layout sgbd.zig reads: a port of `SgbdBuilder` in
-//! engine/Core.Tests/SgbdFileTests.cs. Text is given as UTF-8 and written as Latin-1
+//! reference/engine/Core.Tests/SgbdFileTests.cs. Text is given as UTF-8 and written as Latin-1
 //! (as the C# builder's Encoding.Latin1 does: a character above U+00FF becomes `?`).
 //! For tests only: give it an arena; running out of memory panics, so calls chain.
 

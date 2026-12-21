@@ -2,7 +2,7 @@
 //! (docs/api.md "Description screen"). A job the policy allows only by a pattern runs only when
 //! its description mentions none of the policy's screen terms, or when the owner pinned an
 //! approval (`ECU:JOB@hash` in `reviewedJobs`) to the description's hash. The shared fixture
-//! policy/screen-cases.json, written by engine/Core.Tests/ScreenCasesTests.cs, is
+//! policy/screen-cases.json, written by reference/engine/Core.Tests/ScreenCasesTests.cs, is
 //! checked by the tests below. Text is UTF-8 decoded from Windows-1252, so every code point is
 //! in the win1252 table; casing, letters and white space come from that table.
 

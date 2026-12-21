@@ -1160,7 +1160,7 @@ for [m3-results.md](../results/m3-results.md) part 6 (task 20).
   written.
 - **The .NET engine has three seams for its replay build** (`NativeConfig.Load`'s extra keys,
   `Cli.Run`'s host factory, `EdiabasdHost`'s cable health); `Program.Main` passes none
-  ([engine/README.md](../../../engine/README.md#the-replay-builds-three-seams)).
+  ([engine/README.md](../../../reference/engine/README.md#the-replay-builds-three-seams)).
 - **"First telegrams" for the sweep's and the census's lists do not exist at the service level**:
   an empty lenient replay records no send. Their first frames are corpus d's rows; P5 compares
   those rows and the service's answers through `engine-diff` (desk-gate task 17).

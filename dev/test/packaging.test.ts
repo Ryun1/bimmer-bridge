@@ -167,7 +167,7 @@ describe("dev/make-source-archive.sh, on a scratch repository", () => {
     repo.put("kline/src/root.zig", "// zig\n");
     repo.put(".gitattributes", KEEP_OUT);
     repo.put("watch/server/index.ts", "// the watch side\n");
-    repo.put("engine/Core/A.cs", "// .NET\n");
+    repo.put("reference/engine/Core/A.cs", "// .NET\n");
   });
   afterEach(() => {
     rmSync(repo.dir, { recursive: true, force: true });

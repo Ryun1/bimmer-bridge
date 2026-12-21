@@ -112,10 +112,10 @@ step "Checking the git tree"
 DIRTY_STOP=0
 # The tree is dirty if a tracked file anywhere has uncommitted changes, or if an untracked file
 # that .gitignore does not cover sits under a path the release reads: the Zig builds read policy/,
-# gate/, dev/golden and dev/coverage, the stage and the archive take mac-mcp/, policy/ and skills/,
-# and the suites read engine/ and dev/. Untracked scratch elsewhere (notes under docs/, say) does
+# gate/, dev/golden and reference/harness/coverage, the stage and the archive take mac-mcp/,
+# policy/ and skills/, and the suites read reference/ and dev/. Untracked scratch elsewhere (notes under docs/, say) does
 # not count. Read-only git commands only, here and in the archive step.
-RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd mac-mcp dev skills engine)
+RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd mac-mcp dev skills reference)
 CHANGED="$(git status --porcelain --untracked-files=no)" || die "not a git checkout"
 UNTRACKED="$(git status --porcelain --untracked-files=normal -- "${RELEASE_INPUTS[@]}" | sed -n 's/^?? //p')" \
   || die "git status failed"
@@ -192,12 +192,12 @@ if [ "$NO_REFERENCE" -eq 0 ]; then
     case "$SDK" in 10.*) echo "  .NET SDK $SDK" ;; *) die "dotnet $SDK is not a .NET 10 SDK (global.json pins 10.0.x)" ;; esac
   fi
   export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
-  step "The .NET reference's suites (engine/, the parity harness)"
-  suite core "dotnet test engine/Core.Tests"
-  suite native "dotnet test engine/EdiabasLib.Native.Tests"
-  suite ediabasd-net "dotnet test engine/ediabasd-net.Tests"
-  suite coverage "dotnet test dev/coverage.Tests"
-  suite census "dotnet test dev/census.Tests"
+  step "The .NET reference's suites (reference/engine/, the parity harness in reference/harness/)"
+  suite core "dotnet test reference/engine/Core.Tests"
+  suite native "dotnet test reference/engine/EdiabasLib.Native.Tests"
+  suite ediabasd-net "dotnet test reference/engine/ediabasd-net.Tests"
+  suite coverage "dotnet test reference/harness/coverage.Tests"
+  suite census "dotnet test reference/harness/census.Tests"
 fi
 
 step "MCP server and dev tools: typecheck and tests"

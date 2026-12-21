@@ -17,7 +17,7 @@ public class ScreenCasesTests
     private const string Comment =
         "Shared fixture, judged with policy/policy.json. Inputs and notes are written by hand: screen.description, hashes.description, approvals.reviewedJobs and each lookup's ecu and job. " +
         "The other fields are what the agent gives: CommentScreen.Screen (passed, matched in the policy's term order), CommentScreen.DescriptionHash (hash), and ApprovalList (pinned, ignored, entries, hash = EntriesHash, " +
-        "and each lookup's pinned hashes, sorted, empty when the job is not pinned). Checked by engine/Core.Tests/ScreenCasesTests.cs (BIMMER_WRITE_FIXTURES=1 fills them in) and ediabasd/src/screen.zig.";
+        "and each lookup's pinned hashes, sorted, empty when the job is not pinned). Checked by reference/engine/Core.Tests/ScreenCasesTests.cs (BIMMER_WRITE_FIXTURES=1 fills them in) and ediabasd/src/screen.zig.";
 
     [Fact]
     public void Fixture_is_what_the_agent_gives()

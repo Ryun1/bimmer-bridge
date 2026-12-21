@@ -79,7 +79,7 @@ pub const Failure = union(enum) { raised: errors.Code, failed: []const u8, cance
 pub const JobResult = union(enum) { ok: []const results.Set, failure: Failure };
 
 /// Each job the engine runs, in order: the job line and the end line of a steps file
-/// (dev/coverage/TraceSteps.cs). `beginFn` is called as the job is handed to the JobHost, with
+/// (reference/harness/coverage/TraceSteps.cs). `beginFn` is called as the job is handed to the JobHost, with
 /// FILE, its name, its kind and the argument bytes it reads; the writer it gives (or null) gets
 /// the job's trace lines. FILE is the open SGBD's file (`units[0]`), as TraceSteps.cs takes it
 /// from upstream's `executeJob('SgbdFileName')` line: for a used file's job too, not the used
@@ -98,7 +98,7 @@ pub const JobSink = struct {
     endFn: *const fn (ctx: *anyopaque, outcome: run.Outcome) anyerror!void,
 };
 
-/// One job for Engine.call, as a job list's job string gives it (dev/coverage's JobString).
+/// One job for Engine.call, as a job list's job string gives it (reference/harness/coverage's JobString).
 pub const Call = struct {
     /// The SGBD or group, as ResolveSgbdFile is given it.
     sgbd: []const u8,
@@ -431,7 +431,7 @@ pub const Engine = struct {
         return try self.keep(failure);
     }
 
-    /// One job as a client of the API runs it: what dev/coverage/Program.cs does for each job
+    /// One job as a client of the API runs it: what reference/harness/coverage/Program.cs does for each job
     /// of a job list (RunOne: both argument sets cleared, ResultsRequests, ArgString or
     /// ArgBinary, ArgStringStd or ArgBinaryStd, ResolveSgbdFile, ExecuteJob), written once for
     /// every runner of a job list (ruling F9: trace_follow.followJobs and the dev runner's
@@ -2651,7 +2651,7 @@ test "_JOBCOMMENTS of a job, of a missing job, and with no argument" {
 }
 
 test "_JOBCOMMENTS with job_comments_ignore_case: the block of a job written in any case, the upper-case one of a fold first, else the first in the file (P5-F16)" {
-    // engine/EdiabasLib.Native/JobDescriptions.cs IgnoreCase, which the .NET service runs before
+    // reference/engine/EdiabasLib.Native/JobDescriptions.cs IgnoreCase, which the .NET service runs before
     // every underscore job: the descriptions rekeyed OrdinalIgnoreCase, a name in upper case
     // kept over the others of its fold, else the first in the file.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -3270,7 +3270,7 @@ test "the shared memory is emptied as the last engine on it is disposed, as upst
 
 test "README D31: an SGBD or group file whose folder entry is a symbolic link is not there, wherever the link points" {
     // Ruling R-sgbdlink: the reference reads the link's own length (MemoryStreamReader,
-    // FileInfo.Length) and fails; for a short link in the folder dev/census.Tests shows an
+    // FileInfo.Length) and fails; for a short link in the folder reference/harness/census.Tests shows an
     // ArgumentOutOfRangeException. This engine answers as for a file that is not there.
     const io = testing.io;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

@@ -44,10 +44,10 @@ Two shared case files keep the implementations from drifting apart:
 - [`policy/telegram-cases.json`](../policy/telegram-cases.json) (concept and frame, with the
   expected verdict) is run by this folder (`src/cases_test.zig`), by libkline's frame gate
   (`kline/src/gate.zig`), by the Mac's port (`mac-mcp/test/telegramRule.test.ts` and
-  `sentCheck.test.ts`) and by the .NET reference (`engine/Core.Tests/TelegramRuleTests.cs`).
+  `sentCheck.test.ts`) and by the .NET reference (`reference/engine/Core.Tests/TelegramRuleTests.cs`).
 - [`policy/telegrams-parse-cases.json`](../policy/telegrams-parse-cases.json) (list texts each
   parser must accept or refuse) is run by this folder's parser (`src/parse_cases_test.zig`) and
-  by the .NET reference (`engine/Core.Tests/TelegramRuleTests.cs`). The Mac's port does not run
+  by the .NET reference (`reference/engine/Core.Tests/TelegramRuleTests.cs`). The Mac's port does not run
   it.
 
 ## Build

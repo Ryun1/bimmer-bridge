@@ -3,7 +3,7 @@
 //!
 //! - `ecus` is EdiabasService.ListEcus.
 //! - `describeFile` is EdiabasService.DescribeListFromFile, DescribeJobFromFile and
-//!   ReadTableFromFile, step for step (engine/Core/EdiabasService.cs).
+//!   ReadTableFromFile, step for step (reference/engine/Core/EdiabasService.cs).
 //! - `describe` gives the shapes of DescribeListResponse and DescribeJobResponse, built from the
 //!   SGBD file rather than from EdiabasLib (D3). A group file (.grp) is described through the
 //!   variant the .NET engine cached for it; with none, the car is needed (`needs_car`).

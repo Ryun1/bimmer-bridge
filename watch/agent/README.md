@@ -30,7 +30,7 @@ It answers six paths, all `GET`:
 
 `EdiabasAgent.Core` here is the watch agent's half of the library the agent had until 0.15.0.
 The other half, the EDIABAS service, job policy and description screen, is the .NET reference
-engine's and lives in `engine/Core` under the same name ([engine/README.md](../../engine/README.md));
+engine's and lives in `reference/engine/Core` under the same name ([reference/engine/README.md](../../reference/engine/README.md));
 nothing references both.
 
 ```sh

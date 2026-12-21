@@ -1,7 +1,7 @@
 //! BESTDIS's listing of one SGBD: a byte-for-byte port of upstream's disassembler
 //! (third_party/ediabaslib/Tools/BESTDIS/Program.cs, Main and what it calls), the text it writes
 //! as <name>.b1v (or .b1g), in Windows-1252 with "\n" line ends (Environment.NewLine on the Mac
-//! the reference runs on). The reference is `census listing` (dev/census/Listing.cs), which runs
+//! the reference runs on). The reference is `census listing` (reference/harness/census/Listing.cs), which runs
 //! census's CheckLayout first and gives no listing for a file it refuses or BESTDIS throws on;
 //! write() returns NotSgbd for exactly those files, with the reason in a Diagnostic.
 //!
@@ -65,7 +65,7 @@ fn int16(bytes: []const u8, at: usize) i16 {
     return std.mem.readInt(i16, bytes[at..][0..2], .little);
 }
 
-/// census's CheckLayout (dev/census/Listing.cs), run before BESTDIS: the header is whole, every
+/// census's CheckLayout (reference/harness/census/Listing.cs), run before BESTDIS: the header is whole, every
 /// section pointer (0x78 to 0x98) is -1 or inside the file, and the job table fits.
 fn checkLayout(arena: Allocator, b: []const u8, diag: *Diagnostic) error{ NotSgbd, OutOfMemory }!void {
     const header = 0x9C;

@@ -164,7 +164,7 @@ export function engineWithoutSentLog(engine: string, version: string): BridgeErr
 
 /** What engine_unavailable tells the user to check, for the job engine (ediabasdPath). */
 export const ENGINE_UNAVAILABLE_HINT =
-  "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of dev/reference-engine.sh runs the .NET reference engine;";
+  "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of reference/reference-engine.sh runs the .NET reference engine;";
 
 /**
  * The native engine could not be started, or failed a request that cannot reach the car; the
@@ -325,7 +325,7 @@ export function engineItemErrorText(code: string | undefined, message: string | 
 /**
  * The end of both engines' errorText for a send libkline could not record: the Zig engine's
  * request-end literal and its withReason over kline's Reason tag (ediabasd engine_runner.zig),
- * the reference's WithReason and Snake (engine/ediabasd-net/NativeEdiabasApi.cs).
+ * the reference's WithReason and Snake (reference/engine/ediabasd-net/NativeEdiabasApi.cs).
  * dev/test/not-recorded-tie.test.ts reads those sources and fails if either words it otherwise.
  */
 export const ENGINE_NOT_RECORDED_SUFFIX = "(libkline: not_recorded)";

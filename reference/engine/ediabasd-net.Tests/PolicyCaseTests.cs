@@ -5,7 +5,7 @@ using EdiabasLib.Native.Tests;
 namespace Ediabasd.Tests;
 
 /// policy/policy-cases.json and policy/policy-parse-cases.json against the policy the native
-/// host actually uses (the same assertions as engine/Core.Tests' JobPolicyTests).
+/// host actually uses (the same assertions as reference/engine/Core.Tests' JobPolicyTests).
 public sealed class PolicyCaseTests : IDisposable
 {
     readonly EdiabasdHost _host;

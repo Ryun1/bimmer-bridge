@@ -1,5 +1,5 @@
 {
-  "comment": "Written by hand (S2 of docs/history/plans/2026-12-09-native-sweep-hardening.md): the latch file the Mac server writes at the engine's latchPath. cases[].text is latch.json as mac-mcp/src/macLatch.ts writes cases[].given (JSON.stringify(given, null, 2), no trailing newline), and cases[].message is the frame_refused message both engines give while it holds. Read by mac-mcp/test/macLatch.test.ts, ediabasd/src/latch.zig and engine/ediabasd-net.Tests/RefusalLatchTests.cs; none of them writes it.",
+  "comment": "Written by hand (S2 of docs/history/plans/2026-12-09-native-sweep-hardening.md): the latch file the Mac server writes at the engine's latchPath. cases[].text is latch.json as mac-mcp/src/macLatch.ts writes cases[].given (JSON.stringify(given, null, 2), no trailing newline), and cases[].message is the frame_refused message both engines give while it holds. Read by mac-mcp/test/macLatch.test.ts, ediabasd/src/latch.zig and reference/engine/ediabasd-net.Tests/RefusalLatchTests.cs; none of them writes it.",
   "cases": [
     {
       "name": "mac: stuck_exit, during a job",

@@ -1,5 +1,5 @@
-//! The coverage comparison's record model, as dev/coverage/CoverageModel.cs has it: job strings,
-//! the job list (dev/coverage/jobs.json), one JSONL record per job as `coverage run` writes it, and
+//! The coverage comparison's record model, as reference/harness/coverage/CoverageModel.cs has it: job strings,
+//! the job list (reference/harness/coverage/jobs.json), one JSONL record per job as `coverage run` writes it, and
 //! `coverage compare --exact`'s rule for two records. The Zig runner writes these records to be
 //! compared with the golden files dev/golden/coverage-offline.jsonl and coverage-replay.jsonl.
 //!
@@ -236,7 +236,7 @@ pub fn writeSets(w: *std.Io.Writer, sets: []const []const ResultValue) !void {
 }
 
 /// How System.Text.Json escapes a string: which BMP code points an encoder escapes, as
-/// dev/golden/json-escaping.txt records them (written by dev/coverage.Tests/JsonEscapingTests.cs
+/// dev/golden/json-escaping.txt records them (written by reference/harness/coverage.Tests/JsonEscapingTests.cs
 /// from the very writers `coverage run` uses), and how it writes a quote. Every code point above
 /// U+FFFF is escaped as a surrogate pair by both.
 pub const Escaper = struct {
@@ -407,7 +407,7 @@ fn sameFormatted(a: []const Formatted, b: []const Formatted) bool {
 // The job list
 
 pub const Setting = struct { name: []const u8, value: []const u8 };
-/// One run of dev/coverage/jobs.json: a fresh engine on which its jobs run in order. formats are
+/// One run of reference/harness/coverage/jobs.json: a fresh engine on which its jobs run in order. formats are
 /// `NAME=FORMAT` entries, config the engine's settings, volatile the result names written as
 /// "<volatile>"; absent lists are empty. trace (default true) false: the run is executed and
 /// recorded, but not traced, so it is in no steps file (fix_clock, whose steps hold the clock).
