@@ -108,8 +108,8 @@ export function moduleCheck(i: CheckInput): string {
     else if (done[m.ecu]?.outcome === "silent") silent.push(label(m) + (logged.has(m.ecu) ? ` — expected: ${logged.get(m.ecu)}` : ""));
     else {
       const d = done[m.ecu];
-      const err = d?.outcome === "error" && d.code ? ` — last error: ${d.code}` : "";
-      notRead.push(label(m) + err);
+      const why = d?.outcome === "no_job" ? " — no fault memory job in its SGBD" : d?.outcome === "error" && d.code ? ` — last error: ${d.code}` : "";
+      notRead.push(label(m) + why);
     }
   }
   const unexpected = answeringOnly.filter((n) => !listedAs.get(n)!.some((x) => expectedNames.has(x)));

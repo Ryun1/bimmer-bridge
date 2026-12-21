@@ -98,6 +98,7 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS,
     sessionLimitMs: SWEEP_SESSION_LIMIT_MS,
     noAnswerText: SWEEP_NO_ANSWER,
+    noJobText: "no fault memory read: the SGBD has no FS_LESEN job",
     progress: (done, total) => `Swept ${done} of ${total} (${total - done} left).`,
     finishedLine: "Sweep finished: every module on the list is done.",
     onRead: async (ecu, r, ctx) => {
