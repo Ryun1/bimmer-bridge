@@ -57,6 +57,10 @@ runs `obd-ble/test.sh` (build and checks, never the Bluetooth checks) after the 
 that builds stops before the suites when `swiftc` is missing. Nothing changes on Linux or with
 `--no-build`.
 
+**The Zig engine's `jobs` takes `startWithinSeconds`**: once the request has run that long, no
+further item starts (each is `not_run`); a running job is not cut. Nothing sends it yet
+([docs/api.md](docs/api.md#jobs)).
+
 ## What changed in 0.16.0
 
 The first release with one backend (reading through EDIABAS in the Windows VM is gone), and the

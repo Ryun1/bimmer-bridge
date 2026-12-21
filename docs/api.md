@@ -381,11 +381,19 @@ config above it).
 - A job that ran but reports `JOB_STATUS` other than `OKAY` is still `ok: true`.
 
 ### `jobs`
-`params` `{ "items": [ { "ecu", "job", "args"?, "results"? } ], "timeoutSeconds"?: 30 }`, 1 to 20
-items. `timeoutSeconds` is per item. An item gets `not_run` (with `details: null` and a message
-saying why) when it was not started, or was stopped, because:
+`params` `{ "items": [ { "ecu", "job", "args"?, "results"? } ], "timeoutSeconds"?: 30, "startWithinSeconds"?: 20 }`,
+1 to 20 items. `timeoutSeconds` is per item. An item gets `not_run` (with `details: null` and a
+message saying why) when it was not started, or was stopped, because:
 - the request's `maxJobTimeoutSeconds` budget ran out;
-- an earlier item's job did not stop after the break (see "A job that does not stop", below).
+- an earlier item's job did not stop after the break (see "A job that does not stop", below);
+- the request had run for its `startWithinSeconds` (below).
+
+`startWithinSeconds` (optional; absent or `null` is no limit; else a whole number of seconds, at
+least 1, read as `timeoutSeconds` is) bounds when an item may start: once the request has run that
+long, each item not yet started is `not_run` with the message `The request reached its 20 s start
+limit before this job started.` A job already running is not cut by it: its `timeoutSeconds` and
+the request's `maxJobTimeoutSeconds` apply as before. Only the Zig engine has it; the .NET
+reference refuses it as an unknown property, and on `job` it is an unknown property in both.
 
 `result`:
 ```json
