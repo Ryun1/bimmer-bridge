@@ -39,9 +39,9 @@ layout" below: they are the whole update.
   "ble", "name": "VEEPEAK"}` (macOS only) reaches it over Bluetooth LE, which needs no pairing,
   through a small Swift helper, `obd-ble/`: it relays lines between the recorder and the reader
   and passes on only short printable lines, as a second check behind the line policy.
-  `scripts/update-mac.sh`, the stage, the tarball and the formula build it on a Mac (it needs `swiftc`
-  from the Xcode Command Line Tools); it is installed as `libexec/bimmer-bridge/obd-ble`, not in
-  `bin/`. The helper and the `ble` kind have never met the real reader: the steps are in
+  `scripts/update-mac.sh`, `scripts/release.sh`, the stage, the tarball and the formula build it on
+  a Mac (it needs `swiftc` from the Xcode Command Line Tools); it is installed as
+  `libexec/bimmer-bridge/obd-ble`, not in `bin/`. The helper and the `ble` kind have never met the real reader: the steps are in
   [obd-checklist.md](docs/at-the-car/obd-checklist.md#bluetooth-le-not-yet-run).
 - **A cold-start log.** `obd_log_start { preset: "coldstart" }` logs engine speed, fuel trims,
   load, coolant and intake temperature for 10 minutes unless `maxMinutes` says otherwise. Its
