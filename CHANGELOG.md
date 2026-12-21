@@ -23,7 +23,7 @@ reader's stage 1): a cable session with a whole-car sweep, and the reader's firs
 ([obd-checklist.md](docs/history/results/2026-12-20-obd-first-run.md#the-first-run-2026-12-20)). So the holder
 scan, the job wait, the gate's line check and the reader over Bluetooth Classic have been at the
 car once. Everything below that came after has not: the fixes from that session, the car log, the
-drain read, the dated wake-ups, the cold-start log, the later engine savings and everything over
+drain read, the dated wake-ups, the cold-start log, the wider log presets, the later engine savings and everything over
 Bluetooth LE.
 
 **Update**, by how the bridge was installed ([install.md](docs/install.md#updating)):
@@ -41,9 +41,9 @@ checkout, warm the pre-flight cache at the desk
 ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)): a new version empties it.
 Upload the new `.skill` files on claude.ai. The optional watch side has steps of its own, below.
 
-- **A Bluetooth OBD reader (optional).** With `obdReader` in the settings the server offers eight
-  `obd_*` tools: `obd_health`, `obd_read`, `obd_read_dtcs` and five for logs (`obd_log_start`,
-  `obd_log_status`, `obd_log_stop`, `obd_log_list`, `obd_log_read`). They read the engine's
+- **A Bluetooth OBD reader (optional).** With `obdReader` in the settings the server offers nine
+  `obd_*` tools: `obd_health`, `obd_read`, `obd_read_dtcs` and six for logs (`obd_log_start`,
+  `obd_log_status`, `obd_log_stop`, `obd_log_list`, `obd_log_read`, `obd_log_compare`). They read the engine's
   generic OBD-II data through an ELM327 reader and log a drive to a file on the Mac; a detached
   recorder, `obdlogd`, holds the reader, so a log outlives Claude, and `bimmer-bridge-obdlog` is
   the same from a shell. Every line written to the reader is judged first by `policy/obd.json`
@@ -68,6 +68,23 @@ Upload the new `.skill` files on claude.ai. The optional watch side has steps of
   `obd_health` says that PIDs 06 to 09 and 11 are read when asked though the car's list omits
   them, the reader's first reply gets 12 s, and every `obd_log_stop` answer ends with a reminder to
   unplug the reader, which keeps the engine and gearbox modules answering with the key out.
+- **`obd_log_compare`: the fuel trims of two logs, side by side.** Two drives never line up by
+  time, so it compares by operating condition: for each bank and each cell of engine speed and
+  load, the samples and the mean short-term, long-term and total trim in each log, and the
+  difference of the totals, the second log minus the first. It uses warm samples (coolant at or
+  above 80 °C) and closed-loop samples (fuel system status 2, the first fuel system's, used for
+  both banks), each when the log holds that PID, and says which filters it applied to each log.
+  A cell with fewer than 10 samples in either log gets `too few` in place of a difference, and a
+  bank where only one log has the long-term trim gets `n/a`. Readings only, no verdict. It reads
+  the two files; nothing is sent to the car. `bimmer-bridge-obdlog compare <a> <b>` is the same
+  from a shell.
+- **The `trims`, `warmup` and `coldstart` presets log more**, so that a log holds what the
+  comparison needs: `trims` gains engine speed, coolant and the fuel system status; `warmup`
+  gains load and the fuel system status; `coldstart` gains the fuel system status. Each added PID
+  slows the others a little. The engine's supported list does not name the fuel system status
+  (PID 03), as it does not name the fuel trims it answers; whether it answers 03 is not known
+  until a log at the car. If it does not, each asking is one `NO DATA` in the log, and the
+  comparison uses the warm filter alone and says so.
 - **`ediabas_drain_read`: the daily battery-drain read in one tool.** Up to three steps, each
   through the code and the checks of the tool it stands for: the cluster's history blocks 1 and 3
   with the DME's power-management reads, then the fault memory with details on the DME and up to

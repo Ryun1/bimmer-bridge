@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../src/errors.js";
 import { Logger, type LoggerOptions } from "../../src/obd/logger.js";
-import { presetWeights } from "../../src/obd/presets.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { ElmSession } from "../../src/obd/session.js";
 import { SessionWriter, slugLabel } from "../../src/obd/sessionFile.js";
@@ -453,7 +452,10 @@ describe("Logger", () => {
     expect(end.m as number).toBeGreaterThanOrEqual(500_000 + 600_000);
   });
 
-  /** The trims preset's PIDs all answering (ignition on, engine off), RPM 0. */
+  /** Weights with no RPM in them (the `trims` preset before it gained RPM): the logger reads RPM itself, with every ATRV. */
+  const NO_RPM_WEIGHTS = { stft_b1: 3, stft_b2: 3, o2_b1s1: 3, o2_b2s1: 3, maf: 2, load: 2, ltft_b1: 1, ltft_b2: 1 };
+
+  /** Those PIDs all answering (ignition on, engine off), RPM 0. */
   const trimsScript = (c: FakeClock, volts: string): Record<string, FakeReply> => ({
     "0106": costs(c, 5_000, kwp([0x41, 0x06, 0x80])),
     "0108": costs(c, 5_000, kwp([0x41, 0x08, 0x80])),
@@ -467,8 +469,8 @@ describe("Logger", () => {
     ATRV: costs(c, 20, volts),
   });
 
-  it("trims (no RPM in the weights) with the DME answering and RPM 0 for 10 fake minutes ends with 'engine off'", async () => {
-    const r = rig([(c) => trimsScript(c, "12.6V")], { weights: presetWeights("trims") });
+  it("a PID list with no RPM in the weights, the DME answering and RPM 0 for 10 fake minutes ends with 'engine off'", async () => {
+    const r = rig([(c) => trimsScript(c, "12.6V")], { weights: NO_RPM_WEIGHTS });
     await r.logger.run();
     const lines = r.lines();
     const end = lastLine(lines);
@@ -483,8 +485,8 @@ describe("Logger", () => {
     expect(samplesOf(lines, "0C").length).toBe(atrv);
   });
 
-  it("trims with low ATRV and RPM 0 ends with 'engine off, low voltage'", async () => {
-    const r = rig([(c) => trimsScript(c, "11.8V")], { weights: presetWeights("trims"), warnBelowVolts: 12.2 });
+  it("a PID list with no RPM, low ATRV and RPM 0 ends with 'engine off, low voltage'", async () => {
+    const r = rig([(c) => trimsScript(c, "11.8V")], { weights: NO_RPM_WEIGHTS, warnBelowVolts: 12.2 });
     await r.logger.run();
     const end = lastLine(r.lines());
     expect(end).toMatchObject({ type: "end", reason: "engine off, low voltage" });
