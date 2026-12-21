@@ -475,8 +475,11 @@ not sent: the answer ends "Details not read: a request of this call failed as a 
 
 ### `ediabas_sweep`
 
-Reads the fault memory (`FS_LESEN`) of each module in the expected list, one module at a time,
-never the whole-car job, a few per call. Engine request: `job`, one request per read.
+Reads the fault memory (`FS_LESEN`) of each module in the expected list, never the whole-car job,
+a few per call. With `census: true` it also reads each module's `IDENT` in the same pass and ends
+with the census, so a separate `ediabas_census` is not needed. Engine request: `jobs`, one request
+per group of up to six modules ([The sweep](#the-sweep)); a module's info memory and detail reads
+are `job` requests, one per read.
 
 **Arguments.**
 
@@ -484,6 +487,7 @@ never the whole-car job, a few per call. Engine request: `job`, one request per 
 |---|---|---|---|
 | `details` | boolean | false | also run the detail jobs for each code found |
 | `includeInfoMemory` | boolean | false | also read the info memory (`IS_LESEN`) |
+| `census` | boolean | false | also ask each module that answered for `IDENT` in the same pass, and store the census when the sweep is done; fixed when the sweep starts |
 | `restart` | boolean | false | start a new sweep instead of continuing the stored one |
 | `budgetSeconds` | integer, 10 to 30 | 25 | seconds this call may use |
 
@@ -493,17 +497,23 @@ car-session line; when every module is done, the module check. The expected list
 ([The vehicle order](#the-vehicle-order)). The exact lines:
 [Messages of `ediabas_sweep` and `ediabas_census`](#messages-of-ediabas_sweep-and-ediabas_census).
 Call it again to continue; how it runs and stops: [The sweep](#the-sweep). Full fault tables are in
-`ediabas_session_report`.
+`ediabas_session_report`. With `census: true` each module line ends with its `IDENT` text, and when
+every module is done the module check is followed by the census table, the changes since the
+previous stored census and the `Stored:` line, as `ediabas_census` ends.
 
 **Errors and refusals.** Starts only in a car session and refuses (nothing sent) without
 `battery.sweepStopBelowVolts` (`config_error`) or `expectedModules`. A changed module list is
 `invalid_arguments` until `restart: true`; a sweep that stopped for good is refused until `restart:
-true`; a call while a sweep or census runs is `ediabas_busy`.
+true`; a call while a sweep or census runs is `ediabas_busy`. An engine that does not know `jobs`'
+`startWithinSeconds` marks each group's modules `error` with `bad_request`
+([The sweep](#the-sweep)).
 
 ### `ediabas_census`
 
-Reads `IDENT` of each module in the same expected list as `ediabas_sweep`, one module at a time,
-and compares it with the previous stored census. Engine request: `job`, one request per read.
+Reads `IDENT` of each module in the same expected list as `ediabas_sweep` and compares it with the
+previous stored census. It is for a census alone: `ediabas_sweep` with `census: true` reads the
+same idents in the sweep's pass. Engine request: `jobs`, one request per group of up to six
+modules, as the sweep ([The sweep](#the-sweep)).
 
 **Arguments.**
 
@@ -1040,8 +1050,8 @@ stale after a recode.
 
 ### The sweep
 
-`ediabas_sweep` sends `FS_LESEN` per module with `timeoutSeconds: 10`, one request at a time, never
-`FS_LESEN_FUNKTIONAL`. Every job is policy-checked first; a refused module is marked `error` with
+`ediabas_sweep` sends `FS_LESEN` to each module with `timeoutSeconds: 10`, in groups (below),
+never `FS_LESEN_FUNKTIONAL`. Every job is policy-checked first; a refused module is marked `error` with
 the refusal and skipped, and the others go on (unlike `ediabas_read_faults`). It needs a car session
 already running (a read from the car in the last 5 minutes, normally `ediabas_vehicle_status`),
 `battery.sweepStopBelowVolts`, a non-empty `expectedModules` and a data folder, or it refuses and
@@ -1080,8 +1090,42 @@ it. The order read is a car read like any other: its answer, `FAHRZEUGAUFTRAG` i
 car session's snapshot and so in `ediabas_session_report`'s readings, as when the owner reads it by
 hand.
 
+**Groups.** The modules go to the engine in groups of up to six, each group one `jobs` request
+([api.md](api.md#jobs)) whose items each carry the 10 s job timeout. So the cable is opened once per
+group, not once per module. The request carries `startWithinSeconds`: no item starts later than a
+single request could have started under the call's time budget and the car-session limit. An item
+not started (`not_run`) leaves its module to do, and the call stops with the time budget. A module's
+info memory and detail reads (`IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL`) are `job` requests of
+their own, sent while its group's answer is handled. A skipped (`expectedSilent`) or refused module
+takes no place in a group: its line is printed while the group is put together, so before the
+group's module lines, and so are the group's pre-flight warnings and a `Battery …` line read as the
+group's last item.
+
+The groups need an engine that knows `jobs`' `startWithinSeconds`: the Zig engine built from the
+same version of the repo. An engine that does not know it refuses each group's request whole with
+`bad_request` (`unknown parameter "startWithinSeconds".`): each module of the group is marked
+`error` with that code, as below, and the sweep goes on. The .NET reference engine does not have
+`startWithinSeconds`.
+
 **The battery voltage** (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
-first module and after every 6 modules sent.
+first module, as a request of its own, and again once 6 modules have been sent since the last
+reading. A later reading rides as the last item of a group's request when more will be sent after
+that request in the call; when six modules have been sent since the last reading and that request
+carried none, the read runs as a request of its own before the next group.
+
+**A stop in the middle of a group.** The answers of a group's request are all in before any module
+is handled. When an item of the request forces a stop, or the voltage item does, or a module's own
+further read does, the answers already read are kept and their modules marked, except a module that
+still wanted a further read (info memory, fault details): it stays to do, with no line, and the next
+call reads it again with its further reads. A module whose item was not sent (a "not sent" code) or
+not run stays to do. A final stop from any item of the request takes precedence over a stop that is
+not final, and any stop an item forces over the time budget of an item not run.
+
+**A request that fails whole.** When a group's request fails as a whole with a final code, a "not
+sent" code or the client's cancel, no module of the group is marked and the stop applies as below.
+With any other code, each module that was sent is marked `error` with that code, in one line
+(`M1, M2, M3: [code] …`), and the sweep goes on. A module whose job would latch is never sent and
+keeps its own `[job_would_latch]` line and mark.
 
 **Stops**, checked before every request (each counted at its 10 s worst case against the budget,
 and at 30 s, with the engine's break and `ENDE` graces, against the car session):
@@ -1106,18 +1150,40 @@ the same while an `ediabas_census` call runs).
 **Module results.** `IFH-0009` marks the module `silent` and goes on, and the module gets one second
 try after the rest of the list (unless it was also silent in the run this one replaced); `SYS-0008`
 or `job_not_found` (the SGBD has no such job) marks it `no_job` and goes on; any other module error
-marks it `error` and goes on. With `details` and `includeInfoMemory` it also sends `IS_LESEN` right
-after `FS_LESEN` and then the detail jobs (`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for
-info codes); one cap of 20 details (fault details first) is shared by a module's fault and info
-details, and the rest are listed as not detailed. An `IS_LESEN` with no answer (`IFH-0009`) prints
-`no info memory (IS_LESEN not answered)`; any other `IS_LESEN` error prints its code and text in the
-module's line. Every read is saved to the session snapshot and extends the car session.
+marks it `error` and goes on. With `details` and `includeInfoMemory` it also sends `IS_LESEN` once
+the group's answer is in, while that module's answer is handled, and then the detail jobs
+(`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for info codes); one cap of 20 details (fault
+details first) is shared by a module's fault and info details, and the rest are listed as not
+detailed. An `IS_LESEN` with no answer (`IFH-0009`) prints `no info memory (IS_LESEN not
+answered)`; any other `IS_LESEN` error prints its code and text in the module's line. Every read is
+saved to the session snapshot and extends the car session.
+
+**With `census: true`** the sweep reads the census in the same pass, so the list is gone through
+once, not twice. After a group's request has been handled, and with no stop, one more request asks
+`IDENT` of the group's modules that are done and were neither silent nor skipped (at most six per
+request; a module whose `FS_LESEN` the policy refused is asked too). The group's own request then
+carries no voltage item: the `IDENT` request carries it, last, when more will be sent after it. A
+module that gave no answer to `FS_LESEN` is not asked `IDENT` in that try, so a silent module costs
+one wait per try, not one per job; if it answers its second try, its `IDENT` follows that group. An
+`IDENT` the policy refuses marks that read `[job_not_allowed]`, not sent. The `IDENT` answers are
+judged as `ediabas_census` judges them, and an answer that came back is kept whatever stop the
+request gives. A read not sent or not run is owed: the call's stop leaves it, and the next call asks
+the owed reads first, after the first voltage read, without reading `FS_LESEN` of those modules
+again. A request of `IDENT` reads that fails whole follows the rule above: a final code, a "not
+sent" code or a cancel leaves every read owed; any other code marks each read `error` with that
+code. The choice is fixed when the sweep starts and stored in `sweep.json`: a resumed sweep keeps
+it, and a call that passes `census` with the other value gets a note and goes on as started
+(`restart: true` changes it). When the sweep is done, the census is printed, compared with the
+newest stored census and stored in `<data dir>/census/` as `ediabas_census` does; the census tool's
+own state file, `census.json`, is not touched. `ediabas_census` stays for a census alone.
 
 ### The census
 
 `ediabas_census` runs on the sweep's loop with the same rules: with `vehicleOrder.ecu` set, the
 vehicle order read (and its offline decode) of a fresh run first, as the sweep does, then the
-voltage gate before the first module and after every 6 modules, the pre-flight before every send,
+groups of up to six modules per `jobs` request, the voltage read before the first module and again
+after 6 modules, the stop in the middle of a group and the request that fails whole as the sweep
+has them, the pre-flight before every send,
 the budget, the 10 min car-session limit, the same stops and final codes (`restart: true`), state
 in `<data dir>/census.json` resumed as `sweep.json` is. To the modules it sends `IDENT` only (policy
 checked); an `expectedSilent` module is skipped (a car-log one is not: its `no answer` gets the
@@ -1823,6 +1889,23 @@ counted as an error. A module line counts an entry whose state in the module's o
 not occurred" apart from its faults (`M1: 1 fault (0x1111 present now); 1 entry that has not
 occurred (0x2222)`, `M2: no faults; 2 entries that have not occurred (0x3333, 0x4444)`); the run
 still stores its code with the module's faults.
+
+**A group's request that fails whole** with a code that does not stop the sweep gives one line for
+the modules sent: `M1, M2, M3: [<code>] <message>` (with
+`second try: ` after the names in a second try's group). With `census: true` it is one line per
+module instead, so each can end with its `IDENT` text.
+
+**The sweep's lines with `census: true`.** Each module line ends with the `IDENT` text, in the
+census's words: `CAS: no faults; IDENT: answered, ID_BMW_NR 6943832`, `…; IDENT: no answer`, `…;
+IDENT: no IDENT job in the SGBD`, or its `[code]`. A silent or skipped module's line has no `IDENT`
+part. A read the call's stop left owed ends `; IDENT: not asked (<label>)` (`budget`, `cancelled`,
+`car session limit`, `stopped`), and a call that stops with reads owed says `IDENT owed: A, B.`
+before its `Stopped: …` line (after `Second try owed: …` when both are owed; neither after a final
+stop). A read owed from an earlier call has a line of its own, `CAS: IDENT: answered, …`. A resumed
+call that passes `census` with the other value has the note `This sweep was started with the
+census. Call with restart: true to change that.` (or `without`) before the module lines. When every module is done: the module
+check, then the census's table, its count, the changes since the previous stored census and the
+`Stored:` line, as below.
 
 **The census's lines.** One line per module (`CAS: answered, ID_BMW_NR 6943832`, `MPM_60: no
 answer`, or its `[code]`), then `Census: N of M (K left).` and `Stopped: …` or `Census finished:

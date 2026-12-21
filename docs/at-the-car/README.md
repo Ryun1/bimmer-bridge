@@ -117,10 +117,12 @@ at the car: [history/](../history/README.md).
       `ediabas_sweep`, again until it says it is done; it then prints the module check. Watch
       for: a final stop (a latch, `cable_in_use`, a timeout) needs `restart: true` after the
       cause is dealt with, and Claude does not retry it.
-- [ ] Once after the clear-down (not every session; idents rarely change), `ediabas_census`,
-      called again until it says it is done. Watch for: a sweep and a census never run at once
-      (`ediabas_busy`); a module with `no answer` is not "absent": it may be asleep, unpowered
-      or slow.
+- [ ] Once after the clear-down (not every session; idents rarely change), the census: start
+      that sweep with `census: true`, which reads each module's `IDENT` in the same pass and ends
+      with the census table, or, for a census alone, `ediabas_census`, called again until it says
+      it is done. Watch for: a sweep and a census never run at once (`ediabas_busy`); a module
+      with `no answer` is not "absent": it may be asleep, unpowered or slow; a sweep started
+      without `census: true` keeps that choice until `restart: true`.
 - [ ] Battery guard: with `battery.warnBelowVolts` set, a read that carries the battery voltage
       starts with a WARNING when it is below that. Treat it as a reason to put the charger on or
       stop, not as a diagnosis.
