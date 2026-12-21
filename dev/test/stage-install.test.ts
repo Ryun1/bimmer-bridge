@@ -224,6 +224,12 @@ describe("dev/stage-install.sh", () => {
     expect(walk(prefix).filter((f) => f.includes("obd-ble"))).toEqual([]);
   }, STAGE_AND_RUN_MS);
 
+  it("on macOS a staged helper that is not executable is not handed on: the launchers leave OBD_BLE_PATH unset", () => {
+    expect(stageOn("Darwin", prefix).status).toBe(0);
+    chmodSync(join(prefix, "libexec/bimmer-bridge/obd-ble"), 0o644);
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
+  }, STAGE_AND_RUN_MS);
+
   it("an OBD_BLE_PATH the user set wins, in both launchers", () => {
     expect(stageOn("Darwin", prefix).status).toBe(0);
     for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) {

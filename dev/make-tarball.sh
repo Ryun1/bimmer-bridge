@@ -67,7 +67,13 @@ case "$(uname -m)" in
 esac
 if [ "$os" = macos ]; then
   # As xcrun finds it: /usr/bin/swiftc is a shim that is there without the Command Line Tools.
-  xcrun --find swiftc >/dev/null 2>&1 || die "swiftc not found: the obd-ble helper needs it on macOS (install the Xcode Command Line Tools: xcode-select --install)"
+  # xcrun's own stderr follows the message: it also fails with Xcode there but its licence not
+  # accepted, and then says so.
+  if ! xcrun_err="$(xcrun --find swiftc 2>&1 >/dev/null)"; then
+    echo "make-tarball.sh: swiftc not found: the obd-ble helper needs it on macOS (install the Xcode Command Line Tools: xcode-select --install)" >&2
+    [ -z "$xcrun_err" ] || echo "$xcrun_err" >&2
+    exit 1
+  fi
 fi
 if command -v sha256sum >/dev/null 2>&1; then
   sha256() { sha256sum "$1" | awk '{print $1}'; }

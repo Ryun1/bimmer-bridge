@@ -250,7 +250,8 @@ describe("dev/make-tarball.sh checks the unpacked tree for every entry stage-ins
 describe("dev/make-tarball.sh and the obd-ble helper, macOS only", () => {
   const tarball = read("dev/make-tarball.sh");
   it("needs swiftc as xcrun finds it on macOS (/usr/bin/swiftc is a shim that is there without the Command Line Tools)", () => {
-    expect(tarball).toMatch(/^if \[ "\$os" = macos \]; then\n(?: {2}#.*\n)* {2}xcrun --find swiftc >\/dev\/null 2>&1 \|\| die "[^"\n]*xcode-select --install[^"\n]*"\nfi$/m);
+    // xcrun's own stderr follows the message: it also fails with Xcode there but its licence not accepted.
+    expect(tarball).toMatch(/^if \[ "\$os" = macos \]; then\n(?: {2}#.*\n)* {2}if ! xcrun_err="\$\(xcrun --find swiftc 2>&1 >\/dev\/null\)"; then\n {4}echo "make-tarball\.sh: swiftc not found[^"\n]*xcode-select --install[^"\n]*" >&2\n {4}\[ -z "\$xcrun_err" \] \|\| echo "\$xcrun_err" >&2\n {4}exit 1\n {2}fi\nfi$/m);
     expect(tarball).not.toContain("command -v swiftc");
   });
   it("builds the helper on macOS only, before staging, and checks libexec/bimmer-bridge/obd-ble (never bin/) in the unpacked tree on macOS only", () => {
@@ -559,10 +560,20 @@ describe("Formula/bimmer-bridge.rb", () => {
     expect(read("dev/linux-suite.sh")).toContain("dev/zig-pin.json");
   });
   it("builds the obd-ble helper on macOS only, after the Zig builds and before the stage", () => {
-    const at = formula.search(/^ {4}system "obd-ble\/build\.sh" if OS\.mac\?$/m);
-    expect(at, 'system "obd-ble/build.sh" if OS.mac?').toBeGreaterThan(formula.indexOf('cd("ediabasd")'));
+    const at = formula.search(/^ {4}system "obd-ble\/build\.sh" if OS\.mac\? && File\.exist\?\("obd-ble\/build\.sh"\)$/m);
+    expect(at, 'system "obd-ble/build.sh" if OS.mac? && File.exist?("obd-ble/build.sh")').toBeGreaterThan(formula.indexOf('cd("ediabasd")'));
     expect(at).toBeLessThan(formula.indexOf('"dev/stage-install.sh"'));
-    expect(formula.match(/obd-ble\/build\.sh/g)).toHaveLength(1);
+    expect(formula.match(/system "obd-ble\/build\.sh"/g)).toHaveLength(1);
+  });
+  // The formula's url names the last release's archive until the next release, and an archive from
+  // before the helper has no obd-ble/: the build is skipped there rather than failing every install.
+  it("skips the helper's build when the archive has no obd-ble/build.sh", () => {
+    const line = formula.split("\n").find((l) => l.includes('system "obd-ble/build.sh"')) ?? "";
+    expect(line).toContain('File.exist?("obd-ble/build.sh")');
+  });
+  it("tests the installed helper's --version on macOS, when it is installed", () => {
+    const test = formula.slice(formula.indexOf("  test do"));
+    expect(test).toMatch(/^ {4}if OS\.mac\? && \(libexec\/"bimmer-bridge\/obd-ble"\)\.exist\?\n {6}assert_equal "obd-ble contract 1", shell_output\("#\{libexec\}\/bimmer-bridge\/obd-ble --version"\)\.strip\n {4}end$/m);
   });
   it("stages with the prefix written in and Homebrew's node by its path", () => {
     expect(formula).toMatch(/"dev\/stage-install\.sh", "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);

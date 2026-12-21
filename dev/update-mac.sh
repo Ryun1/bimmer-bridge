@@ -61,8 +61,11 @@ if [ "$engine" = 1 ]; then
   if [ "$(uname -s)" = Darwin ]; then
     obd_ble=1
     # As xcrun finds it: /usr/bin/swiftc is a shim that is there without the Command Line Tools.
-    if ! xcrun --find swiftc >/dev/null 2>&1; then
+    # xcrun's own stderr follows the message: it also fails with Xcode there but its licence not
+    # accepted, and then says so.
+    if ! xcrun_err="$(xcrun --find swiftc 2>&1 >/dev/null)"; then
       echo "update-mac.sh: swiftc not found. The OBD reader's Bluetooth helper (obd-ble/) needs it on macOS: install the Xcode Command Line Tools (xcode-select --install), or pass --no-engine to rebuild only the Mac server." >&2
+      [ -z "$xcrun_err" ] || echo "$xcrun_err" >&2
       exit 1
     fi
   fi

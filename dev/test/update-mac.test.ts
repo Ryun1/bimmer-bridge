@@ -209,10 +209,12 @@ describe("dev/update-mac.sh --engine-only", () => {
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
     expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
   });
-  it("on macOS without the Command Line Tools (swiftc's shim on PATH, xcrun finding no swiftc) says to install them, and stops before anything is built", () => {
+  it("on macOS without the Command Line Tools (swiftc's shim on PATH, xcrun finding no swiftc) says to install them, then gives xcrun's own words, and stops before anything is built", () => {
     const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", XCRUN_FAIL: "1" });
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("update-mac.sh: swiftc not found. The OBD reader's Bluetooth helper (obd-ble/) needs it on macOS: install the Xcode Command Line Tools (xcode-select --install), or pass --no-engine to rebuild only the Mac server.");
+    const message = "update-mac.sh: swiftc not found. The OBD reader's Bluetooth helper (obd-ble/) needs it on macOS: install the Xcode Command Line Tools (xcode-select --install), or pass --no-engine to rebuild only the Mac server.";
+    // xcrun also fails with Xcode installed but its licence not accepted: its own stderr says which.
+    expect(r.stderr).toContain(`${message}\nxcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)\n`);
     expect(zigLog()).toEqual([]);
   });
   it("--no-engine with --engine-only, or an unknown argument, is usage", () => {

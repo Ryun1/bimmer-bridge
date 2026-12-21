@@ -308,7 +308,7 @@ if [ -z "${EDIABAS_LOCAL_CONFIG:-}" ]; then
       ;;
   esac
 fi
-if [ -z "${OBD_BLE_PATH:-}" ] && [ -f "$prefix/libexec/bimmer-bridge/obd-ble" ]; then
+if [ -z "${OBD_BLE_PATH:-}" ] && [ -x "$prefix/libexec/bimmer-bridge/obd-ble" ]; then
   OBD_BLE_PATH="$prefix/libexec/bimmer-bridge/obd-ble"
   export OBD_BLE_PATH
 fi

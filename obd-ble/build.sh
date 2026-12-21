@@ -9,8 +9,11 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 # As xcrun finds it: /usr/bin/swiftc is a shim that is there without the Command Line Tools.
-if ! xcrun --find swiftc >/dev/null 2>&1; then
+# xcrun's own stderr follows the message: it also fails with Xcode there but its licence not
+# accepted, and then says so.
+if ! xcrun_err="$(xcrun --find swiftc 2>&1 >/dev/null)"; then
   echo "obd-ble/build.sh: swiftc not found; install the Xcode Command Line Tools (xcode-select --install)" >&2
+  [ -z "$xcrun_err" ] || echo "$xcrun_err" >&2
   exit 1
 fi
 
