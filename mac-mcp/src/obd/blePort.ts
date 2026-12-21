@@ -155,7 +155,7 @@ class BlePort implements Port {
     return unavailable(this.opts.name, why);
   }
 
-  /** stderr: one JSON event per line; a line over MAX_EVENT_LINE bytes is skipped whole. */
+  /** stderr: one JSON event per line; a line over MAX_EVENT_LINE bytes (newline not counted) is skipped whole. */
   private readEvents(): void {
     let pending: Buffer[] = [];
     let pendingBytes = 0;
@@ -185,6 +185,12 @@ class BlePort implements Port {
         skipping = false;
         start = nl + 1;
       }
+    });
+    // A last line without its newline still counts (stderr ends before the child's close).
+    this.child.stderr.on("end", () => {
+      if (!skipping && pendingBytes > 0) this.onEventLine(Buffer.concat(pending).toString("utf8"));
+      pending = [];
+      pendingBytes = 0;
     });
   }
 

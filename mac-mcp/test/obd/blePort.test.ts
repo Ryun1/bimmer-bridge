@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BridgeError } from "../../src/errors.js";
 import { openBlePort, type OpenBleOptions } from "../../src/obd/blePort.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
@@ -44,10 +45,12 @@ describe("openBlePort over the fake obd-ble helper", () => {
   let dir: string;
   let record: string;
   let pidFile: string;
+  /** A private copy of the fake, so its processes can be found by path without its help. */
+  let helper: string;
   let port: Port | undefined;
 
   const opts = (name: string, extra: Partial<OpenBleOptions> = {}): OpenBleOptions => ({
-    helperPath: FAKE,
+    helperPath: helper,
     name,
     service: "FFF0",
     env: { FAKE_BLE_RECORD: record, FAKE_BLE_PID: pidFile },
@@ -59,6 +62,31 @@ describe("openBlePort over the fake obd-ble helper", () => {
     const n = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : NaN;
     return Number.isInteger(n) && n > 1 ? n : NaN;
   };
+  /**
+   * Pids of every running process whose command line names this test's copy of the fake: found
+   * from the process table, so a helper killed before it could write its pid file still counts
+   * (or is seen to be gone). `ps -A -ww -o pid=,args=` works on macOS and Linux.
+   */
+  const helperPids = (): number[] =>
+    execFileSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8" })
+      .split("\n")
+      .filter((l) => l.includes(helper))
+      .map((l) => Number(l.trim().split(/\s+/, 1)[0]))
+      .filter((n) => Number.isInteger(n) && n > 1);
+
+  // One copy for the file (macOS checks a new executable on its first runs: one copy keeps that to
+  // once). The tests run one at a time and afterEach kills any helper left, so a process found by
+  // this path belongs to the running test.
+  let helperDir: string;
+  beforeAll(() => {
+    helperDir = mkdtempSync(join(tmpdir(), "bleport-helper-"));
+    helper = join(helperDir, "obd-ble.mjs");
+    copyFileSync(FAKE, helper);
+    chmodSync(helper, 0o755);
+  });
+  afterAll(() => {
+    rmSync(helperDir, { recursive: true, force: true });
+  });
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "bleport-"));
@@ -68,8 +96,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
   afterEach(() => {
     port?.close();
     port = undefined;
-    const pid = helperPid();
-    if (Number.isInteger(pid) && alive(pid)) process.kill(pid, "SIGKILL");
+    for (const pid of helperPids()) if (alive(pid)) process.kill(pid, "SIGKILL");
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -131,10 +158,30 @@ describe("openBlePort over the fake obd-ble helper", () => {
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(e.code).toBe("obd_reader_unavailable");
     expect(e.message).toBe(PREFIX("silent") + "no answer from the helper within 0.4 s.");
-    const pid = helperPid();
-    expect(Number.isInteger(pid)).toBe(true);
-    await until(() => !alive(pid));
-    expect(alive(pid)).toBe(false);
+    // Found by path in the process table: a fake that was killed before it wrote its pid file
+    // (a slow Node start) counts the same as one that ran.
+    await until(() => helperPids().length === 0, 5000);
+    expect(helperPids()).toEqual([]);
+  });
+
+  it("a ready line one byte over the 4096-byte cap is ignored: the open times out", async () => {
+    const e = await errOf(openBlePort(policy, opts("overcap", { scanTimeoutMs: 200, readyMarginMs: 200 })));
+    expect(e.code).toBe("obd_reader_unavailable");
+    expect(e.message).toBe(PREFIX("overcap") + "no answer from the helper within 0.4 s.");
+  });
+
+  it("a ready line of exactly 4096 bytes is read: the port opens", async () => {
+    port = await openBlePort(policy, opts("atcap"));
+    const whys: string[] = [];
+    port.onClose((w) => whys.push(w));
+    port.close();
+    expect(whys).toEqual(["closed"]);
+  });
+
+  it("a last stderr line without a newline is still read: its end reason is the message", async () => {
+    const e = await errOf(openBlePort(policy, opts("nonewline")));
+    expect(e.code).toBe("obd_reader_unavailable");
+    expect(e.message).toBe(PREFIX("nonewline") + "the last line had no newline");
   });
 
   it("garbage on stderr (non-JSON, a 100 000-byte line, JSON that is not an event) is skipped and the port opens", async () => {
@@ -190,12 +237,15 @@ describe("openBlePort over the fake obd-ble helper", () => {
     const p = await openBlePort(policy, opts("VEEPEAK"));
     const whys: string[] = [];
     p.onClose((w) => whys.push(w));
+    // The fake writes its pid file before `ready`, so it is there once the open resolved.
     const pid = helperPid();
     expect(alive(pid)).toBe(true);
+    expect(helperPids()).toEqual([pid]);
     p.close();
     p.close();
     expect(whys).toEqual(["closed"]);
-    await until(() => !alive(pid));
+    await until(() => helperPids().length === 0, 5000);
+    expect(helperPids()).toEqual([]);
     expect(alive(pid)).toBe(false);
     await sleep(100);
     expect(whys).toEqual(["closed"]);
@@ -217,9 +267,13 @@ describe("openBlePort over the fake obd-ble helper", () => {
         return e;
       },
     );
-    await until(() => Number.isInteger(helperPid()));
+    // The test can only kill the fake once it has said who it is: wait for that, bounded and generous
+    // (a cold Node start on a loaded machine), well inside the open's own 8 s budget.
+    await until(() => Number.isInteger(helperPid()), 5000);
+    const pid = helperPid();
+    expect(Number.isInteger(pid)).toBe(true);
     await sleep(100);
-    process.kill(helperPid(), "SIGTERM");
+    process.kill(pid, "SIGTERM");
     const e = await opening;
     expect(Date.now() - t0).toBeLessThan(4000);
     expect(e instanceof BridgeError && e.code).toBe("obd_reader_unavailable");

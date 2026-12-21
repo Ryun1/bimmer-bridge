@@ -33,8 +33,22 @@ const failures = {
   off: [4, "Bluetooth is powered off"],
   wrongkind: [5, "no service FFF0; found 180A, 180F"],
 };
+/** A `ready` event padded to exactly `bytes` bytes (the newline not counted). */
+const readyOf = (bytes) => {
+  const base = JSON.stringify({ event: "ready", name, service, notify: "FFF1", write: "FFF2", writeBytes: 20, pad: "" });
+  return base.replace('"pad":""', `"pad":"${"x".repeat(bytes - base.length)}"`);
+};
+
 if (failures[name]) {
   end(...failures[name]);
+} else if (name === "nonewline") {
+  // The last event has no newline before the exit.
+  process.stderr.write('{"event":"end","reason":"the last line had no newline"}', () => process.exit(6));
+} else if (name === "overcap" || name === "atcap") {
+  // A ready line one byte over the 4096-byte cap (ignored, so it never opens), or exactly at it.
+  process.stderr.write(`${readyOf(name === "overcap" ? 4097 : 4096)}\n`);
+  process.stdin.resume();
+  process.stdin.on("end", () => process.exit(0));
 } else if (name === "silent") {
   // Scans for ever (until stdin ends or a signal).
   process.stdin.resume();
