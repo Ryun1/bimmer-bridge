@@ -258,8 +258,12 @@ describe("list vs detail note in ediabas_changes (N14)", () => {
     const cur = snap(CUR, [read("KGM_60", "IS_LESEN", fx.list.sets, at(CUR, 1)), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, at(CUR, 2), "37965")]);
     expect(diffSessions(cur, prev, {})).toMatch(new RegExp(`    still: 0x944D .*${NOTE.replace(/[()]/g, "\\$&")}`));
     const prev2 = snap(PREV, [read("KGM_60", "IS_LESEN", [{ F_ORT_NR: 1, F_ORT_TEXT: "x" }], at(PREV, 1))]);
-    // The list's state is "bisher nicht aufgetreten": a new entry that has not occurred, with the note.
-    expect(diffSessions(cur, prev2, {})).toContain(`    new entry, has not occurred: 0x944D`);
+    expect(diffSessions(cur, prev2, {})).toContain(`    new: 0x944D`);
     expect(diffSessions(cur, prev2, {})).toContain(NOTE);
+    // The list says "bisher nicht aufgetreten" but the detail read states another state: a new fault, not a "has not occurred" entry.
+    const text = diffSessions(cur, prev2, {});
+    expect(text).toMatch(new RegExp(`    new: 0x944D .*\\(has not occurred\\) ${NOTE.replace(/[()]/g, "\\$&")}`));
+    expect(text).not.toContain("new entry, has not occurred: 0x944D");
+    expect(text).not.toContain('"has not occurred" is the module\'s own state');
   });
 });

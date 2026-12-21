@@ -179,8 +179,8 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
     for (const e of now) {
       if (before.some((b) => b.id === e.id)) continue;
       const note = stateNote(cur, pair.cur, detailJob, e);
-      // The module lists the entry but says it has not happened: new in the list, not a new fault.
-      if (e.presence === NOT_OCCURRED) {
+      // The module lists the entry but says it has not happened, and no detail read says otherwise: new in the list, not a new fault.
+      if (e.presence === NOT_OCCURRED && note === "") {
         notOccurred = true;
         lines.push(`    new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}${note}`);
       } else lines.push(`    new: ${e.id} ${e.text}${state(e)}${note}`);
