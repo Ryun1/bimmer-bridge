@@ -216,7 +216,10 @@ What the page shows:
   second, over the last 30 s), a dial when it has a scale (an SVG arc, with a mark at each
   threshold), and a rolling chart (canvas) of the chart window with each gap shaded and each
   threshold as a line. A value past a threshold marks the tile, by more than colour (a word or a
-  symbol as well). A value older than 5 s is shown as stale.
+  symbol as well). A value is shown as stale when it is older than the larger of 5 s and three
+  times that PID's own interval (the time between its last two samples), or older than 30 s when
+  the PID has had one sample only: the port voltage is read every 10 s and a low-weight PID every
+  few seconds, and neither is stale between two readings (`DashCore.staleAfterMs(state, pid)`).
 - A choice of chart window: 2, 5 or 15 minutes (default 5).
 - Light and dark by `prefers-color-scheme`; readable at a laptop's width and at a phone's.
 
@@ -289,7 +292,8 @@ log's start until it exits. What holds:
 - `server/test/obd/logger.test.ts`: the observer sees each line and each link change; a throwing
   observer changes nothing.
 - `server/test/obd/daemon.test.ts`, with the fake ELM: a log's samples arrive on the stream; a
-  dropped link gives `link` down, then `gap` and `link` up; no listener without `dashboard`, and
+  dropped link gives `link` down, then `link` up and `gap` (the gap line is written once the link
+  is back); no listener without `dashboard`, and
   none for `health` or `read`; `dashboardUrl` in the `logStart` and `logStatus` results; a
   dashboard that cannot start does not stop the log.
 - `server/test/obd/dashboardPage.test.ts`: `DASHBOARD_CORE` in a `node:vm` context (the reducer,
