@@ -109,7 +109,7 @@ const STAGE_AND_RUN_MS = 30_000;
 function stageOn(os: "Darwin" | "Linux", dir: string, ...extra: string[]) {
   const base = baseEnv();
   const env: Record<string, string> = { ...base, PATH: `${fakeUname}:${base.PATH ?? "/usr/bin:/bin"}`, FAKE_UNAME_S: os };
-  const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--prefix", dir, ...extra], { encoding: "utf8", timeout: 60_000, env });
+  const r = spawnSync("bash", [join(tree, "scripts", "stage-install.sh"), "--prefix", dir, ...extra], { encoding: "utf8", timeout: 60_000, env });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 

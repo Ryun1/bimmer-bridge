@@ -14,6 +14,7 @@ each read-only guarantee and what enforces it: [docs/safety.md](docs/safety.md).
 | `server/` | the MCP server | ships |
 | `ediabasd/` | the Zig engine | ships |
 | `kline/` | the cable layer `libkline`, its frame gate and the `kline` CLI | ships |
+| `obd-ble/` | the OBD reader's Bluetooth LE helper (Swift, macOS only), built into the git-ignored `obd-ble/out/` | ships on macOS (`libexec/bimmer-bridge/obd-ble`) |
 | `gate/` | the telegram rule's Zig generator and tests; `kline/` builds its gate from it | built from, not installed |
 | `policy/` | the four rule files (job policy, telegram rule, OBD line policy, deny reasons) | ships |
 | `policy/cases/`, `policy/cases/golden/` | the shared case files every side runs; the parity harness's golden files | tests only |
@@ -55,8 +56,9 @@ Commands and what each covers: [docs/development.md](docs/development.md#test-su
 | kline, gate | `(cd kline && zig build test --summary all)`, `(cd gate && zig build test --summary all)` |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` |
 | reference, parity harness | `dotnet test` on `reference/engine/*.Tests` and `reference/harness/*.Tests` (.NET 10) |
+| OBD LE helper (macOS) | `obd-ble/test.sh` (never its Bluetooth checks, `OBD_BLE_BT_TESTS=1`, unless the owner asks) |
 | checks | `scripts/check-no-bmw-files.sh && scripts/check-public-tree.sh` |
-| everything but the watch side | `scripts/release.sh --no-build` (needs a clean tree) |
+| everything but the watch side and the OBD LE helper | `scripts/release.sh --no-build` (needs a clean tree) |
 | watch side | `(cd watch/server && npm run typecheck && npm test)`, `dotnet test watch/agent/EdiabasAgent.Tests`, `python3 -m unittest watch/deploy/test_serve.py` |
 
 Turn the hooks on once per clone: `git config core.hooksPath .githooks`.

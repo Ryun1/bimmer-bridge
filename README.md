@@ -139,6 +139,7 @@ checkout) or `bridge.json` (an installed bridge), and the engine's own `config.j
 | `server/` | the MCP server ([README](server/README.md)) | ships |
 | `ediabasd/` | the Zig engine ([README](ediabasd/README.md)) | ships |
 | `kline/` | the cable layer `libkline` and its frame gate ([README](kline/README.md)) | ships |
+| `obd-ble/` | the OBD reader's Bluetooth LE helper, macOS only (Swift; [README](obd-ble/README.md)) | ships on macOS (installed as `libexec/bimmer-bridge/obd-ble`) |
 | `gate/` | the telegram rule's generator, from which `kline/` builds its gate ([README](gate/README.md)) | built from, not installed |
 | `policy/` | the four rule files; `cases/`: the shared case files and golden files ([README](policy/README.md)) | the rule files ship; `cases/` is for tests |
 | `skills/` | the skills and their evals ([README](skills/README.md)) | ships, one `.skill` file per skill |

@@ -4,7 +4,7 @@ import type { SnapshotRead } from "./snapshotStore.js";
 
 /**
  * The charge counters of two stored `N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1` reads and the average
- * discharge with the engine off between them (docs/superpowers/specs/2026-12-21-car-log-drain-design.md
+ * discharge with the engine off between them (docs/history/specs/2026-12-21-car-log-drain-design.md
  * §6). The counters are the DME's (Ah, docs/sgbd/N62_TUE.md); the subtraction and the division are
  * the bridge's, so the average is printed as `calculated`. Pure: the views call it and print.
  */

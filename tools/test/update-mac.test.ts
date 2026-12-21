@@ -212,7 +212,7 @@ describe("scripts/update-mac.sh --engine-only", () => {
     const r = run(["--no-pull"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", OBD_BLE_EXIT: "1" });
     expect(r.status).not.toBe(0);
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
-    expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
+    expect(r.stdout).not.toContain("server/dist/index.js");
   }, RUN_SCRIPT_MS);
   it("on macOS without the Command Line Tools (swiftc's shim on PATH, xcrun finding no swiftc) says to install them, then gives xcrun's own words, and stops before anything is built", () => {
     const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", XCRUN_FAIL: "1" });

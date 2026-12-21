@@ -145,7 +145,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
     const missing = join(dir, "obd-ble");
     const e = await errOf(openBlePort(policy, opts("VEEPEAK", { helperPath: missing })));
     expect(e.code).toBe("obd_reader_unavailable");
-    expect(e.message).toBe(PREFIX("VEEPEAK") + `the helper ${missing} is not there. Build it (from a source checkout: dev/update-mac.sh).`);
+    expect(e.message).toBe(PREFIX("VEEPEAK") + `the helper ${missing} is not there. Build it (from a source checkout: scripts/update-mac.sh).`);
   });
 
   it("a helper that is not executable is 'not there' too", async () => {
@@ -299,7 +299,7 @@ describe("openBlePort over the fake obd-ble helper", () => {
   ])("%s: exit 64 says the helper does not accept the bridge's arguments, with its reason when it gave one", async (name, said) => {
     const e = await errOf(openBlePort(policy, opts(name)));
     expect(e.code).toBe("obd_reader_unavailable");
-    expect(e.message).toBe(PREFIX(name) + `the helper ${helper} does not accept the bridge's arguments. Rebuild it (from a source checkout: dev/update-mac.sh).${said}`);
+    expect(e.message).toBe(PREFIX(name) + `the helper ${helper} does not accept the bridge's arguments. Rebuild it (from a source checkout: scripts/update-mac.sh).${said}`);
   });
 
   it("a helper killed with SIGTERM while scanning: the open rejects once with [obd_reader_unavailable], well before the scan timeout", { timeout: 15_000 }, async () => {

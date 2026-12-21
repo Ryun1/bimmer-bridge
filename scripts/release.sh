@@ -115,9 +115,10 @@ DIRTY_STOP=0
 # The tree is dirty if a tracked file anywhere has uncommitted changes, or if an untracked file
 # that .gitignore does not cover sits under a path the release reads: the Zig builds read policy/
 # (its cases/ and cases/golden/ too), gate/ and reference/harness/coverage, the stage and the archive take server/,
-# policy/ and skills/, and the suites read reference/, scripts/ and tools/. Untracked scratch elsewhere (notes under docs/, say) does
+# policy/ and skills/ (and obd-ble/: the archive its sources, the stage on macOS its build), and the suites read
+# reference/, scripts/ and tools/. Untracked scratch elsewhere (notes under docs/, say) does
 # not count. Read-only git commands only, here and in the archive step.
-RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd server scripts tools skills reference)
+RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd server obd-ble scripts tools skills reference)
 CHANGED="$(git status --porcelain --untracked-files=no)" || die "not a git checkout"
 UNTRACKED="$(git status --porcelain --untracked-files=normal -- "${RELEASE_INPUTS[@]}" | sed -n 's/^?? //p')" \
   || die "git status failed"

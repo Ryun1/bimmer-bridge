@@ -16,7 +16,7 @@ import { FakeElm, type FakeReply } from "./fakeElm.js";
  * 60 s; coolant starts at 10 °C and rises 2 °C a minute; bank 1's trims sit 3 % above bank 2's.
  * Deterministic: no randomness, every time from the fake clock. summary.test.ts checks the
  * committed file against a fresh run; `OBD_REGEN_FIXTURE=1 npx vitest run test/obd/summary.test.ts`
- * (in mac-mcp/) rewrites it first.
+ * (in server/) rewrites it first.
  */
 
 export const COLDSTART_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "..", "data", "obd", "coldstart-10min.jsonl");

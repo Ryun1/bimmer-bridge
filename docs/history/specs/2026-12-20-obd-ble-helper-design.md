@@ -3,7 +3,7 @@
 Date: 2026-12-20. Status: design, waiting for the owner's approval. Follows
 [the OBD logging design](2026-12-15-obd-bluetooth-logging-design.md) (§5.1 and §9: "If SPP fails on
 macOS, the BLE helper becomes its own design and plan") and
-[the first run at the car](../../obd-at-car-checklist.md#the-first-run-2026-12-20).
+[the first run at the car](../../at-the-car/obd-checklist.md#the-first-run-2026-12-20).
 
 ## 1. Why
 

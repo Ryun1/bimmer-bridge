@@ -150,7 +150,7 @@ entry that does not fit this shape, or uses an id twice is unusable: it is never
 and removing are refused, and everything that reads the log reads it as empty (one warning in the
 server log).
 
-The views use the log (`mac-mcp/src/carLogViews.ts`): `ediabas_read_faults`, `ediabas_jobs`,
+The views use the log (`server/src/carLogViews.ts`): `ediabas_read_faults`, `ediabas_jobs`,
 `ediabas_job`, `ediabas_vehicle_status`, `ediabas_sweep`, `ediabas_census`, `ediabas_drain_read` and
 `ediabas_module_check` take the silent list from the settings' `expectedSilent`, then each module a
 fuse out now unpowers that the settings do not name: such a module is still read, and when it gives
@@ -423,7 +423,7 @@ the same text as the tools; on failure the bracketed error on stderr and exit 1;
   newest earlier row`. These lines appear only when there are new rows.
 - **Wake-up row times.** No allowed job reads the cluster's counter now (checked in `KGM_60`,
   `KOMB60`, `CAS`, `N62_TUE`), but block 3's newest row is the wake-up the read itself caused, so
-  a row's time is the read's time minus the counter difference (`mac-mcp/src/wakeDating.ts`). The
+  a row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The
   block 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as
   `    about 2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own
   time. When the newest row's counter advanced within 15 minutes of the clock since the earlier

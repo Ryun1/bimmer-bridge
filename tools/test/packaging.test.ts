@@ -575,7 +575,7 @@ describe("Formula/bimmer-bridge.rb", () => {
   it("builds the obd-ble helper on macOS only, after the Zig builds and before the stage", () => {
     const at = formula.search(/^ {4}system "obd-ble\/build\.sh" if OS\.mac\? && File\.exist\?\("obd-ble\/build\.sh"\)$/m);
     expect(at, 'system "obd-ble/build.sh" if OS.mac? && File.exist?("obd-ble/build.sh")').toBeGreaterThan(formula.indexOf('cd("ediabasd")'));
-    expect(at).toBeLessThan(formula.indexOf('"dev/stage-install.sh"'));
+    expect(at).toBeLessThan(formula.indexOf('system "bash", stage_script'));
     expect(formula.match(/system "obd-ble\/build\.sh"/g)).toHaveLength(1);
   });
   // The formula's url names the last release's archive until the next release, and an archive from

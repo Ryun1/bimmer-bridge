@@ -6,7 +6,7 @@ import { lineRefused, type Port } from "./port.js";
 
 /**
  * The reader's `Port` over the `obd-ble` helper (Bluetooth LE; contract in the design,
- * docs/superpowers/specs/2026-12-20-obd-ble-helper-design.md §5.1): the helper's stdin and stdout
+ * docs/history/specs/2026-12-20-obd-ble-helper-design.md §5.1): the helper's stdin and stdout
  * are the byte link, its stderr is one JSON event per line, its exit code says why it ended.
  * `write` runs `judgeLine` first, last thing before a byte leaves this process, as `SppPort` does.
  */
@@ -37,7 +37,7 @@ function unavailable(name: string, why: string): BridgeError {
 }
 
 function notThere(path: string): string {
-  return `the helper ${cleanText(path, 200)} is not there. Build it (from a source checkout: dev/update-mac.sh).`;
+  return `the helper ${cleanText(path, 200)} is not there. Build it (from a source checkout: scripts/update-mac.sh).`;
 }
 
 /** 20000 → "20", 1500 → "1.5". */
@@ -265,7 +265,7 @@ class BlePort implements Port {
         case 64:
           // A helper of another contract: it refused the arguments (its usage error, when it gave one as an event, is the reason).
           this.failOpen(
-            `the helper ${cleanText(this.opts.helperPath, 200)} does not accept the bridge's arguments. Rebuild it (from a source checkout: dev/update-mac.sh).${reason ? ` It said: ${reason}` : ""}`,
+            `the helper ${cleanText(this.opts.helperPath, 200)} does not accept the bridge's arguments. Rebuild it (from a source checkout: scripts/update-mac.sh).${reason ? ` It said: ${reason}` : ""}`,
           );
           break;
         default:
