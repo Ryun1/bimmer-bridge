@@ -20,7 +20,7 @@ below, its setup is [watch/agent/README.md](../watch/agent/README.md).
   hand, see below.
 - **The Xcode Command Line Tools** (`xcode-select --install`), on a Mac only, for the OBD
   reader's Bluetooth LE helper (`obd-ble/`, Swift with CoreBluetooth). `scripts/update-mac.sh`,
-  `scripts/make-tarball.sh` and `obd-ble/build.sh` find `swiftc` through `xcrun` (`/usr/bin/swiftc`
+  `scripts/make-tarball.sh`, `scripts/release.sh` (a run that builds) and `obd-ble/build.sh` find `swiftc` through `xcrun` (`/usr/bin/swiftc`
   is there without the tools) and stop, with xcrun's own error, when it is missing.
 - **Python 3** (the macOS one is enough), for `watch/deploy/serve.py` and its tests (the watch side).
 - The MCP server's dependencies, once: `(cd server && npm ci)`. `tools/` has none of its own; its
@@ -355,10 +355,12 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    then hold the changes, the archive, which is `HEAD`, does not; not a release). Not clean means a
    tracked file with uncommitted changes anywhere, or an untracked file that `.gitignore` does not
    cover under a release input: `VERSION`, `global.json`, `policy/`, `gate/`, `kline/`,
-   `ediabasd/`, `server/`, `scripts/`, `tools/`, `skills/` or `reference/`. The message names the untracked
+   `ediabasd/`, `server/`, `obd-ble/`, `scripts/`, `tools/`, `skills/` or `reference/`. The message names the untracked
    files;
 3. refuses any Zig but 0.16.0, naming the version it found: a newer Homebrew `zig` must not
-   silently build a different engine;
+   silently build a different engine. On a Mac, a run that builds also needs `swiftc`
+   (`xcrun --find swiftc`), for the OBD reader's helper in step 5: without it the run stops here,
+   before the suites, with xcrun's own error;
 4. runs every suite of [Test suites](#test-suites) but the watch side's (which CI's "VM watch"
    job runs): kline, gate and ediabasd (`-Drequire_test_ecu=true`), the reference's five .NET
    suites (`--no-reference` leaves them out), the MCP server's and the desk tools' typecheck and
@@ -374,7 +376,10 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    golden writers run in write mode, which `scripts/release.sh` does not do: CI's "Parity harness" job
    runs it;
 5. builds `kline/` and `ediabasd/` with `zig build -Doptimize=ReleaseSafe` (each runs its tests
-   first and installs nothing if one fails), the MCP server from nothing (`server/dist` is
+   first and installs nothing if one fails), on a Mac the OBD reader's Bluetooth LE helper
+   (`obd-ble/test.sh`, which builds `obd-ble/out/obd-ble` and checks it with no reader present;
+   `OBD_BLE_BT_TESTS` is emptied for it, so its Bluetooth checks never run in a release; the stage
+   requires the helper on a Mac, and on Linux there is none), the MCP server from nothing (`server/dist` is
    deleted first: `tsc` never clears it, so a removed source's output would be staged) and one
    `.skill` file per skill in `skills/dist/` (`skills/install.sh --no-link`,
    which does not touch `~/.claude/skills`);

@@ -50,6 +50,13 @@ deploy server is `python3 watch/deploy/serve.py` (was `python3 dev/serve.py`). T
 scripts it serves to the VM changed, so a line printed by a deploy server started before the
 change refuses them: stop it and start it again.
 
+**`scripts/release.sh` builds the OBD reader's helper on a Mac.** The stage requires
+`obd-ble/out/obd-ble` there, and the release script did not build it: a run on a fresh clone
+stopped at "Staging", and a run on a used checkout staged whatever helper was built last. It now
+runs `obd-ble/test.sh` (build and checks, never the Bluetooth checks) after the engines, and a run
+that builds stops before the suites when `swiftc` is missing. Nothing changes on Linux or with
+`--no-build`.
+
 ## What changed in 0.16.0
 
 The first release with one backend (reading through EDIABAS in the Windows VM is gone), and the
