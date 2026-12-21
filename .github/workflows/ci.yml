@@ -9,8 +9,8 @@
 # with no setup-node (the Zig ones, the .NET ones) use the node of the runner image, which any
 # version since 18 serves (it reads a file and matches lines); with no node at all it fails.
 #
-# The suites run as parallel jobs, so a run takes as long as its slowest job (the reference and
-# parity harness), not the sum of them.
+# The suites run as parallel jobs, so a run takes as long as its slowest job (the Homebrew
+# formula, about 7 minutes), not the sum of them.
 #
 # The plan job (scripts/ci-plan.mjs) says which jobs a change needs. A pull request takes five
 # macOS runners: the native job's three legs (Zig with the obd-ble helper, the Zig engine in
