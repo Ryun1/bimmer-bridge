@@ -185,6 +185,18 @@ The first session at the car was 2026-11-23 (version 0.6.2, through the VM). Tri
 - [ ] Unplug the cable from the car's OBD port (general knowledge: a connected interface can
       keep the car's buses from going to sleep). Then take the charger off.
 
+## Check: purge only when pending
+
+Once, on the build of the draft change that skips the purge's `tcflush` when the tty has nothing
+pending, before it is merged. Same car and cable as a session on main, so the two can be compared.
+
+- [ ] Ignition on, then `ediabas_vehicle_status`.
+- [ ] One `ediabas_read_faults` of three modules, one of them known not to answer (the skill's
+      `ecu-map.md`).
+- [ ] One `ediabas_sweep`, called again until it says it is done.
+- [ ] Pass: no `IFH-0003` and no checksum error that the same reads did not give on main. Any
+      new one: ignition off, keep the recording, and the change is not merged.
+
 ## Afterwards
 
 - [ ] `bridge_health` at the desk: no `WARNING: LATCHED` line. If there is one, decide on what it

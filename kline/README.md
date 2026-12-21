@@ -158,6 +158,11 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   made while it is set writes nothing (the gate still judges it first, so a refused frame
   latches), and a blocked receive or a paced send waiting out a long inter-byte time returns
   within about 10 ms; `kline_cancel(k, 0)` clears it.
+- **Purge.** `kline_purge` drops what was received and not read, and what was written and not
+  yet sent. It asks the tty first (`FIONREAD`, `TIOCOUTQ`: local queries) and calls `tcflush`,
+  on the FTDI driver a USB request of about 4 ms, only when either is not 0 or either query
+  fails; with both queues empty it returns at once. Bytes the driver or the chip still holds
+  are not in either count. A purge is recorded and replayed the same either way.
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
   16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when
