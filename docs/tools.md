@@ -243,7 +243,9 @@ the same text as the tools; on failure the bracketed error on stderr and exit 1;
   `telegram_not_allowed`, `telegram_check_unavailable`, `ediabas_unavailable`, `cable_in_use`,
   `ediabas_request_lost`, `job_timeout` and `frame_refused` (the bridge has latched), including on the first voltage read (any other failure of
   that read refuses the call and sends nothing more). After a stop nothing more is sent. A call while another `ediabas_sweep` call is still running (Claude Desktop gave up waiting and called again) is refused (`ediabas_busy`, nothing sent; the same while an `ediabas_census` call runs). `IFH-0009` marks the module
-  `silent` and goes on; any other module error marks it `error` and goes on. With `details`
+  `silent` and goes on, and the module gets one second try after the rest of the list (unless it was also
+  silent in the run this one replaced); `SYS-0008` or `job_not_found` (the SGBD has no such job) marks it
+  `no_job` and goes on; any other module error marks it `error` and goes on. With `details`
   and `includeInfoMemory` it also sends `IS_LESEN` right after `FS_LESEN` and then the detail jobs
   (`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for info codes); one cap of 20 details
   (fault details first) is shared by a module's fault and info details, and the rest are listed as
@@ -257,7 +259,9 @@ the same text as the tools; on failure the bracketed error on stderr and exit 1;
   codes (`restart: true`), state in `<data dir>/census.json` resumed as `sweep.json` is. To the
   modules it sends `IDENT` only (policy checked); an
   `expectedSilent` module is skipped, a would-latch `IDENT` marks that module `[job_would_latch]`
-  (not sent) and goes on, `IFH-0009` is `no answer`. A sweep and a census never run at once: a call
+  (not sent) and goes on, `IFH-0009` is `no answer` and gets one second try after the rest of the list
+  (unless it was also silent in the run this one replaced), `SYS-0008` or `job_not_found` is
+  `no IDENT job in the SGBD` (`no_job`). A sweep and a census never run at once: a call
   while either is running is refused (`ediabas_busy`, nothing sent). The finished census is
   saved to `<data dir>/census/<finished-at>.json` and compared with the newest one before it.
 - **`ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`** send nothing to the car. The module

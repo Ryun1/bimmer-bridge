@@ -330,6 +330,15 @@ describe("sweepCall", () => {
     expect(res.lines).toContain("Second try owed: M2.");
   });
 
+  it("names no second try as owed after a final stop (only restart: true goes on)", async () => {
+    const r = rig({ "M1:FS_LESEN": noAnswer(), "M2:FS_LESEN": err("job_timeout", "timed out") });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+    expect(res.stop?.final).toBe(true);
+    expect(res.state.done.M1).toMatchObject({ outcome: "silent" });
+    expect(res.lines.some((l) => l.startsWith("Second try owed:"))).toBe(false);
+  });
+
   it("a second try whose SGBD has no FS_LESEN is marked no_job with tries 2", async () => {
     const r = rig({ "M2:FS_LESEN": (n) => (n === 1 ? noAnswer() : noJob()) });
     const res = await sweepCall(r.deps, fresh(), opts());
