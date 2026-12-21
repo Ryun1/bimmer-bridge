@@ -82,18 +82,31 @@ func nameMatches(advertised: String?, wanted: String) -> Bool {
 /// A cheap second guard on what reaches the reader (the bridge's gate is the policy). Input is cut
 /// into lines at CR; a line passes, CR included, only when it is at most 16 bytes with its CR and
 /// every other byte is printable ASCII (0x20...0x7E). Any other line is dropped whole and its
-/// length reported. Bytes still waiting for a CR at the end of a feed are dropped once they
-/// exceed 16.
+/// length reported. A line that passes 16 bytes before its CR is reported once, as 17 (the count
+/// when the limit was passed), and everything up to and including its CR is discarded, whichever
+/// feeds it arrives in; the guard resumes with the byte after that CR.
 struct LineGuard {
     static let maxLine = 16
     private var pending: [UInt8] = []
+    private var discarding = false  // inside an over-long line, already reported
 
     mutating func feed(_ bytes: [UInt8]) -> (send: [[UInt8]], dropped: [Int]) {
         var send: [[UInt8]] = []
         var dropped: [Int] = []
         for b in bytes {
+            if discarding {
+                if b == 0x0D { discarding = false }
+                continue
+            }
             pending.append(b)
-            guard b == 0x0D else { continue }
+            if b != 0x0D {
+                if pending.count > LineGuard.maxLine {
+                    dropped.append(pending.count)
+                    pending = []
+                    discarding = true
+                }
+                continue
+            }
             let line = pending
             pending = []
             let body = line.dropLast()
@@ -102,10 +115,6 @@ struct LineGuard {
             } else {
                 dropped.append(line.count)
             }
-        }
-        if pending.count > LineGuard.maxLine {
-            dropped.append(pending.count)
-            pending = []
         }
         return (send, dropped)
     }
@@ -238,9 +247,20 @@ func runSelfTest() -> Bool {
     do {
         var g = LineGuard()
         let long = g.feed(bytes(String(repeating: "A", count: 40)))
+        check("guard: 40 bytes with no CR are reported once (as 17), nothing sent",
+              long.send.isEmpty && long.dropped == [17])
+        let tail = g.feed(bytes("04\r"))
+        check("guard: the over-long line's tail is discarded with no second report",
+              tail.send.isEmpty && tail.dropped.isEmpty)
         let next = g.feed(bytes("ATI\r"))
-        check("guard: 40 bytes with no CR are dropped once", long.send.isEmpty && long.dropped == [40])
-        check("guard: the next line still passes", next.send == [bytes("ATI\r")] && next.dropped.isEmpty)
+        check("guard: the line after the over-long line's CR passes",
+              next.send == [bytes("ATI\r")] && next.dropped.isEmpty)
+    }
+    do {
+        var g = LineGuard()
+        let r = g.feed(bytes(String(repeating: "x", count: 20) + "04\rATI\r"))
+        check("guard: 20 junk bytes, 04, ATI in one feed sends only ATI, one report",
+              r.send == [bytes("ATI\r")] && r.dropped == [17])
     }
 
     check("chunks: size 4",

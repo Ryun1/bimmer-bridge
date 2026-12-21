@@ -79,5 +79,21 @@ bridge's logger decides whether to start a new one.
 
 As a cheap second guard (not a second policy) it passes on only lines cut at CR that are at most
 16 bytes with their CR, every other byte printable ASCII (0x20 to 0x7E). Any other line is
-dropped whole and reported as a `dropped` event; bytes still waiting for a CR at the end of a
-read are dropped once they exceed 16.
+dropped whole and reported as a `dropped` event. A line that passes 16 bytes before its CR is
+reported once, with `"bytes":17` (the count when the limit was passed, not the line's full
+length), and everything up to and including its CR is discarded, however many reads it spans; the
+guard resumes with the byte after that CR. So the tail of an over-long line is never sent as a
+line of its own.
+
+## Contract notes
+
+Where the contract above leaves a choice, the helper does this:
+
+- A usage error's one stderr line is itself the `end` event:
+  `{"event":"end","reason":"<what was wrong>; usage: ..."}`, exit 64.
+- The timeout runs from launch. Reader found but not `ready` in time: exit 5. Bluetooth never
+  came on in time: exit 3 while macOS permission is still not answered, otherwise exit 4.
+- Lines that arrive on stdin before `ready` pass the guard at once (any `dropped` event comes
+  then) and are queued, then written once `ready`. Lines still queued when it stops are not sent.
+- `SIGINT` is handled like `SIGTERM`: `end`, disconnect, exit 0.
+- Bluetooth turned off after `ready` exits 6 (the link dropped); before `ready`, exit 4.
