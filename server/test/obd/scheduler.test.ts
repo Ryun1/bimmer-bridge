@@ -37,8 +37,8 @@ describe("WeightedScheduler", () => {
 describe("PRESETS", () => {
   it("has the spike's weights and only known PID keys", () => {
     expect(presetWeights("drive")).toEqual({ rpm: 4, speed: 4, load: 3, throttle: 3, maf: 2, timing: 2, coolant: 1, iat: 1 });
-    expect(presetWeights("warmup")).toEqual({ rpm: 2, coolant: 1, iat: 1, stft_b1: 2, stft_b2: 2, ltft_b1: 1, ltft_b2: 1 });
-    expect(presetWeights("trims")).toEqual({ stft_b1: 3, stft_b2: 3, o2_b1s1: 3, o2_b2s1: 3, maf: 2, load: 2, ltft_b1: 1, ltft_b2: 1 });
+    expect(presetWeights("warmup")).toEqual({ rpm: 2, coolant: 1, iat: 1, stft_b1: 2, stft_b2: 2, ltft_b1: 1, ltft_b2: 1, load: 2, fuel_status: 1 });
+    expect(presetWeights("trims")).toEqual({ stft_b1: 3, stft_b2: 3, o2_b1s1: 3, o2_b2s1: 3, maf: 2, load: 2, rpm: 2, ltft_b1: 1, ltft_b2: 1, coolant: 1, fuel_status: 1 });
     for (const preset of Object.values(PRESETS)) for (const { key } of preset) expect(pidByKey(key)?.key).toBe(key);
   });
 });

@@ -1,5 +1,11 @@
 # watch/agent: the watch agent in the VM
 
+**Status: not yet seen in a VM.** The agent of this version (its own version 0.16.0, not a
+release of the bridge) and the `install.ps1` and `update.ps1` beside it have not yet been
+installed or run in a VM. What this page says they print (Install, `--selftest`, Update) is what
+the code and the scripts are written to print, read from them and their tests, not output anyone
+has seen; report anything that differs.
+
 `EdiabasAgent.exe`, the HTTP agent that runs in the Windows VM so that Claude can watch BMW
 Standard Tools while the owner drives them by hand: it lists the desktop's windows, captures a
 screenshot and reads the trace and log files of EDIABAS and NCS Expert. It has no EDIABAS path:
@@ -34,7 +40,7 @@ engine's and lives in `reference/engine/Core` under the same name ([reference/en
 nothing references both.
 
 ```sh
-(cd watch/agent && dotnet test EdiabasAgent.Tests)   # tests, on the Mac
+$D test watch/agent/EdiabasAgent.Tests   # tests, on the Mac, from the repo root; $D is the .NET 10 dotnet (docs/development.md, Prerequisites)
 watch/agent/build.sh                                  # the release zip
 ```
 
@@ -80,59 +86,7 @@ The keys of the EDIABAS path the agent had until 0.15.0 (`ecuPath`, `reviewedJob
 whatever its value, and the agent starts:
 `config: ecuPath is no longer used: this agent has no EDIABAS path. Remove the key.`
 
-## After the bridge went native
-
-**Not yet seen in a VM.** The agent of this version (its own version 0.16.0, not a release of
-the bridge) and the `install.ps1` and `update.ps1` beside it have not yet been installed or run
-in a VM. What follows is what the code and the scripts are written to print, read from them and
-their tests, not output anyone has seen; report anything that differs.
-
-For the owner of a VM that ran an agent of 0.15.0 or before.
-
-**What an Update changes.** The Update line from `python3 watch/deploy/serve.py` replaces the agent's
-exe and restarts it. `config.json` is kept as it is, so the EDIABAS keys above stay in it and
-each becomes one warning in `agent.log` and in the self-test's config line; delete them when
-convenient, nothing depends on them.
-
-**What `--selftest` is written to print.** One line per check, PASS, SKIP or FAIL; SKIP is not a
-failure, and the exit code is 0 unless a line is FAIL.
-
-- `config`: PASS `<path> loads and validates`, with the count of warnings (one per EDIABAS
-  key still in the file); FAIL with the errors if the file does not load.
-- `token file`, `bind address`, `firewall rule`: PASS on a working install; FAIL with what is
-  wrong; SKIP `no valid config` when `config` failed.
-- `listener`: PASS `exactly one listener, on <address>:<port>` while the agent runs; SKIP
-  `agent is not running` while it is stopped (FAIL if something else holds the port, or it
-  listens on another address); SKIP `no valid config` when `config` failed.
-- `log paths: …`: PASS for each path rule tried on the real file system; the symlink, device
-  link, 8.3 name and hard-link checks are SKIP where Windows will not make what they need.
-- `capture`: PASS `desktop <w>x<h> …` in the owner's session; SKIP when run in session 0 (for
-  example over SSH) or while the screen is locked or a sign-in or UAC prompt is showing; FAIL
-  if the capture itself fails.
-
-There is no EDIABAS, job policy or telegram line any more; a self-test that prints one is an
-older exe.
-
-**What the removed path leaves behind.** Nothing loads these any more:
-
-- `C:\EDIABAS\BIN\XGate32.dll` and `XGate.ini`, the telegram gate the agent opened with
-  `GATE:OBD`;
-- `C:\EDIABAS\TRACE\XGate.log`, the gate's log;
-- the `IfhTrace` setting in `C:\EDIABAS\BIN\EDIABAS.INI`, set to 3 for the telegram check.
-
-INPA, Tool32 and NCS Expert always used `STD:OBD` and never loaded the gate, so none of this
-affects hand work in the VM. To remove the gate, follow
-[the old gate page, "Install"](../../docs/history/gate-xgate32-readme.md#install-in-the-vm-the-owners-call)
-(Uninstall). Removing the
-gate's files is the owner's choice. The trace setting is worth keeping: those traces are what
-`vm_logs_read` shows.
-
 ## Install in the VM
-
-**Not yet seen in a VM.** The agent of this version (its own version 0.16.0, not a release of
-the bridge) and the `install.ps1` and `update.ps1` beside it have not yet been installed or run
-in a VM. What follows is what the code and the scripts are written to print, read from them and
-their tests, not output anyone has seen; report anything that differs.
 
 The agent is only needed for watching mode, with `bimmer-vm-watch` registered on the Mac
 ([watch/server/README.md](../server/README.md)). It needs a checkout of this repository on the Mac
@@ -182,12 +136,28 @@ Optional check in the VM (elevated Windows PowerShell), with the agent running:
 Get-Content 'C:\ProgramData\EdiabasBridge\logs\selftest.txt'
 ```
 
-What each line is written to say is under [After the bridge went native](#after-the-bridge-went-native).
 It sends no network traffic and does not use the cable.
 
-## Updating
+What `--selftest` is written to print: one line per check, PASS, SKIP or FAIL; SKIP is not a
+failure, and the exit code is 0 unless a line is FAIL.
 
-**Not yet seen in a VM** (as under Install). What the Update line is written to print, below, has not been seen.
+- `config`: PASS `<path> loads and validates`, with the count of warnings (one per EDIABAS
+  key still in the file); FAIL with the errors if the file does not load.
+- `token file`, `bind address`, `firewall rule`: PASS on a working install; FAIL with what is
+  wrong; SKIP `no valid config` when `config` failed.
+- `listener`: PASS `exactly one listener, on <address>:<port>` while the agent runs; SKIP
+  `agent is not running` while it is stopped (FAIL if something else holds the port, or it
+  listens on another address); SKIP `no valid config` when `config` failed.
+- `log paths: …`: PASS for each path rule tried on the real file system; the symlink, device
+  link, 8.3 name and hard-link checks are SKIP where Windows will not make what they need.
+- `capture`: PASS `desktop <w>x<h> …` in the owner's session; SKIP when run in session 0 (for
+  example over SSH) or while the screen is locked or a sign-in or UAC prompt is showing; FAIL
+  if the capture itself fails.
+
+There is no EDIABAS, job policy or telegram line any more; a self-test that prints one is an
+older exe.
+
+## Updating
 
 1. On the Mac: `watch/agent/build.sh`. It prints the new SHA-256.
 2. Start the VM and log in if it is not running, then on the Mac: `python3 watch/deploy/serve.py` (no
@@ -203,6 +173,26 @@ It sends no network traffic and does not use the cable.
    or the scheduled task is missing, use the Install line instead.
 4. Stop `serve.py` with Ctrl-C.
 5. Check with `vm_health`: the agent's version should be the new one.
+
+## Coming from an agent of 0.15.0 or before
+
+**What an Update changes.** The Update line from `python3 watch/deploy/serve.py` replaces the agent's
+exe and restarts it. `config.json` is kept as it is, so the EDIABAS keys listed under Config stay in it and
+each becomes one warning in `agent.log` and in the self-test's config line; delete them when
+convenient, nothing depends on them.
+
+**What the removed path leaves behind.** Nothing loads these any more:
+
+- `C:\EDIABAS\BIN\XGate32.dll` and `XGate.ini`, the telegram gate the agent opened with
+  `GATE:OBD`;
+- `C:\EDIABAS\TRACE\XGate.log`, the gate's log;
+- the `IfhTrace` setting in `C:\EDIABAS\BIN\EDIABAS.INI`, set to 3 for the telegram check.
+
+INPA, Tool32 and NCS Expert always used `STD:OBD` and never loaded the gate, so none of this
+affects hand work in the VM. To remove the gate, follow
+[the old gate page, "Install"](../../docs/history/gate-xgate32-readme.md#install-in-the-vm-the-owners-call)
+(Uninstall). Removing the gate's files is the owner's choice. The trace setting is worth keeping: those traces are what
+`vm_logs_read` shows.
 
 ## Uninstalling
 

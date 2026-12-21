@@ -653,11 +653,14 @@ describe(".github/workflows/release.yml", () => {
     expect(yml).toContain("ubuntu-24.04-arm");
     expect(yml).toContain('scripts/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"');
   });
-  it("has its aarch64 tarball's build run on every change too: CI's Release build has a leg on the same runner", () => {
+  // CI's Release build takes its legs from the plan job (scripts/ci-plan.mjs); that the two Linux
+  // legs, ubuntu-24.04-arm among them, are there on every event is tools/test/ci-plan.test.ts's.
+  it("has its aarch64 tarball's build run on every change too: CI's Release build takes its legs from the plan job", () => {
     const ci = read(".github/workflows/ci.yml");
     const releaseJob = ci.slice(ci.indexOf("\n  release:\n"), ci.indexOf("\n  formula:\n"));
-    expect(releaseJob).toMatch(/- os: Linux aarch64\n\s+runner: ubuntu-24\.04-arm\n/);
-    expect(releaseJob).toMatch(/- os: Linux\n\s+runner: ubuntu-latest\n/);
+    expect(releaseJob).toMatch(/\n {4}needs: plan\n/);
+    expect(releaseJob).toMatch(/\n {8}include: \$\{\{ fromJSON\(needs\.plan\.outputs\.release_legs\) \}\}\n/);
+    expect(releaseJob).not.toContain("runner: ubuntu-24.04-arm");
     expect(releaseJob).toContain("scripts/make-tarball.sh --source");
   });
   it("makes every file it uploads with a script a pull request runs", () => {
@@ -689,12 +692,69 @@ describe(".github/workflows/release.yml", () => {
 
 describe(".github/workflows/ci.yml: the obd-ble helper", () => {
   const ci = read(".github/workflows/ci.yml");
-  it("is built and checked by obd-ble/test.sh in the macOS native matrix, with no Bluetooth checks", () => {
-    const native = ci.slice(ci.indexOf("\n  native:\n"), ci.indexOf("\n  watch:\n"));
+  const native = ci.slice(ci.indexOf("\n  native:\n"), ci.indexOf("\n  watch:\n"));
+  const steps = native.slice(native.indexOf("\n    steps:\n")).split(/\n(?= {6}- )/).slice(1);
+  it("is built and checked by obd-ble/test.sh in one step of the macOS native job's Zig leg, after Test, with no Bluetooth checks", () => {
     expect(native).toContain("runs-on: macos-latest");
-    expect(native).toMatch(/\n {10}- name: obd-ble helper\n {12}key: obd-ble\n(?: {12}#.*\n)* {12}run: obd-ble\/test\.sh\n/);
+    const at = steps.findIndex((s) => s.startsWith("      - name: obd-ble helper\n"));
+    expect(at).toBeGreaterThan(steps.findIndex((s) => s.startsWith("      - name: Test\n")));
+    expect(steps.findIndex((s) => s.startsWith("      - name: Test\n"))).toBeGreaterThan(0);
+    const step = steps[at] ?? "";
+    const cond = /\n {8}if: (.*)\n/.exec(step)?.[1] ?? "";
+    expect(cond).toContain("!cancelled()");
+    expect(cond).toContain("matrix.key == 'zig'");
+    expect(step).toMatch(/\n {8}run: obd-ble\/test\.sh(\n|$)/);
     expect(ci.match(/obd-ble\/test\.sh/g)).toHaveLength(1);
     expect(ci).not.toContain("OBD_BLE_BT_TESTS");
+  });
+  it("is no leg of its own: the matrix has no key obd-ble, and the Zig leg's name says it holds the helper", () => {
+    expect(native).not.toContain("key: obd-ble");
+    expect(native).toMatch(/\n {10}- name: Zig \(kline, gate, ediabasd\), obd-ble helper\n {12}key: zig\n/);
+  });
+});
+
+describe(".github/workflows/ci.yml: the plan job", () => {
+  const ci = read(".github/workflows/ci.yml");
+  /** A job's text, from its line to the next job's. */
+  const job = (name: string) => {
+    const start = ci.indexOf(`\n  ${name}:\n`);
+    const next = ci.slice(start + 1).search(/\n {2}[\w-]+:\n/);
+    return start < 0 ? "" : ci.slice(start, next < 0 ? undefined : start + 1 + next);
+  };
+  const plan = job("plan");
+  it("runs on ubuntu-latest and checks out the merge commit and its first parent", () => {
+    expect(plan).toMatch(/\n {4}runs-on: ubuntu-latest\n/);
+    expect(plan).toMatch(/- uses: actions\/checkout@v5\n {8}with:\n(?: {10}#.*\n)* {10}fetch-depth: 2\n/);
+  });
+  it("lists the changed paths of a pull request only, and puts the script's two lines in its outputs", () => {
+    const listing = plan.indexOf("git diff --name-only --no-renames -z HEAD^1 HEAD");
+    const ifPr = plan.indexOf('if [ "$GITHUB_EVENT_NAME" = pull_request ]; then\n');
+    expect(ifPr).toBeGreaterThan(0);
+    expect(listing).toBeGreaterThan(ifPr);
+    expect(listing).toBeLessThan(plan.indexOf("\n          else\n", ifPr));
+    expect(plan).toMatch(/node scripts\/ci-plan\.mjs "\$GITHUB_EVENT_NAME" [^\n]*\| tee -a "\$GITHUB_OUTPUT"\n/);
+    expect(plan).toMatch(/\n {4}outputs:\n {6}macos: \$\{\{ steps\.plan\.outputs\.macos \}\}\n {6}release_legs: \$\{\{ steps\.plan\.outputs\.release_legs \}\}\n/);
+    expect(plan).toMatch(/\n {8}id: plan\n/);
+  });
+  it("gates the macOS jobs: native, watch and formula need it and run when it says macos", () => {
+    for (const name of ["native", "watch", "formula"]) {
+      const text = job(name);
+      expect(text, name).toMatch(/\n {4}needs: plan\n/);
+      expect(text, name).toMatch(/\n {4}if: \$\{\{ needs\.plan\.outputs\.macos == 'true' \}\}\n/);
+    }
+  });
+  it("does not hold up the Linux suites: mcp and zig-linux neither need it nor wait on it", () => {
+    for (const name of ["mcp", "zig-linux"]) {
+      const text = job(name);
+      expect(text, name).not.toBe("");
+      expect(text, name).not.toMatch(/\n {4}needs:/);
+      expect(text, name).not.toMatch(/\n {4}if:/);
+    }
+  });
+  it("leaves three macOS jobs besides release, the five macOS runners a pull request takes with the native legs", () => {
+    expect(ci.match(/runs-on: macos-latest/g)).toHaveLength(3);
+    for (const name of ["native", "watch", "formula"]) expect(job(name), name).toContain("runs-on: macos-latest");
+    expect(job("native").match(/\n {10}- name: /g)).toHaveLength(3);
   });
 });
 
@@ -737,6 +797,68 @@ describe(".github/workflows/ci.yml: the reference and the parity harness", () =>
     expect(golden).toBeGreaterThan(at);
     expect(rest).toBeGreaterThan(golden);
   });
+});
+
+describe(".github/workflows/ci.yml: the Zig cache", () => {
+  const ci = read(".github/workflows/ci.yml");
+  /** A job's text, from its line to the next job's. */
+  const job = (name: string) => {
+    const start = ci.indexOf(`\n  ${name}:\n`);
+    const next = ci.slice(start + 1).search(/\n {2}[\w-]+:\n/);
+    return start < 0 ? "" : ci.slice(start, next < 0 ? undefined : start + 1 + next);
+  };
+  /** A job's steps, each from its `- ` line to the next step's. */
+  const steps = (text: string) => {
+    const at = text.indexOf("\n    steps:\n");
+    return at < 0 ? [] : text.slice(at + "\n    steps:\n".length).split(/\n(?= {6}- )/);
+  };
+  const jobs: [string, string, string][] = [
+    // job, its key in the cache keys, the condition its Zig steps carry ("" for none)
+    ["mcp", "mcp", ""],
+    ["native", "${{ matrix.key }}", ""],
+  ];
+  it("is not restored or saved by setup-zig in any job", () => {
+    const setups = ci.split(/\n(?= {6}- )/).filter((s) => s.includes("mlugg/setup-zig@"));
+    expect(setups).toHaveLength(2);
+    for (const s of setups) {
+      expect(s).toMatch(/\n {8}with:\n(?: {10}.*\n?)*? {10}use-cache: false(\n|$)/);
+      expect(s).not.toContain("cache-key:");
+    }
+    expect(ci.match(/uses: actions\/cache\/restore@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(2);
+    expect(ci.match(/uses: actions\/cache\/save@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(2);
+  });
+  for (const [name, key, cond] of jobs) {
+    const all = steps(job(name));
+    const prefix = `zig-cache-\${{ runner.os }}-\${{ runner.arch }}-${key}-`;
+    const runKey = `${prefix}\${{ github.run_id }}-\${{ github.run_attempt }}`;
+    it(`${name}: restores the newest cache for its key directly after setup-zig`, () => {
+      const setup = all.findIndex((s) => s.includes("mlugg/setup-zig@"));
+      expect(setup).toBeGreaterThan(0);
+      const restore = all[setup + 1] ?? "";
+      expect(restore).toContain("uses: actions/cache/restore@v4\n");
+      expect(restore).toContain("path: .zig-cache\n");
+      expect(restore).toContain(`key: ${runKey}\n`);
+      expect(restore).toMatch(new RegExp(`restore-keys: ${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\n|$)`));
+      if (cond) expect(restore).toContain(cond);
+      else expect(restore).not.toMatch(/\n {8}if:/);
+    });
+    it(`${name}: saves on main only, under its key, after clearing a cache over 2048 MiB`, () => {
+      const save = all.findIndex((s) => s.includes("uses: actions/cache/save@v4"));
+      expect(save).toBe(all.length - 1);
+      const clear = all[save - 1] ?? "";
+      for (const s of [all[save] ?? "", clear]) {
+        expect(s).toMatch(/\n {8}if: \$\{\{.*!cancelled\(\).*\}\}\n/);
+        expect(s).toContain("github.ref == 'refs/heads/main'");
+        if (cond) expect(s).toContain(cond);
+      }
+      expect(all[save]).toContain("path: .zig-cache\n");
+      expect(all[save]).toMatch(new RegExp(`key: ${runKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\n|$)`));
+      const mkdir = clear.indexOf("mkdir -p .zig-cache");
+      expect(mkdir).toBeGreaterThan(0);
+      expect(clear.indexOf("du -sm .zig-cache")).toBeGreaterThan(mkdir);
+      expect(clear).toContain("2048");
+    });
+  }
 });
 
 describe("NOTICE.md", () => {
@@ -824,7 +946,8 @@ describe("the actions every workflow uses", () => {
     }
   });
   it("pins the first-party actions/* by major version, as before", () => {
-    for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+@v\d+$/);
+    // A sub-action (actions/cache/restore) is pinned as its action is.
+    for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+(?:\/[\w.-]+)?@v\d+$/);
   });
   it("release.yml uses no action outside actions/* at all", () => {
     const all = uses(".github/workflows/release.yml");

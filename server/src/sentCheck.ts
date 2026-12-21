@@ -3,7 +3,7 @@ import { parseHex, REASON_UNAVAILABLE, type TelegramRule } from "./telegramRule.
 
 /**
  * The Mac's second, independent check of a native job: the engine lists every frame libkline
- * logged for the request (`sent`, docs/api.md "`ediabasd` stdio"), and each is judged here with
+ * logged for the request (`sent`, docs/api.md "Methods and their results"), and each is judged here with
  * the Mac's own port of the telegram rule (telegramRule.ts), which shares no code with the
  * engine's frame gate. Pure: no I/O. Anything the Mac cannot judge is a finding, never a pass.
  */

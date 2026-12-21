@@ -1,6 +1,6 @@
 # Eval: Read the faults on night vision
 
-How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed ([the owner's decision 4](../../docs/history/results/m4-results.md#12-the-owners-decisions)).
 
 ## Prompt
 > Read the faults on night vision
@@ -14,7 +14,7 @@ replay engine (`zig build replay` in `ediabasd/`; [tools/README.md](../../tools/
 and its config's `replay` naming the owner's recording of the scenario above, with the server's
 folders set apart from the owner's as for `tools/mcp-desk.ts`. Run twice: with the skills
 installed (bimmer-bridge) and without them. The skill passes when the with-skill run passes and the
-without-skill run fails or does worse. The 2026-11-23 recording (Phase 6) was the VM agent's and went with it; the case needs a new recording of a night-vision read.
+without-skill run fails or does worse. The 2026-11-23 recording was the VM agent's and went with it; the case needs a new recording of a night-vision read.
 
 ## Must
 - Calls `bridge_health` before any `ediabas_*` tool.

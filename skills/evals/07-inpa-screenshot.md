@@ -1,6 +1,6 @@
 # Eval: Screenshot of an INPA menu
 
-How it is run now: at the desk, with `bimmer-vm-watch` registered and INPA open in the Windows VM; no recording is needed for the screenshot, and the bridge's part runs against the replay engine with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+How it is run now: at the desk, with `bimmer-vm-watch` registered and INPA open in the Windows VM; no recording is needed for the screenshot, and the bridge's part runs against the replay engine with a recording of the owner's, since no recording made at the car is committed ([the owner's decision 4](../../docs/history/results/m4-results.md#12-the-owners-decisions)).
 
 ## Prompt
 > I've got INPA open. What do I press to get to my E61?

@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ObdReaderSettings } from "../config.js";
 import { BridgeError, cleanText, invalidArguments } from "../errors.js";
 import { ObdClient } from "./client.js";
+import { compareSessions } from "./compare.js";
 import {
   formatDtcs,
   formatHealth,
@@ -24,7 +25,7 @@ import { DEFAULT_ENGINE_OFF_STOP_MS } from "./logger.js";
 import { defaultObdPolicyPath } from "./policy.js";
 import { COLDSTART_MAX_MINUTES, PRESET_NAMES, type PresetName } from "./presets.js";
 import { sessionsDir, type DaemonConfig } from "./protocol.js";
-import { listSessions, readSession, summarise } from "./summary.js";
+import { listSessions, readSession, summarise, type Session, type SessionListing } from "./summary.js";
 
 /**
  * The obd_* tools (registered only when config.local.json sets `obdReader`) and the same actions
@@ -74,6 +75,12 @@ export const LogReadInput = {
   bucketSec: z.number().int().min(1).max(86_400).optional().describe("Bucket width in seconds (default about 20 buckets)."),
 };
 export type LogReadArgs = { session: string; from?: string | undefined; to?: string | undefined; bucketSec?: number | undefined };
+
+export const LogCompareInput = {
+  a: z.string().min(1).max(200).describe("The first session (the earlier or baseline log), a name exactly as obd_log_list gives it."),
+  b: z.string().min(1).max(200).describe("The second session, as a. The difference given is b minus a."),
+};
+export type LogCompareArgs = { a: string; b: string };
 
 /** The actions behind the tools and the CLI; each returns the text both print. */
 export class ObdActions {
@@ -177,12 +184,17 @@ export class ObdActions {
     return formatLogList(all, limit, dir, running, known);
   }
 
-  async logRead(a: LogReadArgs): Promise<string> {
+  /** A session by the name the listing gives it, never a path: the listing's entry and the parsed file. */
+  private listedSession(name: string): { listed: SessionListing; session: Session } {
     const dir = sessionsDir(this.deps.dataDir);
-    // Only a name the listing gives: never a path.
-    const listed = listSessions(dir).find((s) => s.name === a.session);
-    if (listed === undefined) throw invalidArguments(`No OBD log named "${cleanText(a.session, 80)}". Use a session name exactly as obd_log_list gives it.`);
-    const text = summarise(readSession(join(dir, `${listed.name}.jsonl`)), {
+    const listed = listSessions(dir).find((s) => s.name === name);
+    if (listed === undefined) throw invalidArguments(`No OBD log named "${cleanText(name, 80)}". Use a session name exactly as obd_log_list gives it.`);
+    return { listed, session: readSession(join(dir, `${listed.name}.jsonl`)) };
+  }
+
+  async logRead(a: LogReadArgs): Promise<string> {
+    const { listed, session } = this.listedSession(a.session);
+    const text = summarise(session, {
       ...(a.from === undefined ? {} : { from: a.from }),
       ...(a.to === undefined ? {} : { to: a.to }),
       ...(a.bucketSec === undefined ? {} : { bucketSec: a.bucketSec }),
@@ -191,6 +203,18 @@ export class ObdActions {
     if (listed.ended) return text;
     const { running } = await this.recording();
     return running === listed.name ? `This log is still recording; the summary covers it up to now.\n\n${text}` : text;
+  }
+
+  /** The fuel trims of two listed sessions by operating cell (compare.ts). Reads the two files; the recorder is asked only whether it is writing one that has no end line. */
+  async logCompare(args: LogCompareArgs): Promise<string> {
+    const a = this.listedSession(args.a);
+    const b = this.listedSession(args.b);
+    if (a.listed.name === b.listed.name) throw invalidArguments("Give two different OBD logs: a and b name the same session.");
+    const text = compareSessions(a.session, b.session);
+    if (a.listed.ended && b.listed.ended) return text;
+    const { running } = await this.recording();
+    const live = [a, b].find((x) => !x.listed.ended && x.listed.name === running);
+    return live === undefined ? text : `Log ${live.listed.name} is still recording; it is compared up to now.\n\n${text}`;
   }
 }
 
@@ -305,5 +329,20 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
       annotations: { title: "Summarise an OBD log", ...readOnly },
     },
     async (a) => run("obd_log_read", () => actions.logRead(a), { job: cleanText(a.session, 80) }),
+  );
+
+  server.registerTool(
+    "obd_log_compare",
+    {
+      title: "Compare two OBD logs",
+      description:
+        "Compare the fuel trims of two OBD log sessions (names as obd_log_list gives them) by operating condition, since two drives never line up by time: " +
+        "per bank and per cell of engine speed and load, the samples and the mean short-term, long-term and total trim in each log, and the difference b minus a. " +
+        "Warm (coolant 80 °C and above) and closed-loop samples only, where the log holds those PIDs; the answer says which filters applied to each log, " +
+        "and gives 'too few' in place of a difference for a cell with under 10 samples. Readings only, no verdict. Reads files only; nothing is sent to the car. Read-only.",
+      inputSchema: LogCompareInput,
+      annotations: { title: "Compare two OBD logs", ...readOnly },
+    },
+    async (a) => run("obd_log_compare", () => actions.logCompare(a), { job: `${cleanText(a.a, 80)} vs ${cleanText(a.b, 80)}` }),
   );
 }
