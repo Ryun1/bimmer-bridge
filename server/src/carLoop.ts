@@ -622,7 +622,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     if (s === null) sinceVoltage = 0;
     return s;
   };
-  /** Marks of this call (a module's, a skip or refusal, an ident): a call that ends on the time budget marks at least one (Mode). */
+  /** Marks of this call (a module's, a skip or refusal, an ident): a call that ends on the time budget after a module answered marks at least one (Mode). */
   let marks = 0;
   const mark = (ecu: string, outcome: Outcome, extra: { code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string>; tries?: number } = {}) => {
     marks++;
@@ -716,8 +716,9 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
    * module whose read asks to send is kept, not set aside: it is marked and printed with the notes
    * its read gave under the held stop (e.g. `not detailed (budget): …`), as the module where a
    * budget stop arises is. After it the rule is as above. So a call that ends on the time budget
-   * has marked at least one module, and the next call cannot meet the same answer forever. Under
-   * any other stop nothing is kept.
+   * after a module answered has marked at least one module, and the next call cannot meet the same
+   * answer forever. (A call the budget stops before any module answered marks nothing, as before.)
+   * Under any other stop nothing is kept.
    */
   type Mode = { kind: "live" } | { kind: "held"; stop: Stop };
 
