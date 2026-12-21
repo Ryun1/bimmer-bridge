@@ -114,8 +114,8 @@ must not stop the day's batch.
   engine running) old → new, then `calculated: discharge with the engine off … = N mA on average`:
   the counters are the DME's, the division is the bridge's, and the hours include any time the
   engine ran. Report it as calculated, never as a measured current. It is left out, with the
-  reason, when a counter is missing, a counter went down (a battery registration resets them) or
-  the reads are less than 6 h apart. `ediabas_trend` shows the same figure per row
+  reason, when a counter is missing, a counter went down (a battery registration resets them),
+  the reads are less than 6 h apart, or the engine-running counter rose more than total discharge. `ediabas_trend` shows the same figure per row
   (`Off-drain mA (calc)`) and the new cycles (`New cycles`). An average does not say what drew
   the current.
 - **The info memory read** (`KGM_60`, with details) prints a frequency and two timers per code, not

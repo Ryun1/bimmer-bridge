@@ -156,6 +156,21 @@ describe("diffSessions", () => {
     );
   });
 
+  it("sleep cycles stored as code and German text are decoded by the code", () => {
+    const cycles = (values: string[]) => [Object.fromEntries(values.map((v, i) => [i === 0 ? "STAT_RUHESTROM_VOR_1_ZYKLUS" : `STAT_RUHESTROM_VOR_${i + 1}_ZYKLEN`, v]))];
+    const old = Array.from({ length: 31 }, (_, i) => `${(i * 7) % 31} gespeichert`);
+    const prev = snap(PREV, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles(old), at(PREV, 5))]);
+    const cur = snap(CUR, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles(["1 Ruhestromverletzung 80-200 mA", "0 keine Ruhestromverletzung, keine Standverbraucher aktiv", ...old.slice(0, 29)]), at(CUR, 5))]);
+    expect(diffSessions(cur, prev, {})).toContain(
+      [
+        `  N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 2 new (count exact: 29 cycles overlap)`,
+        "    1 80–200 mA, no standing consumer",
+        "    2 no violation, no standing consumer",
+        "    totals: 1× 80–200 mA, no standing consumer; 1× no violation, no standing consumer",
+      ].join("\n"),
+    );
+  });
+
   it("charge counters and the calculated engine-off average under Battery", () => {
     const counters = (charge: number, discharge: number, running: number) => [
       { STAT_BATTERIELADUNG_GESAMT_WERT: charge, STAT_BATTERIELADUNG_GESAMT_EINH: "Ah", STAT_BATTERIEENTLADUNG_GESAMT_WERT: discharge, STAT_BATTERIEENTLADUNG_GESAMT_EINH: "Ah", STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: running, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_EINH: "Ah" },

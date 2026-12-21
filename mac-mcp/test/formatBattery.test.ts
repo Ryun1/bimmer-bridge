@@ -193,6 +193,20 @@ describe("against the previous car read", () => {
       ].join("\n"),
     );
   });
+  it("decodes the stored values (code, then the module's German text) by their leading code", () => {
+    const de = (c: number) => `${c} ${c ? "Ruhestromverletzung" : "keine Ruhestromverletzung, keine Standverbraucher aktiv"}`;
+    const old = unique.map((_, i) => `${(i * 7) % 31} gespeichert`);
+    const t = run(["0 jetzt", ...old], ["0 jetzt", de(0), de(1), "x99 kein Code", ...old.slice(0, 28)]);
+    expect(t).toContain(
+      [
+        `Sleep cycles since the read of ${atLocal}: 3 new (count exact: 28 cycles overlap)`,
+        "  1 no violation, no standing consumer",
+        "  2 80–200 mA, no standing consumer",
+        "  3 x99 kein Code",
+        "  totals: 1× no violation, no standing consumer; 1× 80–200 mA, no standing consumer; 1× x99 kein Code",
+      ].join("\n"),
+    );
+  });
   it("a change of AKTUELL alone is 0 new cycles", () => {
     expect(run(["0x01", ...unique], ["0x05", ...unique])).toContain(`Sleep cycles since the read of ${atLocal}: 0 new`);
   });

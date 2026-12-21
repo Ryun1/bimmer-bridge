@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { JobResult } from "./apiTypes.js";
 import { chargeBetween } from "./chargeAccounting.js";
-import { completedCycleValues, cycleTotals, newCycles, ruhestromText } from "./formatBattery.js";
+import { completedCycleValues, cycleCode, cycleText, cycleTotals, newCycles } from "./formatBattery.js";
 import { group, localTime, miles, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
 import { BLOCK3_CAPACITY, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
@@ -141,15 +141,6 @@ function dashCell(s: SessionSnapshot): string {
   return miles(f.value).replace(/ mi$/, "");
 }
 
-/** The leading code of a STAT_RUHESTROM value ("0 keine Ruhestromverletzung, …" → "0") and the text after it, else the value, short. */
-function cycleCode(v: unknown): { code: string; text?: string } {
-  if (typeof v === "number") return { code: valueText(v) };
-  const m = typeof v === "string" ? /^\s*(\d{1,3})\b\s*(.*)$/.exec(v) : null;
-  if (!m) return { code: valueText(v, 20) };
-  const text = valueText(m[2]!, 80).trim();
-  return text ? { code: m[1]!, text } : { code: m[1]! };
-}
-
 /** The newest 3 completed-cycle codes; `seen` collects each code's stored text. */
 function sleepCell(s: SessionSnapshot, seen: Map<string, string>): string {
   const r = findRead(s, DME, PM_INFO_1);
@@ -174,8 +165,8 @@ function newCyclesCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined):
   if ("text" in n) return n.text;
   if (!n.fresh.length) return "0";
   // By the leading code, as the Sleep column reads a stored value ("0 keine Ruhestromverletzung, …" is code 0).
-  const quiet = ruhestromText(0);
-  const loud = n.fresh.map((v) => ruhestromText(cycleCode(v).code)).filter((t) => t !== quiet);
+  const quiet = cycleText(0);
+  const loud = n.fresh.map(cycleText).filter((t) => t !== quiet);
   const counted = cycleTotals(loud.map((t) => t.replace(/, no standing consumer$/, ""))).map(([t, c]) => `${c}× ${t}`);
   return counted.length ? `${n.fresh.length}: ${counted.join(", ")}` : String(n.fresh.length);
 }
