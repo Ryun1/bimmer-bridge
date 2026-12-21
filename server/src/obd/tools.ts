@@ -78,7 +78,7 @@ export const LogReadInput = {
   session: z.string().min(1).max(200).describe("A session name exactly as obd_log_list gives it."),
   from: z.string().max(40).optional().describe("Window start: an offset from the log's start (+06:30, 1:02:00) or an ISO time."),
   to: z.string().max(40).optional().describe("Window end, as from."),
-  bucketSec: z.number().int().min(1).max(86_400).optional().describe("Bucket width in seconds (default about 20 buckets; with pids at most 60)."),
+  bucketSec: z.number().int().min(1).max(86_400).optional().describe("Bucket width in seconds (default about 20 buckets; with pids about 60)."),
   pids: z
     .array(PidName)
     .min(1)

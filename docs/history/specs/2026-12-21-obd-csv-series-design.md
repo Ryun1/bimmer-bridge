@@ -28,11 +28,11 @@ An argument, not a tool of its own: it is the same log, window and buckets.
 
 **Shape:** a few lines of text, a blank line, then CSV with the columns `time` (ISO UTC), `offset_s`, and one per PID by its key. The chart tool of this setup takes a table with one ISO time column and number columns, and CSV is the smallest form of that. Each row is a bucket's start; each value the mean of the PID's readings in it, to four significant figures; an empty cell is a bucket with none.
 
-**Buckets:** the smallest width of the summary's list that gives at most 60 rows; `bucketSec` up to 240 rows, raised past that with a note, as the summary does.
+**Buckets:** the smallest width of the summary's list that gives about 60 rows; `bucketSec` up to 240 rows, raised past that with a note, as the summary does. A coded value (`fuel_status`, `o2_present`, `obd_standard`) is the bucket's last reading: a mean of two codes is no code.
 
-**Gaps:** a gap that spans whole buckets leaves empty rows. A shorter one would vanish, and a chart would join across it, so it gets an empty row of its own at its start. A gap is therefore never joined by data that is there. The gaps are listed above the table with their times, so a chart can mark them.
+**Gaps:** a gap line splits the log, and a bucket never spans two parts. Between two parts is one row with no values, so no value mixes the two sides of a gap and no line is drawn across it, however short the gap and however rarely a PID is read. (The first build cut buckets on the monotonic clock alone and added rows afterwards; its review found a slow PID still joined, and a sleep averaged away.) Over 30 s with no reading breaks the line in the same way. The gaps are listed above the table with their times, so a chart can mark them.
 
-**Time after a sleep:** the monotonic clock stands still while the Mac sleeps, so a bucket's `time` comes from the readings in it, not from the start plus the offset.
+**Time after a sleep:** the monotonic clock stands still while the Mac sleeps, so each part's `time` comes from its own readings, not from the start plus the offset. The parts are told apart by the order of the lines in the file.
 
 **A PID with no reading** in the window: named in a line, and left out of the table. None at all: a line that says so and lists what the log holds.
 

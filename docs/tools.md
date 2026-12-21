@@ -980,7 +980,7 @@ end line).
 | `session` | 1 to 200 characters | required | a name as `obd_log_list` gives it; anything else, a path included, is `invalid_arguments` |
 | `from` | an offset such as `+06:30` or an ISO time, at most 40 characters | the log's start | window start |
 | `to` | as `from` | the log's end | window end |
-| `bucketSec` | integer, 1–86400 | about 20 buckets (with `pids`, at most 60) | bucket width in seconds |
+| `bucketSec` | integer, 1–86400 | about 20 buckets (with `pids`, about 60) | bucket width in seconds |
 | `pids` | 1–6 keys (`volts`: the port voltage) or hex | none | answer with these PIDs as a table to chart, in place of the summary |
 
 **Returns** the summary: a header, a per-PID table, events (thresholds, with the port voltage's low
@@ -994,10 +994,12 @@ With `pids`, a series: the log and window, the bucket width, each column's name 
 no reading in the window (left out of the table), the gaps with their start and length, and a line
 when the log has no end line; then a blank line and CSV with the columns `time` (the bucket's
 start, ISO 8601 UTC), `offset_s` (seconds from the log's start) and one per PID by its key, each
-value the PID's mean in the bucket to four significant figures. An empty cell is a bucket with no
-reading. A gap always leaves a row with no values, one of its own when it is shorter than a bucket,
-so a chart is never joined across it. After the Mac slept, `time` is the wall clock's and
-`offset_s` the monotonic one's. No reading of any PID asked for: a line saying so and what the
+value the PID's mean in the bucket to four significant figures (`fuel_status`, `o2_present` and
+`obd_standard` are codes: the last reading). An empty cell is a bucket with no reading. A gap splits
+the bucket it falls in and leaves a row with no values, however short it is, so no value mixes its
+two sides and no line is joined across it; over 30 s with no reading leaves one too. The first row
+after a gap has the time of its first reading. After the Mac slept, `time` is the wall clock's and
+`offset_s` the monotonic one's, which stood still: give `from` and `to` as offsets then. No reading of any PID asked for: a line saying so and what the
 window holds, no table.
 
 **Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a

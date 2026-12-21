@@ -22,35 +22,63 @@ describe("seriesText", () => {
   it("the mean per bucket in a column per PID, at the bucket's start, empty where a PID has no reading", () => {
     const text = seriesText(session([rd(0, "0C", 700), rd(4, "0C", 801), rd(5, "05", 20), rd(12, "0C", 900.04), rd(21, "05", 21.5), rd(22, "0C", 1000)]), { pids: ["rpm", "coolant"], bucketSec: 10 });
     expect(table(text)).toEqual(["time,offset_s,rpm,coolant", `${at(0)},0,750.5,20`, `${at(10_000)},10,900,`, `${at(20_000)},20,1000,21.5`]);
-    expect(text).toContain("Mean per 10 s; time is the bucket's start (UTC)");
+    expect(text).toContain("Mean per 10 s; time is the bucket's start (UTC;");
     expect(text).toContain("Columns: rpm = Engine speed, rpm; coolant = Coolant temperature, °C.");
-    expect(text).not.toContain("Gaps");
+    expect(text).not.toContain("Gaps:");
   });
 
-  it("a gap shorter than a bucket leaves an empty row between the readings on its two sides", () => {
-    // Inside a bucket with readings on both sides.
+  it("a gap shorter than a bucket splits it: an empty row, then the readings after the gap at their own time", () => {
     expect(table(seriesText(session([...ramp(0, 14), gap(14, 17), ...ramp(17, 30)]), { pids: ["rpm"], bucketSec: 10 }))).toEqual([
-      "time,offset_s,rpm", `${at(0)},0,1005`, `${at(10_000)},10,1014`, `${at(14_000)},14,`, `${at(20_000)},20,1025`,
+      "time,offset_s,rpm", `${at(0)},0,1005`, `${at(10_000)},10,1012`, `${at(13_001)},13.001,`, `${at(17_000)},17,1018`, `${at(20_000)},20,1025`,
     ]);
-    // At the start of a bucket: all of the bucket was read after it.
-    const early = table(seriesText(session([...ramp(0, 10), gap(10.2, 13), ...ramp(13, 20)]), { pids: ["rpm"], bucketSec: 10 }));
-    expect(early).toEqual(["time,offset_s,rpm", `${at(0)},0,1005`, `${at(9999)},9.999,`, `${at(10_000)},10,1016`]);
+    // At the start of a bucket.
+    expect(table(seriesText(session([...ramp(0, 10), gap(10.2, 13), ...ramp(13, 20)]), { pids: ["rpm"], bucketSec: 10 }))).toEqual([
+      "time,offset_s,rpm", `${at(0)},0,1005`, `${at(9001)},9.001,`, `${at(13_000)},13,1016`,
+    ]);
   });
 
-  it("a gap over whole buckets is their empty rows, with none added", () => {
+  it("a PID read rarely is not joined across a gap that another PID's readings surround", () => {
+    const text = seriesText(session([...ramp(0, 5), rd(5, "05", 20), ...ramp(6, 14), gap(14, 17), ...ramp(17, 18), rd(18, "05", 80), ...ramp(19, 30)]), { pids: ["rpm", "coolant"], bucketSec: 10 });
+    const rows = table(text).slice(1).map((r) => r.split(","));
+    const [before, blank, after] = [rows.findIndex((r) => r[3] === "20"), rows.findIndex((r) => r[2] === "" && r[3] === ""), rows.findIndex((r) => r[3] === "80")];
+    expect(before).toBeGreaterThanOrEqual(0);
+    expect(blank).toBeGreaterThan(before);
+    expect(after).toBeGreaterThan(blank);
+  });
+
+  it("a gap over whole buckets is one empty row; so are over 30 s with no reading, but not a PID read every 10 s", () => {
     const text = seriesText(session([...ramp(0, 10), gap(10, 30), ...ramp(30, 40)]), { pids: ["rpm"], bucketSec: 10 });
-    expect(table(text)).toEqual(["time,offset_s,rpm", `${at(0)},0,1005`, `${at(10_000)},10,`, `${at(20_000)},20,`, `${at(30_000)},30,1035`]);
-    expect(text).toContain(`Gaps (never join a line across one): ${at(10_000)}, 20 s, link dropped.`);
+    expect(table(text)).toEqual(["time,offset_s,rpm", `${at(0)},0,1005`, `${at(9001)},9.001,`, `${at(30_000)},30,1035`]);
+    expect(text).toContain(`Gaps: ${at(10_000)}, 20 s, link dropped.`);
+    expect(table(seriesText(session([rd(0, "05", 20), rd(40, "05", 22)]), { pids: ["coolant"], bucketSec: 10 }))).toEqual(["time,offset_s,coolant", `${at(0)},0,20`, `${at(1)},0.001,`, `${at(40_000)},40,22`]);
+    expect(table(seriesText(session([rd(0, "ATRV", 14), rd(10, "ATRV", 14), rd(20, "ATRV", 14)]), { pids: ["volts"], bucketSec: 5 }))).toHaveLength(4);
   });
 
-  it("a Mac that slept (no monotonic time passed): an empty row, and the times after it are the wall clock's", () => {
+  it("a Mac that slept (no monotonic time passed): the two sides never share a mean, and the times after it are the wall clock's", () => {
     const hour = 3600;
-    const lines = [...ramp(0, 15), gap(15, 15, "mac slept", 15 + hour), ...Array.from({ length: 15 }, (_, i) => rd(15 + i, "0C", 2000, hour))];
+    // As the logger writes it: the gap's m0 is the loop before the last reading.
+    const lines = [rd(0, "0C", 1000), rd(10.1, "0C", 1900), gap(10, 10.3, "mac slept", 10.3 + hour), ...Array.from({ length: 19 }, (_, i) => rd(11 + i, "0C", 2000, hour))];
     const text = seriesText(session(lines), { pids: ["rpm"], bucketSec: 10 });
-    expect(table(text).slice(3)).toEqual([`${at(15_000)},15,`, `${at((20 + hour) * 1000)},20,2000`]);
+    expect(table(text).slice(1)).toEqual([`${at(0)},0,1000`, `${at(10_000)},10,1900`, `${at(10_101)},10.101,`, `${at((11 + hour) * 1000)},11,2000`, `${at((20 + hour) * 1000)},20,2000`]);
     expect(text).toContain("3600 s, mac slept");
+  });
+
+  it("the Mac's clock set back during a log: the rows stay in time order", () => {
+    const text = seriesText(session([rd(0, "0C", 1), rd(10, "0C", 2, -30), gap(11, 12), rd(13, "0C", 3, -30), rd(21, "0C", 4, -30)]), { pids: ["rpm"], bucketSec: 10 });
     const times = table(text).slice(1).map((r) => Date.parse(r.split(",")[0] ?? ""));
     expect(times).toEqual([...times].sort((a, b) => a - b));
+  });
+
+  it("a coded value (fuel system status) is the last reading, never a mean of codes", () => {
+    const text = seriesText(session([rd(0, "03", 1), rd(1, "03", 1), rd(2, "03", 2)]), { pids: ["fuel_status"], bucketSec: 10 });
+    expect(table(text)[1]).toBe(`${at(0)},0,2`);
+    expect(text).toContain("(a code: the last reading, not the mean)");
+  });
+
+  it("lines that parse but are malformed neither throw nor fill memory", () => {
+    const text = seriesText(session([rd(0, "0C", 700), { t: at(1), m: 1, v: 5, lat: 1 }, { type: "gap", m0: 1, m1: 2 }, { t: at(1), m: 1e200, pid: "0C", v: 5, lat: 1 }, { t: "?", m: 3, pid: "0C", v: 5, lat: 1 }]), { pids: ["rpm"] });
+    expect(table(text)[1]).toBe(`${at(0)},0,700`);
+    expect(seriesText(session([{ t: at(1), m: 1, v: 5, lat: 1 }]), { pids: ["rpm"] })).toMatch(/holds no readings/);
   });
 
   it("takes hex, any case and volts, drops a PID given twice, and names one the log does not hold", () => {
@@ -90,8 +118,8 @@ describe("seriesText", () => {
     const vs = s.lines.filter(isSample).filter((l) => l.pid === "05" && l.m >= lo && l.m < lo + width).map((l) => l.v);
     expect(Number(rows[k]?.[2])).toBeCloseTo(vs.reduce((a, b) => a + b, 0) / vs.length, 1);
     // +05:00 to +05:26.
-    expect(rows.some((r) => r[2] === "" && Number(r[1]) >= 299 && Number(r[1]) <= 326)).toBe(true);
-    expect(text).toMatch(/Gaps \(never join a line across one\): 2026-12-15T09:05:0\S+, 26 s, /);
+    expect(rows.some((r) => r[2] === "" && Number(r[1]) >= 295 && Number(r[1]) <= 301)).toBe(true);
+    expect(text).toMatch(/Gaps: 2026-12-15T09:05:0\S+, 26 s, /);
   });
 
   it("two hours at six readings a second with six PIDs stays small", () => {

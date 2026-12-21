@@ -31,96 +31,104 @@ function logPid(asked: string): string {
 
 /** Four significant figures, as a number prints. */
 const sig = (v: number) => String(Number(v.toPrecision(4)));
+/** Bit-coded or coded values: a mean of two codes is no code, so the last reading is given. */
+const CODED = new Set(["03", "13", "1C"]);
+/** No reading for longer than this breaks the line as a gap does: the car stopped answering. */
+const SILENT_MS = 30_000;
 
+const usable = (l: SampleLine) => typeof l.pid === "string" && Number.isFinite(l.v) && Number.isFinite(l.m) && Number.isFinite(Date.parse(l.t));
+const isoTime = (ms: number) => (Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : "");
+
+/** The readings of one bucket on one side of a gap. */
 interface Row {
-  /** Wall-clock ms; the row's place in the table is its monotonic `m`. */
-  t: number;
-  m: number;
-  cells: string[];
+  segment: number;
+  bucket: number;
+  /** The first and last reading's monotonic ms. */
+  first: number;
+  last: number;
+  cells: Map<string, { sum: number; n: number; last: number }>;
+}
+
+/**
+ * The readings in buckets, in file order. A gap line starts a new segment and a bucket never
+ * spans two, so no value mixes the two sides of a gap: the monotonic clock alone cannot tell them
+ * apart, as it stands still while the Mac sleeps.
+ */
+function rowsOf(s: Session, pids: ReadonlySet<string>, fromM: number, toM: number, bMs: number): { rows: Row[]; skews: number[] } {
+  const rows: Row[] = [];
+  /** Per segment: the wall clock less the monotonic one. One value each, never going back, so a clock set during a log does not reorder rows. */
+  const skews: number[] = [];
+  let segment = 0;
+  for (const l of s.lines) {
+    if (isGap(l)) segment++;
+    if (!isSample(l) || !usable(l) || !pids.has(l.pid) || l.m < fromM || l.m > toM) continue;
+    skews[segment] ??= Math.max(Date.parse(l.t) - l.m, ...skews.filter((x) => x !== undefined).slice(-1));
+    const bucket = Math.floor(l.m / bMs);
+    let row = rows[rows.length - 1];
+    if (row === undefined || row.segment !== segment || row.bucket !== bucket) {
+      row = { segment, bucket, first: l.m, last: l.m, cells: new Map() };
+      rows.push(row);
+    }
+    row.last = Math.max(row.last, l.m);
+    const c = row.cells.get(l.pid) ?? { sum: 0, n: 0, last: 0 };
+    row.cells.set(l.pid, { sum: c.sum + l.v, n: c.n + 1, last: l.v });
+  }
+  return { rows, skews };
 }
 
 export function seriesText(s: Session, o: SeriesOptions): string {
   const pids = [...new Set(o.pids.map(logPid))];
-  const { fromM, toM, start } = sessionWindow(s, o);
-  const inWindow = s.lines
-    .filter(isSample)
-    .filter((l) => typeof l.v === "number" && Number.isFinite(l.v) && typeof l.m === "number" && l.m >= fromM && l.m <= toM);
-  const byPid = new Map<string, SampleLine[]>();
-  for (const l of inWindow) (byPid.get(l.pid) ?? byPid.set(l.pid, []).get(l.pid)!).push(l);
-
-  const shown = pids.filter((p) => byPid.has(p));
-  const absent = pids.filter((p) => !byPid.has(p)).map((p) => pidInfo(p).key);
-  const head = `OBD log "${sessionLabel(s)}", window ${off(fromM)}–${off(toM)}.`;
-  if (shown.length === 0) {
-    const held = [...byPid.keys()].map(pidInfo).sort((a, b) => a.order - b.order).map((i) => (i.key === "?" ? i.pid : i.key));
-    return `${head}\nNo reading of ${absent.join(", ")} in this window. ${held.length === 0 ? "The window holds no readings." : `It holds: ${held.join(", ")}.`}`;
-  }
-
-  const used = shown.flatMap((p) => byPid.get(p) ?? []);
+  const { fromM, toM } = sessionWindow(s, o);
   let firstM = Infinity;
   let lastM = -Infinity;
-  for (const l of used) {
+  const held = new Set<string>();
+  for (const l of s.lines) {
+    if (!isSample(l) || !usable(l) || l.m < fromM || l.m > toM) continue;
+    held.add(l.pid);
+    if (!pids.includes(l.pid)) continue;
     firstM = Math.min(firstM, l.m);
     lastM = Math.max(lastM, l.m);
   }
+  const shown = pids.filter((p) => held.has(p));
+  const absent = pids.filter((p) => !held.has(p)).map((p) => pidInfo(p).key);
+  const head = `OBD log "${sessionLabel(s)}", window ${off(fromM)}–${off(toM)}.`;
+  if (shown.length === 0) {
+    const names = [...held].map(pidInfo).sort((a, b) => a.order - b.order).map((i) => (i.key === "?" ? cleanText(i.pid, 10) : i.key));
+    return `${head}\nNo reading of ${absent.join(", ")} in this window. ${names.length === 0 ? "The window holds no readings." : `It holds: ${names.join(", ")}.`}`;
+  }
+
   const { sec, note } = bucketSeconds((lastM - firstM) / 1000, SERIES_ROWS, o.bucketSec);
   const bMs = sec * 1000;
-  const k0 = Math.floor(firstM / bMs);
-  const n = Math.floor(lastM / bMs) - k0 + 1;
-
-  // Per bucket: each PID's sum and count, and the wall clock less the monotonic one at its first reading.
-  const sums = Array.from({ length: n }, () => shown.map(() => ({ sum: 0, n: 0 })));
-  const skew = Array.from<number | undefined>({ length: n });
-  const firstIn = Array.from<number>({ length: n }).fill(Infinity);
-  const col = new Map(shown.map((p, i) => [p, i]));
-  for (const l of used) {
-    const k = Math.floor(l.m / bMs) - k0;
-    const cell = sums[k]?.[col.get(l.pid) ?? -1];
-    if (cell === undefined) continue;
-    cell.sum += l.v;
-    cell.n++;
-    firstIn[k] = Math.min(firstIn[k] ?? Infinity, l.m);
-    const t = Date.parse(l.t);
-    if (skew[k] === undefined && Number.isFinite(t)) skew[k] = t - l.m;
-  }
+  const { rows, skews } = rowsOf(s, new Set(shown), fromM, toM, bMs);
+  const csv = [["time", "offset_s", ...shown.map((p) => pidInfo(p).key)].join(",")];
+  const line = (m: number, segment: number, cells: string[]) => csv.push([isoTime(m + (skews[segment] ?? 0)), String(Math.round(m) / 1000), ...cells].join(","));
+  rows.forEach((r, i) => {
+    const prev = rows[i - 1];
+    const broken = prev !== undefined && prev.segment !== r.segment;
+    if (prev !== undefined && (broken || r.first - prev.last > SILENT_MS)) line(prev.last + 1, prev.segment, shown.map(() => ""));
+    // After a gap the bucket's start can lie before it: the row is timed at its first reading.
+    line(broken ? r.first : r.bucket * bMs, r.segment, shown.map((p) => {
+      const c = r.cells.get(p);
+      return c === undefined ? "" : CODED.has(p) ? String(c.last) : sig(c.sum / c.n);
+    }));
+  });
 
   const gaps = s.lines.filter(isGap).filter((g) => g.m1 >= fromM && g.m0 <= toM);
-  // Where a chart would join across a gap inside bucket k: before k's row (all of k was read after the gap), or after it.
-  const breakBefore = new Set<number>();
-  const breakAfter = new Map<number, GapLine>();
-  for (const g of gaps) {
-    const k = Math.floor(g.m0 / bMs) - k0;
-    if (g.m0 <= (firstIn[k] ?? Infinity)) breakBefore.add(k);
-    else if (!breakAfter.has(k)) breakAfter.set(k, g);
-  }
-  const empty = (k: number) => (sums[k] ?? []).every((c) => c.n === 0);
-  const rows: Row[] = [];
-  let lastSkew = Number.isFinite(start) ? start : 0;
-  for (let k = 0; k < n; k++) {
-    const m = (k0 + k) * bMs;
-    lastSkew = skew[k] ?? lastSkew;
-    const none = shown.map(() => "");
-    if (breakBefore.has(k) && k > 0 && !empty(k) && !empty(k - 1)) rows.push({ t: m + lastSkew - 1, m: m - 1, cells: none });
-    rows.push({ t: m + lastSkew, m, cells: (sums[k] ?? []).map((c) => (c.n === 0 ? "" : sig(c.sum / c.n))) });
-    const g = breakAfter.get(k);
-    if (g !== undefined && k + 1 < n && !empty(k + 1)) rows.push({ t: g.m0 + lastSkew, m: g.m0, cells: none });
-  }
-
-  const units = shown.map((p) => {
+  const columns = shown.map((p) => {
     const i = pidInfo(p);
-    return `${i.key} = ${i.name}${i.unit === "" ? "" : `, ${i.unit}`}`;
+    return `${i.key} = ${i.name}${i.unit === "" ? "" : `, ${i.unit}`}${CODED.has(p) ? " (a code: the last reading, not the mean)" : ""}`;
   });
-  const out = [head, `Mean per ${sec} s${note}; time is the bucket's start (UTC), offset_s the seconds from the log's start. An empty cell: no reading.`, `Columns: ${units.join("; ")}.`];
+  const out = [
+    head,
+    `Mean per ${sec} s${note}; time is the bucket's start (UTC; after a gap, its first reading), offset_s the seconds from the log's start. An empty cell: no reading. A row with no values: a gap, or over ${SILENT_MS / 1000} s with no reading; never join a line across it.`,
+    `Columns: ${columns.join("; ")}.`,
+  ];
   if (absent.length > 0) out.push(`Left out, no reading in this window: ${absent.join(", ")}.`);
-  if (gaps.length > 0) {
-    out.push(`Gaps (never join a line across one): ${gaps.slice(0, MAX_GAPS_LISTED).map(gapText).join("; ")}${gaps.length > MAX_GAPS_LISTED ? `; … ${gaps.length - MAX_GAPS_LISTED} more` : ""}.`);
-  }
+  if (gaps.length > 0) out.push(`Gaps: ${gaps.slice(0, MAX_GAPS_LISTED).map(gapText).join("; ")}${gaps.length > MAX_GAPS_LISTED ? `; … ${gaps.length - MAX_GAPS_LISTED} more` : ""}.`);
   if (!s.ended) out.push("The log has no end line: it is still running, or it was cut off.");
-  out.push("", ["time", "offset_s", ...shown.map((p) => pidInfo(p).key)].join(","));
-  for (const r of rows) out.push([new Date(r.t).toISOString(), String(Math.round(r.m) / 1000), ...r.cells].join(","));
-  return out.join("\n");
+  return [...out, "", ...csv].join("\n");
 }
 
 function gapText(g: GapLine): string {
-  return `${cleanText(g.from, 30)}, ${Math.round(gapLengthMs(g) / 1000)} s, ${cleanText(g.reason, 80)}`;
+  return `${cleanText(String(g.from), 30)}, ${Math.round(gapLengthMs(g) / 1000)} s, ${cleanText(String(g.reason), 80)}`;
 }
