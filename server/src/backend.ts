@@ -22,6 +22,10 @@ export interface EdiabasBackend {
   /** One table of the SGBD file, rows filtered by `filter` (any cell). */
   describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable>;
   runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }): Promise<JobResult>;
-  /** 1..20 items; the caller chunks. `timeoutSeconds` applies to each item. */
-  runJobs(items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse>;
+  /**
+   * 1..20 items; the caller chunks. `timeoutSeconds` applies to each item. `startWithinSeconds`
+   * (a whole number, at least 1): no item starts later than this after the request began; one not
+   * started comes back `ok: false` with code `not_run`.
+   */
+  runJobs(items: JobRequest[], timeoutSeconds?: number, startWithinSeconds?: number): Promise<JobsResponse>;
 }
