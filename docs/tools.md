@@ -163,14 +163,36 @@ report and `ediabas_changes`. With no log, or an unusable one, every view prints
 ## OBD (Bluetooth reader)
 
 An optional second way into the car: a Bluetooth ELM327 OBD-II reader in the car's OBD port, read
-over the Mac's serial device for it (SPP). It reads generic OBD-II only (service 01 current data,
-03/07 codes, 02 freeze frame, 09 VIN), and nothing of it goes through `ediabasd`, the K+DCAN cable or
-the job policy. The tools are registered only when the settings file has `obdReader`:
-`{"kind": "spp", "path": "/dev/cu.<reader>", "protocol"?: "3" | "4" | "5"}` (`path` absolute or
-starting with `~/`; `protocol` an ELM327 protocol number to use in place of the reader's own
-search). A relative `path`, another `kind` or a value that is not an object is a start-up warning
-and `obdReader` is ignored (no `obd_*` tools); an unknown key in it, or another `protocol`, is a
-warning and that key is ignored.
+either over the Mac's serial device for it (SPP) or over Bluetooth LE through the `obd-ble` helper
+(macOS only; [obd-ble/README.md](../obd-ble/README.md); not yet run against the real reader). It
+reads generic OBD-II only (service 01 current data, 03/07 codes, 02 freeze frame, 09 VIN), and
+nothing of it goes through `ediabasd`, the K+DCAN cable or the job policy. The tools are registered
+only when the settings file has `obdReader`, one of:
+
+- `{"kind": "spp", "path": "/dev/cu.<reader>", "protocol"?: "3" | "4" | "5"}`: `path` absolute or
+  starting with `~/`.
+- `{"kind": "ble", "name": "VEEPEAK", "service"?: "FFF0", "protocol"?: "3" | "4" | "5"}`: `name`
+  1 to 40 characters with no control characters, matched as "the advertised name contains it",
+  case ignored; `service` 4 or 8 hex digits or a full UUID, upper-cased, default `FFF0`.
+
+`protocol` is an ELM327 protocol number to use in place of the reader's own search. A relative
+`path`, a `name` or `service` that breaks its rule, a key of the other kind (`path` with `ble`,
+`name` or `service` with `spp`), `kind` `ble` anywhere but macOS, another `kind` or a value that
+is not an object is a start-up warning and `obdReader` is ignored (no `obd_*` tools); an unknown
+key in it, or another `protocol`, is a warning and that key is ignored.
+
+**The LE helper.** For `ble` the recorder is given the helper's path: `OBD_BLE_PATH` (absolute
+or `~/…`; another value is ignored with a start-up warning). Unset, it is this checkout's
+`obd-ble/out/obd-ble`; an install's launchers set it to `<prefix>/libexec/bimmer-bridge/obd-ble`
+when that file is there and the variable is unset. The helper's stdin and stdout are the byte link
+to the reader, its stderr one JSON event per line, and its exit code why it ended. The open waits
+for its `ready` event: the helper scans for up to 20 s, and the bridge stops it if `ready` has not
+come 3 s after that. One helper runs at a time: the recorder waits for a closed one to exit before
+it starts the next. `write` judges each line by `policy/obd.json` before it goes to the helper, as
+for `spp`. Output names the reader `<name> (Bluetooth LE)` where it gives the path for `spp`; a
+session file's header has `reader: {name, service, elm, transport: "bt-le"}` (`{path, elm,
+transport: "bt-spp"}` for `spp`). A reconnect's failed open is kept on the gap line
+(`lastError`), and the summary ends that gap's event with `; last open error: …`.
 
 **The recorder.** `obdlogd` (`mac-mcp/src/obdlogd.ts`) owns the reader: one per user, holding a
 lock on `<dataDir>/obd/obdlogd.lock` and listening on `<dataDir>/obd/obdlogd.sock` (mode 0600).
@@ -535,7 +557,7 @@ own text). Codes (also the audit outcome):
 | `telegram_check_unavailable` | engine; Mac | from the engine (reason `gate_mismatch`) the engine found that its libkline is not its own: the message is the engine's, then "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: dev/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then." It also comes from this Mac: after a `job` or `jobs` answer that gives no usable record of what the engine sent ("The engine did not say what it sent for this request ({why}), so this Mac could not check it; its result is not shown. The bridge has stopped: …"; `{why}` is `no record in its answer`, `the record is incomplete` or `the record cannot be read: …`; a whole record that lists no frame is not a finding, as a job that only reads the cable's lines writes none), the request fails as for `telegram_not_allowed` (earlier requests of the same call keep their checked results) and the Mac latches the bridge (`what` `mac`, `reason` `no_record`). When this Mac's check of the record fails and recording its latch fails part-way too, the text says so in place of "The bridge has stopped": "… its result is not shown. This Mac failed part-way while recording its own latch, so the latch may or may not be set. Do not send anything more to the car and do not retry: tell the user, and send nothing until bridge_health shows a latch or the user has restarted Claude (Cmd+Q). Do not run anything yourself." A job that went stuck answers with an incomplete record, so its `job_timeout` comes back as this code, and latched. Before anything is sent, every tool that sends jobs answers it, unlatched, when this Mac's own telegram rule (`policy/telegrams.json`) did not load: "This Mac's own telegram rule (policy/telegrams.json) did not load ({error}), so it could not check what the engine sends. Nothing was sent. …" |
 | `job_timeout` | engine | the job did not finish in time and was stopped; the ECU may not be answering. Ask the user before trying again. A job that went stuck (it did not stop after the break) comes back as `telegram_check_unavailable`, latched, as the engine cannot list what it sent then. The Zig engine answers a frame-gate refusal `frame_refused` unless the job never stops (D69, [api.md](api.md#ediabasd-stdio-native-engine)); the bridge is latched all the same, and `bridge_health` shows it |
 | `bad_request` | engine | the engine rejected the request as malformed (the message names the parameter when the engine does). Check the arguments; do not retry it unchanged |
-| `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened within 5 s (paired but switched off, out of range or asleep, or another program has it open), or its link closed. Nothing more was sent. The user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again |
+| `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened, or its link closed. Nothing more was sent. For `spp`: not opened within 5 s (paired but switched off, out of range or asleep, or another program has it open); the user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again. For `ble` the message starts `The OBD reader "<name>" (Bluetooth LE) cannot be used:` and gives the cause and its fix: not found within 20 s (plugged in and lit? close the phone's OBD app or turn the phone's Bluetooth off), Bluetooth not allowed for the app that started the bridge (System Settings > Privacy & Security > Bluetooth), Bluetooth off on this Mac, its LE side not the expected kind (with what the helper found), the helper not there or not accepting the bridge's arguments (build or rebuild it: `dev/update-mac.sh`), or no answer from the helper within 23 s. Relay the fix; do not retry in a loop |
 | `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`): the user turns the ignition on (position 2, or the engine running) and asks again |
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
 | `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. Ask again shortly |

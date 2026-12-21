@@ -206,6 +206,31 @@ on the path to the car.
 - **`[needs_car]`**: `ediabas_describe` of a group file whose variant is not known yet. A job on it,
   with the ignition on, finds the variant; ask the user first.
 
+## The OBD reader (the `obd_*` tools)
+
+- **`[obd_reader_unavailable]`**: the bridge could not reach the Bluetooth OBD reader, or lost
+  it. Nothing more was sent. Relay the message's fix and ask again once the user says it is done;
+  never retry in a loop. With a serial port reader (`spp`) the usual causes are the ignition, the
+  Mac too far from the car, or another OBD app holding the reader. With a Bluetooth LE reader the
+  message starts `The OBD reader "<name>" (Bluetooth LE) cannot be used:` and names one cause:
+  - *not found within 20 s*: the reader is not plugged in, or the phone holds it. The user checks
+    the reader's light and closes the phone's OBD app or turns the phone's Bluetooth off.
+  - *Bluetooth is not allowed for the app that started the bridge*: the user allows it in System
+    Settings > Privacy & Security > Bluetooth for that app (Claude, Terminal …). macOS asks once
+    per app; the bridge cannot grant it.
+  - *Bluetooth is off on this Mac*: the user turns it on.
+  - *its Bluetooth LE side is not the expected kind*: the reader connected but is not what the
+    settings expect, or the connect failed. Give the user the whole message; it is a settings or
+    desk fix, not a retry.
+  - *the helper … is not there* or *does not accept the bridge's arguments*: the helper needs
+    building, from the checkout with `dev/update-mac.sh`.
+  - *no answer from the helper*: ask again once.
+
+  The Bluetooth LE kind has not yet been tried with the real reader, so a failure there may be
+  new: report the message as it is and do not guess past it.
+- **`[obd_reader_unavailable]` "The OBD log is reconnecting to the reader"**: a log is running
+  and has lost the reader for now; it reconnects by itself. Ask again shortly.
+
 ## `bimmer-vm-watch`'s errors (the `vm_*` tools)
 
 These appear only when the optional second server `bimmer-vm-watch` is registered: the five

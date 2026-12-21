@@ -175,6 +175,14 @@ far shorter).
   `ATZ` and first-request timeouts stay as they are unless the car check (§3, point 3) shows they
   are too short for LE; that number is set from the measurement.
 
+> **Changed during the build (2026-12-21).** The logger did change, a little: the gap line gains
+> `lastError` (the last failed open's message), and the summary prints it after the gap as
+> `; last open error: …`; and a stop during a reconnect no longer waits for the open in progress
+> (an LE scan can take 20 s): the log ends at once, and the recorder closes that open when it
+> settles, before anything else uses the reader. Retry, backoff and the stop rules are as above.
+> Also, one helper at a time: the recorder waits for a closed helper to exit before it starts
+> another.
+
 ### 5.3 Build, install, CI
 
 - Build: one `swiftc` call (or a SwiftPM package; builder's choice), driven from
@@ -184,6 +192,13 @@ far shorter).
   Linux.
 - CI: the macOS job builds it and runs `--version`. CI machines have no Bluetooth, so nothing more
   of the helper runs there. The Linux job is untouched.
+
+> **Changed during the build (2026-12-21).** The helper is staged at
+> `<prefix>/libexec/bimmer-bridge/obd-ble`, not `<prefix>/bin/obd-ble`: Homebrew links `bin/` onto
+> `PATH`, and a relay with only a shape check of its own should not be runnable by name (the
+> read-only check is the server's, in front of it). The launchers set `OBD_BLE_PATH` to it when it
+> is unset and the file is executable. The formula builds it only when the source archive has
+> `obd-ble/build.sh`, so a Homebrew install carries it from the next release on.
 
 ### 5.4 Errors the owner sees
 

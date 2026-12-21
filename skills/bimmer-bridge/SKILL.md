@@ -378,6 +378,14 @@ errors: `docs/tools.md` in the repo, "OBD (Bluetooth reader)".
   one OBD socket: the reader comes out before the cable goes in. Never suggest a splitter.
 - **Codes only.** `obd_read_dtcs` gives P-codes with no text: explain them yourself (generic
   SAE meanings), say so, and for the BMW text read the DME on the cable.
+- **Two ways to the reader** (`obdReader.kind`): `spp`, the reader paired in macOS as a serial
+  port, and `ble`, Bluetooth LE through a small helper (macOS only, **not yet tried with the
+  real reader**: do not tell the user it works). With `ble` there is no pairing to do; the first
+  call can take up to 20 s while the helper scans; macOS asks once to allow Bluetooth for the app
+  that started the bridge (Claude, Terminal …); the phone's OBD app must be closed or the phone's
+  Bluetooth off, as the reader takes one connection. Every failure is `[obd_reader_unavailable]`
+  with the cause and its fix in the message: relay the fix, and ask again only once the user says
+  it is done (`references/errors.md`).
 - **Before interpreting a drive,** call `obd_log_stop` (a running log) or `obd_log_read` (a
   finished one, a session name from `obd_log_list`) and work from that summary, not from
   `obd_log_status`'s last values. A session that "ended without an end line" was cut off: say so.

@@ -18,6 +18,10 @@ below, its setup is [vm-agent/README.md](../vm-agent/README.md).
   folder by themselves, ahead of any other `dotnet` on `PATH`. `global.json` pins the SDK to
   10.0.x (any 10.0 feature band), so a newer major is refused, not silently used. For `dotnet` by
   hand, see below.
+- **The Xcode Command Line Tools** (`xcode-select --install`), on a Mac only, for the OBD
+  reader's Bluetooth LE helper (`obd-ble/`, Swift with CoreBluetooth). `dev/update-mac.sh`,
+  `dev/make-tarball.sh` and `obd-ble/build.sh` find `swiftc` through `xcrun` (`/usr/bin/swiftc`
+  is there without the tools) and stop, with xcrun's own error, when it is missing.
 - **Python 3** (the macOS one is enough), for `dev/serve.py` and its tests (the watch side).
 - The MCP server's dependencies, once: `(cd mac-mcp && npm ci)`. `dev/` has none of its own; its
   tests run from `mac-mcp` and use its packages. The watch server (`vm-watch/`) has its own:
@@ -31,11 +35,12 @@ below, its setup is [vm-agent/README.md](../vm-agent/README.md).
 | dev tools | `(cd mac-mcp && npm run typecheck:dev && npm run test:dev)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `dev/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `dev/test/update-mac.test.ts`: `dev/update-mac.sh` and `dev/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
+| OBD LE helper (macOS) | `obd-ble/test.sh` | builds `obd-ble/out/obd-ble`, then `--version`, `--self-test` (the line guard and the other pure parts) and a usage error, with no reader present. `OBD_BLE_BT_TESTS=1 obd-ble/test.sh` adds two checks that need Bluetooth on and allowed for the calling app (no such reader exits 2; stdin closed exits 0). Nothing here talks to the real reader ([obd-ble/README.md](../obd-ble/README.md)). `dev/update-mac.sh` runs it without the Bluetooth checks; `release.sh` does not run it |
 | telegram gate | `(cd gate && zig build test --summary all)` | the telegram rule libkline's frame gate is built from, every case in `policy/telegram-cases.json` |
 | Zig suites on Linux | `dev/linux-suite.sh [kline\|gate\|ediabasd]` (needs Docker) | the cable layer, Zig engine and telegram gate suites above, run on Linux (Debian, aarch64 by default, `LINUX_SUITE_PLATFORM=linux/amd64` for x86_64) in a container with no network and no device, as an ordinary user; the ediabasd suite may skip nothing there, so its case-sensitive folder tests run. `zig build check-linux` in `kline/` and `ediabasd/` only compiles the Linux tests from the Mac ([dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)) |
 | reference engine | `$D test engine/Core.Tests && $D test engine/EdiabasLib.Native.Tests && $D test engine/ediabasd-net.Tests` (with `D` and `DOTNET_ROOT` below) | the reference's job service (`engine/Core`: job policy, description screen, request and result shaping, every shared case); the libkline binding, `ediabasd`'s API, config, latch, front, stdio and CLI, on upstream's test SGBDs and replay recordings; the BMW-FAST and KWP2000\* link cases (`dev/golden/link-cases.json`) and every concept's answer (`dev/golden/concept-cases.json`) |
 | parity harness | `$D test dev/coverage.Tests && $D test dev/census.Tests` | the `coverage` runner and comparison, and the golden files of the .NET engine's answers (`dev/golden/`): corpus a offline and on an empty replay, its level-3 trace and the fixtures' as steps files, the opcode table, the numeric cases, the fixture SGBDs. `census`, and BESTDIS's listings of upstream's test SGBDs ([dev/README.md](../dev/README.md#parity-harness-m3)) |
-| everything | `./release.sh --no-build` | every suite above, each skipped count held to its pin (`dev/check-skips.sh`), plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and the Zig version check ([Releasing](#releasing)) |
+| everything | `./release.sh --no-build` | every suite above but the OBD LE helper's and the Zig suites on Linux, each skipped count held to its pin (`dev/check-skips.sh`), plus the version check, the git tree check (it stops on uncommitted changes, or on untracked files under a release input; add `--allow-dirty`) and the Zig version check ([Releasing](#releasing)) |
 
 The watch side's suites, which `release.sh` does not run (CI runs them in the "VM watch" job):
 
@@ -110,6 +115,7 @@ fakes and replay recordings.
 | Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
 | Reference | macOS | the .NET reference engine: `engine/Core.Tests`, `engine/EdiabasLib.Native.Tests`, `engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `dev/coverage.Tests` and `dev/census.Tests`, then the golden rewrite check |
+| obd-ble helper | macOS | `obd-ble/test.sh` with the runner's `swiftc`, without its Bluetooth checks (the runners have no Bluetooth); no Zig, no .NET |
 | VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`vm-agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `vm-setup/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `engine/` or `policy/`; `dev/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
 | Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `dev/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`dev/make-tarball.sh`: built, staged with `dev/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `dev/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
 | Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`dev/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
@@ -391,6 +397,8 @@ the same layout:
 <prefix>/bin/ediabasd                   the Zig engine, ReleaseSafe
 <prefix>/bin/kline                      the cable CLI (probe)
 <prefix>/bin/bimmer-bridge-mcp          launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG when unset, then execs node (or --node)
+<prefix>/bin/bimmer-bridge-obdlog       the same launcher for the OBD logger's CLI (dist/obdlog.js)
+<prefix>/libexec/bimmer-bridge/obd-ble  macOS only: the OBD reader's Bluetooth LE helper
 <prefix>/libexec/bimmer-bridge/VERSION
 <prefix>/libexec/bimmer-bridge/policy/  policy.json, deny-reasons.json, telegrams.json
 <prefix>/libexec/bimmer-bridge/mac-mcp/ dist/, package.json, node_modules/ (runtime packages only)
@@ -402,7 +410,13 @@ the same layout:
 `package.json` as it does in a checkout. The launcher sets `EDIABASD_PATH` to `<prefix>/bin/ediabasd`
 and `EDIABAS_LOCAL_CONFIG` to `bridge.json` under `$XDG_CONFIG_HOME/bimmer-bridge/` (when that is an
 absolute path), else under `~/.config/bimmer-bridge/`, the folder the engine's own `config.json` is
-in: outside the prefix, so an upgrade never replaces the owner's settings. A value already set wins.
+in: outside the prefix, so an upgrade never replaces the owner's settings. On macOS both launchers
+also set `OBD_BLE_PATH` to `<prefix>/libexec/bimmer-bridge/obd-ble` when that file is executable
+(on Linux it is not staged, and the line does nothing). A value already set wins. The helper is
+kept out of `bin/`, which Homebrew links onto `PATH`: it relays bytes to the reader with only a
+shape check of its own, and the read-only check is the server's, in front of it, so it should not
+be runnable by name. In a checkout, with `OBD_BLE_PATH` unset, the server uses
+`obd-ble/out/obd-ble`.
 Without `--absolute` the launcher finds the prefix from its own path through any symlinks, so the
 tree can be unpacked anywhere; with `--absolute` the prefix is written in (Homebrew's symlinked
 `bin/`). With no `node` on `PATH` the launcher says so in one line and exits 127. With

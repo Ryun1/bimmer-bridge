@@ -230,6 +230,8 @@ export function readerLabel(reader: DaemonReader): string;
 - Formula: on macOS, `system "obd-ble/build.sh"` after the Zig builds; nothing on Linux.
 - CI: the macOS `native` matrix gains an entry named `obd-ble helper` whose run is `obd-ble/test.sh` (no `OBD_BLE_BT_TESTS`: CI machines have no Bluetooth).
 
+> **Changed during the build (2026-12-21).** The helper went to `<prefix>/libexec/bimmer-bridge/obd-ble`, not `<prefix>/bin/obd-ble` as written in this task: Homebrew links `bin/` onto `PATH`, and the relay should not be runnable by name, since the read-only check is the server's, in front of it. `make-tarball.sh` checks for it there and refuses a `bin/obd-ble`. The launchers set `OBD_BLE_PATH` when the file is executable. The rest of this task is as written.
+
 - [ ] **Step 1: Write the failing tests**: staging on macOS puts an executable `bin/obd-ble` in the prefix and both launchers contain `OBD_BLE_PATH`; a launcher run with `OBD_BLE_PATH` already set leaves it alone; the packaging test's formula and workflow assertions name `obd-ble/build.sh` and `obd-ble/test.sh`. Follow each test file's existing way of faking the built files.
 - [ ] **Step 2: Run** `cd mac-mcp && npm run test:dev`; expected: the new tests fail.
 - [ ] **Step 3: Implement.**

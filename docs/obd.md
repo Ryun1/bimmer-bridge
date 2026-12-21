@@ -7,17 +7,21 @@ reads it through the `obd_*` tools of the same MCP server. It was added for the 
 error code are in [tools.md](tools.md#obd-bluetooth-reader); this page is how to set it up and
 use it.
 
-**Status:** stage 1 (desk work) is done. No real reader has been opened by the bridge yet: the
-code was tested against a scripted reader and a pseudo-terminal. The first run at the car is
-[obd-at-car-checklist.md](obd-at-car-checklist.md). Everything below marked "to be checked at
-the car" is not known yet.
+**Status:** stage 1 (desk work) is done, and the first run at the car was on 2026-12-20
+([obd-at-car-checklist.md](obd-at-car-checklist.md#the-first-run-2026-12-20)). Over the
+reader's Bluetooth serial port the bridge read the car, but macOS gave it only one working open
+per pairing, so a log could not start. The bridge can now also reach the reader over its
+Bluetooth LE side ([below](#bluetooth-le-ble)). That way is built and checked at the desk only:
+it has not yet run against the reader, which is powered only from the car. The first run's
+results are in [the checklist](obd-at-car-checklist.md#results) and win where they answer a
+point; everything below still marked "to be checked at the car" is not known yet.
 
 ## What it is for, and what it is not
 
 - **Generic engine data only.** The reader speaks generic OBD-II (SAE J1979): current data
   (service 01), stored and pending codes (03, 07), the freeze frame (02) and vehicle information
-  such as the VIN (09). On this car the engine module (the DME) is expected to answer; whether the gearbox
-  module answers too is to be checked at the car.
+  such as the VIN (09). On this car two modules answered on the first run: the engine module
+  (the DME, `12`) and the gearbox module (`18`).
 - **BMW work stays on the cable.** Fault memory in every module, `STATUS_` jobs, sweeps and the
   census are the `ediabas_*` tools over the K+DCAN cable, parked. The reader cannot carry BMW's
   own protocol, so it never replaces the cable.
@@ -33,10 +37,26 @@ this. **Never use a splitter with the reader and the K+DCAN cable at once:** bot
 K-line (pin 7), and the reader's own keep-alive messages would collide with the cable's
 telegrams. Take the reader out before the cable goes in, then run `bridge_health` as usual.
 
-## Pairing the Veepeak
+## Two ways to reach the reader
 
-The Veepeak is dual-mode: Bluetooth Classic with a serial port (SPP) and Bluetooth Low Energy.
-The bridge uses the serial port, so it pairs as a Classic device in macOS.
+The Veepeak is dual-mode: Bluetooth Classic with a serial port (SPP) and Bluetooth Low Energy
+(LE). The bridge can use either; `obdReader.kind` in the settings says which.
+
+| | `spp`: the serial port | `ble`: Bluetooth LE |
+|---|---|---|
+| How the Mac reaches it | the serial device macOS makes for a paired reader, `/dev/cu.<name>` | a small helper program, `obd-ble`, that the bridge starts and relays bytes through |
+| Setup | pair it in System Settings with the PIN | no pairing; macOS asks once to allow Bluetooth |
+| Opening it | at once | a scan, up to 20 s |
+| At the car | read the car on 2026-12-20, but only on the first open after a pairing | not yet run |
+
+The LE kind works only on macOS (the helper is a Mac program): set anywhere else, it is a
+start-up warning and there are no `obd_*` tools. Whichever kind is used, the reader takes one
+connection at a time: the phone's OBD app closed, or the phone's Bluetooth off.
+
+## Pairing the Veepeak (`spp`)
+
+For the serial port kind only; the LE kind needs no pairing. The reader pairs as a Classic
+device in macOS.
 
 1. Reader in the car's OBD port. It has no power switch: it is on whenever it is plugged in (a
    blue LED). Ignition position 2 so that the car answers later.
@@ -47,13 +67,63 @@ The bridge uses the serial port, so it pairs as a Classic device in macOS.
 3. On the Mac: System Settings > Bluetooth. The reader shows as `VEEPEAK`. Connect it; the PIN is
    `1234`.
 4. In Terminal: `ls /dev/cu.*`. A new `/dev/cu.<name>` is the reader's serial port. The exact
-   name is to be checked at the car (probably `/dev/cu.VEEPEAK`). If the reader pairs but no
-   `/dev/cu.*` appears, stop: the bridge cannot use it over SPP, and a BLE transport is a
-   separate piece of work.
+   name was `/dev/cu.VEEPEAK` on the first run. If the reader pairs but no `/dev/cu.*` appears,
+   the bridge cannot use it over SPP: use the LE kind ([below](#bluetooth-le-ble)).
 
-macOS created `/dev/cu.<name>` for another paired Classic device with a serial port on this Mac,
-so SPP is expected to work; whether it does for the Veepeak, and what opening the port does when
-the reader is out of range, are to be checked at the car.
+On the first run the port appeared and the bridge read the car through it, but only the first
+open after a pairing carried data; every later open got nothing until the reader was forgotten
+and paired again. Until that is solved, each connection over SPP needs that pairing made again
+([the checklist](obd-at-car-checklist.md#the-first-run-2026-12-20) says how).
+
+## Bluetooth LE (`ble`)
+
+Over its LE side the reader is not paired at all: the bridge starts a small helper, `obd-ble`,
+which scans for a device whose advertised name contains the configured name (`VEEPEAK`),
+connects, and relays bytes between the bridge and the reader. What may be sent is still decided
+in the bridge, by `policy/obd.json`, before a line reaches the helper
+([obd-ble/README.md](../obd-ble/README.md)). **Not yet run against the reader:** the helper and
+the bridge's side of it were checked at the desk with no reader present (the reader is powered
+only from the car). The car visit for it is
+[the checklist's Bluetooth LE part](obd-at-car-checklist.md#bluetooth-le-not-yet-run).
+
+**The helper.** macOS only, built from Swift, so it needs the Xcode Command Line Tools
+(`xcode-select --install`). In a source checkout `dev/update-mac.sh` builds it, as
+`obd-ble/out/obd-ble`; `dev/stage-install.sh` puts it in an install as
+`<prefix>/libexec/bimmer-bridge/obd-ble`, and the launchers point the server at it. A Homebrew
+install from release 0.16.0 has no helper: that release's source has none, so the LE kind needs
+a source checkout, or an install staged from one, until the next release.
+
+To set it up:
+
+1. In System Settings > Bluetooth, forget `VEEPEAK` if it is paired from the serial port kind.
+   Whether the old pairing gets in the way of LE is to be checked at the car; until then, forget
+   it.
+2. Close the phone's OBD app, or turn the phone's Bluetooth off: the reader takes one connection.
+3. Set `"obdReader": {"kind": "ble", "name": "VEEPEAK"}` ([Settings](#settings)) and restart
+   Claude.
+4. Reader in the car's OBD port (lit), cable out. Ask for `obd_health`. It can take up to 20 s,
+   where the serial port opened at once: the helper scans for the reader first.
+5. The first time, macOS asks once whether to allow Bluetooth, naming the app that started the
+   bridge (Claude, Terminal, iTerm …), not the helper. Allow it. The permission stays with that
+   app, so a rebuild or an upgrade of the bridge does not ask again. From Terminal it asked once
+   at the desk; from Claude Code and iTerm it did not ask at all. **From Claude Desktop it has not
+   been tried:** whether the prompt shows when the bridge's background recorder starts the
+   helper is to be checked at the car. If it never shows and the error says Bluetooth is not
+   allowed, turn it on for that app in System Settings > Privacy & Security > Bluetooth.
+
+`obd_health` then names the reader as `VEEPEAK (Bluetooth LE)`. Every failure to reach it is
+`[obd_reader_unavailable]`, starting `The OBD reader "VEEPEAK" (Bluetooth LE) cannot be used:`
+and then the reason:
+
+| The message goes on | What to do |
+|---|---|
+| it was not found within 20 s | is the reader plugged in and lit? Close the phone's OBD app or turn the phone's Bluetooth off; ask again |
+| Bluetooth is not allowed for the app that started the bridge | System Settings > Privacy & Security > Bluetooth: allow it for that app, ask again |
+| Bluetooth is off on this Mac | turn it on, ask again |
+| its Bluetooth LE side is not the expected kind (with what was found) | the reader connected but did not offer the expected service (`FFF0`) or characteristics, or the connect failed: note the message; `service` in the settings may need another value |
+| the helper `<path>` is not there | build it: `dev/update-mac.sh` in the checkout |
+| the helper `<path>` does not accept the bridge's arguments | a helper from another build: rebuild it with `dev/update-mac.sh` |
+| no answer from the helper within 23 s | the helper hung; ask again once |
 
 ## Settings
 
@@ -64,11 +134,25 @@ installed bridge), then restart Claude (Cmd+Q and reopen):
 "obdReader": { "kind": "spp", "path": "/dev/cu.VEEPEAK" }
 ```
 
-`path` is the device from step 4, absolute or starting with `~/`. `protocol` is optional: an
-ELM327 protocol number (`"3"`, `"4"` or `"5"`) to use in place of the reader's own search, set
-once the first run at the car has shown which one the DME uses. Without `obdReader` there are no
-`obd_*` tools at all. The full rules are in [tools.md](tools.md#obd-bluetooth-reader) and the
-`_obdReader` comment in `config.local.example.json`.
+or, for Bluetooth LE (macOS only):
+
+```json
+"obdReader": { "kind": "ble", "name": "VEEPEAK" }
+```
+
+For `spp`, `path` is the device from step 4, absolute or starting with `~/`. For `ble`, `name` is
+the reader's advertised name, 1 to 40 characters, matched as "the name contains it" with case
+ignored; `service` is optional, the reader's LE service (`"FFF0"` when left out). `path` belongs
+to `spp` only and `name` and `service` to `ble` only: a mix is a start-up warning and the reader
+is ignored. `protocol` is optional for both: an ELM327 protocol number (`"3"`, `"4"` or `"5"`) to
+use in place of the reader's own search; the first run found the DME on `5` by the search.
+Without `obdReader` there are no `obd_*` tools at all. The full rules are in
+[tools.md](tools.md#obd-bluetooth-reader) and the `_obdReader` comment in
+`config.local.example.json`.
+
+The recorder (below) keeps the reader it was started with. After changing `obdReader`, restart
+Claude, and if a recorder is still running, wait until it exits by itself (five minutes with no
+log and no `obd_*` call) before the next `obd_*` call, or it goes on using the old reader.
 
 ## The tools
 
@@ -90,9 +174,10 @@ once the first run at the car has shown which one the DME uses. Without `obdRead
 | `trims` | short- and long-term fuel trims and upstream O2 sensors, both banks, air flow, load |
 | `coldstart` | engine speed (weight 4), short-term fuel trims both banks (3), load (2), coolant, intake air temperature, long-term fuel trims both banks, throttle (1 each); stops after 10 minutes unless `maxMinutes` is given |
 
-K-line asks one PID per request, a few requests a second in all, so each PID in a preset gets
-about one reading a second. The real rate is to be checked at the car; until then
-`obd_log_start` gives its rates as estimates.
+K-line asks one PID per request. On the first run, engine idling, a request took about 250 ms
+(236 to 307 ms), so one pass over eight PIDs took about 2 s: about four requests a second in
+all, which a preset shares among its PIDs by their weights. The presets' rates are not yet set
+from that measurement, so `obd_log_start` still gives its rates as estimates.
 
 ## Logging a drive
 
@@ -101,7 +186,9 @@ two copies of the MCP server and stops them when it quits, so the recorder is a 
 own. A tool or the CLI starts it when needed; it keeps a log going when Claude quits or a new chat
 starts, and exits after five minutes with no log and no client. While it records, it keeps the
 Mac from idle sleep. With the lid closed on battery the Mac still sleeps: the log then shows a
-gap (`mac slept`), and a Bluetooth drop shows as a gap while the recorder reconnects.
+gap (`mac slept`), and a Bluetooth drop shows as a gap while the recorder reconnects. Over LE
+each reconnect is a new scan of up to 20 s, so the gaps are longer; when an open failed, the
+summary's gap line ends with `; last open error: …`, the last failure's message.
 
 A log ends with `obd_log_stop`, at its time limit, or by itself when the engine has been off for
 10 minutes (RPM 0, or no answer from the car), and, when `battery.warnBelowVolts` is set, after
@@ -155,7 +242,8 @@ One JSON-lines file per log in `obd-logs/` in the bridge's data folder
 (`~/Library/Application Support/ediabas-bridge/obd-logs/` on a Mac, or under `EDIABAS_DATA_DIR`
 when it is set), named `<YYYY-MM-DDTHHMM>-<label>.jsonl` (UTC). Each sample has its wall-clock
 time and the time since the start; gaps, errors and the end are lines of their own. The header
-names the reader, its protocol, the preset and the PIDs; the VIN in the header is stage 2 (for
+names the reader (its path, or for LE its name and service, with `transport` `bt-spp` or
+`bt-le`), its protocol, the preset and the PIDs; the VIN in the header is stage 2 (for
 now `obd_health` shows it). There is no location in the file. The recorder's socket, lock and own
 log are in `obd/` in the same folder.
 
@@ -182,7 +270,10 @@ The same rule as the cable: nothing that writes to the car.
 
 - Tools and the CLI pass PID keys or numbers, never text. The recorder builds each line from
   numbers, and every line written to the reader is judged by `policy/obd.json` inside the port's
-  write, the last step before it leaves the Mac. Anything not listed is refused.
+  write, the last step before it leaves the Mac. Anything not listed is refused. Over LE that
+  check is made before the line goes to the helper, which connects only to a device whose name
+  matches, writes only what the bridge gave it, and only to the reader's one write
+  characteristic.
 - **Refused:** service 04 (clears codes and the freeze frame and resets the readiness monitors),
   05, 06, 08 (runs a test or an actuator), 0A, every service the policy does not list, header
   commands (`ATSH` and the like, which could address any module) and the reader's own write
