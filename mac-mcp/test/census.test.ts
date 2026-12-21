@@ -107,6 +107,16 @@ describe("censusCall", () => {
     expect(r.calls).toContain("M3:IDENT");
   });
 
+  it("a module whose SGBD has no IDENT is marked no_job, not error, and the census goes on", async () => {
+    const r = rig({ "M2:IDENT": err("ediabas_error", "EDIABAS reported error 98", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" }) });
+    const out = await censusCall(r.deps, fresh(), { budgetSeconds: 30 });
+    expect(out.lines).toContain("M2: no IDENT job in the SGBD");
+    expect(out.state.done.M2).toMatchObject({ outcome: "no_job", code: "ediabas_error" });
+    expect(r.calls).toContain("M3:IDENT");
+    expect(out.finished).toBe(true);
+    expect(censusRecord(out.state).M2).toMatchObject({ error: "no IDENT job in the SGBD" });
+  });
+
   it("skips expectedSilent modules and policy-refused IDENT without sending", async () => {
     const r = rig({}, { expectedSilent: [{ ecu: "M1", reason: "fuse pulled" }], allowed: (q) => (q.ecu === "M2" ? "deny.m2" : null) });
     const out = await censusCall(r.deps, fresh(), { budgetSeconds: 30 });

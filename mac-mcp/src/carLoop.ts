@@ -2,7 +2,7 @@ import type { JobResult } from "./apiTypes.js";
 import { BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { cleanName, jobStatusText, localTime } from "./formatCommon.js";
 import type { ExpectedModule } from "./faTrc.js";
-import { findKey, isNoAnswerError } from "./formatEdiabas.js";
+import { findKey, isNoAnswerError, isNoSuchJobError } from "./formatEdiabas.js";
 import { ENGINE_BREAK_GRACE_MS, ENGINE_ENDE_GRACE_MS } from "./nativeClient.js";
 import type { Verdict } from "./preflight.js";
 import type { Outcome, SweepState } from "./sweepState.js";
@@ -330,6 +330,8 @@ export interface ModuleRunSpec {
   sessionLimitMs: number;
   /** The module line's text after `NAME: ` when the module gives no answer (IFH-0009). */
   noAnswerText: string;
+  /** The module line's text after `NAME: ` when the module's SGBD has no such job (SYS-0008). */
+  noJobText: string;
   /** The job answered OKAY: the module line's text after `NAME: `, and what is stored with it. May send more through ctx.loop and set ctx.stop. */
   onRead: (ecu: string, r: JobResult, ctx: ModuleContext) => Promise<{ text: string; mark: { faults?: string[]; fields?: Record<string, string> } }>;
   /** The count line, e.g. `Swept 3 of 5 (2 left).` */
@@ -353,6 +355,11 @@ export interface ModuleRunResult {
 /** True when a job error is EDIABAS's "no answer" (IFH-0009): the module is silent. */
 export function isNoAnswer(e: BridgeError): boolean {
   return isNoAnswerError({ code: e.code, message: e.message, details: e.details });
+}
+
+/** True when a job error says the module's SGBD has no such job (SYS-0008, job_not_found). */
+export function isNoSuchJob(e: BridgeError): boolean {
+  return isNoSuchJobError({ code: e.code, message: e.message, details: e.details });
 }
 
 /** The modules not yet done, each once, in list order with the last run's silent ones last. */
@@ -465,6 +472,11 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       if (isNoAnswer(e)) {
         lines.push(`${name}: ${spec.noAnswerText}`);
         mark(ecu, "silent", { code: e.code });
+        continue;
+      }
+      if (isNoSuchJob(e)) {
+        lines.push(`${name}: ${spec.noJobText}`);
+        mark(ecu, "no_job", { code: e.code });
         continue;
       }
       const forced = loop.errorStop(e, req);

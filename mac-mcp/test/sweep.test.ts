@@ -240,6 +240,17 @@ describe("sweepCall", () => {
     expect(out.finished).toBe(true);
   });
 
+  const noJob = () => err("ediabas_error", "EDIABAS reported error 98", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" });
+
+  it("a module whose SGBD has no FS_LESEN is marked no_job, not error, and the sweep goes on", async () => {
+    const r = rig({ "M2:FS_LESEN": noJob() });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(res.lines).toContain("M2: no fault memory read: the SGBD has no FS_LESEN job");
+    expect(res.state.done.M2).toMatchObject({ outcome: "no_job", code: "ediabas_error" });
+    expect(r.calls.filter((c) => c === "M3:FS_LESEN")).toHaveLength(1);
+    expect(res.finished).toBe(true);
+  });
+
   for (const code of ["telegram_not_allowed", "telegram_check_unavailable", "ediabas_unavailable", "cable_in_use", "ediabas_request_lost", "job_timeout"]) {
     it(`each final error stops for good: ${code}`, async () => {
       const r = rig({ "M2:FS_LESEN": err(code, "bad") });

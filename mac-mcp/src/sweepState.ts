@@ -9,7 +9,7 @@ import type { OrderSource } from "./vehicleOrder.js";
  * snapshot store it never throws on file errors: it logs a warning and returns false / null.
  */
 
-export type Outcome = "read" | "silent" | "error" | "skipped";
+export type Outcome = "read" | "silent" | "error" | "skipped" | "no_job";
 
 export interface SweepState {
   /** When the sweep started (ISO 8601); the resume window runs from here. */
