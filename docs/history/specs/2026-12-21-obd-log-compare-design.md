@@ -56,7 +56,9 @@ line. A short-term sample with no RPM near is not used.
 not:
 
 - warm: coolant at or above 80 °C;
-- closed loop: fuel system status 2 (closed loop). A log with no fuel-status sample (an older
+- closed loop: fuel system status 2 (closed loop). The log holds PID 03's first byte only, the
+  first fuel system's status, so both banks are filtered on it and the answer says so (found in
+  review; a status per bank needs the second byte in the file, which is not built). A log with no fuel-status sample (an older
   log, or a car that does not answer PID 03) is compared on the warm filter alone, and the answer
   says closed loop is not known.
 
@@ -67,7 +69,9 @@ named four cells loosely; a grid needs no judgement about what "cruise" is. Clau
 
 **Per bank and cell, for each log:** n, mean short-term trim, mean long-term trim, mean total
 (short + long). Then the difference of the totals. With no long-term trim in a log, the total
-column is the short-term trim and the answer says so. A cell with fewer than 10 samples in either
+column is the short-term trim and the answer says so; where only one log has it for a bank, no
+difference is given for that bank (`n/a`), since the totals would differ by the long-term trim
+itself (found in review). A cell with fewer than 10 samples in either
 log prints its numbers and `too few` in place of the difference.
 
 **The answer.** A line per log (name, label, preset, start, length, and which filters applied),

@@ -214,8 +214,8 @@ and read by Claude.
 
 ## A cold-start log
 
-The `coldstart` preset records the engine from key-on: idle speed, coolant, intake air, load and
-both banks' fuel trims. At about 250 ms a request, engine speed comes about every second, the
+The `coldstart` preset records the engine from key-on: idle speed, coolant, intake air, load,
+both banks' fuel trims, the throttle and the fuel system status. At about 250 ms a request, engine speed comes about every second, the
 short-term trims every 1.5 s and the slow values every 4 to 5 s.
 
 1. That morning, before the first start, plug the reader in.
@@ -258,7 +258,8 @@ owner's car notes (the `e61-project-logging` skill, on the owner's setup) and co
 and each cell of engine speed and load, the number of samples and the mean short-term, long-term
 and total trim in each log, and the difference of the totals (the second log minus the first).
 It uses warm samples only (coolant at or above 80 °C) and closed loop only (fuel system status
-2), each when the log holds that PID, and says which filters it applied to each log. A cell with
+2), each when the log holds that PID, and says which filters it applied to each log. The log
+holds the first fuel system's status only, so both banks are filtered on it. A cell with
 fewer than 10 samples in either log shows its numbers and `too few` in place of a difference.
 The answer is readings, not a verdict. The `trims`, `warmup` and `coldstart` presets log the
 PIDs it needs; whether this car's engine answers the fuel system status (PID 03, which its

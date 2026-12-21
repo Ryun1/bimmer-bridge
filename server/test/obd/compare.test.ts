@@ -69,8 +69,8 @@ describe("compareSessions", () => {
     const text = compareSessions(log("2026-12-15T0900-before", 60, idle(1.2, 3.4), { label: "before" }), log("2026-12-20T0900-after", 50, idle(-0.5, 3.0), { label: "after" }));
     const lines = text.split("\n");
     expect(lines[0]).toBe("OBD log comparison: fuel trims by operating cell (readings only). Difference = b − a.");
-    expect(lines[1]).toMatch(/^a: 2026-12-15T0900-before "before" \(preset trims\), started \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}, 01:00 long; filters: warm \(coolant ≥ 80 °C\); closed loop \(fuel status 2\)\.$/);
-    expect(lines[2]).toMatch(/^b: 2026-12-20T0900-after "after" \(preset trims\), started .+, 00:50 long; filters: warm \(coolant ≥ 80 °C\); closed loop \(fuel status 2\)\.$/);
+    expect(lines[1]).toMatch(/^a: 2026-12-15T0900-before "before" \(preset trims\), started \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}, 01:00 long; filters: warm \(coolant ≥ 80 °C\); closed loop \(fuel system 1 status 2, used for both banks\)\.$/);
+    expect(lines[2]).toMatch(/^b: 2026-12-20T0900-after "after" \(preset trims\), started .+, 00:50 long; filters: warm \(coolant ≥ 80 °C\); closed loop \(fuel system 1 status 2, used for both banks\)\.$/);
     expect(lines[3]).toBe("Short-term trim samples used: a 120 of 120; b 100 of 100.");
     expect(lines[4]).toBe("Cells: RPM band and load band.");
     expect(lines[5]).toBe("Total = short-term + long-term trim.");
@@ -118,7 +118,7 @@ describe("compareSessions", () => {
   it("a log with no coolant is not filtered by temperature, and the answer says so and that the logs are not filtered alike", () => {
     const { coolant: _c, ...noCoolant } = idle(1, 0);
     const text = compareSessions(log("a", 30, noCoolant), log("b", 30, idle(1, 0)));
-    expect(text.split("\n")[1]).toMatch(/; filters: not by temperature \(no coolant in this log\); closed loop \(fuel status 2\)\.$/);
+    expect(text.split("\n")[1]).toMatch(/; filters: not by temperature \(no coolant in this log\); closed loop \(fuel system 1 status 2, used for both banks\)\.$/);
     expect(text).toContain("Note: the two logs are not filtered alike.");
     expect(text).toContain("a 60 of 60;");
   });
@@ -142,7 +142,27 @@ describe("compareSessions", () => {
     const { ltft1: _1, ltft2: _2, ...noLtft } = idle(1.5, 0);
     const text = compareSessions(log("a", 30, idle(1, 3)), log("b", 30, noLtft));
     expect(text).toContain("b has no long-term trim: its total is the short-term trim.");
-    expect(cells(bank(text, 1)[1] ?? "")).toEqual(["idle <1000, load <30", "30", "1.0", "3.0", "4.0", "30", "1.5", "-", "1.5", "-2.5"]);
+    expect(text).toContain("No difference is given (n/a) for a bank where only one log has the long-term trim.");
+    // 4.0 against 1.5 would be the long-term trim's 3 points, not a change: no difference is printed.
+    expect(cells(bank(text, 1)[1] ?? "")).toEqual(["idle <1000, load <30", "30", "1.0", "3.0", "4.0", "30", "1.5", "-", "1.5", "n/a"]);
+  });
+
+  it("with no long-term trim in either log, the short-term trims are compared and the difference is given", () => {
+    const { ltft1: _1, ltft2: _2, ...noLtft } = idle(1.5, 0);
+    const { ltft1: _3, ltft2: _4, ...noLtftB } = idle(4, 0);
+    const text = compareSessions(log("a", 30, noLtft), log("b", 30, noLtftB));
+    expect(text).toContain("a has no long-term trim: its total is the short-term trim.");
+    expect(text).toContain("b has no long-term trim: its total is the short-term trim.");
+    expect(text).not.toContain("n/a");
+    expect(cells(bank(text, 1)[1] ?? "")).toEqual(["idle <1000, load <30", "30", "1.5", "-", "1.5", "30", "4.0", "-", "4.0", "+2.5"]);
+  });
+
+  it("a long-term trim missing for one bank only is named by its bank", () => {
+    const { ltft2: _2, ...noLtft2 } = idle(1, 3);
+    const text = compareSessions(log("a", 30, idle(1, 3)), log("b", 30, noLtft2));
+    expect(text).toContain("b has no long-term trim for bank 2: its total there is the short-term trim.");
+    expect(cells(bank(text, 1)[1] ?? "").pop()).toBe("0.0");
+    expect(cells(bank(text, 2)[1] ?? "").pop()).toBe("n/a");
   });
 
   it("a join never crosses a gap: RPM on the other side of a gap is not near", () => {
@@ -168,6 +188,46 @@ describe("compareSessions", () => {
     expect(cells(bank(compareSessions(at(18_500, 700), log("b", 30, idle(1, 0))), 1)[2] ?? "")[0]).toBe("2000–2999");
     const far = log("a", 0, {}, { lines: [sample(20_000 - HOLD_MS.rpm - 1, "0C", 700), sample(20_000, "06", 4)] });
     expect(compareSessions(far, log("b", 30, idle(1, 0)))).toContain("a 0 of 1 (1 no RPM near)");
+  });
+
+  it("on a tie the earlier sample wins", () => {
+    const tie = log("a", 0, {}, { lines: [sample(19_000, "0C", 700), sample(20_000, "06", 4), sample(21_000, "0C", 2500)] });
+    const rows = bank(compareSessions(tie, log("b", 30, { ...idle(1, 0), rpm: () => 2500 })), 1).slice(1).map(cells);
+    expect(rows.map((r) => `${r[0]}: ${r[1]}`)).toEqual(["idle <1000: 1", "2000–2999: 0"]);
+  });
+
+  it("each joined PID has its hold time, and a sample with none near is counted by what was missing", () => {
+    // One short-term sample at 100 s with RPM beside it; `other` is the only sample of one more PID.
+    const one = (other: SessionLine[]) => log("a", 0, {}, { lines: [sample(100_000, "0C", 700), sample(100_050, "06", 4), ...other] });
+    const b = log("b", 30, idle(1, 0));
+    const used = (other: SessionLine[]) => /a (\d of 1[^;]*);/.exec(compareSessions(one(other), b))?.[1];
+    expect(used([sample(100_050 - HOLD_MS.coolant, "05", 90)])).toBe("1 of 1");
+    expect(used([sample(100_049 - HOLD_MS.coolant, "05", 90)])).toBe("0 of 1 (1 no coolant near)");
+    expect(used([sample(100_050 + HOLD_MS.fuel_status, "03", 2)])).toBe("1 of 1");
+    expect(used([sample(100_051 + HOLD_MS.fuel_status, "03", 2)])).toBe("0 of 1 (1 no fuel status near)");
+    expect(used([sample(100_050 - HOLD_MS.ltft, "07", 3)])).toBe("1 of 1");
+    expect(used([sample(100_049 - HOLD_MS.ltft, "07", 3)])).toBe("0 of 1 (1 no long-term trim near)");
+    // Load is only joined when both logs hold it, and b does.
+    expect(used([sample(100_050 + HOLD_MS.load, "04", 20)])).toBe("1 of 1");
+    expect(used([sample(100_051 + HOLD_MS.load, "04", 20)])).toBe("0 of 1 (1 no load near)");
+  });
+
+  it("a PID the car answered only at the start still filters: the samples with none near are left out and counted, never passed unfiltered", () => {
+    const sporadic = { ...idle(1, 0), status: (s: number) => (s < 5 ? 2 : Number.NaN) };
+    const text = compareSessions(log("a", 100, sporadic), log("b", 30, idle(1, 0)));
+    // The last status sample is at 4.15 s; its 15 s hold reaches the short-term samples of seconds 0 to 18, in both banks.
+    expect(text).toContain("a 38 of 200 (162 no fuel status near)");
+  });
+
+  it("the sample the logger took just before the Mac slept lies inside that gap line and is joined to nothing", () => {
+    // The logger's "mac slept" gap runs from the start of the previous loop turn to the turn that saw the jump.
+    const lines: SessionLine[] = [
+      sample(9_000, "0C", 700),
+      sample(10_100, "06", 4),
+      { type: "gap", from: new Date(START + 10_000).toISOString(), to: new Date(START + 3_610_250).toISOString(), m0: 10_000, m1: 10_250, reason: "mac slept", attempts: 0 },
+      sample(10_400, "0C", 700),
+    ];
+    expect(compareSessions(log("a", 0, {}, { lines }), log("b", 30, idle(1, 0)))).toContain("a 0 of 1 (1 no RPM near)");
   });
 
   it("a cell with fewer than 10 samples in either log shows its numbers and 'too few' in place of the difference", () => {
@@ -236,14 +296,14 @@ describe("compareSessions", () => {
     expect(cells(bank(text, 1)[1] ?? "").pop()).toBe("+1.0");
   });
 
-  it("two long logs (40 000 samples each) are compared without scanning every sample for every sample", () => {
-    const long = (stft: number) => log(`long${stft}`, 5000, { ...idle(stft, 1), rpm: (s) => 700 + (s % 4) * 900, load: (s) => 20 + (s % 3) * 25 });
+  // 14 hours at one PID every 125 ms. A join that scanned a PID's samples for each short-term sample would be
+  // 100 000 × 5 joins × 50 000 samples: far past the timeout, on any machine. No wall-clock bound, so load cannot fail it.
+  it("two long logs (400 000 samples each) are compared by binary search, not by scanning every sample for every sample", { timeout: 60_000 }, () => {
+    const long = (stft: number) => log(`long${stft}`, 50_000, { ...idle(stft, 1), rpm: (s) => 700 + (s % 4) * 900, load: (s) => 20 + (s % 3) * 25 });
     const [a, b] = [long(1), long(2)];
-    expect(a.lines.length).toBeGreaterThan(40_000);
-    const t0 = performance.now();
+    expect(a.lines.length).toBeGreaterThan(400_000);
     const text = compareSessions(a, b);
-    expect(performance.now() - t0).toBeLessThan(2000);
-    expect(text).toContain("a 10000 of 10000; b 10000 of 10000.");
+    expect(text).toContain("a 100000 of 100000; b 100000 of 100000.");
     expect(bank(text, 1)).toHaveLength(13);
   });
 

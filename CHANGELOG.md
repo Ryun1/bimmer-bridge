@@ -62,8 +62,8 @@ that builds stops before the suites when `swiftc` is missing. Nothing changes on
 operating condition: for each bank and each cell of engine speed and load, the samples and the
 mean short-term, long-term and total trim in each log, and the difference of the totals, the
 second log minus the first. It uses warm samples (coolant at or above 80 °C) and closed-loop
-samples (fuel system status 2), each when the log holds that PID, says which filters it applied
-to each log, and gives `too few` in place of a difference for a cell with fewer than 10 samples
+samples (fuel system status 2, the first fuel system's, used for both banks), each when the log
+holds that PID, says which filters it applied to each log, and gives `too few` in place of a difference for a cell with fewer than 10 samples
 in either log. It reads the two files; nothing is sent to the car. With `obdReader` set there are
 now nine `obd_*` tools, 32 tools in all.
 

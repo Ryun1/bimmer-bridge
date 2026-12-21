@@ -16,7 +16,11 @@ import { clock, columns, isEnd, isGap, isSample, lastM, startWall, type Session 
 export const HOLD_MS = { rpm: 5_000, load: 5_000, fuel_status: 15_000, coolant: 60_000, ltft: 60_000 } as const;
 /** Coolant at or above this is a warm engine. */
 export const WARM_C = 80;
-/** PID 03's first byte when the bank runs closed loop on its O2 sensors. */
+/**
+ * PID 03's first byte when fuel system 1 runs closed loop on its O2 sensors. The log holds that
+ * byte only (pids.ts `fuel_status`), not the second fuel system's, so both banks are filtered on
+ * it and the answer says so.
+ */
 export const CLOSED_LOOP = 2;
 /** A cell with fewer samples than this in either log gets `too few` in place of a difference. */
 export const MIN_CELL_SAMPLES = 10;
@@ -224,7 +228,7 @@ function logLine(id: "a" | "b", s: Session, log: Log): string {
   const label = cleanText(typeof s.header.label === "string" ? s.header.label : String(s.header.session), 60);
   const preset = cleanText(typeof s.header.preset === "string" ? s.header.preset : "custom", 30);
   const warm = hasAny(log, PID.coolant) ? `warm (coolant ≥ ${WARM_C} °C)` : "not by temperature (no coolant in this log)";
-  const loop = hasAny(log, PID.fuel_status) ? `closed loop (fuel status ${CLOSED_LOOP})` : "closed loop not known (no fuel status in this log)";
+  const loop = hasAny(log, PID.fuel_status) ? `closed loop (fuel system 1 status ${CLOSED_LOOP}, used for both banks)` : "closed loop not known (no fuel status in this log)";
   return `${id}: ${session} "${label}" (preset ${preset}), started ${Number.isNaN(start) ? "?" : localTime(new Date(start))}, ${clock(total)} long; filters: ${warm}; ${loop}.`;
 }
 
@@ -268,6 +272,13 @@ export function compareSessions(a: Session, b: Session): string {
     const which = lacking.length < withStft.length ? ` for bank ${lacking.join(" and ")}` : "";
     out.push(`${id} has no long-term trim${which}: its total${which === "" ? "" : " there"} is the short-term trim.`);
   }
+  // A total with the long-term trim against one without it differs by that trim, which is not a change between the logs.
+  const oneSided = (i: number) => {
+    const ra = xa.banks[i];
+    const rb = xb.banks[i];
+    return ra !== undefined && rb !== undefined && ra.hasStft && rb.hasStft && ra.hasLtft !== rb.hasLtft;
+  };
+  if (BANKS.some((_, i) => oneSided(i))) out.push("No difference is given (n/a) for a bank where only one log has the long-term trim.");
 
   const cellName = (i: number) => (useLoad ? `${RPM_BANDS[Math.floor(i / LOAD_BANDS.length)]}, ${LOAD_BANDS[i % LOAD_BANDS.length]}` : (RPM_BANDS[i] ?? "?"));
   const side = (r: BankResult, c: Cell | undefined): string[] => {
@@ -291,7 +302,7 @@ export function compareSessions(a: Session, b: Session): string {
       const ca = ra.cells.get(k);
       const cb = rb.cells.get(k);
       const enough = ca !== undefined && cb !== undefined && ca.n >= MIN_CELL_SAMPLES && cb.n >= MIN_CELL_SAMPLES;
-      const diff = enough ? signed((cb.stft + cb.ltft) / cb.n - (ca.stft + ca.ltft) / ca.n) : "too few";
+      const diff = !enough ? "too few" : oneSided(i) ? "n/a" : signed((cb.stft + cb.ltft) / cb.n - (ca.stft + ca.ltft) / ca.n);
       rows.push([cellName(k), ...side(ra, ca), ...side(rb, cb), diff]);
     }
     out.push(`Bank ${bk.bank} (%):`, ...columns(rows));
