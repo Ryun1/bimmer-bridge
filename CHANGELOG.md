@@ -83,6 +83,23 @@ layout" below: they are the whole update.
   the SGBD has no FS_LESEN job`, not as an error (the census does the same for `IDENT`). A module that
   gives no answer gets one second try after every module has had its first, unless it was also
   silent in the run this one replaced; a stopped call says `Second try owed: …`.
+- **The sweep and the census send modules in groups.** Up to six modules go to the engine as one
+  `jobs` request, not one request per module, so the cable is opened once per group. The request
+  carries `startWithinSeconds`, so no module starts later than it could have alone under the time
+  budget and the car-session limit; a module not started stays to do. A later battery voltage read
+  rides as the last item of a group's request. A stop in the middle of a group keeps the answers
+  already read, except a module that still wanted its info memory or fault details, which is read
+  again on the next call. A group's request that fails whole with a code that stops the sweep marks
+  none of its modules. This needs the Zig engine from the same version of the repo: with an engine
+  that does not know `startWithinSeconds` each group's modules are marked `error` with
+  `bad_request`. The .NET reference engine does not have it. Not yet run at the car
+  ([tools.md](docs/tools.md#the-sweep)).
+- **`ediabas_sweep` with `census: true` reads the idents in the same pass.** After each group's
+  `FS_LESEN` request it asks `IDENT` of the group's modules that were not silent or skipped, and when the sweep is done it
+  prints, compares and stores the census as `ediabas_census` does, so one pass does what took two.
+  Each module line ends `; IDENT: <text>`; a call that stops with reads owed says `IDENT owed: …`,
+  and the next call asks them first. The choice is fixed when the sweep starts. `ediabas_census`
+  stays for a census alone. Not yet run at the car.
 - **`ediabas_changes` and the battery history.** An entry whose own state is "has not occurred"
   prints as `new entry, has not occurred: …`, not as `new:`, and the sweep counts such entries
   apart from the faults. A past day whose fields are all ones (a charge of 99.6 %, a mileage of
