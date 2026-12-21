@@ -8,6 +8,8 @@ import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { MergedSnapshot } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
+import type { CarEvent } from "./carLog.js";
+import type { ViewContext } from "./historyStore.js";
 
 /**
  * ediabas_session_report: one stored car session (snapshotStore.ts) as markdown, optionally saved
@@ -24,6 +26,24 @@ function asResult(r: SnapshotRead): JobResult {
 function readAtOf(r: SnapshotRead): { readAt?: number } {
   const ms = Date.parse(r.at);
   return Number.isFinite(ms) ? { readAt: ms } : {};
+}
+
+const BLOCK_1 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
+const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
+
+/**
+ * The KGM block views' context, as a live call gives it: block 3 is checked against the comparison's
+ * earlier block-3 read (`previous`); block 1 is dated from the session's own block 3 (`batch`) with
+ * the same check (`block3Previous`). Nothing for any other read.
+ */
+function blockContext(s: SessionSnapshot, r: SnapshotRead, block3Previous: SnapshotRead | undefined): Pick<ViewContext, "previous" | "batch" | "block3Previous"> {
+  if (r.args !== "" || ![r.ecu, r.variant].some((n) => n?.toUpperCase() === "KGM_60")) return {};
+  const job = r.job.toUpperCase();
+  const previous = block3Previous ? { at: block3Previous.at, sets: block3Previous.sets as ResultSet[] } : undefined;
+  if (job === BLOCK_3) return previous ? { previous } : {};
+  if (job !== BLOCK_1) return {};
+  const own = s.reads[`${r.ecu}:${BLOCK_3}`];
+  return { ...(own ? { batch: [asResult(own)] } : {}), ...(previous ? { block3Previous: previous } : {}) };
 }
 
 /** A fenced block whose fence is longer than any run of backticks inside. */
@@ -52,9 +72,19 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
 /**
  * The session as markdown (merged with the sessions of its read, if any). `diff` is the text of
  * ediabas_changes, or the reason there is none;
- * `prev` the start (ISO) of the session it compares with, for the heading.
+ * `prev` the start (ISO) of the session it compares with, for the heading. `block3Previous`: the
+ * earlier KGM_60 block-3 read the comparison checked block 3 against (sessionDiff comparedBlock3),
+ * so the Readings date blocks 1 and 3 with the same check as the Changes.
  */
-export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offsets: OdometerOffsets = {}, prev?: string, meanings?: ReadonlyMap<string, Map<string, Meaning>>): string {
+export function sessionMarkdown(
+  cur: MergedSnapshot,
+  diff: string | null,
+  offsets: OdometerOffsets = {},
+  prev?: string,
+  meanings?: ReadonlyMap<string, Map<string, Meaning>>,
+  carLog: CarEvent[] = [],
+  block3Previous?: SnapshotRead,
+): string {
   const out = [`# Bridge session ${storedTime(cur.start)}`, ""];
   if (cur.merged && cur.merged.length > 1) {
     const others = cur.merged.slice(1).reverse().map(storedTime).join(", ");
@@ -73,7 +103,12 @@ export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offset
   const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
   if (!others.length) out.push("No other reads in this session.", "");
   for (const r of others) {
-    out.push(`### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`, "", ...fenced(formatJobResult(asResult(r), { offsets, ...readAtOf(r), ...(meanings?.get(`${r.ecu}:${r.job}`) ? { meanings: meanings.get(`${r.ecu}:${r.job}`)! } : {}) })), "");
+    out.push(
+      `### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`,
+      "",
+      ...fenced(formatJobResult(asResult(r), { offsets, ...readAtOf(r), ...blockContext(cur, r, block3Previous), ...(carLog.length ? { carLog } : {}), ...(meanings?.get(`${r.ecu}:${r.job}`) ? { meanings: meanings.get(`${r.ecu}:${r.job}`)! } : {}) })),
+      "",
+    );
   }
 
   out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.");

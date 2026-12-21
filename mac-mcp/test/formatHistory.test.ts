@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { CarEvent } from "../src/carLog.js";
 import type { JobResult } from "../src/apiTypes.js";
 import { formatJobResult } from "../src/formatEdiabas.js";
 import { addressNames, BLOCK3_CAPACITY, formatHistoryResult, isHistoryResult, parseBlock, wrapLines } from "../src/formatHistory.js";
@@ -484,6 +485,15 @@ describe("wake-up row times (wakeDating.ts)", () => {
     expect(t).toContain(`${FOOTER}\nTimes: the cluster's counter, anchored on the newest row as this read's own wake-up; not checked: no earlier read to check the counter against; times are upper bounds ("no later than"). Rows from row 14 on are older than a counter restart and are not dated.`);
     expect(t).not.toContain("cannot be dated");
     expect(t).not.toMatch(/NaN|Invalid Date/);
+  });
+
+  it("a dated row carries the fuses the car log has out at its time", () => {
+    const out: CarEvent = { id: "e1", at: new Date(readAt - 60_000).toISOString(), day: false, kind: "fuse_out", item: "F36", modules: ["PGS_65_2"], added: "2026-12-21T00:00:00Z" };
+    const t = formatHistoryResult(result(BLOCK3_JOB, sets), { readAt, carLog: [out] });
+    expect(t).toMatch(new RegExp(`^\\| 1 \\| .* \\| 199849 \\| no later than ${minute(readAt)}; out: F36 \\|$`, "m"));
+    expect(t).toMatch(new RegExp(`^\\| 2 \\| .* \\| 199714 \\| no later than ${minute(readAt - 135_000)} \\|$`, "m"));
+    expect(t).toMatch(/^\| 14 \| .* \| 1558 \| – \|$/m);
+    expect(formatHistoryResult(result(BLOCK3_JOB, sets), { readAt, carLog: [] })).toBe(formatHistoryResult(result(BLOCK3_JOB, sets), { readAt }));
   });
 
   it("the Highest rel. time line is left out when the view dates rows, kept without a read time", () => {

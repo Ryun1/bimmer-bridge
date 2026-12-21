@@ -7,6 +7,7 @@ import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErro
 import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
 import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
+import type { CarEvent } from "./carLog.js";
 
 /**
  * The tools that send POST /ediabas/jobs: ediabas_read_faults, ediabas_jobs and
@@ -69,6 +70,8 @@ export interface History {
   sessionStart: () => number | null;
   /** The clock (ms since the epoch), for the read's time; default Date.now. */
   now?: () => number;
+  /** The car log's live events, for the fuses out at a dated wake-up row; default none. */
+  carLog?: () => CarEvent[];
 }
 
 /**
@@ -94,6 +97,8 @@ export function historyView(
   ctx.readAt = (history?.now ?? Date.now)();
   if (offsets) ctx.offsets = offsets;
   if (meanings?.size) ctx.meanings = meanings;
+  const events = history?.carLog?.() ?? [];
+  if (events.length) ctx.carLog = events;
   let previous: StoredRead | undefined;
   if (history && key && session !== null) {
     if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;

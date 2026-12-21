@@ -115,14 +115,17 @@ export function parseWhen(text: string | undefined, now: number): { at: string; 
 
 /**
  * The event's time in ms. A `day` event is 12:00 local of its date, or the time it was added when
- * that is earlier (an event cannot happen after it is recorded).
+ * that is earlier (an event cannot happen after it is recorded), but never before the local start
+ * of its date (an `added` before it, from a time-zone change or a hand edit, would place it before
+ * its printed date).
  */
 export function eventTime(e: CarEvent): number {
   if (!e.day) return Date.parse(e.at);
   const [y, m, d] = e.at.split("-").map(Number) as [number, number, number];
+  const start = new Date(y, m - 1, d, 0, 0).getTime();
   const noon = new Date(y, m - 1, d, 12, 0).getTime();
   const added = Date.parse(e.added);
-  return Number.isFinite(added) ? Math.min(noon, added) : noon;
+  return Number.isFinite(added) ? Math.max(start, Math.min(noon, added)) : noon;
 }
 
 /** `2026-12-16 12:46`, or `2026-12-16 (time not given)` for a day event. */
@@ -345,11 +348,16 @@ export function eventLine(e: CarEvent): string {
   return `${whenText(e)}  ${what}${note}  [${e.id}]`;
 }
 
+/** `F36 since 2026-12-16 12:46 (PGS_65_2)`, or `F51 since 2026-12-16 (time not given) (DWA_E65)`. */
+export function fuseOutText(f: { item: string; since: CarEvent; modules: string[] }): string {
+  return `${f.item} since ${whenText(f.since)}${f.modules.length ? ` (${f.modules.join(", ")})` : ""}`;
+}
+
 /** `Out now: F36 since 2026-12-16 12:46 (PGS_65_2); F51 since 2026-12-16 (time not given) (DWA_E65).` or `No fuse is logged as out.` */
 export function openLine(events: CarEvent[], t: number): string {
   const out = fusesOut(events, t);
   if (!out.length) return "No fuse is logged as out.";
-  return `Out now: ${out.map((f) => `${f.item} since ${whenText(f.since)}${f.modules.length ? ` (${f.modules.join(", ")})` : ""}`).join("; ")}.`;
+  return `Out now: ${out.map(fuseOutText).join("; ")}.`;
 }
 
 export interface BridgeSpan {
