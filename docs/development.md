@@ -262,7 +262,7 @@ engine (or a new version): refill it with `node --import ./tools/ts-resolve.mjs 
 
 **Going back to the .NET engine.** The .NET engine (`reference/engine/ediabasd-net`) is kept as the reference.
 Build it with the command `reference/reference-engine.sh` prints when it is not built
-(`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release <repo>/engine/ediabasd-net`),
+(`DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release <repo>/reference/engine/ediabasd-net`),
 set `"ediabasdPath": "<repo>/reference/reference-engine.sh"` in `config.local.json` (an
 `EDIABASD_PATH` in Claude Desktop's environment for the server overrides the file's
 `ediabasdPath`, so leave it unset or point it there too; the script sets

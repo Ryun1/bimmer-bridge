@@ -10,12 +10,12 @@ screen, the .NET tools in `reference/harness/`, are described in
 in the VM is `watch/deploy/serve.py`; its contract is
 [watch/agent/deploy.md](../watch/agent/deploy.md).
 
-- `reference-engine.sh` is a value for `ediabasdPath` (or `EDIABASD_PATH`, which wins): it starts
+- `reference/reference-engine.sh` is a value for `ediabasdPath` (or `EDIABASD_PATH`, which wins): it starts
   the .NET reference engine (`reference/engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set (from
   Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine
   ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
   prints the build command.
-  `reference-replay.sh` (`reference-engine.sh --replay`) does the same for the .NET replay build
+  `reference/reference-replay.sh` (`reference-engine.sh --replay`) does the same for the .NET replay build
   (`reference/harness/ediabasd-replay`), for a desk run through the MCP server (below, `mcp-desk.ts`).
 - `preflight-check.ts` (`node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm`)
   asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
