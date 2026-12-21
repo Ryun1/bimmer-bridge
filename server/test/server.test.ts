@@ -129,7 +129,7 @@ describe("MCP server", () => {
     expect(props("ediabas_jobs")).toEqual(["jobs", "raw", "timeoutSeconds"]);
     expect(props("ediabas_describe")).toEqual(["ecu", "filter", "fromFile", "job", "namesOnly", "table"]);
     expect(props("bridge_logs_read")).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
-    expect(props("ediabas_sweep")).toEqual(["budgetSeconds", "details", "includeInfoMemory", "restart"]);
+    expect(props("ediabas_sweep")).toEqual(["budgetSeconds", "census", "details", "includeInfoMemory", "restart"]);
     expect(props("ediabas_census")).toEqual(["budgetSeconds", "restart"]);
     expect(props("ediabas_drain_read")).toEqual(["budgetSeconds", "ecus"]);
     expect(props("ediabas_fault_history")).toEqual(["code", "ecu", "includeInfoMemory"]);

@@ -421,7 +421,7 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   job whose module answers pending more than 4,096 times in one transmit gets the pending telegram
   as its answer where the reference would wait on.
 
-## The job service (D60 to D74)
+## The job service (D60 to D75)
 
 - D60 (proposed, to be confirmed by Ryan): a stdio request line is measured in bytes, at most
   65,536; the .NET engine measures it in UTF-16 units (`StdioServer.cs`, `line.Length`). A line of
@@ -671,3 +671,17 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   `job-cases.json` hold unchanged. The cost if rejected: every job pays up to a poll's sleep
   after it has finished. Kept wrongly: none known; a wake-up that is lost costs one poll's
   50 ms, as before, never a hang.
+- D75 (proposed, to be confirmed by Ryan; performance): `jobs` takes `startWithinSeconds`, a
+  whole number of seconds, at least 1, read as `timeoutSeconds` is (`src/service/request.zig`,
+  `wholeSeconds`). Once the request has run that long, each item not yet started is answered
+  `not_run` with "The request reached its N s start limit before this job started."
+  (`src/service/service.zig`, `runItem`); a job that is running is never cut by it, and absent or
+  `null` is no limit. The reference has no such parameter: it refuses the key as an unknown
+  property, as both engines do on `job`. It lets a client send several jobs as one request (one
+  open of the cable) and still bound when the last one may start, which the server's sweep uses
+  for its groups of modules. No golden case drives it (the golden files are shared with the
+  reference); the Zig files' own tests hold it (`service.zig`
+  "startWithinSeconds: no item starts once the request has run that long", `request.zig` "jobs:
+  startWithinSeconds is absent, null or a whole number of seconds"). The cost if
+  rejected: a client that must bound a request's end sends one job per request, and pays one open
+  of the cable for each. Kept wrongly: none known; a request without the parameter runs as before.

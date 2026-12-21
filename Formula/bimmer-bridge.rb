@@ -1,4 +1,4 @@
-# url and sha256 name the source archive of release v0.16.0, the sha256 from that release's
+# url and sha256 name the source archive of release v0.17.0, the sha256 from that release's
 # SHA256SUMS. A version bump changes url; sha256 follows in a commit after the release is
 # published, and between the two `brew install` stops at the download or its checksum, before any
 # build (docs/development.md, "The release workflow, the tarballs and the Homebrew formula").
@@ -6,7 +6,7 @@ class BimmerBridge < Formula
   desc "Read-only BMW diagnostics: EDIABAS engine for a K+DCAN cable, as an MCP server"
   homepage "https://github.com/Ryun1/bimmer-bridge"
   url "https://github.com/Ryun1/bimmer-bridge/releases/download/v0.17.0/bimmer-bridge-0.17.0.tar.gz"
-  sha256 "b0759a2d2cf1158c626c3b0c19ee5abac654dd20e25e374e592fc6f5cb9af245"
+  sha256 "001a13b74102d47dc3a3cd91fbf130bb53f88ca842dedf2ce28c1d562700b16b"
   license "GPL-3.0-only"
 
   depends_on "node"

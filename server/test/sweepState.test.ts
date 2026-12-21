@@ -135,6 +135,20 @@ describe("SweepStore", () => {
     writeFileSync(path, JSON.stringify(stored()));
     expect(store.load()).toEqual(stored());
   });
+  it("keeps census and each module's ident; a file without them loads as before; a census that is not a boolean reads as absent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sweep-"));
+    const path = join(dir, "sweep.json");
+    const store = new SweepStore(path);
+    const s = stored({ census: true, done: { DME: { at: "x", outcome: "read", faults: [], ident: { outcome: "read" }, fields: { ID_BMW_NR: "1" } }, EGS: { at: "x", outcome: "no_job", ident: { outcome: "error", code: "job_status" } } } });
+    expect(store.save(s)).toBe(true);
+    expect(store.load()).toEqual(s);
+    writeFileSync(path, JSON.stringify(stored()));
+    const old = store.load()!;
+    expect(old).toEqual(stored());
+    expect(old).not.toHaveProperty("census");
+    writeFileSync(path, JSON.stringify({ ...stored(), census: "yes" }));
+    expect(store.load()).toEqual(stored());
+  });
   it("loads invalid or misshapen files as null", () => {
     const dir = mkdtempSync(join(tmpdir(), "sweep-"));
     const path = join(dir, "sweep.json");

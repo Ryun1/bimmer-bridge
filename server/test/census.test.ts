@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
-import { CensusStore, censusCall, censusRecord, formatCensus, identFields, type CensusDeps, type CensusRecord } from "../src/census.js";
+import { CensusStore, censusCall, censusRecord, formatCensus, identFields, sweepCensusRecord, type CensusDeps, type CensusRecord } from "../src/census.js";
 import { BridgeError } from "../src/errors.js";
+import { sweepCall } from "../src/sweep.js";
 import type { SweepState } from "../src/sweepState.js";
+import { batchFrom } from "./fakeBatch.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -27,11 +29,11 @@ const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({
 function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<CensusDeps> & { step?: number; sessionAgoMs?: number | null } = {}) {
   const clock = { t: T0 };
   const calls: string[] = [];
+  const requests: string[][] = [];
   const saves: SweepState[] = [];
   const step = over.step ?? 1000;
   const sessionStart = over.sessionAgoMs === null ? null : T0 - (over.sessionAgoMs ?? 60_000);
-  const deps: CensusDeps = {
-    runJob: async (req) => {
+  const runJob: CensusDeps["runJob"] = async (req) => {
       const key = `${req.ecu}:${req.job}`;
       calls.push(key);
       clock.t += step;
@@ -42,7 +44,10 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
       if (ans) return ans;
       if (key === VOLT_KEY) return volts(12.5);
       return ident(req.ecu);
-    },
+  };
+  const deps: CensusDeps = {
+    runJob,
+    runJobs: batchFrom(runJob, () => clock.t, requests),
     allowed: () => null,
     preflight: async () => ({ verdict: "clear", detail: "", variant: "" }),
     now: () => clock.t,
@@ -53,7 +58,7 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
     stopBelowVolts: 11.8,
     ...over,
   };
-  return { deps, calls, saves, clock };
+  return { deps, calls, requests, saves, clock };
 }
 
 describe("censusCall", () => {
@@ -149,6 +154,9 @@ describe("censusCall", () => {
   it("a final error stops with census restart wording", async () => {
     const r = rig({ "M1:IDENT": err("job_timeout", "timed out") });
     const out = await censusCall(r.deps, fresh(), { budgetSeconds: 30 });
+    // M1 to M3 went as one jobs request; nothing was sent after it. After M1's job_timeout the
+    // engine (a job that did not stop) starts no further item: M2 and M3 are not run.
+    expect(r.requests).toEqual([["M1:IDENT", "M2:IDENT", "M3:IDENT"]]);
     expect(r.calls).toEqual([VOLT_KEY, "M1:IDENT"]);
     expect(out.stop?.final).toBe(true);
     expect(out.lines.at(-1)).toMatch(/final: the census must be restarted \(restart: true\)/);
@@ -177,6 +185,65 @@ describe("censusRecord", () => {
       M3: { at: "c", variant: null, error: "job_would_latch" },
       M4: { at: "d", variant: null, error: "skipped (expectedSilent)" },
     });
+  });
+});
+
+describe("sweepCensusRecord", () => {
+  it("(f) maps a census sweep's state: silent and skipped by the module's outcome, the rest by its ident", () => {
+    const s = fresh(mods(9), {
+      census: true,
+      done: {
+        M1: { at: "a", outcome: "read", variant: "V1", faults: [], ident: { outcome: "read", variant: "I1" }, fields: { ID_BMW_NR: "1" } },
+        M2: { at: "b", outcome: "silent", code: "ediabas_error" },
+        M3: { at: "c", outcome: "skipped" },
+        M4: { at: "d", outcome: "read", variant: null, faults: ["0x0001"], ident: { outcome: "silent", code: "ediabas_error" } },
+        M5: { at: "e", outcome: "no_job", code: "ediabas_error", variant: "V5", ident: { outcome: "no_job", code: "ediabas_error" } },
+        M6: { at: "f", outcome: "error", code: "job_status", ident: { outcome: "error", code: "job_would_latch" } },
+        M9: { at: "i", outcome: "read", variant: "V9", faults: [], ident: { outcome: "error", code: "job_status", variant: "I9" } },
+        M7: { at: "g", outcome: "no_job", code: "ediabas_error", ident: { outcome: "read" }, fields: { ID_BMW_NR: "7" } },
+        M8: { at: "h", outcome: "read", variant: null, faults: [], ident: { outcome: "error" } },
+      },
+    });
+    expect(sweepCensusRecord(s)).toEqual({
+      // The IDENT read's variant, never FS_LESEN's; an ident read from before the field has none.
+      M1: { at: "a", variant: "I1", fields: { ID_BMW_NR: "1" } },
+      M2: { at: "b", variant: null, error: "no answer" },
+      M3: { at: "c", variant: null, error: "skipped (expectedSilent)" },
+      M4: { at: "d", variant: null, error: "no answer" },
+      M5: { at: "e", variant: null, error: "no IDENT job in the SGBD" },
+      M6: { at: "f", variant: null, error: "job_would_latch" },
+      M7: { at: "g", variant: null, fields: { ID_BMW_NR: "7" } },
+      M8: { at: "h", variant: null, error: "error" },
+      M9: { at: "i", variant: "I9", error: "job_status" },
+    });
+  });
+
+  it("a sweep with the census and ediabas_census give equal records for the same answers (but each module's time)", async () => {
+    const noJob = () => err("ediabas_error", "EDIABAS reported error 98", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" });
+    const answers: Record<string, Answer> = {
+      "M1:FS_LESEN": result("M1", "FS_LESEN", [{ JOB_STATUS: "OKAY" }], "OKAY", "M1_FS"),
+      "M2:FS_LESEN": noJob(),
+      "M3:IDENT": noAnswer(),
+      "M4:IDENT": noJob(),
+      "M5:IDENT": err("ediabas_error", "EDIABAS reported error 16", { errorCode: 16, errorText: "IFH-0006" }),
+      "M6:FS_LESEN": noAnswer(),
+      "M6:IDENT": noAnswer(),
+      "M8:IDENT": result("M8", "IDENT", [{ JOB_STATUS: "ERROR_ECU_X" }], "ERROR_ECU_X", "M8_ID"),
+    };
+    const expectedSilent = [{ ecu: "M7", reason: "fuse out" }];
+    const c = rig(answers, { expectedSilent });
+    const census = await censusCall(c.deps, fresh(mods(8)), { budgetSeconds: 30 });
+    const s = rig(answers, { expectedSilent });
+    const sweep = await sweepCall(s.deps, fresh(mods(8), { census: true }), { details: false, includeInfoMemory: false, budgetSeconds: 30, census: true });
+    expect(census.finished && sweep.finished).toBe(true);
+    const noTime = (r: CensusRecord) => Object.fromEntries(Object.entries(r).map(([k, { at: _at, ...e }]) => [k, e]));
+    const fromSweep = noTime(sweepCensusRecord(sweep.state));
+    expect(fromSweep).toEqual(noTime(censusRecord(census.state)));
+    // M2 had no FS_LESEN job; its IDENT read's variant is kept, as the census keeps it.
+    expect(fromSweep.M2).toEqual({ variant: "M2", fields: { ID_BMW_NR: "7188110", ID_HW_NR: "01" } });
+    expect(fromSweep.M1).toMatchObject({ variant: "M1" });
+    // An IDENT that ended with a job status other than OKAY keeps its result's variant, as the census does.
+    expect(fromSweep.M8).toEqual({ variant: "M8_ID", error: "job_status" });
   });
 });
 

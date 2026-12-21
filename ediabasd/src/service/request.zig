@@ -40,7 +40,9 @@ const printable_units = 64;
 /// RequestParsing's JobRequest: the strings as the body gave them, decoded, in the arena.
 pub const JobRequest = struct { ecu: []const u8, job: []const u8, args: ?[]const u8 = null, results: ?[]const u8 = null };
 pub const JobBody = struct { request: JobRequest, timeout_seconds: ?i32 };
-pub const JobsBody = struct { items: []const JobRequest, timeout_seconds: ?i32 };
+/// A `jobs` body. `start_within_seconds` is the Zig engine's own (RequestParsing has no
+/// counterpart): after the request has run this long, no further item is started.
+pub const JobsBody = struct { items: []const JobRequest, timeout_seconds: ?i32, start_within_seconds: ?i32 = null };
 
 /// RequestParsing's Outcome: the parsed body, or the failure the front answers with.
 pub fn Parsed(comptime T: type) type {
@@ -48,7 +50,8 @@ pub fn Parsed(comptime T: type) type {
 }
 
 const job_keys = [_][]const u8{ "ecu", "job", "args", "results", "timeoutSeconds" };
-const jobs_keys = [_][]const u8{ "items", "timeoutSeconds" };
+/// RequestParsing's keys for ParseJobs, and `startWithinSeconds`, which only the Zig engine has.
+const jobs_keys = [_][]const u8{ "items", "timeoutSeconds", "startWithinSeconds" };
 const item_keys = [_][]const u8{ "ecu", "job", "args", "results" };
 
 const not_json = "The body is not valid JSON.";
@@ -154,7 +157,7 @@ const Parser = struct {
             const item_values = try p.object(el, where, &item_keys);
             item.* = try p.readJob(item_values, try std.fmt.allocPrint(p.arena, "{s}.", .{where}));
         }
-        return .{ .items = items, .timeout_seconds = try p.timeout(values[1]) };
+        return .{ .items = items, .timeout_seconds = try p.timeout(values[1]), .start_within_seconds = try p.startWithin(values[2]) };
     }
 
     /// RequestParsing.ParseDocument: the checks on the bytes, then the JSON grammar.
@@ -226,15 +229,27 @@ const Parser = struct {
     /// RequestParsing.Timeout: absent and null are null; else a number JsonElement.TryGetInt32
     /// reads (digits and a leading '-' only, within i32: no fraction, no exponent), at least 1.
     fn timeout(p: *Parser, raw: ?Raw) Error!?i32 {
+        return p.wholeSeconds(raw, "timeoutSeconds");
+    }
+
+    /// `startWithinSeconds` of a `jobs` body, read as `timeout` reads timeoutSeconds. The Zig
+    /// engine's own parameter: RequestParsing has no counterpart, and refuses it as unknown.
+    fn startWithin(p: *Parser, raw: ?Raw) Error!?i32 {
+        return p.wholeSeconds(raw, "startWithinSeconds");
+    }
+
+    /// RequestParsing.Timeout's reading, for the parameter `key`: absent and null are null; else
+    /// a number JsonElement.TryGetInt32 reads, at least 1, or `bad_request` naming `key`.
+    fn wholeSeconds(p: *Parser, raw: ?Raw, comptime key: []const u8) Error!?i32 {
         const r = raw orelse return null;
         if (r.kind == .null) return null;
-        const message = "timeoutSeconds must be a whole number of seconds, at least 1.";
-        if (r.kind != .number) return p.bad("timeoutSeconds", message);
+        const message = key ++ " must be a whole number of seconds, at least 1.";
+        if (r.kind != .number) return p.bad(key, message);
         for (r.text) |c| {
-            if (c != '-' and !std.ascii.isDigit(c)) return p.bad("timeoutSeconds", message);
+            if (c != '-' and !std.ascii.isDigit(c)) return p.bad(key, message);
         }
-        const seconds = std.fmt.parseInt(i32, r.text, 10) catch return p.bad("timeoutSeconds", message);
-        if (seconds < 1) return p.bad("timeoutSeconds", message);
+        const seconds = std.fmt.parseInt(i32, r.text, 10) catch return p.bad(key, message);
+        if (seconds < 1) return p.bad(key, message);
         return seconds;
     }
 
@@ -808,6 +823,30 @@ test "a body is judged as bytes: a byte-order mark, invalid UTF-8 and an empty b
     try expectBad("body", utf8, try parseJob(a, big[0..max_body_bytes]));
     // A body of white space is not empty: it is not JSON.
     try expectBad("body", json, try parseJob(a, " "));
+}
+
+test "jobs: startWithinSeconds is absent, null or a whole number of seconds, at least 1; on job it is unknown" {
+    // The Zig engine's own parameter: the reference has none, so request-cases.json holds no
+    // case of it and the reference would refuse it as an unknown property.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const item = "{\"items\":[{\"ecu\":\"A\",\"job\":\"B\"}]";
+    const absent = try parseJobs(a, item ++ "}");
+    try testing.expectEqual(@as(?i32, null), absent.ok.start_within_seconds);
+    const null_ = try parseJobs(a, item ++ ",\"startWithinSeconds\":null}");
+    try testing.expectEqual(@as(?i32, null), null_.ok.start_within_seconds);
+    const seven = try parseJobs(a, item ++ ",\"timeoutSeconds\":3,\"startWithinSeconds\":7}");
+    try testing.expectEqual(@as(?i32, 7), seven.ok.start_within_seconds);
+    try testing.expectEqual(@as(?i32, 3), seven.ok.timeout_seconds);
+
+    const message = "startWithinSeconds must be a whole number of seconds, at least 1.";
+    for ([_][]const u8{ "0", "-1", "1.5", "\"3\"", "2147483648", "1e1", "true", "[]" }) |given| {
+        errdefer std.debug.print("startWithinSeconds: {s}\n", .{given});
+        const body = try std.mem.concat(a, u8, &.{ item, ",\"startWithinSeconds\":", given, "}" });
+        try expectBad("startWithinSeconds", message, try parseJobs(a, body));
+    }
+    try expectBad("startWithinSeconds", "Unknown property 'startWithinSeconds'.", try parseJob(a, "{\"ecu\":\"A\",\"job\":\"B\",\"startWithinSeconds\":7}"));
 }
 
 test "argBytes: every argBytes case of request-cases.json" {
