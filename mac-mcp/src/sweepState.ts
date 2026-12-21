@@ -9,7 +9,7 @@ import type { OrderSource } from "./vehicleOrder.js";
  * snapshot store it never throws on file errors: it logs a warning and returns false / null.
  */
 
-export type Outcome = "read" | "silent" | "error" | "skipped";
+export type Outcome = "read" | "silent" | "error" | "skipped" | "no_job";
 
 export interface SweepState {
   /** When the sweep started (ISO 8601); the resume window runs from here. */
@@ -17,8 +17,11 @@ export interface SweepState {
   list: ExpectedModule[];
   /** Car sessions the sweep has run in. */
   sessions: string[];
-  /** Per ECU (upper case): what happened when it was read (the census keeps the IDENT fields). */
-  done: Record<string, { at: string; outcome: Outcome; code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string> }>;
+  /**
+   * Per ECU (upper case): what happened when it was read (the census keeps the IDENT fields).
+   * `tries` is 2 once the module had its second try (after a first try with no answer); absent before.
+   */
+  done: Record<string, { at: string; outcome: Outcome; code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string>; tries?: number }>;
   stopped?: { at: string; reason: string; final: boolean };
   /** ECUs that were silent in the sweep this one replaced. */
   previousSilent: string[];

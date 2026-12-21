@@ -234,10 +234,124 @@ describe("sweepCall", () => {
   it("IFH-0009 marks silent and continues", async () => {
     const r = rig({ "M2:FS_LESEN": noAnswer() });
     const out = await sweepCall(r.deps, fresh(), opts());
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    // M2's second try comes after the rest of the list.
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M2:FS_LESEN"]);
     expect(out.state.done.M2).toMatchObject({ outcome: "silent" });
     expect(out.lines).toContain("M2: silent (no answer)");
     expect(out.finished).toBe(true);
+  });
+
+  const noJob = () => err("ediabas_error", "EDIABAS reported error 98", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" });
+
+  it("a module whose SGBD has no FS_LESEN is marked no_job, not error, and the sweep goes on", async () => {
+    const r = rig({ "M2:FS_LESEN": noJob() });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(res.lines).toContain("M2: no fault memory read: the SGBD has no FS_LESEN job");
+    expect(res.state.done.M2).toMatchObject({ outcome: "no_job", code: "ediabas_error" });
+    expect(r.calls.filter((c) => c === "M3:FS_LESEN")).toHaveLength(1);
+    expect(res.finished).toBe(true);
+  });
+
+  it("a module whose FS_LESEN is not found (job_not_found) is marked no_job too, and the sweep goes on", async () => {
+    const r = rig({ "M2:FS_LESEN": err("job_not_found", "M2 has no job FS_LESEN.") });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(res.lines).toContain("M2: no fault memory read: the SGBD has no FS_LESEN job");
+    expect(res.state.done.M2).toMatchObject({ outcome: "no_job", code: "job_not_found" });
+    expect(r.calls.filter((c) => c === "M3:FS_LESEN")).toHaveLength(1);
+    expect(res.finished).toBe(true);
+  });
+
+  it("tries a silent module once more after the rest of the list", async () => {
+    const r = rig({ "M2:FS_LESEN": (n) => (n === 1 ? noAnswer() : noFaults("M2")) });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls.filter((c) => c.endsWith(":FS_LESEN"))).toEqual(["M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M2:FS_LESEN"]);
+    expect(res.lines).toContain("M2: silent (no answer)");
+    expect(res.lines).toContain("M2: second try: no faults");
+    expect(res.state.done.M2).toMatchObject({ outcome: "read", tries: 2 });
+    expect(res.finished).toBe(true);
+  });
+
+  it("a module silent on both tries stays silent and is not tried a third time", async () => {
+    const r = rig({ "M2:FS_LESEN": noAnswer() });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(res.lines).toContain("M2: second try: silent (no answer)");
+    expect(res.state.done.M2).toMatchObject({ outcome: "silent", tries: 2 });
+    expect(r.calls.filter((c) => c === "M2:FS_LESEN")).toHaveLength(2);
+    expect(res.finished).toBe(true);
+  });
+
+  it("gives no second try to a module that was silent in the run this one replaced", async () => {
+    const r = rig({ "M2:FS_LESEN": noAnswer() });
+    const res = await sweepCall(r.deps, fresh(mods(3), { previousSilent: ["M2"] }), opts());
+    expect(r.calls.filter((c) => c === "M2:FS_LESEN")).toHaveLength(1);
+    expect(res.state.done.M2!.tries).toBeUndefined();
+    expect(res.finished).toBe(true);
+  });
+
+  it("a stop before the second try leaves the module silent without tries; the next call tries it, after a voltage read", async () => {
+    // 0 s voltage, 5 s M1, 10 s M2 (silent), 15 s M3; at 20 s the second try's 10 s would cross 25 s.
+    const a = rig({ "M2:FS_LESEN": noAnswer() }, { step: 5000 });
+    const first = await sweepCall(a.deps, fresh(), opts({ budgetSeconds: 25 }));
+    expect(a.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    expect(first.finished).toBe(false);
+    expect(first.stop).toEqual({ reason: "time budget", final: false });
+    expect(first.state.done.M2).toMatchObject({ outcome: "silent" });
+    expect(first.state.done.M2).not.toHaveProperty("tries");
+    expect(first.state.stopped).toMatchObject({ final: false });
+    expect(first.lines.slice(-3)).toEqual(["Swept 3 of 3 (0 left).", "Second try owed: M2.", "Stopped: time budget — call ediabas_sweep again."]);
+
+    // As a state file from before this change holds it: no `tries` anywhere, every module done, not final.
+    const old: SweepState = fresh(mods(3), {
+      done: {
+        M1: { at: "x", outcome: "read", variant: null, faults: [] },
+        M2: { at: "x", outcome: "silent", code: "ediabas_error" },
+        M3: { at: "x", outcome: "read", variant: null, faults: [] },
+      },
+      stopped: { at: "x", reason: "time budget", final: false },
+    });
+    const b = rig();
+    const second = await sweepCall(b.deps, old, opts());
+    expect(b.calls).toEqual([VOLT_KEY, "M2:FS_LESEN"]);
+    expect(second.lines).toContain("M2: second try: no faults");
+    expect(second.state.done.M2).toMatchObject({ outcome: "read", tries: 2 });
+    expect(second.finished).toBe(true);
+    expect(second.state.stopped).toMatchObject({ reason: "done", final: true });
+    expect(second.lines.some((l) => l.startsWith("Second try owed:"))).toBe(false);
+  });
+
+  it("a second try that did not reach the car stops (not final) and leaves the module silent, still owed", async () => {
+    const r = rig({ "M2:FS_LESEN": (n) => (n === 1 ? noAnswer() : err("ediabas_busy", "not sent")) });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M2:FS_LESEN"]);
+    expect(res.finished).toBe(false);
+    expect(res.stop?.final).toBe(false);
+    expect(res.state.done.M2).toMatchObject({ outcome: "silent" });
+    expect(res.state.done.M2).not.toHaveProperty("tries");
+    expect(res.lines).toContain("Second try owed: M2.");
+  });
+
+  it("names no second try as owed after a final stop (only restart: true goes on)", async () => {
+    const r = rig({ "M1:FS_LESEN": noAnswer(), "M2:FS_LESEN": err("job_timeout", "timed out") });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+    expect(res.stop?.final).toBe(true);
+    expect(res.state.done.M1).toMatchObject({ outcome: "silent" });
+    expect(res.lines.some((l) => l.startsWith("Second try owed:"))).toBe(false);
+  });
+
+  it("a second try whose SGBD has no FS_LESEN is marked no_job with tries 2", async () => {
+    const r = rig({ "M2:FS_LESEN": (n) => (n === 1 ? noAnswer() : noJob()) });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(res.lines).toContain("M2: second try: no fault memory read: the SGBD has no FS_LESEN job");
+    expect(res.state.done.M2).toMatchObject({ outcome: "no_job", tries: 2 });
+    expect(res.finished).toBe(true);
+  });
+
+  it("reads the voltage again before a second try when 6 modules were sent since the last read", async () => {
+    const r = rig({ "M1:FS_LESEN": (n) => (n === 1 ? noAnswer() : noFaults("M1")) });
+    await sweepCall(r.deps, fresh(mods(6)), opts());
+    const fs = Array.from({ length: 6 }, (_, i) => `M${i + 1}:FS_LESEN`);
+    expect(r.calls).toEqual([VOLT_KEY, ...fs, VOLT_KEY, "M1:FS_LESEN"]);
   });
 
   for (const code of ["telegram_not_allowed", "telegram_check_unavailable", "ediabas_unavailable", "cable_in_use", "ediabas_request_lost", "job_timeout"]) {
