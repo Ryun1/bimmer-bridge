@@ -585,7 +585,11 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
 
   /** A stop a request gives, and whether it is only the time budget of an item not run (D4: any stop an item forces wins over that). */
   type Candidate = { stop: Stop; notRun: boolean };
-  /** The stops of one request, one kept: a final one over any other, a forced one over the time budget of an item not run, else the first in item order. */
+  /**
+   * The stop of one request, from its items (the voltage item last): a final stop from any item
+   * takes precedence over a non-final one; a stop an item forces over the time budget of an item
+   * not run (D4); among stops of the same class, the first in item order is reported.
+   */
   const pick = (a: Candidate | null, b: Candidate | null): Candidate | null => {
     if (a === null) return b;
     if (b === null) return a;
@@ -617,14 +621,16 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   };
 
   /**
-   * How a module's read is handled: `live`, no stop yet (its further reads go through the loop;
-   * a stop they set is returned); `blocked`, a stop is in force and the module comes before or
-   * where it arose (its further reads send nothing and see the stop, as today when the budget
-   * runs out during a module's reads; it is marked); `guarded`, the module comes after the stop
-   * arose (its further reads send nothing; if its read asked to send, the read is set aside: no
-   * line, no mark, the module stays to do and the next call reads it again with its further reads).
+   * How a module's read is handled. `live`: no stop is known yet; its further reads go through
+   * the loop, and a stop they set arises at this module, which keeps today's handling (marked,
+   * e.g. `not detailed (budget): …`). `held`: a stop is already known (from any other item of the
+   * request, earlier or later, from the voltage item, or from an earlier module's read); its
+   * further reads go through a loop that sends nothing, and if its read asked to send, the read
+   * is set aside: no line, no mark, the module stays to do and the next call reads it again with
+   * its further reads. A held read that asks nothing is marked and printed as today, and a stop it
+   * sets is ignored (the request's stop stays).
    */
-  type Mode = { kind: "live" } | { kind: "blocked" | "guarded"; stop: Stop };
+  type Mode = { kind: "live" } | { kind: "held"; stop: Stop };
 
   /**
    * One module's item, handled by today's branches: latched, silent, no job, an error (a stop it
@@ -669,7 +675,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     const g = mode.kind === "live" ? null : guarded(mode.stop);
     const ctx: ModuleContext = { loop: g?.loop ?? loop, stop: null };
     const read = await spec.onRead(ecu, r, ctx);
-    if (mode.kind === "guarded" && g?.asked()) return null;
+    if (g?.asked()) return null;
     line(read.text);
     markTry(ecu, second, "read", { variant, ...read.mark });
     // A stop set while a stop was already in force is not this request's stop: the first one stays.
@@ -680,9 +686,8 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
    * One group's request (D1, D2, D4, D5): the group's jobs as one jobs request, the voltage read
    * as its last item when `withVoltage`, then each module handled in list order. Sets `stop`. The
    * stops the answer forces (items, the voltage read) are known as soon as it is in, and after any
-   * stop nothing more is sent. Results already read are kept: the modules before the stop and
-   * where it arose are handled as today; the ones after it are handled by a loop that sends
-   * nothing (see Mode). A not-run or not-sent item leaves its module to do.
+   * stop nothing more is sent: each module is handled `live` until a stop is known, then `held`
+   * (see Mode for the rule). A not-run or not-sent item leaves its module to do.
    */
   const sendGroup = async (group: string[], second: boolean, withVoltage: boolean): Promise<void> => {
     const reqs: Request[] = group.map((ecu) => ({ ecu, job: spec.job }));
@@ -732,24 +737,18 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     sinceVoltage += items.filter((it) => "result" in it || "error" in it).length;
     if (withRead && voltage === null) sinceVoltage = 0;
 
-    // The stops the answer forces; the first module whose item forces one is where it arose (the
-    // voltage read, the request's last item, comes after every module).
-    const forced = items.map((it, i) => forcedBy(it, reqs[i]!));
+    // The stops the answer forces, known before any module is handled.
     let found: Candidate | null = null;
-    for (const c of forced) found = pick(found, c);
+    items.forEach((it, i) => {
+      found = pick(found, forcedBy(it, reqs[i]!));
+    });
     found = pick(found, voltage);
-    let stopAt = forced.findIndex((c) => c !== null);
-    if (stopAt < 0) stopAt = group.length;
     for (let i = 0; i < group.length; i++) {
-      const it = items[i]!;
-      if (found === null) {
-        // No stop yet: today's handling; a stop its further reads set arises here.
-        const s = await handle(group[i]!, second, it, { kind: "live" });
-        if (s !== null) {
-          found = { stop: s, notRun: false };
-          stopAt = i;
-        }
-      } else await handle(group[i]!, second, it, { kind: i > stopAt ? "guarded" : "blocked", stop: found.stop });
+      const known: Candidate | null = found;
+      if (known === null) {
+        const s = await handle(group[i]!, second, items[i]!, { kind: "live" });
+        if (s !== null) found = { stop: s, notRun: false };
+      } else await handle(group[i]!, second, items[i]!, { kind: "held", stop: known.stop });
     }
     stop = found?.stop ?? null;
   };

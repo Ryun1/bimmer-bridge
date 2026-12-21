@@ -600,6 +600,31 @@ describe("sweepCall", () => {
     expect(out.lines).toContain("Swept 2 of 3 (1 left).");
   });
 
+  it("a details run whose batch voltage item is low: six modules with faults stay to do, no lines for them, nothing more is sent", async () => {
+    const answers: Record<string, Answer | ((n: number) => Answer)> = { [VOLT_KEY]: (n) => volts(n === 1 ? 12.4 : 11.5) };
+    for (let i = 1; i <= 6; i++) answers[`M${i}:FS_LESEN`] = faults(`M${i}`, fault(i));
+    const r = rig(answers);
+    const out = await sweepCall(r.deps, fresh(mods(8)), opts({ details: true }));
+    expect(r.calls).toEqual([VOLT_KEY, ...Array.from({ length: 6 }, (_, i) => `M${i + 1}:FS_LESEN`), VOLT_KEY]);
+    expect(out.state.done).toEqual({});
+    expect(out.lines.some((l) => /^M\d:/.test(l))).toBe(false);
+    expect(out.stop).toEqual({ reason: "battery 11.5 V is below 11.8 V (battery.sweepStopBelowVolts)", final: false });
+    expect(out.lines).toContain("Swept 0 of 8 (8 left).");
+  });
+
+  it("a details run where M5 is cable_not_found: M1 (faults) stays to do, M2 (none) is marked, M5 to do, the stop is M5's", async () => {
+    const r = rig({ "M1:FS_LESEN": faults("M1", fault(1)), "M5:FS_LESEN": err("cable_not_found", "no cable") });
+    const out = await sweepCall(r.deps, fresh(mods(6)), opts({ details: true }));
+    expect(r.requests).toEqual([Array.from({ length: 6 }, (_, i) => `M${i + 1}:FS_LESEN`)]);
+    expect(r.calls.filter((c) => c.includes("DETAIL"))).toEqual([]);
+    expect(out.state.done.M1).toBeUndefined();
+    expect(out.lines.some((l) => l.startsWith("M1:"))).toBe(false);
+    expect(out.state.done.M2).toMatchObject({ outcome: "read", faults: [] });
+    expect(out.state.done.M5).toBeUndefined();
+    expect(out.stop?.final).toBe(false);
+    expect(out.stop?.reason).toContain("(M5 FS_LESEN; it did not reach the car)");
+  });
+
   it("finishes: final, reason done, finished true", async () => {
     const r = rig();
     const out = await sweepCall(r.deps, fresh(), opts());

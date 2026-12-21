@@ -458,14 +458,24 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
     expect(out.stop).toEqual({ reason: "time budget", final: false });
   });
 
-  it("(c) a low reading in a batch's voltage item: the group's six modules are marked, the stop names battery.sweepStopBelowVolts, nothing more is sent", async () => {
+  it("(c) a low reading in a batch's voltage item: modules whose reads want more stay to do, nothing more is sent", async () => {
     const r = modRig({ [VOLT_KEY]: (n) => volts(n === 1 ? 12.4 : 11.5) });
     const out = await runModules(r.deps, fresh(8), spec({ onRead: extraRead }));
     expect(r.singles).toEqual([VOLT_KEY]);
     expect(r.requests).toEqual([[...ms(1, 6), VOLT_KEY]]);
     expect(r.calls.filter((c) => c.endsWith(":EXTRA"))).toEqual([]);
+    expect(out.state.done).toEqual({});
+    expect(out.lines.some((l) => /^M\d:/.test(l))).toBe(false);
+    expect(out.stop?.reason).toContain("battery.sweepStopBelowVolts");
+  });
+
+  it("(c) a low reading in a batch's voltage item: the group's six modules, needing nothing more, are marked; the stop names battery.sweepStopBelowVolts", async () => {
+    const r = modRig({ [VOLT_KEY]: (n) => volts(n === 1 ? 12.4 : 11.5) });
+    const out = await runModules(r.deps, fresh(8), spec());
+    expect(r.singles).toEqual([VOLT_KEY]);
+    expect(r.requests).toEqual([[...ms(1, 6), VOLT_KEY]]);
     expect(Object.keys(out.state.done)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6"]);
-    expect(out.lines).toContain("M1: read; extra not read (stopped)");
+    expect(out.lines).toContain("M1: read");
     expect(out.stop?.final).toBe(false);
     expect(out.stop?.reason).toContain("battery.sweepStopBelowVolts");
     expect(out.lines.at(-1)).toBe("Stopped: battery 11.5 V is below 11.8 V (battery.sweepStopBelowVolts) — ignition off; resume another day or after charging.");
@@ -473,14 +483,14 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
 
   it("(c) a voltage item that fails or has no reading stops the same way: modules marked, nothing more sent", async () => {
     const failing = modRig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : new BridgeError("ediabas_error", "boom")) });
-    const a = await runModules(failing.deps, fresh(8), spec({ onRead: extraRead }));
+    const a = await runModules(failing.deps, fresh(8), spec());
     expect(failing.requests).toHaveLength(1);
     expect(Object.keys(a.state.done)).toHaveLength(6);
     expect(a.stop).toMatchObject({ final: false });
     expect(a.stop?.reason).toContain("failed");
 
     const empty = modRig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : { ecu: "N62_TUE", job: "STATUS_IBS_MESSWERTE", variant: null, jobStatus: "OKAY", sets: [{}] }) });
-    const b = await runModules(empty.deps, fresh(8), spec({ onRead: extraRead }));
+    const b = await runModules(empty.deps, fresh(8), spec());
     expect(empty.requests).toHaveLength(1);
     expect(Object.keys(b.state.done)).toHaveLength(6);
     expect(b.stop?.reason).toContain("gave no STAT_UBATT_IBS_WERT");
