@@ -64,6 +64,8 @@ const CANCELLED_ITEM = "not read: the client cancelled this call before this req
 export interface History {
   store: HistoryStore;
   sessionStart: () => number | null;
+  /** The clock (ms since the epoch), for the read's time; default Date.now. */
+  now?: () => number;
 }
 
 /**
@@ -85,6 +87,8 @@ export function historyView(
   const key = history ? historyKey(r, requestedEcu) : null;
   const session = history?.sessionStart() ?? null;
   const ctx: ViewContext = batch ? { batch } : {};
+  // The view is built as the answer arrives: now is the read's time.
+  ctx.readAt = (history?.now ?? Date.now)();
   if (offsets) ctx.offsets = offsets;
   if (meanings?.size) ctx.meanings = meanings;
   let previous: StoredRead | undefined;

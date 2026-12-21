@@ -190,6 +190,13 @@ describe("runJobBatch with the history store", () => {
     expect(JSON.parse(readFileSync(path, "utf8"))[KEY].current.sets).toEqual(ROWS);
   });
 
+  it("hands the formatter the read's time from the history clock (for the wake-up rows' times)", async () => {
+    const store = new HistoryStore(path, () => 5);
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    await runJobBatch({ ...deps([block3()], store), history: { store, sessionStart: () => DAY, now: () => 2 * DAY } }, [req()]);
+    expect(spy.mock.calls[0]![1]?.readAt).toBe(2 * DAY);
+  });
+
   it("says there is no read from an earlier car session on the first read", async () => {
     const store = new HistoryStore(path);
     const spy = vi.spyOn(formatEdiabas, "formatJobResult");

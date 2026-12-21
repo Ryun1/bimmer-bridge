@@ -2,9 +2,10 @@ import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./formatEdiabas.js";
 import { faultStatus } from "./faultStatus.js";
-import { addressNames, BLOCK3_CAPACITY, causerAddress, DATING_NOTE, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
+import { addressNames, BLOCK3_CAPACITY, causerAddress, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
+import { dateBlock3, whenText } from "./wakeDating.js";
 
 /**
  * ediabas_changes: what changed between two stored car sessions (snapshotStore.ts). Reads only the
@@ -221,13 +222,19 @@ function wakeUpSection(cur: SessionSnapshot, prev: SessionSnapshot): string {
   const p3 = pairOf(findRead(prev, KGM, BLOCK_3), findRead(cur, KGM, BLOCK_3), `${KGM} ${BLOCK_3}`);
   if (typeof p3 === "string") out.push(p3);
   else {
-    const fresh = newRecords(p3.prev, p3.cur);
+    const prevRecs = parseBlock(asJob(p3.prev)).records;
+    const curRecs = parseBlock(asJob(p3.cur)).records;
+    const before = new Set(prevRecs.map(rowKey));
+    // Times from the later read's newest row, checked against the earlier read (wakeDating.ts).
+    const dating = dateBlock3(curRecs, Date.parse(p3.cur.at), { records: prevRecs, readAt: Date.parse(p3.prev.at) });
+    const fresh = dating.rows.filter((d) => !before.has(rowKey(d.rec)));
     const byModule = new Map<string, number>();
-    for (const r of fresh) byModule.set(moduleGroup(r), (byModule.get(moduleGroup(r)) ?? 0) + 1);
+    for (const { rec } of fresh) byModule.set(moduleGroup(rec), (byModule.get(moduleGroup(rec)) ?? 0) + 1);
     out.push(`  Block 3 (${KGM}, ${times(p3.prev, p3.cur)}): ${fresh.length ? `${plural(fresh.length, "new row")}: ${counted(byModule)}` : "no new row"}`);
     if (fresh.length) {
-      out.push(...wrapLines(parseBlock(asJob(p3.prev)).records, parseBlock(asJob(p3.cur)).records, BLOCK3_CAPACITY).map((l) => `    ${l}`));
-      out.push(`    ${DATING_NOTE}`);
+      for (const d of fresh) out.push(`    ${whenText(d, dating.quality)}  ${moduleGroup(d.rec)}${d.why ? ` (not dated: ${d.why})` : ""}`);
+      out.push(...wrapLines(prevRecs, curRecs, BLOCK3_CAPACITY).map((l) => `    ${l}`));
+      out.push(`    ${dating.note}`);
     }
   }
   const p1 = pairOf(findRead(prev, KGM, BLOCK_1), findRead(cur, KGM, BLOCK_1), `${KGM} ${BLOCK_1}`);

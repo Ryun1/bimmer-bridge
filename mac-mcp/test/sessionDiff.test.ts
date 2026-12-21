@@ -204,11 +204,45 @@ describe("KGM block 3 wrap warning in ediabas_changes", () => {
   const run = (earlier: Record<string, unknown>[], now = sets) =>
     diffSessions(snap(CUR, [read("KGM_60", BLOCK3_JOB, now, at(CUR, 4))]), snap(PREV, [read("KGM_60", BLOCK3_JOB, earlier, at(PREV, 4))]), {});
 
-  it("3 rows lost: wrap line and dating note", () => {
+  it("3 rows lost: wrap line, each new row with its time, and the dating note", () => {
     const t = run(earlierRead(sets, 3));
     expect(t).toContain("3 new rows");
     expect(t).toContain("buffer wrapped since the earlier read: 3 of its rows are gone (oldest first: ");
-    expect(t).toContain("rows cannot be dated: rel. time is the cluster's own counter");
+    // The counter advanced 5.3 h against 71 h on the clock: the check fails, times are upper bounds.
+    expect(t).toContain(`    no later than ${local(at(CUR, 4)).slice(0, 16)}  KBM\n`);
+    expect(t).toContain(`    no later than ${localTime(new Date(Date.parse(at(CUR, 4)) - 135_000)).slice(0, 16)}  KGM\n`);
+    expect(t).toContain(`the check against the read of ${local(at(PREV, 4)).slice(0, 16)} failed: `);
+    expect(t).not.toContain("cannot be dated");
+  });
+
+  it("new rows dated from the stored reads of 04/12 and 20/12: about, and the check named", () => {
+    const b3 = (rels: number[], names: string[]) => [
+      Object.fromEntries(
+        rels.flatMap((rel, i) => [
+          [`STAT_WECKER_CAN_ID_${i + 1}`, 0x4e0],
+          [`STAT_RELATIVZEIT_BEGINN_WERT_${i + 1}`, rel],
+          [`STAT_KM_STAND_WERT_${i + 1}`, 190000 + Math.floor(rel / 1000)],
+          [`STAT_WECKER_SG_ANZAHL_${i + 1}`, 1],
+          [`STAT_WECKER_SG_ID_${i + 1}_1`, 0x27],
+          [`STAT_WECKER_SG_NAME_${i + 1}_1`, names[i] ?? "PGS"],
+        ]),
+      ),
+    ];
+    const then = "2026-12-04T20:13:03Z";
+    const now = "2026-12-20T22:29:03Z";
+    const t = diffSessions(
+      snap("2026-12-20T22:20:00Z", [read("KGM_60", BLOCK3_JOB, b3([1759936, 1493916, 1360857, 1328692, 1324758, 369500, 368945], ["KGM", "KBM"]), now)]),
+      snap("2026-12-04T20:00:00Z", [read("KGM_60", BLOCK3_JOB, b3([369500, 368945], []), then)]),
+      {},
+    );
+    const m = (iso: string) => local(iso).slice(0, 16);
+    expect(t).toContain("5 new rows: PGS 3, KGM 1, KBM 1");
+    expect(t).toContain(`    about ${m("2026-12-16T07:37:44Z")}  PGS\n`);
+    expect(t).toContain(`    about ${m("2026-12-15T22:41:39Z")}  PGS\n`);
+    expect(t).toContain(`    about ${m("2026-12-15T21:36:05Z")}  PGS\n`);
+    expect(t).toContain(`    about ${m(now)}  KGM\n`);
+    expect(t).toContain(`    Times: the cluster's counter, anchored on the newest row as this read's own wake-up; checked against the read of ${m(then)}: 2 min apart over 16.1 days.`);
+    expect(t).not.toContain("cannot be dated");
   });
 
   it("every earlier row replaced: the gone line", () => expect(run(allNew(sets))).toContain("buffer wrapped since the earlier read: 26 of its rows are gone (oldest first: "));

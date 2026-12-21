@@ -50,10 +50,17 @@ right (a value of 32 or more means it counts bytes). Describe it at the car befo
      earlier rows are gone, never a total. `every row is new: the buffer wrapped at least once;
      how many rows were lost is unknown` means the same with nothing to count. Both are
      inferences from which rows are present, not records.
-   - **Rows cannot be dated.** The rel. time is the instrument cluster's own counter, and no job
-     in `KGM_60`, `KOMB60` or `CAS` reads its current value. `+N h of cluster time after the newest
-     earlier row` orders the new rows; it is not a clock time, so never turn it into "at 03:00"
-     or "N hours ago".
+   - **Row times are estimates.** The rel. time is the instrument cluster's own counter, and no
+     job reads its current value; the bridge anchors it on block 3's newest row, the wake-up the
+     read itself caused, and prints a `When` column. `about 2026-12-16 07:37` means the counter
+     kept pace with the clock (within 15 minutes) since the earlier stored read, as the note
+     under the table says; `no later than …` means it was not checked or the check failed (the
+     note says which): the row happened at that time or earlier. `–` is a row older than a
+     counter restart, or with no counter: never give it a time. Block 1's times come from block 3
+     in the same call and are always `no later than`. Report the times as printed, with
+     `about` / `no later than`; `+N h of cluster time after the newest earlier row` is the same
+     counter. Tie a row to an opening or a fuse change only as "about the same time", never as
+     its cause.
 
 Each read is short; keep the whole step 3 under a minute. Nothing here clears or changes the
 car's logs.

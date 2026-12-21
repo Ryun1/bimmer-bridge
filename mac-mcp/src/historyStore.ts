@@ -38,6 +38,8 @@ export interface ViewContext {
   offsets?: OdometerOffsets;
   /** What the SGBD says the values of each result (upper-case RESULT name) mean; none when it could not be read. */
   meanings?: Map<string, Meaning>;
+  /** When the read was taken (ms since the epoch), for the KGM wake-up rows' times; without it no time is printed. */
+  readAt?: number;
 }
 
 export const NOT_COMPARED_TRIMMED = "trimmed with results";
