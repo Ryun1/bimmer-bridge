@@ -2976,6 +2976,16 @@ describe("car_log", () => {
     expect(agent.requests).toHaveLength(0);
   });
 
+  it("a date-only fuse_out for today, added at 09:00, is out at once", async () => {
+    const nine = new Date(2026, 11, 21, 9, 0).getTime();
+    const { call } = await connect({ env: withDir(), now: () => nine });
+    const add = await call("car_log_add", { kind: "fuse_out", at: "2026-12-21", item: "F51", modules: ["DWA_E65"] });
+    expect(add.isError).toBeFalsy();
+    expect(add.text).toContain("Recorded: 2026-12-21 (time not given)  fuse out F51 (DWA_E65)  [e1]");
+    expect(add.text).toContain("Out now: F51 since 2026-12-21 (time not given) (DWA_E65).");
+    expect(JSON.parse(await readFile(join(dir, "data", "car-log.json"), "utf8"))[0]).toMatchObject({ at: "2026-12-21", day: true });
+  });
+
   it("refusals are invalid_arguments, and an unusable file is left as it was", async () => {
     await mkdir(join(dir, "data"), { recursive: true });
     const { call, logs } = await connect({ env: withDir(), now: () => NOW });

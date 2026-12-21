@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { cleanText, configError, invalidArguments } from "./errors.js";
@@ -19,7 +19,7 @@ export type CarEventKind = (typeof CAR_EVENT_KINDS)[number];
 export interface CarEvent {
   /** `e<n>`, n one more than the highest ever used in the file. */
   id: string;
-  /** ISO 8601 UTC to the second; for a `day` event, 12:00 local of its date. */
+  /** ISO 8601 UTC to the second; for a `day` event the date itself, `YYYY-MM-DD`. */
   at: string;
   /** Only the date was given. */
   day: boolean;
@@ -63,6 +63,17 @@ function realDate(y: number, m: number, d: number): boolean {
   return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
 }
 
+/** `YYYY-MM-DD` that is a real calendar date. */
+function isDate(v: unknown): v is string {
+  const m = typeof v === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(v) : null;
+  return m !== null && realDate(Number(m[1]), Number(m[2]), Number(m[3]));
+}
+
+/** An ISO 8601 instant (a date with a time), as the file stores `at`, `added` and `removed`. */
+function isInstant(v: unknown): v is string {
+  return typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) && Number.isFinite(Date.parse(v));
+}
+
 const WHEN_HINT = "Give an ISO 8601 time with a zone (2026-12-16T12:46:00Z), a local time (2026-12-16 12:46) or a date (2026-12-16).";
 
 /**
@@ -77,14 +88,13 @@ export function parseWhen(text: string | undefined, now: number): { at: string; 
   if (s === "") return { at: isoSecond(now), day: false };
   const shown = cleanText(s, 40);
   let ms: number;
-  let day = false;
   let m: RegExpExecArray | null;
   if ((m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s))) {
     const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
     if (!realDate(y, mo, d)) throw invalidArguments(`"${shown}" is not a date. ${WHEN_HINT}`);
     if (s > localDate(now)) throw invalidArguments(`${shown} is ahead of today (${localDate(now)}); the car log records what was done.`);
-    ms = new Date(y, mo - 1, d, 12, 0).getTime();
-    day = true;
+    // Stored as the date itself, so it cannot move if the Mac's time zone changes later.
+    return { at: s, day: true };
   } else if ((m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(s))) {
     const [y, mo, d, h, mi] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])];
     if (!realDate(y, mo, d) || h > 23 || mi > 59) throw invalidArguments(`"${shown}" is not a date and time. ${WHEN_HINT}`);
@@ -99,27 +109,30 @@ export function parseWhen(text: string | undefined, now: number): { at: string; 
   } else {
     throw invalidArguments(`"${shown}" is not a time the car log takes. ${WHEN_HINT}`);
   }
-  if (!day && ms > now + AHEAD_MS) throw invalidArguments(`${shown} is more than 5 minutes ahead of now (${localTime(new Date(now)).slice(0, 16)}); the car log records what was done.`);
-  return { at: isoSecond(ms), day };
+  if (ms > now + AHEAD_MS) throw invalidArguments(`${shown} is more than 5 minutes ahead of now (${localTime(new Date(now)).slice(0, 16)}); the car log records what was done.`);
+  return { at: isoSecond(ms), day: false };
 }
 
-/** The event's time in ms; a `day` event is 12:00 local of its date. */
+/**
+ * The event's time in ms. A `day` event is 12:00 local of its date, or the time it was added when
+ * that is earlier (an event cannot happen after it is recorded).
+ */
 export function eventTime(e: CarEvent): number {
-  const t = Date.parse(e.at);
-  if (!e.day) return t;
-  const d = new Date(t);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0).getTime();
+  if (!e.day) return Date.parse(e.at);
+  const [y, m, d] = e.at.split("-").map(Number) as [number, number, number];
+  const noon = new Date(y, m - 1, d, 12, 0).getTime();
+  const added = Date.parse(e.added);
+  return Number.isFinite(added) ? Math.min(noon, added) : noon;
 }
 
 /** `2026-12-16 12:46`, or `2026-12-16 (time not given)` for a day event. */
 function whenText(e: CarEvent): string {
-  const t = eventTime(e);
-  return e.day ? `${localDate(t)} (time not given)` : localTime(new Date(t)).slice(0, 16);
+  return e.day ? `${e.at} (time not given)` : localTime(new Date(eventTime(e))).slice(0, 16);
 }
 
 /** As whenText, without the "(time not given)": the `reason` of unpowered. */
 function sinceText(e: CarEvent): string {
-  return e.day ? localDate(eventTime(e)) : whenText(e);
+  return e.day ? e.at : whenText(e);
 }
 
 /** Why a stored entry is not an event; null when it is one. */
@@ -127,14 +140,14 @@ function entryProblem(v: unknown): string | null {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return "not an object";
   const e = v as Record<string, unknown>;
   if (typeof e.id !== "string" || !ID.test(e.id)) return "id is not e<number>";
-  if (typeof e.at !== "string" || !Number.isFinite(Date.parse(e.at))) return "at is not a time";
   if (typeof e.day !== "boolean") return "day is not true or false";
+  if (e.day ? !isDate(e.at) : !isInstant(e.at)) return e.day ? "at is not a date (YYYY-MM-DD), as day: true needs" : "at is not an ISO 8601 time";
   if (typeof e.kind !== "string" || !(CAR_EVENT_KINDS as readonly string[]).includes(e.kind)) return "kind is not one of the car log's kinds";
   if (FUSE_KINDS.has(e.kind) ? typeof e.item !== "string" || !ITEM.test(e.item) : e.item !== undefined) return "item is missing or not a fuse (F36)";
   if (e.modules !== undefined && (e.kind !== "fuse_out" || !Array.isArray(e.modules) || e.modules.length > MODULES_MAX || !e.modules.every((x) => typeof x === "string" && MODULE.test(x)))) return "modules are not SGBD names";
   if (e.note !== undefined && typeof e.note !== "string") return "note is not text";
-  if (typeof e.added !== "string") return "added is not a time";
-  if (e.removed !== undefined && typeof e.removed !== "string") return "removed is not a time";
+  if (!isInstant(e.added)) return "added is not an ISO 8601 time";
+  if (e.removed !== undefined && !isInstant(e.removed)) return "removed is not an ISO 8601 time";
   return null;
 }
 
@@ -245,9 +258,13 @@ export class CarLogStore {
       return { ok: false, problem: `${this.path} is not valid JSON` };
     }
     if (!Array.isArray(data)) return { ok: false, problem: `${this.path} is not a list of events` };
+    const ids = new Set<string>();
     for (const [i, v] of data.entries()) {
       const problem = entryProblem(v);
       if (problem) return { ok: false, problem: `${this.path} entry ${i}: ${problem}` };
+      const id = (v as CarEvent).id;
+      if (ids.has(id)) return { ok: false, problem: `${this.path} entry ${i}: id ${id} is used twice` };
+      ids.add(id);
     }
     return { ok: true, events: data as CarEvent[] };
   }
@@ -257,8 +274,17 @@ export class CarLogStore {
       mkdirSync(dirname(this.path), { recursive: true });
       // Per write, so two server processes never rename each other's half-written file.
       const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      writeFileSync(tmp, JSON.stringify(events, null, 2) + "\n", "utf8");
-      renameSync(tmp, this.path);
+      try {
+        writeFileSync(tmp, JSON.stringify(events, null, 2) + "\n", "utf8");
+        renameSync(tmp, this.path);
+      } catch (e) {
+        try {
+          rmSync(tmp, { force: true });
+        } catch {
+          // Best effort: the error that matters is the write's.
+        }
+        throw e;
+      }
     } catch (e) {
       throw configError(`The car log could not be written to ${this.path} (${cleanText((e as Error).message, 200)}). Nothing was recorded.`);
     }

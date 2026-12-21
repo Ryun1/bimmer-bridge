@@ -135,6 +135,31 @@ describe("CarLogStore", () => {
     }
   });
 
+  it("duplicate ids, or added / removed that are not times, make the file unusable and leave it untouched", () => {
+    const store = new CarLogStore(path, () => NOW);
+    const ok = { id: "e1", at: "2026-12-01T10:00:00Z", day: false, kind: "locked", added: "2026-12-01T10:00:00Z" };
+    const cases: [unknown[], RegExp][] = [
+      [[ok, { ...ok, kind: "unlocked" }], /id e1 is used twice/],
+      [[{ ...ok, added: "yesterday" }], /added is not/],
+      [[{ ...ok, added: "2026-12-01" }], /added is not/],
+      [[{ ...ok, removed: "soon" }], /removed is not/],
+      [[{ ...ok, at: "2026-12-01" }], /at is not an ISO 8601 time/],
+      [[{ ...ok, day: true }], /at is not a date/],
+      [[{ ...ok, day: true, at: "2026-02-30" }], /at is not a date/],
+    ];
+    for (const [data, why] of cases) {
+      const text = JSON.stringify(data);
+      writeFileSync(path, text);
+      expect(() => store.add({ kind: "locked" })).toThrow(/car-log\.json/);
+      expect(() => store.remove("e1")).toThrow(/car-log\.json/);
+      expect(readFileSync(path, "utf8")).toBe(text);
+      expect(store.events()).toEqual([]);
+      expect(store.problem()).toMatch(why);
+    }
+    writeFileSync(path, JSON.stringify([{ ...ok, day: true, at: "2026-12-01" }, { ...ok, id: "e2", removed: "2026-12-02T10:00:00Z" }]));
+    expect(store.events().map((e) => e.id)).toEqual(["e1"]);
+  });
+
   it("a full file refuses another event", () => {
     const store = new CarLogStore(path, () => NOW);
     const full = Array.from({ length: CAR_LOG_MAX }, (_, i) => ({ id: `e${i + 1}`, at: "2026-12-01T10:00:00Z", day: false, kind: "locked", added: "2026-12-01T10:00:00Z" }));
@@ -151,7 +176,7 @@ describe("parseWhen", () => {
     expect(parseWhen(undefined, NOW)).toEqual({ at: "2026-12-21T00:40:11Z", day: false });
     expect(parseWhen("  ", NOW)).toEqual({ at: "2026-12-21T00:40:11Z", day: false });
     expect(parseWhen("2026-12-16 12:46", NOW)).toEqual({ at: new Date(2026, 11, 16, 12, 46).toISOString().replace(".000Z", "Z"), day: false });
-    expect(parseWhen("2026-12-16", NOW)).toEqual({ at: new Date(2026, 11, 16, 12, 0).toISOString().replace(".000Z", "Z"), day: true });
+    expect(parseWhen("2026-12-16", NOW)).toEqual({ at: "2026-12-16", day: true });
   });
 
   it("refuses a date-only event after today, but not today", () => {
@@ -231,10 +256,29 @@ describe("derived state", () => {
     expect(eventsBetween(events, 0, 1)).toEqual([]);
   });
 
-  it("places a day event at 12:00 local of its date", () => {
+  it("places a day event at 12:00 local of its date, stored as the date", () => {
     const e = new CarLogStore(path, () => NOW).add({ kind: "locked", at: "2026-12-16" });
+    expect(e.at).toBe("2026-12-16");
     expect(eventTime(e)).toBe(new Date(2026, 11, 16, 12, 0).getTime());
-    expect(eventTime({ ...e, day: false })).toBe(Date.parse(e.at));
+  });
+
+  it("a day event for today added at 09:00 counts at once: it is placed when it was added", () => {
+    const nine = new Date(2026, 11, 21, 9, 0).getTime();
+    const store = new CarLogStore(path, () => nine);
+    const e = store.add({ kind: "fuse_out", at: "2026-12-21", item: "F51", modules: ["DWA_E65"] });
+    expect(eventTime(e)).toBe(nine);
+    expect(fusesOut(store.events(), nine).map((f) => f.item)).toEqual(["F51"]);
+    expect(openLine(store.events(), nine)).toBe("Out now: F51 since 2026-12-21 (time not given) (DWA_E65).");
+  });
+
+  it("a day event's printed date does not move with the time zone", () => {
+    const e = new CarLogStore(path, () => NOW).add({ kind: "fuse_out", at: "2026-12-16", item: "F51", modules: ["DWA_E65"] });
+    for (const tz of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+      inZone(tz, () => {
+        expect(eventLine(e)).toBe("2026-12-16 (time not given)  fuse out F51 (DWA_E65)  [e1]");
+        expect(unpowered([e], NOW)).toEqual([{ ecu: "DWA_E65", reason: "F51 out since 2026-12-16 (car log)" }]);
+      });
+    }
   });
 });
 

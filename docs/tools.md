@@ -136,13 +136,17 @@ The file is a JSON list, written whole through a temporary file and a rename in 
    "modules": ["PGS_65_2"], "note": "drain test", "added": "2026-12-21T00:40:11Z" }]
 ```
 
-`id` is `e<n>`, one more than the highest ever used; `at` is UTC to the second; `day: true` means
-only the date was given (`at` is then 12:00 of that date in the Mac's time, which is where the event
-is placed); `added` is when it was recorded; `removed`, when set, is when `car_log_remove` removed
-it. A fuse is out from its newest live `fuse_out` while no later `fuse_in` of it is logged; its
-modules are those of its newest `fuse_out` that named any. A file that is not valid JSON, not a
-list, or has an entry that does not fit this shape is unusable: it is never overwritten, adding is
-refused, and everything that reads the log reads it as empty (one warning in the server log).
+`id` is `e<n>`, one more than the highest ever used, and unique in the file; `at` is ISO 8601 UTC
+to the second, or with `day: true` (only the date was given) the date itself, `YYYY-MM-DD`, so it
+does not move if the Mac's time zone changes. A date-only event is placed at 12:00 of its date in the
+Mac's time, or at the time it was added when that is earlier (an event cannot happen after it is
+recorded). `added` is when it was recorded; `removed`, when set, is when `car_log_remove` removed
+it (both ISO 8601). A fuse is out from its newest live `fuse_out` while no later `fuse_in` of it is
+logged; its modules are those of its newest `fuse_out` that named any. Fuses out are listed by fuse
+number (F5, F36, F51), each fuse's modules by name. A file that is not valid JSON, not a list, has an
+entry that does not fit this shape, or uses an id twice is unusable: it is never overwritten, adding
+and removing are refused, and everything that reads the log reads it as empty (one warning in the
+server log).
 
 ## OBD (Bluetooth reader)
 
