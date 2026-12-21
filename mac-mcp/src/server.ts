@@ -24,7 +24,7 @@ import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
 import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
-import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
+import { comparedBlock3, diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot, type SnapshotRead } from "./snapshotStore.js";
@@ -34,7 +34,7 @@ import { sessionsDir as obdSessionsDir } from "./obd/protocol.js";
 import { listSessions as listObdSessions } from "./obd/summary.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_NO_ANSWER, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus, NO_ANSWER as CENSUS_NO_ANSWER } from "./census.js";
-import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP2_ECU, DRAIN_STEP3_ECU, drainExtras, drainReadsMissing, drainStepText, drainStepsLeft, mayStart, type DrainStep } from "./drainRead.js";
+import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP2_ECU, DRAIN_STEP3_ECU, drainExtras, drainReadsMissing, drainStepRan, drainStepText, drainStepsLeft, mayStart, type DrainStep } from "./drainRead.js";
 import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
 import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
@@ -1059,11 +1059,17 @@ export function buildServer(parts: ServerParts): McpServer {
           const events = logEvents();
           let diff: string;
           let prevStart: string | undefined;
+          // The earlier block-3 read the comparison checks against, for the Readings' block views too.
+          let block3Previous: SnapshotRead | undefined;
           if ("error" in pair) diff = pair.error;
           else {
             const prev = loadRead(store, pair.prevRead);
-            diff = prev ? diffSessions(cur, prev, odometerOffsets, { carLog: events, earlier: earlierReads(store, sessions, pair.prevRead) }) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
-            if (prev) prevStart = pair.prev;
+            const earlier = earlierReads(store, sessions, pair.prevRead);
+            diff = prev ? diffSessions(cur, prev, odometerOffsets, { carLog: events, earlier }) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
+            if (prev) {
+              prevStart = pair.prev;
+              block3Previous = comparedBlock3(cur, prev, earlier);
+            }
           }
           // Descriptions the pre-flight already holds only: a stored session reads nothing new.
           const meanings = new Map<string, Map<string, Meaning>>();
@@ -1072,7 +1078,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const m = await meaningsOf(r.ecu, r.job, true);
             if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
           }
-          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events);
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events, block3Previous);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
           const dir = parts.capturesDir;
@@ -1672,7 +1678,7 @@ export function buildServer(parts: ServerParts): McpServer {
       description:
         "The daily battery-drain read, in up to three steps, each through the same checks as ediabas_jobs and ediabas_read_faults: 1) KGM_60 history blocks 1 and 3 and N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1, PM_INFO_2 and STATUS_IBS_MESSWERTE in one request; " +
         "2) the fault memory of N62_TUE and of `ecus`, with details; 3) the fault and info memory of KGM_60, with details. Run ediabas_vehicle_status first, as it starts only in a car session. " +
-        "A step whose reads the car session already holds (fault lists with the details of their codes) is skipped, and so is one it already ran in this car session (a read it did not store is listed, not tried again); a step that throws is done again by the next call. A call starts no step that might not end within its time budget (budgetSeconds, default 25): call it again until it says complete. " +
+        "A step whose reads the car session already holds (fault lists with the details of their codes) is skipped, and so is one it already ran in this car session (a read it did not store is listed, not tried again). A step that throws ends the call with its error: after a refusal, report it and do not call again with the same ecus (a refusal is never retried); the next call does a step again only after a cancelled call or an error the user has dealt with. A call starts no step that might not end within its time budget (budgetSeconds, default 25): call it again until it says complete. " +
         "When complete it prints what changed since the previous read (ediabas_changes' text); the full views are in ediabas_session_report. Read-only: it cannot clear faults.",
       inputSchema: {
         ecus: z.array(Name).max(DRAIN_MAX_EXTRA).optional().describe("Up to 5 more modules (SGBD or group names) whose fault memory step 2 reads."),
@@ -1698,12 +1704,8 @@ export function buildServer(parts: ServerParts): McpServer {
           const session = sessionStartText(start);
           if (drainRan?.session !== session) drainRan = { session, steps: new Map() };
           const ran = drainRan.steps;
-          // Step 2 counts as run only when it read every extra module asked for now.
-          const ranAlready = (step: DrainStep): boolean => {
-            const r = ran.get(step);
-            return r !== undefined && extras.every((e) => r.extras.includes(e.toUpperCase()));
-          };
-          const toRun = (held: SessionSnapshot | null) => drainStepsLeft(held, extras).filter((st) => !ranAlready(st));
+          // Step 2 counts as run only when it read every extra module asked for now (drainStepRan).
+          const toRun = (held: SessionSnapshot | null) => drainStepsLeft(held, extras).filter((st) => !drainStepRan(st, ran.get(st)?.extras, extras));
           const todo = toRun(parts.snapshots.load(session));
           // The pre-flight's warning lines, printed first, as the two tools print them.
           const warnings: string[] = [];
@@ -1751,12 +1753,14 @@ export function buildServer(parts: ServerParts): McpServer {
             // the other tools print a name.
             const missing = drainReadsMissing(parts.snapshots.load(session), step, extras).map((k) => cleanText(k, 100));
             const errors = [...new Set(codes)].map((c) => `[${c}]`).join(", ");
-            const notStored = (then: string) => (missing.length ? `Not stored in step ${step}: ${missing.join(", ")}${errors ? ` (${errors})` : ""}; ${then}.` : null);
+            const notStored = (then: string | null) => (missing.length ? `Not stored in step ${step}: ${missing.join(", ")}${errors ? ` (${errors})` : ""}${then ? `; ${then}` : ""}.` : null);
             // A step the client cancelled (readFaults returns, with its unsent requests as items)
             // or that ended with a latch or a refusal of the cable or telegram check did not run
             // to its end: not remembered, so the next call runs it again; no further step starts.
+            // After a final-class code the Stopped line says not to call again, so its Not stored
+            // line does not invite the next call.
             if (cancelled() || ctx.outcome !== undefined) {
-              unfinished.set(step, notStored("the next call runs this step again"));
+              unfinished.set(step, notStored(ctx.outcome === undefined ? "the next call runs this step again" : null));
               break;
             }
             // Run to its end: remembered for this car session, with what it did not store.

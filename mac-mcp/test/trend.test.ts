@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eventLine, type CarEvent } from "../src/carLog.js";
-import { localTime } from "../src/formatCommon.js";
+import { localTime, valueText } from "../src/formatCommon.js";
 import { mergeSessions, type MergedSnapshot } from "../src/sessionDiff.js";
 import type { SessionSnapshot } from "../src/snapshotStore.js";
 import { readTrendSeed, saveTrend, trendTable, type TrendCode } from "../src/trend.js";
@@ -167,6 +167,14 @@ describe("trendTable", () => {
       expect(cell(one, 0, "Off-drain mA (calc)")).toBe("213");
       expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the newest earlier bridge row that holds the read/m);
       expect(t).toMatch(/^- Off-drain mA \(calc\): calculated by the bridge from N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1's charge counters/m);
+    });
+
+    it("a new cycle value the table cannot decode prints cut to 20 characters", () => {
+      const odd = "Unbekannter Zustand der Ruhestromueberwachung, sehr lang";
+      const c = withPm1("2026-12-20T22:25:00Z", "2026-12-20T22:29:03Z", [odd, ...older.slice(0, 30)], { charge: 936.437, discharge: 111.266, running: 4.078 });
+      const t = trendTable([a, c], null, [], {});
+      expect(cell(t, 1, "New cycles")).toBe(`1: 1× ${valueText(odd, 20)}`);
+      expect(valueText(odd, 20).length).toBeLessThan(odd.length);
     });
 
     it("a row without the read compares with the newest earlier row that holds it (A, B without, C: C against A)", () => {

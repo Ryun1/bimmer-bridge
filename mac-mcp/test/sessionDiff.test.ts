@@ -442,6 +442,19 @@ describe("the car log and the earlier reads in ediabas_changes", () => {
     expect(t).toContain(`  not compared: DWA_E65 FS_LESEN not read in the previous session (F51 out since ${m(pulled.at)}, car log)\n`);
   });
 
+  it("a one-off job read whose only earlier copy is 60 days old does not move the Car log section's start", () => {
+    const S0 = "2026-10-14T19:09:51Z";
+    const S2 = "2026-12-13T19:09:51Z";
+    const S3 = "2026-12-20T22:28:58Z";
+    const s0 = snap(S0, [read("NVE_65", "IDENT", [{ ID_SG_ADR: 0x5e }], at(S0, 1))]);
+    const s2 = snap(S2, [read("N62_TUE", "FS_LESEN", [], at(S2, 1))]);
+    const s3 = snap(S3, [read("N62_TUE", "FS_LESEN", [], at(S3, 1)), read("NVE_65", "IDENT", [{ ID_SG_ADR: 0x5e }], at(S3, 2))]);
+    const pulled = ev("e1", "2026-12-15T10:00:00Z", "fuse_out", { item: "F51", modules: ["DWA_E65"] });
+    const t = diffSessions(s3, s2, {}, { carLog: [pulled], earlier: (k) => s0.reads[k] });
+    expect(t).toContain(`  between the reads of ${m(at(S2, 1))} and ${m(at(S3, 2))}:`);
+    expect(t).not.toContain(m(at(S0, 1)));
+  });
+
   it("sleep windows: not paired when block 3 and PM_INFO_1 come from different reads, or when no row is dated", () => {
     const late = [read("KGM_60", BLOCK3_JOB, b3([R0, R0 - 555]), T0), read("N62_TUE", PM1, cycles(OLD), plus(T0, 7 * 3600))];
     expect(diffSessions(snap(T1, curReads()), snap(T0, late), {})).toContain(`\n  not paired with wake-ups: block 3 and ${PM1} come from different reads\n`);

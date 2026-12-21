@@ -96,7 +96,8 @@ to three steps of at most about 12 s each, within its time budget (25 s by defau
 A step the car session already holds is skipped (a fault list counts only with the details of its
 codes, so a sweep's lists do not), and so is a step the tool already ran in it, so a call after a
 pause in the same car session does only what is left. A step that is refused ends the call with the
-refusal and is done again by the next call; a step whose read did not come back says `Not stored in
+refusal: report it and do not call again with the same `ecus` (never retry a refusal). A cancelled
+call, or an error the user has dealt with, is done again by the next call. A step whose read did not come back says `Not stored in
 step N: …`, is not run again in that car session, and the end reads `Drain read done, with reads
 missing` with those lines: report them, do not retry. After `Stopped: step N
 ended with [code]` (a latch, `cable_in_use`, a timeout) do not call it again: report it. When

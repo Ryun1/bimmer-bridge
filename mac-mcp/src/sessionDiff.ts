@@ -390,8 +390,31 @@ function withEarlier(prev: MergedSnapshot, cur: SessionSnapshot, earlier: DiffEx
   return { ...prev, reads };
 }
 
+/**
+ * The earlier KGM_60 block-3 read diffSessions checks block 3 against: the previous read's, or the
+ * newest earlier one it falls back to (`earlier`); undefined when there is none. The session report
+ * passes it to its block views, so one document gives one quality for one counter.
+ */
+export function comparedBlock3(cur: SessionSnapshot, prevRead: MergedSnapshot, earlier?: DiffExtras["earlier"]): SnapshotRead | undefined {
+  return findRead(withEarlier(prevRead, cur, earlier), KGM, BLOCK_3);
+}
+
 /** The read times (ms) of a snapshot's reads, finite only. */
 const readTimes = (reads: SnapshotRead[]): number[] => reads.map((r) => Date.parse(r.at)).filter(Number.isFinite);
+
+/**
+ * Is `r` a read this report's sections compare: a fault or info list (no arguments) or one of their
+ * details, KGM_60 blocks 1 and 3, N62_TUE PM_INFO_1, PM_INFO_2 and STATUS_IBS_MESSWERTE, or the
+ * dash mileage? Only these set the Car log section's start: a one-off job read is compared by no line.
+ */
+function comparedRead(r: SnapshotRead): boolean {
+  const job = r.job.toUpperCase();
+  if (/^[FI]S_LESEN_DETAIL$/.test(job)) return true;
+  if (r.args !== "") return false;
+  if (job === "FS_LESEN" || job === "IS_LESEN") return true;
+  const from = (ecu: string) => [r.ecu, r.variant].some((n) => n?.toUpperCase() === ecu);
+  return (from(KGM) && (job === BLOCK_1 || job === BLOCK_3)) || (from(DME) && (job === PM_INFO_1 || job === PM_INFO_2 || job === IBS)) || (from("KOMB60") && job === "STATUS_GWSZ_ANZEIGE");
+}
 
 /** Does any read of `s` come from `ecu` (by the name asked or the variant that answered)? */
 const answeredIn = (s: SessionSnapshot, ecu: string): boolean => Object.values(s.reads).some((r) => [r.ecu, r.variant].some((n) => n?.toUpperCase() === ecu.toUpperCase()));
@@ -406,9 +429,11 @@ export function diffSessions(cur: MergedSnapshot, prevRead: MergedSnapshot, offs
   const curName = cur.merged && cur.merged.length > 1 ? readName(cur) : `the car session of ${local(cur.start)}`;
   const prev = withEarlier(prevRead, cur, extras.earlier);
   const log = extras.carLog ?? [];
-  // From the earliest read any line compared with to the later session's latest read.
-  const paired = readTimes(Object.entries(prev.reads).filter(([k]) => k in cur.reads).map(([, r]) => r));
-  const from = paired.length ? Math.min(...paired) : Math.min(Date.parse(prev.start), ...readTimes(Object.values(prev.reads)));
+  // From the earliest read any line compared with to the later session's latest read. Only the
+  // reads the sections compare count (comparedRead), so a stand-in for a one-off job read does
+  // not move the start; with none, the previous session's own reads (no stand-in).
+  const paired = readTimes(Object.entries(prev.reads).filter(([k, r]) => k in cur.reads && comparedRead(r)).map(([, r]) => r));
+  const from = paired.length ? Math.min(...paired) : Math.min(Date.parse(prevRead.start), ...readTimes(Object.values(prevRead.reads)));
   const curTimes = readTimes(Object.values(cur.reads));
   const to = curTimes.length ? Math.max(...curTimes) : Date.parse(cur.start);
   // A module not read in the previous session is checked at that session's own latest read, not at a stand-in's.

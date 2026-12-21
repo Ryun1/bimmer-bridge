@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP_SECONDS, drainExtras, drainReadsMissing, drainStepsLeft, mayStart } from "../src/drainRead.js";
+import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP_SECONDS, drainExtras, drainReadsMissing, drainStepRan, drainStepsLeft, mayStart } from "../src/drainRead.js";
 import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
 
 const AT = "2026-12-20T22:29:03.782Z";
@@ -96,6 +96,24 @@ describe("drainStepsLeft", () => {
   it("N62_TUE or KGM_60 among the extras is not read twice, and asks for nothing more", () => {
     expect(drainExtras(["n62_tue", "KGM_60", "IHKA60", "ihka60"])).toEqual(["IHKA60"]);
     expect(drainStepsLeft(session([...step1(), ...step2(), ...step3()]), ["N62_TUE", "kgm_60"])).toEqual([]);
+  });
+});
+
+describe("drainStepRan", () => {
+  it("a step not run in this car session has not run", () => {
+    expect(drainStepRan(1, undefined, [])).toBe(false);
+    expect(drainStepRan(2, undefined, ["IHKA60"])).toBe(false);
+  });
+  it("steps 1 and 3 read no extra module: run is run, whatever `ecus` is now", () => {
+    expect(drainStepRan(1, [], ["IHKA60"])).toBe(true);
+    expect(drainStepRan(3, [], ["IHKA60", "EGS"])).toBe(true);
+  });
+  it("step 2 counts as run only when it read every extra module asked for now (any case)", () => {
+    expect(drainStepRan(2, [], [])).toBe(true);
+    expect(drainStepRan(2, [], ["IHKA60"])).toBe(false);
+    expect(drainStepRan(2, ["IHKA60"], ["ihka60"])).toBe(true);
+    expect(drainStepRan(2, ["IHKA60", "EGS"], ["EGS"])).toBe(true);
+    expect(drainStepRan(2, ["IHKA60"], ["IHKA60", "EGS"])).toBe(false);
   });
 });
 

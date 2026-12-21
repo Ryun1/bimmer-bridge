@@ -91,6 +91,17 @@ export function drainStepsLeft(session: SessionSnapshot | null, extraEcus: strin
   return ([1, 2, 3] as const).filter((s) => drainReadsMissing(session, s, extraEcus).length > 0);
 }
 
+/**
+ * True when `step` already ran to its end in this car session. `ranExtras` is the extra modules it
+ * read then (upper case; undefined: not run). Only step 2 reads `extras`: it counts as run only when
+ * it read every extra module asked for now. Steps 1 and 3 read no extra module, so `extras` does not
+ * matter for them.
+ */
+export function drainStepRan(step: DrainStep, ranExtras: readonly string[] | undefined, extras: string[]): boolean {
+  if (ranExtras === undefined) return false;
+  return step !== 2 || extras.every((e) => ranExtras.includes(e.toUpperCase()));
+}
+
 /** True when a step may start `elapsedMs` into a call with this budget; the call's first step always may. */
 export function mayStart(elapsedMs: number, budgetSeconds: number, first: boolean): boolean {
   return first || elapsedMs + DRAIN_STEP_SECONDS * 1000 <= budgetSeconds * 1000;

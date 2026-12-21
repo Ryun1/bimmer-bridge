@@ -1199,6 +1199,52 @@ describe("ediabas_session_report", () => {
     expect(r.text).not.toContain("internal_error");
   });
 
+  it("blocks 1 and 3 with an earlier block-3 read inside the tolerance (the previous session lacks it): about in Readings and in Changes", async () => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const B1 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
+    const B3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
+    const b3 = (rows: { rel: number; km: number; id: number; name: string }[]) => [
+      Object.fromEntries(
+        rows.flatMap((r, i) => [
+          [`STAT_WECKER_CAN_ID_${i + 1}`, 0x4e0],
+          [`STAT_RELATIVZEIT_BEGINN_WERT_${i + 1}`, r.rel],
+          [`STAT_KM_STAND_WERT_${i + 1}`, r.km],
+          [`STAT_WECKER_SG_ANZAHL_${i + 1}`, 1],
+          [`STAT_WECKER_SG_ID_${i + 1}_1`, r.id],
+          [`STAT_WECKER_SG_NAME_${i + 1}_1`, r.name],
+        ]),
+      ),
+    ];
+    const OLD = { rel: 199000, km: 160092, id: 0x72, name: "KBM" };
+    const T1 = "2026-11-30T09:00:00Z";
+    const T3 = "2026-12-02T09:00:00Z";
+    // Two days on; the counter 60 s short of the clock: inside the tolerance.
+    const NEW = { rel: OLD.rel + 2 * 86_400 - 60, km: 160100, id: 0x27, name: "PGS" };
+    const rd = (ecu: string, job: string, at: string, sets: unknown[]) => ({ ecu, job, args: "", at, variant: null, sets });
+    const file = (start: string, reads: Record<string, unknown>) => writeFile(join(sessionsDir(), `${start.replace(/:/g, "-")}.json`), JSON.stringify({ reads }));
+    await file(T1, { [`KGM_60:${B3}`]: rd("KGM_60", B3, T1, b3([OLD])) });
+    // The previous session has no block 3: the comparison falls back to the one of T1.
+    await file("2026-12-01T09:00:00Z", { "N62_TUE:FS_LESEN": rd("N62_TUE", "FS_LESEN", "2026-12-01T09:00:00Z", []) });
+    await file(T3, {
+      [`KGM_60:${B1}`]: rd("KGM_60", B1, T3, [{ STAT_VERURSACHER_1: 0x27, STAT_RELATIVZEIT_WERT_1: NEW.rel - 40, STAT_KM_STAND_WERT_1: NEW.km }]),
+      [`KGM_60:${B3}`]: rd("KGM_60", B3, T3, b3([NEW, OLD])),
+      "N62_TUE:FS_LESEN": rd("N62_TUE", "FS_LESEN", T3, []),
+    });
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_session_report");
+    expect(r.isError).toBeFalsy();
+    const minute = (ms: number) => localTime(new Date(ms)).slice(0, 16);
+    const t3 = Date.parse(T3);
+    const [readings, changes] = r.text.split(/\n## Changes since /);
+    const section = (job: string) => readings!.split(`### KGM_60 ${job}`)[1]!.split("\n### ")[0]!;
+    expect(section(B3)).toMatch(new RegExp(`^\\| 1\\* \\| .* \\| about ${minute(t3)} \\|$`, "m"));
+    expect(section(B1)).toMatch(new RegExp(`^\\| 1 \\| .* \\| about ${minute(t3 - 40_000)} \\|$`, "m"));
+    expect(readings).not.toContain("no later than");
+    expect(readings).not.toContain("block 3 is not in this call");
+    expect(changes).toContain(`    about ${minute(t3)}  PGS`);
+    expect(changes).toContain("(not read in the session of 2026-12-01");
+  });
+
   it("a read split by a pause: the report shows the reads of both halves", async () => {
     await writeSession("2026-11-29T10-00-00Z", [1]);
     await writeSession("2026-12-02T08-50-00Z", [1, 2]);
@@ -2692,12 +2738,14 @@ describe("ediabas_census", () => {
   const modules: ExpectedModules = { always: ["CAS", "HKL_65_2"], byOption: { "672": ["CDC_E65"] } };
   const battery = { sweepStopBelowVolts: 11.8 };
   const jobPosts = () => toolRequests().filter((r) => r.path === "/ediabas/job").map((r) => JSON.parse(r.body) as { ecu: string; job: string; timeoutSeconds?: number });
-  /** A 12.4 V battery, IDENT answers with `bmwNr` for HKL_65_2; `onJob` runs on every job. The order, when a test wants one, is copiedFa(). */
-  const car = (o: { bmwNr?: () => string; onJob?: () => void } = {}) => {
+  /** A 12.4 V battery, IDENT answers with `bmwNr` for HKL_65_2; `onJob` runs on every job; `reply`, when it gives one, answers instead. The order, when a test wants one, is copiedFa(). */
+  const car = (o: { bmwNr?: () => string; onJob?: () => void; reply?: (b: { ecu: string; job: string }) => ReturnType<typeof agentErr> | null } = {}) => {
     agent.setResponders({
       "POST /ediabas/job": (r) => {
         o.onJob?.();
         const b = r.body as { ecu: string; job: string };
+        const own = o.reply?.(b);
+        if (own) return own;
         if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
         if (b.job === "IDENT" && b.ecu === "HKL_65_2") return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: o.bmwNr?.() ?? "7188110", ID_HW_NR: "02", JOB_STATUS: "OKAY" }]) };
         if (b.job === "IDENT") return { status: 200, body: jobResult(b.ecu, b.job, [{ ID_BMW_NR: "6943832", JOB_STATUS: "OKAY" }]) };
@@ -2887,6 +2935,19 @@ describe("ediabas_census", () => {
     expect(rec.HKL_65_2!.fields).toEqual({ ID_BMW_NR: "7188110", ID_HW_NR: "02" });
     expect(second.text).toContain(`Stored: ${join(dataDir(), "census", files[0]!)}`);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tok\t\d+\tjob=\(census\)\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
+  });
+
+  it("a module the car log has unpowered is still tried; when it does not answer, its line carries the (car log) label", async () => {
+    car({ reply: (b) => (b.ecu === "CDC_E65" ? agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }) : null) });
+    await mkdir(dataDir(), { recursive: true });
+    await writeFile(join(dataDir(), "car-log.json"), JSON.stringify([{ id: "e1", at: "2026-12-01T10:00:00Z", day: false, kind: "fuse_out", item: "F40", modules: ["CDC_E65"], added: "2026-12-01T10:00:00Z" }]));
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_census", { budgetSeconds: 30 });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toContain("CDC_E65 IDENT");
+    expect(r.text).toMatch(new RegExp(`^CDC_E65: [^\\n]*, expected: F40 out since ${escapeRe(localTime(new Date("2026-12-01T10:00:00Z")).slice(0, 16))} \\(car log\\)$`, "m"));
+    expect(r.text).not.toContain("skipped");
   });
 
   it("refuses a second call while one is still running (nothing sent), and runs again once it has finished", async () => {
@@ -3944,6 +4005,43 @@ describe("ediabas_drain_read", () => {
     expect(third.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${NOT_STORED}`);
   });
 
+  it("with ecus given, a step 3 read that never answers: step 3 is sent once in the car session and the read ends done, with reads missing", async () => {
+    const c = await drainCar({ fail: { item: (it) => it.ecu === "KGM_60" && it.job === "IS_LESEN", code: "ediabas_error" } });
+    await openSession(c);
+    const NOT_STORED = "Not stored in step 3: KGM_60:IS_LESEN ([ediabas_error]); it is not run again in this car session.";
+    await c.call("ediabas_drain_read", { ecus: ["IHKA60"], budgetSeconds: 30 });
+    const step3Sent = () => jobsSent().filter((b) => b.some((it) => it.ecu === "KGM_60" && it.job === "IS_LESEN")).length;
+    const second = await c.call("ediabas_drain_read", { ecus: ["IHKA60"] });
+    expect(second.isError).toBeFalsy();
+    expect(step3Sent()).toBe(1);
+    const start = localTime(new Date(NOW)).slice(0, 16);
+    expect(second.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${STEP_3}\n${NOT_STORED}`);
+    // A third call sends nothing and ends the same way.
+    const before = agent.requests.length;
+    const third = await c.call("ediabas_drain_read", { ecus: ["IHKA60"] });
+    expect(agent.requests).toHaveLength(before);
+    expect(third.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${NOT_STORED}`);
+  });
+
+  it("with ecus given, a step 1 job that fails (not final-class): step 1 is sent once in the car session and the read ends done, with reads missing", async () => {
+    const c = await drainCar({ fail: { item: (it) => it.job === "STATUS_IBS_MESSWERTE", code: "ediabas_error" } });
+    await openSession(c);
+    const NOT_STORED = "Not stored in step 1: N62_TUE:STATUS_IBS_MESSWERTE ([ediabas_error]); it is not run again in this car session.";
+    const step1Sent = () => jobsSent().filter((b) => b.some((it) => it.job === "STATUS_IBS_MESSWERTE")).length;
+    const first = await c.call("ediabas_drain_read", { ecus: ["IHKA60"], budgetSeconds: 30 });
+    expect(first.isError).toBeFalsy();
+    expect(first.text).toContain("Steps left: 3. Call ediabas_drain_read again.");
+    const second = await c.call("ediabas_drain_read", { ecus: ["IHKA60"], budgetSeconds: 30 });
+    expect(second.isError).toBeFalsy();
+    expect(step1Sent()).toBe(1);
+    const start = localTime(new Date(NOW)).slice(0, 16);
+    expect(second.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${STEP_3}\n${NOT_STORED}`);
+    const before = agent.requests.length;
+    const third = await c.call("ediabas_drain_read", { ecus: ["IHKA60"] });
+    expect(agent.requests).toHaveLength(before);
+    expect(third.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${NOT_STORED}`);
+  });
+
   it("a final-class error in a step: no further step is started, and the call does not ask to be called again", async () => {
     const c = await drainCar({ fail: { item: (it) => it.job === "STATUS_IBS_MESSWERTE", code: "job_timeout" } });
     await openSession(c);
@@ -3951,7 +4049,7 @@ describe("ediabas_drain_read", () => {
     expect(r.isError).toBeFalsy();
     expect(jobsSent()).toHaveLength(1);
     expect(r.text).toMatch(
-      /^Step 1 done: [^\n]*\(4 of 5 read\)\.\nNot stored in step 1: N62_TUE:STATUS_IBS_MESSWERTE \(\[job_timeout\]\); the next call runs this step again\.\nStopped: step 1 ended with \[job_timeout\]\. Do not call ediabas_drain_read again until the cause is dealt with \(run bridge_health on its own and follow what it says\)\.\n\nCar session: /,
+      /^Step 1 done: [^\n]*\(4 of 5 read\)\.\nNot stored in step 1: N62_TUE:STATUS_IBS_MESSWERTE \(\[job_timeout\]\)\.\nStopped: step 1 ended with \[job_timeout\]\. Do not call ediabas_drain_read again until the cause is dealt with \(run bridge_health on its own and follow what it says\)\.\n\nCar session: /,
     );
     expect((await c.auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tjob_timeout\t/);
     // Not remembered as run: the next call in the car session runs step 1 again.
