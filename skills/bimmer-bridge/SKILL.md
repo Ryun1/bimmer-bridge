@@ -412,6 +412,11 @@ protocol, the port voltage, the supported PIDs); `obd_read` (1–12 PIDs once), 
 - **Before interpreting a drive,** call `obd_log_stop` (a running log) or `obd_log_read` (a
   finished one, a session name from `obd_log_list`) and work from that summary, not from
   `obd_log_status`'s last values. A session that "ended without an end line" was cut off: say so.
+- **The live page:** when `obd_log_start` or `obd_log_status` ends with a `Live page` line, give
+  the user that address (`http://127.0.0.1:<port>/`, opened in a browser on the same Mac); with
+  no such line there is no page, so do not make one up. It is for a passenger or a parked car,
+  not for the driver: say so, and never suggest watching it while driving. It only shows; start
+  and stop logs with the tools.
 - **Before and after:** to compare the fuel trims of two logs (before and after a repair), call
   `obd_log_compare` with the two session names, the earlier one as `a`: it gives each bank's
   trims per cell of engine speed and load in both logs and the difference, `b − a`. Compare logs

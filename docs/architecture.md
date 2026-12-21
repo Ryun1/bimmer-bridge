@@ -15,6 +15,7 @@ flowchart LR
     KL["libkline<br/>kline/ (Zig module): cable layer + frame gate"]
     Rec["obdlogd<br/>OBD recorder (Node), optional"]
     BLE["obd-ble<br/>LE helper (Swift, macOS)"]
+    Browser["a browser<br/>the recorder's live page, optional"]
     MacFiles[("audit.log, and the data folder:<br/>last-reads.json, sessions/,<br/>preflight-cache.json, obd-logs/, …")]
     State[("state folder<br/>latch.json, audit.log, variants.json")]
     Ecu[("Ecu folder<br/>SGBD files, the owner's")]
@@ -23,6 +24,7 @@ flowchart LR
     Zig --> KL
     MCP -- "JSON lines over<br/>a Unix socket" --> Rec
     Rec -- "stdin and stdout" --> BLE
+    Browser -- "HTTP GET on 127.0.0.1" --> Rec
     MCP -. writes .-> MacFiles
     Rec -. writes .-> MacFiles
     Zig -. writes .-> State
@@ -47,7 +49,9 @@ The optional OBD reader is a second route to the car, from release 0.17.0, used 
 which talks to a Bluetooth ELM327 reader in the car's OBD socket, through the serial device of a
 paired reader (`spp`) or through the LE helper `obd-ble` (`ble`, macOS only). It does not pass
 the engine or libkline; it has its own line policy ([below](#where-the-policy-is-enforced);
-[safety.md](safety.md#the-obd-reader-optional-obdreader)).
+[safety.md](safety.md#the-obd-reader-optional-obdreader)). While a recorder runs after a log's
+start, a browser on the Mac can show the log as it records: the recorder's live page, on
+`127.0.0.1`, which only shows ([obd.md](obd.md#the-live-page)).
 
 The Windows VM and BMW Standard Tools are on neither route: the optional watch server reads the
 VM ([below](#the-watch-server)).
@@ -61,7 +65,7 @@ VM ([below](#the-watch-server)).
 | cable layer (`kline/`) | linked into `ediabasd` as a Zig module | `libkline`: finds and opens the FTDI cable, sets the line, and judges every frame with the frame gate before it is written. Also a command-line tool, `kline` ([kline/README.md](../kline/README.md)) |
 | telegram rule (`gate/`, `policy/telegrams.json`) | built into libkline | which bytes may go to the car: read services, the default session, the adapter's own queries and reviewed exact telegrams ([api.md](api.md#telegram-rule)). Compiled in; changing it means rebuilding the engine |
 | job policy (`policy/policy.json`) | the engine and the MCP server | default-deny list of what may run, by ECU and job name. Embedded in the engine at build time; read by the MCP server at start-up |
-| OBD recorder `obdlogd` (`server/src/obdlogd.ts`, `server/src/obd/`) | a detached process on the Mac, started by the MCP server or the logger's command line when `obdReader` is set | the one program that opens the Bluetooth OBD reader: one-off reads and logs of a drive, over a Unix socket in the data folder. Outlasts Claude quitting while a log runs ([obd.md](obd.md)) |
+| OBD recorder `obdlogd` (`server/src/obdlogd.ts`, `server/src/obd/`) | a detached process on the Mac, started by the MCP server or the logger's command line when `obdReader` is set | the one program that opens the Bluetooth OBD reader: one-off reads and logs of a drive, over a Unix socket in the data folder. Outlasts Claude quitting while a log runs. Serves the live page of a log on `127.0.0.1` from its first log's start until it exits, unless `obdReader.dashboard` is `false` ([obd.md](obd.md#the-live-page)) |
 | OBD logger command line `bimmer-bridge-obdlog` (`server/src/obdlog.ts`) | a terminal | the `obd_*` tools from a terminal; reads the same settings and talks to the same recorder |
 | LE helper `obd-ble` (`obd-ble/`) | macOS only, a child process of the recorder; installed in `libexec/bimmer-bridge/`, not on PATH | Swift. Relays bytes between its stdin and stdout and the reader's Bluetooth LE characteristics; a relay, not a gate |
 | OBD line policy (`policy/obd.json`) | the recorder | default-deny list of the lines that may be written to the reader, judged on the exact line. Read at the recorder's start ([policy/README.md](../policy/README.md)) |
@@ -95,7 +99,7 @@ Every file is in `server/src/`.
 | engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
 | output | `format*.ts`, `faults.ts`, `faultStatus.ts`, `textBudget.ts` | fault tables (miles first) and a fault's state in the module's words, describe and battery views; one text budget on every result |
 | audit | `audit.ts` | one line per tool call ([below](#logs-and-audit)) |
-| OBD reader | `obd/` (`tools.ts`, `client.ts`, `protocol.ts`, `daemon.ts`, `policy.ts`, `port.ts`, `blePort.ts`, `bleRules.ts`, `session.ts`, `logger.ts`, `scheduler.ts`, `sessionFile.ts`, `pids.ts`, `presets.ts`, `decode.ts`, `reply.ts`, `summary.ts`, `format.ts`, `cli.ts`), `obdlogd.ts`, `obdlog.ts` | the `obd_*` tools, registered only when `obdReader` is set, and their client; the recorder and its socket protocol; the line policy, judged again in each port's `write`; the serial and LE ports; the reader session, the log and its session file; the PID table and presets; the logger's command line |
+| OBD reader | `obd/` (`tools.ts`, `client.ts`, `protocol.ts`, `daemon.ts`, `policy.ts`, `port.ts`, `blePort.ts`, `bleRules.ts`, `session.ts`, `logger.ts`, `scheduler.ts`, `sessionFile.ts`, `pids.ts`, `presets.ts`, `decode.ts`, `reply.ts`, `summary.ts`, `format.ts`, `cli.ts`, `dashboard.ts`, `dashboardPage.ts`, `dashboardMeta.ts`), `obdlogd.ts`, `obdlog.ts` | the `obd_*` tools, registered only when `obdReader` is set, and their client; the recorder and its socket protocol; the live page's listener, the page itself and its scales and thresholds; the line policy, judged again in each port's `write`; the serial and LE ports; the reader session, the log and its session file; the PID table and presets; the logger's command line |
 
 ## The request path
 
@@ -192,7 +196,7 @@ no part ([safety.md](safety.md#the-obd-reader-optional-obdreader)).
 
 | File | Written by | Holds |
 |---|---|---|
-| the MCP server's audit log: `~/Library/Logs/ediabas-bridge/audit.log` on macOS, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/ediabas-bridge/`) on Linux (`EDIABAS_AUDIT_LOG`) | `server/src/audit.ts`; the OBD recorder too (`obdlogd:<op>` lines, `server/src/obd/daemon.ts`) | one tab-separated line per tool call ([below](#the-mcp-servers-audit-line)); the recorder adds one line per one-off operation, per log start, stop and end, and per refusal |
+| the MCP server's audit log: `~/Library/Logs/ediabas-bridge/audit.log` on macOS, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/ediabas-bridge/`) on Linux (`EDIABAS_AUDIT_LOG`) | `server/src/audit.ts`; the OBD recorder too (`obdlogd:<op>` lines, `server/src/obd/daemon.ts`) | one tab-separated line per tool call ([below](#the-mcp-servers-audit-line)); the recorder adds one line per one-off operation, per log start, stop and end, per refusal, and per start of its live page |
 | the engine's audit log, `audit.log` in its state folder | `ediabasd/src/audit.zig` | one tab-separated line per request: time, origin (`zig-stdio` or `zig-cli`), method, status, error code, duration, ECU, job, rule. Every byte outside printable ASCII becomes `_` |
 | `latch.json` in the engine's state folder | the engine (`ediabasd/src/latch.zig`) or the MCP server (`server/src/macLatch.ts`) | the refusal that stops every job, until `ediabasd unlatch` ([safety.md](safety.md#the-latch); its fields: [api.md](api.md#the-latch)) |
 | `variants.json` in the engine's state folder | `ediabasd/src/variants.zig` | the variant each group file last resolved to at the car |
@@ -254,8 +258,12 @@ and `fault-history-seed.json` (`ediabas_fault_history`).
   ([safety.md](safety.md#the-latch)).
 - **The settings.** The engine's config and the MCP server's settings file are the owner's; the
   MCP server refuses to send jobs when the engine's state folder does not come from its config.
-- **The OBD recorder** listens only on a Unix socket in the data folder (mode 0600, in a folder
-  made 0700), and holds a lock there so only one recorder runs. Its clients (the MCP server and
+- **The OBD recorder** takes requests only on a Unix socket in the data folder (mode 0600, in a
+  folder made 0700), and holds a lock there so only one recorder runs. Its live page is its one
+  other listener: a TCP port of `127.0.0.1`, from its first log's start until it exits, that
+  answers `GET` only and has no controls; any program of any user of the Mac can read it while it
+  is up, and `obdReader.dashboard: false` turns it off
+  ([safety.md](safety.md#the-obd-reader-optional-obdreader), row 6). Its clients (the MCP server and
   `bimmer-bridge-obdlog`) never send a line for the reader: they send PID keys, and the recorder
   builds and judges each line. The reader itself is reached by Bluetooth, and any other process of
   the user can open it too ([safety.md](safety.md#the-obd-reader-optional-obdreader)).
