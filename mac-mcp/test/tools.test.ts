@@ -1114,6 +1114,21 @@ describe("ediabas_changes", () => {
     expect(r.text).not.toMatch(/FS_LESEN not read in/);
   });
 
+  it("a job the previous session lacks compares with an older session that has it; the car log's section; report and changes alike", async () => {
+    await writeSession("2026-11-20T10-00-00Z", [5], "KGM_60");
+    await writeSession("2026-11-29T10-00-00Z", [1]);
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    await writeSession("2026-12-02T09-10-00Z", [5, 6], "KGM_60");
+    await writeFile(join(dir, "data", "car-log.json"), JSON.stringify([{ id: "e1", at: "2026-11-25T12:00:00Z", day: false, kind: "locked", added: "2026-11-25T12:00:00Z" }]));
+    const { call } = await connect({ env: withDir() });
+    const r = await call("ediabas_changes");
+    expect(r.text).toMatch(/ {2}KGM_60 FS_LESEN \(2026-11-20 \d\d:00:00 → 2026-12-02 \d\d:10:00\) \(not read in the session of 2026-11-29 \d\d:00\):\n {4}new: 0x0006 Fault 6/);
+    expect(r.text).toMatch(/\n\nCar log\n {2}between the reads of 2026-11-20 \d\d:00 and 2026-12-02 \d\d:10:\n {4}2026-11-25 \d\d:00 {2}locked {2}\[e1\]\n/);
+    const report = await call("ediabas_session_report");
+    expect(report.text).toContain("(not read in the session of 2026-11-29");
+    expect(report.text).toContain("locked  [e1]");
+  });
+
   it("fewer than two usable sessions: says so", async () => {
     await writeSession("2026-12-02T09-00-00Z", [1]);
     const { call } = await connect({ env: withDir() });
@@ -1792,6 +1807,47 @@ describe("expectedSilent modules", () => {
   });
 });
 
+describe("a module the car log has unpowered", () => {
+  const dataDir = () => join(dir, "data");
+  const NOW = Date.parse("2026-12-20T22:30:00Z");
+  const logFile = async (events: unknown[]) => {
+    await mkdir(dataDir(), { recursive: true });
+    await writeFile(join(dataDir(), "car-log.json"), JSON.stringify(events));
+  };
+  const F51 = { id: "e1", at: "2026-12-16", day: true, kind: "fuse_out", item: "F51", modules: ["DWA_E65"], added: "2026-12-21T00:40:11Z" };
+  const noAnswer = { ok: false, result: null, error: { code: "ediabas_error", message: "x", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } } };
+  const silentDwa = (r: Parameters<Responder>[0]) => {
+    const items = (r.body as { items: { ecu: string; job: string }[] }).items;
+    const base = jobsResponder()(r) as { status: number; body: { items: unknown[] } };
+    return { status: 200, body: { items: base.body.items.map((x, i) => (items[i]!.ecu === "DWA_E65" ? noAnswer : x)) } };
+  };
+
+  it("ediabas_read_faults prints the log's reason; a settings entry for the same module wins", async () => {
+    await logFile([F51]);
+    override("POST /ediabas/jobs", silentDwa);
+    const { call } = await connect({ now: () => NOW, env: { EDIABAS_DATA_DIR: dataDir() } });
+    const r = await call("ediabas_read_faults", { ecus: ["DWA_E65", "KGM_60"] });
+    expect(r.text).toContain("DWA_E65\n  Fault memory: not answering, as expected: F51 out since 2026-12-16 (car log)\n");
+    const settings = await connect({ now: () => NOW, env: { EDIABAS_DATA_DIR: dataDir() }, expectedSilent: [{ ecu: "DWA_E65", reason: "alarm unplugged" }] });
+    const s = await settings.call("ediabas_read_faults", { ecus: ["DWA_E65"] });
+    expect(s.text).toContain("Fault memory: not answering, as expected: alarm unplugged (expectedSilent in the settings file)");
+    expect(s.text).not.toContain("car log");
+  });
+
+  it("a fuse put back (fuse_in) or an unusable log: the module's error prints as usual", async () => {
+    override("POST /ediabas/jobs", silentDwa);
+    await logFile([F51, { id: "e2", at: "2026-12-18T10:00:00Z", day: false, kind: "fuse_in", item: "F51", added: "2026-12-18T10:00:00Z" }]);
+    const back = await (await connect({ now: () => NOW, env: { EDIABAS_DATA_DIR: dataDir() } })).call("ediabas_read_faults", { ecus: ["DWA_E65"] });
+    expect(back.text).not.toContain("as expected");
+    await writeFile(join(dataDir(), "car-log.json"), "{not json");
+    const broken = await connect({ now: () => NOW, env: { EDIABAS_DATA_DIR: dataDir() } });
+    const b = await broken.call("ediabas_read_faults", { ecus: ["DWA_E65"] });
+    expect(b.isError).toBeFalsy();
+    expect(b.text).not.toContain("as expected");
+    expect(broken.logs.some((l) => l.includes("car-log.json is not valid JSON"))).toBe(true);
+  });
+});
+
 describe("battery guard", () => {
   const low = (r: Parameters<Responder>[0]) => {
     const base = jobsResponder()(r) as { status: number; body: { items: unknown[] } };
@@ -2054,6 +2110,18 @@ describe("ediabas_sweep", () => {
     const e = await b.call("ediabas_sweep");
     expect(e.text).toMatch(/^\[config_error\] .*expectedModules/);
     expect(agent.requests).toHaveLength(0);
+  });
+
+  it("a module the car log has unpowered is still swept; when it does not answer, its line says why", async () => {
+    car((ecu) => (ecu === "CDC_E65" ? agentErr(502, "ediabas_error", "x", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" }) : null));
+    await mkdir(dataDir(), { recursive: true });
+    await writeFile(join(dataDir(), "car-log.json"), JSON.stringify([{ id: "e1", at: "2026-12-01T10:00:00Z", day: false, kind: "fuse_out", item: "F40", modules: ["CDC_E65"], added: "2026-12-01T10:00:00Z" }]));
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(jobPosts().map((p) => `${p.ecu} ${p.job}`)).toContain("CDC_E65 FS_LESEN");
+    expect(r.text).toContain(`CDC_E65: silent (no answer), expected: F40 out since ${localTime(new Date("2026-12-01T10:00:00Z")).slice(0, 16)} (car log)`);
+    expect(r.text).not.toContain("skipped");
   });
 
   it("sweeps both modules from the copied order, records them in the session, and prints the module check", async () => {

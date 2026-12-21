@@ -69,6 +69,15 @@ describe("moduleCheck", () => {
     expect(out).toContain("Expected, not read in this session (3): DME (always), KGM_60 (always), EGS ($205)");
   });
 
+  it("a car-log entry is checked like any module: a silent one is labelled with the fuse, none on the expectedSilent line", () => {
+    const logged = { ecu: "CDC_E65", reason: "F40 out since 2026-12-16 (car log)", carLog: true as const };
+    const out = check({ expectedSilent: [logged], sweep: sweep({ CDC_E65: { at: "x", outcome: "silent" } }) });
+    expect(out).toContain("Expected but silent (1): CDC_E65 ($672) — expected: F40 out since 2026-12-16 (car log)");
+    expect(out).not.toContain("expectedSilent:");
+    // Not read at all: listed as not read, as without the log.
+    expect(check({ expectedSilent: [logged] })).toContain("EGS ($205), CDC_E65 ($672)");
+  });
+
   it("prints the KGM line only when KGM_60 is expected", () => {
     const line = "KGM LIN devices (LCPA) are not checked: their reads are not allowed yet.";
     expect(check({}).split("\n").at(-1)).toBe(line);

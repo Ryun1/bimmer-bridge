@@ -11,7 +11,8 @@ export interface CheckInput {
   cfg: ExpectedModules | undefined;
   snapshots: SessionSnapshot[];
   sweep: SweepState | null;
-  expectedSilent: readonly { ecu: string; reason: string }[];
+  /** The settings' entries (left out of the check) and the car log's (`carLog`: checked, a silent one labelled). */
+  expectedSilent: readonly { ecu: string; reason: string; carLog?: true }[];
   /** Options asked about in config.local.json; answered from the vehicle order alone. */
   optionChecks?: readonly OptionCheck[];
   /** The copied fa.trc's order (vehicleOrder.file), compared with an order read from the car, or why it gave none; default none. */
@@ -92,7 +93,9 @@ export function moduleCheck(i: CheckInput): string {
 
   const order = "order" in i.fa ? i.fa.order : null;
   const list = expectedList(order, cfg);
-  const silentNames = new Set(i.expectedSilent.map((s) => s.ecu.toUpperCase()));
+  const settingsSilent = i.expectedSilent.filter((s) => !s.carLog);
+  const silentNames = new Set(settingsSilent.map((s) => s.ecu.toUpperCase()));
+  const logged = new Map(i.expectedSilent.filter((s) => s.carLog).map((s) => [s.ecu.toUpperCase(), s.reason]));
   const expectedNames = new Set(list.map((m) => m.ecu));
   const done = i.sweep?.done ?? {};
 
@@ -102,7 +105,7 @@ export function moduleCheck(i: CheckInput): string {
   for (const m of list) {
     if (silentNames.has(m.ecu)) continue;
     if (answeringNames.has(m.ecu)) answering.push(label(m));
-    else if (done[m.ecu]?.outcome === "silent") silent.push(label(m));
+    else if (done[m.ecu]?.outcome === "silent") silent.push(label(m) + (logged.has(m.ecu) ? ` — expected: ${logged.get(m.ecu)}` : ""));
     else {
       const d = done[m.ecu];
       const err = d?.outcome === "error" && d.code ? ` — last error: ${d.code}` : "";
@@ -122,8 +125,8 @@ export function moduleCheck(i: CheckInput): string {
     ...section("Expected but silent", silent),
     ...section("Expected, not read in this session", notRead),
     ...section("Answering but not expected", unexpected, " — add an always or byOption entry"),
-    ...(i.expectedSilent.length
-      ? [`expectedSilent: ${i.expectedSilent.map((s) => `${s.ecu} (${s.reason})`).join(", ")}`]
+    ...(settingsSilent.length
+      ? [`expectedSilent: ${settingsSilent.map((s) => `${s.ecu} (${s.reason})`).join(", ")}`]
       : []),
     ...(unmapped.length ? [`Option codes with no byOption entry (${unmapped.length}): ${unmapped.join(" ")}`] : []),
     ...(expectedNames.has("KGM_60") ? [KGM_LINE] : []),

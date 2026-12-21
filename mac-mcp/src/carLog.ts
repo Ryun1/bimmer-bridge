@@ -345,11 +345,16 @@ export function eventLine(e: CarEvent): string {
   return `${whenText(e)}  ${what}${note}  [${e.id}]`;
 }
 
+/** `F36 since 2026-12-16 12:46 (PGS_65_2)`, or `F51 since 2026-12-16 (time not given) (DWA_E65)`. */
+export function fuseOutText(f: { item: string; since: CarEvent; modules: string[] }): string {
+  return `${f.item} since ${whenText(f.since)}${f.modules.length ? ` (${f.modules.join(", ")})` : ""}`;
+}
+
 /** `Out now: F36 since 2026-12-16 12:46 (PGS_65_2); F51 since 2026-12-16 (time not given) (DWA_E65).` or `No fuse is logged as out.` */
 export function openLine(events: CarEvent[], t: number): string {
   const out = fusesOut(events, t);
   if (!out.length) return "No fuse is logged as out.";
-  return `Out now: ${out.map((f) => `${f.item} since ${whenText(f.since)}${f.modules.length ? ` (${f.modules.join(", ")})` : ""}`).join("; ")}.`;
+  return `Out now: ${out.map(fuseOutText).join("; ")}.`;
 }
 
 export interface BridgeSpan {
