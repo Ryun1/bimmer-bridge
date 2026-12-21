@@ -84,7 +84,7 @@ export class Dashboard {
   readonly url: string;                                        // "http://127.0.0.1:<port>/"
   readonly port: number;
   beginLog(meta: DashboardLog): void;                          // clears the ring, stores and sends `log`
-  publish(event: "sample" | "error" | "gap" | "link" | "end", data: object): void;
+  publish(event: "sample" | "readfail" | "gap" | "link" | "end", data: object): void;
   close(): Promise<void>;                                      // ends every connection
 }
 ```
@@ -128,7 +128,7 @@ ninth gets `503`. Each message is `event: <name>` and `data: <one line of JSON>`
 The page clears what it holds on every `hello`, so a reconnect is a full replay; there is no
 `Last-Event-ID`.
 
-**The ring** holds the last 20 000 `sample`, `error`, `gap`, `link` and `end` events of the current
+**The ring** holds the last 20 000 `sample`, `readfail`, `gap`, `link` and `end` events of the current
 log (about 80 minutes at 4 a second). `beginLog` empties it. `running` is true from `beginLog` to
 the `end` event.
 
@@ -136,14 +136,15 @@ the `end` event.
 heartbeat timer is `unref`ed. `close()` ends every stream and connection
 (`server.closeAllConnections()`), so the recorder's shutdown never waits for a browser.
 
-**Events.**
+**Events.** No event is named `error`: an `EventSource` gives that name to its own connection
+failures, and the page must tell a failed reading from a lost stream.
 
 | Event | Data |
 |---|---|
 | `hello` | `v` (1), `running` |
 | `log` | `session`, `label`, `preset`, `started` (ISO), `reader` (the reader's label), `protocol`, `voltageEverySec`, `maxMinutes?`, `pids` |
 | `sample` | the file's sample line: `t`, `m`, `pid`, `v`, `lat` |
-| `error` | `t`, `m`, `pid`, `status` |
+| `readfail` | the file's `error` line (a request that gave no value): `t`, `m`, `pid`, `status` |
 | `gap` | `from`, `to`, `m0`, `m1`, `reason`, `attempts`, `lastError?` |
 | `link` | `up`, `t` (ISO, the recorder's clock), `reason?` |
 | `end` | `t`, `m`, `reason`, `samples`, `gaps` |
@@ -234,7 +235,7 @@ largest window (15 minutes) are dropped from the page's memory.
 - One audit line when the listener starts: tool `obdlogd:dashboard`, outcome `ok` (or the error's
   code), `job` `127.0.0.1:<port>`.
 - `logStart` calls `beginLog` with the meta of 4.2 and gives the logger an observer that publishes
-  each appended line (`sample`, `error`, `gap`, `end`; never the header) and each `link` change.
+  each appended line (a sample as `sample`, an `error` line as `readfail`, `gap`, `end`; never the header) and each `link` change.
 - The `logStart` result and the `logStatus` result gain `dashboardUrl` (a string) while the
   listener is up. `PROTOCOL_VERSION` stays 1: the field is an addition.
 - A viewer does not keep the recorder alive: the idle exit (five minutes with no log and no socket
