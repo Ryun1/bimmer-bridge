@@ -1,4 +1,4 @@
-//! engine/EdiabasLib.Native/OfflineInterface.cs in Zig: the interface the .NET reference runs
+//! reference/engine/EdiabasLib.Native/OfflineInterface.cs in Zig: the interface the .NET reference runs
 //! with no cable (corpus a, `coverage run --interface offline`). It opens nothing. Connected is
 //! always false, so the ten opcodes that check it raise IFH-0056 before they reach it; every
 //! member that would need the cable fails the job with OfflineInterfaceException's message, which

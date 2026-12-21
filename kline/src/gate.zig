@@ -57,7 +57,7 @@ pub fn conceptRefusal(concept: ?u32) ?Refusal {
 }
 
 /// The one line each accepted concept uses: EdiabasLib's (EdInterfaceObd.cs:774-843, data bits
-/// always 8), and what every SGBD of the 2026-11-22 census asks for (docs/native/m0-results.md):
+/// always 8), and what every SGBD of the 2026-11-22 census asks for (docs/history/results/m0-results.md):
 /// BMW-FAST 115200 8N1, KWP2000* 9600 8E1, D-CAN 115200 8N1 (the cable's line; the block's rate
 /// is the CAN bus's).
 pub const allowed_lines = [_]struct { concept: u16, line: port.LineSettings }{
@@ -78,7 +78,7 @@ pub fn lineRefusal(concept: ?u32, line: port.LineSettings) ?Refusal {
 
 const expectEqual = std.testing.expectEqual;
 
-test "every shared case in policy/telegram-cases.json, through this gate" {
+test "every shared case in policy/cases/telegram-cases.json, through this gate" {
     const Case = struct { concept: ?[]const u8, frame: []const u8, allowed: bool, reason: ?[]const u8, note: []const u8 };
     const File = struct { comment: []const u8, cases: []const Case };
     const parsed = try std.json.parseFromSlice(File, std.testing.allocator, @embedFile("telegram_cases"), .{});

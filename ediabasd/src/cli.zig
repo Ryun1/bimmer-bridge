@@ -1,4 +1,4 @@
-//! The `ediabasd` command line, as engine/ediabasd-net/Cli.cs:
+//! The `ediabasd` command line, as reference/engine/ediabasd-net/Cli.cs:
 //!
 //!     ediabasd serve                                   JSON lines on stdin/stdout
 //!     ediabasd ecus [FILTER]

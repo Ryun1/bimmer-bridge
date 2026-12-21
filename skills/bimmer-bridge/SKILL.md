@@ -97,11 +97,11 @@ already read from the car in this car session (…): not read again.` means the 
 this session is used.
 
 **Where the `vm_*` tools come from.** The bridge has none. A second server, `bimmer-vm-watch`
-(`vm-watch/` in the repo), offers five: `vm_health`, `vm_list_windows`, `vm_screenshot`,
+(`watch/server/` in the repo), offers five: `vm_health`, `vm_list_windows`, `vm_screenshot`,
 `vm_logs_list` and `vm_logs_read`. It only watches the VM (its `vm_health` shows the watch agent
 and the BMW tools open in the VM, nothing about EDIABAS), and `bridge_health` stays the first
 call. If the session does not offer them, watching mode and the VM's trace files are not
-available: say so, and that the user can add them by installing `vm-watch/` (its README says how).
+available: say so, and that the user can add them by installing `watch/server/` (its README says how).
 
 Names are base names; the prefix differs between Claude Code and the desktop app. The bridge has
 nineteen tools: the sixteen `ediabas_*` tools, `bridge_health`, `bridge_logs_list` and

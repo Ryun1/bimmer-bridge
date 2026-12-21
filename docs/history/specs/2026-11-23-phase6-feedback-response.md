@@ -1,6 +1,6 @@
 # Phase 6 at the car: feedback and our response
 
-> Historical record: design notes from 2026-11-22 to 2026-11-23. See [changes.md](../changes.md) for what shipped and [evals-2026-11-23.md](../evals-2026-11-23.md) for what was skipped.
+> Historical record: design notes from 2026-11-22 to 2026-11-23. See [changes.md](../../../CHANGELOG.md) for what shipped and [evals-2026-11-23.md](../evals-2026-11-23.md) for what was skipped.
 
 **Date:** 2026-11-23. **Input:** the first session at the car, run from Claude Desktop with the
 recording server (`~/ediabas-recordings/car-20261123`, 31 exchanges, outside the repo), and the

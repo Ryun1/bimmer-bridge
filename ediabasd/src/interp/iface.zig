@@ -1,7 +1,7 @@
 //! The interface table: EdInterfaceBase (EdInterfaceBase.cs) as the 23 interface opcodes
 //! (ops_iface.zig) and the job loop use it, one entry per member they call. Two implementations
 //! here touch no hardware: iface_offline.zig (what the .NET engine runs with no cable,
-//! engine/EdiabasLib.Native/OfflineInterface.cs) and iface_capture.zig (CaptureInterface.cs:
+//! reference/engine/EdiabasLib.Native/OfflineInterface.cs) and iface_capture.zig (CaptureInterface.cs:
 //! connected in memory, it records what a job asks for). The third, link/live.zig, is the
 //! cable's (EdInterfaceObd over libkline), handed a recording in place of the cable in this plan.
 //!

@@ -10,7 +10,7 @@ GitHub; the text beside each one is the full account.
 flowchart LR
   subgraph Host["Mac (or Linux)"]
     Claude["Claude Code or<br/>the Claude desktop app"]
-    MCP["MCP server<br/>mac-mcp/ (Node)"]
+    MCP["MCP server<br/>server/ (Node)"]
     Zig["ediabasd<br/>ediabasd/ (Zig): SGBD interpreter"]
     KL["libkline<br/>kline/ (Zig module): cable layer + frame gate"]
     MacFiles[("audit.log, last-reads.json,<br/>preflight-cache.json")]
@@ -38,14 +38,14 @@ optional watch server reads the VM ([below](#the-watch-server)).
 
 | Component | Where it runs | What it is |
 |---|---|---|
-| MCP server (`mac-mcp/`) | the Mac or the Linux machine (Linux has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk), started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Offers the twenty-two tools, holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `mac-mcp/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
+| MCP server (`server/`) | the Mac or the Linux machine (Linux has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk), started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Offers the twenty-two tools, holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `server/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
 | engine (`ediabasd/`) | a child process of the MCP server | Zig 0.16. Reads SGBD files itself, interprets their jobs, applies the job policy and the description screen, and drives the cable through libkline. Answers JSON lines on stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)); also a command line (`health`, `unlatch`, `job`, …) |
 | cable layer (`kline/`) | linked into `ediabasd` as a Zig module | `libkline`: finds and opens the FTDI cable, sets the line, and judges every frame with the frame gate before it is written. Also a command-line tool, `kline` ([kline/README.md](../kline/README.md)) |
 | telegram rule (`gate/`, `policy/telegrams.json`) | built into libkline | which bytes may go to the car: read services, the default session, the adapter's own queries and reviewed exact telegrams ([api.md](api.md#telegram-rule)). Compiled in; changing it means rebuilding the engine |
 | job policy (`policy/policy.json`) | the engine and the MCP server | default-deny list of what may run, by ECU and job name. Embedded in the engine at build time; read by the MCP server at start-up |
-| reference engine (`engine/`) | a checkout only, never installed | the .NET engine the Zig one was ported from, on EdiabasLib; the golden files in `dev/golden/` hold its answers ([engine/README.md](../engine/README.md)) |
+| reference engine (`reference/engine/`) | a checkout only, never installed | the .NET engine the Zig one was ported from, on EdiabasLib; the golden files in `policy/cases/golden/` hold its answers ([reference/engine/README.md](../reference/engine/README.md)) |
 | skills (`skills/`) | Claude | guidance on running a session; they enforce nothing |
-| watch server (`vm-watch/`), agent (`vm-agent/`), VM scripts (`vm-setup/`), deploy server (`dev/serve.py`) | the Mac and the Windows VM, optional | watching mode only: screenshots, window lists and trace files of the VM. No EDIABAS path ([below](#the-watch-server)) |
+| watch server (`watch/server/`), agent (`watch/agent/`), VM scripts (`watch/vm-scripts/`), deploy server (`watch/deploy/serve.py`) | the Mac and the Windows VM, optional | watching mode only: screenshots, window lists and trace files of the VM. No EDIABAS path ([below](#the-watch-server)) |
 
 ### Inside the MCP server
 
@@ -101,15 +101,15 @@ sequenceDiagram
 
 1. Claude calls a tool, for example `ediabas_read_faults` with `NVE_65`.
 2. The MCP server checks the arguments and, for `ediabas_*` tools, the job policy
-   (`mac-mcp/src/policy.ts`). A refusal ends here.
-3. It asks the engine for `health` and checks it (`checkEngineHealth` in `mac-mcp/src/server.ts`):
+   (`server/src/policy.ts`). A refusal ends here.
+3. It asks the engine for `health` and checks it (`checkEngineHealth` in `server/src/server.ts`):
    the engine's policy hash is the Mac's own, its frame gate is built from the Mac's
    `policy/telegrams.json`; for a tool that sends jobs also that no latch is held (the engine's or
    the Mac's own), that the engine's state folder comes from its config and can hold the latch,
    and that the engine keeps the record of what it sent. Any refusal sends nothing. The same check
    runs once more on a fresh engine process before its first job line (`onFreshChild` in
-   `mac-mcp/src/nativeClient.ts`), so an engine that was replaced since is checked too.
-4. The pre-flight (`mac-mcp/src/preflight.ts`) reads the job's code from the SGBD file with
+   `server/src/nativeClient.ts`), so an engine that was replaced since is checked too.
+4. The pre-flight (`server/src/preflight.ts`) reads the job's code from the SGBD file with
    `describeFile` and `code: true`, once per `ECU:JOB` and engine (`preflight-cache.json` in the
    data folder), and refuses a job whose requests the frame gate would refuse:
    `job_would_latch`, nothing sent ([safety.md](safety.md#the-pre-flight-telegram-check)).
@@ -122,8 +122,8 @@ sequenceDiagram
    is written. A refused frame is not sent; the refusal is written to `latch.json` and every later
    job is refused until the owner runs `ediabasd unlatch` ([safety.md](safety.md#the-latch)).
 8. The answer carries `sent`, what the request handed to the cable. The Mac's second check
-   (`mac-mcp/src/sentCheck.ts`) judges each frame with its own copy of the telegram rule; a
-   refusal, or a record it cannot read, latches the bridge (`mac-mcp/src/macLatch.ts`).
+   (`server/src/sentCheck.ts`) judges each frame with its own copy of the telegram rule; a
+   refusal, or a record it cannot read, latches the bridge (`server/src/macLatch.ts`).
 9. The MCP server formats the result (fault tables, miles first), cuts it to the text budget,
    notes the car session, keeps the read if it is a history job, and writes its audit line.
 
@@ -135,14 +135,14 @@ step 1 only: they never ask the engine.
 
 ## Where the policy is enforced
 
-| Step | MCP server (`mac-mcp/src/policy.ts`) | Engine (`ediabasd/src/policy.zig`, `ediabasd/src/screen.zig`) |
+| Step | MCP server (`server/src/policy.ts`) | Engine (`ediabasd/src/policy.zig`, `ediabasd/src/screen.zig`) |
 |---|---|---|
 | Loading | at start-up from `policy/policy.json`; invalid file: every `ediabas_*` tool refuses with `policy_unavailable` | embedded at build time; invalid: every job refused |
 | Name rules | `ediabas_job`, every item of `ediabas_jobs`, every ECU of `ediabas_read_faults` and every reading of `ediabas_vehicle_status` (the whole call is refused if one is), shape only for `ediabas_describe` | every job, the `_` info jobs included; for a group file, also the variant it resolves to |
 | Description screen | no | yes, for jobs allowed only by the `STATUS_` pattern; `reviewedJobs` in the engine's config skips it |
 | Telegram rule | the pre-flight before a job, and the second check of what was sent | the frame gate, before each frame is written |
 
-The parsers run the same test cases (`policy/policy-cases.json`, `policy/policy-parse-cases.json`),
+The parsers run the same test cases (`policy/cases/policy-cases.json`, `policy/cases/policy-parse-cases.json`),
 so they cannot drift apart, and the Mac refuses every call that asks the engine when the
 engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
 [safety.md](safety.md#the-job-policy-in-plain-words).
@@ -151,9 +151,9 @@ engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
 
 | File | Written by | Holds |
 |---|---|---|
-| the MCP server's audit log: `~/Library/Logs/ediabas-bridge/audit.log` on macOS, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/ediabas-bridge/`) on Linux (`EDIABAS_AUDIT_LOG`) | `mac-mcp/src/audit.ts` | one tab-separated line per tool call: time, tool, outcome (`ok` or the error code; for a call that answered but whose run ended part-way in a final-class error (`FINAL_CODES` in `mac-mcp/src/carLoop.ts`: a later request of `ediabas_read_faults` refused by the frame gate, a watch or sweep stopped by one), the first such code), duration; `ecu=`, `job=` and, for a policy refusal, `rule=`; for a car tool whose requests the Mac's second check judged, `frames=` (how many frames the engine listed as `sent`, over every record of the call, a refused one included; `frames=?` alone when a record, or a frame in it, could not be read, or no record came), with at least one such frame `framesSha=` (the first 12 hex digits of SHA-256 over those frames in order, each its 2-byte big-endian length then its bytes: no frame bytes, VIN or value from the car), and `framesFailed=` when records list frames as `failed` or `cancelled` (not sent); and `approvals_changed=1` when the approvals watch flagged a change. The four leading fields are positional, the rest named, so a line from before a field was added still reads |
+| the MCP server's audit log: `~/Library/Logs/ediabas-bridge/audit.log` on macOS, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/ediabas-bridge/`) on Linux (`EDIABAS_AUDIT_LOG`) | `server/src/audit.ts` | one tab-separated line per tool call: time, tool, outcome (`ok` or the error code; for a call that answered but whose run ended part-way in a final-class error (`FINAL_CODES` in `server/src/carLoop.ts`: a later request of `ediabas_read_faults` refused by the frame gate, a watch or sweep stopped by one), the first such code), duration; `ecu=`, `job=` and, for a policy refusal, `rule=`; for a car tool whose requests the Mac's second check judged, `frames=` (how many frames the engine listed as `sent`, over every record of the call, a refused one included; `frames=?` alone when a record, or a frame in it, could not be read, or no record came), with at least one such frame `framesSha=` (the first 12 hex digits of SHA-256 over those frames in order, each its 2-byte big-endian length then its bytes: no frame bytes, VIN or value from the car), and `framesFailed=` when records list frames as `failed` or `cancelled` (not sent); and `approvals_changed=1` when the approvals watch flagged a change. The four leading fields are positional, the rest named, so a line from before a field was added still reads |
 | the engine's audit log, `audit.log` in its state folder | `ediabasd/src/audit.zig` | one tab-separated line per request: time, origin (`zig-stdio` or `zig-cli`), method, status, error code, duration, ECU, job, rule. Every byte outside printable ASCII becomes `_` |
-| `latch.json` in the engine's state folder | the engine (`ediabasd/src/latch.zig`) or the MCP server (`mac-mcp/src/macLatch.ts`) | the refusal that stops every job, until `ediabasd unlatch` ([api.md](api.md#ediabasd-stdio-native-engine), "The latch") |
+| `latch.json` in the engine's state folder | the engine (`ediabasd/src/latch.zig`) or the MCP server (`server/src/macLatch.ts`) | the refusal that stops every job, until `ediabasd unlatch` ([api.md](api.md#ediabasd-stdio-native-engine), "The latch") |
 | `variants.json` in the engine's state folder | `ediabasd/src/variants.zig` | the variant each group file last resolved to at the car |
 | `traceDir`, `recordDir` (engine config, optional) | the engine | one job's interface trace (`ifh.trc`); recordings of the cable's bytes. Both hold the VIN |
 | the data folder: `~/Library/Application Support/ediabas-bridge/` on macOS, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/ediabas-bridge/`) on Linux (`EDIABAS_HISTORY_FILE` moves `last-reads.json`) | the MCP server | `last-reads.json` (the last car read of each history job), each car session's snapshot (`sessions/`), `preflight-cache.json` |
@@ -178,17 +178,17 @@ engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
 
 ## The watch server
 
-`bimmer-vm-watch` (`vm-watch/`) is a second, optional MCP server for watching mode: Claude reads a
+`bimmer-vm-watch` (`watch/server/`) is a second, optional MCP server for watching mode: Claude reads a
 screenshot of INPA in the Windows VM while the owner presses the keys, and reads the VM's trace
-files. It asks the agent in the VM (`vm-agent/`) for six read-only paths over HTTP
-([vm-agent/api.md](../vm-agent/api.md)) and nothing else; its boundary is held by
-`vm-watch/test/boundary.test.ts`. The agent has no EDIABAS path: it never loads `api32.dll` and
+files. It asks the agent in the VM (`watch/agent/`) for six read-only paths over HTTP
+([watch/agent/api.md](../watch/agent/api.md)) and nothing else; its boundary is held by
+`watch/server/test/boundary.test.ts`. The agent has no EDIABAS path: it never loads `api32.dll` and
 never uses the cable. Neither shares a file or a process with the bridge.
 
 It finds the VM by its MAC (`EDIABAS_VM_MAC`, `vmMac`, or UTM's config for the VM named by
 `vmName`, default `Windows`), then the newest DHCP lease for that MAC in `/var/db/dhcpd_leases`
 that is on UTM's network (a `bridge1NN` interface; a newer lease off that network is skipped).
-`dev/serve.py` reads the leases the same way but takes the newest lease even when it is off
+`watch/deploy/serve.py` reads the leases the same way but takes the newest lease even when it is off
 UTM's network, and then refuses to start (pass `--client`). The token goes to that address only
 after it proves it holds the token with `GET /hello` (an HMAC of a fresh nonce). Setup:
-[vm-watch/README.md](../vm-watch/README.md) and [vm-agent/README.md](../vm-agent/README.md).
+[watch/server/README.md](../watch/server/README.md) and [watch/agent/README.md](../watch/agent/README.md).

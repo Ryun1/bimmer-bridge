@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "typeRoots": ["../server/node_modules/@types"],
+    "paths": {
+      "vitest": ["../server/node_modules/vitest/dist/index.d.ts"],
+      "@modelcontextprotocol/sdk/*": ["../server/node_modules/@modelcontextprotocol/sdk/dist/esm/*"]
+    },
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["*.ts", "test/**/*.ts"]
+}

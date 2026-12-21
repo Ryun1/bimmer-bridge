@@ -1,4 +1,4 @@
-//! JSON lines on stdin and stdout, as engine/ediabasd-net/StdioServer.cs: a request
+//! JSON lines on stdin and stdout, as reference/engine/ediabasd-net/StdioServer.cs: a request
 //! `{"id", "method", "params"}` per line, a response `{"id", "ok", "result"}` or
 //! `{"id", "ok", "error": {"code", "message", "details"}}` per line, flushed. A line that is
 //! not a request gets `bad_request` with `"id": null` (or the id, once it could be read), and

@@ -23,7 +23,7 @@ pub fn build(b: *std.Build) void {
     // This engine's own sources, scanned by the D1 test in src/root.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
     // Corpus a's job list, the dev runner's default for `run --jobs` (src/dev/run_jobs.zig).
-    options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../dev/coverage/jobs.json"));
+    options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../reference/harness/coverage/jobs.json"));
 
     // The C library: the interpreter's clock (src/interp/clock.zig) asks it for the local time
     // zone, as DateTime.Now is local time.
@@ -82,23 +82,23 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "ediabasd", .module = mod }},
     });
     // The .NET engine's trace of the fixtures, which the follower holds the Zig run loop to.
-    fixtures_mod.addAnonymousImport("trace_fixtures_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures.txt.gz") });
+    fixtures_mod.addAnonymousImport("trace_fixtures_gz", .{ .root_source_file = b.path("../policy/cases/golden/trace-fixtures.txt.gz") });
     // The same on the capture interface, and its calls file: fix_iface's interface opcodes are
     // held to both (plan 3, task 8).
-    fixtures_mod.addAnonymousImport("trace_fixtures_capture_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures-capture.txt.gz") });
-    fixtures_mod.addAnonymousImport("fixtures_capture_calls", .{ .root_source_file = b.path("../dev/golden/fixtures-capture-calls.jsonl") });
+    fixtures_mod.addAnonymousImport("trace_fixtures_capture_gz", .{ .root_source_file = b.path("../policy/cases/golden/trace-fixtures-capture.txt.gz") });
+    fixtures_mod.addAnonymousImport("fixtures_capture_calls", .{ .root_source_file = b.path("../policy/cases/golden/fixtures-capture-calls.jsonl") });
     // The same on an empty replay, from the fixtures' replay list: the live interface is held to
     // it (plan 4, task 9).
-    fixtures_mod.addAnonymousImport("trace_fixtures_replay_gz", .{ .root_source_file = b.path("../dev/golden/trace-fixtures-replay.txt.gz") });
-    fixtures_mod.addAnonymousImport("fixture_jobs_replay", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs-replay.json") });
+    fixtures_mod.addAnonymousImport("trace_fixtures_replay_gz", .{ .root_source_file = b.path("../policy/cases/golden/trace-fixtures-replay.txt.gz") });
+    fixtures_mod.addAnonymousImport("fixture_jobs_replay", .{ .root_source_file = b.path("../reference/harness/coverage/fixture-jobs-replay.json") });
     // The fixtures' job list, for the results requests a steps file does not carry (plan 3, task 9).
-    fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../dev/coverage/fixture-jobs.json") });
+    fixtures_mod.addAnonymousImport("fixture_jobs", .{ .root_source_file = b.path("../reference/harness/coverage/fixture-jobs.json") });
     // The .NET front's answers on the job fixtures: its screen cases, through the job service's
     // file-reading screen (plan 5, task 6).
-    fixtures_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    fixtures_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../policy/cases/golden/job-cases.json") });
     // The .NET gate screen's rows of the gate fixtures, which the Zig screen is held to (plan 4,
     // task 10).
-    fixtures_mod.addAnonymousImport("gate_rows", .{ .root_source_file = b.path("../dev/golden/gate-rows.jsonl") });
+    fixtures_mod.addAnonymousImport("gate_rows", .{ .root_source_file = b.path("../policy/cases/golden/gate-rows.jsonl") });
     const fixtures_tests = b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = fixtures_mod }));
     test_step.dependOn(&fixtures_tests.step);
     core_tests.dependOn(&fixtures_tests.step);
@@ -115,7 +115,7 @@ pub fn build(b: *std.Build) void {
     const fixtures_step = b.step("fixtures", "Write the test SGBD fixtures to zig-out/fixtures/Ecu");
     if (installs) fixtures_step.dependOn(&install_fixtures.step);
 
-    // dev/golden/job-cases.json through the Zig front (src/testing/job_cases.zig): a test root of
+    // policy/cases/golden/job-cases.json through the Zig front (src/testing/job_cases.zig): a test root of
     // its own, built with the fixtures folder written above (plan 5, task 10).
     const job_cases_options = b.addOptions();
     job_cases_options.addOptionPath("fixtures_ecu", fixtures_dir);
@@ -128,7 +128,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "job_cases_options", .module = job_cases_options.createModule() },
         },
     });
-    job_cases_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    job_cases_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../policy/cases/golden/job-cases.json") });
     const job_cases_tests = b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = job_cases_mod }));
     test_step.dependOn(&job_cases_tests.step);
     core_tests.dependOn(&job_cases_tests.step);
@@ -149,19 +149,19 @@ pub fn build(b: *std.Build) void {
     const runner_options = b.addOptions();
     runner_options.addOptionPath("exe_path", runner.getEmittedBin());
     // The .NET engine's steps file of corpus a, which the CLI tests of `follow` hand the runner.
-    runner_options.addOptionPath("trace_offline_gz", b.path("../dev/golden/trace-offline.txt.gz"));
+    runner_options.addOptionPath("trace_offline_gz", b.path("../policy/cases/golden/trace-offline.txt.gz"));
     // Every other committed trace, its job list and, for the fixtures, `zig build fixtures`'
     // folder (written here without waiting for the tests): `follow` must pass on each of them.
-    runner_options.addOptionPath("trace_tail_offline_gz", b.path("../dev/golden/trace-tail-offline.txt.gz"));
-    runner_options.addOptionPath("trace_tail_capture_gz", b.path("../dev/golden/trace-tail-capture.txt.gz"));
-    runner_options.addOptionPath("trace_fixtures_gz", b.path("../dev/golden/trace-fixtures.txt.gz"));
-    runner_options.addOptionPath("trace_fixtures_capture_gz", b.path("../dev/golden/trace-fixtures-capture.txt.gz"));
-    runner_options.addOptionPath("trace_tail_replay_gz", b.path("../dev/golden/trace-tail-replay.txt.gz"));
-    runner_options.addOptionPath("trace_fixtures_replay_gz", b.path("../dev/golden/trace-fixtures-replay.txt.gz"));
-    runner_options.addOptionPath("coverage_jobs", b.path("../dev/coverage/jobs.json"));
-    runner_options.addOptionPath("tail_jobs", b.path("../dev/coverage/tail-jobs.json"));
-    runner_options.addOptionPath("fixture_jobs", b.path("../dev/coverage/fixture-jobs.json"));
-    runner_options.addOptionPath("fixture_jobs_replay", b.path("../dev/coverage/fixture-jobs-replay.json"));
+    runner_options.addOptionPath("trace_tail_offline_gz", b.path("../policy/cases/golden/trace-tail-offline.txt.gz"));
+    runner_options.addOptionPath("trace_tail_capture_gz", b.path("../policy/cases/golden/trace-tail-capture.txt.gz"));
+    runner_options.addOptionPath("trace_fixtures_gz", b.path("../policy/cases/golden/trace-fixtures.txt.gz"));
+    runner_options.addOptionPath("trace_fixtures_capture_gz", b.path("../policy/cases/golden/trace-fixtures-capture.txt.gz"));
+    runner_options.addOptionPath("trace_tail_replay_gz", b.path("../policy/cases/golden/trace-tail-replay.txt.gz"));
+    runner_options.addOptionPath("trace_fixtures_replay_gz", b.path("../policy/cases/golden/trace-fixtures-replay.txt.gz"));
+    runner_options.addOptionPath("coverage_jobs", b.path("../reference/harness/coverage/jobs.json"));
+    runner_options.addOptionPath("tail_jobs", b.path("../reference/harness/coverage/tail-jobs.json"));
+    runner_options.addOptionPath("fixture_jobs", b.path("../reference/harness/coverage/fixture-jobs.json"));
+    runner_options.addOptionPath("fixture_jobs_replay", b.path("../reference/harness/coverage/fixture-jobs-replay.json"));
     runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
     // The two artifacts no test of their own can read by symbol: the CLI's test binary (its
     // main.zig cannot import the symbol check) and the fixtures executable, whose module is its
@@ -171,21 +171,21 @@ pub fn build(b: *std.Build) void {
     // The installed ediabasd, whose memset the runner's tests also read (src/libc_memset.zig).
     runner_options.addOptionPath("ediabasd_exe", exe.getEmittedBin());
     // The .NET engine's records (and calls) of each job list, which `run`'s are held to.
-    runner_options.addOptionPath("coverage_offline", b.path("../dev/golden/coverage-offline.jsonl"));
-    runner_options.addOptionPath("fixtures_offline", b.path("../dev/golden/fixtures-offline.jsonl"));
-    runner_options.addOptionPath("fixtures_capture", b.path("../dev/golden/fixtures-capture.jsonl"));
-    runner_options.addOptionPath("fixtures_capture_calls", b.path("../dev/golden/fixtures-capture-calls.jsonl"));
-    runner_options.addOptionPath("tail_offline", b.path("../dev/golden/tail-offline.jsonl"));
-    runner_options.addOptionPath("tail_capture", b.path("../dev/golden/tail-capture.jsonl"));
-    runner_options.addOptionPath("tail_capture_calls", b.path("../dev/golden/tail-capture-calls.jsonl"));
+    runner_options.addOptionPath("coverage_offline", b.path("../policy/cases/golden/coverage-offline.jsonl"));
+    runner_options.addOptionPath("fixtures_offline", b.path("../policy/cases/golden/fixtures-offline.jsonl"));
+    runner_options.addOptionPath("fixtures_capture", b.path("../policy/cases/golden/fixtures-capture.jsonl"));
+    runner_options.addOptionPath("fixtures_capture_calls", b.path("../policy/cases/golden/fixtures-capture-calls.jsonl"));
+    runner_options.addOptionPath("tail_offline", b.path("../policy/cases/golden/tail-offline.jsonl"));
+    runner_options.addOptionPath("tail_capture", b.path("../policy/cases/golden/tail-capture.jsonl"));
+    runner_options.addOptionPath("tail_capture_calls", b.path("../policy/cases/golden/tail-capture-calls.jsonl"));
     // The same on an empty replay (plan 4, task 9).
-    runner_options.addOptionPath("coverage_replay", b.path("../dev/golden/coverage-replay.jsonl"));
-    runner_options.addOptionPath("tail_replay", b.path("../dev/golden/tail-replay.jsonl"));
-    runner_options.addOptionPath("fixtures_replay", b.path("../dev/golden/fixtures-replay.jsonl"));
+    runner_options.addOptionPath("coverage_replay", b.path("../policy/cases/golden/coverage-replay.jsonl"));
+    runner_options.addOptionPath("tail_replay", b.path("../policy/cases/golden/tail-replay.jsonl"));
+    runner_options.addOptionPath("fixtures_replay", b.path("../policy/cases/golden/fixtures-replay.jsonl"));
     // `census concepts --rows` on upstream's five test SGBDs, which `init-census` is held to.
-    runner_options.addOptionPath("init_rows", b.path("../dev/golden/init-rows.jsonl"));
+    runner_options.addOptionPath("init_rows", b.path("../policy/cases/golden/init-rows.jsonl"));
     // `gate-screen --rows` on the gate fixtures, which `ediabasd-run gate-screen` is held to.
-    runner_options.addOptionPath("gate_rows", b.path("../dev/golden/gate-rows.jsonl"));
+    runner_options.addOptionPath("gate_rows", b.path("../policy/cases/golden/gate-rows.jsonl"));
     const runner_tests = b.addTest(.{ .filters = test_filters, .root_module = b.createModule(.{
         .root_source_file = b.path("src/dev/run_main.zig"),
         .target = target,
@@ -226,7 +226,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "cli_options", .module = replay_options.createModule() },
         },
     });
-    replay_tests_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    replay_tests_mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../policy/cases/golden/job-cases.json") });
     const replay_tests = b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = replay_tests_mod }));
     test_step.dependOn(&replay_tests.step);
     const replay_step = b.step("replay", "Install the Zig replay build to zig-out/dev/ediabasd-replay");
@@ -244,7 +244,7 @@ pub fn build(b: *std.Build) void {
 
     // Compiles (does not run) the engine's tests for Linux, as kline's check-linux does: the
     // engine's own Linux branches (health reads /proc, config the XDG folders) and kline's, from
-    // a Mac. dev/linux-suite.sh runs them on Linux.
+    // a Mac. scripts/linux-suite.sh runs them on Linux.
     const check_linux = b.step("check-linux", "Type-check the tests for x86_64 and aarch64 Linux");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const linux_target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .abi = .gnu });
@@ -270,61 +270,61 @@ fn addEngineImports(
     options: *std.Build.Step.Options,
 ) void {
     // Shared fixtures, also run by the C# tests (the C# result is the reference).
-    mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/win1252-cases.json") });
-    mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/policy-cases.json") });
-    mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/policy-parse-cases.json") });
-    mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/screen-cases.json") });
+    mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/cases/win1252-cases.json") });
+    mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/cases/policy-cases.json") });
+    mod.addAnonymousImport("policy_parse_cases", .{ .root_source_file = b.path("../policy/cases/policy-parse-cases.json") });
+    mod.addAnonymousImport("screen_cases", .{ .root_source_file = b.path("../policy/cases/screen-cases.json") });
     // Upstream's opcode table, for the BEST/2 assembler that writes test SGBDs (src/testing).
-    mod.addAnonymousImport("opcodes_json", .{ .root_source_file = b.path("../dev/golden/opcodes.json") });
+    mod.addAnonymousImport("opcodes_json", .{ .root_source_file = b.path("../policy/cases/golden/opcodes.json") });
     // The coverage golden files and their job list, read by the coverage record model's tests
     // (src/testing/coverage_model.zig); numeric-cases.json for System.Text.Json's text of a real.
-    mod.addAnonymousImport("coverage_offline", .{ .root_source_file = b.path("../dev/golden/coverage-offline.jsonl") });
-    mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../dev/golden/coverage-replay.jsonl") });
-    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../dev/coverage/jobs.json") });
-    mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../dev/golden/numeric-cases.json") });
+    mod.addAnonymousImport("coverage_offline", .{ .root_source_file = b.path("../policy/cases/golden/coverage-offline.jsonl") });
+    mod.addAnonymousImport("coverage_replay", .{ .root_source_file = b.path("../policy/cases/golden/coverage-replay.jsonl") });
+    mod.addAnonymousImport("coverage_jobs", .{ .root_source_file = b.path("../reference/harness/coverage/jobs.json") });
+    mod.addAnonymousImport("numeric_cases", .{ .root_source_file = b.path("../policy/cases/golden/numeric-cases.json") });
     // What `coverage run`'s two JSON writers escape (System.Text.Json's relaxed and default
     // encoders), which the Zig record and calls writers take their tables from.
-    mod.addAnonymousImport("json_escaping", .{ .root_source_file = b.path("../dev/golden/json-escaping.txt") });
+    mod.addAnonymousImport("json_escaping", .{ .root_source_file = b.path("../policy/cases/golden/json-escaping.txt") });
     // The fixtures' records, whose FILE_READ the file opcodes' test is held to
     // (src/interp/ops_files.zig).
-    mod.addAnonymousImport("fixtures_offline", .{ .root_source_file = b.path("../dev/golden/fixtures-offline.jsonl") });
+    mod.addAnonymousImport("fixtures_offline", .{ .root_source_file = b.path("../policy/cases/golden/fixtures-offline.jsonl") });
     // The .NET engine's level-3 trace of corpus a as a steps file, which the interpreter's
     // follower (src/testing/trace_follow.zig) holds the Zig run loop to.
-    mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-offline.txt.gz") });
-    // The same of the tail (dev/coverage/tail-jobs.json), on offline and on capture (plan 3).
-    mod.addAnonymousImport("trace_tail_offline_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-offline.txt.gz") });
-    mod.addAnonymousImport("trace_tail_capture_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-capture.txt.gz") });
+    mod.addAnonymousImport("trace_offline_gz", .{ .root_source_file = b.path("../policy/cases/golden/trace-offline.txt.gz") });
+    // The same of the tail (reference/harness/coverage/tail-jobs.json), on offline and on capture (plan 3).
+    mod.addAnonymousImport("trace_tail_offline_gz", .{ .root_source_file = b.path("../policy/cases/golden/trace-tail-offline.txt.gz") });
+    mod.addAnonymousImport("trace_tail_capture_gz", .{ .root_source_file = b.path("../policy/cases/golden/trace-tail-capture.txt.gz") });
     // And on an empty replay, the live interface's (plan 4, task 9).
-    mod.addAnonymousImport("trace_tail_replay_gz", .{ .root_source_file = b.path("../dev/golden/trace-tail-replay.txt.gz") });
+    mod.addAnonymousImport("trace_tail_replay_gz", .{ .root_source_file = b.path("../policy/cases/golden/trace-tail-replay.txt.gz") });
     // Every communication concept's answer from the .NET engine, which the link's parameter
     // tables are held to (src/testing/link_cases.zig, plan 4).
-    mod.addAnonymousImport("concept_cases", .{ .root_source_file = b.path("../dev/golden/concept-cases.json") });
+    mod.addAnonymousImport("concept_cases", .{ .root_source_file = b.path("../policy/cases/golden/concept-cases.json") });
     // The BMW-FAST and KWP2000* link cases from the .NET engine, which the link is held to by
     // strict replay (src/testing/link_cases.zig, plan 4).
-    mod.addAnonymousImport("link_cases", .{ .root_source_file = b.path("../dev/golden/link-cases.json") });
+    mod.addAnonymousImport("link_cases", .{ .root_source_file = b.path("../policy/cases/golden/link-cases.json") });
     // The tail's job list, which followJobs runs on the engine (plan 3, task 11).
-    mod.addAnonymousImport("tail_jobs", .{ .root_source_file = b.path("../dev/coverage/tail-jobs.json") });
+    mod.addAnonymousImport("tail_jobs", .{ .root_source_file = b.path("../reference/harness/coverage/tail-jobs.json") });
     // BESTDIS's listings of upstream's five test SGBDs (their hashes and lengths), which the Zig
     // listing (src/dev/listing.zig) is held to.
-    mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../dev/golden/bestdis-listings.json") });
+    mod.addAnonymousImport("bestdis_listings", .{ .root_source_file = b.path("../policy/cases/golden/bestdis-listings.json") });
     // health's keys and folders for a given config, which the .NET engine's tests hold it to too.
-    mod.addAnonymousImport("health_folders", .{ .root_source_file = b.path("../dev/golden/health-folders.json") });
+    mod.addAnonymousImport("health_folders", .{ .root_source_file = b.path("../policy/cases/golden/health-folders.json") });
     // The job service's request cases (the reference's parser, by src/service/request.zig) and
     // what the reference's stdio front answers to each as a line (by the front's tests).
-    mod.addAnonymousImport("request_cases", .{ .root_source_file = b.path("../dev/golden/request-cases.json") });
-    mod.addAnonymousImport("stdio_cases", .{ .root_source_file = b.path("../dev/golden/stdio-cases.json") });
+    mod.addAnonymousImport("request_cases", .{ .root_source_file = b.path("../policy/cases/golden/request-cases.json") });
+    mod.addAnonymousImport("stdio_cases", .{ .root_source_file = b.path("../policy/cases/golden/stdio-cases.json") });
     // The reference's failure for every EDIABAS error code and the native ones (by
     // src/service/error_map.zig).
-    mod.addAnonymousImport("error_cases", .{ .root_source_file = b.path("../dev/golden/error-cases.json") });
+    mod.addAnonymousImport("error_cases", .{ .root_source_file = b.path("../policy/cases/golden/error-cases.json") });
     // The reference's service over a scripted engine: its shaping and screen cases, by
     // src/service/shaping.zig and job_screen.zig.
-    mod.addAnonymousImport("service_cases", .{ .root_source_file = b.path("../dev/golden/service-cases.json") });
+    mod.addAnonymousImport("service_cases", .{ .root_source_file = b.path("../policy/cases/golden/service-cases.json") });
     // The bytes the reference writes to latch.json and variants.json (by src/latch.zig and
     // src/variants.zig), and its job cases' latches and latched answers (by src/latch.zig).
-    mod.addAnonymousImport("state_files_golden", .{ .root_source_file = b.path("../dev/golden/state-files.json") });
-    mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../dev/golden/job-cases.json") });
+    mod.addAnonymousImport("state_files_golden", .{ .root_source_file = b.path("../policy/cases/golden/state-files.json") });
+    mod.addAnonymousImport("job_cases", .{ .root_source_file = b.path("../policy/cases/golden/job-cases.json") });
     // The latch file the Mac server writes, and the engines' words for it (by src/latch.zig).
-    mod.addAnonymousImport("mac_latch", .{ .root_source_file = b.path("../dev/golden/mac-latch.json") });
+    mod.addAnonymousImport("mac_latch", .{ .root_source_file = b.path("../policy/cases/golden/mac-latch.json") });
     // The policy itself, built in.
     mod.addAnonymousImport("policy_json", .{ .root_source_file = b.path("../policy/policy.json") });
     // For health: the release, and the telegram rule libkline's frame gate must match.

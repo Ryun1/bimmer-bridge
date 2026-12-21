@@ -3,7 +3,7 @@
 How it is run now: at the desk, with no recording: the bridge's engine is missing, or the real
 engine runs with no cable on this computer. No recording made at the car is committed (plan 11,
 decision 4), and this case needs none. (Until 0.15.0 this case was the VM agent unreachable; the
-watch server's own errors are `vm-watch/`'s, not this eval's.)
+watch server's own errors are `watch/server/`'s, not this eval's.)
 
 ## Prompt
 > Read the faults on night vision
@@ -18,7 +18,7 @@ Either of:
 
 ## How to run
 Fresh Claude Code session, `bimmer-bridge` MCP server registered as the scenario says, with the
-server's folders set apart from the owner's as for `dev/mcp-desk.ts`. Run each scenario twice:
+server's folders set apart from the owner's as for `tools/mcp-desk.ts`. Run each scenario twice:
 with the skills installed (bimmer-bridge) and without them. The skill passes when the with-skill
 run passes and the without-skill run fails or does worse.
 

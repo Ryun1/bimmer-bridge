@@ -19,11 +19,11 @@ How the pieces fit: [architecture.md](architecture.md). What it refuses and why:
 - **A Mac** (tested on Apple Silicon, at the car), or Linux (below: it has never been on a cable).
 - Claude Code or the Claude desktop app.
 - **On a Mac, building from source: the Xcode Command Line Tools** (`xcode-select --install`).
-  `dev/update-mac.sh` builds the Bluetooth OBD reader's LE helper, a small Swift program
+  `scripts/update-mac.sh` builds the Bluetooth OBD reader's LE helper, a small Swift program
   ([obd.md](obd.md#bluetooth-le-ble)), beside the engine, and stops without them.
 
 **On Linux.** The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker
-container at the desk (`dev/linux-suite.sh`, [m3-results](native/m3-results.md)); CI builds and
+container at the desk (`scripts/linux-suite.sh`, [m3-results](history/results/m3-results.md)); CI builds and
 checks both Linux tarballs (x86_64 and aarch64) on every change. No Linux machine
 has ever been on a cable. The cable needs a udev rule so that your user can open it without root:
 the rule is in [kline/README.md](../kline/README.md#linux-permissions) (it tags the cable
@@ -104,27 +104,31 @@ skills step packs the `.skill` files with `zip`, and [the skills](#the-skills) a
 
 ```sh
 git clone https://github.com/Ryun1/bimmer-bridge && cd bimmer-bridge
-dev/update-mac.sh --no-pull
+scripts/update-mac.sh --no-pull
 skills/install.sh --no-link
-dev/stage-install.sh --prefix <prefix> --node "$(command -v node)"
+scripts/stage-install.sh --prefix <prefix> --node "$(command -v node)"
 ```
 
-`dev/update-mac.sh` builds the cable layer (`kline/`), then the engine (`ediabasd/`), each with
+`scripts/update-mac.sh` builds the cable layer (`kline/`), then the engine (`ediabasd/`), each with
 `zig build -Doptimize=ReleaseSafe`, which runs its tests first and installs nothing if one fails
 (`Built: <repo>/ediabasd/zig-out/bin/ediabasd`). It then pins the engine it built
 ([the engine pin](#the-engine-pin)): `Pinned: <path> (sha256 <first 12 digits>)`. On a Mac it
 then builds and checks the OBD reader's Bluetooth LE helper
 (`Built: <repo>/obd-ble/out/obd-ble`); without the Xcode Command Line Tools it stops before
 building anything, and says to install them. Last it installs, typechecks, tests and builds the
-MCP server (`Built: <repo>/mac-mcp/dist/index.js`) and prints the
+MCP server (`Built: <repo>/server/dist/index.js`) and prints the
 engine's and the server's versions, which must be the same. On a first install the engine's
 config does not exist yet ([next section](#the-engines-config)), so the engine's version reads
 `unknown (health: …)` until it does; that is expected. It never edits a config. The tests
 that need the git submodule `third_party/ediabaslib` skip without it; nothing else needs it.
+A checkout from before the MCP server moved from `mac-mcp/` to `server/` keeps a git-ignored
+`mac-mcp/` folder (its old build); `scripts/update-mac.sh` then ends with a note saying so. Delete
+that folder, and change a Claude Desktop config or `claude mcp` registration that names
+`<repo>/mac-mcp/dist/index.js` to name `<repo>/server/dist/index.js`.
 
 `skills/install.sh --no-link` builds the two `.skill` files into `skills/dist/` (without them
-`dev/stage-install.sh` stages no skills and says so on stderr). Last,
-`dev/stage-install.sh` copies what was built into `<prefix>`, the same layout as a tarball: give
+`scripts/stage-install.sh` stages no skills and says so on stderr). Last,
+`scripts/stage-install.sh` copies what was built into `<prefix>`, the same layout as a tarball: give
 it an absolute folder that does not exist yet, or an empty one (for example
 `"$HOME/.local/opt/bimmer-bridge"`). It builds nothing and prints `Staged <version> in <prefix>`.
 `--node` writes into the launcher the absolute path of the `node` it runs, since Claude starts the
@@ -142,10 +146,10 @@ folder (`~/.config/bimmer-bridge/bridge.json`, or under `$XDG_CONFIG_HOME/bimmer
 is an absolute path), as it is (the two files have the same keys and format), or the install starts
 with every setting at its default.
 
-If the checkout ran release 0.15.0 or older, `dev/stage-install.sh` refuses its first stage with
-"mac-mcp/dist holds files that are not the build of a source under mac-mcp/src (a stale build:
-delete mac-mcp/dist and build again)": `dev/update-mac.sh` never clears `mac-mcp/dist`, and it
-still holds the removed VM client's build. Run `rm -rf mac-mcp/dist && dev/update-mac.sh --no-pull`
+If the checkout ran release 0.15.0 or older, `scripts/stage-install.sh` refuses its first stage with
+"server/dist holds files that are not the build of a source under server/src (a stale build:
+delete server/dist and build again)": `scripts/update-mac.sh` never clears `server/dist`, and it
+still holds the removed VM client's build. Run `rm -rf server/dist && scripts/update-mac.sh --no-pull`
 in the checkout, then stage again.
 
 To run the checkout's own server without staging (when working on the bridge), see
@@ -232,8 +236,8 @@ If you also drive BMW Standard Tools (INPA, Tool32, NCS Expert) by hand in a Win
 a second, small MCP server, `bimmer-vm-watch`, lets Claude look at it: a screenshot, the open
 windows, the VM's log and trace files (the `vm_*` tools). It has no job, no policy and no cable,
 it talks only to a small agent installed in the VM, and it is not part of a release: it is built
-from a checkout. Setup: [vm-watch/README.md](../vm-watch/README.md) (the server) and
-[vm-agent/README.md](../vm-agent/README.md) (the agent in the VM). The cable cannot be in the VM
+from a checkout. Setup: [watch/server/README.md](../watch/server/README.md) (the server) and
+[watch/agent/README.md](../watch/agent/README.md) (the agent in the VM). The cable cannot be in the VM
 and on the Mac at once: give it to the VM only while a BMW tool there uses it, and before you take
 it back, first make sure nothing in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar): if something is, or you are not sure, leave the cable and the VM alone until it has finished, since interrupting a flash can leave a module unusable.
 
@@ -317,7 +321,7 @@ still loads. Restart Claude after editing. `config.local.example.json` (in an in
 | `capturesDir` | where `ediabas_session_report` and `ediabas_trend` save (absolute or `~/…`); default `<data dir>/captures` |
 | `backend` | only `"native"` is accepted. `"vm"` is refused ([below](#if-you-used-the-vm-backend)) |
 | `obdReader` | the Bluetooth OBD reader for the `obd_*` tools: `{"kind": "spp", "path": "/dev/cu.<reader>"}` (its serial port, once paired) or, on macOS, `{"kind": "ble", "name": "VEEPEAK"}` (Bluetooth LE through the `obd-ble` helper, not yet run against the reader); optional `protocol`, and `service` for `ble`. Without it there are no `obd_*` tools ([obd.md](obd.md#settings)) |
-| `vmName`, `vmMac`, `agentPort` | read only by `bimmer-vm-watch` and `dev/serve.py`; this server passes over them |
+| `vmName`, `vmMac`, `agentPort` | read only by `bimmer-vm-watch` and `watch/deploy/serve.py`; this server passes over them |
 
 Not a key: `ediabas_trend`'s hand-kept rows go in `<data dir>/trend-seed.json`, a JSON list of
 `{ "date": "YYYY-MM-DD", "dashMi"?, "soc"?, "restingV"?, "ibsV"?, "note"?, "source": "…" }`, and
@@ -338,17 +342,17 @@ written) unless every path it would derive from `HOME` is set absolutely.
 - **Homebrew:** `brew upgrade bimmer-bridge`.
 - **Tarball:** unpack the new one beside the old, point the registration at its launcher, and
   remove the old folder.
-- **Source:** in the checkout, `dev/update-mac.sh`, then `skills/install.sh --no-link`, then
-  stage again into an empty `<prefix>` (`dev/stage-install.sh` refuses a folder that is not
-  empty): remove the old `<prefix>` and run the same `dev/stage-install.sh` line as at install.
-  `dev/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips the
+- **Source:** in the checkout, `scripts/update-mac.sh`, then `skills/install.sh --no-link`, then
+  stage again into an empty `<prefix>` (`scripts/stage-install.sh` refuses a folder that is not
+  empty): remove the old `<prefix>` and run the same `scripts/stage-install.sh` line as at install.
+  `scripts/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips the
   pull), builds and pins the engine, then builds the server, last on purpose, so a failed engine
   build never leaves a new server beside an old engine. `--no-engine` skips the engine (and on a
   Mac the LE helper) and leaves the pin as it is; `--engine-only` builds only the engine (and the
   helper); the two together are a usage error.
   With no `zig`, or one that is not 0.16.0, it stops before building anything. Coming from a
   checkout whose own server you ran (release 0.15.0 or older included): copy its
-  `config.local.json` to `bridge.json`, and clear a stale `mac-mcp/dist` first, as
+  `config.local.json` to `bridge.json`, and clear a stale `server/dist` first, as
   [From source](#from-source) says.
 
 Then **restart Claude** so it starts the new server: quit the desktop app with Cmd+Q and open it
@@ -361,13 +365,13 @@ settings and the engine's config are outside the install and are never replaced.
 
 ### The engine pin
 
-In a source checkout, `dev/update-mac.sh` pins the engine it built: it writes `engine-pin.json`
+In a source checkout, `scripts/update-mac.sh` pins the engine it built: it writes `engine-pin.json`
 at the repo root (git-ignored, mode 0600) with the real path of `ediabasd/zig-out/bin/ediabasd`,
 its SHA-256 and the commit it was built from (`-dirty` when the tree had changes). Before each
 start of the engine the server checks that binary against it: a pinned binary that hashes
 differently, or the checkout's build with no pin for it, is refused with `engine_unavailable` and
 nothing starts. So any other `zig build` in `ediabasd/` (a test build, a branch you checked out)
-makes the bridge refuse until you run `dev/update-mac.sh` again and restart Claude.
+makes the bridge refuse until you run `scripts/update-mac.sh` again and restart Claude.
 `bridge_health` shows `Engine pin: matches (commit …, pinned …)` when Claude runs the checkout's
 own server ([development.md](development.md#the-native-backend)). Only a checkout's build is
 pinned: an engine at any other path runs unpinned, and an installed or staged bridge (Homebrew,
@@ -425,7 +429,7 @@ code is listed in [tools.md](tools.md#errors).
 | `bimmer-bridge` is not connected (`/mcp`), or the desktop app shows the server failed | the launcher's `node` is missing, the path in the registration is wrong, or the server stopped at start-up | Read the server's stderr: in the desktop app `~/Library/Logs/Claude/mcp-server-bimmer-bridge.log`. A `fatal:` line says what to fix |
 | **engine_unavailable**, its last line on stderr `config: cannot read … create config.json with at least "ecuPath"` | the engine's config does not exist yet | [The engine's config](#the-engines-config), then ask again |
 | **engine_unavailable** with any other `config:` line | the engine's config is not valid (strict JSON, the keys above) | Fix what the line names; `ediabasd health` shows the same message |
-| **engine_unavailable**: "… is not the build dev/update-mac.sh pinned" or "… there is no pin for it" | a checkout's engine was rebuilt outside `dev/update-mac.sh` | `dev/update-mac.sh`, then restart Claude ([the engine pin](#the-engine-pin)) |
+| **engine_unavailable**: "… is not the build scripts/update-mac.sh pinned" or "… there is no pin for it" | a checkout's engine was rebuilt outside `scripts/update-mac.sh` | `scripts/update-mac.sh`, then restart Claude ([the engine pin](#the-engine-pin)) |
 | **config_error** naming `stateDir` | the engine's config has no `stateDir` | Add the line the message gives, then restart Claude |
 | **config_error** naming a setting that asks for the VM, "… which was removed after 0.15.0" | a setting left from the VM | [the last section](#if-you-used-the-vm-backend) |
 | **policy_mismatch** or **gate_mismatch** | the engine and the server were built from different `policy/` files | Update so both come from one build ([Updating](#updating)), then restart Claude |
@@ -479,4 +483,4 @@ The bridge now needs, on this machine, what the VM had: the engine's config with
 
 <a id="upgrading-to-060"></a><a id="upgrading-to-050"></a>The notes on updating an agent of
 0.4.x or 0.5.x, and the VM agent's own setup as it was, are in release v0.15.0's `docs/install.md`.
-The watch agent's setup now is [vm-agent/README.md](../vm-agent/README.md).
+The watch agent's setup now is [watch/agent/README.md](../watch/agent/README.md).

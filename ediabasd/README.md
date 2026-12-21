@@ -1,6 +1,6 @@
 # ediabasd (Zig)
 
-The native engine in Zig: `ediabasd-zig`, a port of the .NET engine in `engine/ediabasd-net`
+The native engine in Zig: `ediabasd-zig`, a port of the .NET engine in `reference/engine/ediabasd-net`
 (the reference), on the same JSON lines and command line
 ([docs/api.md](../docs/api.md#ediabasd-stdio-native-engine)). It lists the Ecu folder, describes
 SGBD files (their jobs, arguments, results, tables and verdicts under the job policy) and reports
@@ -18,7 +18,7 @@ opens the device. `unlatch` removes a latch either engine wrote.
 
 ## Build and test
 
-Zig 0.16.0. To install it for the Mac server, run `dev/update-mac.sh` from the repo root: it builds
+Zig 0.16.0. To install it for the Mac server, run `scripts/update-mac.sh` from the repo root: it builds
 `kline/` and then this folder with `zig build -Doptimize=ReleaseSafe` (each runs its tests first),
 then the Mac server, whose default `ediabasdPath` is `zig-out/bin/ediabasd` here
 ([docs/install.md](../docs/install.md#updating)). The commands below are for working
@@ -34,8 +34,8 @@ zig build replay # every test, then zig-out/dev/ediabasd-replay: the dev build o
 
 `check-linux` compiles the tests reached from `src/root.zig` (the engine's Linux branches:
 `health` reads `/proc`, `config` the XDG folders, and kline's), not those of the CLI and the dev
-runner. The whole suite runs on Linux through `dev/linux-suite.sh` (in a Docker container, aarch64
-at the desk and x86_64 in CI; [dev/README.md](../dev/README.md#zig-suites-on-linux-linux-suitesh-p9)),
+runner. The whole suite runs on Linux through `scripts/linux-suite.sh` (in a Docker container, aarch64
+at the desk and x86_64 in CI; [scripts/README.md](../scripts/README.md#zig-suites-on-linux-linux-suitesh-p9)),
 where none of its tests may be skipped. What that proves: the suites pass on Linux x86_64 in CI,
 and the Zig suites on Linux aarch64 in a Docker container at the desk; CI builds and checks both Linux
 tarballs (x86_64 and aarch64) on every change; no Linux machine has ever been on a cable; the udev rule and group are
@@ -49,9 +49,9 @@ needs no submodule. This checkout's suite command passes `-Drequire_test_ecu=tru
 the repo has one, should too): then a missing folder fails those tests instead of skipping them
 (`git submodule update --init third_party/ediabaslib` fetches it).
 
-The test step embeds files of `dev/golden/` and `dev/coverage/jobs.json`, and the install
+The test step embeds files of `policy/cases/golden/` and `reference/harness/coverage/jobs.json`, and the install
 depends on the test step, so a plain `zig build` fails while a golden file and the counts the
-Zig tests pin disagree (see [dev/golden/README.md](../dev/golden/README.md), "Changing the job
+Zig tests pin disagree (see [policy/cases/golden/README.md](../policy/cases/golden/README.md), "Changing the job
 list").
 
 Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
@@ -172,7 +172,7 @@ finding. These were short runs only; the release's longer run is task 13's.
 (`workflow_dispatch`), with run counts (1M, 1M, 150K) sized for about 5 minutes each on the dev
 Mac, inside a 30-minute window. It is not required for a pull request. It fails on a finding
 (and uploads the input), on a run that ends without the report, and on a run that reaches 30
-minutes, which is how an input that hangs shows. While it runs, `dev/fuzz-progress.sh` prints
+minutes, which is how an input that hangs shows. While it runs, `scripts/fuzz-progress.sh` prints
 the fuzzer's run counter every 60 seconds, and on a timeout it says whether the counter froze
 (an input that hangs) or was still moving (too slow for the count); a failed run uploads
 `fuzz.log`, the samples (`fuzz-progress.txt`), `f/crash` if there is one and `f/in*`, each fuzz
@@ -203,8 +203,8 @@ origin where the .NET engine writes `stdio` or `cli`, so the two can be told apa
 ## The job service
 
 `src/service/` ports what a native `job` or `jobs` request goes through in the .NET engine:
-`engine/Core/EdiabasService.cs` and the files beside it, and
-`engine/ediabasd-net/NativeEdiabasApi.cs` under them (plan 5, tasks 1 to 11). Each file's doc
+`reference/engine/Core/EdiabasService.cs` and the files beside it, and
+`reference/engine/ediabasd-net/NativeEdiabasApi.cs` under them (plan 5, tasks 1 to 11). Each file's doc
 comment names what it ports.
 
 | File | What it is | Its reference |
@@ -222,7 +222,7 @@ comment names what it ports.
 | `service/device.zig` | the device opener, behind the latch, the gate's identity and the holder check; the port (`port`, else the one cable found); the holders' sentences | `EdiabasdHost.ResolvePort`, `CableBusy`, `MakeLiveCable` |
 
 The golden files they are held to are the .NET engine's answers
-([dev/golden/README.md](../dev/golden/README.md)): `request-cases.json` and `stdio-cases.json`
+([policy/cases/golden/README.md](../policy/cases/golden/README.md)): `request-cases.json` and `stdio-cases.json`
 (`request.zig`, `stdio.zig`), `error-cases.json` (`error_map.zig`), `service-cases.json` (over a
 scripted runner, `src/testing/scripted_runner.zig`: `service.zig`, `shaping.zig`,
 `job_screen.zig`), `job-cases.json` (through the whole front on fixture SGBDs and recordings:
@@ -277,7 +277,7 @@ cable, and its tests `testing/scripted_runner.zig`; `stdio.zig`'s tests may impo
 text scan cannot see (a name built at comptime, a new name in `root.zig`, a module from
 `build.zig`) is in section 28, and the symbol check in `src/main.zig` reads what the compiler
 kept. The tests that hold this are in
-[m3-results.md, section 28](../docs/native/m3-results.md#28-what-this-does-not-cover).
+[m3-results.md, section 28](../docs/history/results/m3-results.md#28-what-this-does-not-cover).
 
 It is reached from tests, from the job service's files under `src/service/` (which the front
 builds, on the device's cable in the installed binary), and from the dev runner
@@ -285,7 +285,7 @@ builds, on the device's cable in the installed binary), and from the dev runner
 which `zig build` does not build: `zig build runner` runs every test and installs
 `zig-out/dev/ediabasd-run`. The default install waits for the `core-tests` step, every test but
 the runner's CLI tests, so it never compiles the runner. The proof is the .NET engine's level-3
-trace, committed as `dev/golden/trace-offline.txt.gz`, `trace-tail-*.txt.gz` and
+trace, committed as `policy/cases/golden/trace-offline.txt.gz`, `trace-tail-*.txt.gz` and
 `trace-fixtures*.txt.gz`: `src/testing/trace_follow.zig` runs the same jobs through the job host
 (`src/interp/host.zig`, which runs the 71 opcodes outside the machine) and compares every line the
 run loop writes. Above the job host, `src/interp/engine.zig` is EdiabasNet's job level: it
@@ -295,14 +295,14 @@ one of the virtual jobs `_JOBS`, `_JOBCOMMENTS` and `_VERSIONINFO` (D29); it too
 from tests and the runner, whose `follow --jobs` holds the order of the jobs it runs, their job
 lines and their end lines to the .NET engine's trace.
 The runner's `run` writes a job list's records as `coverage run` does, and `init-census` corpus
-c's rows. Results: [m3-results.md, part 3](../docs/native/m3-results.md#part-3-the-interpreter-core)
-and [part 4](../docs/native/m3-results.md#part-4-jobs-and-the-outside). The runner:
-[dev/README.md](../dev/README.md#ediabasd-run-the-zig-runner).
+c's rows. Results: [m3-results.md, part 3](../docs/history/results/m3-results.md#part-3-the-interpreter-core)
+and [part 4](../docs/history/results/m3-results.md#part-4-jobs-and-the-outside). The runner:
+[reference/harness/README.md](../reference/harness/README.md#ediabasd-run-the-zig-runner).
 
 ## The link
 
 `src/link/` ports the external-transport path of EdiabasLib's `EdInterfaceObd` and the .NET
-binding over it (`engine/EdiabasLib.Native/KlineInterface.cs`, `KlineTransport.cs`), 1:1, quirks
+binding over it (`reference/engine/EdiabasLib.Native/KlineInterface.cs`, `KlineTransport.cs`), 1:1, quirks
 included: the parameter tables of BMW-FAST (`0x010F`) and KWP2000\* (`0x010D`) and every other
 concept's answer (`params.zig`); the line, the send and the receive, the transact loops, the
 retries and the DSR readings (`obd.zig`); and the live interface, which implements the
@@ -344,7 +344,7 @@ The structure tests in `src/root.zig` hold that: only `src/link/`, `src/testing/
 stated list of its names, with no reflection; libkline's device open is named once, in
 `src/service/device.zig`, as `open_device`, and `open_device` is named only there and in
 `main.zig` (no test names it); the replay open is named only in `src/testing/replay.zig`. Results:
-[m3-results.md, part 5](../docs/native/m3-results.md#part-5-the-bmw-fast-link).
+[m3-results.md, part 5](../docs/history/results/m3-results.md#part-5-the-bmw-fast-link).
 
 ## What keeps the installed binary from the cable
 
@@ -450,10 +450,10 @@ the recording opener.
 `zig build replay` runs every test and installs `zig-out/dev/ediabasd-replay`; the default
 step never builds it, and `zig-out/bin` holds only `ediabasd`. It is the command line of
 `src/cli.zig` with the config keys `replay` and `replayStrict` and a cable that replays a
-recording (`src/dev/replay_cable.zig`), as `dev/ediabasd-replay` is the .NET engine's: what
+recording (`src/dev/replay_cable.zig`), as `reference/harness/ediabasd-replay` is the .NET engine's: what
 each key means, the stderr lines and what it refuses are in
-[dev/README.md](../dev/README.md#the-replay-builds-ediabasd-replay). Its tests run the compiled
-build on the fixtures and `dev/golden/job-cases.json`'s recordings.
+[tools/README.md](../tools/README.md#the-replay-builds-ediabasd-replay). Its tests run the compiled
+build on the fixtures and `policy/cases/golden/job-cases.json`'s recordings.
 
 ## How it differs from the .NET engine
 
@@ -556,7 +556,7 @@ interpreter reachable:
   treat `\` as a separator, so an SGBD that builds `EcuPath\NAME` cannot open its file with this
   engine on any system, and the .NET engine on the Mac behaves the same (ruling R-backslash). The
   one reference record that differs is `fix_files`' `FILE_OUTSIDE`
-  (dev/golden/fixtures-offline.jsonl and the capture fixtures):
+  (policy/cases/golden/fixtures-offline.jsonl and the capture fixtures):
   EdiabasLib opens `/etc/hosts` (`HANDLE` 0, ok); this engine answers BIP-0006 and the job ends
   with that error. An empty file is BIP-0006, as in EdiabasLib (its memory map refuses one). A name
   is matched without case on every system, where EdiabasLib on Linux checks the name as given
@@ -565,7 +565,7 @@ interpreter reachable:
   it is not detected (its real path is inside), and a FIFO swapped in between the listing and the
   open could block the open (the kind check that refuses it runs after the open returns).
 - D23 (proposed, to be confirmed by Ryan): the capture interface (`src/interp/iface_capture.zig`,
-  the Zig mirror of `engine/EdiabasLib.Native/CaptureInterface.cs`) holds at most 65,536 calls
+  the Zig mirror of `reference/engine/EdiabasLib.Native/CaptureInterface.cs`) holds at most 65,536 calls
   (1 MiB of names), counted over its whole life, not per job: the runners make one Capture per
   run, so the cap is per run. Past it, a call it would record fails the job ("capture interface:
   more than 65536 calls recorded"), where the C# class's list grows without end: a job that loops
@@ -633,7 +633,7 @@ interpreter reachable:
   `.grp`), the job, the screen's reads and `describe` answer SYS-0000, set directly, so no
   earlier job's error is answered instead (`NativeEdiabasApi.Run`,
   `src/service/engine_runner.zig`, `src/service/job_screen.zig`, `src/describe.zig`;
-  `dev/golden/job-cases.json`'s four cases added after PR #82). Before that the .NET engine
+  `policy/cases/golden/job-cases.json`'s four cases added after PR #82). Before that the .NET engine
   resolved a variant name that was a `.grp` as a group again and ran its identification
   offline. A variant with both a `.prg` and a `.grp` runs on the `.prg`.
 - D31 (ruling R-sgbdlink, proposed, to be confirmed by Ryan): the engine does not load an SGBD or
@@ -649,7 +649,7 @@ interpreter reachable:
   R-sgbdkind): a FIFO or a device swapped in under an SGBD's name after the listing answers as a
   missing file, where an open that blocks would wait for a FIFO's writer for ever. On
   Linux and the Mac the reference reads a link wrongly too: EdiabasLib's `MemoryStreamReader` takes
-  the link's own length (`FileInfo.Length`), not the file's. What a test shows (`dev/census.Tests`,
+  the link's own length (`FileInfo.Length`), not the file's. What a test shows (`reference/harness/census.Tests`,
   a short link to a file in the same folder) is that resolving the name then fails with an
   `ArgumentOutOfRangeException`, no EDIABAS error and nothing sent; other links (longer, or pointing
   elsewhere) are not tested, and no test shows what it does on Windows, its own system. A
@@ -669,7 +669,7 @@ interpreter reachable:
   the lower-cased name without its extension, so a name with a space, parentheses or a
   non-ASCII letter runs there. The rule decides which files run: on the owner's Ecu folder it
   accounted for the 5 of 1,251 `INITIALISIERUNG` census rows that differed between the two
-  engines, files whose names hold a hyphen, a space or parentheses (`docs/native/m3-results.md`,
+  engines, files whose names hold a hyphen, a space or parentheses (`docs/history/results/m3-results.md`,
   section 24); with the hyphen let in, the 2 of those whose names hold a hyphen should now agree
   (not re-run), and the 3 with a space or parentheses still differ. The hyphen was let in on
   2026-12-08 (plan 5 task 14's screen): a group's variant
@@ -737,7 +737,7 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   declared to libkline first, as every block is; the gate accepts D-CAN, so nothing latches; then
   no line, DTR or RTS call is made, the link holds the state upstream's reset leaves (no transmit
   function), and a later BMW-FAST block works as before. Upstream on this cable answers `IFH-0041`
-  to a D-CAN block shorter than 30 values (`dev/golden/concept-cases.json`, "0x0110, short") and
+  to a D-CAN block shorter than 30 values (`policy/cases/golden/concept-cases.json`, "0x0110, short") and
   accepts one of 30 or more ("0x0110, full block"): it sets the line to 115200 8N1 with DTR on and
   runs `TransBmwFast`, the BMW-FAST transact this engine ports, with TelEnd 10 and TimeoutStd,
   RegenTime, TimeoutNr78 and RetryNr78 read from the block's indices 7 to 10
@@ -749,7 +749,7 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   the interface is latched from then on; DS1, DS2 and `0x010C` are the three whose own checks
   pass, so their answer comes from the latched line (D42). On the owner's Ecu folder this is the
   one row of 948 where the two engines' gate screens differ (its error only;
-  `docs/native/m3-results.md`, section 33). The cost if rejected: a `0x0110` branch in the
+  `docs/history/results/m3-results.md`, section 33). The cost if rejected: a `0x0110` branch in the
   parameter table that hands the ported BMW-FAST transact those values at 115200 baud, with
   upstream's 30-value check and link cases of its own (the .NET test writes them); no new
   transport. Or, keeping `IFH-0014`, only upstream's 30-value check, so a shorter block answers
@@ -819,7 +819,7 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   only a regular file is opened; a device node, a folder or a link to a device is refused before
   libkline" and "ediabasd-run run: a recording that is not a regular file is refused before anything
   opens it (ruling P4-R10 b)", and on the .NET side by "A recording that is not a regular file is
-  refused before libkline opens it" (`dev/coverage.Tests`). The cost if rejected: both runners open
+  refused before libkline opens it" (`reference/harness/coverage.Tests`). The cost if rejected: both runners open
   whatever path they are given, as the .NET binding does.
 - D46 (ruling P4-R18; proposed, to be confirmed by Ryan): the SGBD reader `src/sgbd.zig` takes a job
   name that is not 1 to 64 ASCII letters, digits and `_` (a non-ASCII letter, a hyphen) as a sign
@@ -832,7 +832,7 @@ The link (plan 4) adds these. Like D17 to D40 they are proposed, none confirmed:
   SGBDs plan 4 screened on the owner's folder has such a name. Nor does any of the folder's 1,604
   files: the rule has been the installed reader's since plan 1, and part 1 compared `describe` on
   every one of them with the .NET engine's and found
-  one difference, of another class (`docs/native/m3-results.md`, part 1). The cost if rejected: the
+  one difference, of another class (`docs/history/results/m3-results.md`, part 1). The cost if rejected: the
   reader accepts such a name, which changes `describe`'s answer for those files and needs its own
   tests.
 - D47 (task 9's review; proposed, to be confirmed by Ryan): `ediabasd-run run` departs from
@@ -867,7 +867,7 @@ The job service (plan 5) adds these:
   65,536; the .NET engine measures it in UTF-16 units (`StdioServer.cs`, `line.Length`). A line of
   non-ASCII text longer than 65,536 bytes but shorter than 65,536 UTF-16 units is read by the .NET
   engine and refused here with "a request line must be at most 65536 bytes.": this engine fails
-  closed. `dev/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000
+  closed. `policy/cases/golden/stdio-cases.json` holds two such lines (`line: 40,000 é in args (80,000
   bytes)`, which the reference then refuses as a body larger than 64 KB, and `line: params of
   65,536 bytes, mostly é (65,569 bytes)`, which it parses and hands to the service). The cost if
   rejected: the line limit would be counted in UTF-16 units, so a line of up to about 196 KB of
@@ -891,10 +891,10 @@ The job service (plan 5) adds these:
   description is written in a form this engine and EdiabasLib read differently, so it cannot be
   shown to be a read, and no approval in the agent config can change that.", details `{ ecu,
   job, description: null, matched: [], screenDiffers: true }`. `screenDiffers` is this engine's
-  own field: the reference never sends it, and no other refusal carries it; mac-mcp reads it to
+  own field: the reference never sends it, and no other refusal carries it; the MCP server reads it to
   say that no approval can help (P5-R44). A pin of the hash `describe` shows matches nothing
   here, since `describe`'s reading is not the one the reference screens. Only a job the policy
-  names exactly (not screened) runs. `dev/golden/job-cases.json`'s `screen: shape:` cases hold
+  names exactly (not screened) runs. `policy/cases/golden/job-cases.json`'s `screen: shape:` cases hold
   the reference's answer for each shape on `fix_shapes.prg`: it refuses eleven, all named in
   `src/testing/fixtures.zig` and `src/testing/job_cases.zig` as refused with another message
   (P5-R36 b, widened by P5-R44 to `details.screenDiffers`): eight for what its own reading finds,
@@ -928,7 +928,7 @@ The job service (plan 5) adds these:
 - D63 (proposed, to be confirmed by Ryan; P5-R8, P5-R9 c): a stdio line that holds ill-formed
   UTF-8 is not a request here: it is answered `bad_request` ("each line must be one JSON object
   …", `"id": null`). The .NET engine reads stdin as UTF-8 with each bad sequence replaced by
-  U+FFFD and answers the line as a request. `dev/golden/stdio-cases.json` holds seven such
+  U+FFFD and answers the line as a request. `policy/cases/golden/stdio-cases.json` holds seven such
   lines, each named in `src/stdio.zig`'s cases test: three inside `ecu`, with no `job` (the
   reference: "job is required and must be a string."), three inside `ecu` and one inside the
   `args` of an otherwise well-formed `job` (`line: C0 AF (ill-formed UTF-8) in the args of a
@@ -950,7 +950,7 @@ The job service (plan 5) adds these:
   `StdioServer` or `Program` catches it), and answers `internal_error` to one in `describe`'s
   `ecu` (the front's catch). This engine answers each line: an unknown method, the id as U+FFFD
   with the method's answer, an unknown key, and `job_not_allowed` (`shape.ecu`) for describe's
-  U+FFFD ecu. `dev/golden/stdio-cases.json` holds the four (`line: lone surrogate escape in …`),
+  U+FFFD ecu. `policy/cases/golden/stdio-cases.json` holds the four (`line: lone surrogate escape in …`),
   each named. Nothing runs on any of them. This changes the installed Zig engine's own answer,
   not only the comparison with the reference: before task 10 its `std.json` refused any line
   holding a lone surrogate escape as `bad_request` with `id: null`. The cost if rejected: the stdio front would have to
@@ -970,7 +970,7 @@ The job service (plan 5) adds these:
   the refusal latch checked, exit 3). The reference runs `ENDE` (`DisposeLive`,
   `_live.Dispose()`) on the request thread with no bound, so an `ENDE` that loops or waits
   blocks it for ever with the cable open, until the Mac kills the process at 90 s
-  (`NATIVE_REQUEST_TIMEOUT_MS`, `mac-mcp/src/nativeClient.ts`). A cancelled
+  (`NATIVE_REQUEST_TIMEOUT_MS`, `server/src/nativeClient.ts`). A cancelled
   job's flag is cleared before `ENDE`, so `ENDE` keeps its full waits, as upstream's `Dispose`
   does. The cost if rejected: `ENDE` unbounded again, outside the grace and the stuck exit. Kept
   wrongly: an `ENDE` that needs more than 10 s is cut off, and the cable is closed by the exit.
@@ -1043,7 +1043,7 @@ The job service (plan 5) adds these:
   (`ReadAllJobs`, `EdiabasNet.cs:4838`; here `openSgbdFs` in `interp/engine.zig`).
 - D72 (confirmed by Ryan 2026-12-11; sweep item 6, safety): the Mac server latches the
   cable itself by writing the engines' own `latch.json`, at the `latchPath` the engine last
-  reported in `health`, in the engines' format (`dev/golden/mac-latch.json`, hand-written), never
+  reported in `health`, in the engines' format (`policy/cases/golden/mac-latch.json`, hand-written), never
   replacing a latch already there; it keeps the latch in memory only when it has no path or the
   write fails (then it holds until the MCP server restarts). Its `what` is `mac` (`reason`
   `frame_refused`, `stuck_exit`, `request_lost` or `no_record`) or `mac_check` (its own telegram
@@ -1052,7 +1052,7 @@ The job service (plan 5) adds these:
   word it as the Mac's: "the Mac server latched it ({reason})" or "the Mac's own telegram check
   refused a frame the engine sent ({reason})" in place of "the frame gate refused a {what}
   ({reason})" (`failure` in `src/latch.zig`, `LatchInfo.Failure` in
-  `engine/ediabasd-net/RefusalLatch.cs`; the Mac's writer is `mac-mcp/src/macLatch.ts`). Held by
+  `reference/engine/ediabasd-net/RefusalLatch.cs`; the Mac's writer is `server/src/macLatch.ts`). Held by
   the three tests that read `mac-latch.json`. The cost if rejected: a refusal only the Mac saw
   would last only as long as the Mac server, and a terminal run of the engine would use the cable.
   Kept wrongly: the engines' latch file has a second writer, so a Mac bug could latch the bridge

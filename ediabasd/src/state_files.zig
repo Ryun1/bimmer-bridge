@@ -1,5 +1,5 @@
 //! The state directory's files (`latch.json`, `variants.json`) put on disk as
-//! engine/ediabasd-net puts them (RefusalLatch.Write, VariantCache.Store, NativeConfig.cs's
+//! reference/engine/ediabasd-net puts them (RefusalLatch.Write, VariantCache.Store, NativeConfig.cs's
 //! OwnerOnly): every missing directory created with mode 0700, the text written into a new temp
 //! file beside the target, created exclusive with mode 0600, then moved into place. Strings are
 //! written as System.Text.Json's default encoder writes them (`writeJsonString`).
@@ -193,8 +193,8 @@ fn makeDirs(buf: *[std.fs.max_path_bytes + 1]u8, len: usize) ?Failure {
 /// RefusalLatch and VariantCache write theirs: controls, `"`, `&`, `'`, `+`, `<`, `>`, `\`,
 /// the backtick and everything from U+007F on are escaped; the backslash and \b \t \n \f \r
 /// short, the quote as \u0022, the rest as \uXXXX in upper-case hex, a surrogate pair above
-/// U+FFFF (dev/golden/json-escaping.txt's `calls` writer, on main since c130acd; the texts of
-/// dev/golden/state-files.json are written by the reference itself). A byte that
+/// U+FFFF (policy/cases/golden/json-escaping.txt's `calls` writer, on main since c130acd; the texts of
+/// policy/cases/golden/state-files.json are written by the reference itself). A byte that
 /// is not part of UTF-8 is written as \uFFFD, one per byte (a .NET string cannot hold one; its
 /// UTF-8 decoder would have given U+FFFD). It is a copy of the rule of the shared writer
 /// (testing/coverage_model.zig's writeJsonString with default_encoder), which this branch has
@@ -203,7 +203,7 @@ fn makeDirs(buf: *[std.fs.max_path_bytes + 1]u8, len: usize) ?Failure {
 /// embedded only into the test and dev builds; and it refuses bytes that are not UTF-8, where
 /// this one writes U+FFFD. Sharing it means moving it out of testing/ into an installed file
 /// with a choice for such bytes: a task of its own, not yet one of plan 5's (merge-p4-report.md,
-/// concern 3). dev/golden/state-files.json holds this copy to the reference's own texts.
+/// concern 3). policy/cases/golden/state-files.json holds this copy to the reference's own texts.
 pub fn writeJsonString(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!void {
     try w.writeByte('"');
     var i: usize = 0;
@@ -323,7 +323,7 @@ pub const test_support = struct {
         return error.SkipZigTest;
     }
 
-    /// dev/golden/state-files.json, written by engine/ediabasd-net.Tests/StateFilesTests.cs:
+    /// policy/cases/golden/state-files.json, written by reference/engine/ediabasd-net.Tests/StateFilesTests.cs:
     /// the bytes RefusalLatch.Set and VariantCache.Store write for each case.
     pub const Golden = struct {
         latch: []const LatchCase,

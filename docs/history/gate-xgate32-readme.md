@@ -16,7 +16,7 @@ the agent's IFH-trace check only refuse early or prove afterwards; this stops th
 
 Only the bridge uses it: the agent opens EDIABAS with `apiInitExt("GATE:OBD", …)`. INPA, NCS
 Expert and Tool32 keep `STD:OBD` and `XStd32.dll`, untouched. Why and how it was chosen:
-[docs/spikes/2026-11-24-write-gate.md](../spikes/2026-11-24-write-gate.md) (option A).
+[docs/spikes/2026-11-24-write-gate.md](spikes/2026-11-24-write-gate.md) (option A).
 
 It fails closed: no `XStd32.dll` (or a missing export) → every call fails; no `XGate.ini` →
 enforce; an unknown or older `MESSAGE` layout → every call refused; a failed safety check
@@ -33,7 +33,7 @@ unknown, missing or duplicate keys, a version other than 2, anything but two-dig
 an empty `note`, or `10`/`30`/`31` in `readServices` fail the build) and emits Zig source.
 Nothing is read at run time, so changing the allow-list means rebuilding and reinstalling the
 DLL. `zig build test` runs every case in
-[`policy/telegram-cases.json`](../../policy/telegram-cases.json).
+[`policy/telegram-cases.json`](../../policy/cases/telegram-cases.json).
 
 ## What each IFH function gets
 

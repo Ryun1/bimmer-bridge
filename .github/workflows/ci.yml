@@ -3,8 +3,8 @@
 # fixture SGBDs and upstream's test SGBDs (the third_party/ediabaslib submodule): corpora a and f
 # only.
 #
-# Each suite's summary goes through dev/check-skips.sh, which holds the number of tests it
-# skipped to its pin in dev/skips.json (per suite and OS, each skip with its site and reason): a
+# Each suite's summary goes through scripts/check-skips.sh, which holds the number of tests it
+# skipped to its pin in scripts/skips.json (per suite and OS, each skip with its site and reason): a
 # test that starts skipping fails the run as a failing test does. The script runs node: the jobs
 # with no setup-node (the Zig ones, the .NET ones) use the node of the runner image, which any
 # version since 18 serves (it reads a file and matches lines); with no node at all it fails.
@@ -47,9 +47,9 @@ jobs:
           # upstream's test SGBDs, which the replay build's tests read (-Drequire_test_ecu=true)
           submodules: true
       - name: No BMW files tracked
-        run: dev/check-no-bmw-files.sh
+        run: scripts/check-no-bmw-files.sh
       - name: Nothing private in the tree (BMW files, VINs, owner paths, car recordings, local config)
-        run: dev/check-public-tree.sh
+        run: scripts/check-public-tree.sh
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
@@ -59,29 +59,29 @@ jobs:
           # The dev tools run through Node's type stripping, which needs 24+.
           node-version: 24
           cache: npm
-          cache-dependency-path: mac-mcp/package-lock.json
+          cache-dependency-path: server/package-lock.json
       - run: npm ci
-        working-directory: mac-mcp
-      # dev/test/mcp-session.test.ts runs the real MCP server on ediabasd-replay and the fixture
+        working-directory: server
+      # tools/test/mcp-session.test.ts runs the real MCP server on ediabasd-replay and the fixture
       # SGBDs; without them it skips. Both installs wait for every ediabasd test.
       - name: Engine replay build and fixtures
         run: (cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)
       - name: MCP server (typecheck, tests)
         run: |
           set -euo pipefail
-          npm --prefix mac-mcp run typecheck
-          npm --prefix mac-mcp test 2>&1 | tee "$RUNNER_TEMP/mcp.log"
-          dev/check-skips.sh mcp linux < "$RUNNER_TEMP/mcp.log"
-      - name: Dev tools (typecheck, tests)
+          npm --prefix server run typecheck
+          npm --prefix server test 2>&1 | tee "$RUNNER_TEMP/mcp.log"
+          scripts/check-skips.sh mcp linux < "$RUNNER_TEMP/mcp.log"
+      - name: Tools (typecheck, tests)
         run: |
           set -euo pipefail
-          npm --prefix mac-mcp run typecheck:dev
-          npm --prefix mac-mcp run test:dev 2>&1 | tee "$RUNNER_TEMP/dev.log"
-          dev/check-skips.sh dev linux < "$RUNNER_TEMP/dev.log"
+          npm --prefix server run typecheck:tools
+          npm --prefix server run test:tools 2>&1 | tee "$RUNNER_TEMP/tools.log"
+          scripts/check-skips.sh tools linux < "$RUNNER_TEMP/tools.log"
 
   zig-linux:
-    # The Zig suites on Linux x86_64, through dev/linux-suite.sh as at the desk (there aarch64), so
-    # the Zig version and its SHA-256 are dev/zig-pin.json's, as for the release. It runs them in a Debian
+    # The Zig suites on Linux x86_64, through scripts/linux-suite.sh as at the desk (there aarch64), so
+    # the Zig version and its SHA-256 are scripts/zig-pin.json's, as for the release. It runs them in a Debian
     # container on a case-sensitive folder, where the ediabasd tests that skip on macOS run, as
     # uid 1000 (root would read the latch test's mode-0 file), and fails if an ediabasd test is
     # skipped. Each suite's result line (its Build Summary) is then held to its Linux pin.
@@ -98,9 +98,9 @@ jobs:
           LINUX_SUITE_PLATFORM: linux/amd64
         run: |
           set -euo pipefail
-          dev/linux-suite.sh 2>&1 | tee "$RUNNER_TEMP/linux-suite.log"
+          scripts/linux-suite.sh 2>&1 | tee "$RUNNER_TEMP/linux-suite.log"
           for suite in kline gate ediabasd; do
-            grep "^$suite: " "$RUNNER_TEMP/linux-suite.log" | dev/check-skips.sh "$suite" linux
+            grep "^$suite: " "$RUNNER_TEMP/linux-suite.log" | scripts/check-skips.sh "$suite" linux
           done
 
   native:
@@ -119,11 +119,11 @@ jobs:
             key: zig
             run: |
               (cd kline && zig build test --summary all) 2>&1 | tee "$RUNNER_TEMP/kline.log"
-              dev/check-skips.sh kline macos < "$RUNNER_TEMP/kline.log"
+              scripts/check-skips.sh kline macos < "$RUNNER_TEMP/kline.log"
               (cd gate && zig build test --summary all) 2>&1 | tee "$RUNNER_TEMP/gate.log"
-              dev/check-skips.sh gate macos < "$RUNNER_TEMP/gate.log"
+              scripts/check-skips.sh gate macos < "$RUNNER_TEMP/gate.log"
               (cd ediabasd && zig build test -Drequire_test_ecu=true --summary all) 2>&1 | tee "$RUNNER_TEMP/ediabasd.log"
-              dev/check-skips.sh ediabasd macos < "$RUNNER_TEMP/ediabasd.log"
+              scripts/check-skips.sh ediabasd macos < "$RUNNER_TEMP/ediabasd.log"
           - name: Zig engine in ReleaseSafe
             key: zig-release
             # The build the car and the release run: the suite in ReleaseSafe, where the
@@ -133,37 +133,37 @@ jobs:
             # the install then reuses the suite's results.
             run: |
               (cd ediabasd && zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all) 2>&1 | tee "$RUNNER_TEMP/ediabasd.log"
-              dev/check-skips.sh ediabasd macos < "$RUNNER_TEMP/ediabasd.log"
+              scripts/check-skips.sh ediabasd macos < "$RUNNER_TEMP/ediabasd.log"
               (cd ediabasd && zig build -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all && test -x zig-out/bin/ediabasd)
           - name: Reference
             key: engine
-            # The .NET reference engine (engine/): what the Zig engine's golden files come from.
+            # The .NET reference engine (reference/engine/): what the Zig engine's golden files come from.
             run: |
-              dotnet test engine/Core.Tests 2>&1 | tee "$RUNNER_TEMP/core.log"
-              dev/check-skips.sh core macos < "$RUNNER_TEMP/core.log"
-              dotnet test engine/EdiabasLib.Native.Tests 2>&1 | tee "$RUNNER_TEMP/native.log"
-              dev/check-skips.sh native macos < "$RUNNER_TEMP/native.log"
-              dotnet test engine/ediabasd-net.Tests 2>&1 | tee "$RUNNER_TEMP/ediabasd-net.log"
-              dev/check-skips.sh ediabasd-net macos < "$RUNNER_TEMP/ediabasd-net.log"
+              dotnet test reference/engine/Core.Tests 2>&1 | tee "$RUNNER_TEMP/core.log"
+              scripts/check-skips.sh core macos < "$RUNNER_TEMP/core.log"
+              dotnet test reference/engine/EdiabasLib.Native.Tests 2>&1 | tee "$RUNNER_TEMP/native.log"
+              scripts/check-skips.sh native macos < "$RUNNER_TEMP/native.log"
+              dotnet test reference/engine/ediabasd-net.Tests 2>&1 | tee "$RUNNER_TEMP/ediabasd-net.log"
+              scripts/check-skips.sh ediabasd-net macos < "$RUNNER_TEMP/ediabasd-net.log"
           - name: Parity harness
             key: parity
             # Then the golden rewrite check: the five writers write every golden file again, and
-            # dev/check-golden-rewrite.sh holds every file under dev/golden and policy to the
+            # scripts/check-golden-rewrite.sh holds every file under policy/cases/golden and policy to the
             # commit: a .gz by its unpacked text (another machine's zlib packs the same text into
             # other bytes), every other file byte for byte, and no new file. health-folders.json
             # and mac-latch.json are written by hand.
             run: |
-              dotnet test dev/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
-              dev/check-skips.sh coverage macos < "$RUNNER_TEMP/coverage.log"
-              dotnet test dev/census.Tests 2>&1 | tee "$RUNNER_TEMP/census.log"
-              dev/check-skips.sh census macos < "$RUNNER_TEMP/census.log"
-              BIMMER_WRITE_FIXTURES=1 dotnet test dev/coverage.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test dev/census.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test engine/EdiabasLib.Native.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test engine/Core.Tests
-              BIMMER_WRITE_FIXTURES=1 dotnet test engine/ediabasd-net.Tests
-              git status --short --untracked-files=all -- dev/golden policy
-              dev/check-golden-rewrite.sh
+              dotnet test reference/harness/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
+              scripts/check-skips.sh coverage macos < "$RUNNER_TEMP/coverage.log"
+              dotnet test reference/harness/census.Tests 2>&1 | tee "$RUNNER_TEMP/census.log"
+              scripts/check-skips.sh census macos < "$RUNNER_TEMP/census.log"
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/harness/coverage.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/harness/census.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/EdiabasLib.Native.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/Core.Tests
+              BIMMER_WRITE_FIXTURES=1 dotnet test reference/engine/ediabasd-net.Tests
+              git status --short --untracked-files=all -- policy/cases/golden policy
+              scripts/check-golden-rewrite.sh
           - name: obd-ble helper
             key: obd-ble
             # The OBD reader's Bluetooth LE helper (obd-ble/), macOS only: builds with the
@@ -188,19 +188,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'engine/Directory.Build.props', '!third_party/**') }}
+          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'reference/engine/Directory.Build.props', '!third_party/**') }}
       - name: Test
         run: |
           set -euo pipefail
           ${{ matrix.run }}
 
   watch:
-    # The watch side, which stays in this repo outside the release: bimmer-vm-watch (vm-watch/),
-    # the agent in the VM it talks to (vm-agent/), the agent's installer (vm-setup/) and its
-    # deploy server (dev/serve.py). It builds no engine and runs nothing of policy/, engine/ or
-    # mac-mcp/; it does read mac-mcp/src/config.ts, as text: dev/test_serve.py compares that file's
-    # key lists with serve.py's copy of them. The agent tests need a case-insensitive file system, as in the VM and on a
-    # Mac, so they run here rather than on Linux.
+    # The watch side (watch/), which stays in this repo outside the release: bimmer-vm-watch
+    # (watch/server/), the agent in the VM it talks to (watch/agent/), the agent's installer
+    # (watch/vm-scripts/) and its deploy server (watch/deploy/serve.py). It builds no engine and
+    # runs nothing of policy/, reference/engine/ or server/; it does read server/src/config.ts, as text:
+    # watch/deploy/test_serve.py compares that file's key lists with serve.py's copy of them. The
+    # agent tests need a case-insensitive file system, as in the VM and on a Mac, so they run here
+    # rather than on Linux.
     name: VM watch
     runs-on: macos-latest
     timeout-minutes: 20
@@ -210,57 +211,57 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: vm-watch/package-lock.json
+          cache-dependency-path: watch/server/package-lock.json
       - run: npm ci
-        working-directory: vm-watch
+        working-directory: watch/server
       - name: Watch server (typecheck, tests)
         run: |
           set -euo pipefail
-          npm --prefix vm-watch run typecheck
-          npm --prefix vm-watch test 2>&1 | tee "$RUNNER_TEMP/vm-watch.log"
-          dev/check-skips.sh vm-watch macos < "$RUNNER_TEMP/vm-watch.log"
+          npm --prefix watch/server run typecheck
+          npm --prefix watch/server test 2>&1 | tee "$RUNNER_TEMP/vm-watch.log"
+          scripts/check-skips.sh vm-watch macos < "$RUNNER_TEMP/vm-watch.log"
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
       - uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-watch-${{ hashFiles('vm-agent/**/*.csproj', 'vm-agent/Directory.Build.props') }}
+          key: nuget-${{ runner.os }}-watch-${{ hashFiles('watch/agent/**/*.csproj', 'watch/agent/Directory.Build.props') }}
       - name: Agent tests
         run: |
           set -euo pipefail
-          dotnet test vm-agent/EdiabasAgent.Tests 2>&1 | tee "$RUNNER_TEMP/agent.log"
-          dev/check-skips.sh agent macos < "$RUNNER_TEMP/agent.log"
+          dotnet test watch/agent/EdiabasAgent.Tests 2>&1 | tee "$RUNNER_TEMP/agent.log"
+          scripts/check-skips.sh agent macos < "$RUNNER_TEMP/agent.log"
       - name: Agent build (win-x86, into the git-ignored release/)
-        run: vm-agent/build.sh --allow-dirty
+        run: watch/agent/build.sh --allow-dirty
       - name: Deploy server
         run: |
           set -euo pipefail
-          python3 -m unittest dev/test_serve.py 2>&1 | tee "$RUNNER_TEMP/serve.log"
-          dev/check-skips.sh serve macos < "$RUNNER_TEMP/serve.log"
+          python3 -m unittest watch/deploy/test_serve.py 2>&1 | tee "$RUNNER_TEMP/serve.log"
+          scripts/check-skips.sh serve macos < "$RUNNER_TEMP/serve.log"
       # PowerShell 7 parses the scripts; they run in Windows PowerShell 5.1 in the VM, so this
       # catches syntax errors, not every 5.1 difference.
-      - name: The vm-setup scripts parse
+      - name: The watch/vm-scripts scripts parse
         run: |
           set -euo pipefail
-          for ps1 in vm-setup/discover.ps1 vm-setup/install.ps1 vm-setup/update.ps1 vm-setup/uninstall.ps1; do
+          for ps1 in watch/vm-scripts/discover.ps1 watch/vm-scripts/install.ps1 watch/vm-scripts/update.ps1 watch/vm-scripts/uninstall.ps1; do
             EB_PS1="$ps1" pwsh -NoProfile -NonInteractive -Command '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $env:EB_PS1).Path, [ref]$null, [ref]$errs); if ($errs) { $errs | ForEach-Object { Write-Host ($env:EB_PS1 + ": " + $_.Extent.StartLineNumber + ": " + $_.Message) }; exit 1 }'
           done
 
   release:
     # A build with nothing but the source archive, and the release's tarball made from it, by the
-    # same scripts .github/workflows/release.yml runs on a tag. dev/make-source-archive.sh writes
+    # same scripts .github/workflows/release.yml runs on a tag. scripts/make-source-archive.sh writes
     # `git archive` of the commit (no submodule: the ediabasd tests that read upstream's test SGBDs
-    # skip, as -Drequire_test_ecu is not set) and checks what it holds; dev/make-tarball.sh unpacks
+    # skip, as -Drequire_test_ecu is not set) and checks what it holds; scripts/make-tarball.sh unpacks
     # it with no .NET (a dotnet stub first on PATH fails any call) and no owner file, builds the
     # engines in ReleaseSafe (each install runs its tests first, their skipped counts held to the
     # kline-archive and ediabasd-archive pins: the Zig test steps run again on every build, a warm
     # cache included, so the summary always has its count), the MCP server and the skill files,
-    # stages them with the archive's dev/stage-install.sh, packs the tarball, holds its listing to
+    # stages them with the archive's scripts/stage-install.sh, packs the tarball, holds its listing to
     # what a release must not hold, unpacks it elsewhere and checks that tree: every path of the
     # layout, the engine's `health` as ediabasd-zig, and the MCP server started through a relative
-    # link (dev/check-staged-server.mjs). The archive and the skill files each get a .sha256 that is
-    # checked (dev/write-sha256sums.sh --each, --check-each); SHA256SUMS lists the tarball only, which
+    # link (scripts/check-staged-server.mjs). The archive and the skill files each get a .sha256 that is
+    # checked (scripts/write-sha256sums.sh --each, --check-each); SHA256SUMS lists the tarball only, which
     # also gets its own checked .sha256. The two Linux legs are the x86_64 and the aarch64
     # (ubuntu-24.04-arm) tarballs a tag releases, built here on every change so that a tag is not
     # the first run on either runner. The macOS tarball is not released: the Homebrew formula
@@ -284,11 +285,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: mac-mcp/package-lock.json
+          cache-dependency-path: server/package-lock.json
       # As .github/workflows/release.yml gets it: from ziglang.org, its SHA-256 checked against
-      # dev/zig-pin.json before it is unpacked.
-      - name: Zig, pinned (dev/zig-pin.json), its SHA-256 checked
-        run: dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      # scripts/zig-pin.json before it is unpacked.
+      - name: Zig, pinned (scripts/zig-pin.json), its SHA-256 checked
+        run: scripts/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       # The runners have .NET installed, in folders (/usr/bin on Linux) that hold the rest of the
       # system too, so it is shadowed, not removed: a dotnet first on PATH that says it was called
       # and fails, for the steps after it. (The health check runs ediabasd with a bare
@@ -311,13 +312,13 @@ jobs:
       # The same script lines as release.yml's jobs: the source archive and the skill files, each
       # with its .sha256, checked as the linux job checks its download.
       - name: The source archive
-        run: dev/make-source-archive.sh --out "$RUNNER_TEMP/dist"
+        run: scripts/make-source-archive.sh --out "$RUNNER_TEMP/dist"
       - name: The skill files
-        run: dev/make-skill-files.sh --out "$RUNNER_TEMP/dist"
+        run: scripts/make-skill-files.sh --out "$RUNNER_TEMP/dist"
       - name: A .sha256 beside each
-        run: dev/write-sha256sums.sh --each "$RUNNER_TEMP/dist"
+        run: scripts/write-sha256sums.sh --each "$RUNNER_TEMP/dist"
       - name: Each checked against its .sha256
-        run: dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/dist"
+        run: scripts/write-sha256sums.sh --check-each "$RUNNER_TEMP/dist"
       - name: The tarball from the archive, with no .NET, unpacked elsewhere and checked
         env:
           DOTNET_ROOT: ""
@@ -327,18 +328,18 @@ jobs:
             echo "dotnet is $(command -v dotnet), not the stub $NO_DOTNET" >&2
             exit 1
           fi
-          dev/make-tarball.sh --source "$RUNNER_TEMP/dist/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" --out "$RUNNER_TEMP/tarball"
+          scripts/make-tarball.sh --source "$RUNNER_TEMP/dist/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" --out "$RUNNER_TEMP/tarball"
       - name: SHA256SUMS of the tarball
-        run: dev/write-sha256sums.sh "$RUNNER_TEMP/tarball"
+        run: scripts/write-sha256sums.sh "$RUNNER_TEMP/tarball"
       - name: A .sha256 beside the tarball, checked
         run: |
           set -euo pipefail
-          dev/write-sha256sums.sh --each "$RUNNER_TEMP/tarball"
-          dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/tarball"
+          scripts/write-sha256sums.sh --each "$RUNNER_TEMP/tarball"
+          scripts/write-sha256sums.sh --check-each "$RUNNER_TEMP/tarball"
 
   formula:
     # Formula/bimmer-bridge.rb, built from source as `brew install` builds it, from this commit's
-    # source archive: dev/formula-for-archive.mjs writes a copy whose url is that archive (file://)
+    # source archive: scripts/formula-for-archive.mjs writes a copy whose url is that archive (file://)
     # and whose sha256 is its SHA-256, into a scratch tap (the formula on main names a release
     # asset, which a change cannot have yet). The install runs the Zig suites first, with the
     # formula's own Zig 0.16.0, in Homebrew's build environment and sandbox, with no submodule and
@@ -357,13 +358,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: The source archive
-        run: dev/make-source-archive.sh --out "$RUNNER_TEMP/dist"
+        run: scripts/make-source-archive.sh --out "$RUNNER_TEMP/dist"
       - name: A copy of the formula that installs that archive, in a scratch tap
         run: |
           set -euo pipefail
           brew tap-new --no-git bimmer-bridge-ci/local
           tap="$(brew --repository bimmer-bridge-ci/local)"
-          node dev/formula-for-archive.mjs Formula/bimmer-bridge.rb \
+          node scripts/formula-for-archive.mjs Formula/bimmer-bridge.rb \
             "$RUNNER_TEMP/dist/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" "$tap/Formula/bimmer-bridge.rb"
       - name: brew install --build-from-source
         run: brew install --build-from-source --verbose bimmer-bridge-ci/local/bimmer-bridge
@@ -374,8 +375,8 @@ jobs:
           set -euo pipefail
           brew info bimmer-bridge-ci/local/bimmer-bridge
           keg="$(brew --cellar bimmer-bridge-ci/local/bimmer-bridge)/$(tr -d '[:space:]' < VERSION)"
-          dev/stage-install.sh --check-only "$keg"
-          node dev/check-staged-server.mjs "$keg"
+          scripts/stage-install.sh --check-only "$keg"
+          node scripts/check-staged-server.mjs "$keg"
           opt="$(brew --prefix)/opt/bimmer-bridge"
           test -x "$opt/bin/bimmer-bridge-mcp"
           test -x "$opt/bin/ediabasd"

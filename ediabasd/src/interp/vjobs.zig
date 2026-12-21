@@ -92,7 +92,7 @@ pub fn run(arena: Allocator, which: usize, program: *const container.Program, ar
 
 /// How `_JOBCOMMENTS` finds its job's block. `exact`: upstream's (jobComments). `ignore_case`:
 /// the .NET service's, which rekeys the descriptions case-insensitively before every underscore
-/// job (engine/EdiabasLib.Native/JobDescriptions.cs IgnoreCase; plan 5 preflight P5-F16).
+/// job (reference/engine/EdiabasLib.Native/JobDescriptions.cs IgnoreCase; plan 5 preflight P5-F16).
 pub const CommentsLookup = enum { exact, ignore_case };
 
 /// `run`, with `_JOBCOMMENTS`' block found as `lookup` says.

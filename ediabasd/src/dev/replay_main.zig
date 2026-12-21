@@ -1,5 +1,5 @@
 //! ediabasd-replay: the Zig engine's command line (src/cli.zig) on a recording in place of the
-//! cable, for golden files and engine comparisons, as dev/ediabasd-replay is the .NET engine's.
+//! cable, for golden files and engine comparisons, as reference/harness/ediabasd-replay is the .NET engine's.
 //! Never installed by `zig build`'s default step; `zig build replay` installs
 //! zig-out/dev/ediabasd-replay once every test passes.
 //!
@@ -67,7 +67,7 @@ const dev_build_needles = [_][]const u8{
     "recording" ++ ".load",
 };
 
-/// dev/golden/job-cases.json, whose fixtures (the SGBDs `zig build fixtures` writes, and the
+/// policy/cases/golden/job-cases.json, whose fixtures (the SGBDs `zig build fixtures` writes, and the
 /// recordings its cases give) these tests run on.
 const job_cases = @embedFile("job_cases");
 
@@ -283,8 +283,8 @@ test "ediabasd-replay: a config without replay is a config error" {
 }
 
 test "ediabasd-replay health: engine ediabasd-zig, cable.state replay, port the source, no holders" {
-    // And what the tools on main read from it (dev/car-compare.ts --rehearsal, dev/mcp-call.ts,
-    // mac-mcp/src/format.ts, which keys its warning on cable.state): latch null when nothing
+    // And what the tools on main read from it (tools/car-compare.ts --rehearsal, tools/mcp-call.ts,
+    // server/src/format.ts, which keys its warning on cable.state): latch null when nothing
     // was refused, and gate.matches true when the telegram rule loaded.
     const r = try Rig.init();
     defer r.deinit();

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The reference's half of EdiabasAgent.Core: the EDIABAS service, the job policy, the
+       description screen and the telegram rule, which reference/engine/ediabasd-net builds its host on.
+       Platform-neutral: no Windows APIs, no ASP.NET. The VM watch agent has its own library of
+       the same name (the half it uses); nothing references both. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>EdiabasAgent.Core</RootNamespace>
+    <AssemblyName>EdiabasAgent.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The job policy is linked, never copied: policy/policy.json is the single source for
+         the engines and the Mac server. -->
+    <EmbeddedResource Include="..\..\..\policy\policy.json" Link="policy.json" LogicalName="EdiabasAgent.Core.policy.json" />
+    <!-- The telegram rule (docs/api.md "Telegram rule"), linked the same way: policy/telegrams.json
+         is shared with the frame gate under gate/ and the native engine. -->
+    <EmbeddedResource Include="..\..\..\policy\telegrams.json" Link="telegrams.json" LogicalName="EdiabasAgent.Core.telegrams.json" />
+  </ItemGroup>
+
+</Project>

@@ -14,7 +14,7 @@ class BimmerBridge < Formula
 
   # Zig 0.16.0 itself, not Homebrew's zig, which moves on: a newer Zig must not silently build a
   # different engine. URLs and SHA-256 values from https://ziglang.org/download/index.json, the
-  # same as dev/zig-pin.json's (dev/test/packaging.test.ts holds them equal).
+  # same as scripts/zig-pin.json's (tools/test/packaging.test.ts holds them equal).
   on_macos do
     on_arm do
       resource "zig" do
@@ -55,7 +55,7 @@ class BimmerBridge < Formula
     # Each install runs its tests first and installs nothing if one fails. The archive has no
     # submodule, so the tests that read upstream's test SGBDs skip (no -Drequire_test_ecu). On
     # macOS one more kline test skips here: Homebrew's build sandbox refuses the chmod on a pty
-    # that "checking the state does not open the device" needs (dev/skips.json, "conditional").
+    # that "checking the state does not open the device" needs (scripts/skips.json, "conditional").
     cd("kline") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     cd("ediabasd") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     # The OBD reader's Bluetooth LE helper (CoreBluetooth), with the system's swiftc: macOS only,
@@ -63,9 +63,14 @@ class BimmerBridge < Formula
     # PATH; only the server in front of the helper is the gate). On Linux there is no helper.
     # Skipped when the archive has no build script: until a release is cut, url names an archive
     # from before the helper. A newer archive without it still fails loudly, because
-    # dev/stage-install.sh requires the built helper on macOS.
+    # scripts/stage-install.sh requires the built helper on macOS.
     system "obd-ble/build.sh" if OS.mac? && File.exist?("obd-ble/build.sh")
-    cd "mac-mcp" do
+    # The MCP server is in server/ and the stage script in scripts/. Release v0.16.0's archive, which
+    # url names, has the old layout: mac-mcp/ and dev/stage-install.sh. The old names go once url
+    # names a release with the new layout.
+    server_dir = File.directory?("server") ? "server" : "mac-mcp"
+    stage_script = File.exist?("scripts/stage-install.sh") ? "scripts/stage-install.sh" : "dev/stage-install.sh"
+    cd server_dir do
       # No package's install script runs: the one package that has one is fsevents, a dev package
       # that ships its binary.
       system "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--cache=#{HOMEBREW_CACHE}/npm_cache"
@@ -77,7 +82,7 @@ class BimmerBridge < Formula
     # packages from its own copy of node_modules (npm prune --omit=dev there), not from the
     # buildpath's, so no separate prune step is needed here. --node: Claude starts the launcher with
     # a PATH that usually lacks Homebrew's bin/, so it runs this node by its path.
-    system "bash", "dev/stage-install.sh", "--prefix", prefix, "--absolute",
+    system "bash", stage_script, "--prefix", prefix, "--absolute",
            "--node", Formula["node"].opt_bin/"node"
   end
 

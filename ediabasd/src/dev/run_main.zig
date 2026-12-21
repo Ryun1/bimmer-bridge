@@ -7,7 +7,7 @@
 //!     ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture|replay]
 //!                         [--trace DIR]
 //!                                                  the interpreter held to a steps file
-//!                                                  (dev/golden/trace-*.txt.gz), step by step;
+//!                                                  (policy/cases/golden/trace-*.txt.gz), step by step;
 //!                                                  with --jobs, the engine runs the job list
 //!     ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture|replay]
 //!                      [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR]
@@ -59,13 +59,13 @@ const usage_text =
     \\  "<file name>: <reason>", never into FILE). Lines are sorted by the file name as on disk, by byte.
     \\  FILE must not be inside DIR (real paths, links resolved, without ASCII case; exit 2): it is
     \\  written whole beside its real path, then renamed over it (a link is replaced at its target).
-    \\follow: runs the jobs of a steps file (dev/coverage/TraceSteps.cs, as dev/golden/trace-offline.txt.gz)
+    \\follow: runs the jobs of a steps file (reference/harness/coverage/TraceSteps.cs, as policy/cases/golden/trace-offline.txt.gz)
     \\  on the Zig interpreter over the SGBDs of --ecu DIR (its EcuPath, and the folder fopen reads),
     \\  every trace line held to the file's with the folder as <ECU>, and fix_files' FILE_OUTSIDE to
     \\  what this engine does (decision C, README D22). Prints a line per run ("NAME: N steps", or
     \\  "NAME: the trace ends inside a job, after N steps"), then the totals; at a mismatch, both
     \\  lines, and exit 1.
-    \\  --jobs FILE: the job list the steps file was traced from (dev/coverage/*.json). The engine
+    \\  --jobs FILE: the job list the steps file was traced from (reference/harness/coverage/*.json). The engine
     \\  runs each run's jobs from it, with its config and results requests, and decides itself
     \\  which jobs run (INITIALISIERUNG, ENDE, IDENTIFIKATION, the virtual jobs); the file's job
     \\  and end lines are compared too, and their counts printed before the totals. Without it,
@@ -73,12 +73,12 @@ const usage_text =
     \\  --interface: the interface each run gets, fresh, as the trace's (default offline); replay is the
     \\  live interface (the one the cable will have) over an empty recording, as the .NET traces were made.
     \\  --trace DIR: each run's lines as the Zig engine wrote them, to DIR/<run>.trc, for
-    \\  `node dev/trace-diff.ts` against the .NET engine's (dev/coverage run --trace). DIR, and each
+    \\  `node tools/trace-diff.ts` against the .NET engine's (reference/harness/coverage run --trace). DIR, and each
     \\  trace file, must be outside --ecu DIR (real paths, links resolved, without ASCII case): exit 2
     \\  for DIR, before it is made; exit 1 for a trace file (a link in DIR into the Ecu folder).
-    \\run: runs a job list (default dev/coverage/jobs.json) on the Zig engine over the SGBDs of --ecu DIR
+    \\run: runs a job list (default reference/harness/coverage/jobs.json) on the Zig engine over the SGBDs of --ecu DIR
     \\  (default upstream's test folder, where only its five test SGBDs may be named), a fresh engine
-    \\  per run, and writes one JSON line per job to FILE, byte for byte as `dev/coverage run` writes
+    \\  per run, and writes one JSON line per job to FILE, byte for byte as `reference/harness/coverage run` writes
     \\  the .NET engine's (compare them with `coverage compare A B --exact`). FILE is created, or
     \\  truncated when it exists; one that is a folder is an error, and so is --out, --calls or a run's
     \\  trace file naming the same file (exit 2). The run's config is set as given, but a run whose
@@ -126,7 +126,7 @@ const usage_text =
     \\  the failure could be written, stderr says FILE is INCOMPLETE and how many rows it holds.
     \\gate-screen: for each SGBD of --ecu DIR, every job the policy allows by name that takes no argument
     \\  (and each --with-args SGBD:JOB) runs on the live interface over an empty recording, a fresh engine
-    \\  per probe, and FILE gets one JSON line per probe, byte for byte as dev/gate-screen's --rows writes
+    \\  per probe, and FILE gets one JSON line per probe, byte for byte as reference/harness/gate-screen's --rows writes
     \\  the .NET engine's: {"policyVersion":N}, then {"sgbd","job","outcome","frame","service","refusal",
     \\  "error"} sorted by SGBD then job (by byte). outcome is refused, let_through or nothing_sent: what
     \\  libkline's frame gate did with the first telegram the job handed the cable. A group (or an SGBD
@@ -394,7 +394,7 @@ fn reason(e: anyerror, diag: *const listing.Diagnostic) []const u8 {
     return if (e == error.NotSgbd) diag.message else @errorName(e);
 }
 
-/// SgbdFiles.Find (dev/census/ConceptCensus.cs): the regular files at DIR's top level whose
+/// SgbdFiles.Find (reference/harness/census/ConceptCensus.cs): the regular files at DIR's top level whose
 /// extension is .prg or .grp in any case (Path.GetExtension, from the last dot).
 fn isSgbdName(name: []const u8) bool {
     const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return false;
@@ -704,7 +704,7 @@ const TraceFiles = struct {
 
 const testing = std.testing;
 
-/// Upstream's five test SGBDs, the files dev/golden/bestdis-listings.json holds.
+/// Upstream's five test SGBDs, the files policy/cases/golden/bestdis-listings.json holds.
 const upstream_five = [_][]const u8{ "base1.prg", "base2.prg", "cmd_ident.grp", "cmd_test1.prg", "cmd_test2.prg" };
 
 const Cli = struct {
@@ -849,7 +849,7 @@ test "ediabasd-run listing-hashes refuses an --out inside the folder it reads" {
     try testing.expectError(error.FileNotFound, c.tmp.dir.access(testing.io, "ecu/hashes.txt", .{}));
 }
 
-/// Corpus a's steps file (dev/golden/trace-offline.txt.gz), by its absolute path.
+/// Corpus a's steps file (policy/cases/golden/trace-offline.txt.gz), by its absolute path.
 const offline_gz: []const u8 = @import("cli_options").trace_offline_gz;
 
 /// `text` as a gzip file, for a steps file a test alters.
@@ -883,7 +883,7 @@ test "ediabasd-run follow on corpus a's steps and upstream's folder: a line per 
 }
 
 test "ediabasd-run follow on every committed golden trace, with its job list, interface and folder: exit 0, each pin" {
-    // What dev/README.md's recipes run. With --jobs the engine decides which jobs run
+    // What tools/README.md's recipes run. With --jobs the engine decides which jobs run
     // (followJobs), and the job and end lines it wrote are counted: corpus a's 424 job lines
     // are the plan's (128 init, 176 own, 119 exit, 1 ident); its 423 end lines are one fewer,
     // results11's last job (the trace closes inside it). The fixtures' folder is `zig build fixtures`' output
@@ -1123,7 +1123,7 @@ test "ediabasd-run run, corpus a on offline: 217 records, each the same as cover
     defer c.deinit();
     const a = c.arena.allocator();
     const o = @import("cli_options");
-    // The defaults: dev/coverage/jobs.json on upstream's test folder.
+    // The defaults: reference/harness/coverage/jobs.json on upstream's test folder.
     const r = try c.run(&.{ "run", "--out", "a.jsonl", "--interface", "offline" });
     try testing.expectEqualStrings("ediabasd-run: 217 jobs in 125 runs written to a.jsonl\n", r.stderr);
     try testing.expectEqualStrings("", r.stdout);
@@ -1427,7 +1427,7 @@ fn notAFileRow(a: Allocator, name: []const u8) ![]const u8 {
 }
 
 test "init-census on upstream's folder writes the rows census concepts --rows writes" {
-    // dev/golden/init-rows.jsonl, written by dev/census.Tests (ConceptCensusTests'
+    // policy/cases/golden/init-rows.jsonl, written by reference/harness/census.Tests (ConceptCensusTests'
     // Rows_of_upstreams_folder_have_a_line_per_prg_with_sets) from upstream's five test SGBDs,
     // copied: the folder holds BMW-derived SGBDs beside them, which no golden file may hold.
     const c = try Cli.init();
@@ -1585,7 +1585,7 @@ test "init-census: a file that is not an SGBD is a row with status error, and th
 test "init-census: names that differ only by case each have a row, status error: the engine refuses both (README D16)" {
     // Only a case-sensitive folder (Linux) holds both names; a Mac's default volume cannot.
     // EdiabasLib on Linux opens the lower-cased name when it exists (D16), so the .NET rows
-    // differ there: dev/golden/README.md says so.
+    // differ there: policy/cases/golden/README.md says so.
     const c = try Cli.init();
     defer c.deinit();
     const a = c.arena.allocator();
@@ -1811,7 +1811,7 @@ test "ediabasd-run run, corpus a on an empty replay: 217 records, each the same 
     defer c.deinit();
     const a = c.arena.allocator();
     const o = @import("cli_options");
-    // The defaults: dev/coverage/jobs.json on upstream's test folder; no recording named, so
+    // The defaults: reference/harness/coverage/jobs.json on upstream's test folder; no recording named, so
     // every run replays an empty one (and no warning: the empty replay is not named).
     const r = try c.run(&.{ "run", "--out", "a.jsonl", "--interface", "replay" });
     try testing.expectEqualStrings("ediabasd-run: 217 jobs in 125 runs written to a.jsonl\n", r.stderr);

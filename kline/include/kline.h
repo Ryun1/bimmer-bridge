@@ -119,7 +119,7 @@ typedef struct {
     uint32_t concept;      /* the declared concept; valid when has_concept != 0 */
     int      has_concept;
     char     what[8];      /* "send", "concept", "break" or "line", NUL-terminated */
-    char     reason[24];   /* the rule's reason, as in policy/telegram-cases.json, or "line_settings"
+    char     reason[24];   /* the rule's reason, as in policy/cases/telegram-cases.json, or "line_settings"
                               (a line the concept does not use, or a send with no line set for it) */
     size_t   frame_len;    /* the refused frame's whole length; 0 for concept, break and line */
     uint8_t  frame[64];    /* its first min(frame_len, 64) bytes */

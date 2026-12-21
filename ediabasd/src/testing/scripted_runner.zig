@@ -1,8 +1,8 @@
 //! A scripted engine for the job service's tests: a `runner.Runner` and a `job_screen.Source`
-//! that answer a dev/golden/service-cases.json case's `given.script`, on a `clock.Fixed`.
+//! that answer a policy/cases/golden/service-cases.json case's `given.script`, on a `clock.Fixed`.
 //!
-//! It answers what engine/Core.Tests/ServiceCasesTests.cs builds its FakeEdiabasApi
-//! from (`Script`, `Run`), as dev/golden/README.md states the rules:
+//! It answers what reference/engine/Core.Tests/ServiceCasesTests.cs builds its FakeEdiabasApi
+//! from (`Script`, `Run`), as policy/cases/golden/README.md states the rules:
 //!
 //! - `ECU JOB`: a job the file holds. `busyMs` is how long it is busy on the clock (null: until
 //!   it is broken off; absent: 0), `stopsAfterBreakMs` how long after the break it stops (null:
@@ -51,7 +51,7 @@ const shaping = @import("../service/shaping.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
-/// A script that is not as dev/golden/README.md says, or that asks what this runner cannot
+/// A script that is not as policy/cases/golden/README.md says, or that asks what this runner cannot
 /// answer (time on an argument read).
 pub const Error = error{ OutOfMemory, BadScript };
 

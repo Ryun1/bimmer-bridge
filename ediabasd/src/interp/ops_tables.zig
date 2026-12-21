@@ -697,7 +697,7 @@ test "tabsetex: a cancel inside the file's lookup or read is handed on as Cancel
 test "tabsetex: two files whose names differ only by letter case close the table file, then SYS-0002" {
     // Ops:2618, as above, for a file found but ambiguous (D16). A Mac's default volume and
     // Windows cannot hold both names, so this skips there, as main's case tests do; Linux runs it
-    // (dev/linux-suite.sh fails on a skip).
+    // (scripts/linux-suite.sh fails on a skip).
     const io = testing.io;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

@@ -1,0 +1,6 @@
+{
+  "name": "bimmer-bridge-tools",
+  "private": true,
+  "description": "Desk tools (comparisons, traces, telegrams, MCP calls on a replay build). No dependencies: run with Node 24+ (type stripping); tests run from server/ with `npm run test:tools`.",
+  "type": "module"
+}

@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Brings this Mac's bridge up to date in one step. In this order:
+#   1. pull (unless --no-pull);
+#   2. the native engine: kline/, then ediabasd/, each `zig build -Doptimize=ReleaseSafe`, which runs
+#      its tests first and installs nothing if one fails (skipped with --no-engine, which rebuilds
+#      only the Mac server beside the engine built before); then pins the ediabasd it built in
+#      engine-pin.json at the repo root (git-ignored: its real path, SHA-256 and commit), which the
+#      Mac server checks before each engine start; then, on macOS only, the OBD reader's Bluetooth
+#      LE helper: obd-ble/test.sh builds obd-ble/out/obd-ble and checks it, never its Bluetooth
+#      checks (needs swiftc, from the Xcode Command Line Tools);
+#   3. the Mac server: install, typecheck, test, build server/dist (skipped with --engine-only);
+#   4. prints the version the engine's `health` reports beside the Mac server's (server/package.json).
+# The Mac server is built last on purpose: a failed engine build stops the script before it, so a
+# new Mac server never runs beside an old engine; the old server stays in place.
+# Usage: scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]
+# Never edits any config; it prints how Claude Desktop runs the bridge from this checkout, and that a
+# staged install (docs/install.md: skills/install.sh --no-link, then scripts/stage-install.sh) registers
+# its launcher instead. When the checkout still holds the old mac-mcp/ folder, it says so at the end
+# and deletes nothing.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+zig_wanted="0.16.0"
+
+usage() {
+  echo "usage: scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]" >&2
+  exit 2
+}
+
+pull=1
+engine=1
+server=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-pull) pull=0 ;;
+    --no-engine) engine=0 ;;
+    --engine-only) server=0 ;;
+    *) usage ;;
+  esac
+done
+if [ "$engine" = 0 ] && [ "$server" = 0 ]; then usage; fi
+
+if [ "$pull" = 1 ]; then
+  if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
+    echo "Refusing to pull: the working tree has uncommitted changes. Commit or stash them, or run with --no-pull." >&2
+    exit 1
+  fi
+  git -C "$repo" pull --ff-only
+fi
+
+if [ "$engine" = 1 ]; then
+  if ! command -v zig >/dev/null 2>&1; then
+    echo "update-mac.sh: zig not found. The engine needs Zig $zig_wanted exactly on PATH (https://ziglang.org/download/ keeps it), or pass --no-engine to rebuild only the Mac server." >&2
+    exit 1
+  fi
+  zig_version="$(zig version)"
+  if [ "$zig_version" != "$zig_wanted" ]; then
+    echo "update-mac.sh: zig is $zig_version; the engine needs $zig_wanted." >&2
+    exit 1
+  fi
+  obd_ble=0
+  if [ "$(uname -s)" = Darwin ]; then
+    obd_ble=1
+    # As xcrun finds it: /usr/bin/swiftc is a shim that is there without the Command Line Tools.
+    # xcrun's own stderr follows the message: it also fails with Xcode there but its licence not
+    # accepted, and then says so.
+    if ! xcrun_err="$(xcrun --find swiftc 2>&1 >/dev/null)"; then
+      echo "update-mac.sh: swiftc not found. The OBD reader's Bluetooth helper (obd-ble/) needs it on macOS: install the Xcode Command Line Tools (xcode-select --install), or pass --no-engine to rebuild only the Mac server." >&2
+      [ -z "$xcrun_err" ] || echo "$xcrun_err" >&2
+      exit 1
+    fi
+  fi
+  (cd "$repo/kline" && zig build -Doptimize=ReleaseSafe)
+  (cd "$repo/ediabasd" && zig build -Doptimize=ReleaseSafe)
+  echo
+  echo "Built: $repo/ediabasd/zig-out/bin/ediabasd"
+
+  # The pin (docs/install.md): the Mac server starts this binary only while it hashes as written
+  # here, and refuses it when there is no pin. A failed build stopped the script above.
+  bin="$repo/ediabasd/zig-out/bin/ediabasd"
+  if [ ! -f "$bin" ]; then
+    echo "update-mac.sh: the ediabasd build left no $bin; nothing was pinned." >&2
+    exit 1
+  fi
+  real="$(cd "$(dirname "$bin")" && pwd -P)/ediabasd"
+  # shasum on macOS; sha256sum where there is no shasum (a Linux runner).
+  if command -v shasum >/dev/null 2>&1; then
+    sha="$(shasum -a 256 "$bin" | cut -d' ' -f1)"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha="$(sha256sum "$bin" | cut -d' ' -f1)"
+  else
+    echo "update-mac.sh: neither shasum nor sha256sum was found, so the engine cannot be pinned." >&2
+    exit 1
+  fi
+  if commit="$(git -C "$repo" rev-parse HEAD 2>/dev/null)"; then
+    if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then commit="$commit-dirty"; fi
+  else
+    commit=unknown
+  fi
+  json_string() {
+    local s="${1//\\/\\\\}"
+    printf '"%s"' "${s//\"/\\\"}"
+  }
+  pin="$repo/engine-pin.json"
+  tmp_pin="$pin.tmp.$$"
+  (
+    umask 077
+    printf '{\n  "version": 1,\n  "engines": [\n    { "path": %s, "sha256": %s, "commit": %s, "pinnedAt": %s }\n  ]\n}\n' \
+      "$(json_string "$real")" "$(json_string "$sha")" "$(json_string "$commit")" "$(json_string "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" > "$tmp_pin"
+  )
+  mv -f "$tmp_pin" "$pin"
+  echo "Pinned: $real (sha256 ${sha:0:12})"
+
+  # The OBD reader's Bluetooth LE helper, macOS only: test.sh builds it, then checks it with no
+  # reader present and never its Bluetooth checks, whatever the caller exported, so an update is the
+  # same with Bluetooth off. A failure stops the script here.
+  if [ "$obd_ble" = 1 ]; then
+    OBD_BLE_BT_TESTS= "$repo/obd-ble/test.sh"
+    echo "Built: $repo/obd-ble/out/obd-ble"
+  fi
+fi
+
+if [ "$server" = 1 ]; then
+  cd "$repo/server"
+  npm ci
+  npm run typecheck
+  npm test
+  npm run build
+
+  echo
+  echo "Built: $repo/server/dist/index.js"
+  echo "To run the bridge from this checkout, Claude Desktop starts \`node $repo/server/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge; docs/development.md)."
+  echo "To stage an install instead (docs/install.md), run skills/install.sh --no-link, then scripts/stage-install.sh, and register its launcher, <prefix>/bin/bimmer-bridge-mcp."
+  echo "Then quit Claude (Cmd+Q) and open it again."
+fi
+
+# The engine's own version (embedded from VERSION when it was built), from `health` on this Mac's
+# engine config (health never opens the cable), beside the Mac server's.
+engine_bin="$repo/ediabasd/zig-out/bin/ediabasd"
+server_version="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$repo/server/package.json" 2>/dev/null | head -n 1 || true)"
+if [ ! -x "$engine_bin" ]; then
+  engine_version="not built"
+elif health="$("$engine_bin" health 2>&1)"; then
+  # The top-level "version" of the JSON answer, read as JSON (stderr lines, if any, come first).
+  engine_version="$(printf '%s\n' "$health" | node -e '
+    const text = require("node:fs").readFileSync(0, "utf8");
+    try { const v = JSON.parse(text.slice(text.indexOf("{"))).version; process.stdout.write(typeof v === "string" ? v : ""); } catch {}
+  ' 2>/dev/null || true)"
+  engine_version="${engine_version:-unknown}"
+else
+  engine_version="unknown (health: $(printf '%s\n' "$health" | head -n 1))"
+fi
+echo
+echo "Versions: engine ${engine_version} (ediabasd health), Mac server ${server_version:-unknown} (server/package.json)"
+
+# A checkout from before the MCP server moved to server/ (the repo layout change) keeps a
+# git-ignored mac-mcp/ folder (its old dist/ and node_modules/), which a Claude config may still
+# start. A note only: the exit status is the run's.
+if [ -d "$repo/mac-mcp" ]; then
+  echo
+  echo "Note: the MCP server moved from mac-mcp/ to server/. The leftover folder $repo/mac-mcp (an old build, git-ignored) can be deleted."
+  echo "A Claude Desktop config (claude_desktop_config.json) or a claude mcp registration that names $repo/mac-mcp/dist/index.js must name $repo/server/dist/index.js instead."
+fi

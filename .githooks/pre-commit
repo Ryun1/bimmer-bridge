@@ -2,6 +2,19 @@
 # Runs before every commit (enable once per clone: git config core.hooksPath .githooks).
 # Skip once with git commit --no-verify.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
-dev/check-no-bmw-files.sh
-dev/check-public-tree.sh
+# core.hooksPath is shared by every worktree of a clone and usually names one checkout's .githooks,
+# so a tree on another branch could run this hook against a layout it does not have. When the
+# tree being committed has a .githooks/pre-commit of its own that is not this file, that one runs
+# instead, with the same arguments and stdin; a tree without one runs this one.
+top="$(git rev-parse --show-toplevel)"
+own="$top/.githooks/pre-commit"
+if [ -f "$own" ] && [ -x "$own" ]; then
+  self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+  other="$(cd "$(dirname "$own")" && pwd -P)/$(basename "$own")"
+  if [ "$self" != "$other" ] && ! [ "$self" -ef "$other" ]; then
+    exec "$own" "$@"
+  fi
+fi
+cd "$top"
+scripts/check-no-bmw-files.sh
+scripts/check-public-tree.sh

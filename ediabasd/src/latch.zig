@@ -1,5 +1,5 @@
 //! The refusal latch the .NET engine keeps in `<state>/latch.json`, read and written as
-//! engine/ediabasd-net/RefusalLatch.cs reads and writes it. While the file exists every job is
+//! reference/engine/ediabasd-net/RefusalLatch.cs reads and writes it. While the file exists every job is
 //! refused. A refusal reaches it as `Refusal`, a plain struct in the shape of the binding's
 //! KlineRefusal (what LatchInfo.From takes), which the link fills from a session's refusal: this
 //! file names no session type and nothing of `link/`, because the installed front reaches it
@@ -50,7 +50,7 @@ pub fn clear(io: std.Io, path: []const u8) error{Unremovable}!bool {
 // ---- writing: RefusalLatch.Set, MemoryLatch, LatchInfo.Failure -----------------------------
 
 /// What the frame gate refused, in the reference's own shape: the binding's plain KlineRefusal
-/// (engine/EdiabasLib.Native/KlineTransport.cs:12, filled at :194-200), which LatchInfo.From
+/// (reference/engine/EdiabasLib.Native/KlineTransport.cs:12, filled at :194-200), which LatchInfo.From
 /// takes. The link fills it from a session's refusal (task 9); this file names nothing of
 /// libkline's session module or of `link/`, so the installed front reaches no session type
 /// through it and the structure tests (D1 here, R-nointerp on the fast-link branch) hold.
@@ -166,7 +166,7 @@ pub const Latch = struct {
     const kept_buf_len = 4096;
     /// folderWritable's trial size: twice the 4 KiB stack buffer set renders a latch into, so
     /// more than any latch whose names fit that buffer (a real refusal's text is under 300
-    /// bytes). mac-mcp's noPersistentLatchRefusal writes the same size (LATCH_PROBE_BYTES).
+    /// bytes). The MCP server's noPersistentLatchRefusal writes the same size (LATCH_PROBE_BYTES).
     pub const probe_len = 2 * kept_buf_len;
     const probe_text: [probe_len]u8 = @splat(' ');
     const field_count = 7; // at, ecu, job, what, reason, concept, frame
@@ -517,7 +517,7 @@ const State = state_files.test_support.State;
 const Golden = state_files.test_support.Golden;
 const skipPrivileged = state_files.test_support.skipPrivileged;
 
-/// latch.json as RefusalLatch.Set writes RefusalLatchTests.Info() (dev/golden/state-files.json).
+/// latch.json as RefusalLatch.Set writes RefusalLatchTests.Info() (policy/cases/golden/state-files.json).
 fn referenceLatch(arena: Allocator) ![]const u8 {
     return (try Golden.load(arena)).latchText("RefusalLatchTests.Info()");
 }
@@ -643,7 +643,7 @@ test "clear removes a latch and says whether there was one" {
 // ---- tests: writing ------------------------------------------------------------------------
 
 /// RefusalLatchTests.Info(job).
-/// The case of dev/golden/job-cases.json named `name`.
+/// The case of policy/cases/golden/job-cases.json named `name`.
 fn jobCase(a: Allocator, name: []const u8) ?std.json.Value {
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("job_cases"), .{}) catch return null;
     for (root.object.get("cases").?.array.items) |c| {
@@ -704,7 +704,7 @@ test "set writes the file the reference writes: indented, camelCase, null ecu an
         try testing.expectEqualStrings("latch.json", try s.listing("state"));
     }
 
-    // Every case of dev/golden/state-files.json, written by RefusalLatch.Set itself: null ecu,
+    // Every case of policy/cases/golden/state-files.json, written by RefusalLatch.Set itself: null ecu,
     // job and concept, frames of 0, 64 and 65 bytes, names holding every kind of character the
     // default encoder escapes. Each is written byte for byte as the reference wrote it, and read
     // back as given. A leftover temp file of a writer that crashed is neither in the way nor read.
@@ -1082,7 +1082,7 @@ test "failure: a send libkline could not record is worded as the cable layer's, 
     try testing.expectEqualStrings("not_recorded", got.details.object.get("reason").?.string);
 }
 
-test "a latch the Mac server wrote (dev/golden/mac-latch.json) is read as given and worded as the Mac's (README D72)" {
+test "a latch the Mac server wrote (policy/cases/golden/mac-latch.json) is read as given and worded as the Mac's (README D72)" {
     const s = try State.init();
     defer s.deinit();
     const a = s.a();

@@ -1,8 +1,8 @@
-//! Follows a steps file (dev/coverage/TraceSteps.cs; dev/golden/trace-*.txt.gz): runs each job
+//! Follows a steps file (reference/harness/coverage/TraceSteps.cs; policy/cases/golden/trace-*.txt.gz): runs each job
 //! it names, in its order, on the Zig engine's JobHost (interp/host.zig), and holds every trace
 //! line the run loop writes to the file's next line, and the job's outcome to its `end` line.
 //!
-//! Each run gets what `coverage run --trace` gives the .NET engine (dev/coverage/Program.cs): a
+//! Each run gets what `coverage run --trace` gives the .NET engine (reference/harness/coverage/Program.cs): a
 //! fresh interface (offline or capture) whose names are the config's Interface and IfhVersion, a
 //! fresh set of config properties with EcuPath the Ecu folder, then TracePath, IfhTraceName
 //! `<run>.trc` and IfhTrace 3 (an SGBD that reads IfhTrace reads 3), its own user files and
@@ -176,7 +176,7 @@ pub fn withFileOutside(a: Allocator, text: []const u8) ![]const u8 {
     return std.mem.replaceOwned(u8, a, replaced, present, ">000001F5: fopen I0: $FFFF, S1: \"<ECU>/fixture.txt\"\n");
 }
 
-/// Setup.requests from a job list (dev/coverage/*.json): each run's own jobs, with the results
+/// Setup.requests from a job list (reference/harness/coverage/*.json): each run's own jobs, with the results
 /// part of their job strings ("" for none). Nothing else of the list is used here.
 pub fn requestsOf(arena: Allocator, runs: []const coverage_model.CoverageRun) ![]const RunRequests {
     const out = try arena.alloc(RunRequests, runs.len);
@@ -304,7 +304,7 @@ fn tracingChanged(arena: Allocator, p: *const interp.props.Props, run_name: []co
     return false;
 }
 
-/// One run's engine, as dev/coverage/Program.cs's RunOne builds it.
+/// One run's engine, as reference/harness/coverage/Program.cs's RunOne builds it.
 const RunEngine = struct {
     props: *interp.props.Props,
     files: *interp.files.Files,
@@ -499,10 +499,10 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
     return finishAt(arena, &f, &stops, &per_run, null);
 }
 
-/// One job string of a job list (dev/coverage's JobString.Parse: coverage_model.parseJobString)
+/// One job string of a job list (reference/harness/coverage's JobString.Parse: coverage_model.parseJobString)
 /// as Engine.call takes it: the job's own SGBD if the string names one, else the run's; binary
 /// arguments before text ones, as Program.cs sets them. The slices are `spec`'s.
-/// The engine decides which jobs run: each run of `jobs` (a job list, dev/coverage/*.json; a
+/// The engine decides which jobs run: each run of `jobs` (a job list, reference/harness/coverage/*.json; a
 /// run with "trace": false is left out, as TraceSteps.FromRuns leaves it out) is executed as
 /// `coverage run --trace` executes it (Program.cs's RunOne: a fresh engine and interface, the
 /// run's config, the tracing, then Engine.call for each job, then the engine closed as Dispose
@@ -1470,7 +1470,7 @@ test "follow: a results request no job line took, at a run's end, is an error, n
 
 test "init and exit jobs read the standard arguments the follower gives them" {
     // A job line's ARGS is what GetActiveArgBinary returns while that job runs
-    // (dev/coverage/TraceSteps.cs): the own job's arguments for an own job, the standard ones
+    // (reference/harness/coverage/TraceSteps.cs): the own job's arguments for an own job, the standard ones
     // (ArgBinaryStd, EdiabasNet.cs:2718, chosen by _jobStd, which ExecuteInitJob, ExecuteExitJob
     // and ExecuteIdentJob set, :5466 to :5593) for the others. The machine takes them as given.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1590,7 +1590,7 @@ fn expectNoMismatch(f: Followed) !void {
     }
 }
 
-/// Corpus a (dev/golden/trace-offline.txt.gz) followed on upstream's test SGBDs.
+/// Corpus a (policy/cases/golden/trace-offline.txt.gz) followed on upstream's test SGBDs.
 pub fn followCorpusA(a: Allocator) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
@@ -1603,7 +1603,7 @@ test "corpus a: 125 runs followed to their end, 58,920 steps, no mismatch" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const f = try followCorpusA(arena.allocator());
-    // Every `>` line of dev/golden/trace-offline.txt.gz, every end line held. results11's trace
+    // Every `>` line of policy/cases/golden/trace-offline.txt.gz, every end line held. results11's trace
     // ends inside TEST_CFG_FLAGS, whose cfgis "IfhTrace" closes the .NET trace (EdiabasNet.cs
     // :3705): that run is followed to the end of its trace.
     try testing.expectEqual(125, f.runs);
@@ -1630,7 +1630,7 @@ test "corpus a runs 118 opcodes under comparison" {
 }
 
 /// Corpus a followed with the engine deciding which jobs run: the job list it was traced
-/// from (dev/coverage/jobs.json) on upstream's test SGBDs.
+/// from (reference/harness/coverage/jobs.json) on upstream's test SGBDs.
 pub fn followCorpusAJobs(a: Allocator) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
@@ -1641,7 +1641,7 @@ pub fn followCorpusAJobs(a: Allocator) !Followed {
 }
 
 test "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident), 58,920 steps, every end line, no mismatch" {
-    // Each run of dev/coverage/jobs.json run by Engine.call as Program.cs runs it, every job
+    // Each run of reference/harness/coverage/jobs.json run by Engine.call as Program.cs runs it, every job
     // line the engine's jobs wrote held to the steps file's, in its order, with every step and
     // every end line: 307 `end ok` and 116 `end error`, 423 (results11's TEST_CFG_FLAGS has
     // none: its cfgis "IfhTrace" closes the .NET trace inside it, and the run's 21 jobs after it
@@ -1664,7 +1664,7 @@ test "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident)
     try f.expectOpcodes(&corpus_a_opcodes);
 }
 
-/// The tail (dev/coverage/tail-jobs.json) followed on `interface`: its steps file and its opcodes.
+/// The tail (reference/harness/coverage/tail-jobs.json) followed on `interface`: its steps file and its opcodes.
 /// On replay, each run replays an empty recording, as the .NET trace was written.
 pub fn followTail(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
@@ -1676,7 +1676,7 @@ pub fn followTail(a: Allocator, interface: Interface) !Followed {
     return f;
 }
 
-/// The tail followed with the engine deciding which jobs run (dev/coverage/tail-jobs.json).
+/// The tail followed with the engine deciding which jobs run (reference/harness/coverage/tail-jobs.json).
 pub fn followTailJobs(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
@@ -1724,9 +1724,9 @@ pub const EmptyReplay = struct {
 };
 
 test "the tail on offline and on capture: every run to its end, the steps task 1 pinned, no mismatch" {
-    // dev/golden/trace-tail-*.txt.gz: results11_tail (results11's 21 jobs after TEST_CFG_FLAGS)
+    // policy/cases/golden/trace-tail-*.txt.gz: results11_tail (results11's 21 jobs after TEST_CFG_FLAGS)
     // and group_twice, 2 runs each; 10,991 `>` lines on offline, 20,390 on capture (where
-    // TEST_IFACE_FLAGS runs on past the connect), as dev/coverage.Tests pins them.
+    // TEST_IFACE_FLAGS runs on past the connect), as reference/harness/coverage.Tests pins them.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

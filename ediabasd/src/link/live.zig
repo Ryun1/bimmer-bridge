@@ -1,5 +1,5 @@
 //! The live interface: EdInterfaceObd (EdInterfaceObd.cs, `Obd:` below; EdInterfaceBase.cs,
-//! `Base:`) as engine/EdiabasLib.Native/KlineInterface.cs binds it to libkline, behind the
+//! `Base:`) as reference/engine/EdiabasLib.Native/KlineInterface.cs binds it to libkline, behind the
 //! interpreter's interface table (interp/iface.zig). It is what an SGBD's interface opcodes reach
 //! a cable through: every member is upstream's, read member by member for this cable (no
 //! simulation, no EDIC, no Bluetooth or WiFi adapter, the binding's functions in use), and every
@@ -14,7 +14,7 @@
 //! its whole life (ruling P4-R10 c): the latch, the refusal, the first failure, the persistent
 //! send buffer, the pending addresses and the last response time are the Obd's, and live as long
 //! as the interface. The .NET engine makes one KlineInterface per request
-//! (engine/ediabasd-net/NativeEdiabasApi.cs, `Live()`: a LiveCable is made with the request's
+//! (reference/engine/ediabasd-net/NativeEdiabasApi.cs, `Live()`: a LiveCable is made with the request's
 //! live EdiabasNet and disposed with it in `DisposeLive`, after ENDE), and every job of the
 //! request runs on it; so whoever makes a `Live` makes one per request, keeps it across that
 //! request's jobs, and calls `close` at its end (ruling P4-R11 c).
@@ -74,7 +74,7 @@ pub const interface_type = "OBD";
 pub const interface_name = "STD:OBD";
 /// InterfaceVerName, Base:702: EdInterfaceObd does not override it.
 pub const interface_ver_name = "IFH-STD Version 7.6.0";
-/// InterfaceVersion, Obd:989 (XVERS in dev/golden/coverage-replay.jsonl).
+/// InterfaceVersion, Obd:989 (XVERS in policy/cases/golden/coverage-replay.jsonl).
 pub const interface_version = 209;
 
 /// RawData's one answer on this cable (Obd:2251): to F1 07, 05 03 00.
@@ -136,7 +136,7 @@ pub const Live = struct {
     }
 
     /// The first telegram handed to the binding's send since the Live was made or `clearReason`
-    /// ran (dev/gate-screen/Program.cs's Capture.FirstFrame; ruling P4-F9). Valid until then.
+    /// ran (reference/harness/gate-screen/Program.cs's Capture.FirstFrame; ruling P4-F9). Valid until then.
     pub fn firstSent(self: *const Live) ?[]const u8 {
         return self.link.firstSent();
     }
@@ -963,7 +963,7 @@ test "a cancel from the cable is error.Canceled and sets no EDIABAS error; .NET'
 }
 
 test "quirk: the 7-value KWP2000* block's state lasts into a later job, where libkline refuses its send (no line set)" {
-    // Task 7's question, from upstream and engine/ediabasd-net: between two jobs of a request
+    // Task 7's question, from upstream and reference/engine/ediabasd-net: between two jobs of a request
     // EdiabasNet calls only TransmitCancel(false) (EdiabasNet.cs:5760) and the .NET engine only
     // ClearReason (NativeEdiabasApi.cs:302); nothing sets CommParameter. The throw at Obd:795
     // left CommParameterProtected set (Obd:400) and ParTransmitFunc TransKwp2000S (Obd:790), with
@@ -1043,7 +1043,7 @@ test "an empty response is a successful transmit, and RetryComm is read from the
 }
 
 test "firstSent: the first telegram handed to the binding's send, a refused one too; clearReason forgets it" {
-    // Ruling P4-F9, for the gate screen (task 10): what dev/gate-screen/Program.cs's Capture keeps.
+    // Ruling P4-F9, for the gate screen (task 10): what reference/harness/gate-screen/Program.cs's Capture keeps.
     // The golden "refused write" through the table: the gate refuses the frame, IFH-0003.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

@@ -314,7 +314,7 @@ pub fn builderSeeds(arena: Allocator) Allocator.Error![]const Seed {
     return arena.dupe(Seed, &list);
 }
 
-/// Upstream's own test SGBDs: the five dev/golden/bestdis-listings.json holds. The folder's
+/// Upstream's own test SGBDs: the five policy/cases/golden/bestdis-listings.json holds. The folder's
 /// other files (adapter_prg.prg, d60m47a0_dcan.prg, dm338ds1_interbyte.prg) are BMW's SGBDs that
 /// upstream tests with, and no BMW file is a seed.
 pub const upstream_seeds = [_][]const u8{ "base1.prg", "base2.prg", "cmd_ident.grp", "cmd_test1.prg", "cmd_test2.prg" };

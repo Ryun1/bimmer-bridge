@@ -4,27 +4,27 @@
 # (a draft included) is never touched: the last job fails instead.
 #
 # Every job first holds the ref to the tag v + VERSION and the tag's commit to main
-# (dev/check-release-tag.sh; it needs the whole history, so every checkout has fetch-depth: 0): a
+# (scripts/check-release-tag.sh; it needs the whole history, so every checkout has fetch-depth: 0): a
 # tag on a commit main never pointed at builds nothing. It does not ask whether CI passed on it.
 #
-# Every step but the last job's draft-release step runs one script under dev/, and each script is
+# Every step but the last job's draft-release step runs one script under scripts/, and each script is
 # run by CI on every change before it is merged (ci.yml's "Release build" runs make-source-archive,
 # make-skill-files, make-tarball, fetch-zig and write-sha256sums with the same arguments, on
-# x86_64 and on aarch64 Linux) or by its tests (dev/test/packaging.test.ts: check-release-tag,
+# x86_64 and on aarch64 Linux) or by its tests (tools/test/packaging.test.ts: check-release-tag,
 # check-release-assets and every mode of write-sha256sums). What only a tag runs: those scripts'
 # calls here, the artifact upload and download between jobs, and the draft-release step (the check
-# that no release of the tag exists, then `gh release create --draft`). dev/test/packaging.test.ts
-# holds this list true: a run: that is not one dev/ script call fails it, but for that one step.
+# that no release of the tag exists, then `gh release create --draft`). tools/test/packaging.test.ts
+# holds this list true: a run: that is not one scripts/ script call fails it, but for that one step.
 #
 # Each build job writes a .sha256 beside every file it uploads; the linux job checks the source
 # archive it downloads against its .sha256, and the last job checks every download and the exact
-# set of names (dev/check-release-assets.sh) before it writes SHA256SUMS.
+# set of names (scripts/check-release-assets.sh) before it writes SHA256SUMS.
 #
 # The ubuntu-24.04-arm runner builds the aarch64 tarball, as ci.yml's "Release build (Linux
 # aarch64)" does on every change; its skipped tests are held to the same pins as x86_64 Linux
-# (dev/skips.json has one "linux" pin per suite).
-# Only first-party actions/* steps are used (dev/test/packaging.test.ts holds it): Zig comes from
-# dev/fetch-zig.sh, which checks the tarball's pinned SHA-256.
+# (scripts/skips.json has one "linux" pin per suite).
+# Only first-party actions/* steps are used (tools/test/packaging.test.ts holds it): Zig comes from
+# scripts/fetch-zig.sh, which checks the tarball's pinned SHA-256.
 name: Release
 
 on:
@@ -53,13 +53,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: The tag is v + VERSION
-        run: dev/check-release-tag.sh "$GITHUB_REF"
+        run: scripts/check-release-tag.sh "$GITHUB_REF"
       - name: Source archive (git archive of the tag, checked)
-        run: dev/make-source-archive.sh --out "$RUNNER_TEMP/assets"
+        run: scripts/make-source-archive.sh --out "$RUNNER_TEMP/assets"
       - name: Skill files, one per skill
-        run: dev/make-skill-files.sh --out "$RUNNER_TEMP/assets"
+        run: scripts/make-skill-files.sh --out "$RUNNER_TEMP/assets"
       - name: A .sha256 beside each
-        run: dev/write-sha256sums.sh --each "$RUNNER_TEMP/assets"
+        run: scripts/write-sha256sums.sh --each "$RUNNER_TEMP/assets"
       - uses: actions/upload-artifact@v4
         with:
           name: source
@@ -69,7 +69,7 @@ jobs:
   linux:
     # Built from the very archive the source job uploads: its suites run first (each install's
     # tests, skips held to the archive pins), then the tarball is packed, listed, unpacked
-    # elsewhere and checked (dev/make-tarball.sh).
+    # elsewhere and checked (scripts/make-tarball.sh).
     name: Linux tarball (${{ matrix.arch }})
     needs: source
     runs-on: ${{ matrix.runner }}
@@ -88,25 +88,25 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: The tag is v + VERSION
-        run: dev/check-release-tag.sh "$GITHUB_REF"
+        run: scripts/check-release-tag.sh "$GITHUB_REF"
       - uses: actions/setup-node@v5
         with:
           node-version: 24
       # No third-party action in this workflow: Zig comes from ziglang.org, its SHA-256 checked
-      # against dev/zig-pin.json before it is unpacked.
-      - name: Zig, pinned (dev/zig-pin.json), its SHA-256 checked
-        run: dev/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      # against scripts/zig-pin.json before it is unpacked.
+      - name: Zig, pinned (scripts/zig-pin.json), its SHA-256 checked
+        run: scripts/fetch-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
           name: source
           path: ${{ runner.temp }}/source
       - name: The download, checked against the source job's .sha256
-        run: dev/write-sha256sums.sh --check-each "$RUNNER_TEMP/source"
+        run: scripts/write-sha256sums.sh --check-each "$RUNNER_TEMP/source"
       # The tarball's name (bimmer-bridge-VERSION-linux-ARCH.tar.gz) is checked by the last job.
       - name: Build, stage, pack and check the tarball
-        run: dev/make-tarball.sh --source "$RUNNER_TEMP/source/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" --out "$RUNNER_TEMP/tarball"
+        run: scripts/make-tarball.sh --source "$RUNNER_TEMP/source/bimmer-bridge-$(tr -d '[:space:]' < VERSION).tar.gz" --out "$RUNNER_TEMP/tarball"
       - name: A .sha256 beside it
-        run: dev/write-sha256sums.sh --each "$RUNNER_TEMP/tarball"
+        run: scripts/write-sha256sums.sh --each "$RUNNER_TEMP/tarball"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}
@@ -126,15 +126,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: The tag is v + VERSION
-        run: dev/check-release-tag.sh "$GITHUB_REF"
+        run: scripts/check-release-tag.sh "$GITHUB_REF"
       - uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/assets
           merge-multiple: true
       - name: Every download against its .sha256, and exactly the assets of VERSION
-        run: dev/check-release-assets.sh "$RUNNER_TEMP/assets"
+        run: scripts/check-release-assets.sh "$RUNNER_TEMP/assets"
       - name: SHA256SUMS
-        run: dev/write-sha256sums.sh "$RUNNER_TEMP/assets"
+        run: scripts/write-sha256sums.sh "$RUNNER_TEMP/assets"
       - name: The draft release (fails, changing nothing, if a release of this tag exists)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -147,5 +147,5 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" --draft --verify-tag --title "bimmer-bridge ${TAG#v}" \
-            --notes "Draft made by .github/workflows/release.yml from $TAG. SHA256SUMS lists every file. The notes come from the README's Status section before this is published." \
+            --notes "Draft made by .github/workflows/release.yml from $TAG. SHA256SUMS lists every file. The notes come from CHANGELOG.md before this is published." \
             "$RUNNER_TEMP"/assets/*

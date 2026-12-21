@@ -1,5 +1,5 @@
 //! `health`: what docs/api.md gives for the native engine's health, with `engine`
-//! `"ediabasd-zig"`, found as engine/ediabasd-net/Front.cs `Health` finds it. Never opens the
+//! `"ediabasd-zig"`, found as reference/engine/ediabasd-net/Front.cs `Health` finds it. Never opens the
 //! cable: a cable the front was given that describes itself is reported as it says; otherwise
 //! the cable's USB identity, a try-lock of its lock file and the processes that have its device
 //! open only (kline's cable_state, identity and holders). `gate` is EdiabasdHost.CheckGate:
@@ -393,7 +393,7 @@ test "health: the state folder, and the trace and record folders or null" {
     try testing.expectEqualStrings("config", (try get(try f.report(null), "stateDirFrom")).string);
 }
 
-/// One case of dev/golden/health-folders.json, with `$ROOT` not yet replaced.
+/// One case of policy/cases/golden/health-folders.json, with `$ROOT` not yet replaced.
 const FolderCase = struct {
     name: []const u8,
     env: struct { HOME: ?[]const u8 = null, XDG_STATE_HOME: ?[]const u8 = null },
@@ -402,7 +402,7 @@ const FolderCase = struct {
 };
 
 test "health: the shared folder cases" {
-    // dev/golden/health-folders.json, which engine/ediabasd-net.Tests/FrontTests.cs's
+    // policy/cases/golden/health-folders.json, which reference/engine/ediabasd-net.Tests/FrontTests.cs's
     // Health_FolderCases reads too: the same config and environment give both engines the same
     // keys, in the same order, and the same folders.
     const f = try Fixture.init();

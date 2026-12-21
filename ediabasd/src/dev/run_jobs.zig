@@ -1,5 +1,5 @@
-//! `ediabasd-run run`: a coverage job list (dev/coverage/*.json) through the Zig engine, one
-//! JSONL record per job, byte for byte as `coverage run` (dev/coverage/Program.cs) writes them
+//! `ediabasd-run run`: a coverage job list (reference/harness/coverage/*.json) through the Zig engine, one
+//! JSONL record per job, byte for byte as `coverage run` (reference/harness/coverage/Program.cs) writes them
 //! for the .NET engine, so that `coverage compare --exact` can hold one engine to the other.
 //!
 //! As Program.cs's Run and RunOne: one shared memory for the process (emptied as each run's
@@ -20,7 +20,7 @@
 //! `coverage run` would open the SGBDs of the folder named.
 //!
 //! The trace (--trace DIR): DIR/<run>.trc gets the lines the Zig run loop writes, with the Ecu
-//! folder as `<ECU>`, as `follow --trace` writes them, for `node dev/trace-diff.ts` against the
+//! folder as `<ECU>`, as `follow --trace` writes them, for `node tools/trace-diff.ts` against the
 //! .NET engine's file of the same run; after a job that changed TracePath, IfhTrace or
 //! IfhTraceName (which closes upstream's trace, Net:3697) nothing more is written.
 //!
@@ -113,7 +113,7 @@ pub const lacks_sends = "the recording written lacks this send and every later s
 
 /// Upstream's test folder (the build's `-Dtest_ecu_dir`, by default the submodule's).
 pub const default_ecu: []const u8 = build_options.test_ecu_dir;
-/// dev/coverage/jobs.json, corpus a.
+/// reference/harness/coverage/jobs.json, corpus a.
 pub const default_jobs: []const u8 = build_options.coverage_jobs;
 
 /// Upstream's own test SGBDs (Sgbds.Allowed), the only ones a run on upstream's folder may name.
@@ -512,7 +512,7 @@ fn moveSession(io: std.Io, arena: Allocator, scratch: Allocator, record_dir: []c
         } else |_| {}
         const text = replay_mod.readText(io, text_arena.allocator(), only, max_recording) orelse break :why try std.fmt.allocPrint(arena, "{s} is not a file", .{only});
         const n = openEvents(text_arena.allocator(), text);
-        if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node dev/telegrams.ts split", .{ only, n });
+        if (n != 1) break :why try std.fmt.allocPrint(arena, "{s} holds {d} sessions (\"open\" events), not one: split it with node tools/telegrams.ts split", .{ only, n });
         cwd.renamePreserve(only, cwd, target, io) catch |e| break :why switch (e) {
             error.PathAlreadyExists => try std.fmt.allocPrint(arena, "{s} already exists", .{target}),
             else => @errorName(e),
@@ -560,7 +560,7 @@ fn firstUnusedIn(io: std.Io, arena: Allocator, scratch: Allocator, path: []const
     return try arena.dupe(u8, first);
 }
 
-/// StrictReplay.Problem (dev/coverage/CoverageModel.cs:123): null when the strict replay went
+/// StrictReplay.Problem (reference/harness/coverage/CoverageModel.cs:123): null when the strict replay went
 /// as recorded, else the message for exit 3. `opens` is how many times the recording was opened;
 /// `first_unused`, firstUnused's answer for the events left over.
 pub fn strictProblem(arena: Allocator, run_name: []const u8, was_opened: bool, mismatch: ?[]const u8, remaining: usize, opens: u32, first_unused: ?[]const u8) !?[]const u8 {
@@ -656,7 +656,7 @@ pub fn wouldBe(io: std.Io, arena: Allocator, path: []const u8) error{OutOfMemory
 /// default volume ignores case; on Linux this refuses more, never less). `dir` ends in a
 /// separator only when it is the root, which holds every path. The one check of ruling R-outreal
 /// for every dev tool that writes beside a folder it reads (`run`, `follow`, `init-census`,
-/// `listing-hashes`); `coverage run` and `census` have its C# twin (dev/coverage/RealPaths.cs).
+/// `listing-hashes`); `coverage run` and `census` have its C# twin (reference/harness/coverage/RealPaths.cs).
 pub fn isInside(dir: []const u8, path: []const u8) bool {
     if (path.len < dir.len or !std.ascii.eqlIgnoreCase(path[0..dir.len], dir)) return false;
     if (path.len == dir.len) return true;
@@ -1084,7 +1084,7 @@ fn writeNumbers(w: *std.Io.Writer, comptime T: type, items: ?[]const T) !void {
 }
 
 /// A string as the calls file has it: System.Text.Json's default encoder (Program.CallsOptions
-/// sets none), held to dev/golden/json-escaping.txt.
+/// sets none), held to policy/cases/golden/json-escaping.txt.
 fn writeDefaultString(w: *std.Io.Writer, s: []const u8) !void {
     return coverage_model.writeJsonString(w, s, coverage_model.default_encoder);
 }
@@ -1381,7 +1381,7 @@ test "record: formats give each named result its formatted texts" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // Values and texts as dev/golden/coverage-offline.jsonl has them (results20, results21).
+    // Values and texts as policy/cases/golden/coverage-offline.jsonl has them (results20, results21).
     const entries = [_]results.Entry{
         res("ERGS", .S, .{ .text = "Ulrich" }),
         res("ERGR", .R, .{ .real = -13.45 }),

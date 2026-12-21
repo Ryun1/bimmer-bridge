@@ -252,7 +252,7 @@ const reg = best_asm.reg;
 const TestRig = operand.TestRig;
 
 /// Steps the instruction at m.pc as the run loop does, its ">" and "<" lines written, and holds
-/// them to a pair of lines of the .NET reference trace (dev/golden/trace-fixtures.txt.gz), each
+/// them to a pair of lines of the .NET reference trace (policy/cases/golden/trace-fixtures.txt.gz), each
 /// after its address: the code's addresses here are the rig's.
 fn expectTraced(t: *TestRig, comptime h: anytype, mnemonic: []const u8, before: []const u8, after: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);

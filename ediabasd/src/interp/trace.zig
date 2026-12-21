@@ -265,7 +265,7 @@ fn line(a: std.mem.Allocator, prefix: []const u8, head: []const u8, zeros: usize
 }
 
 test "writeOp: immediates with their suffix, a string immediate as text, as bytes, and empty" {
-    // Lines of dev/golden/trace-offline.txt.gz.
+    // Lines of policy/cases/golden/trace-offline.txt.gz.
     {
         const t = try rigAt(0xA0, struct {
             fn f(a: *best_asm.Asm) void {
@@ -435,7 +435,7 @@ test "writeOp: a string register as text, as bytes, or empty; a float register a
 }
 
 test "writeOp: the seven indexed forms, each from a line of fix_core's CORE_INDEXED" {
-    // dev/golden/trace-fixtures.txt.gz, job CORE_INDEXED: S1 was "ABCDEFGH" then scut to "ABCD";
+    // policy/cases/golden/trace-fixtures.txt.gz, job CORE_INDEXED: S1 was "ABCDEFGH" then scut to "ABCD";
     // the buffer (1024) still holds EFGH after it.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -519,7 +519,7 @@ test "writeOp: an indexed target with bytes left from a larger job's buffer, and
 }
 
 test "logStep: the SetError lines an indexed operand's text causes come before its step, three for a write past ArrayMaxSize" {
-    // dev/golden/trace-fixtures.txt.gz, fix_core's CORE_INDEXED with the trap masked (settmr
+    // policy/cases/golden/trace-fixtures.txt.gz, fix_core's CORE_INDEXED with the trap masked (settmr
     // #$1.L): the ">" text reads S9[#$3FF] (SetError), move writes it (SetError), the "<" text
     // reads it again (SetError).
     const t = try rigAt(0xD2C, struct {
@@ -549,7 +549,7 @@ test "logStep: the SetError lines an indexed operand's text causes come before i
 }
 
 test "logStep: an unmasked error raised while the step's text is built ends the job before the step is logged" {
-    // dev/golden/trace-offline.txt.gz, run results31, cmd_test1.prg's TEST_RAISE_BIP1: after
+    // policy/cases/golden/trace-offline.txt.gz, run results31, cmd_test1.prg's TEST_RAISE_BIP1: after
     // `settmr L4: $0` and `clear S0: { }`, the trace holds "SetError: EDIABAS_BIP_0001" and the
     // job's end, with no ">" line for the instruction at 0x1C33.
     const io = testing.io;

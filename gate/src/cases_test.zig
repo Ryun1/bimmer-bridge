@@ -1,4 +1,4 @@
-//! Runs every case in policy/telegram-cases.json (embedded by build.zig as
+//! Runs every case in policy/cases/telegram-cases.json (embedded by build.zig as
 //! "telegram_cases_json") against the rule with the compiled-in policy/telegrams.json.
 
 const std = @import("std");
@@ -24,7 +24,7 @@ fn parseHex(out: []u8, s: []const u8) ![]u8 {
     return out[0..n];
 }
 
-test "policy/telegram-cases.json" {
+test "policy/cases/telegram-cases.json" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const file = try std.json.parseFromSliceLeaky(File, arena.allocator(), @embedFile("telegram_cases_json"), .{});

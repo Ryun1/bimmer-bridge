@@ -1,7 +1,7 @@
-//! The coverage comparison's record model, as dev/coverage/CoverageModel.cs has it: job strings,
-//! the job list (dev/coverage/jobs.json), one JSONL record per job as `coverage run` writes it, and
+//! The coverage comparison's record model, as reference/harness/coverage/CoverageModel.cs has it: job strings,
+//! the job list (reference/harness/coverage/jobs.json), one JSONL record per job as `coverage run` writes it, and
 //! `coverage compare --exact`'s rule for two records. The Zig runner writes these records to be
-//! compared with the golden files dev/golden/coverage-offline.jsonl and coverage-replay.jsonl.
+//! compared with the golden files policy/cases/golden/coverage-offline.jsonl and coverage-replay.jsonl.
 //!
 //! Reading follows src/policy.zig: a string field takes a JSON string token only (std.json would
 //! also fill one from an array of byte values), a number field a number token only.
@@ -236,7 +236,7 @@ pub fn writeSets(w: *std.Io.Writer, sets: []const []const ResultValue) !void {
 }
 
 /// How System.Text.Json escapes a string: which BMP code points an encoder escapes, as
-/// dev/golden/json-escaping.txt records them (written by dev/coverage.Tests/JsonEscapingTests.cs
+/// policy/cases/golden/json-escaping.txt records them (written by reference/harness/coverage.Tests/JsonEscapingTests.cs
 /// from the very writers `coverage run` uses), and how it writes a quote. Every code point above
 /// U+FFFF is escaped as a surrogate pair by both.
 pub const Escaper = struct {
@@ -407,7 +407,7 @@ fn sameFormatted(a: []const Formatted, b: []const Formatted) bool {
 // The job list
 
 pub const Setting = struct { name: []const u8, value: []const u8 };
-/// One run of dev/coverage/jobs.json: a fresh engine on which its jobs run in order. formats are
+/// One run of reference/harness/coverage/jobs.json: a fresh engine on which its jobs run in order. formats are
 /// `NAME=FORMAT` entries, config the engine's settings, volatile the result names written as
 /// "<volatile>"; absent lists are empty. trace (default true) false: the run is executed and
 /// recorded, but not traced, so it is in no steps file (fix_clock, whose steps hold the clock).
@@ -672,7 +672,7 @@ test "a record is written as .NET writes it: relaxed escaping, a real as System.
     ++ "\u{ff}\u{20ac}\u{2122}" ++
         \\\u2028\uD83D\uDE00","formatted":{"T":"x","-T":null}},{"name":"N","type":"real","value":"NaN","formatted":{}},{"name":"I","type":"real","value":"-Infinity","formatted":{}},{"name":"E","type":"real","value":-1.2E+308,"formatted":{}},{"name":"Y","type":"binary","value":null,"formatted":{}},{"name":"L","type":"long","value":-5,"formatted":{}}]]}
     , try written(a, r));
-    // Every jsonReal case of dev/golden/numeric-cases.json: service/shaping.zig's writeReal test.
+    // Every jsonReal case of policy/cases/golden/numeric-cases.json: service/shaping.zig's writeReal test.
 }
 
 test "the job list names 217 jobs in 125 runs" {
@@ -747,7 +747,7 @@ test "a record that is not as written is refused" {
 }
 
 test "both JSON writers give .NET's text for every case of json-escaping.txt" {
-    // dev/golden/json-escaping.txt (JsonEscapingTests.cs): each case's string, then the calls
+    // policy/cases/golden/json-escaping.txt (JsonEscapingTests.cs): each case's string, then the calls
     // writer's text (the default encoder) and the record writer's (relaxed), as .NET wrote them.
     // Every ASCII character, a sample beyond it, and a mixed string. The two lone surrogates are
     // left out: UTF-8 cannot hold one, so no job list or SGBD text gives this writer one.

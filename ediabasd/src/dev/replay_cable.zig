@@ -1,5 +1,5 @@
 //! The cable of `ediabasd-replay` (src/dev/replay_main.zig), the Zig engine's dev build on a
-//! recording: dev/ediabasd-replay/Program.cs's `ReplaySource` and `ReplayCable`, over the
+//! recording: reference/harness/ediabasd-replay/Program.cs's `ReplaySource` and `ReplayCable`, over the
 //! recording opener under src/testing/ (testing/replay.zig). Never part of the installed
 //! `ediabasd`: no file it is built from names this one, and its symbol check holds that.
 //!
@@ -48,7 +48,7 @@ pub const keys = [_][]const u8{ "replay", "replayStrict" };
 /// The largest recording this build loads. libkline reads a recording whole and keeps every
 /// line parsed, several times the file's size, at every open (roadmap, "Follow-ups for plan 5,
 /// from plan 4"); the .NET replay build has only libkline's own bound (recording.max_load_bytes,
-/// 256 MiB; dev/ediabasd-replay/Program.cs has none). 64 MiB is well above any recording made at
+/// 256 MiB; reference/harness/ediabasd-replay/Program.cs has none). 64 MiB is well above any recording made at
 /// the car so far.
 pub const max_recording_bytes: u64 = 64 * 1024 * 1024;
 

@@ -1,7 +1,7 @@
 //! The telegram rule, version 2 (docs/api.md "Telegram rule"). Pure: no allocation, no I/O,
 //! and total over every input (any concept, any frame of any length). `check` returns null
 //! when the frame may be sent under the concept, else the refusal reason, named exactly as in
-//! policy/telegram-cases.json.
+//! policy/cases/telegram-cases.json.
 
 const std = @import("std");
 

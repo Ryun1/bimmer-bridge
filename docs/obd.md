@@ -8,12 +8,12 @@ error code are in [tools.md](tools.md#obd-bluetooth-reader); this page is how to
 use it.
 
 **Status:** stage 1 (desk work) is done, and the first run at the car was on 2026-12-20
-([obd-at-car-checklist.md](obd-at-car-checklist.md#the-first-run-2026-12-20)). Over the
+([at-the-car/obd-checklist.md](at-the-car/obd-checklist.md#the-first-run-2026-12-20)). Over the
 reader's Bluetooth serial port the bridge read the car, but macOS gave it only one working open
 per pairing, so a log could not start. The bridge can now also reach the reader over its
 Bluetooth LE side ([below](#bluetooth-le-ble)). That way is built and checked at the desk only:
 it has not yet run against the reader, which is powered only from the car. The first run's
-results are in [the checklist](obd-at-car-checklist.md#results) and win where they answer a
+results are in [the checklist](at-the-car/obd-checklist.md#results) and win where they answer a
 point; everything below still marked "to be checked at the car" is not known yet.
 
 ## What it is for, and what it is not
@@ -73,7 +73,7 @@ device in macOS.
 On the first run the port appeared and the bridge read the car through it, but only the first
 open after a pairing carried data; every later open got nothing until the reader was forgotten
 and paired again. Until that is solved, each connection over SPP needs that pairing made again
-([the checklist](obd-at-car-checklist.md#the-first-run-2026-12-20) says how).
+([the checklist](at-the-car/obd-checklist.md#the-first-run-2026-12-20) says how).
 
 ## Bluetooth LE (`ble`)
 
@@ -84,11 +84,11 @@ in the bridge, by `policy/obd.json`, before a line reaches the helper
 ([obd-ble/README.md](../obd-ble/README.md)). **Not yet run against the reader:** the helper and
 the bridge's side of it were checked at the desk with no reader present (the reader is powered
 only from the car). The car visit for it is
-[the checklist's Bluetooth LE part](obd-at-car-checklist.md#bluetooth-le-not-yet-run).
+[the checklist's Bluetooth LE part](at-the-car/obd-checklist.md#bluetooth-le-not-yet-run).
 
 **The helper.** macOS only, built from Swift, so it needs the Xcode Command Line Tools
-(`xcode-select --install`). In a source checkout `dev/update-mac.sh` builds it, as
-`obd-ble/out/obd-ble`; `dev/stage-install.sh` puts it in an install as
+(`xcode-select --install`). In a source checkout `scripts/update-mac.sh` builds it, as
+`obd-ble/out/obd-ble`; `scripts/stage-install.sh` puts it in an install as
 `<prefix>/libexec/bimmer-bridge/obd-ble`, and the launchers point the server at it. A Homebrew
 install from release 0.16.0 has no helper: that release's source has none, so the LE kind needs
 a source checkout, or an install staged from one, until the next release.
@@ -121,8 +121,8 @@ and then the reason:
 | Bluetooth is not allowed for the app that started the bridge | System Settings > Privacy & Security > Bluetooth: allow it for that app, ask again |
 | Bluetooth is off on this Mac | turn it on, ask again |
 | its Bluetooth LE side is not the expected kind (with what was found) | the reader connected but did not offer the expected service (`FFF0`) or characteristics, or the connect failed: note the message; `service` in the settings may need another value |
-| the helper `<path>` is not there | build it: `dev/update-mac.sh` in the checkout |
-| the helper `<path>` does not accept the bridge's arguments | a helper from another build: rebuild it with `dev/update-mac.sh` |
+| the helper `<path>` is not there | build it: `scripts/update-mac.sh` in the checkout |
+| the helper `<path>` does not accept the bridge's arguments | a helper from another build: rebuild it with `scripts/update-mac.sh` |
 | no answer from the helper within 23 s | the helper hung; ask again once |
 
 ## Settings
@@ -207,7 +207,7 @@ bimmer-bridge-obdlog summary <session>
 ```
 
 Also `read <pid…>`, `dtcs` and `--max-minutes N`. In a checkout it is
-`node mac-mcp/dist/obdlog.js`; an installed bridge has `bin/bimmer-bridge-obdlog`. It reads the
+`node server/dist/obdlog.js`; an installed bridge has `bin/bimmer-bridge-obdlog`. It reads the
 same settings file and talks to the same recorder, so a log started from the CLI can be stopped
 and read by Claude.
 
@@ -286,6 +286,6 @@ The same rule as the cable: nothing that writes to the car.
   reader, not the car.
 - There is no tool to clear codes. Clearing is the owner's, by hand, as on the cable path.
 
-The policy and its cases: `policy/obd.json`, `policy/obd-cases.json`
+The policy and its cases: `policy/obd.json`, `policy/cases/obd-cases.json`
 ([policy/README.md](../policy/README.md)). The design:
-[superpowers/specs/2026-12-15-obd-bluetooth-logging-design.md](superpowers/specs/2026-12-15-obd-bluetooth-logging-design.md).
+[history/specs/2026-12-15-obd-bluetooth-logging-design.md](history/specs/2026-12-15-obd-bluetooth-logging-design.md).

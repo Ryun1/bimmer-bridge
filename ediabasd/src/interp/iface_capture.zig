@@ -1,4 +1,4 @@
-//! engine/EdiabasLib.Native/CaptureInterface.cs in Zig: an in-memory interface that opens
+//! reference/engine/EdiabasLib.Native/CaptureInterface.cs in Zig: an in-memory interface that opens
 //! nothing. It reports itself connected after InterfaceConnect, so xsetpar and the other opcodes
 //! that check Connected reach it; it keeps the parameters and answer lengths a job sets, and
 //! stops the job (fails it with CaptureStopException's message) at the first member that would
@@ -68,7 +68,7 @@ pub const Capture = struct {
     }
 
     /// Where a job starts: the runner takes one before each job and reads the job's calls and
-    /// parameter sets from it when the job is over (dev/coverage/Program.cs's callsBefore and
+    /// parameter sets from it when the job is over (reference/harness/coverage/Program.cs's callsBefore and
     /// setsBefore). A call made after the last job's line is taken (upstream's ENDE when the
     /// engine is disposed) is on no line.
     pub const Mark = struct { calls: usize, parameter_sets: u32 };
@@ -444,7 +444,7 @@ test "capture: past 65536 calls a recorded call fails the job (D23), and nothing
 }
 
 test "capture: calls made after a job's line is taken (upstream's ENDE when the engine is disposed) are on no job's line" {
-    // dev/coverage/Program.cs takes each job's calls as those made since the job began, when the
+    // reference/harness/coverage/Program.cs takes each job's calls as those made since the job began, when the
     // job is over; the engine's Dispose runs ENDE after the last job, whose calls no line holds.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

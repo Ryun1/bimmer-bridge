@@ -1,7 +1,7 @@
 //! BESTDIS's listing of one SGBD: a byte-for-byte port of upstream's disassembler
 //! (third_party/ediabaslib/Tools/BESTDIS/Program.cs, Main and what it calls), the text it writes
 //! as <name>.b1v (or .b1g), in Windows-1252 with "\n" line ends (Environment.NewLine on the Mac
-//! the reference runs on). The reference is `census listing` (dev/census/Listing.cs), which runs
+//! the reference runs on). The reference is `census listing` (reference/harness/census/Listing.cs), which runs
 //! census's CheckLayout first and gives no listing for a file it refuses or BESTDIS throws on;
 //! write() returns NotSgbd for exactly those files, with the reason in a Diagnostic.
 //!
@@ -29,7 +29,7 @@ const Mode = operand.Mode;
 pub const Diagnostic = struct { message: []const u8 = "" };
 pub const Error = std.Io.Writer.Error || error{ NotSgbd, OutOfMemory };
 
-/// The golden hashes and lengths of upstream's five test SGBDs' listings (dev/golden).
+/// The golden hashes and lengths of upstream's five test SGBDs' listings (policy/cases/golden).
 pub const golden_json = @embedFile("bestdis_listings");
 
 /// BESTDIS's listing of one SGBD (third_party/ediabaslib/Tools/BESTDIS/Program.cs, Main and what it calls), byte for byte as it writes its .b1v or .b1g file.
@@ -65,7 +65,7 @@ fn int16(bytes: []const u8, at: usize) i16 {
     return std.mem.readInt(i16, bytes[at..][0..2], .little);
 }
 
-/// census's CheckLayout (dev/census/Listing.cs), run before BESTDIS: the header is whole, every
+/// census's CheckLayout (reference/harness/census/Listing.cs), run before BESTDIS: the header is whole, every
 /// section pointer (0x78 to 0x98) is -1 or inside the file, and the job table fits.
 fn checkLayout(arena: Allocator, b: []const u8, diag: *Diagnostic) error{ NotSgbd, OutOfMemory }!void {
     const header = 0x9C;
@@ -521,10 +521,10 @@ const registers = blk: {
 const testing = std.testing;
 const test_ecu = @import("../testing/ecu.zig");
 
-/// One entry of dev/golden/bestdis-listings.json, read strictly.
+/// One entry of policy/cases/golden/bestdis-listings.json, read strictly.
 pub const GoldenEntry = struct { file: []const u8, bytes: u64, sha256: []const u8 };
 
-/// dev/golden/bestdis-listings.json: a string field must be a string token, a number a number.
+/// policy/cases/golden/bestdis-listings.json: a string field must be a string token, a number a number.
 pub fn golden(arena: std.mem.Allocator) ![]const GoldenEntry {
     const Raw = struct {
         file: Str,

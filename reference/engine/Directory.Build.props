@@ -1,0 +1,15 @@
+<Project>
+  <!-- A copy of the VM watch agent's Directory.Build.props without its <Version>: the build
+       settings of the reference's projects under reference/engine/. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- No "+<git sha>" suffix on the informational version. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Deterministic>true</Deterministic>
+    <!-- PDBs embedded so a single-file publish leaves nothing beside the exe. -->
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+</Project>

@@ -2,7 +2,7 @@
 //! case) has its INITIALISIERUNG run on the capture interface (no cable, no device: it records
 //! what a job asks of it and stops the job at the first call that would reach a car), and one
 //! JSON line per file goes to FILE, byte for byte as `census concepts DIR --rows FILE`
-//! (dev/census/ConceptCensus.cs) writes the .NET engine's, so that the two files can be compared
+//! (reference/harness/census/ConceptCensus.cs) writes the .NET engine's, so that the two files can be compared
 //! with `cmp`.
 //!
 //! As ConceptCensus.RunOne: per file a fresh engine (EdiabasFactory.Create: a fresh capture

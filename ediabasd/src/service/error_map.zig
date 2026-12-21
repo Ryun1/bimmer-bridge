@@ -1,6 +1,6 @@
 //! The failure the job service answers when the engine reports an EDIABAS error code and text:
-//! a port of engine/Core/EdiabasErrorMap.cs (EdiabasErrorMap and
-//! NativeErrorCodes), messages copied from it. dev/golden/error-cases.json holds the
+//! a port of reference/engine/Core/EdiabasErrorMap.cs (EdiabasErrorMap and
+//! NativeErrorCodes), messages copied from it. policy/cases/golden/error-cases.json holds the
 //! reference's answer for every code from 0 to 400 and from 9000 to 9010, and is what the tests
 //! below hold this file to.
 
@@ -94,7 +94,7 @@ fn integer(v: Value) !i64 {
     return v.integer;
 }
 
-/// dev/golden/error-cases.json's cases, read as JSON values.
+/// policy/cases/golden/error-cases.json's cases, read as JSON values.
 fn readCases(a: Allocator) ![]const Value {
     const root = try std.json.parseFromSliceLeaky(Value, a, @embedFile("error_cases"), .{ .duplicate_field_behavior = .@"error" });
     const cases = try field(root, "cases");

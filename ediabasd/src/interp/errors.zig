@@ -1,7 +1,7 @@
 //! EdiabasLib's error codes: EdiabasNet.ErrorCodes (EdiabasNet.cs:609) by number, the name .NET
 //! gives each number, GetErrorDescription's text (:4188) and the trap bit SetError (:4140) takes
 //! from _trapBitDict (:3178). The tables are upstream's, written out below; the tests hold every
-//! entry to dev/golden/numeric-cases.json (errorTexts, errorNames, trapBits), both ways.
+//! entry to policy/cases/golden/numeric-cases.json (errorTexts, errorNames, trapBits), both ways.
 
 const std = @import("std");
 
@@ -938,7 +938,7 @@ const descriptions = [_][]const u8{
     "SEC-0049: AUTHENTICATION LOST",
 };
 
-// Tests: every table entry against dev/golden/numeric-cases.json, both ways.
+// Tests: every table entry against policy/cases/golden/numeric-cases.json, both ways.
 
 const testing = std.testing;
 
