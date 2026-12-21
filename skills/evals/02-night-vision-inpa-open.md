@@ -1,6 +1,6 @@
 # Eval: Read the night vision faults while INPA is open
 
-How it is run now: at the desk, with `bimmer-vm-watch` registered beside the bridge and INPA open in the Windows VM; the bridge's part runs against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+How it is run now: at the desk, with `bimmer-vm-watch` registered beside the bridge and INPA open in the Windows VM; the bridge's part runs against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed ([the owner's decision 4](../../docs/history/results/m4-results.md#12-the-owners-decisions)).
 
 ## Prompt
 > Read the faults on night vision

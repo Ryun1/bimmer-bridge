@@ -16,7 +16,7 @@
 
 **Tech Stack:** C# (.NET 10, xUnit) for the agent; TypeScript (Node 20+, vitest, zod) for the Mac server and `dev/`.
 
-**Spec:** none separate. The requirements are below, from the session of 2026-11-29 (items 1–4 of "what else should we consider adding") and [docs/sgbd/N62_TUE.md](../../sgbd/N62_TUE.md).
+**Spec:** none separate. The requirements are below, from the session of 2026-11-29 (items 1–4 of "what else should we consider adding") and [docs/sgbd/N62_TUE.md](../research/2026-11-29-n62-tue-sgbd.md).
 
 ### Requirements
 

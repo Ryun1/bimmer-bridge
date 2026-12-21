@@ -47,7 +47,7 @@ proves the code on Linux, not the cable. The cable on Linux was the bench of pla
   `translate-c` ("rosetta error: bss_size overflow", an emulator fault; gate and ediabasd pass):
   x86_64 is proven by CI, which runs this script on an x86_64 runner.
 - Zig 0.16.0 is fetched once into the Docker volume `bimmer-bridge-zig` and checked against the
-  SHA-256 pinned in the script. The suites then run with no network, on a copy of the repo inside
+  SHA-256 in `scripts/zig-pin.json`. The suites then run with no network, on a copy of the repo inside
   the container (a case-sensitive folder; nothing is written back), as uid 1000, not root: root
   can read a file of mode 0, which a latch test relies on not being possible.
 - The ediabasd suite fails if any of its tests is skipped. Its tests that need a case-sensitive

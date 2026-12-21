@@ -35,9 +35,12 @@ ABI, and the `gate` object `ediabasd health` prints (`ruleVersion`, `list`, `mat
 - **libkline's frame gate** (`kline/src/gate.zig`): `kline/build.zig` builds it from
   `src/policy.zig`, `src/allowlist_json.zig` and `tools/gen_allowlist.zig`, and judges every
   frame the engine sends to the cable with it before the frame leaves. A refusal latches.
-- **The Mac's pre-flight** (`server/src/preflight.ts`, `sentCheck.ts`): the MCP server's own
-  TypeScript port of the rule (`server/src/telegramRule.ts`), which shares no code with this
-  folder, judges a job's code before it is sent and the frames the engine says it sent after.
+- **The Mac's own port** of the rule (`server/src/telegramRule.ts`, TypeScript, sharing no code
+  with this folder) is used twice by the MCP server:
+  - the pre-flight (`server/src/preflight.ts`) judges a job's code before it is sent
+    ([docs/safety.md](../docs/safety.md#the-pre-flight-telegram-check));
+  - the second check (`server/src/sentCheck.ts`) judges the frames the engine says it sent, after
+    the request ([docs/safety.md](../docs/safety.md#the-second-check)).
 
 Two shared case files keep the implementations from drifting apart:
 

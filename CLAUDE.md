@@ -21,7 +21,7 @@ each read-only guarantee and what enforces it: [docs/safety.md](docs/safety.md).
 | `skills/` | the Claude skills and their evals | ships (one `.skill` file per skill) |
 | `Formula/` | the Homebrew formula (this repo is its own tap) | install route |
 | `scripts/` | build, install, release and check scripts | `stage-install.sh` lays out a release |
-| `tools/` | TypeScript desk tools; `tools/test/` (every vitest test outside a package); `tools/sessions/` (trip job lists) | development only |
+| `tools/` | TypeScript desk tools; `tools/test/` (every vitest test outside a package); `tools/sessions/` (job lists of car sessions) | development only |
 | `reference/` | the .NET reference engine (`engine/`) and the parity harness (`harness/`) | reference only, never installed |
 | `watch/` | the optional watch side: `server/` (`bimmer-vm-watch`), `agent/`, `vm-scripts/`, `deploy/` | optional, not in a release |
 | `docs/` | the docs; `docs/at-the-car/` checklists; `docs/history/` the records | docs |
@@ -47,7 +47,11 @@ the file it names moves. Old names and where they are now: [docs/history/README.
 
 ## Suites
 
-Commands and what each covers: [docs/development.md](docs/development.md#test-suites).
+Commands and what each covers: [docs/development.md](docs/development.md#test-suites); running one
+test: [development.md](docs/development.md#running-one-test). `$D` is the .NET 10 `dotnet`: set
+`export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet`
+first (`global.json` pins SDK 10, and the `dotnet` on `PATH` may have only a newer one). Once per
+clone: `git submodule update --init third_party/ediabaslib`.
 
 | Suite | Command (from the repo root) |
 |---|---|
@@ -55,11 +59,12 @@ Commands and what each covers: [docs/development.md](docs/development.md#test-su
 | desk tools | `(cd ediabasd && zig build replay fixtures)`, then `(cd server && npm run typecheck:tools && npm run test:tools)` |
 | kline, gate | `(cd kline && zig build test --summary all)`, `(cd gate && zig build test --summary all)` |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` |
-| reference, parity harness | `dotnet test` on `reference/engine/*.Tests` and `reference/harness/*.Tests` (.NET 10) |
+| reference engine | `$D test reference/engine/Core.Tests && $D test reference/engine/EdiabasLib.Native.Tests && $D test reference/engine/ediabasd-net.Tests` |
+| parity harness | `$D test reference/harness/coverage.Tests && $D test reference/harness/census.Tests` |
 | OBD LE helper (macOS) | `obd-ble/test.sh` (never its Bluetooth checks, `OBD_BLE_BT_TESTS=1`, unless the owner asks) |
 | checks | `scripts/check-no-bmw-files.sh && scripts/check-public-tree.sh` |
 | everything but the watch side and the OBD LE helper | `scripts/release.sh --no-build` (needs a clean tree) |
-| watch side | `(cd watch/server && npm run typecheck && npm test)`, `dotnet test watch/agent/EdiabasAgent.Tests`, `python3 -m unittest watch/deploy/test_serve.py` |
+| watch side | `(cd watch/server && npm run typecheck && npm test)`, `$D test watch/agent/EdiabasAgent.Tests`, `python3 -m unittest watch/deploy/test_serve.py` |
 
 Turn the hooks on once per clone: `git config core.hooksPath .githooks`.
 

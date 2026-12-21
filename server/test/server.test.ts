@@ -93,7 +93,7 @@ describe("MCP server", () => {
   });
 
   // Moved from vmTools.test.ts ("tool list"), on the engine: the tool names and each tool's arguments.
-  it("has exactly the tools in docs/tools.md, with their arguments", async () => {
+  it("has exactly these tools, with these arguments (docs/tools.md is held to the server in toolsDoc.test.ts)", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
