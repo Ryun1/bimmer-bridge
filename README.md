@@ -110,10 +110,15 @@ steps: [docs/install.md](docs/install.md).
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Release 0.16.0 is the latest: job policy version 8, telegram rule version 2, and one backend,
-the bridge's own engine on this machine. The VM backend is removed, and a setting that asks for
-it is refused ([install.md](docs/install.md#if-you-used-the-vm-backend)); to keep using the VM
-backend, install release v0.15.0, the last that has it.
+Release 0.17.0 is the latest: job policy version 8, telegram rule version 2, OBD line policy
+version 1, and one backend, the bridge's own engine on this machine. New in it: the optional
+Bluetooth OBD reader, the car log and the daily drain read. Of these, only the reader over
+Bluetooth Classic has been at the car, once; the reader over Bluetooth LE, the car log and the
+drain read have not ([CHANGELOG.md](CHANGELOG.md#what-changed-in-0170)).
+
+The VM backend is removed, and a setting that asks for it is refused
+([install.md](docs/install.md#if-you-used-the-vm-backend)); to keep using the VM backend,
+install release v0.15.0, the last that has it.
 
 Every release's notes, newest first, are in [CHANGELOG.md](CHANGELOG.md).
 <!-- /STATUS -->
