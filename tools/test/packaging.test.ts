@@ -233,14 +233,14 @@ describe("scripts/make-source-archive.sh, on a scratch repository", () => {
   });
 
   it("does not take the MCP server's own watch.js or approvalWatch.js for the watch side", () => {
-    repo.put("mac-mcp/dist/watch.js", "x\n");
-    repo.put("mac-mcp/dist/approvalWatch.js", "x\n");
+    repo.put("server/dist/watch.js", "x\n");
+    repo.put("server/dist/approvalWatch.js", "x\n");
     commit();
     const r = archive("--out", join(tmp, "out"));
     expect(r.status, r.out).toBe(0);
     const files = listing(join(tmp, "out", "bimmer-bridge-1.2.3.tar.gz"));
-    expect(files).toContain("bimmer-bridge-1.2.3/mac-mcp/dist/watch.js");
-    expect(files).toContain("bimmer-bridge-1.2.3/mac-mcp/dist/approvalWatch.js");
+    expect(files).toContain("bimmer-bridge-1.2.3/server/dist/watch.js");
+    expect(files).toContain("bimmer-bridge-1.2.3/server/dist/approvalWatch.js");
   });
 
   it("is a usage error without --out, or with a name that is a path", () => {
@@ -251,10 +251,10 @@ describe("scripts/make-source-archive.sh, on a scratch repository", () => {
 });
 
 describe("scripts/make-tarball.sh checks the unpacked tree for every entry stage-install.sh requires", () => {
-  it("each mac-mcp/dist/*.js in stage-install.sh's required list (the server, the OBD CLI, the OBD recorder) is checked in the unpacked tarball", () => {
+  it("each server/dist/*.js in stage-install.sh's required list (the server, the OBD CLI, the OBD recorder) is checked in the unpacked tarball", () => {
     const list = /^required=\(\n([\s\S]*?)^\)/m.exec(read("scripts/stage-install.sh"))?.[1] ?? "";
-    const entries = list.split("\n").map((l) => l.trim()).filter((l) => /^mac-mcp\/dist\/.+\.js$/.test(l));
-    expect(entries.sort()).toEqual(["mac-mcp/dist/index.js", "mac-mcp/dist/obdlog.js", "mac-mcp/dist/obdlogd.js"]);
+    const entries = list.split("\n").map((l) => l.trim()).filter((l) => /^server\/dist\/.+\.js$/.test(l));
+    expect(entries.sort()).toEqual(["server/dist/index.js", "server/dist/obdlog.js", "server/dist/obdlogd.js"]);
     const tarball = read("scripts/make-tarball.sh");
     for (const e of entries) expect(tarball, e).toContain(`libexec/bimmer-bridge/${e}`);
   });
@@ -558,7 +558,17 @@ describe("Formula/bimmer-bridge.rb", () => {
     expect(read("scripts/linux-suite.sh")).toContain("scripts/zig-pin.json");
   });
   it("stages with the prefix written in and Homebrew's node by its path", () => {
-    expect(formula).toMatch(/"scripts\/stage-install\.sh", "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);
+    expect(formula).toMatch(/system "bash", stage_script, "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);
+  });
+  // The formula's url names release v0.16.0's archive (mac-mcp/, dev/stage-install.sh), CI's copy an
+  // archive of this commit (server/, scripts/stage-install.sh): it builds whichever layout it unpacks.
+  it("builds the server and stages from the new layout, and from release v0.16.0's when that is what it unpacked", () => {
+    expect(formula).toMatch(/^ {4}stage_script = File\.exist\?\("scripts\/stage-install\.sh"\) \? "scripts\/stage-install\.sh" : "dev\/stage-install\.sh"$/m);
+    expect(formula).toMatch(/^ {4}server_dir = File\.directory\?\("server"\) \? "server" : "mac-mcp"$/m);
+    expect(formula).toMatch(/^ {4}cd server_dir do$/m);
+    // No other stage call or cd names one layout's path alone.
+    expect(formula).not.toMatch(/system "bash", "[^"]*stage-install\.sh"/);
+    expect(formula).not.toMatch(/\bcd\(?\s*"(?:server|mac-mcp)"/);
   });
 });
 
@@ -648,8 +658,8 @@ describe(".github/workflows/release.yml", () => {
 
 describe("NOTICE.md", () => {
   const notice = read("NOTICE.md");
-  it("counts the runtime packages an install carries, by licence, as mac-mcp/package-lock.json has them", () => {
-    const lock = JSON.parse(read("mac-mcp/package-lock.json")) as { packages: Record<string, { dev?: boolean; devOptional?: boolean; license?: string }> };
+  it("counts the runtime packages an install carries, by licence, as server/package-lock.json has them", () => {
+    const lock = JSON.parse(read("server/package-lock.json")) as { packages: Record<string, { dev?: boolean; devOptional?: boolean; license?: string }> };
     const counts = new Map<string, number>();
     let total = 0;
     for (const [path, p] of Object.entries(lock.packages)) {

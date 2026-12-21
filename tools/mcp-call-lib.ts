@@ -57,7 +57,7 @@ export function engineNameProblem(engine: string): string | null {
  * Why bridge_health does not name exactly `engine`, or null when it does (ruling P6-R10): exactly
  * one line, after leading white space, starts with "Engine:" in any letter case, and it starts
  * `Engine: <engine> ` exactly. The server prints `Engine: NAME VERSION, libkline …`
- * (mac-mcp/src/format.ts, formatBridgeHealth). Another engine, two Engine lines or none block.
+ * (server/src/format.ts, formatBridgeHealth). Another engine, two Engine lines or none block.
  */
 export function engineProblem(health: string, engine: string): string | null {
   const lines = health
@@ -92,7 +92,7 @@ export function blockingLines(health: string, healthIsError: boolean, allowWarni
 
 /**
  * Tools whose answer writes each item as a line that is not indented: ediabas_vehicle_status, one
- * reading per line, `<label>: error: …` for one that failed (mac-mcp/src/formatEdiabas.ts,
+ * reading per line, `<label>: error: …` for one that failed (server/src/formatEdiabas.ts,
  * formatVehicle; trip F, open point 8).
  */
 export const UNINDENTED_ITEM_TOOLS: ReadonlySet<string> = new Set(["ediabas_vehicle_status"]);
@@ -101,7 +101,7 @@ export const UNINDENTED_ITEM_TOOLS: ReadonlySet<string> = new Set(["ediabas_vehi
  * The lines of a tool's answer where the server says an item did not read (ruling P6-R10): an
  * EDIABAS tool answers a failed item inside a result that is not an error, as an indented
  * `<label>: error: …` line (`[code] message`, or the text that stood in for the item), or
- * `<label>: no result returned` (mac-mcp/src/formatEdiabas.ts, itemSection). For a tool in
+ * `<label>: no result returned` (server/src/formatEdiabas.ts, itemSection). For a tool in
  * UNINDENTED_ITEM_TOOLS the same line counts without its indent too; for every other tool only
  * the indented line does, as before.
  */
@@ -159,12 +159,12 @@ export async function callOnce(
 }
 
 /**
- * How the CLI starts the server: this checkout's built mac-mcp with this Node, given the
+ * How the CLI starts the server: this checkout's built MCP server (server/dist) with this Node, given the
  * caller's whole environment (ruling P6-F5: without `env` the SDK passes only HOME, LOGNAME,
  * PATH, SHELL, TERM and USER, and the backend and engine the caller chose would be lost).
  */
 export function serverParams(env: Record<string, string | undefined>, repo: string, node: string): StdioServerParameters {
   const whole: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if (v !== undefined) whole[k] = v;
-  return { command: node, args: [join(repo, "mac-mcp", "dist", "index.js")], env: whole, stderr: "inherit" };
+  return { command: node, args: [join(repo, "server", "dist", "index.js")], env: whole, stderr: "inherit" };
 }

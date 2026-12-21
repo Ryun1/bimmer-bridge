@@ -1,7 +1,7 @@
-// Run from mac-mcp (which has the dependencies): `npm run test:tools`.
-// tools/ has no node_modules of its own, so the MCP SDK is resolved to mac-mcp's copy; the
+// Run from server/ (which has the dependencies): `npm run test:tools`.
+// tools/ has no node_modules of its own, so the MCP SDK is resolved to server/'s copy; the
 // mapping is the SDK's own `exports` rule ("./*" -> "./dist/esm/*").
-const sdk = new URL("../mac-mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/", import.meta.url).pathname;
+const sdk = new URL("../server/node_modules/@modelcontextprotocol/sdk/dist/esm/", import.meta.url).pathname;
 
 export default {
   resolve: {

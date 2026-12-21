@@ -1,6 +1,6 @@
 # MCP tools — contract
 
-What the MCP server (`mac-mcp`) offers Claude. The engine it starts is `ediabasd`, whose stdio
+What the MCP server (`server/`) offers Claude. The engine it starts is `ediabasd`, whose stdio
 contract is [api.md](api.md). Skills are written against this file. Every tool has
 `readOnlyHint: true`; none is destructive. The tools that send jobs to the car (`ediabas_job`,
 `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_vehicle_status`,
@@ -59,7 +59,7 @@ Mac's `policy/telegrams.json` (its `gate.list` is not the first 12 hex digits of
 SHA-256, `gate.matches` is false, the engine reports no gate, or the Mac cannot read its own file).
 A tool that sends jobs also checks the latch, that the engine's state folder comes from `stateDir`
 in its config, that the latch can be kept on disk, that the engine reports what it sends and that
-this Mac's own telegram rule loaded (`checkEngineHealth` in `mac-mcp/src/server.ts`). When the
+this Mac's own telegram rule loaded (`checkEngineHealth` in `server/src/server.ts`). When the
 engine was started afresh for a request that runs a job (the first request, or after the engine
 exited), the same checks run once more on the new engine's `health` before its first job line is
 written. The checks feed the approvals watch, naming `reviewedJobs in ediabasd's config on this
@@ -128,7 +128,7 @@ search). A relative `path`, another `kind` or a value that is not an object is a
 and `obdReader` is ignored (no `obd_*` tools); an unknown key in it, or another `protocol`, is a
 warning and that key is ignored.
 
-**The recorder.** `obdlogd` (`mac-mcp/src/obdlogd.ts`) owns the reader: one per user, holding a
+**The recorder.** `obdlogd` (`server/src/obdlogd.ts`) owns the reader: one per user, holding a
 lock on `<dataDir>/obd/obdlogd.lock` and listening on `<dataDir>/obd/obdlogd.sock` (mode 0600).
 Every `obd_*` call opens its own connection to it. `obd_health`, `obd_read`, `obd_read_dtcs` and
 `obd_log_start` start it (detached, so a log outlives Claude) when none answers; `obd_log_status`,
@@ -157,7 +157,7 @@ Every `obd_*` tool is `readOnlyHint: true`; the five that talk to the reader (`o
 | `obd_log_read` | `session` (a name as `obd_log_list` gives it; anything else, a path included, is `invalid_arguments`), `from?`, `to?` (an offset such as `+06:30` or an ISO time), `bucketSec?` (1–86400) | — (reads the file; `logStatus` only for a session with no end line) | the summary: a header, a per-PID table, events (thresholds, with the port voltage's low mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and min/mean/max per time bucket; "This log is still recording …" first when it is |
 
 **The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
-[--max-minutes N] | status | stop | list | summary <session>` (`mac-mcp/dist/obdlog.js`; an install's
+[--max-minutes N] | status | stop | list | summary <session>` (`server/dist/obdlog.js`; an install's
 `bin/bimmer-bridge-obdlog`) reads the same settings file and talks to the same recorder. It prints
 the same text as the tools; on failure the bracketed error on stderr and exit 1; a usage error exits 2.
 

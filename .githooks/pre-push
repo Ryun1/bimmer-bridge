@@ -25,7 +25,7 @@ cd "$top"
 # shellcheck disable=SC2046
 unset $(git rev-parse --local-env-vars)
 scripts/check-no-bmw-files.sh
-for pkg in mac-mcp watch/server; do
+for pkg in server watch/server; do
   if [ ! -d "$pkg/node_modules" ]; then
     echo "pre-push: $pkg/node_modules is missing: run (cd $pkg && npm ci) first" >&2
     exit 1
@@ -36,10 +36,10 @@ logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
 names=(typecheck test typecheck:tools test:tools test_serve watch/server:typecheck watch/server:test)
 cmds=(
-  "npm --prefix mac-mcp run typecheck"
-  "npm --prefix mac-mcp test"
-  "npm --prefix mac-mcp run typecheck:tools"
-  "npm --prefix mac-mcp run test:tools"
+  "npm --prefix server run typecheck"
+  "npm --prefix server test"
+  "npm --prefix server run typecheck:tools"
+  "npm --prefix server run test:tools"
   "python3 -m unittest watch/deploy/test_serve.py"
   "npm --prefix watch/server run typecheck"
   "npm --prefix watch/server test"

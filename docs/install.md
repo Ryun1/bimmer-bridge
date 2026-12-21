@@ -104,11 +104,15 @@ scripts/stage-install.sh --prefix <prefix> --node "$(command -v node)"
 `zig build -Doptimize=ReleaseSafe`, which runs its tests first and installs nothing if one fails
 (`Built: <repo>/ediabasd/zig-out/bin/ediabasd`). It then pins the engine it built
 ([the engine pin](#the-engine-pin)): `Pinned: <path> (sha256 <first 12 digits>)`. Last it installs,
-typechecks, tests and builds the MCP server (`Built: <repo>/mac-mcp/dist/index.js`) and prints the
+typechecks, tests and builds the MCP server (`Built: <repo>/server/dist/index.js`) and prints the
 engine's and the server's versions, which must be the same. On a first install the engine's
 config does not exist yet ([next section](#the-engines-config)), so the engine's version reads
 `unknown (health: …)` until it does; that is expected. It never edits a config. The tests
 that need the git submodule `third_party/ediabaslib` skip without it; nothing else needs it.
+A checkout from before the MCP server moved from `mac-mcp/` to `server/` keeps a git-ignored
+`mac-mcp/` folder (its old build); `scripts/update-mac.sh` then ends with a note saying so. Delete
+that folder, and change a Claude Desktop config or `claude mcp` registration that names
+`<repo>/mac-mcp/dist/index.js` to name `<repo>/server/dist/index.js`.
 
 `skills/install.sh --no-link` builds the two `.skill` files into `skills/dist/` (without them
 `scripts/stage-install.sh` stages no skills and says so on stderr). Last,
@@ -129,9 +133,9 @@ is an absolute path), as it is (the two files have the same keys and format), or
 with every setting at its default.
 
 If the checkout ran release 0.15.0 or older, `scripts/stage-install.sh` refuses its first stage with
-"mac-mcp/dist holds files that are not the build of a source under mac-mcp/src (a stale build:
-delete mac-mcp/dist and build again)": `scripts/update-mac.sh` never clears `mac-mcp/dist`, and it
-still holds the removed VM client's build. Run `rm -rf mac-mcp/dist && scripts/update-mac.sh --no-pull`
+"server/dist holds files that are not the build of a source under server/src (a stale build:
+delete server/dist and build again)": `scripts/update-mac.sh` never clears `server/dist`, and it
+still holds the removed VM client's build. Run `rm -rf server/dist && scripts/update-mac.sh --no-pull`
 in the checkout, then stage again.
 
 To run the checkout's own server without staging (when working on the bridge), see
@@ -332,7 +336,7 @@ written) unless every path it would derive from `HOME` is set absolutely.
   the pin as it is; `--engine-only` builds only the engine; the two together are a usage error.
   With no `zig`, or one that is not 0.16.0, it stops before building anything. Coming from a
   checkout whose own server you ran (release 0.15.0 or older included): copy its
-  `config.local.json` to `bridge.json`, and clear a stale `mac-mcp/dist` first, as
+  `config.local.json` to `bridge.json`, and clear a stale `server/dist` first, as
   [From source](#from-source) says.
 
 Then **restart Claude** so it starts the new server: quit the desktop app with Cmd+Q and open it

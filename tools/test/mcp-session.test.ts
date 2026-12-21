@@ -1,5 +1,5 @@
 // tools/test/mcp-session.test.ts
-// The one test that runs the real MCP server (mac-mcp/src, createAppServer) against a real engine
+// The one test that runs the real MCP server (server/src, createAppServer) against a real engine
 // process: ediabasd's replay build (`zig build replay`: ediabasd/zig-out/dev/ediabasd-replay) on an
 // empty replay, its Ecu folder the fixture SGBDs (`zig build fixtures`: ediabasd/zig-out/fixtures/Ecu).
 // No device is opened: the replay build's cable is the recording file. Every folder the server and
@@ -16,8 +16,8 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadConfig } from "../../mac-mcp/src/config.ts";
-import { createAppServer } from "../../mac-mcp/src/server.ts";
+import { loadConfig } from "../../server/src/config.ts";
+import { createAppServer } from "../../server/src/server.ts";
 
 const repo = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const REPLAY_BUILD = join(repo, "ediabasd/zig-out/dev/ediabasd-replay");

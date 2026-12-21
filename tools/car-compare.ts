@@ -10,7 +10,7 @@
  * telegram stops the run at once, exit 3. Leave the 24
  * gate-refused reads (m1-results section 2) out of every native job list.
  *
- *   (cd mac-mcp && npm run build)
+ *   (cd server && npm run build)
  *   DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net
  *   node tools/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.json --jobs tools/sessions/session-c.json --out ~/m2/c-native.jsonl
  *   node tools/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
@@ -58,10 +58,10 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-// Types from mac-mcp's sources; the code itself from its build (mac-mcp/dist).
-import type * as ErrorsModule from "../mac-mcp/src/errors.ts";
-import type * as NativeModule from "../mac-mcp/src/nativeClient.ts";
-import { LAST_VM_RELEASE } from "../mac-mcp/src/removed.ts";
+// Types from server's sources; the code itself from its build (server/dist).
+import type * as ErrorsModule from "../server/src/errors.ts";
+import type * as NativeModule from "../server/src/nativeClient.ts";
+import { LAST_VM_RELEASE } from "../server/src/removed.ts";
 import { outProblem } from "./out-path.ts";
 import { checkExpected, compareRuns, nativeRunSide, oneEngineProcess, readJobList, runJobs, type RunLine, type RunSide } from "./car-compare-lib.ts";
 import { entryMode, startScript } from "./entry-mode.ts";
@@ -159,7 +159,7 @@ export function parseCompareArgs(argv: string[]): CompareArgs {
   return { a: files[0]!, b: files[1]!, labels, exact };
 }
 
-const dist = (name: string) => new URL(`../mac-mcp/dist/${name}.js`, import.meta.url).href;
+const dist = (name: string) => new URL(`../server/dist/${name}.js`, import.meta.url).href;
 
 async function nativeSide(args: RunArgs): Promise<{ side: RunSide; close: () => void }> {
   const { NativeClient } = (await import(dist("nativeClient"))) as typeof NativeModule;
@@ -168,7 +168,7 @@ async function nativeSide(args: RunArgs): Promise<{ side: RunSide; close: () => 
   // One engine process per run: the one the check sees is the one every job goes to.
   const guard = oneEngineProcess((c, a, o) => nodeSpawn(c, a, o));
   // No checkSent: this dev script does not run the Mac's second check of the frames sent (PR C,
-  // mac-mcp/src/sentCheck.ts); only the MCP server does. The engine's own gate still applies.
+  // server/src/sentCheck.ts); only the MCP server does. The engine's own gate still applies.
   const client = new NativeClient({
     binary: args.ediabasd,
     configPath: args.ediabasdConfig,

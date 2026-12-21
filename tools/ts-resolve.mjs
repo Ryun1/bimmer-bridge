@@ -1,11 +1,11 @@
-// Lets Node (type stripping, no build) run desk tool entry points that import mac-mcp/src:
+// Lets Node (type stripping, no build) run desk tool entry points that import server/src:
 //  - an import written "./x.js" for the compiler is retried as "./x.ts" when no .js exists;
-//  - "@modelcontextprotocol/sdk/*" (tools/ has no node_modules) resolves to mac-mcp's copy, the
+//  - "@modelcontextprotocol/sdk/*" (tools/ has no node_modules) resolves to server/'s copy, the
 //    same mapping tools/vitest.config.ts uses.
 // Used by `node --import ./tools/ts-resolve.mjs tools/preflight-check.ts`.
 import { register } from "node:module";
 
-const sdk = new URL("../mac-mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/", import.meta.url).href;
+const sdk = new URL("../server/node_modules/@modelcontextprotocol/sdk/dist/esm/", import.meta.url).href;
 
 register(
   "data:text/javascript," +

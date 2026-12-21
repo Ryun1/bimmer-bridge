@@ -11,8 +11,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { formatBridgeHealth, REPLAY_WARNING } from "../../mac-mcp/src/format.ts";
-import type { NativeHealth } from "../../mac-mcp/src/nativeClient.ts";
+import { formatBridgeHealth, REPLAY_WARNING } from "../../server/src/format.ts";
+import type { NativeHealth } from "../../server/src/nativeClient.ts";
 import { isReplayHealth, runCalls } from "../mcp-desk-lib.ts";
 import { main } from "../mcp-desk.ts";
 

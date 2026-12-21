@@ -223,7 +223,7 @@ describe("the Mac's telegram check imports only its own code", () => {
   }
 });
 
-describe("no file in mac-mcp/src reads gate/, kline/ or ediabasd/", () => {
+describe("no file in server/src reads gate/, kline/ or ediabasd/", () => {
   const files = sources(SRC);
   it("finds the sources", () => expect(files.length).toBeGreaterThan(40));
   for (const path of files) {

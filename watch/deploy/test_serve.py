@@ -541,7 +541,7 @@ class BindAndClients(unittest.TestCase):
             self.assertIsNone(cfg, bad)
 
     def test_local_config_keys_match_the_mcp_server(self):
-        config_ts = (Path(__file__).resolve().parent.parent.parent / "mac-mcp" / "src" / "config.ts"
+        config_ts = (Path(__file__).resolve().parent.parent.parent / "server" / "src" / "config.ts"
                      ).read_text(encoding="utf-8")
         block = re.search(r"const LOCAL_KEYS = \[(.*?)\] as const;", config_ts, re.S).group(1)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
@@ -552,7 +552,7 @@ class BindAndClients(unittest.TestCase):
         self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, watch_ts)
 
     def test_retired_keys_match_the_mcp_server(self):
-        config_ts = (Path(__file__).resolve().parent.parent.parent / "mac-mcp" / "src" / "config.ts"
+        config_ts = (Path(__file__).resolve().parent.parent.parent / "server" / "src" / "config.ts"
                      ).read_text(encoding="utf-8")
         block = re.search(r"export const RETIRED_KEYS[^=]*= \{(.*?)\};", config_ts, re.S).group(1)
         self.assertEqual(tuple(re.findall(r"^\s*(\w+):", block, re.M)), serve.RETIRED_KEYS)

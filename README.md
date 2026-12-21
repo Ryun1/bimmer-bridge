@@ -1,7 +1,7 @@
 # bimmer-bridge
 
 A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS's SGBD files. A
-local MCP server (`mac-mcp/`, TypeScript) offers nineteen tools to Claude Code and the Claude
+local MCP server (`server/`, TypeScript) offers nineteen tools to Claude Code and the Claude
 desktop app: the sixteen `ediabas_*` tools, `bridge_health`, `bridge_logs_list` and
 `bridge_logs_read`, plus eight `obd_*` tools when `obdReader` is set (a Bluetooth OBD reader,
 [docs/obd.md](docs/obd.md)). It starts the project's own engine, `ediabasd` (`ediabasd/`,
@@ -28,7 +28,7 @@ the VM's trace files. It reads no car.
 
 ```mermaid
 flowchart LR
-  Claude["Claude"] -- "MCP, stdio" --> MCP["MCP server<br/>mac-mcp/"]
+  Claude["Claude"] -- "MCP, stdio" --> MCP["MCP server<br/>server/"]
   MCP -- "JSON lines, stdio" --> Engine["ediabasd<br/>ediabasd/"]
   Engine --> Kline["libkline<br/>kline/: cable layer + frame gate"]
   Kline -- "K+DCAN cable" --> Car["BMW"]

@@ -3,11 +3,11 @@
  * A list of tool calls through this checkout's built MCP server, on a replay build only (plan 5,
  * task 18): the desk sessions of the desk gate.
  *
- *   (cd mac-mcp && npm run build)
+ *   (cd server && npm run build)
  *   EDIABAS_BACKEND=native EDIABASD_PATH=<a replay build> … node --import ./tools/ts-resolve.mjs tools/mcp-desk.ts \
  *     --calls FILE.json --out DIR
  *
- * It starts mac-mcp/dist/index.js with this Node over stdio, giving it this process's whole
+ * It starts server/dist/index.js with this Node over stdio, giving it this process's whole
  * environment (mcp-call-lib.ts serverParams: the caller chooses the backend, the engine and every
  * folder the server writes), then runs mcp-desk-lib.ts runCalls: bridge_health first, and nothing
  * else unless a line of it starts with the replay warning; then each call of FILE once, in order;
@@ -123,7 +123,7 @@ export interface McpDeskDeps {
 /** This checkout's built server, started with this Node and this process's whole environment. */
 async function connectBuiltServer() {
   const params = serverParams(process.env, repo, process.execPath);
-  if (!existsSync(params.args![0]!)) throw new Error(`${params.args![0]} does not exist: build mac-mcp first (cd mac-mcp && npm run build)`);
+  if (!existsSync(params.args![0]!)) throw new Error(`${params.args![0]} does not exist: build the MCP server first (cd server && npm run build)`);
   const client = new Client({ name: "mcp-desk", version: "0.0.0" });
   await client.connect(new StdioClientTransport(params));
   return { client, close: () => client.close() };

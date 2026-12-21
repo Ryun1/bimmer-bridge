@@ -119,7 +119,7 @@ bimmer-bridge-obdlog summary <session>
 ```
 
 Also `read <pid…>`, `dtcs` and `--max-minutes N`. In a checkout it is
-`node mac-mcp/dist/obdlog.js`; an installed bridge has `bin/bimmer-bridge-obdlog`. It reads the
+`node server/dist/obdlog.js`; an installed bridge has `bin/bimmer-bridge-obdlog`. It reads the
 same settings file and talks to the same recorder, so a log started from the CLI can be stopped
 and read by Claude.
 

@@ -18,8 +18,18 @@ const word = (...parts: string[]) => parts.join("");
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** An EDIABAS path on the agent (its job and describe endpoints), in any case. */
 const EDIABAS_PATH = new RegExp(esc(word("/", "edia", "bas", "/")), "i");
+/**
+ * The bridge's own server's folder, by a path that reaches it: from the repo root (its src/, dist/,
+ * test/, package.json or README.md, but not this package's own path under watch/) or relatively,
+ * two folders up and into it, as from a folder of this package. Its old name is in BRIDGE_NAMES too.
+ */
+const BRIDGE_SERVER = word("ser", "ver");
+const BRIDGE_SERVER_PATHS = [
+  `(?<![\\w-])(?<!${esc(word("wat", "ch/"))})${BRIDGE_SERVER}/(?:${["src", "dist", "test", "package.json", "README.md"].map(esc).join("|")})`,
+  esc(word("../../", BRIDGE_SERVER, "/")),
+];
 /** The bridge's own server, its policy files and the native engine, by name. */
-const BRIDGE_NAMES = new RegExp([word("mac", "-", "mcp"), word("policy", ".json"), word("telegrams", ".json"), word("edia", "basd")].map(esc).join("|"));
+const BRIDGE_NAMES = new RegExp([...[word("mac", "-", "mcp"), word("policy", ".json"), word("telegrams", ".json"), word("edia", "basd")].map(esc), ...BRIDGE_SERVER_PATHS].join("|"));
 /** The methods that change something on the other side. fetch upper-cases these four itself, so any case counts. */
 const WRITE_VERBS = [word("PO", "ST"), word("PU", "T"), word("PAT", "CH"), word("DEL", "ETE")];
 /**
@@ -94,6 +104,18 @@ describe("the package cannot reach EDIABAS or the car", () => {
     expect(word("GET ", "/edia", "bas/jobs")).toMatch(EDIABAS_PATH);
     expect(word("GET ", "/EDIA", "BAS/describe")).toMatch(EDIABAS_PATH);
     expect(word("../../../", "mac-", "mcp/src/server.js")).toMatch(BRIDGE_NAMES);
+    // The bridge's server folder from the repo root or relatively; this package's own path is not it.
+    for (const rest of ["/src/server.ts", "/dist/index.js", "/test/x.test.ts", "/package.json", "/README.md"]) {
+      expect(word("ser", "ver", rest), rest).toMatch(BRIDGE_NAMES);
+      expect(word("<repo>/", "ser", "ver", rest), rest).toMatch(BRIDGE_NAMES);
+      expect(word("`", "ser", "ver", rest, "`"), rest).toMatch(BRIDGE_NAMES);
+      expect(word("../../../", "ser", "ver", rest), rest).toMatch(BRIDGE_NAMES);
+      expect(word("watch/", "ser", "ver", rest), rest).not.toMatch(BRIDGE_NAMES);
+      expect(word("$PWD/watch/", "ser", "ver", rest), rest).not.toMatch(BRIDGE_NAMES);
+    }
+    expect(word("../../", "ser", "ver", "/x.js")).toMatch(BRIDGE_NAMES);
+    expect(word("../", "ser", "ver", "/x.js")).not.toMatch(BRIDGE_NAMES);
+    for (const s of ["@modelcontextprotocol/sdk/server/mcp.js", "@hono/node-server/x", "observer/src/a.ts", "the MCP server", "server.ts"]) expect(s).not.toMatch(BRIDGE_NAMES);
     expect(word("policy/", "pol", "icy.json")).toMatch(BRIDGE_NAMES);
     expect(word("policy/", "tele", "grams.json")).toMatch(BRIDGE_NAMES);
     expect(word("edia", "basd/zig-out/bin/", "edia", "basd")).toMatch(BRIDGE_NAMES);

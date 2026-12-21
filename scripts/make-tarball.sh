@@ -98,7 +98,7 @@ done
 
 step "Building the MCP server and the skill files"
 # No package's install script runs (only fsevents, a dev package, has one; release.sh's npm ci too).
-(cd "$src/mac-mcp" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
+(cd "$src/server" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 bash "$src/skills/install.sh" --no-link
 
 step "Staging $name"
@@ -122,7 +122,7 @@ for f in bin/ediabasd bin/kline bin/bimmer-bridge-mcp bin/bimmer-bridge-obdlog; 
   [ -x "$u/$f" ] || die "the unpacked tree has no executable $f"
 done
 for f in libexec/bimmer-bridge/VERSION libexec/bimmer-bridge/policy/policy.json libexec/bimmer-bridge/policy/deny-reasons.json \
-  libexec/bimmer-bridge/policy/telegrams.json libexec/bimmer-bridge/policy/obd.json libexec/bimmer-bridge/mac-mcp/dist/index.js libexec/bimmer-bridge/mac-mcp/dist/obdlog.js libexec/bimmer-bridge/mac-mcp/dist/obdlogd.js libexec/bimmer-bridge/mac-mcp/package.json \
+  libexec/bimmer-bridge/policy/telegrams.json libexec/bimmer-bridge/policy/obd.json libexec/bimmer-bridge/server/dist/index.js libexec/bimmer-bridge/server/dist/obdlog.js libexec/bimmer-bridge/server/dist/obdlogd.js libexec/bimmer-bridge/server/package.json \
   share/bimmer-bridge/config.local.example.json share/doc/bimmer-bridge/LICENSE share/doc/bimmer-bridge/NOTICE.md \
   share/doc/bimmer-bridge/README.md; do
   [ -f "$u/$f" ] || die "the unpacked tree has no $f"

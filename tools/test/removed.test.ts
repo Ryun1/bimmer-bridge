@@ -19,6 +19,16 @@ export const REMOVED_PATHS: string[] = [
   "mac-mcp/test/fixtures.ts",
   "mac-mcp/test/stubAgent.ts",
   "mac-mcp/test/vmTools.test.ts",
+  // mac-mcp/ became server/ (repo layout, task 6): the same files stay gone at their new home.
+  "server/src/agentClient.ts",
+  "server/src/token.ts",
+  "server/src/vmAddress.ts",
+  "server/test/agentClient.test.ts",
+  "server/test/token.test.ts",
+  "server/test/vmAddress.parse.test.ts",
+  "server/test/fixtures.ts",
+  "server/test/stubAgent.ts",
+  "server/test/vmTools.test.ts",
   // Task 5: the dev tools that served only the VM path. (Task 4 listed dev/test/mcp-session.test.ts,
   // the replay agent's session; task 5 writes a new one on the replay engine under that name.)
   "dev/fixtures/",
@@ -92,14 +102,14 @@ type AllowedSection = { file: string; from: string; to: string[] };
 
 export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allowedIn?: string[]; allowedInSection?: AllowedSection[] }[] = [
   // Task 4.
-  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "dev/", "tools/", "scripts/", "policy/cases/golden/", "reference/harness/", "reference/reference-engine.sh", "reference/reference-replay.sh"] },
-  ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/"] })),
+  { word: "AgentClient", why: "the VM client (task 4)", under: ["mac-mcp/", "server/", "dev/", "tools/", "scripts/", "policy/cases/golden/", "reference/harness/", "reference/reference-engine.sh", "reference/reference-replay.sh"] },
+  ...["vm_health", "vm_list_windows", "vm_screenshot", "vm_logs_list", "vm_logs_read"].map((word) => ({ word, why: "the bridge's vm_* tools (task 4)", under: ["mac-mcp/src/", "server/src/"] })),
   // config.ts reads EDIABAS_AGENT_URL only to refuse it (R10); EDIABAS_BACKEND it reads to refuse vm.
-  { word: "EDIABAS_AGENT_URL", why: "the VM agent's address (task 4)", under: ["mac-mcp/src/"], allowedIn: ["mac-mcp/src/config.ts"] },
-  ...["EDIABAS_AGENT_PORT", "EDIABAS_AGENT_TOKEN", "EDIABAS_VM_NAME", "EDIABAS_VM_MAC"].map((word) => ({ word, why: "a VM setting the bridge no longer reads (task 4)", under: ["mac-mcp/src/"] })),
+  { word: "EDIABAS_AGENT_URL", why: "the VM agent's address (task 4)", under: ["mac-mcp/src/", "server/src/"], allowedIn: ["mac-mcp/src/config.ts", "server/src/config.ts"] },
+  ...["EDIABAS_AGENT_PORT", "EDIABAS_AGENT_TOKEN", "EDIABAS_VM_NAME", "EDIABAS_VM_MAC"].map((word) => ({ word, why: "a VM setting the bridge no longer reads (task 4)", under: ["mac-mcp/src/", "server/src/"] })),
   // The agent's policy mismatch; the engine's (enginePolicyMismatch, code policy_mismatch) stays.
-  { word: "policyMismatch", why: "the agent's policy mismatch (task 4)", under: ["mac-mcp/src/"] },
-  ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/"] })),
+  { word: "policyMismatch", why: "the agent's policy mismatch (task 4)", under: ["mac-mcp/src/", "server/src/"] },
+  ...["vm_not_running", "agent_not_answering", "local_network_blocked", "no_token", "wrong_service", "agent_outdated"].map((word) => ({ word, why: "an error code of the VM client (task 4)", under: ["mac-mcp/src/", "server/src/"] })),
   // Task 5.
   { word: "replay-agent", why: "the stand-in VM agent on recorded fixtures (task 5)" },
   // Task 6.
@@ -119,7 +129,7 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
   ...["vm-agent", "watch/agent"].map((word) => ({
     word,
     why: "EdiabasAgent.Core's reference half moved to reference/engine/Core (task 6)",
-    under: ["ediabasd/", "reference/", "dev/", "tools/", "scripts/", "policy/cases/golden/", "kline/", "mac-mcp/"],
+    under: ["ediabasd/", "reference/", "dev/", "tools/", "scripts/", "policy/cases/golden/", "kline/", "mac-mcp/", "server/"],
     allowedIn: ["tools/README.md"],
   })),
   // Task 7. The two shared case files keep their text (each names the implementations that run it);
@@ -142,7 +152,7 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
     under: ["release.sh", "scripts/release.sh"],
   })),
   // Follow-up M1b: the server's VM wording, behind flags every call site set to native.
-  ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/"] })),
+  ...["ProgramData", "telegram gate would refuse", "a BMW tool started in the VM", "none configured in the agent", "the agent gave no error"].map((word) => ({ word, why: "the server's VM wording (follow-up M1b)", under: ["mac-mcp/src/", "server/src/"] })),
   // Task 12: the bridge's documents and its skill describe one backend. The watch side (watch/agent/,
   // watch/vm-scripts/, watch/server/) is not under these entries: they are where the VM is still written about. The last
   // section of docs/install.md and the README's status lines (the "## Status" paragraph, before its
@@ -164,7 +174,7 @@ export const REMOVED_WORDS: { word: string; why: string; under?: string[]; allow
 ];
 // History, plans, trip results and spikes are the record of what was true then and keep their
 // wording; so does the changelog a skill carries. Every other document is scanned (task 12).
-const NOT_SCANNED = ["docs/history/", "third_party/", ".gitignore", "tools/test/removed.test.ts", "mac-mcp/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
+const NOT_SCANNED = ["docs/history/", "third_party/", ".gitignore", "tools/test/removed.test.ts", "mac-mcp/src/removed.ts", "server/src/removed.ts", "skills/bimmer-bridge/references/changelog.md"];
 /**
  * Parts of a scanned file that are records, for every word: CHANGELOG.md from the 0.12.0 notes to its
  * end is what the history folder's release notes held (0.12.0 and older, and the at-the-car records).
@@ -306,8 +316,8 @@ describe("the tombstone's helpers, on synthetic input", () => {
   });
   it("scans the documents and the skills, but not the records under docs/ (history, plans, results, spikes)", () => {
     const w = { word: "x", why: "t" };
-    const files = ["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md", "CHANGELOG.md", "docs/history/PLAN.md", "docs/history/spikes/a.md", "docs/history/plans/a.md", "docs/history/results/m3-results.md"];
-    expect(scannedFor(w, files)).toEqual(["docs/tools.md", "mac-mcp/README.md", "skills/bimmer-bridge/SKILL.md", "CHANGELOG.md"]);
+    const files = ["docs/tools.md", "mac-mcp/README.md", "server/README.md", "skills/bimmer-bridge/SKILL.md", "CHANGELOG.md", "docs/history/PLAN.md", "docs/history/spikes/a.md", "docs/history/plans/a.md", "docs/history/results/m3-results.md"];
+    expect(scannedFor(w, files)).toEqual(["docs/tools.md", "mac-mcp/README.md", "server/README.md", "skills/bimmer-bridge/SKILL.md", "CHANGELOG.md"]);
   });
   it("scopes the documents' words to docs/, the README and the bridge's skill, and keeps the watch side out", () => {
     const w = REMOVED_WORDS.find((r) => r.word === "VM backend");

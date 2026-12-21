@@ -35,15 +35,15 @@ ABI, and the `gate` object `ediabasd health` prints (`ruleVersion`, `list`, `mat
 - **libkline's frame gate** (`kline/src/gate.zig`): `kline/build.zig` builds it from
   `src/policy.zig`, `src/allowlist_json.zig` and `tools/gen_allowlist.zig`, and judges every
   frame the engine sends to the cable with it before the frame leaves. A refusal latches.
-- **The Mac's pre-flight** (`mac-mcp/src/preflight.ts`, `sentCheck.ts`): the MCP server's own
-  TypeScript port of the rule (`mac-mcp/src/telegramRule.ts`), which shares no code with this
+- **The Mac's pre-flight** (`server/src/preflight.ts`, `sentCheck.ts`): the MCP server's own
+  TypeScript port of the rule (`server/src/telegramRule.ts`), which shares no code with this
   folder, judges a job's code before it is sent and the frames the engine says it sent after.
 
 Two shared case files keep the implementations from drifting apart:
 
 - [`policy/cases/telegram-cases.json`](../policy/cases/telegram-cases.json) (concept and frame, with the
   expected verdict) is run by this folder (`src/cases_test.zig`), by libkline's frame gate
-  (`kline/src/gate.zig`), by the Mac's port (`mac-mcp/test/telegramRule.test.ts` and
+  (`kline/src/gate.zig`), by the Mac's port (`server/test/telegramRule.test.ts` and
   `sentCheck.test.ts`) and by the .NET reference (`reference/engine/Core.Tests/TelegramRuleTests.cs`).
 - [`policy/cases/telegrams-parse-cases.json`](../policy/cases/telegrams-parse-cases.json) (list texts each
   parser must accept or refuse) is run by this folder's parser (`src/parse_cases_test.zig`) and

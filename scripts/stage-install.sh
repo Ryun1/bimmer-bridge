@@ -2,7 +2,7 @@
 # Lays an already built tree out under a prefix: the installed layout of a release tarball and of
 # the Homebrew formula (docs/development.md, "Releasing"). It builds nothing: the engines
 # (kline/ and ediabasd/, `zig build -Doptimize=ReleaseSafe`) and the MCP server (`npm ci && npm run
-# build` in mac-mcp/) must be built first; the skill files (skills/install.sh --no-link) are copied
+# build` in server/) must be built first; the skill files (skills/install.sh --no-link) are copied
 # when they are there.
 #
 #   <prefix>/bin/ediabasd                  the engine
@@ -11,7 +11,7 @@
 #                                          when unset, then execs node (or --node) on the MCP server
 #   <prefix>/bin/bimmer-bridge-obdlog      the same launcher for the OBD logger's CLI (dist/obdlog.js)
 #   <prefix>/libexec/bimmer-bridge/        VERSION, policy/ (the four files the server reads) and
-#                                          mac-mcp/ (dist/, package.json, node_modules/ without the
+#                                          server/ (dist/, package.json, node_modules/ without the
 #                                          dev packages): the checkout's shape, so the server's
 #                                          ../../policy/ and ../package.json lookups hold
 #   <prefix>/share/bimmer-bridge/          config.local.example.json, skills/*.skill
@@ -31,8 +31,8 @@
 #                  hold (the one definition of it: release.sh, CI and the tests use this)
 #   --check-list   the same, over the paths read from stdin, one per line, relative to the tree's
 #                  top (a tarball's `tar -tzf` with its top folder taken off); an empty list fails
-# Exit 0 when the tree is laid out (or passes the check); 1 when an input is not built, mac-mcp/dist
-# holds a file that is not the build of a source under mac-mcp/src (a stale build), a tree cannot be
+# Exit 0 when the tree is laid out (or passes the check); 1 when an input is not built, server/dist
+# holds a file that is not the build of a source under server/src (a stale build), a tree cannot be
 # listed whole, the prefix is not empty, --node is not an executable file by an absolute path, or
 # the tree holds what a release must not (a prefix this run made is then removed, one that was there
 # is emptied again); 2 on a usage error. It writes nothing outside the prefix (npm keeps its cache
@@ -130,19 +130,19 @@ required=(
   policy/deny-reasons.json
   policy/telegrams.json
   policy/obd.json
-  mac-mcp/dist/index.js
-  mac-mcp/dist/obdlog.js
-  mac-mcp/dist/obdlogd.js
-  mac-mcp/package.json
-  mac-mcp/package-lock.json
-  mac-mcp/node_modules
+  server/dist/index.js
+  server/dist/obdlog.js
+  server/dist/obdlogd.js
+  server/package.json
+  server/package-lock.json
+  server/node_modules
   config.local.example.json
   LICENSE
   NOTICE.md
   README.md
 )
 for f in "${required[@]}"; do
-  [ -e "$repo/$f" ] || die "not built, or missing: $repo/$f (build first: zig build -Doptimize=ReleaseSafe in kline/ and ediabasd/, npm ci && npm run build in mac-mcp/)"
+  [ -e "$repo/$f" ] || die "not built, or missing: $repo/$f (build first: zig build -Doptimize=ReleaseSafe in kline/ and ediabasd/, npm ci && npm run build in server/)"
 done
 command -v npm >/dev/null 2>&1 || die "npm not found (it takes the dev packages out of the staged node_modules)"
 
@@ -160,12 +160,12 @@ not_built_from_src() {
       *.js) base="${f%.js}" ;;
       *) base="" ;;
     esac
-    if [ -z "$base" ] || [ ! -f "$repo/mac-mcp/src/$base.ts" ]; then printf '%s ' "mac-mcp/dist/$f"; fi
+    if [ -z "$base" ] || [ ! -f "$repo/server/src/$base.ts" ]; then printf '%s ' "server/dist/$f"; fi
   done
 }
-dist_files="$(files_in "$repo/mac-mcp/dist")" || die "could not list every file under $repo/mac-mcp/dist"
+dist_files="$(files_in "$repo/server/dist")" || die "could not list every file under $repo/server/dist"
 stale="$(printf '%s\n' "$dist_files" | sort | not_built_from_src)"
-[ -z "$stale" ] || die "mac-mcp/dist holds files that are not the build of a source under mac-mcp/src (a stale build: delete mac-mcp/dist and build again): $stale"
+[ -z "$stale" ] || die "server/dist holds files that are not the build of a source under server/src (a stale build: delete server/dist and build again): $stale"
 
 made_prefix=1
 if [ -e "$prefix" ]; then
@@ -196,7 +196,7 @@ trap cleanup EXIT
 lib="$prefix/libexec/bimmer-bridge"
 share="$prefix/share/bimmer-bridge"
 doc="$prefix/share/doc/bimmer-bridge"
-mkdir -p "$prefix/bin" "$lib/policy" "$lib/mac-mcp" "$share" "$doc"
+mkdir -p "$prefix/bin" "$lib/policy" "$lib/server" "$share" "$doc"
 
 cp "$repo/ediabasd/zig-out/bin/ediabasd" "$repo/kline/zig-out/bin/kline" "$prefix/bin/"
 chmod 755 "$prefix/bin/ediabasd" "$prefix/bin/kline"
@@ -205,16 +205,16 @@ cp "$repo/policy/policy.json" "$repo/policy/deny-reasons.json" "$repo/policy/tel
 
 # The server: its build, its manifest and its runtime packages only. npm prune works offline on the
 # copy: it removes what package-lock.json marks dev, and fetches nothing.
-cp -R "$repo/mac-mcp/dist" "$lib/mac-mcp/dist"
-cp "$repo/mac-mcp/package.json" "$repo/mac-mcp/package-lock.json" "$lib/mac-mcp/"
-cp -R "$repo/mac-mcp/node_modules" "$lib/mac-mcp/node_modules"
-(cd "$lib/mac-mcp" && npm prune --omit=dev --ignore-scripts --offline --no-audit --no-fund >/dev/null)
-rm -f "$lib/mac-mcp/package-lock.json"
+cp -R "$repo/server/dist" "$lib/server/dist"
+cp "$repo/server/package.json" "$repo/server/package-lock.json" "$lib/server/"
+cp -R "$repo/server/node_modules" "$lib/server/node_modules"
+(cd "$lib/server" && npm prune --omit=dev --ignore-scripts --offline --no-audit --no-fund >/dev/null)
+rm -f "$lib/server/package-lock.json"
 # Caches a test run leaves in node_modules (vitest's results under .vite and .vitest-cache, vite's
 # bundled config under .vite-temp), never shipped.
-rm -rf "$lib/mac-mcp/node_modules/.vite" "$lib/mac-mcp/node_modules/.vite-temp" "$lib/mac-mcp/node_modules/.vitest-cache" "$lib/mac-mcp/node_modules/.cache"
+rm -rf "$lib/server/node_modules/.vite" "$lib/server/node_modules/.vite-temp" "$lib/server/node_modules/.vitest-cache" "$lib/server/node_modules/.cache"
 # The scope folders prune leaves behind empty (@types, @vitest, ...).
-find "$lib/mac-mcp/node_modules" -mindepth 1 -type d -empty -delete
+find "$lib/server/node_modules" -mindepth 1 -type d -empty -delete
 
 cp "$repo/config.local.example.json" "$share/"
 shopt -s nullglob
@@ -234,8 +234,8 @@ cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 # its HOME check (B6); with HOME unset or empty, Node takes the home folder from the user database,
 # nothing stops, and the server reads its default config.local.json under libexec/bimmer-bridge/
 # (an edge case: Claude always passes HOME). bimmer-bridge-obdlog, the OBD logger's CLI
-# (mac-mcp/src/obdlog.ts), reads the same settings, so it gets the same launcher.
-# write_launcher NAME ENTRY WHAT: bin/NAME runs mac-mcp/dist/ENTRY; WHAT names it in its messages.
+# (server/src/obdlog.ts), reads the same settings, so it gets the same launcher.
+# write_launcher NAME ENTRY WHAT: bin/NAME runs server/dist/ENTRY; WHAT names it in its messages.
 write_launcher() {
   local name="$1" entry="$2" what="$3" launcher="$prefix/bin/$1"
   {
@@ -294,13 +294,13 @@ ENV
       echo "  echo \"$name: \$node was not found, so $what did not start: install Node.js 20 or later there again (brew install node).\" >&2"
       echo '  exit 127'
       echo 'fi'
-      echo "exec \"\$node\" \"\$prefix/libexec/bimmer-bridge/mac-mcp/dist/$entry\" \"\$@\""
+      echo "exec \"\$node\" \"\$prefix/libexec/bimmer-bridge/server/dist/$entry\" \"\$@\""
     else
       echo 'if ! command -v node >/dev/null 2>&1; then'
       echo "  echo \"$name: node was not found on PATH, so $what did not start: install Node.js 20 or later (brew install node), or start it with node's folder on PATH.\" >&2"
       echo '  exit 127'
       echo 'fi'
-      echo "exec node \"\$prefix/libexec/bimmer-bridge/mac-mcp/dist/$entry\" \"\$@\""
+      echo "exec node \"\$prefix/libexec/bimmer-bridge/server/dist/$entry\" \"\$@\""
     fi
   } > "$launcher"
   chmod 755 "$launcher"

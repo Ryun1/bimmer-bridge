@@ -30,9 +30,9 @@
  */
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { PolicyGuard } from "../mac-mcp/src/policy.ts";
-import { analyseJob, classifyService, SEVERITY, worstKind } from "../mac-mcp/src/sgbdCode.ts";
-import type { SentTelegram, ServiceKind, Telegram } from "../mac-mcp/src/sgbdCode.ts";
+import { PolicyGuard } from "../server/src/policy.ts";
+import { analyseJob, classifyService, SEVERITY, worstKind } from "../server/src/sgbdCode.ts";
+import type { SentTelegram, ServiceKind, Telegram } from "../server/src/sgbdCode.ts";
 
 export interface PrgJob {
   name: string;

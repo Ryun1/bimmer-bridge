@@ -19,16 +19,16 @@ below, its setup is [watch/agent/README.md](../watch/agent/README.md).
   10.0.x (any 10.0 feature band), so a newer major is refused, not silently used. For `dotnet` by
   hand, see below.
 - **Python 3** (the macOS one is enough), for `watch/deploy/serve.py` and its tests (the watch side).
-- The MCP server's dependencies, once: `(cd mac-mcp && npm ci)`. `tools/` has none of its own; its
-  tests run from `mac-mcp` and use its packages. The watch server (`watch/server/`) has its own:
+- The MCP server's dependencies, once: `(cd server && npm ci)`. `tools/` has none of its own; its
+  tests run from `server/` and use its packages. The watch server (`watch/server/`) has its own:
   `(cd watch/server && npm ci)`.
 
 ## Test suites
 
 | Suite | Command (from the repo root) | Covers |
 |---|---|---|
-| MCP server | `(cd mac-mcp && npm run typecheck && npm test)` | vitest: every tool against a stub engine and a fake `ediabasd` process, policy (every shared case), the pre-flight, the second check and the Mac's latch, the engine client, formatting (km to miles), audit |
-| tools | `(cd mac-mcp && npm run typecheck:tools && npm run test:tools)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `tools/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `tools/test/update-mac.test.ts`: `scripts/update-mac.sh` and `reference/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
+| MCP server | `(cd server && npm run typecheck && npm test)` | vitest: every tool against a stub engine and a fake `ediabasd` process, policy (every shared case), the pre-flight, the second check and the Mac's latch, the engine client, formatting (km to miles), audit |
+| tools | `(cd server && npm run typecheck:tools && npm run test:tools)` | the desk tools (comparisons, traces, telegrams, MCP calls) on synthetic input in temporary folders; `tools/test/mcp-session.test.ts`: a session of the real MCP server on a real engine process, the replay build (`ediabasd/zig-out/dev/ediabasd-replay`) on an empty replay and the fixture SGBDs, skipped with its reason until `(cd ediabasd && zig build replay fixtures)` has run; `tools/test/update-mac.test.ts`: `scripts/update-mac.sh` and `reference/reference-engine.sh` run from a copy in a temporary tree against a stub `zig`, so nothing is built |
 | cable layer | `(cd kline && zig build test --summary all)` | `libkline` and the `kline` CLI on ptys, replay recordings and paths that do not exist: the frame gate (every case in `policy/cases/telegram-cases.json`), the latch, the lock file, cable holders, the recorder and replay |
 | Zig engine | `(cd ediabasd && zig build test -Drequire_test_ecu=true --summary all)` | `ediabasd-zig`: the job policy and description screen (every shared case), the SGBD reader on synthetic files and upstream's test SGBDs, config, the Ecu folder, latch, variants, audit, describe, health, the front, stdio, and the CLI run as a child process. The interpreter core (`src/interp/`), followed step by step against the .NET engine's trace of corpus a and the fixtures. BESTDIS's listing in Zig, and the dev runner `ediabasd-run` run as a child process |
 | telegram gate | `(cd gate && zig build test --summary all)` | the telegram rule libkline's frame gate is built from, every case in `policy/cases/telegram-cases.json` |
@@ -56,7 +56,7 @@ The Zig suites need Zig 0.16 (`/opt/homebrew/bin/zig`), the reference and parity
 scripts/linux-suite.sh   # needs Docker
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
 $D test reference/engine/Core.Tests && $D test reference/engine/EdiabasLib.Native.Tests && $D test reference/engine/ediabasd-net.Tests && $D test watch/agent/EdiabasAgent.Tests && $D test reference/harness/coverage.Tests && $D test reference/harness/census.Tests
-(cd mac-mcp && npx vitest run && npm run test:tools)
+(cd server && npx vitest run && npm run test:tools)
 scripts/check-no-bmw-files.sh && scripts/check-public-tree.sh
 python3 -m unittest watch/deploy/test_serve.py
 ```
@@ -77,9 +77,11 @@ watch server stays its own package. The VM client, the token reader and the VM f
 server after 0.15.0: `watch/server/src/client.ts`, `token.ts` and `locate.ts` are
 the only copies now. For the rest, a change to the shared part of one is made in both. Each source's
 first comment line names its copy; files in `watch/server/` cannot name the other package (its boundary
-test refuses the name), so this table is the way back.
+test refuses a path into the MCP server's folder, `server/src`, `server/dist`, `server/test`,
+`server/package.json` or `server/README.md` from the repo root, or `../../server/`, while the
+package's own `watch/server/…` stays allowed; and the folder's old name), so this table is the way back.
 
-| `watch/server/src/` | Cut from `mac-mcp/src/` | What was kept |
+| `watch/server/src/` | Cut from `server/src/` | What was kept |
 |---|---|---|
 | `client.ts` | (none left) | the `/hello` proof, the request and the six watch paths; no EDIABAS path, no queue |
 | `locate.ts` | (none left) | the VM finder |
@@ -110,8 +112,8 @@ fakes and replay recordings.
 | Zig engine in ReleaseSafe | macOS | the ediabasd suite and its install in ReleaseSafe, the build the car runs |
 | Reference | macOS | the .NET reference engine: `reference/engine/Core.Tests`, `reference/engine/EdiabasLib.Native.Tests`, `reference/engine/ediabasd-net.Tests` |
 | Parity harness | macOS | `reference/harness/coverage.Tests` and `reference/harness/census.Tests`, then the golden rewrite check |
-| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`watch/agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `watch/vm-scripts/*.ps1` scripts. It builds no engine and runs nothing of `mac-mcp/`, `reference/engine/` or `policy/`; `watch/deploy/test_serve.py` does read `mac-mcp/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
-| Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `mac-mcp/`, the skill files, a `.sha256` beside each file checked by `scripts/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`scripts/make-tarball.sh`: built, staged with `scripts/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `scripts/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
+| VM watch | macOS | the watch side, which is not in the release: the watch server's typecheck and tests, the agent's tests and its win-x86 build (`watch/agent/build.sh --allow-dirty`), the deploy server's tests, and a `pwsh` parse of the four `watch/vm-scripts/*.ps1` scripts. It builds no engine and runs nothing of `server/`, `reference/engine/` or `policy/`; `watch/deploy/test_serve.py` does read `server/src/config.ts` as text, to hold `serve.py`'s copy of its key lists equal |
+| Release build (macOS), Release build (Linux), Release build (Linux aarch64) | both | from `git archive` output alone, with no submodule and no .NET (a `dotnet` first on `PATH` that fails any call: the runners have .NET in system folders, so it is shadowed, not removed): `zig build -Doptimize=ReleaseSafe` in `kline/` and `ediabasd/` (each runs its tests first, pinned as `kline-archive` and `ediabasd-archive`; the ones that read upstream's test SGBDs skip), `npm ci --ignore-scripts && npm run build` in `server/`, the skill files, a `.sha256` beside each file checked by `scripts/write-sha256sums.sh --check-each`, and `ediabasd health` on a config that names no device; then the release tarball made from the archive (`scripts/make-tarball.sh`: built, staged with `scripts/stage-install.sh`, packed, unpacked elsewhere, its MCP server started through a link by `scripts/check-staged-server.mjs`), `SHA256SUMS` and a checked `.sha256` beside it. The two Linux legs are the x86_64 and the aarch64 tarball a tag releases; the macOS tarball is not released |
 | Homebrew formula (macOS) | macOS | `Formula/bimmer-bridge.rb` installed with `brew install --build-from-source` from this commit's source archive in a scratch tap (`scripts/formula-for-archive.mjs`), with the formula's own Zig 0.16.0 and its suites first; then `brew test`, the installed tree held to what a release must not hold, its MCP server started as a user starts it, and every path the caveats name |
 
 **Skip pins.** Each suite's summary line goes through `scripts/check-skips.sh SUITE OS`, which fails
@@ -126,8 +128,8 @@ scripts/check-skips.sh kline macos < /tmp/kline.log`. The pins are CI's: on a Ma
 `~/ediabas-ecu/Ecu` the MCP server's suite runs the test that needs it and skips one test fewer.
 The deploy server's suite is pinned too (`serve`, Python's unittest summary).
 
-Two tests run on no CI job: `mac-mcp/test/valueMeanings.test.ts:91` needs the owner's Ecu folder
-(by design), and `mac-mcp/test/enginePin.test.ts:105` needs a case-insensitive volume, which the
+Two tests run on no CI job: `server/test/valueMeanings.test.ts:91` needs the owner's Ecu folder
+(by design), and `server/test/enginePin.test.ts:105` needs a case-insensitive volume, which the
 MCP server's suite has only on a Mac, while CI runs that suite on Linux. Both run at the desk.
 
 **The golden rewrite check** ends the parity job. The five .NET suites that write golden files
@@ -174,13 +176,13 @@ harness and the gate screen are in `reference/harness/`
 
 | File | What |
 |---|---|
-| `tools/ts-resolve.mjs` | lets Node run a desk tool entry point that imports `mac-mcp/src` (`node --import ./tools/ts-resolve.mjs tools/preflight-check.ts`) |
+| `tools/ts-resolve.mjs` | lets Node run a desk tool entry point that imports `server/src` (`node --import ./tools/ts-resolve.mjs tools/preflight-check.ts`) |
 | `tools/sgbd-sweep.ts` | reads copies of the owner's SGBD and group files (`.prg`, `.grp`), decodes each job's code (instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every job the job policy allows, under the SGBD's name or any group that resolves to it, that sends something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)) |
 | `tools/trace-diff.ts`, `tools/trace-opcodes.ts`, `tools/trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([reference/harness/README.md](../reference/harness/README.md#trace-diffts)) |
-| `tools/test/` | vitest tests for the desk tools and the scripts, run from `mac-mcp`; `mcp-session.test.ts` runs the real MCP server on the replay build; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
+| `tools/test/` | vitest tests for the desk tools and the scripts, run from `server/`; `mcp-session.test.ts` runs the real MCP server on the replay build; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
 
 ```sh
-(cd mac-mcp && npm run typecheck:tools && npm run test:tools)
+(cd server && npm run typecheck:tools && npm run test:tools)
 ```
 
 The deploy server is in `watch/deploy/` (the watch side): `serve.py` serves `watch/vm-scripts/*.ps1`
@@ -232,9 +234,9 @@ menu):
 4. Register the checkout's server in place of a staged launcher, with the absolute path of a
    `node` that stays where it is (`command -v node` prints the one on `PATH`; not one inside an
    nvm version folder), from the repo root:
-   `claude mcp add --scope user bimmer-bridge -- "$(command -v node)" "$PWD/mac-mcp/dist/index.js"`.
+   `claude mcp add --scope user bimmer-bridge -- "$(command -v node)" "$PWD/server/dist/index.js"`.
    For the desktop app, the same two absolute paths as `"command"` and `"args"`. The server must
-   stay at `mac-mcp/dist/index.js` inside the checkout: it loads `policy/policy.json` from two
+   stay at `server/dist/index.js` inside the checkout: it loads `policy/policy.json` from two
    folders up.
 5. Restart Claude. `bridge_health` shows `Engine: ediabasd-zig {version}`, an `Engine pin:` line
    (`matches` for the checkout's pinned build), and a `WARNING` when that version is not the MCP
@@ -289,11 +291,11 @@ earlier deny-list gate.
 ## Policy fixtures: both sides must agree
 
 `policy/policy.json` is read by three parsers and evaluators: the engine's in Zig
-(`ediabasd/src/policy.zig`), the MCP server's in TypeScript (`mac-mcp/src/policy.ts`) and the .NET
+(`ediabasd/src/policy.zig`), the MCP server's in TypeScript (`server/src/policy.ts`) and the .NET
 reference's in C# (`reference/engine/Core/JobPolicy.cs`). Two shared files keep them identical:
 
 - `policy/cases/policy-cases.json`: ECU, job, and the expected `allowed`, `rule` and `screen`.
-  `ediabasd/src/policy.zig`'s tests, `mac-mcp/test/policy.test.ts` and
+  `ediabasd/src/policy.zig`'s tests, `server/test/policy.test.ts` and
   `reference/engine/Core.Tests/JobPolicyTests.cs` run every case.
 - `policy/cases/policy-parse-cases.json`: whole policy texts each parser must accept or refuse
   (unknown or duplicate keys, bad `descriptionScreen.ignore`, ...).
@@ -338,8 +340,8 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
 
 `scripts/release.sh` stops at the first failure and:
 1. checks that these versions are the same and are `x.y.z`: `VERSION`, and `version` in
-   `mac-mcp/package.json` and both fields of `mac-mcp/package-lock.json`. To bump, change all of
-   them (`npm --prefix mac-mcp version <x.y.z> --no-git-tag-version` updates both `mac-mcp`
+   `server/package.json` and both fields of `server/package-lock.json`. To bump, change all of
+   them (`npm --prefix server version <x.y.z> --no-git-tag-version` updates both `server/`
    files). `ediabasd` embeds `VERSION` when it is built; libkline's own version
    (`kline/src/root.zig`) is printed, not compared. The watch side (`watch/server/`, the agent in the
    VM) has versions of its own and is not compared;
@@ -347,14 +349,14 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    then hold the changes, the archive, which is `HEAD`, does not; not a release). Not clean means a
    tracked file with uncommitted changes anywhere, or an untracked file that `.gitignore` does not
    cover under a release input: `VERSION`, `global.json`, `policy/`, `gate/`, `kline/`,
-   `ediabasd/`, `mac-mcp/`, `scripts/`, `tools/`, `skills/` or `reference/`. The message names the untracked
+   `ediabasd/`, `server/`, `scripts/`, `tools/`, `skills/` or `reference/`. The message names the untracked
    files;
 3. refuses any Zig but 0.16.0, naming the version it found: a newer Homebrew `zig` must not
    silently build a different engine;
 4. runs every suite of [Test suites](#test-suites) but the watch side's (which CI's "VM watch"
    job runs): kline, gate and ediabasd (`-Drequire_test_ecu=true`), the reference's five .NET
    suites (`--no-reference` leaves them out), the MCP server's and the desk tools' typecheck and
-   tests (after `npm ci` in `mac-mcp/`, so the packages tested are the ones built and staged),
+   tests (after `npm ci` in `server/`, so the packages tested are the ones built and staged),
    `scripts/check-no-bmw-files.sh` and `scripts/check-public-tree.sh`. Before the desk tools' tests it
    builds ediabasd's replay build and the fixture SGBDs (`zig build replay fixtures`), which one
    of them needs and a clean worktree lacks. Each suite runs in its own
@@ -366,7 +368,7 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    golden writers run in write mode, which `scripts/release.sh` does not do: CI's "Parity harness" job
    runs it;
 5. builds `kline/` and `ediabasd/` with `zig build -Doptimize=ReleaseSafe` (each runs its tests
-   first and installs nothing if one fails), the MCP server from nothing (`mac-mcp/dist` is
+   first and installs nothing if one fails), the MCP server from nothing (`server/dist` is
    deleted first: `tsc` never clears it, so a removed source's output would be staged) and one
    `.skill` file per skill in `skills/dist/` (`skills/install.sh --no-link`,
    which does not touch `~/.claude/skills`);
@@ -413,7 +415,7 @@ the same layout:
 <prefix>/bin/bimmer-bridge-mcp          launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG when unset, then execs node (or --node)
 <prefix>/libexec/bimmer-bridge/VERSION
 <prefix>/libexec/bimmer-bridge/policy/  policy.json, deny-reasons.json, telegrams.json
-<prefix>/libexec/bimmer-bridge/mac-mcp/ dist/, package.json, node_modules/ (runtime packages only)
+<prefix>/libexec/bimmer-bridge/server/  dist/, package.json, node_modules/ (runtime packages only)
 <prefix>/share/bimmer-bridge/           config.local.example.json, skills/*.skill
 <prefix>/share/doc/bimmer-bridge/       LICENSE, NOTICE.md, README.md
 ```
@@ -431,8 +433,8 @@ node instead and needs none on `PATH`: the formula gives it Homebrew's `node`, s
 the launcher with a `PATH` that usually lacks Homebrew's `bin/`; if that node is gone when the
 launcher runs, it names it and exits 127.
 
-The script refuses a `mac-mcp/dist` that holds a file that is not what `tsc` makes of a `.ts` under
-`mac-mcp/src` (a `.js`, `.js.map`, `.d.ts` or `.d.ts.map` of a removed source, or any other file: a
+The script refuses a `server/dist` that holds a file that is not what `tsc` makes of a `.ts` under
+`server/src` (a `.js`, `.js.map`, `.d.ts` or `.d.ts.map` of a removed source, or any other file: a
 stale build), stops if a folder cannot be listed whole, and stops if the staged tree holds a .NET assembly, a BMW file, a golden file, recording
 or fixture, anything of `third_party/`, a build cache or the watch side, an owner file or a dev
 package (case-insensitive; inside `node_modules/` only the name `fixtures` is allowed, since
@@ -514,7 +516,7 @@ read upstream's test SGBDs skip; on macOS, Homebrew's build sandbox refuses a ch
 kline's "checking the state does not open the device" skips too, a site `scripts/skips.json` lists as
 conditional and does not count), runs `npm ci --ignore-scripts` (the one package with an install
 script is fsevents, a dev package that ships its binary; `scripts/release.sh` and `scripts/make-tarball.sh`
-do the same) and `npm run build` in `mac-mcp/` and
+do the same) and `npm run build` in `server/` and
 `skills/install.sh --no-link`, then `scripts/stage-install.sh --prefix #{prefix} --absolute --node
 <Homebrew's node>`. Its `test` runs `ediabasd health` on a config that names no device (engine
 `ediabasd-zig`, the formula's version) and sends the launcher MCP's `initialize` with no `node` on
@@ -535,7 +537,7 @@ release made by the workflow, `sha256` was 64 zeros.) CI's "Homebrew formula" jo
 and `scripts/check-staged-server.mjs`.
 
 What stays the owner's:
-1. bump `VERSION` (and `mac-mcp`'s two files, and the version in the formula's `url`), merge that to `main`, run `scripts/release.sh` on that
+1. bump `VERSION` (and `server/`'s two files, and the version in the formula's `url`), merge that to `main`, run `scripts/release.sh` on that
    commit of `main`, and push the tag `vX.Y.Z` on it (the workflow refuses a tag whose commit
    `main` never pointed at; that `scripts/release.sh` and CI passed on it is not checked by anything but this
    order);
@@ -551,8 +553,8 @@ What stays the owner's:
 To run one part by hand:
 
 ```sh
-(cd mac-mcp && npm test && npm run build)
-(cd mac-mcp && npm run test:tools)
+(cd server && npm test && npm run build)
+(cd server && npm run test:tools)
 scripts/stage-install.sh --prefix /tmp/bb-stage   # after the builds
 node scripts/check-staged-server.mjs /tmp/bb-stage
 scripts/make-source-archive.sh --out /tmp/bb-dist

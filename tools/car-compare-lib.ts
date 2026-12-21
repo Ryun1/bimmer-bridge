@@ -2,8 +2,8 @@
  * The car comparison (M2): the same job list run through the VM agent and then natively, one
  * JSON line per job, compared here. The CLI is car-compare.ts.
  */
-import type { SpawnFn } from "../mac-mcp/src/nativeClient.ts";
-import { FLASH_CHECK } from "../mac-mcp/src/errors.ts";
+import type { SpawnFn } from "../server/src/nativeClient.ts";
+import { FLASH_CHECK } from "../server/src/errors.ts";
 
 /** One job as the job lists (tools/sessions/*.json) give it. */
 export interface JobSpec {
@@ -139,7 +139,7 @@ export const STOP_CODES: ReadonlySet<string> = new Set(["telegram_not_allowed", 
  */
 export const ENGINE_LOST_CODES: ReadonlySet<string> = new Set([
   // A job's request timed out, or the child exited before answering: NativeClient SIGKILLs and
-  // drops the child (mac-mcp/src/nativeClient.ts, send, engineRequestLost).
+  // drops the child (server/src/nativeClient.ts, send, engineRequestLost).
   "ediabas_request_lost",
   // The child could not be spawned, or exited or timed out on a request that runs no job
   // (ensureChild, send: engineUnavailable).
@@ -221,7 +221,7 @@ export function unexpectedFailure(expected: Response | null, got: Response): boo
   return !got.ok && (expected === null || expected.ok);
 }
 
-/** What the native side's check reads of the engine's health (mac-mcp's NativeHealthSchema). */
+/** What the native side's check reads of the engine's health (the MCP server's NativeHealthSchema). */
 export interface NativeHealth {
   engine: string;
   version: string;

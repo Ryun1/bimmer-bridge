@@ -7,7 +7,7 @@
  * per-call timeout are mcp-call-lib.ts's (trip E's one-call tool).
  */
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { REPLAY_WARNING } from "../mac-mcp/src/format.ts";
+import { REPLAY_WARNING } from "../server/src/format.ts";
 import { CALL_TIMEOUT_MS, textOf, type ToolResult } from "./mcp-call-lib.ts";
 
 export const HEALTH_TOOL = "bridge_health";
@@ -30,7 +30,7 @@ export interface CallRecord {
 
 /**
  * True when a bridge_health text has a line that starts, at its first character, with the replay
- * warning (mac-mcp/src/format.ts, the cable line of a replay build). The words inside another line
+ * warning (server/src/format.ts, the cable line of a replay build). The words inside another line
  * (an engine's own field, a path, a holder line) do not count.
  */
 export function isReplayHealth(text: string): boolean {

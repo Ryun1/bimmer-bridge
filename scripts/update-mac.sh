@@ -6,14 +6,15 @@
 #      only the Mac server beside the engine built before); then pins the ediabasd it built in
 #      engine-pin.json at the repo root (git-ignored: its real path, SHA-256 and commit), which the
 #      Mac server checks before each engine start;
-#   3. the Mac server: install, typecheck, test, build mac-mcp/dist (skipped with --engine-only);
-#   4. prints the version the engine's `health` reports beside the Mac server's (mac-mcp/package.json).
+#   3. the Mac server: install, typecheck, test, build server/dist (skipped with --engine-only);
+#   4. prints the version the engine's `health` reports beside the Mac server's (server/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
 # Usage: scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]
 # Never edits any config; it prints how Claude Desktop runs the bridge from this checkout, and that a
 # staged install (docs/install.md: skills/install.sh --no-link, then scripts/stage-install.sh) registers
-# its launcher instead.
+# its launcher instead. When the checkout still holds the old mac-mcp/ folder, it says so at the end
+# and deletes nothing.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -98,15 +99,15 @@ if [ "$engine" = 1 ]; then
 fi
 
 if [ "$server" = 1 ]; then
-  cd "$repo/mac-mcp"
+  cd "$repo/server"
   npm ci
   npm run typecheck
   npm test
   npm run build
 
   echo
-  echo "Built: $repo/mac-mcp/dist/index.js"
-  echo "To run the bridge from this checkout, Claude Desktop starts \`node $repo/mac-mcp/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge; docs/development.md)."
+  echo "Built: $repo/server/dist/index.js"
+  echo "To run the bridge from this checkout, Claude Desktop starts \`node $repo/server/dist/index.js\` (claude_desktop_config.json, mcpServers.bimmer-bridge; docs/development.md)."
   echo "To stage an install instead (docs/install.md), run skills/install.sh --no-link, then scripts/stage-install.sh, and register its launcher, <prefix>/bin/bimmer-bridge-mcp."
   echo "Then quit Claude (Cmd+Q) and open it again."
 fi
@@ -114,7 +115,7 @@ fi
 # The engine's own version (embedded from VERSION when it was built), from `health` on this Mac's
 # engine config (health never opens the cable), beside the Mac server's.
 engine_bin="$repo/ediabasd/zig-out/bin/ediabasd"
-server_version="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$repo/mac-mcp/package.json" 2>/dev/null | head -n 1 || true)"
+server_version="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$repo/server/package.json" 2>/dev/null | head -n 1 || true)"
 if [ ! -x "$engine_bin" ]; then
   engine_version="not built"
 elif health="$("$engine_bin" health 2>&1)"; then
@@ -128,4 +129,13 @@ else
   engine_version="unknown (health: $(printf '%s\n' "$health" | head -n 1))"
 fi
 echo
-echo "Versions: engine ${engine_version} (ediabasd health), Mac server ${server_version:-unknown} (mac-mcp/package.json)"
+echo "Versions: engine ${engine_version} (ediabasd health), Mac server ${server_version:-unknown} (server/package.json)"
+
+# A checkout from before the MCP server moved to server/ (the repo layout change) keeps a
+# git-ignored mac-mcp/ folder (its old dist/ and node_modules/), which a Claude config may still
+# start. A note only: the exit status is the run's.
+if [ -d "$repo/mac-mcp" ]; then
+  echo
+  echo "Note: the MCP server moved from mac-mcp/ to server/. The leftover folder $repo/mac-mcp (an old build, git-ignored) can be deleted."
+  echo "A Claude Desktop config (claude_desktop_config.json) or a claude mcp registration that names $repo/mac-mcp/dist/index.js must name $repo/server/dist/index.js instead."
+fi

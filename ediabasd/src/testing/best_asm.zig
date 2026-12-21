@@ -1,5 +1,5 @@
 //! A BEST/2 instruction encoder, for writing test SGBD files by hand: each instruction as
-//! EdiabasNet.GetOpArg reads it (EdiabasNet.cs:6802; mac-mcp/src/sgbdCode.ts reads the same).
+//! EdiabasNet.GetOpArg reads it (EdiabasNet.cs:6802; server/src/sgbdCode.ts reads the same).
 //! An instruction is the opcode byte, a mode byte (arg 0's mode in the high nibble, arg 1's in
 //! the low), then arg 0's operand bytes, then arg 1's. Opcode numbers come from upstream's own
 //! table, policy/cases/golden/opcodes.json, built in. The bytes are plain: SgbdBuilder applies the XOR.
@@ -116,7 +116,7 @@ pub const reg = struct {
     pub const L5: u8 = 0x99;
     pub const L6: u8 = 0x9A;
     pub const L7: u8 = 0x9B;
-    /// mac-mcp/src/sgbdCode.ts's name for A0.
+    /// server/src/sgbdCode.ts's name for A0.
     pub const B10: u8 = A0;
 };
 

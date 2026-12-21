@@ -6,11 +6,11 @@
  * THE TOOL CALL MAY TALK TO THE CAR: run it only at the car (with Ryan's go for that session) or
  * on a replay build.
  *
- *   (cd mac-mcp && npm run build)
+ *   (cd server && npm run build)
  *   EDIABAS_BACKEND=native EDIABASD_PATH=… node --import ./tools/ts-resolve.mjs tools/mcp-call.ts \
  *     --engine ediabasd-zig --must-pass --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out ~/m2/e/zig-faults.txt
  *
- * It starts mac-mcp/dist/index.js with this Node over stdio, giving it this process's whole
+ * It starts server/dist/index.js with this Node over stdio, giving it this process's whole
  * environment (the caller chooses the backend, the engine and every folder the server writes).
  * Then, once each and never again: lists the tools (a missing bridge_health or tool is an error
  * before anything is called), calls bridge_health, and calls the tool only if the health is
@@ -18,7 +18,7 @@
  * with WARNING in any letter case, other than those starting exactly with an --allow-warning
  * text (which must itself start "WARNING:" and name a warning), and that names exactly the
  * --engine asked for: exactly one line, after leading white space, starts "Engine:", and it
- * starts "Engine: NAME " (the server's line, mac-mcp/src/format.ts formatBridgeHealth; with
+ * starts "Engine: NAME " (the server's line, server/src/format.ts formatBridgeHealth; with
  * EDIABASD_PATH unset the server falls back to the .NET build, ruling P6-R10). The tool is given 120 s; a
  * timeout or a lost server is reported (the read may have reached the car), with what
  * bridge_health said, and the tool is not called again.
@@ -26,12 +26,12 @@
  * --out must not exist, not even as a dangling link, and its folder must exist and be writable:
  * checked before the server starts. The result is printed to stdout first, then written to
  * --out once (flag wx): "## bridge_health", its text, "## <tool>", then the tool's text or
- * "(not called: <the blocking lines>)". A run that throws writes no file. Build mac-mcp first:
- * the build in mac-mcp/dist is what runs, whatever src/ holds.
+ * "(not called: <the blocking lines>)". A run that throws writes no file. Build server first:
+ * the build in server/dist is what runs, whatever src/ holds.
  *
  * --must-pass: the server answers an item that did not read (a fault read of an ECU that gave no
  * answer) inside a result that is not an error, as an indented "<label>: error: …" or
- * "<label>: no result returned" line (mac-mcp/src/formatEdiabas.ts, itemSection); for
+ * "<label>: no result returned" line (server/src/formatEdiabas.ts, itemSection); for
  * ediabas_vehicle_status, whose readings are not indented (formatVehicle), the same line at the
  * start of a line too (trip F, open point 8). With the flag,
  * such a line, or an answer with no text, makes the exit 4, after the result is printed and filed
@@ -132,7 +132,7 @@ export interface McpCallDeps {
 /** This checkout's built server, started with this Node and this process's whole environment. */
 async function connectBuiltServer() {
   const params = serverParams(process.env, repo, process.execPath);
-  if (!existsSync(params.args![0]!)) throw new Error(`${params.args![0]} does not exist: build mac-mcp first (cd mac-mcp && npm run build)`);
+  if (!existsSync(params.args![0]!)) throw new Error(`${params.args![0]} does not exist: build the MCP server first (cd server && npm run build)`);
   const client = new Client({ name: "mcp-call", version: "0.0.0" });
   await client.connect(new StdioClientTransport(params));
   return { client, close: () => client.close() };

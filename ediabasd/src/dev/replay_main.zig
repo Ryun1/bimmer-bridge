@@ -284,7 +284,7 @@ test "ediabasd-replay: a config without replay is a config error" {
 
 test "ediabasd-replay health: engine ediabasd-zig, cable.state replay, port the source, no holders" {
     // And what the tools on main read from it (tools/car-compare.ts --rehearsal, tools/mcp-call.ts,
-    // mac-mcp/src/format.ts, which keys its warning on cable.state): latch null when nothing
+    // server/src/format.ts, which keys its warning on cable.state): latch null when nothing
     // was refused, and gate.matches true when the telegram rule loaded.
     const r = try Rig.init();
     defer r.deinit();

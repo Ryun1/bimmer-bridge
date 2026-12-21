@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
-/** Each mac-mcp/src file with a cut copy in watch/server/src, and the copy. */
+/** Each server/src file with a cut copy in watch/server/src, and the copy. */
 const COPIES: [source: string, copy: string][] = [
   ["config.ts", "config.ts"],
   ["errors.ts", "errors.ts"],
@@ -35,7 +35,7 @@ function fn(text: string, name: string): string {
 describe("watch/server's copies of the MCP server's code", () => {
   it("each source names its copy in its first comment line", () => {
     for (const [source, copy] of COPIES) {
-      const text = read(`mac-mcp/src/${source}`);
+      const text = read(`server/src/${source}`);
       const m = MARKER.exec(text);
       expect(m?.[0], source).toContain(`watch/server/src/${copy} `);
       expect(text.slice(0, m!.index).replace(/^#!.*\n/, ""), `${source}: the line comes first`).toBe("");
@@ -43,7 +43,7 @@ describe("watch/server's copies of the MCP server's code", () => {
   });
 
   it("the file-text fence, the text cleaning and the text budget are the same functions", () => {
-    const [source, budget, copy] = [read("mac-mcp/src/format.ts"), read("mac-mcp/src/textBudget.ts"), read("watch/server/src/format.ts")];
+    const [source, budget, copy] = [read("server/src/format.ts"), read("server/src/textBudget.ts"), read("watch/server/src/format.ts")];
     for (const name of ["clean", "cleanLogText", "fileTextTag", "formatLogRead"]) expect(fn(copy, name), name).toBe(fn(source, name));
     expect(fn(copy, "fitText")).toBe(fn(budget, "fitText"));
   });

@@ -59,9 +59,9 @@ jobs:
           # The dev tools run through Node's type stripping, which needs 24+.
           node-version: 24
           cache: npm
-          cache-dependency-path: mac-mcp/package-lock.json
+          cache-dependency-path: server/package-lock.json
       - run: npm ci
-        working-directory: mac-mcp
+        working-directory: server
       # tools/test/mcp-session.test.ts runs the real MCP server on ediabasd-replay and the fixture
       # SGBDs; without them it skips. Both installs wait for every ediabasd test.
       - name: Engine replay build and fixtures
@@ -69,14 +69,14 @@ jobs:
       - name: MCP server (typecheck, tests)
         run: |
           set -euo pipefail
-          npm --prefix mac-mcp run typecheck
-          npm --prefix mac-mcp test 2>&1 | tee "$RUNNER_TEMP/mcp.log"
+          npm --prefix server run typecheck
+          npm --prefix server test 2>&1 | tee "$RUNNER_TEMP/mcp.log"
           scripts/check-skips.sh mcp linux < "$RUNNER_TEMP/mcp.log"
       - name: Tools (typecheck, tests)
         run: |
           set -euo pipefail
-          npm --prefix mac-mcp run typecheck:tools
-          npm --prefix mac-mcp run test:tools 2>&1 | tee "$RUNNER_TEMP/tools.log"
+          npm --prefix server run typecheck:tools
+          npm --prefix server run test:tools 2>&1 | tee "$RUNNER_TEMP/tools.log"
           scripts/check-skips.sh tools linux < "$RUNNER_TEMP/tools.log"
 
   zig-linux:
@@ -191,7 +191,7 @@ jobs:
     # The watch side (watch/), which stays in this repo outside the release: bimmer-vm-watch
     # (watch/server/), the agent in the VM it talks to (watch/agent/), the agent's installer
     # (watch/vm-scripts/) and its deploy server (watch/deploy/serve.py). It builds no engine and
-    # runs nothing of policy/, reference/engine/ or mac-mcp/; it does read mac-mcp/src/config.ts, as text:
+    # runs nothing of policy/, reference/engine/ or server/; it does read server/src/config.ts, as text:
     # watch/deploy/test_serve.py compares that file's key lists with serve.py's copy of them. The
     # agent tests need a case-insensitive file system, as in the VM and on a Mac, so they run here
     # rather than on Linux.
@@ -278,7 +278,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: mac-mcp/package-lock.json
+          cache-dependency-path: server/package-lock.json
       # As .github/workflows/release.yml gets it: from ziglang.org, its SHA-256 checked against
       # scripts/zig-pin.json before it is unpacked.
       - name: Zig, pinned (scripts/zig-pin.json), its SHA-256 checked

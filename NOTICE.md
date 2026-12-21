@@ -31,8 +31,8 @@ and none is needed to build it. The names BMW, EDIABAS and INPA are their owners
 
 The MCP server's two runtime packages are `@modelcontextprotocol/sdk` and `zod`, both under the MIT
 licence. An installed tree (a release tarball, or a Homebrew install) carries them and the packages
-they depend on in `libexec/bimmer-bridge/mac-mcp/node_modules/`, each under its own licence, with
-its licence file: 95 package folders with `mac-mcp/package-lock.json` as it was when this file was
+they depend on in `libexec/bimmer-bridge/server/node_modules/`, each under its own licence, with
+its licence file: 95 package folders with `server/package-lock.json` as it was when this file was
 written. By the `license` field of each package's own `package.json`:
 
 | Licence | Packages |

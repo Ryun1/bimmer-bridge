@@ -398,8 +398,8 @@ The job service's two files are the clearest case:
   never asks `health`.
 - `mac-latch.json`: written by hand, not by an engine. The latch file the Mac server writes at the
   engine's `latchPath` (`what` `mac` or `mac_check`, `ediabasd/README.md` D72): each case's
-  `text` is the file `mac-mcp/src/macLatch.ts` writes for `given`, and `message` the
-  `frame_refused` message both engines give while it holds. Read by `mac-mcp/test/macLatch.test.ts`,
+  `text` is the file `server/src/macLatch.ts` writes for `given`, and `message` the
+  `frame_refused` message both engines give while it holds. Read by `server/test/macLatch.test.ts`,
   `ediabasd/src/latch.zig` and `reference/engine/ediabasd-net.Tests/RefusalLatchTests.cs`.
 
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and

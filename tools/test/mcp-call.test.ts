@@ -9,10 +9,10 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { JobResult } from "../../mac-mcp/src/apiTypes.ts";
-import { formatBridgeHealth } from "../../mac-mcp/src/format.ts";
-import { formatFaultReport, formatVehicle, type FaultReport } from "../../mac-mcp/src/formatEdiabas.ts";
-import type { NativeHealth } from "../../mac-mcp/src/nativeClient.ts";
+import type { JobResult } from "../../server/src/apiTypes.ts";
+import { formatBridgeHealth } from "../../server/src/format.ts";
+import { formatFaultReport, formatVehicle, type FaultReport } from "../../server/src/formatEdiabas.ts";
+import type { NativeHealth } from "../../server/src/nativeClient.ts";
 import { CALL_TIMEOUT_MS, CallFailedError, callOnce, failedItems, serverParams } from "../mcp-call-lib.ts";
 import { main, parseArgs } from "../mcp-call.ts";
 
@@ -20,7 +20,7 @@ const REPLAY_WARNING = "WARNING: this engine is a replay build";
 
 /**
  * bridge_health's whole text for an engine named `engine`, made by the MCP server's own
- * formatter (mac-mcp/src/format.ts, formatBridgeHealth): a change of the server's `Engine:` line
+ * formatter (server/src/format.ts, formatBridgeHealth): a change of the server's `Engine:` line
  * fails a test here, not at the car. Synthetic values; no WARNING line.
  */
 function serverHealth(engine: string): string {
@@ -47,7 +47,7 @@ const ZIG = { engine: "ediabasd-zig" } as const;
 
 /**
  * ediabas_read_faults' text for these items, made by the MCP server's own formatter
- * (mac-mcp/src/formatEdiabas.ts, formatFaultReport): a change of the server's item-error line
+ * (server/src/formatEdiabas.ts, formatFaultReport): a change of the server's item-error line
  * fails a test here, not at the car. Synthetic values.
  */
 function faultText(faults: FaultReport["faults"]): string {
@@ -294,7 +294,7 @@ describe("callOnce", () => {
 });
 
 // Ruling P6-R10 (final review Important 1): the call goes only to the engine named. The server's
-// line is `Engine: NAME VERSION, libkline …` (mac-mcp/src/format.ts, formatBridgeHealth); these
+// line is `Engine: NAME VERSION, libkline …` (server/src/format.ts, formatBridgeHealth); these
 // tests build the health with that formatter.
 describe("--engine: bridge_health must name exactly the engine asked for", () => {
   it("the server's own Engine line has the form the check reads", () => {
@@ -354,7 +354,7 @@ describe("--engine: bridge_health must name exactly the engine asked for", () =>
 });
 
 // Ruling P6-R10 (final review Important 2): the server reports a failed item as a line of an
-// answer that is not an error result (mac-mcp/src/formatEdiabas.ts, itemSection), so a fault read
+// answer that is not an error result (server/src/formatEdiabas.ts, itemSection), so a fault read
 // that read nothing answered isError false. --must-pass makes it an exit of its own.
 describe("failedItems: the server's lines for an item that did not read", () => {
   it("finds the server's error line for a failed item, in both its forms", () => {
@@ -376,7 +376,7 @@ describe("failedItems: the server's lines for an item that did not read", () => 
 });
 
 // Trip F, open point 8: ediabas_vehicle_status writes each reading as a line that is not indented
-// (mac-mcp/src/formatEdiabas.ts, formatVehicle), so the indented pattern alone passed a failed one.
+// (server/src/formatEdiabas.ts, formatVehicle), so the indented pattern alone passed a failed one.
 describe("failedItems: ediabas_vehicle_status's readings", () => {
   const failedKl30 = () => vehicleText([FOUR_READ[0]!, FOUR_READ[1]!, NO_ANSWER as VehicleItem, FOUR_READ[3]!]);
 
@@ -425,7 +425,7 @@ describe("serverParams", () => {
     };
     expect(serverParams(env, "/repo", "/usr/local/bin/node")).toEqual({
       command: "/usr/local/bin/node",
-      args: ["/repo/mac-mcp/dist/index.js"],
+      args: ["/repo/server/dist/index.js"],
       env: {
         HOME: "/h",
         PATH: "/bin",

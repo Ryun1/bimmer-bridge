@@ -1,6 +1,6 @@
 # `ediabasd` stdio — the engine's contract
 
-The contract between the engine, `ediabasd`, and the MCP server (`mac-mcp`) that starts it. Both
+The contract between the engine, `ediabasd`, and the MCP server (`server/`) that starts it. Both
 sides are built against this file. Change it here first. The MCP tools built on it are
 [tools.md](tools.md). <a id="get-health-additions"></a>The watch agent in the Windows VM, which has no EDIABAS path, has its own
 HTTP contract: [watch/agent/api.md](../watch/agent/api.md) (the VM's `/health` fields, `remoteShells`
@@ -43,7 +43,7 @@ under "Errors only the native engine gives" below. What the Mac makes of each co
 
 ## Job policy
 `policy/policy.json` is the single source. The Zig engine (and the .NET reference) embed it at
-build time; the Mac server reads the same file. The three parsers (`mac-mcp/src/policy.ts`,
+build time; the Mac server reads the same file. The three parsers (`server/src/policy.ts`,
 `reference/engine/Core/JobPolicy.cs`, `ediabasd/src/policy.zig`) evaluate it the same way
 and all run `policy/cases/policy-cases.json`. They also load it the same way: a file with an unknown or duplicate key, a `version` below 1, an
 empty name, no `descriptionScreen.terms`, or a missing or bad `descriptionScreen.ignore` (it must
@@ -205,7 +205,7 @@ The job policy decides by name; the telegram rule decides by the bytes. `policy/
 is the single source, version 2. `gate/src/rule.zig` implements it and libkline builds it in as
 the frame gate, which judges every frame before it is written to the cable; it runs
 `policy/cases/telegram-cases.json`, and so does the .NET reference's port (`reference/engine/Core`). The Mac server
-carries a TypeScript port (`mac-mcp/src/telegramRule.ts`), tested against the same cases, for its
+carries a TypeScript port (`server/src/telegramRule.ts`), tested against the same cases, for its
 pre-flight: before it sends a job it judges the requests in the job's code (read with
 `describeFile` and `code: true`) and refuses one the gate would refuse
 (`job_would_latch`, nothing sent), and its second check judges each frame the engine reports
@@ -668,7 +668,7 @@ An `ediabas_error` for IFH-0003 with no cable-layer reason (9007) says no valid 
 came back from the cable in time; to check the cable switch is on K-line, the ignition is on and
 the cable is seated at both ends; that the first read after the cable is plugged in can fail this
 way with everything in order; and that the request was sent, so it is not repeated unless the
-user asks. The MCP server shows its own text in its place, from `details` (`mac-mcp/src/errors.ts`,
+user asks. The MCP server shows its own text in its place, from `details` (`server/src/errors.ts`,
 the native IFH-0003 advice), saying the same. In `details`, `errorCode` is EDIABAS's code, or one of 9001–9008 when the cable layer
 or the engine gave the reason (`no_device`, `locked` or another process holding the cable,
 `not_ftdi`, `permission`, `gate_refused`, a group with no cached variant, an echo mismatch, a
@@ -683,10 +683,10 @@ refusal its cable holds, and exits with code 3 (`reference/engine/ediabasd-net/S
 `exit_stuck` in `ediabasd/src/stdio.zig`); the next request starts a fresh one.
 
 **How long the Mac waits.** The MCP server waits 90 s for the answer to each request, counted from
-when the line is written (`NATIVE_REQUEST_TIMEOUT_MS` in `mac-mcp/src/nativeClient.ts`): the 60 s
+when the line is written (`NATIVE_REQUEST_TIMEOUT_MS` in `server/src/nativeClient.ts`): the 60 s
 `maxJobTimeoutSeconds` can be at most, the 10 s grace after a break, the Zig engine's 10 s grace
 for `ENDE` (`ende_grace_ms` in `ediabasd/src/service/engine_runner.zig`), and 10 s to spare
-(`mac-mcp/test/engineTimeout.test.ts` reads the three from the engine's source). With no answer by
+(`server/test/engineTimeout.test.ts` reads the three from the engine's source). With no answer by
 then it kills the process (`SIGKILL`); a request that runs a job is then `ediabas_request_lost`, and
 the next request starts a fresh process. A `job` or `jobs` request lost this way (or to an exit or a
 signal while in flight, or to the Mac's own kill when the MCP server shuts down, as when Claude quits

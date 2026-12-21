@@ -95,6 +95,8 @@ describe("check-public-tree.sh with one offender per rule", () => {
     ["dev/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: dev\/ident\.json /],
     ["reference/harness/coverage/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: reference\/harness\/coverage\/ident\.json /],
     ["policy/cases/golden/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: policy\/cases\/golden\/ident\.json /],
+    ["server/test/data/fg.json", '{"results": [{"FG_NR": "XXXXXXX"}]}\n', /^recording: server\/test\/data\/fg\.json /],
+    // server/ was mac-mcp/ before: older commits.
     ["mac-mcp/test/data/fg.json", '{"results": [{"FG_NR": "XXXXXXX"}]}\n', /^recording: mac-mcp\/test\/data\/fg\.json /],
     ["tools/sessions/vin-key.json", '{"vin": "redacted"}\n', /^recording: tools\/sessions\/vin-key\.json /],
     ["config.local.json", "{}\n", /^local-config: config\.local\.json /],
@@ -284,11 +286,11 @@ describe("check-public-tree.sh after review", () => {
 
   it("names a recording's key only by its first part (M5), and reads .jsonl and .ndjson (M6)", () => {
     put("tools/a.jsonl", '{"ID_BMW_NR": "1"}\n');
-    put("mac-mcp/test/data/b.ndjson", '{"SERIENNUMMER": "1"}\n');
-    commit("a", "tools", "mac-mcp");
+    put("server/test/data/b.ndjson", '{"SERIENNUMMER": "1"}\n');
+    commit("a", "tools", "server");
     const r = check();
     expect(lines(r.stdout).sort()).toEqual([
-      expect.stringMatching(/^recording: mac-mcp\/test\/data\/b\.ndjson /),
+      expect.stringMatching(/^recording: server\/test\/data\/b\.ndjson /),
       expect.stringMatching(/^recording: tools\/a\.jsonl /),
     ]);
     expect(r.stdout).not.toContain("BMW_NR");

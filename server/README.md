@@ -1,4 +1,4 @@
-# mac-mcp — bimmer-bridge MCP server
+# bimmer-bridge MCP server (`server/`)
 
 Local stdio MCP server for Claude Code and the Claude desktop app. It starts the engine,
 `ediabasd` (`../ediabasd/`), as its child process and talks to it in JSON lines over stdio
@@ -119,10 +119,10 @@ Use absolute paths, and a stable Node path (not an nvm version directory) so a N
 does not break it. The full steps, an installed bridge's included, are in
 [docs/install.md](../docs/install.md#register-the-mcp-server).
 
-- Claude Code: `claude mcp add --scope user bimmer-bridge -- <node> <repo>/mac-mcp/dist/index.js`
+- Claude Code: `claude mcp add --scope user bimmer-bridge -- <node> <repo>/server/dist/index.js`
 - Claude desktop app: add to `mcpServers` in
   `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
   ```json
-  "bimmer-bridge": { "command": "<node>", "args": ["<repo>/mac-mcp/dist/index.js"] }
+  "bimmer-bridge": { "command": "<node>", "args": ["<repo>/server/dist/index.js"] }
   ```

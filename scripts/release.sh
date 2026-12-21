@@ -18,7 +18,7 @@
 #
 # It runs from any folder: the repo is the parent of this script's folder.
 #
-# Versions that must agree: VERSION, mac-mcp/package.json and both of mac-mcp/package-lock.json's.
+# Versions that must agree: VERSION, server/package.json and both of server/package-lock.json's.
 # ediabasd embeds VERSION when it is built; libkline's own version is printed, not compared. The
 # watch side (watch/: its server, the agent in the VM, its installer and deploy server) has its own versions
 # and its own build and CI job, and is not part of this release.
@@ -82,9 +82,9 @@ step "Checking versions"
 VERSION="$(tr -d '[:space:]' < VERSION)"
 printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "VERSION is not x.y.z: '$VERSION'"
 
-PKG_VERSION="$(node -p 'require("./mac-mcp/package.json").version')"
-LOCK_VERSION="$(node -p 'require("./mac-mcp/package-lock.json").version')"
-LOCK_ROOT_VERSION="$(node -p 'require("./mac-mcp/package-lock.json").packages[""].version')"
+PKG_VERSION="$(node -p 'require("./server/package.json").version')"
+LOCK_VERSION="$(node -p 'require("./server/package-lock.json").version')"
+LOCK_ROOT_VERSION="$(node -p 'require("./server/package-lock.json").packages[""].version')"
 
 VERSIONS_OK=1
 check_version() {
@@ -96,9 +96,9 @@ check_version() {
   fi
 }
 check_version "VERSION" "$VERSION"
-check_version "mac-mcp/package.json" "$PKG_VERSION"
-check_version "mac-mcp/package-lock.json" "$LOCK_VERSION"
-check_version "mac-mcp/package-lock.json packages[\"\"]" "$LOCK_ROOT_VERSION"
+check_version "server/package.json" "$PKG_VERSION"
+check_version "server/package-lock.json" "$LOCK_VERSION"
+check_version "server/package-lock.json packages[\"\"]" "$LOCK_ROOT_VERSION"
 KLINE_VERSION="$(sed -n 's/^pub const version = "\([^"]*\)";.*/\1/p' kline/src/root.zig 2>/dev/null | head -n 1)"
 echo "  (libkline ${KLINE_VERSION:-unknown}, its own version: printed, not compared)"
 if [ "$VERSIONS_OK" -ne 1 ]; then
@@ -114,10 +114,10 @@ step "Checking the git tree"
 DIRTY_STOP=0
 # The tree is dirty if a tracked file anywhere has uncommitted changes, or if an untracked file
 # that .gitignore does not cover sits under a path the release reads: the Zig builds read policy/
-# (its cases/ and cases/golden/ too), gate/ and reference/harness/coverage, the stage and the archive take mac-mcp/,
+# (its cases/ and cases/golden/ too), gate/ and reference/harness/coverage, the stage and the archive take server/,
 # policy/ and skills/, and the suites read reference/, scripts/ and tools/. Untracked scratch elsewhere (notes under docs/, say) does
 # not count. Read-only git commands only, here and in the archive step.
-RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd mac-mcp scripts tools skills reference)
+RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd server scripts tools skills reference)
 CHANGED="$(git status --porcelain --untracked-files=no)" || die "not a git checkout"
 UNTRACKED="$(git status --porcelain --untracked-files=normal -- "${RELEASE_INPUTS[@]}" | sed -n 's/^?? //p')" \
   || die "git status failed"
@@ -206,20 +206,20 @@ step "MCP server and desk tools: typecheck and tests"
 # npm ci first, so the packages tested are the ones built and staged (package-lock.json's). No
 # package's install script runs: the one package that has one is fsevents, a dev package that
 # ships its binary.
-run_line "(cd mac-mcp && npm ci --ignore-scripts)"
-run npm --prefix mac-mcp run typecheck
+run_line "(cd server && npm ci --ignore-scripts)"
+run npm --prefix server run typecheck
 # With a scratch HOME under release/, as on a CI runner: one test reads the SGBDs in ~/ediabas-ecu
 # when they are there, and a release run reads none of the owner's files (it is the suite's one
 # pinned skip).
 if [ "$DRY_RUN" -eq 0 ]; then mkdir -p release/home; fi
-suite mcp "HOME=\"\$PWD/release/home\" npm --prefix mac-mcp test"
-run npm --prefix mac-mcp run typecheck:tools
+suite mcp "HOME=\"\$PWD/release/home\" npm --prefix server test"
+run npm --prefix server run typecheck:tools
 # tools/test/mcp-session.test.ts runs the real MCP server on ediabasd's replay build and the fixture
 # SGBDs, and skips without them, which the tools pin (0) refuses: a clean worktree has neither, so
 # both are built first, as CI's "MCP server, dev tools" job does. Each install waits for every
 # ediabasd test; neither is staged (zig-out/dev/ and the fixtures are not release inputs).
 run_line "(cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)"
-suite tools "npm --prefix mac-mcp run test:tools"
+suite tools "npm --prefix server run test:tools"
 run scripts/check-no-bmw-files.sh
 run scripts/check-public-tree.sh
 # The golden rewrite check (scripts/check-golden-rewrite.sh) needs the five golden writers run in write
@@ -241,10 +241,10 @@ if [ "$NO_BUILD" -eq 0 ]; then
 
   # tsc never clears dist/, so the output of a removed source would be staged: it is built afresh.
   # The path is the script's own root, never an argument (REPO is this script's folder's parent, checked).
-  step "Building the MCP server (mac-mcp/dist, from nothing)"
-  [ -n "$REPO" ] && [ -f "$REPO/mac-mcp/package.json" ] || die "no mac-mcp/package.json under '$REPO'"
-  run rm -rf "$REPO/mac-mcp/dist"
-  run_line "(cd mac-mcp && npm run build)"
+  step "Building the MCP server (server/dist, from nothing)"
+  [ -n "$REPO" ] && [ -f "$REPO/server/package.json" ] || die "no server/package.json under '$REPO'"
+  run rm -rf "$REPO/server/dist"
+  run_line "(cd server && npm run build)"
 
   # --no-link: build skills/dist/*.skill only; never touch ~/.claude/skills. install.sh never
   # clears skills/dist/, so a file for a renamed or removed skill would be listed.

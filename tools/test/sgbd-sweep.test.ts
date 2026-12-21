@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PolicyGuard } from "../../mac-mcp/src/policy.ts";
+import { PolicyGuard } from "../../server/src/policy.ts";
 import { analyseJob, classifyService, findTelegrams, groupsBySgbd, parsePrg, sweepFolder, traceSends } from "../sgbd-sweep.ts";
 
 /** `move S1d, "<bytes>"`: opcode 00, mode 0x18 (string register, immediate string). */

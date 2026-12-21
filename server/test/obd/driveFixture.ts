@@ -17,7 +17,7 @@ import { FakeElm, type FakeReply } from "./fakeElm.js";
  * at +07:06), an LTFT bank 1 step at +03:08 and the link dropping at +05:00 for 26 s (three
  * failed reconnects, the fourth works). Deterministic: no randomness, every time from the fake clock.
  * summary.test.ts checks the committed file against a fresh run; `OBD_REGEN_FIXTURE=1 npx vitest run
- * test/obd/summary.test.ts` (in mac-mcp/) rewrites it first.
+ * test/obd/summary.test.ts` (in server/) rewrites it first.
  */
 
 export const DRIVE_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "..", "data", "obd", "drive-10min.jsonl");

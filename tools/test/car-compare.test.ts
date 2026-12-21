@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BridgeError } from "../../mac-mcp/src/errors.ts";
+import { BridgeError } from "../../server/src/errors.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { EdiabasBackend } from "../../mac-mcp/src/backend.ts";
-import { NativeClient, type SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
-import { PolicyGuard, fileSha256, type JobRequest } from "../../mac-mcp/src/policy.ts";
-import { buildServer } from "../../mac-mcp/src/server.ts";
-import { SnapshotStore } from "../../mac-mcp/src/snapshotStore.ts";
+import type { EdiabasBackend } from "../../server/src/backend.ts";
+import { NativeClient, type SpawnFn } from "../../server/src/nativeClient.ts";
+import { PolicyGuard, fileSha256, type JobRequest } from "../../server/src/policy.ts";
+import { buildServer } from "../../server/src/server.ts";
+import { SnapshotStore } from "../../server/src/snapshotStore.ts";
 import {
   checkExpected,
   compareJobResults,
@@ -617,7 +617,7 @@ describe("job lists", () => {
   // Ruling P6-F18 and P6-R6. The trip's one MCP read takes its tool and arguments from
   // tools/sessions/session-e-mcp.json, shaped { "tool": NAME, "args": { ...the tool's arguments } }, so a
   // script passes `.tool` to mcp-call's --tool and `.args`, as compact JSON, to --args unchanged.
-  // The test calls that tool on the real server (buildServer, native, as mac-mcp's
+  // The test calls that tool on the real server (buildServer, native, as server/test's
   // nativeTools.test.ts does) with those args unchanged, over an in-memory transport. The fake
   // engine records every backend call and answers FS_LESEN with one synthetic fault, so a
   // `details` would reach FS_LESEN_DETAIL. Its data folder is a temp folder the test removes.
@@ -834,7 +834,7 @@ describe("trip E fix 1: entryMode", () => {
   });
 });
 
-// Ruling P6-R5 SAFETY: one engine process per run. The real NativeClient (mac-mcp/src) with an
+// Ruling P6-R5 SAFETY: one engine process per run. The real NativeClient (server/src) with an
 // in-memory stand-in for `ediabasd serve`, started through the run's spawn guard. No process, no device.
 describe("trip E fix 2: one engine process per run", () => {
   interface Step {

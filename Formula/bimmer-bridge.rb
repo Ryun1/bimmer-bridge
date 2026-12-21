@@ -58,7 +58,12 @@ class BimmerBridge < Formula
     # that "checking the state does not open the device" needs (scripts/skips.json, "conditional").
     cd("kline") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
     cd("ediabasd") { system zig, "build", "-Doptimize=ReleaseSafe", "--summary", "all" }
-    cd "mac-mcp" do
+    # The MCP server is in server/ and the stage script in scripts/. Release v0.16.0's archive, which
+    # url names, has the old layout: mac-mcp/ and dev/stage-install.sh. The old names go once url
+    # names a release with the new layout.
+    server_dir = File.directory?("server") ? "server" : "mac-mcp"
+    stage_script = File.exist?("scripts/stage-install.sh") ? "scripts/stage-install.sh" : "dev/stage-install.sh"
+    cd server_dir do
       # No package's install script runs: the one package that has one is fsevents, a dev package
       # that ships its binary.
       system "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--cache=#{HOMEBREW_CACHE}/npm_cache"
@@ -70,7 +75,7 @@ class BimmerBridge < Formula
     # packages from its own copy of node_modules (npm prune --omit=dev there), not from the
     # buildpath's, so no separate prune step is needed here. --node: Claude starts the launcher with
     # a PATH that usually lacks Homebrew's bin/, so it runs this node by its path.
-    system "bash", "scripts/stage-install.sh", "--prefix", prefix, "--absolute",
+    system "bash", stage_script, "--prefix", prefix, "--absolute",
            "--node", Formula["node"].opt_bin/"node"
   end
 

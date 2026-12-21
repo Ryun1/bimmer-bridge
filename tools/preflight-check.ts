@@ -18,14 +18,14 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { EdiabasBackend } from "../mac-mcp/src/backend.ts";
-import { type Config, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../mac-mcp/src/config.ts";
-import { vehicleBatch } from "../mac-mcp/src/formatEdiabas.ts";
-import { NativeClient, type SpawnFn } from "../mac-mcp/src/nativeClient.ts";
-import { fileSha256 } from "../mac-mcp/src/policy.ts";
-import { createPreflight, nativeHealthStamp } from "../mac-mcp/src/preflight.ts";
-import { SnapshotStore } from "../mac-mcp/src/snapshotStore.ts";
-import { TelegramRule } from "../mac-mcp/src/telegramRule.ts";
+import type { EdiabasBackend } from "../server/src/backend.ts";
+import { type Config, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../server/src/config.ts";
+import { vehicleBatch } from "../server/src/formatEdiabas.ts";
+import { NativeClient, type SpawnFn } from "../server/src/nativeClient.ts";
+import { fileSha256 } from "../server/src/policy.ts";
+import { createPreflight, nativeHealthStamp } from "../server/src/preflight.ts";
+import { SnapshotStore } from "../server/src/snapshotStore.ts";
+import { TelegramRule } from "../server/src/telegramRule.ts";
 
 interface SeenRead {
   ecu?: string;

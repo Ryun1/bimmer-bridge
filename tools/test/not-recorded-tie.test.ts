@@ -1,13 +1,13 @@
 // tools/test/not-recorded-tie.test.ts
 // The Mac words a first frame_refused as "the cable layer could not record a send" only when the
-// engine's errorText ends with ENGINE_NOT_RECORDED_SUFFIX (mac-mcp/src/errors.ts). Both engines
+// engine's errorText ends with ENGINE_NOT_RECORDED_SUFFIX (server/src/errors.ts). Both engines
 // build that text from parts; this reads their sources and checks each part, so a rewording on
 // either side fails here instead of the Mac silently falling back to the frame gate's text.
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ENGINE_NOT_RECORDED_SUFFIX } from "../../mac-mcp/src/errors.ts";
+import { ENGINE_NOT_RECORDED_SUFFIX } from "../../server/src/errors.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const source = (path: string): string => readFileSync(join(root, path), "utf8");

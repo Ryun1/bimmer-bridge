@@ -34,21 +34,21 @@ function fakeTree() {
   put("ediabasd/zig-out/bin/ediabasd", "#!/bin/sh\necho fake ediabasd\n", 0o755);
   put("kline/zig-out/bin/kline", "#!/bin/sh\necho fake kline\n", 0o755);
   for (const f of ["policy.json", "deny-reasons.json", "telegrams.json", "obd.json", "cases/policy-cases.json"]) put(`policy/${f}`, "{}\n");
-  put("mac-mcp/dist/index.js", "#!/usr/bin/env node\n");
-  put("mac-mcp/dist/obdlog.js", "#!/usr/bin/env node\n");
-  put("mac-mcp/dist/obdlogd.js", "#!/usr/bin/env node\n");
+  put("server/dist/index.js", "#!/usr/bin/env node\n");
+  put("server/dist/obdlog.js", "#!/usr/bin/env node\n");
+  put("server/dist/obdlogd.js", "#!/usr/bin/env node\n");
   const pkg = { name: "fake-mcp", version: "9.8.7", dependencies: { dep: "1.0.0" }, devDependencies: { vitest: "1.0.0", typescript: "1.0.0", "@types/node": "1.0.0" } };
-  put("mac-mcp/package.json", JSON.stringify(pkg));
+  put("server/package.json", JSON.stringify(pkg));
   const lockPackages: Record<string, unknown> = { "": { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies } };
   lockPackages["node_modules/dep"] = { version: "1.0.0" };
   for (const d of ["vitest", "typescript", "@types/node"]) lockPackages[`node_modules/${d}`] = { version: "1.0.0", dev: true };
-  put("mac-mcp/package-lock.json", JSON.stringify({ name: pkg.name, version: pkg.version, lockfileVersion: 3, requires: true, packages: lockPackages }));
-  for (const d of ["dep", "vitest", "typescript", "@types/node"]) put(`mac-mcp/node_modules/${d}/package.json`, JSON.stringify({ name: d, version: "1.0.0" }));
+  put("server/package-lock.json", JSON.stringify({ name: pkg.name, version: pkg.version, lockfileVersion: 3, requires: true, packages: lockPackages }));
+  for (const d of ["dep", "vitest", "typescript", "@types/node"]) put(`server/node_modules/${d}/package.json`, JSON.stringify({ name: d, version: "1.0.0" }));
   // A runtime package's own test fixtures (as fast-uri and json-schema-traverse ship): kept.
-  put("mac-mcp/node_modules/dep/test/fixtures/case.json", "{}\n");
-  put("mac-mcp/src/index.ts", "// source, not shipped\n");
-  put("mac-mcp/src/obdlog.ts", "// source, not shipped\n");
-  put("mac-mcp/src/obdlogd.ts", "// source, not shipped\n");
+  put("server/node_modules/dep/test/fixtures/case.json", "{}\n");
+  put("server/src/index.ts", "// source, not shipped\n");
+  put("server/src/obdlog.ts", "// source, not shipped\n");
+  put("server/src/obdlogd.ts", "// source, not shipped\n");
   put("config.local.example.json", "{}\n");
   put("config.local.json", '{"_": "the owner\'s settings, never shipped"}\n');
   put("skills/dist/bimmer-bridge.skill", "zip");
@@ -138,11 +138,11 @@ describe("scripts/stage-install.sh", () => {
       "libexec/bimmer-bridge/policy/deny-reasons.json",
       "libexec/bimmer-bridge/policy/telegrams.json",
       "libexec/bimmer-bridge/policy/obd.json",
-      "libexec/bimmer-bridge/mac-mcp/dist/index.js",
-      "libexec/bimmer-bridge/mac-mcp/dist/obdlog.js",
-      "libexec/bimmer-bridge/mac-mcp/dist/obdlogd.js",
-      "libexec/bimmer-bridge/mac-mcp/package.json",
-      "libexec/bimmer-bridge/mac-mcp/node_modules/dep/package.json",
+      "libexec/bimmer-bridge/server/dist/index.js",
+      "libexec/bimmer-bridge/server/dist/obdlog.js",
+      "libexec/bimmer-bridge/server/dist/obdlogd.js",
+      "libexec/bimmer-bridge/server/package.json",
+      "libexec/bimmer-bridge/server/node_modules/dep/package.json",
       "share/bimmer-bridge/config.local.example.json",
       "share/bimmer-bridge/skills/bimmer-bridge.skill",
       "share/doc/bimmer-bridge/LICENSE",
@@ -157,7 +157,7 @@ describe("scripts/stage-install.sh", () => {
   it("bimmer-bridge-obdlog runs the OBD logger's CLI with the same settings file as the server", () => {
     stageOk(prefix);
     const env = runWithFakeNode(join(prefix, "bin/bimmer-bridge-obdlog"));
-    expect(env.argv0).toBe(join(prefix, "libexec/bimmer-bridge/mac-mcp/dist/obdlog.js"));
+    expect(env.argv0).toBe(join(prefix, "libexec/bimmer-bridge/server/dist/obdlog.js"));
     expect(env.EDIABAS_LOCAL_CONFIG).toBe("/test-home/.config/bimmer-bridge/bridge.json");
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
   });
@@ -178,45 +178,45 @@ describe("scripts/stage-install.sh", () => {
     const all = walk(prefix);
     // The patterns themselves are defined once, in the script (--check-only): its tests are below.
     expect(check(prefix).status).toBe(0);
-    expect(all).toContain("libexec/bimmer-bridge/mac-mcp/node_modules/dep/test/fixtures/case.json");
+    expect(all).toContain("libexec/bimmer-bridge/server/node_modules/dep/test/fixtures/case.json");
     expect(all.filter((f) => /node_modules\/(vitest|typescript|@types)\//.test(f))).toEqual([]);
-    expect(all.filter((f) => /policy-cases|policy\/cases\/|mac-mcp\/src\/|node_modules\/\.vite\//.test(f))).toEqual([]);
+    expect(all.filter((f) => /policy-cases|policy\/cases\/|server\/src\/|node_modules\/\.vite\//.test(f))).toEqual([]);
   });
 
   it("stages none of the caches a test run leaves in node_modules (vitest's .vitest-cache, vite's .vite-temp)", () => {
-    put("mac-mcp/node_modules/.vitest-cache/x", "cache");
-    put("mac-mcp/node_modules/.vite-temp/x", "cache");
+    put("server/node_modules/.vitest-cache/x", "cache");
+    put("server/node_modules/.vite-temp/x", "cache");
     stageOk(prefix);
     expect(walk(prefix).filter((f) => /\.vitest-cache|\.vite-temp/.test(f))).toEqual([]);
   });
 
-  it("refuses a stale build: a .js in mac-mcp/dist with no source under mac-mcp/src, by name, and leaves no prefix", () => {
-    put("mac-mcp/dist/extra.js", "// the output of a removed source\n");
+  it("refuses a stale build: a .js in server/dist with no source under server/src, by name, and leaves no prefix", () => {
+    put("server/dist/extra.js", "// the output of a removed source\n");
     const r = stage(prefix);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("mac-mcp/dist/extra.js");
-    expect(r.stderr).not.toContain("mac-mcp/dist/index.js");
+    expect(r.stderr).toContain("server/dist/extra.js");
+    expect(r.stderr).not.toContain("server/dist/index.js");
     expect(existsSync(prefix)).toBe(false);
   });
 
-  it("refuses a stale source map or any other file in mac-mcp/dist that is not the build of a source, and keeps a source's own map", () => {
-    put("mac-mcp/dist/index.js.map", "{}\n");
-    put("mac-mcp/dist/gone.js.map", "{}\n");
-    put("mac-mcp/dist/notes.txt", "x\n");
+  it("refuses a stale source map or any other file in server/dist that is not the build of a source, and keeps a source's own map", () => {
+    put("server/dist/index.js.map", "{}\n");
+    put("server/dist/gone.js.map", "{}\n");
+    put("server/dist/notes.txt", "x\n");
     const r = stage(prefix);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("mac-mcp/dist/gone.js.map");
-    expect(r.stderr).toContain("mac-mcp/dist/notes.txt");
-    expect(r.stderr).not.toContain("mac-mcp/dist/index.js.map");
+    expect(r.stderr).toContain("server/dist/gone.js.map");
+    expect(r.stderr).toContain("server/dist/notes.txt");
+    expect(r.stderr).not.toContain("server/dist/index.js.map");
     expect(existsSync(prefix)).toBe(false);
-    rmSync(join(tree, "mac-mcp/dist/gone.js.map"));
-    rmSync(join(tree, "mac-mcp/dist/notes.txt"));
+    rmSync(join(tree, "server/dist/gone.js.map"));
+    rmSync(join(tree, "server/dist/notes.txt"));
     stageOk(prefix);
-    expect(existsSync(join(prefix, "libexec/bimmer-bridge/mac-mcp/dist/index.js.map"))).toBe(true);
+    expect(existsSync(join(prefix, "libexec/bimmer-bridge/server/dist/index.js.map"))).toBe(true);
   });
 
-  it("stops when mac-mcp/dist cannot be listed whole, and leaves no prefix", () => {
-    const locked = join(tree, "mac-mcp/dist/locked");
+  it("stops when server/dist cannot be listed whole, and leaves no prefix", () => {
+    const locked = join(tree, "server/dist/locked");
     mkdirSync(locked);
     chmodSync(locked, 0o000);
     try {
@@ -243,14 +243,14 @@ describe("scripts/stage-install.sh", () => {
     expect(r.status, r.stderr).toBe(0);
     const got = JSON.parse(r.stdout) as { EDIABASD_PATH: string; argv0: string };
     expect(got.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
-    expect(got.argv0).toBe(join(prefix, "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+    expect(got.argv0).toBe(join(prefix, "libexec/bimmer-bridge/server/dist/index.js"));
   });
 
   it("--node also holds without --absolute", () => {
     stageOk(prefix, "--node", join(fakeBin, "node"));
     const r = spawnSync(join(prefix, "bin/bimmer-bridge-mcp"), [], { encoding: "utf8", cwd: tmp, env: { PATH: "/usr/bin:/bin", HOME: "/test-home" } });
     expect(r.status, r.stderr).toBe(0);
-    expect((JSON.parse(r.stdout) as { argv0: string }).argv0).toBe(join(realpathSync(prefix), "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+    expect((JSON.parse(r.stdout) as { argv0: string }).argv0).toBe(join(realpathSync(prefix), "libexec/bimmer-bridge/server/dist/index.js"));
   });
 
   it("with --node, a node that is gone when the launcher runs is named, exit 127", () => {
@@ -314,13 +314,13 @@ describe("scripts/stage-install.sh", () => {
 
   it("a prefix folder that was there, empty, is kept and emptied again when the stage fails", () => {
     mkdirSync(prefix);
-    put("mac-mcp/node_modules/dep/data/x.jsonl", "{}\n");
+    put("server/node_modules/dep/data/x.jsonl", "{}\n");
     expect(stage(prefix).status).toBe(1);
     expect(readdirSync(prefix)).toEqual([]);
   });
 
   it("stops, and leaves no prefix, when the tree would ship a recording or an assembly, even inside node_modules/", () => {
-    put("mac-mcp/node_modules/dep/data/x.jsonl", "{}\n");
+    put("server/node_modules/dep/data/x.jsonl", "{}\n");
     const r = stage(prefix);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("node_modules/dep/data/x.jsonl");
@@ -335,7 +335,7 @@ describe("scripts/stage-install.sh", () => {
     expect(existsSync(prefix)).toBe(false);
   });
 
-  it.each(["mac-mcp/dist/index.js", "mac-mcp/dist/obdlog.js", "mac-mcp/dist/obdlogd.js"])("a tree without %s (the server, the OBD CLI, the OBD recorder) is not built: it stops, naming it", (entry) => {
+  it.each(["server/dist/index.js", "server/dist/obdlog.js", "server/dist/obdlogd.js"])("a tree without %s (the server, the OBD CLI, the OBD recorder) is not built: it stops, naming it", (entry) => {
     rmSync(join(tree, entry));
     const r = stage(prefix);
     expect(r.status).toBe(1);
@@ -363,7 +363,7 @@ describe("scripts/stage-install.sh", () => {
     symlinkSync(relative(links, join(prefix, "bin/bimmer-bridge-mcp")), join(links, "bimmer-bridge-mcp"));
     const env = runWithFakeNode(join(links, "bimmer-bridge-mcp"), { cwd: tmpdir() });
     expect(env.EDIABASD_PATH).toBe(join(realpathSync(prefix), "bin/ediabasd"));
-    expect(env.argv[0]).toBe(join(realpathSync(prefix), "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+    expect(env.argv[0]).toBe(join(realpathSync(prefix), "libexec/bimmer-bridge/server/dist/index.js"));
   });
 
   it("with no node on PATH the launcher says what to install, exit 127", () => {
@@ -391,7 +391,7 @@ describe("scripts/stage-install.sh", () => {
     expect(env.EDIABASD_PATH).toBe(join(realpathSync(prefix), "bin/ediabasd"));
     expect(env.EDIABAS_LOCAL_CONFIG).toMatch(/\/bimmer-bridge\/bridge\.json$/);
     expect(env.EDIABAS_LOCAL_CONFIG).toBe("/test-home/.config/bimmer-bridge/bridge.json");
-    expect(env.argv[0]).toBe(join(realpathSync(prefix), "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+    expect(env.argv[0]).toBe(join(realpathSync(prefix), "libexec/bimmer-bridge/server/dist/index.js"));
   });
 
   it("the launcher's settings file is under an absolute XDG_CONFIG_HOME, and under HOME when it is relative", () => {
@@ -416,7 +416,7 @@ describe("scripts/stage-install.sh", () => {
     chmodSync(copy, 0o755);
     const env = runWithFakeNode(copy);
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
-    expect(env.argv[0]).toBe(join(prefix, "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+    expect(env.argv[0]).toBe(join(prefix, "libexec/bimmer-bridge/server/dist/index.js"));
   });
 
   it("--absolute holds a prefix with a space in it", () => {
@@ -424,7 +424,7 @@ describe("scripts/stage-install.sh", () => {
     stageOk(spaced, "--absolute");
     const env = runWithFakeNode(join(spaced, "bin/bimmer-bridge-mcp"));
     expect(env.EDIABASD_PATH).toBe(join(spaced, "bin/ediabasd"));
-    expect(env.argv[0]).toBe(join(spaced, "libexec/bimmer-bridge/mac-mcp/dist/index.js"));
+    expect(env.argv[0]).toBe(join(spaced, "libexec/bimmer-bridge/server/dist/index.js"));
   });
 });
 
@@ -438,15 +438,15 @@ describe("scripts/stage-install.sh --check-only: what a release must not hold, d
     return dir;
   }
   it("passes a clean tree, and a runtime package's own fixtures inside node_modules/", () => {
-    const r = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/mac-mcp/node_modules/fast-uri/test/fixtures/a.json"));
+    const r = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/server/node_modules/fast-uri/test/fixtures/a.json"));
     expect(r.status, r.stderr).toBe(0);
   });
   it.each([
     ["share/golden/job-cases.json"],
     ["share/FIXTURES/a.json"],
     ["third_party/ediabaslib/a.txt"],
-    ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/third_party/a.js"],
-    ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/golden/a.js"],
+    ["libexec/bimmer-bridge/server/node_modules/dep/third_party/a.js"],
+    ["libexec/bimmer-bridge/server/node_modules/dep/golden/a.js"],
     ["share/vm-setup/x"],
     // The watch side's four folders, at the root or deeper.
     ...["server", "agent", "vm-scripts", "deploy"].flatMap((d) => [[`watch/${d}/x`], [`share/watch/${d}`]]),
@@ -454,19 +454,29 @@ describe("scripts/stage-install.sh --check-only: what a release must not hold, d
     ["engine-pin.json"],
     ["ecu/X.PRG"],
     ["bin/EdiabasAgent.EXE"],
-    ["libexec/bimmer-bridge/mac-mcp/node_modules/dep/rec.jsonl"],
-    ["libexec/bimmer-bridge/mac-mcp/node_modules/vitest/index.js"],
+    ["libexec/bimmer-bridge/server/node_modules/dep/rec.jsonl"],
+    ["libexec/bimmer-bridge/server/node_modules/vitest/index.js"],
     ["ediabasd/.zig-cache/o/x"],
-    ["libexec/bimmer-bridge/mac-mcp/node_modules/.vitest-cache/x"],
-    ["libexec/bimmer-bridge/mac-mcp/node_modules/.vite-temp/x"],
+    ["libexec/bimmer-bridge/server/node_modules/.vitest-cache/x"],
+    ["libexec/bimmer-bridge/server/node_modules/.vite-temp/x"],
   ])("refuses %s, naming it", (bad) => {
     const r = check(treeWith("bin/ediabasd", bad));
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(bad);
   });
   it("passes the MCP server's own watch.js and approvalWatch.js, which are not the watch side", () => {
-    const r = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/mac-mcp/dist/watch.js", "libexec/bimmer-bridge/mac-mcp/dist/approvalWatch.js"));
+    const r = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/server/dist/watch.js", "libexec/bimmer-bridge/server/dist/approvalWatch.js"));
     expect(r.status, r.stderr).toBe(0);
+  });
+  // The MCP server's folder is server/, as the watch side's server is watch/server/: only the latter is refused.
+  it("passes the MCP server's folder libexec/bimmer-bridge/server/, and refuses the watch side's server/ under watch/ beside it", () => {
+    const ok = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/server/dist/index.js", "libexec/bimmer-bridge/server/package.json", "libexec/bimmer-bridge/server/node_modules/zod/index.js"));
+    expect(ok.status, ok.stderr).toBe(0);
+    rmSync(join(tmp, "checked"), { recursive: true, force: true });
+    const bad = check(treeWith("bin/ediabasd", "libexec/bimmer-bridge/server/dist/index.js", "libexec/bimmer-bridge/watch/server/dist/index.js"));
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain("libexec/bimmer-bridge/watch/server/dist/index.js");
+    expect(bad.stderr).not.toContain("  libexec/bimmer-bridge/server/");
   });
   it("fails on a tree it cannot list whole, rather than judging what it could list", () => {
     const dir = treeWith("bin/ediabasd", "share/locked/x");
@@ -487,10 +497,10 @@ describe("scripts/stage-install.sh --check-list: the same patterns over a listin
     return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   }
   it("passes a clean listing, its folders and a runtime package's fixtures included", () => {
-    const r = checkList(["bin/", "bin/ediabasd", "libexec/bimmer-bridge/mac-mcp/node_modules/fast-uri/test/fixtures/", "libexec/bimmer-bridge/mac-mcp/node_modules/fast-uri/test/fixtures/a.json", ""].join("\n"));
+    const r = checkList(["bin/", "bin/ediabasd", "libexec/bimmer-bridge/server/node_modules/fast-uri/test/fixtures/", "libexec/bimmer-bridge/server/node_modules/fast-uri/test/fixtures/a.json", ""].join("\n"));
     expect(r.status, r.stderr).toBe(0);
   });
-  it.each([["share/golden/x.json"], ["bin/X.dll"], ["share/fixtures/"], ["libexec/bimmer-bridge/mac-mcp/node_modules/@types/node/index.d.ts"], ["libexec/bimmer-bridge/mac-mcp/node_modules/.vitest-cache/"]])("refuses %s, naming it", (bad) => {
+  it.each([["share/golden/x.json"], ["bin/X.dll"], ["share/fixtures/"], ["libexec/bimmer-bridge/server/node_modules/@types/node/index.d.ts"], ["libexec/bimmer-bridge/server/node_modules/.vitest-cache/"]])("refuses %s, naming it", (bad) => {
     const r = checkList(`bin/ediabasd\n${bad}\n`);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(bad);
@@ -501,8 +511,16 @@ describe("scripts/stage-install.sh --check-list: the same patterns over a listin
     expect(r.stderr).toContain(bad);
   });
   it("passes the MCP server's own watch.js and approvalWatch.js in a listing", () => {
-    const r = checkList("bin/ediabasd\nlibexec/bimmer-bridge/mac-mcp/dist/watch.js\nlibexec/bimmer-bridge/mac-mcp/dist/approvalWatch.js\n");
+    const r = checkList("bin/ediabasd\nlibexec/bimmer-bridge/server/dist/watch.js\nlibexec/bimmer-bridge/server/dist/approvalWatch.js\n");
     expect(r.status, r.stderr).toBe(0);
+  });
+  it("passes the MCP server's folder libexec/bimmer-bridge/server/ in a listing, and refuses watch/server/ beside it", () => {
+    const ok = checkList("bin/ediabasd\nlibexec/bimmer-bridge/server/\nlibexec/bimmer-bridge/server/dist/index.js\nlibexec/bimmer-bridge/server/package.json\n");
+    expect(ok.status, ok.stderr).toBe(0);
+    const bad = checkList("bin/ediabasd\nlibexec/bimmer-bridge/server/dist/index.js\nlibexec/bimmer-bridge/watch/server/\n");
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain("libexec/bimmer-bridge/watch/server/");
+    expect(bad.stderr).not.toContain("  libexec/bimmer-bridge/server/");
   });
   it("refuses an empty listing (a tarball that did not list)", () => {
     expect(checkList("").status).toBe(1);

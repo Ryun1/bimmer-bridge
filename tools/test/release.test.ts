@@ -16,8 +16,8 @@ let fakeBin = "";
 
 function versions(v: string) {
   repo.put("VERSION", `${v}\n`);
-  repo.put("mac-mcp/package.json", JSON.stringify({ name: "bimmer-bridge-mcp", version: v }));
-  repo.put("mac-mcp/package-lock.json", JSON.stringify({ name: "bimmer-bridge-mcp", version: v, lockfileVersion: 3, packages: { "": { name: "bimmer-bridge-mcp", version: v } } }));
+  repo.put("server/package.json", JSON.stringify({ name: "bimmer-bridge-mcp", version: v }));
+  repo.put("server/package-lock.json", JSON.stringify({ name: "bimmer-bridge-mcp", version: v, lockfileVersion: 3, packages: { "": { name: "bimmer-bridge-mcp", version: v } } }));
 }
 
 beforeEach(() => {
@@ -91,13 +91,13 @@ describe("release.sh --dry-run", () => {
       "scripts/check-skips.sh ediabasd",
       "dotnet test reference/engine/Core.Tests",
       "scripts/check-skips.sh census",
-      "(cd mac-mcp && npm ci --ignore-scripts)",
-      'HOME="$PWD/release/home" npm --prefix mac-mcp test',
-      "npm --prefix mac-mcp run test:tools",
+      "(cd server && npm ci --ignore-scripts)",
+      'HOME="$PWD/release/home" npm --prefix server test',
+      "npm --prefix server run test:tools",
       "scripts/check-no-bmw-files.sh",
       "scripts/check-public-tree.sh",
-      `rm -rf ${repo.dir}/mac-mcp/dist`,
-      "(cd mac-mcp && npm run build)",
+      `rm -rf ${repo.dir}/server/dist`,
+      "(cd server && npm run build)",
       "(cd ediabasd && zig build -Doptimize=ReleaseSafe)",
       "skills/install.sh --no-link",
       "scripts/stage-install.sh --prefix release/stage",
@@ -115,7 +115,7 @@ describe("release.sh --dry-run", () => {
     expect(r.status, r.out).toBe(0);
     const build = r.out.indexOf("+ (cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)");
     expect(build, r.out).toBeGreaterThan(0);
-    expect(build).toBeLessThan(r.out.indexOf("+ npm --prefix mac-mcp run test:tools"));
+    expect(build).toBeLessThan(r.out.indexOf("+ npm --prefix server run test:tools"));
   });
 
   it("--no-reference leaves out the .NET suites", () => {
@@ -139,8 +139,8 @@ describe("release.sh --dry-run", () => {
     repo.git("commit", "-q", "-am", "bump VERSION alone");
     const r = release(["--dry-run"]);
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/mac-mcp\/package\.json\s+1\.2\.3\s+<-- differs from VERSION \(1\.2\.4\)/);
-    expect(r.out).toMatch(/mac-mcp\/package-lock\.json\s+1\.2\.3\s+<-- differs/);
+    expect(r.out).toMatch(/server\/package\.json\s+1\.2\.3\s+<-- differs from VERSION \(1\.2\.4\)/);
+    expect(r.out).toMatch(/server\/package-lock\.json\s+1\.2\.3\s+<-- differs/);
   });
 
   it("with another Zig on PATH, exits 1 and names the version it found", () => {

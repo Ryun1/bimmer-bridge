@@ -29,7 +29,7 @@ let bin = "";
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "update-mac-")));
-  for (const d of ["scripts", "reference", "kline", "ediabasd", "mac-mcp", "bin"]) mkdirSync(join(tmp, d));
+  for (const d of ["scripts", "reference", "kline", "ediabasd", "server", "bin"]) mkdirSync(join(tmp, d));
   for (const [dir, to, s] of [[scriptsDir, "scripts", "update-mac.sh"], [referenceDir, "reference", "reference-engine.sh"], [referenceDir, "reference", "reference-replay.sh"]] as const) {
     if (existsSync(join(dir, s))) copyFileSync(join(dir, s), join(tmp, to, s));
   }
@@ -91,7 +91,7 @@ describe("scripts/update-mac.sh --engine-only", () => {
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe"]);
     expect(r.stdout).toContain(`Built: ${tmp}/ediabasd/zig-out/bin/ediabasd`);
     expect(r.stdout).toContain(`Pinned: ${tmp}/ediabasd/zig-out/bin/ediabasd (sha256 `);
-    expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
+    expect(r.stdout).not.toContain("server/dist/index.js");
   });
   it("pins the engine it built: its real path and SHA-256 in engine-pin.json, mode 0600, and says so", () => {
     const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
@@ -165,11 +165,45 @@ describe("scripts/update-mac.sh --engine-only", () => {
     const r = run(["--no-pull"], { ZIG_VERSION: "0.16.0", ZIG_EXIT: "1" });
     expect(r.status).not.toBe(0);
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe"]);
-    expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
+    expect(r.stdout).not.toContain("server/dist/index.js");
   });
   it("--no-engine with --engine-only, or an unknown argument, is usage", () => {
     expect(run(["--no-engine", "--engine-only"], {}).status).toBe(2);
     expect(run(["--fast"], {}).status).toBe(2);
+  });
+});
+
+// The MCP server was in mac-mcp/ before the repo layout change; an older checkout keeps that folder
+// (git-ignored: its old dist/ and node_modules/), and a Claude config may still start its build.
+describe("scripts/update-mac.sh and a leftover mac-mcp/ folder", () => {
+  it("when it is there, ends with a note: the server moved, the folder can go, a config names server/dist/index.js; deletes nothing, exit status unchanged", () => {
+    mkdirSync(join(tmp, "mac-mcp", "dist"), { recursive: true });
+    writeFileSync(join(tmp, "mac-mcp", "dist", "index.js"), "old build\n");
+    for (const args of [["--no-pull", "--no-engine"], ["--no-pull", "--engine-only"], ["--no-pull"]]) {
+      const r = run(args, { ZIG_VERSION: "0.16.0" });
+      expect(r.status, args.join(" ")).toBe(0);
+      const lines = r.stdout.trimEnd().split("\n");
+      expect(lines.slice(-2), args.join(" ")).toEqual([
+        `Note: the MCP server moved from mac-mcp/ to server/. The leftover folder ${tmp}/mac-mcp (an old build, git-ignored) can be deleted.`,
+        `A Claude Desktop config (claude_desktop_config.json) or a claude mcp registration that names ${tmp}/mac-mcp/dist/index.js must name ${tmp}/server/dist/index.js instead.`,
+      ]);
+      expect(r.stderr, args.join(" ")).not.toContain("mac-mcp");
+      expect(readFileSync(join(tmp, "mac-mcp", "dist", "index.js"), "utf8")).toBe("old build\n");
+    }
+  });
+  it("when it is not there, says nothing of it", () => {
+    for (const args of [["--no-pull", "--no-engine"], ["--no-pull", "--engine-only"], ["--no-pull"]]) {
+      const r = run(args, { ZIG_VERSION: "0.16.0" });
+      expect(r.status, args.join(" ")).toBe(0);
+      expect(r.stdout, args.join(" ")).not.toContain("mac-mcp");
+      expect(r.stdout, args.join(" ")).not.toContain("Note:");
+    }
+  });
+  it("a failing build stops before the note, with the build's exit status", () => {
+    mkdirSync(join(tmp, "mac-mcp"));
+    const r = run(["--no-pull"], { ZIG_VERSION: "0.16.0", ZIG_EXIT: "3" });
+    expect(r.status).toBe(3);
+    expect(r.stdout).not.toContain("Note:");
   });
 });
 

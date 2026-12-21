@@ -891,7 +891,7 @@ The job service (plan 5) adds these:
   description is written in a form this engine and EdiabasLib read differently, so it cannot be
   shown to be a read, and no approval in the agent config can change that.", details `{ ecu,
   job, description: null, matched: [], screenDiffers: true }`. `screenDiffers` is this engine's
-  own field: the reference never sends it, and no other refusal carries it; mac-mcp reads it to
+  own field: the reference never sends it, and no other refusal carries it; the MCP server reads it to
   say that no approval can help (P5-R44). A pin of the hash `describe` shows matches nothing
   here, since `describe`'s reading is not the one the reference screens. Only a job the policy
   names exactly (not screened) runs. `policy/cases/golden/job-cases.json`'s `screen: shape:` cases hold
@@ -970,7 +970,7 @@ The job service (plan 5) adds these:
   the refusal latch checked, exit 3). The reference runs `ENDE` (`DisposeLive`,
   `_live.Dispose()`) on the request thread with no bound, so an `ENDE` that loops or waits
   blocks it for ever with the cable open, until the Mac kills the process at 90 s
-  (`NATIVE_REQUEST_TIMEOUT_MS`, `mac-mcp/src/nativeClient.ts`). A cancelled
+  (`NATIVE_REQUEST_TIMEOUT_MS`, `server/src/nativeClient.ts`). A cancelled
   job's flag is cleared before `ENDE`, so `ENDE` keeps its full waits, as upstream's `Dispose`
   does. The cost if rejected: `ENDE` unbounded again, outside the grace and the stuck exit. Kept
   wrongly: an `ENDE` that needs more than 10 s is cut off, and the cable is closed by the exit.
@@ -1052,7 +1052,7 @@ The job service (plan 5) adds these:
   word it as the Mac's: "the Mac server latched it ({reason})" or "the Mac's own telegram check
   refused a frame the engine sent ({reason})" in place of "the frame gate refused a {what}
   ({reason})" (`failure` in `src/latch.zig`, `LatchInfo.Failure` in
-  `reference/engine/ediabasd-net/RefusalLatch.cs`; the Mac's writer is `mac-mcp/src/macLatch.ts`). Held by
+  `reference/engine/ediabasd-net/RefusalLatch.cs`; the Mac's writer is `server/src/macLatch.ts`). Held by
   the three tests that read `mac-latch.json`. The cost if rejected: a refusal only the Mac saw
   would last only as long as the Mac server, and a terminal run of the engine would use the cable.
   Kept wrongly: the engines' latch file has a second writer, so a Mac bug could latch the bridge

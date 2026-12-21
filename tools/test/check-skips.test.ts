@@ -37,7 +37,7 @@ const ZIG_GATE = "Build Summary: 5/5 steps succeeded; 14/14 tests passed";
 const ZIG_EDIABASD = "Build Summary: 25/25 steps succeeded; 1062/1073 tests passed (11 skipped)";
 // dotnet test's result line (xunit 2 on VSTest, .NET 10).
 const DOTNET_CORE = "Passed!  - Failed:     0, Passed:  1261, Skipped:     0, Total:  1261, Duration: 1 s - EdiabasAgent.Core.Tests.dll (net10.0)";
-// vitest 5.1.0's Tests line (mac-mcp, and the tools suite, which is vitest too: `vitest run --root .. --config tools/vitest.config.ts`).
+// vitest 5.1.0's Tests line (the MCP server's suite, and the tools suite, which is vitest too: `vitest run --root .. --config tools/vitest.config.ts`).
 const VITEST_MCP = "      Tests  2302 passed (2302)";
 const VITEST_SKIP = "      Tests  22 passed | 1 skipped (23)";
 const VITEST_DEV = "      Tests  539 passed (539)";

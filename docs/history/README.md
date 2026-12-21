@@ -47,3 +47,4 @@ The records use these names for folders and files that have since moved:
 | `dev/README.md` | [`tools/README.md`](../../tools/README.md); its "Zig suites on Linux" and "The engine's fuzz targets" sections and the `update-mac.sh` lines are in [`scripts/README.md`](../../scripts/README.md) |
 | `npm run typecheck:dev`, `npm run test:dev` (in `mac-mcp/`); the suite `dev` (`skips.json`, `release.sh`, CI) | `npm run typecheck:tools`, `npm run test:tools`; the suite `tools` |
 | `docs/development.md`'s "The `dev/` folder" | [its "The `scripts/`, `tools/` and `reference/harness/` folders"](../development.md#the-scripts-tools-and-referenceharness-folders) |
+| `mac-mcp/` (the MCP server; installed as `libexec/bimmer-bridge/mac-mcp/`) | [`server/`](../../server/) (installed as `libexec/bimmer-bridge/server/`) |

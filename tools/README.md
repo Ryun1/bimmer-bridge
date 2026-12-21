@@ -44,7 +44,7 @@ node tools/car-compare.ts run --side native --ediabasd-config ~/m2/ediabasd-c.js
 node tools/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
 ```
 
-Needs `mac-mcp` built (`npm run build`) and `ediabasd`'s Release build. Outputs stay
+Needs the MCP server (`server/`) built (`npm run build`) and `ediabasd`'s Release build. Outputs stay
 under `~/m2/`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
 
 Trip E's flags for `run` (the job loop is `runJobs` in `car-compare-lib.ts`, tested with a fake
@@ -229,10 +229,10 @@ command: before, it exited 0 having compared nothing.
 ## One MCP tool call (`mcp-call.ts`)
 
 Trip E's roadmap step 4 as one command: one tool call through this checkout's built MCP server
-(`mac-mcp/dist/index.js`, started with the same Node over stdio). **The tool call may talk to the
+(`server/dist/index.js`, started with the same Node over stdio). **The tool call may talk to the
 car**: run it only at the car, with Ryan's go for that session, or on a replay build. Needs
-`mac-mcp` built (`npm --prefix mac-mcp run build`): the caller builds first, because what runs is
-the build in `mac-mcp/dist`, whatever `mac-mcp/src` holds, and the tool does not compare them.
+the MCP server (`server/`) built (`npm --prefix server run build`): the caller builds first, because what runs is
+the build in `server/dist`, whatever `server/src` holds, and the tool does not compare them.
 
 It does, once each and never again: list the server's tools (if `bridge_health` or the tool is
 missing, that is an error and nothing is called; `bridge_health` exists only on the native
@@ -271,7 +271,7 @@ The trip's call is kept in `tools/sessions/session-e-mcp.json` (`{ "tool": …, 
 passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. Trip F's status step is kept
 the same way in `tools/sessions/session-f-status.json` (`ediabas_vehicle_status`, no arguments); with no
 `voltageSources` configured it sends exactly `UTILITY STATUS_ZUENDUNG`, `UTILITY STATUS_UBATT`,
-`TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15` (`mac-mcp/src/faults.ts`,
+`TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15` (`server/src/faults.ts`,
 `runVehicleSplit`), session C's first four, as a test pins. On a replay build (the
 rehearsals) add `--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
 be given more than once.
@@ -279,7 +279,7 @@ be given more than once.
 `--must-pass` (the trip passes it): an EDIABAS tool answers an item that did not read, such as a
 fault read of a module that gave no answer, inside an answer that is not an error result, as an
 indented `<label>: error: [code] …` line (or `<label>: error: <text>` for a request that failed
-whole) or `<label>: no result returned` (`mac-mcp/src/formatEdiabas.ts`, `itemSection`).
+whole) or `<label>: no result returned` (`server/src/formatEdiabas.ts`, `itemSection`).
 `ediabas_vehicle_status` writes each reading as such a line without the indent (`Cable KL30 (…):
 error: [code] …`; `formatVehicle`), so for that tool the line counts at the start of a line too
 (trip F, open point 8: before, a failed reading passed `--must-pass`); for every other tool only
@@ -313,9 +313,9 @@ server that did not start or a health that did not answer means nothing was call
 ## A desk session through the MCP server (`mcp-desk.ts`)
 
 The desk gate's sessions (plan 5, task 18): a list of tool calls through this checkout's built
-MCP server (`mac-mcp/dist/index.js`, started with the same Node over stdio), **on a replay build
-only**. Build `mac-mcp` first (`npm --prefix mac-mcp run build`): what runs is the build in
-`mac-mcp/dist`. The server gets this process's whole environment, as with `mcp-call.ts` (whose
+MCP server (`server/dist/index.js`, started with the same Node over stdio), **on a replay build
+only**. Build the MCP server (`server/`) first (`npm --prefix server run build`): what runs is the build in
+`server/dist`. The server gets this process's whole environment, as with `mcp-call.ts` (whose
 server start, result text and 120 s per-call limit this tool reuses), so the caller chooses the
 backend, the engine (`EDIABASD_PATH`, a replay build) and every folder the server writes. Before
 the server starts it requires `EDIABAS_BACKEND=native` and `EDIABASD_PATH`, `EDIABAS_AUDIT_LOG`,
@@ -337,7 +337,7 @@ EDIABAS_BACKEND=native EDIABASD_PATH=$ZIGR XDG_CONFIG_HOME=… XDG_STATE_HOME=�
 the server's tools first: a server without `bridge_health` (another backend, another server, an
 older build) or without a tool of the list is refused, and nothing is called. Then it calls
 `bridge_health`, and **nothing else unless a line of its text starts, at its first character, with
-`WARNING: this engine is a replay build`** (`REPLAY_WARNING`, `mac-mcp/src/format.ts`; the words
+`WARNING: this engine is a replay build`** (`REPLAY_WARNING`, `server/src/format.ts`; the words
 inside another line, such as a path or a holder line, do not count). An installed engine, reached
 by a wrong `EDIABASD_PATH` or an unset one (the server then falls back to the .NET build), never
 shows it. Then each call once, in order: a tool the server tells a model to repeat
@@ -587,7 +587,7 @@ checkout.
   `ediabasd: recording: <n> events left in <file name>` (the last session's count).
 - `health` says `cable.state` `"replay"` and `cable.port` the source; that is what the tools
   that send jobs check first (above; `car-compare.ts --rehearsal`, `mcp-call.ts`), and
-  `mac-mcp`'s format prints a warning on it.
+  the MCP server's format prints a warning on it.
 - `XDG_STATE_HOME` must be set to a folder of the build's own (not the default under `HOME`):
   the build writes a `replay-build` marker into an empty or absent state folder, and refuses one
   that holds anything without it (rulings P5-F1, P5-R10). Its audit origins start `replay-`.

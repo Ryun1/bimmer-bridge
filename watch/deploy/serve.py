@@ -55,7 +55,7 @@ SECURITY_TOOL = "/usr/bin/security"
 
 LEASES_PATH = "/var/db/dhcpd_leases"
 # The VM's MAC address and UTM name: the same variables, local file and UTM lookup as the MCP
-# server (mac-mcp/src/config.ts and vmAddress.ts).
+# server (server/src/config.ts and vmAddress.ts).
 VM_MAC_ENV = "EDIABAS_VM_MAC"
 VM_NAME_ENV = "EDIABAS_VM_NAME"
 VM_NAME_DEFAULT = "Windows"

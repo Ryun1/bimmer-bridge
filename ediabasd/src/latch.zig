@@ -166,7 +166,7 @@ pub const Latch = struct {
     const kept_buf_len = 4096;
     /// folderWritable's trial size: twice the 4 KiB stack buffer set renders a latch into, so
     /// more than any latch whose names fit that buffer (a real refusal's text is under 300
-    /// bytes). mac-mcp's noPersistentLatchRefusal writes the same size (LATCH_PROBE_BYTES).
+    /// bytes). The MCP server's noPersistentLatchRefusal writes the same size (LATCH_PROBE_BYTES).
     pub const probe_len = 2 * kept_buf_len;
     const probe_text: [probe_len]u8 = @splat(' ');
     const field_count = 7; // at, ecu, job, what, reason, concept, frame

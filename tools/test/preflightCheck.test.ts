@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig } from "../../mac-mcp/src/config.ts";
-import { NativeClient, type NativeHealth, type SpawnFn } from "../../mac-mcp/src/nativeClient.ts";
-import { PolicyGuard, fileSha256 } from "../../mac-mcp/src/policy.ts";
+import { loadConfig } from "../../server/src/config.ts";
+import { NativeClient, type NativeHealth, type SpawnFn } from "../../server/src/nativeClient.ts";
+import { PolicyGuard, fileSha256 } from "../../server/src/policy.ts";
 import { collectAuditJobs, collectJobs, ecuMapModules, openBackend } from "../preflight-check.ts";
 
 type Sessions = Parameters<typeof collectJobs>[0];
@@ -74,10 +74,10 @@ describe("ecuMapModules", () => {
   });
 });
 
-// openBackend against the scripted stand-in for `ediabasd serve` (mac-mcp/test/fakeEdiabasd.ts).
+// openBackend against the scripted stand-in for `ediabasd serve` (server/test/fakeEdiabasd.ts).
 // Never starts the real engine or opens a device. Every response is synthetic.
 describe("openBackend", () => {
-  const FAKE = fileURLToPath(new URL("../../mac-mcp/test/fakeEdiabasd.ts", import.meta.url));
+  const FAKE = fileURLToPath(new URL("../../server/test/fakeEdiabasd.ts", import.meta.url));
   let dir: string;
   let logPath: string;
 
