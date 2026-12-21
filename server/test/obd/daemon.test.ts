@@ -962,7 +962,7 @@ describe("the live page (issue #45)", () => {
       label: "live",
       preset: "custom",
       started: header.started,
-      reader: "/dev/cu.FAKE-OBD",
+      reader: "cu.FAKE-OBD",
       protocol: "kwp",
       voltageEverySec: 10,
       pids: [
@@ -992,6 +992,29 @@ describe("the live page (issue #45)", () => {
     expect(v.events.slice(2).map((e) => e.event)).toEqual(fileKinds);
     // The log has ended; the page still shows it, so the address is still given.
     expect(await c.call<{ running: boolean; dashboardUrl?: string }>("logStatus")).toMatchObject({ running: false, dashboardUrl: url });
+  });
+
+  it("the page names an spp reader by its device's file name, never its folder; a ble reader by its label; the session header is unchanged", async () => {
+    const home = "/var/folder-of-a-user/devices/cu.VEEPEAK";
+    await daemon({ dashboard: {}, reader: { kind: "spp", path: home } });
+    const c = await client();
+    const spp = await c.call<{ session: string; dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const v = await view(spp.dashboardUrl ?? "");
+    await v.until((evs) => named(evs, "log").length === 1);
+    expect(named(v.events, "log")[0]?.data.reader).toBe("cu.VEEPEAK");
+    expect(JSON.stringify(v.events)).not.toContain("folder-of-a-user");
+    await c.call("logStop");
+    expect(sessionLines(spp.session)[0]?.reader).toMatchObject({ path: home });
+    for (const cl of clients.splice(0)) cl.close();
+    for (const h of handles.splice(0)) await h.close();
+
+    await daemon({ dashboard: {}, reader: { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" } });
+    const c2 = await client();
+    const ble = await c2.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const v2 = await view(ble.dashboardUrl ?? "");
+    await v2.until((evs) => named(evs, "log").length === 1);
+    expect(named(v2.events, "log")[0]?.data.reader).toBe("VEEPEAK (Bluetooth LE)");
+    await c2.call("logStop");
   });
 
   it("a dropped link shows link down, then the gap and link up", async () => {

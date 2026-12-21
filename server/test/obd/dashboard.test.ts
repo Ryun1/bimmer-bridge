@@ -267,6 +267,76 @@ describe("Dashboard: the request rules, in order", () => {
     expect((await get(d, "/", { Origin: "https://evil.example" }, "POST")).status).toBe(403);
   });
 
+  it("403 for /events with a Sec-Fetch-Site of cross-site or same-site; it takes no stream slot", async () => {
+    const d = await start();
+    for (const site of ["cross-site", "same-site"]) {
+      const dests: Record<string, string>[] = [{}, { "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image" }, { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" }];
+      for (const dest of dests) {
+        const r = await get(d, "/events", { "Sec-Fetch-Site": site, ...dest });
+        expect(r.status, `${site} ${JSON.stringify(dest)}`).toBe(403);
+        expect(r.headers).toMatchObject(COMMON);
+        expect(r.body.split("\n").filter((l) => l !== "").length).toBeLessThanOrEqual(1);
+      }
+    }
+    // Nine refused ones later, all eight places are free for the owner's own tabs.
+    for (let i = 0; i < 9; i++) expect((await get(d, "/events", { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty" })).status).toBe(403);
+    const streams = await Promise.all(Array.from({ length: 8 }, () => stream(d, { "Sec-Fetch-Site": "same-origin" })));
+    for (const st of streams) expect(st.status).toBe(200);
+    for (const st of streams) st.close();
+  });
+
+  it("serves /events with Sec-Fetch-Site same-origin, none, or no Sec-Fetch-Site at all", async () => {
+    const d = await start();
+    const cases: Record<string, string>[] = [{ "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" }, { "Sec-Fetch-Site": "none" }, {}];
+    for (const headers of cases) {
+      const st = await stream(d, headers);
+      expect(st.status, JSON.stringify(headers)).toBe(200);
+      st.close();
+    }
+  });
+
+  it("serves the page to a top-level navigation from another site; 403 for anything else from one", async () => {
+    const d = await start();
+    const nav = { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
+    for (const site of ["cross-site", "same-site", "same-origin", "none"]) {
+      expect((await get(d, "/", { "Sec-Fetch-Site": site, ...nav })).status, site).toBe(200);
+      expect((await get(d, "/?from=claude", { "Sec-Fetch-Site": site, ...nav })).status, site).toBe(200);
+    }
+    for (const dest of ["iframe", "image", "script", "embed", "object", "empty"]) {
+      const mode = dest === "iframe" ? "navigate" : "no-cors";
+      expect((await get(d, "/", { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": mode, "Sec-Fetch-Dest": dest })).status, dest).toBe(403);
+    }
+    expect((await get(d, "/", { "Sec-Fetch-Site": "cross-site" })).status).toBe(403);
+    expect((await get(d, "/", { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "document" })).status).toBe(403);
+    // A navigation's exception is for the page only: never for the stream or another path.
+    expect((await get(d, "/x", { "Sec-Fetch-Site": "cross-site", ...nav })).status).toBe(403);
+  });
+
+  it("compares the Sec-Fetch values exactly: an odd case or a duplicated header does not get through", async () => {
+    const d = await start();
+    // Node joins a repeated Sec-Fetch-* header with ", ", so neither value matches exactly.
+    // (Leading and trailing blanks are not a case: HTTP strips them before the value reaches the handler.)
+    for (const value of ["Same-Origin", "NONE", "same-origin;", "same-origin x"]) {
+      expect((await get(d, "/events", { "Sec-Fetch-Site": value })).status, value).toBe(403);
+    }
+    const dup = (name: string, a: string, b: string) => `${name}: ${a}\r\n${name}: ${b}\r\n`;
+    const host = `Host: 127.0.0.1:${d.port}\r\n`;
+    expect((await raw(d, `GET /events HTTP/1.1\r\n${host}${dup("Sec-Fetch-Site", "same-origin", "same-origin")}Connection: close\r\n\r\n`)).status).toBe(403);
+    expect((await raw(d, `GET /events HTTP/1.1\r\n${host}${dup("Sec-Fetch-Site", "cross-site", "same-origin")}Connection: close\r\n\r\n`)).status).toBe(403);
+    const crossNav = `Sec-Fetch-Site: cross-site\r\n${dup("Sec-Fetch-Mode", "navigate", "navigate")}Sec-Fetch-Dest: document\r\n`;
+    expect((await raw(d, `GET / HTTP/1.1\r\n${host}${crossNav}Connection: close\r\n\r\n`)).status).toBe(403);
+    expect((await get(d, "/", { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "Navigate", "Sec-Fetch-Dest": "Document" })).status).toBe(403);
+  });
+
+  it("the Origin check comes before the Sec-Fetch-Site check, and that one before the method", async () => {
+    const d = await start();
+    const r = await get(d, "/", { Origin: "https://evil.example", "Sec-Fetch-Site": "same-origin" }, "POST");
+    expect([r.status, r.body]).toEqual([403, "Forbidden: another site's page cannot read this one.\n"]);
+    const s2 = await get(d, "/", { "Sec-Fetch-Site": "cross-site" }, "POST");
+    expect(s2.status).toBe(403);
+    expect(s2.headers.allow).toBeUndefined();
+  });
+
   it("405 with Allow: GET for any other method, and the body is never read", async () => {
     const d = await start();
     for (const method of ["POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"]) {

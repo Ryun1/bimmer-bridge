@@ -1415,11 +1415,16 @@ it has a scale, and a rolling chart, with the link's state, the gaps and the thr
 `obd_log_read`'s summary. It is fed by a server-sent event stream (`/events`) of the lines the
 logger writes to the session file (`sample`; `readfail` for an `error` line; `gap`; `end`) and of
 the link's changes (`link`, with `up`, the recorder's time and the reason). The listener binds
-`127.0.0.1` only, answers `GET` only and reads no request body: nothing on the page or the stream
-can start, stop or change a log or send anything to the reader. A viewer does not keep the
-recorder up (the five-minute idle exit is unchanged), and a viewer's failure never fails, stalls
-or changes the log. With `"dashboard": false` there is no listener: the recorder listens on its
-Unix socket alone.
+`127.0.0.1` only, answers `GET` only and never acts on a request body. It refuses a `Host` other
+than `127.0.0.1:<port>` or `localhost:<port>`, an `Origin` other than `http://127.0.0.1:<port>` or
+`http://localhost:<port>`, and a `Sec-Fetch-Site` other than `same-origin` or `none` unless the
+request is a top-level navigation to the page (`/`, `Sec-Fetch-Mode: navigate`,
+`Sec-Fetch-Dest: document`), so a link to it on another site opens it but another site cannot
+load the stream. Nothing on the page or the stream can start, stop or change a log or send
+anything to the reader. The page names an `spp` reader by its device's file name (`cu.OBDII`),
+never its folder. A viewer does not keep the recorder up (the five-minute idle exit is
+unchanged), and a viewer's failure never fails, stalls or changes the log. With
+`"dashboard": false` there is no listener: the recorder listens on its Unix socket alone.
 
 **The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
 [--max-minutes N] | status | stop | list | summary <session> | compare <a> <b>` (`server/dist/obdlog.js`; an

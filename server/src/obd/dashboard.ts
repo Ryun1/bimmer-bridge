@@ -84,6 +84,23 @@ const describeError = (e: unknown) => (e instanceof Error ? e.message : String(e
 /** One server-sent event: `event:` and one `data:` line of JSON (JSON.stringify never emits a raw newline). */
 const message = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
+/**
+ * A request a browser says came from another site: a `Sec-Fetch-Site` that is neither `same-origin`
+ * nor `none`. Such a request with no `Origin` (an `<img>`, a `<script>`, a no-cors `fetch`) passes
+ * the Origin check; it could not read the stream, but eight would fill the stream cap. The values
+ * are compared exactly, as browsers send them (Node joins a repeated header with ", ", which then
+ * matches nothing). No header at all (an old browser, curl) is not refused by this rule.
+ */
+function crossSite(req: IncomingMessage): boolean {
+  const site = req.headers["sec-fetch-site"];
+  return site !== undefined && site !== "same-origin" && site !== "none";
+}
+
+/** A top-level navigation (a link to the page clicked on another site): it must still open the page. */
+function topLevelNavigation(req: IncomingMessage): boolean {
+  return req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document";
+}
+
 /** Listens on 127.0.0.1:`port`; rejects with the listen error. */
 function listen(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -255,7 +272,7 @@ export class Dashboard {
     }
   }
 
-  /** The request rules, in the spec's order: Host, Origin, method, path. */
+  /** The request rules, in the spec's order: Host, Origin, Sec-Fetch-Site, method, path. */
   private route(req: IncomingMessage, res: ServerResponse): void {
     const allowedHosts = [`${HOST}:${this.port}`, `localhost:${this.port}`];
     if (req.headers.host === undefined || !allowedHosts.includes(req.headers.host)) {
@@ -265,10 +282,13 @@ export class Dashboard {
     if (origin !== undefined && !allowedHosts.map((h) => `http://${h}`).includes(origin)) {
       return this.refuse(res, 403, "Forbidden: another site's page cannot read this one.");
     }
+    const path = (req.url ?? "").split("?")[0];
+    if (crossSite(req) && !(path === "/" && topLevelNavigation(req))) {
+      return this.refuse(res, 403, "Forbidden: another site cannot load this page's stream or embed it; open the page itself.");
+    }
     if (req.method !== "GET") {
       return this.refuse(res, 405, "Method not allowed: GET only.", { Allow: "GET" });
     }
-    const path = (req.url ?? "").split("?")[0];
     if (path === "/") return this.page(res);
     if (path === "/events") return this.events(res);
     return this.refuse(res, 404, "Not found.");

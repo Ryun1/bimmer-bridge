@@ -228,9 +228,10 @@ against a fake reader and the demo below.
 
 **What it shows.** For each of the log's PIDs, and for engine speed and the port voltage, the
 last value, a dial where the value has a scale, the requests a second, and a chart of the last 2,
-5 or 15 minutes. Above them: the log's label, preset and reader, whether it is recording, has
-ended or is reconnecting to the reader (with the reason), the time since the start, the samples,
-the gaps and the requests a second over the last 30 s. A gap is hatched on the charts and a
+5 or 15 minutes. Above them: the log's label, preset and reader (for a Bluetooth serial reader
+its device's file name, such as `cu.OBDII`, never its folder), whether it is recording, has ended
+or is reconnecting to the reader (with the reason), the time since the start, the samples, the
+gaps and the requests a second over the last 30 s. A gap is hatched on the charts and a
 threshold is a dashed line, with a flag on the value past it: coolant above 110 °C, a short-term
 fuel trim beyond ±15 % or a long-term one beyond ±10 %, the port voltage below
 `battery.warnBelowVolts` (else 12.2 V), the same thresholds as `obd_log_read`'s summary. They
@@ -259,7 +260,10 @@ and stopped with the tools or the CLI.
 
 **Who can see it.** It listens on `127.0.0.1` only, so another computer cannot reach it, but any
 program run by any user of this Mac can read it while it is up. It shows the same readings as the
-session file: no VIN and no location. How each limit is enforced:
+session file: no VIN and no location. Another site's page cannot read it or use it up: a request
+with an `Origin` other than `http://127.0.0.1:<port>` or `http://localhost:<port>` is refused, and
+so is one the browser marks as from another site (`Sec-Fetch-Site`), except opening the page
+itself from a link. How each limit is enforced:
 [safety.md](safety.md#the-obd-reader-optional-obdreader), row 6.
 
 **Settings.** Two optional keys in `obdReader`: `"dashboard": false` turns the page off (the

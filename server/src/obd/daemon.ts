@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, closeSync, constants, ftruncateSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import type { AuditEntry } from "../audit.js";
@@ -50,6 +51,15 @@ export type DaemonReader =
 /** What output calls the reader: the device path for spp, `<name> (Bluetooth LE)` for ble. */
 export function readerLabel(reader: DaemonReader): string {
   return reader.kind === "spp" ? reader.path : `${reader.name} (Bluetooth LE)`;
+}
+
+/**
+ * The reader as the live page names it: an spp device's file name only (`cu.VEEPEAK`), never its
+ * folder, since any local user can read the page and a `~/…` path holds the user's name; a ble
+ * reader by its label. `readerLabel` and the session header keep the full path.
+ */
+function pageReaderLabel(reader: DaemonReader): string {
+  return reader.kind === "spp" ? basename(reader.path) : readerLabel(reader);
 }
 
 /** The default opener: `openSppPort` for spp, `openBlePort` (the obd-ble helper) for ble. Either judges every line by `policy`. */
@@ -1008,7 +1018,7 @@ class Daemon implements DaemonHandle {
         label,
         preset,
         started: header.started,
-        reader: readerLabel(this.opts.reader),
+        reader: pageReaderLabel(this.opts.reader),
         protocol: first.info.protocol ?? "",
         voltageEverySec: VOLTS_EVERY_SEC,
         ...(a.maxMinutes !== undefined ? { maxMinutes: a.maxMinutes } : {}),
