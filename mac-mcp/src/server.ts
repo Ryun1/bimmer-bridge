@@ -28,6 +28,9 @@ import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } 
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
+import { CAR_EVENT_KINDS, CAR_LOG_FILE, CarLogStore, carLogList, eventLine, openLine, type BridgeSpan } from "./carLog.js";
+import { sessionsDir as obdSessionsDir } from "./obd/protocol.js";
+import { listSessions as listObdSessions } from "./obd/summary.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
 import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
@@ -75,6 +78,7 @@ export const NATIVE_INSTRUCTIONS = [
   "bridge_logs_list and bridge_logs_read read the engine's audit log, traces and recordings; traces and recordings hold the VIN.",
   "ediabas_fault_text, ediabas_find_jobs, ediabas_trend read files only, no car needed; run ediabas_changes after a car read.",
   "ediabas_sweep and ediabas_census: after ediabas_vehicle_status, repeat until done.",
+  "car_log_add records what the user did to the car (a fuse out or in, locked, a drive); it writes a file on this Mac and sends nothing.",
 ].join(" ");
 
 const READ_ONLY: ToolAnnotations = {
@@ -89,6 +93,9 @@ const READ_ONLY: ToolAnnotations = {
  * by itself (a second call queues behind the first and runs every job again).
  */
 const SENDS_JOBS: ToolAnnotations = { ...READ_ONLY, idempotentHint: false };
+
+/** car_log_add and car_log_remove: they write the Mac's car log file; nothing is sent to the car. */
+const WRITES_CAR_LOG: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
 /** The only logger: stderr. stdout carries MCP protocol messages and nothing else. */
 export function stderrLog(message: string): void {
@@ -139,6 +146,8 @@ export interface ServerParts {
   history?: HistoryStore | undefined;
   /** Where every full car read of a car session is saved (<dataDir>/sessions); always set, as config always names dataDir. */
   snapshots: SnapshotStore;
+  /** The owner's car log (<dataDir>/car-log.json); default one in dataDir. */
+  carLog?: CarLogStore | undefined;
   /** Where ediabas_session_report and ediabas_trend save (config capturesDir); always set. */
   capturesDir: string;
   /** The version in the server files on disk now (bridge_health warns when it is not the running one); default re-reads package.json. */
@@ -232,6 +241,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_fault_history: "Ask for one code, or one ECU.",
   ediabas_module_check: "Use session for one session.",
   ediabas_trend: "Use a smaller last.",
+  car_log_list: "Use a smaller last, or since.",
 };
 const DEFAULT_HINT = "Ask for less.";
 
@@ -514,7 +524,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const start = car.startedAt();
     if (start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
   };
-  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
+  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt(), now: parts.now ?? Date.now };
   // The vehicle order read from the car: a C_FA_LESEN read on vehicleOrder.ecu is decoded by BMW's
   // offline FA job (captureAfter, below) and kept in <dataDir>/vehicle-order.json.
   const vehicleOrderEcu = parts.vehicleOrderEcu?.toUpperCase();
@@ -1678,6 +1688,104 @@ export function buildServer(parts: ServerParts): McpServer {
       ),
   );
 
+  // The car log: what the owner did to the car. File-only: no preflight, no policy, nothing sent.
+  const carLog = parts.carLog ?? new CarLogStore(join(parts.dataDir, CAR_LOG_FILE), parts.now, parts.log);
+  const nowMs = () => (parts.now ?? Date.now)();
+  /** The bridge's own spans for car_log_list: each stored cable session (first to last read) and each reader log. */
+  const bridgeSpans = (): BridgeSpan[] => {
+    const spans: BridgeSpan[] = [];
+    for (const s of parts.snapshots.sessions()) {
+      const times = Object.values(parts.snapshots.load(s.start)?.reads ?? {})
+        .map((r) => Date.parse(r.at))
+        .filter(Number.isFinite);
+      if (times.length) spans.push({ from: new Date(Math.min(...times)).toISOString(), to: new Date(Math.max(...times)).toISOString(), what: "cable session" });
+    }
+    try {
+      for (const l of listObdSessions(obdSessionsDir(parts.dataDir))) {
+        const from = Date.parse(l.started);
+        if (Number.isFinite(from)) spans.push({ from: l.started, to: new Date(from + l.lengthSec * 1000).toISOString(), what: "reader log" });
+      }
+    } catch (e) {
+      parts.log(`warning: could not list the reader logs for the car log (${(e as Error).message}); they are left out.`);
+    }
+    return spans;
+  };
+
+  server.registerTool(
+    "car_log_add",
+    {
+      title: "Record what was done to the car",
+      description:
+        "Adds one dated event to the car log (car-log.json in the data folder): a fuse out or in, locked, unlocked, a drive, battery registered, faults cleared, charger on or off, or a note. " +
+        "Fuse kinds need `item` (e.g. F36); `modules` (fuse_out only) are the SGBDs the fuse powers, kept for later fuse_out of the same fuse. " +
+        "`at`: ISO 8601 with a zone, YYYY-MM-DD HH:MM in this Mac's time, or YYYY-MM-DD (time not given); default now; more than 5 minutes ahead is refused. " +
+        "Prints the event and the fuses out now. Writes a file on this Mac: no cable, no car and nothing sent.",
+      inputSchema: {
+        kind: z.enum(CAR_EVENT_KINDS).describe("What was done."),
+        at: z.string().max(40).optional().describe("When: 2026-12-16T12:46:00Z, 2026-12-16 12:46 (this Mac's time) or 2026-12-16; default now."),
+        item: z.string().max(10).optional().describe("The fuse, for fuse_out and fuse_in: F and 1 to 3 digits, e.g. F36."),
+        modules: z.array(z.string().max(64)).max(8).optional().describe("fuse_out only: the SGBDs the fuse powers, e.g. [\"DWA_E65\"]."),
+        note: z.string().max(400).optional().describe("A short note, at most 200 characters."),
+      },
+      annotations: { title: "Record what was done to the car", ...WRITES_CAR_LOG },
+    },
+    async (a) =>
+      run(
+        "car_log_add",
+        async () => {
+          const e = carLog.add({ kind: a.kind, at: a.at, item: a.item, modules: a.modules, note: a.note });
+          return `Recorded: ${eventLine(e)}\n\n${openLine(carLog.events(), nowMs())}`;
+        },
+        { job: "(car log)" },
+      ),
+  );
+
+  server.registerTool(
+    "car_log_list",
+    {
+      title: "The car log, with the bridge's own sessions",
+      description:
+        "The car log's events oldest first with their ids, and between them the bridge's own cable sessions (first to last stored read) and reader logs, marked bridge; then the fuses out now. " +
+        "`last` (1-200, default 30) is how many of the newest events; `since` (YYYY-MM-DD) starts at that date. Reads the Mac's own files: no cable, no car and nothing sent. Read-only.",
+      inputSchema: {
+        last: z.number().int().min(1).max(200).optional().describe("How many of the newest events, 1-200 (default 30)."),
+        since: z.string().max(20).optional().describe("Only events from this date on, YYYY-MM-DD (this Mac's time)."),
+      },
+      annotations: { title: "The car log, with the bridge's own sessions", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "car_log_list",
+        async () => {
+          const problem = carLog.problem();
+          const text = carLogList(carLog.events(), bridgeSpans(), { last: a.last ?? 30, since: a.since }, nowMs());
+          return problem === null ? text : `The car log file is not usable: ${problem}. Fix it by hand or move it aside; it is read as empty until then.\n\n${text}`;
+        },
+        { job: "(car log)" },
+      ),
+  );
+
+  server.registerTool(
+    "car_log_remove",
+    {
+      title: "Remove a car log event",
+      description: "Marks one car log event removed (its id from car_log_list): it stays in the file and is used nowhere. Writes a file on this Mac: no cable, no car and nothing sent.",
+      inputSchema: {
+        id: z.string().max(20).describe("The event's id, e.g. e7."),
+      },
+      annotations: { title: "Remove a car log event", ...WRITES_CAR_LOG },
+    },
+    async (a) =>
+      run(
+        "car_log_remove",
+        async () => {
+          const e = carLog.remove(a.id);
+          return `Removed: ${eventLine(e)}\n\n${openLine(carLog.events(), nowMs())}`;
+        },
+        { job: "(car log)" },
+      ),
+  );
+
   server.registerTool(
     "ediabas_module_check",
     {
@@ -1794,6 +1902,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     keepAwake: deps.keepAwake,
     history: new HistoryStore(config.historyPath, deps.now, log),
     snapshots: new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log),
+    carLog: new CarLogStore(join(config.dataDir, CAR_LOG_FILE), deps.now, log),
     capturesDir: config.capturesDir,
     ownerStore: config.ownerStore,
     obd:

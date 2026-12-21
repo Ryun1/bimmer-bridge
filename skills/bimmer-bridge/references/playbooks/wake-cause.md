@@ -42,18 +42,27 @@ right (a value of 32 or more means it counts bytes). Describe it at the car befo
    - The ring buffer's last line: `No change since the read of <time>` (the CAS logged no new
      action), or how many slots changed and how far the pointer moved. Unlocking with the blade
      key itself may add an entry; count the presses against the change, and say so.
-   - Block 3's `Highest rel. time` line names the most recent wake-up's module and km, and rows
-     marked `*` are new since the last earlier car session.
+   - Rows marked `*` are new since the last earlier car session; the `When` column dates them
+     (below). Without times, block 3's `Highest rel. time` line names the most recent wake-up's
+     module and km.
    - **Block 3 is a ring of 26 rows.** A line `buffer wrapped since the earlier read: <k> of its
      rows are gone (oldest first: …); rows written and pushed out in between are lost too` means
      more wake-ups happened than the new rows show: say rows were lost and how many of the
      earlier rows are gone, never a total. `every row is new: the buffer wrapped at least once;
      how many rows were lost is unknown` means the same with nothing to count. Both are
      inferences from which rows are present, not records.
-   - **Rows cannot be dated.** The rel. time is the instrument cluster's own counter, and no job
-     in `KGM_60`, `KOMB60` or `CAS` reads its current value. `+N h of cluster time after the newest
-     earlier row` orders the new rows; it is not a clock time, so never turn it into "at 03:00"
-     or "N hours ago".
+   - **Row times are estimates.** The rel. time is the instrument cluster's own counter, and no
+     job reads its current value; the bridge anchors it on block 3's newest row, the wake-up the
+     read itself caused, and prints a `When` column. `about 2026-12-16 07:37` means the counter
+     kept pace with the clock (within 15 minutes) since the earlier stored read, as the note
+     under the table says; `no later than …` means it was not checked or the check failed (the
+     note says which): the row happened at that time or earlier. `–` is a row older than a
+     counter restart, or with no counter: never give it a time. Block 1's times come from block 3's
+     newest row in the same call, with the same check, so both tables say `about` or both say
+     `no later than`. Report the times as printed, with
+     `about` / `no later than`; `+N h of cluster time after the newest earlier row` is the same
+     counter. Tie a row to an opening or a fuse change only as "about the same time", never as
+     its cause.
 
 Each read is short; keep the whole step 3 under a minute. Nothing here clears or changes the
 car's logs.

@@ -172,6 +172,8 @@ async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas"
   return { client, call, instructions: client.getInstructions() };
 }
 
+const CAR_LOG_TOOLS = ["car_log_add", "car_log_list", "car_log_remove"];
+
 const EDIABAS_TOOLS = [
   "ediabas_census",
   "ediabas_changes",
@@ -192,10 +194,10 @@ const EDIABAS_TOOLS = [
 ];
 
 describe("tool set by backend", () => {
-  it("native registers bridge_health, the two log tools and the ediabas tools, no vm tools", async () => {
+  it("native registers bridge_health, the two log tools, the ediabas tools and the car log tools, no vm tools", async () => {
     const { client, instructions } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(names).toEqual(["bridge_health", "bridge_logs_list", "bridge_logs_read", ...EDIABAS_TOOLS].sort());
+    expect(names).toEqual(["bridge_health", "bridge_logs_list", "bridge_logs_read", ...CAR_LOG_TOOLS, ...EDIABAS_TOOLS].sort());
     expect(instructions).toBe(NATIVE_INSTRUCTIONS);
     expect(instructions).toContain("bridge_health");
     expect(instructions).not.toContain("vm_");
@@ -842,8 +844,10 @@ describe("what the model is told on native", () => {
   it("the tools that send jobs are not idempotent, so a client does not send one again by itself; on native ediabas_describe sends nothing and is", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
     const sends = ["ediabas_census", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
+    // car_log_add and car_log_remove write the Mac's car log file: not read-only and not idempotent, though nothing is sent.
+    const writes = ["car_log_add", "car_log_remove"];
     for (const t of (await client.listTools()).tools) {
-      expect(t.annotations, t.name).toMatchObject({ readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: !sends.includes(t.name) });
+      expect(t.annotations, t.name).toMatchObject({ readOnlyHint: !writes.includes(t.name), destructiveHint: false, openWorldHint: false, idempotentHint: !sends.includes(t.name) && !writes.includes(t.name) });
     }
   });
 
@@ -1070,8 +1074,8 @@ describe("the session store is always there", () => {
     expect(
       r.text.startsWith(
         "Trend: 0 stored reads and 0 hand-kept rows, oldest first. \u2013 = not read.\n\n" +
-          "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | IBS V | Resting V | Wake rows new | Notes |\n" +
-          "|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
+          "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | New cycles | Off-drain mA (calc) | IBS V | Resting V | Wake rows new | Notes |\n" +
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
           "Notes: session notes are not stored yet (N2)\n\nSources:\n",
       ),
     ).toBe(true);
