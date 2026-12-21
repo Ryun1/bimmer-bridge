@@ -10,6 +10,13 @@ import type { SessionListing } from "./summary.js";
 /** The last line of every obd_health answer. */
 export const UNPLUG_LINE = "Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.";
 
+/** The last line of every obd_log_stop answer that names a log: the reader in the port keeps the DME and the EGS awake. */
+export const STOP_UNPLUG_LINE = "Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.";
+
+/** Trims (06 to 09) and throttle (11): read when asked even when the car's 0100 list leaves them out (2026-12-20). */
+const READ_THOUGH_UNLISTED = ["06", "07", "08", "09", "11"];
+const UNLISTED_NOTE = "PIDs the car does not list are still read when asked: on this car the engine answers 06 to 09 and 11 though its list omits them.";
+
 /** Where obd_health's voltage comes from, as batteryGuard.ts names a reading. */
 export const PORT_VOLTS_SOURCE = "ATRV, at the OBD port";
 
@@ -133,6 +140,7 @@ export function formatHealth(h: HealthResult, warnBelowVolts: number | undefined
     out.push(`Supported PIDs this bridge reads (${known.length}):`);
     for (const s of known) out.push(`  ${t(s.key ?? "", 20)} (${t(s.pid, 4)}): ${t(s.name ?? "", 80)}`);
     if (other.length > 0) out.push(`Also supported, not in this bridge's PID table: ${other.map((s) => t(s.pid, 4)).join(", ")}.`);
+    if (READ_THOUGH_UNLISTED.some((pid) => !h.supported.some((s) => s.pid === pid))) out.push(UNLISTED_NOTE);
   }
   out.push(h.vin === null ? "VIN (09 02): no answer." : `VIN (09 02): ${t(h.vin, 17)}`);
   out.push(h.log.running ? `OBD log: running (${t(h.log.session ?? "", 120)}).` : "OBD log: none running.");
@@ -220,13 +228,16 @@ export function formatLogStatus(s: LogStatusResult | null): string {
   return out.join("\n");
 }
 
-/** `r` null: no recorder was running, so nothing was stopped. */
+/** `r` null: no recorder was running, so nothing was stopped. An answer that names a log ends with STOP_UNPLUG_LINE. */
 export function formatLogStop(r: LogStopResult | null): string {
   if (r === null) return "No OBD log was running (the OBD recorder is not running), so nothing was stopped.";
-  if (r.stopped) return `OBD log stopped: ${t(r.session ?? "", 120)} (${t(r.endReason ?? "stopped", 80)}).\n\n${r.summary ?? ""}`.trimEnd();
+  if (r.stopped) {
+    const head = `OBD log stopped: ${t(r.session ?? "", 120)} (${t(r.endReason ?? "stopped", 80)}).`;
+    return [head, ...(r.summary === undefined || r.summary === "" ? [] : [r.summary]), STOP_UNPLUG_LINE].join("\n\n");
+  }
   const out = "No OBD log was running, so nothing was stopped.";
   if (r.session === undefined || r.summary === undefined) return out;
-  return `${out}\n\nThe last log, ${t(r.session, 120)}, had already ended (${t(r.endReason ?? "reason not recorded", 80)}). Its summary:\n\n${r.summary}`;
+  return `${out}\n\nThe last log, ${t(r.session, 120)}, had already ended (${t(r.endReason ?? "reason not recorded", 80)}). Its summary:\n\n${r.summary}\n\n${STOP_UNPLUG_LINE}`;
 }
 
 /**

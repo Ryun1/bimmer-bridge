@@ -22,6 +22,7 @@ import {
 } from "./format.js";
 import { DEFAULT_ENGINE_OFF_STOP_MS } from "./logger.js";
 import { defaultObdPolicyPath } from "./policy.js";
+import { COLDSTART_MAX_MINUTES, PRESET_NAMES, type PresetName } from "./presets.js";
 import { sessionsDir, type DaemonConfig } from "./protocol.js";
 import { listSessions, readSession, summarise } from "./summary.js";
 
@@ -56,12 +57,15 @@ const MAX_PIDS = 12;
 const PidName = z.string().regex(/^[A-Za-z0-9_]{1,16}$/, "must be a PID key (rpm, coolant, …) or its hex (0C)");
 
 export const LogStartInput = {
-  preset: z.enum(["drive", "warmup", "trims"]).optional().describe("A PID set: drive (default), warmup or trims. Not with pids."),
+  preset: z
+    .enum(PRESET_NAMES)
+    .optional()
+    .describe(`A PID set: drive (default), warmup, trims or coldstart (key-on idle and warm-up; stops after ${COLDSTART_MAX_MINUTES} minutes unless maxMinutes says otherwise). Not with pids.`),
   pids: z.array(PidName).min(1).max(MAX_PIDS).optional().describe("Your own PID list (1-12 keys or hex), weight 1 each. Not with preset."),
   label: z.string().max(40).optional().describe("A label for the session file name (at most 40 characters; default the preset)."),
   maxMinutes: z.number().int().min(1).max(600).optional().describe("Stop the log after this many minutes (1-600)."),
 };
-export type LogStartArgs = { preset?: "drive" | "warmup" | "trims" | undefined; pids?: string[] | undefined; label?: string | undefined; maxMinutes?: number | undefined };
+export type LogStartArgs = { preset?: PresetName | undefined; pids?: string[] | undefined; label?: string | undefined; maxMinutes?: number | undefined };
 
 export const LogReadInput = {
   session: z.string().min(1).max(200).describe("A session name exactly as obd_log_list gives it."),
@@ -142,7 +146,9 @@ export class ObdActions {
 
   async logStart(a: LogStartArgs): Promise<string> {
     if (a.preset !== undefined && a.pids !== undefined) throw invalidArguments("Give a preset or a PID list (pids), not both.");
-    const args = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined));
+    // A cold-start log stops by itself after its ten minutes; an explicit maxMinutes wins.
+    const withLimit = a.preset === "coldstart" && a.maxMinutes === undefined ? { ...a, maxMinutes: COLDSTART_MAX_MINUTES } : a;
+    const args = Object.fromEntries(Object.entries(withLimit).filter(([, v]) => v !== undefined));
     return formatLogStart(await this.call<LogStartResult>("logStart", args), DEFAULT_ENGINE_OFF_STOP_MS / 60_000);
   }
 
@@ -241,9 +247,9 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
     {
       title: "Start an OBD log",
       description:
-        "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims) " +
+        "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims, coldstart) " +
         "or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID. " +
-        "The log ends with obd_log_stop, at its time limit, or by itself when the engine has been off for 10 minutes." +
+        `The log ends with obd_log_stop, at its time limit (coldstart: ${COLDSTART_MAX_MINUTES} minutes unless maxMinutes is given), or by itself when the engine has been off for 10 minutes.` +
         TALKS_TO_CAR,
       inputSchema: LogStartInput,
       annotations: { title: "Start an OBD log", ...toCar },

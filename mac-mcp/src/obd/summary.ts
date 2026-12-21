@@ -444,7 +444,8 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   eventLines.push(...terminal.map((e) => `- ${e.text}`));
   if (eventLines.length === 0) eventLines.push("- none");
 
-  const fixed = [head, "", ...table, "", "Events:", ...eventLines].join("\n");
+  const cold = s.header.preset === "coldstart" ? ["", ...coldStartLines(coldStart(s.lines), total > COLD_MINUTES_SHOWN * 60_000)] : [];
+  const fixed = [head, "", ...table, "", "Events:", ...eventLines, ...cold].join("\n");
   if (series.length === 0) return `${fixed}\n\nNo samples in this window.`;
 
   // Buckets: the smallest width that fits, unless the caller set one.
@@ -469,6 +470,124 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   for (const b of candidates) {
     out = `${fixed}\n\n${bucketTable(series, b * 1000, firstM, lastSampleM, note)}`;
     if (out.length <= SUMMARY_TARGET_CHARS) break;
+  }
+  return out;
+}
+
+/** The readings a `coldstart` log is for (spec §9): idle speed, coolant and fuel trims from key-on. Numbers only, no verdict. */
+export interface ColdStart {
+  /** RPM per 10 s for 2 minutes from the first sample above 400 rpm; `fromSec` from the log's start. Buckets with no sample are left out. */
+  idle: { fromSec: number; mean: number; min: number; max: number; n: number }[];
+  /** Coolant mean per minute of the log's first 30 (minutes with no sample left out); the rise from the minute before, null when that minute has no sample. */
+  coolant: { minute: number; mean: number; risePerMin: number | null }[];
+  /** The first coolant sample at or above 80 °C, else the last coolant sample; null with no coolant sample. */
+  to80: { sec: number } | { lastC: number; atSec: number } | null;
+  /** Fuel-trim means per minute of the log's first 30 (minutes with no trim sample left out); null where that trim has no sample in the minute. */
+  trims: { minute: number; stftB1: number | null; stftB2: number | null; ltftB1: number | null; ltftB2: number | null }[];
+}
+
+const IDLE_BUCKET_MS = 10_000;
+const IDLE_BUCKETS = 12;
+const WARM_C = 80;
+/** The coolant and trim tables cover at most this many minutes, so a long log stays readable. */
+const COLD_MINUTES_SHOWN = 30;
+
+/** Mean per minute of the samples, keyed by minute; minutes past COLD_MINUTES_SHOWN are dropped. */
+function perMinute(list: SampleLine[]): Map<number, number> {
+  const acc = new Map<number, { sum: number; n: number }>();
+  for (const x of list) {
+    const k = Math.floor(x.m / 60_000);
+    if (k >= COLD_MINUTES_SHOWN) continue;
+    const a = acc.get(k) ?? { sum: 0, n: 0 };
+    a.sum += x.v;
+    a.n++;
+    acc.set(k, a);
+  }
+  return new Map([...acc].map(([k, a]) => [k, a.sum / a.n]));
+}
+
+/** The cold-start readings of a session's lines; null when the log has neither an rpm nor a coolant sample. */
+export function coldStart(lines: SessionLine[]): ColdStart | null {
+  const by = (pid: string) => lines.filter(isSample).filter((l) => l.pid === pid && typeof l.v === "number" && Number.isFinite(l.v) && typeof l.m === "number");
+  const rpm = by("0C");
+  const coolant = by("05");
+  if (rpm.length === 0 && coolant.length === 0) return null;
+
+  const idle: ColdStart["idle"] = [];
+  const started = rpm.find((x) => x.v > ENGINE_RUNNING_RPM);
+  if (started !== undefined) {
+    const from = Math.floor(started.m / 1000) * 1000;
+    for (let k = 0; k < IDLE_BUCKETS; k++) {
+      const lo = from + k * IDLE_BUCKET_MS;
+      const inB = rpm.filter((x) => x.m >= lo && x.m < lo + IDLE_BUCKET_MS).map((x) => x.v);
+      if (inB.length === 0) continue;
+      idle.push({ fromSec: lo / 1000, mean: inB.reduce((a, b) => a + b, 0) / inB.length, min: Math.min(...inB), max: Math.max(...inB), n: inB.length });
+    }
+  }
+
+  const cm = perMinute(coolant);
+  const coolantRows = [...cm.keys()]
+    .sort((a, b) => a - b)
+    .map((minute) => {
+      const mean = cm.get(minute) ?? 0;
+      const prev = cm.get(minute - 1);
+      return { minute, mean, risePerMin: prev === undefined ? null : mean - prev };
+    });
+
+  const warm = coolant.find((x) => x.v >= WARM_C);
+  const last = coolant[coolant.length - 1];
+  const to80: ColdStart["to80"] = warm !== undefined ? { sec: warm.m / 1000 } : last !== undefined ? { lastC: last.v, atSec: last.m / 1000 } : null;
+
+  const t = { stftB1: perMinute(by("06")), stftB2: perMinute(by("08")), ltftB1: perMinute(by("07")), ltftB2: perMinute(by("09")) };
+  const minutes = [...new Set(Object.values(t).flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
+  const trims = minutes.map((minute) => ({
+    minute,
+    stftB1: t.stftB1.get(minute) ?? null,
+    stftB2: t.stftB2.get(minute) ?? null,
+    ltftB1: t.ltftB1.get(minute) ?? null,
+    ltftB2: t.ltftB2.get(minute) ?? null,
+  }));
+  return { idle, coolant: coolantRows, to80, trims };
+}
+
+/** Columns: the first left-aligned, the rest right-aligned. */
+function columns(rows: string[][]): string[] {
+  const widths = rows[0]?.map((_, c) => Math.max(...rows.map((r) => (r[c] ?? "").length))) ?? [];
+  return rows.map((r) => r.map((cell, c) => (c === 0 ? pad(cell, widths[c] ?? 0) : padLeft(cell, widths[c] ?? 0))).join("  ").trimEnd());
+}
+
+const orDash = (v: number | null) => (v === null ? "–" : num(v));
+const signed = (v: number) => (v > 0 ? `+${num(v)}` : num(v));
+
+/** The cold-start section, headed `Cold start (readings only):`; `long`: the log runs past COLD_MINUTES_SHOWN. */
+function coldStartLines(c: ColdStart | null, long: boolean): string[] {
+  if (c === null) return ["Cold start (readings only): no rpm or coolant sample in this log."];
+  const out = ["Cold start (readings only):"];
+  if (c.idle.length === 0) out.push("Idle speed: no rpm sample above 400 rpm in this log.");
+  else {
+    out.push("Idle speed (rpm) per 10 s for 2 minutes from the first sample above 400 rpm:");
+    out.push(...columns([["time", "mean", "min", "max", "n"], ...c.idle.map((b) => [off(b.fromSec * 1000), num(b.mean), num(b.min), num(b.max), String(b.n)])]));
+  }
+  if (c.coolant.length === 0) out.push("Coolant: no sample in this log.");
+  else {
+    out.push(`Coolant (°C) per minute${long ? `, the first ${COLD_MINUTES_SHOWN} minutes` : ""}:`);
+    out.push(...columns([["minute", "mean", "rise per min"], ...c.coolant.map((r) => [off(r.minute * 60_000), num(r.mean), r.risePerMin === null ? "–" : signed(r.risePerMin)])]));
+    if (c.to80 !== null)
+      out.push(
+        "sec" in c.to80
+          ? `Coolant reached ${WARM_C} °C at ${off(c.to80.sec * 1000)}.`
+          : `Coolant did not reach ${WARM_C} °C in this log: last ${num(c.to80.lastC)} °C at ${off(c.to80.atSec * 1000)}.`,
+      );
+  }
+  if (c.trims.length === 0) out.push("Fuel trims: no sample in this log.");
+  else {
+    out.push(`Fuel trims (%) per minute, mean${long ? `, the first ${COLD_MINUTES_SHOWN} minutes` : ""}:`);
+    out.push(
+      ...columns([
+        ["minute", "stft_b1", "stft_b2", "ltft_b1", "ltft_b2"],
+        ...c.trims.map((r) => [off(r.minute * 60_000), orDash(r.stftB1), orDash(r.stftB2), orDash(r.ltftB1), orDash(r.ltftB2)]),
+      ]),
+    );
   }
   return out;
 }

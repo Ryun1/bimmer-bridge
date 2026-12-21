@@ -11,7 +11,7 @@ import { LogEndedError, Logger, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy, type ObdRequest } from "./policy.js";
 import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
-import { PRESETS, type PresetName } from "./presets.js";
+import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
 import type { Reply } from "./reply.js";
 import { ElmSession, type ElmInfo } from "./session.js";
@@ -262,7 +262,7 @@ const ReadArgs = z.strictObject({
   service: z.number().int().optional(),
 });
 const LogStartArgs = z.strictObject({
-  preset: z.enum(["drive", "warmup", "trims"]).optional(),
+  preset: z.enum(PRESET_NAMES).optional(),
   pids: z.array(PidName).min(1).max(MAX_PIDS).optional(),
   label: z.string().max(40).optional(),
   maxMinutes: z.number().int().min(1).max(600).optional(),
