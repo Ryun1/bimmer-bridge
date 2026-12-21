@@ -5,15 +5,17 @@ Local stdio MCP server for Claude Code and the Claude desktop app. It starts the
 ([docs/api.md](../docs/api.md)); the engine reads the SGBD files and drives the K+DCAN cable on
 this machine. Everything it offers is read-only: it has no way to clear faults, code or flash
 anything. An installed bridge runs it through the launcher `bimmer-bridge-mcp`; a checkout runs
-`dist/index.js`. The five `vm_*` tools are not here: they are the separate watch server's,
-[`watch/server/`](../watch/server/README.md).
+`dist/index.js`. From release 0.17.0 it also offers the `obd_*` tools of a Bluetooth OBD reader,
+through its own recorder (below). The five `vm_*` tools are not here: they are the separate watch
+server's, [`watch/server/`](../watch/server/README.md).
 
 ## Tools
 
-Twenty-three tools, all read-only (`readOnlyHint: true`) except `car_log_add` and `car_log_remove`,
-which write the Mac's car log file and send nothing; the tools that send jobs to the car, and those
-two, are not marked idempotent. The contract, with every argument and error code, is
-[docs/tools.md](../docs/tools.md).
+The tools are all read-only (`readOnlyHint: true`) except `car_log_add` and `car_log_remove`,
+which write the Mac's car log file and send nothing; the tools that send jobs to the car, the five
+`obd_*` tools that talk to the reader, and those two are not marked idempotent. The `obd_*` tools
+are there only when the settings file has `obdReader`. The contract, with every tool, argument and
+error code and how many tools there are, is [docs/tools.md](../docs/tools.md).
 
 | Tool | What it does |
 |---|---|
@@ -26,6 +28,17 @@ two, are not marked idempotent. The contract, with every argument and error code
 | `ediabas_drain_read` | the daily battery-drain read (the `KGM_60` history blocks and `N62_TUE` battery jobs, `N62_TUE`'s fault memory and up to 5 more modules', `KGM_60`'s fault and info memory, with details) in up to three steps over several calls, skipping what the car session already holds; when complete, the comparison with the previous read |
 | `ediabas_fault_text`, `ediabas_find_jobs`, `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_module_check`, `ediabas_trend` | read SGBD files or the stored sessions only; nothing is sent to the car |
 | `car_log_add`, `car_log_list`, `car_log_remove` | the owner's dated car log (`<dataDir>/car-log.json`): fuses out and in, locked, drives; listed with the bridge's own sessions and the fuses out now. A file on the Mac only; nothing is sent to the car |
+| `obd_health`, `obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`, `obd_log_status`, `obd_log_list`, `obd_log_read` | only with `obdReader` set: the Bluetooth OBD reader's health, PIDs read once, the MIL with stored and pending codes and the freeze frame, and a drive log (start, stop, status, list, read); through the recorder, nothing is sent to the K+DCAN cable |
+
+**The OBD reader.** The `obd_*` tools reach the reader (over the Mac's serial device for it, or
+over Bluetooth LE through the `obd-ble` helper) through the recorder `obdlogd`
+(`src/obdlogd.ts`, `src/obd/`), one per user, which the tools start detached when a command needs
+the reader, so a log outlives Claude; it exits after five minutes with no log and no client. Every
+line written to the reader is judged first by the read-only line policy `policy/obd.json`
+(`src/obd/policy.ts`, loaded from the repo root, or `libexec/bimmer-bridge/policy/` in an install);
+a refused line is `obd_line_refused`, never retried. `bimmer-bridge-obdlog` (`dist/obdlog.js`) runs
+the same tools from a terminal. How it works:
+[docs/tools.md](../docs/tools.md) and [obd-ble/README.md](../obd-ble/README.md).
 
 **Job policy.** `src/policy.ts` loads `policy/policy.json` from the repo root (two levels above
 `src/` and `dist/`; in an install, `libexec/bimmer-bridge/policy/`) once at start-up and evaluates it as
@@ -61,7 +74,7 @@ Node 20+ to run it; Node 24+ to build and test.
 npm ci
 npm run typecheck
 npm test
-npm run build        # -> dist/index.js (executable, #!/usr/bin/env node)
+npm run build        # -> dist/index.js, dist/obdlogd.js and dist/obdlog.js (executable, #!/usr/bin/env node)
 ```
 
 stdout is the MCP channel. All logging goes to stderr. `npm test` runs against a stub engine
@@ -76,9 +89,10 @@ stdout is the MCP channel. All logging goes to stderr. `npm test` runs against a
 | `EDIABAS_AUDIT_LOG` | `~/Library/Logs/ediabas-bridge/audit.log` on a Mac, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/…`) on Linux | this server's audit log |
 | `EDIABAS_DATA_DIR` | `~/Library/Application Support/ediabas-bridge/` on a Mac, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/…`) on Linux | session snapshots, sweep and census state, captures, the pre-flight cache, the stored vehicle order |
 | `EDIABAS_HISTORY_FILE` | `last-reads.json` in the data directory | the last car read of each history job, for "new since the last car session" ([tools.md](../docs/tools.md#output)) |
+| `OBD_BLE_PATH` | this checkout's `obd-ble/out/obd-ble`; the launchers set `<prefix>/libexec/bimmer-bridge/obd-ble` on macOS | the `obd-ble` helper a `ble` reader is reached through. Must be absolute or start with `~/`: a relative one is a warning, and the default is used |
 
 `EDIABAS_BACKEND=vm` and `EDIABAS_AGENT_URL` (without `"backend": "native"`) are refused with
-`config_error` and start no engine: the VM backend was removed after 0.15.0
+`config_error` and start no engine: the bridge has no VM backend
 ([install.md](../docs/install.md#if-you-used-the-vm-backend)).
 
 **The settings file.** In a checkout, `config.local.json` at the repo root (git-ignored; copy

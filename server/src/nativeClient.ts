@@ -1,6 +1,6 @@
 /**
  * The native backend: `ediabasd serve` as a child process, JSON lines over stdio
- * (docs/api.md, "`ediabasd` stdio"). One request at a time; a request is never resent. If the
+ * (docs/api.md, "Transport: `ediabasd` stdio"). One request at a time; a request is never resent. If the
  * child exits or stops answering during a request that runs a job, the call fails with
  * `ediabas_request_lost` (it may have run on the car) and the next call starts a fresh child.
  */
