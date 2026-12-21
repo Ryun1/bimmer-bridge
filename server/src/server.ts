@@ -208,6 +208,14 @@ interface CallContext {
   outcome?: string | undefined;
 }
 
+/**
+ * A sweep's or census's final code (ModuleRunResult.finalCode, final by construction: FINAL_CODES,
+ * or a batch the engine rejected as bad_request) as the call's audit outcome, when none is set.
+ */
+function noteRunFinal(ctx: CallContext, code: string | null): void {
+  if (ctx.outcome === undefined && code !== null) ctx.outcome = code;
+}
+
 /** Keeps the first final-class code (FINAL_CODES) as the call's audit outcome. */
 function noteFinal(ctx: CallContext, code: string | null | undefined): void {
   if (ctx.outcome === undefined && code != null && FINAL_CODES.has(code)) ctx.outcome = code;
@@ -1638,7 +1646,7 @@ export function buildServer(parts: ServerParts): McpServer {
             }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
-            noteFinal(ctx, res.finalCode);
+            noteRunFinal(ctx, res.finalCode);
             const silent = silentNow();
             const out = [...notes, ...censusNotes, ...labelLogged(res.lines, silent, SWEEP_NO_ANSWER), "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
@@ -1684,7 +1692,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const res = await censusCall(runDeps(store, stopBelowVolts, ctx.signal), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
               throw withOrderLines(e, order);
             });
-            noteFinal(ctx, res.finalCode);
+            noteRunFinal(ctx, res.finalCode);
             const out = [...notes, ...labelLogged(res.lines, silentNow(), CENSUS_NO_ANSWER)];
             if (res.finished) out.push("", ...storeCensus(censusRecord(res.state), res.state.stopped!.at, dataDir));
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);

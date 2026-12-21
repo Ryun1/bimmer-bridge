@@ -535,17 +535,27 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
     expect(b.finalCode).toBeNull();
   });
 
-  it("(e) an engine that does not know startWithinSeconds answers bad_request: the modules are marked error, one line names them, the loop goes on", async () => {
+  it("(e) an engine that does not know startWithinSeconds answers bad_request: one request, no module marked, a final stop that names the parameter", async () => {
     let sent = 0;
     const r = modRig({}, { runJobs: async () => (sent++, Promise.reject(new BridgeError("bad_request", "unknown parameter: startWithinSeconds"))) });
     const out = await runModules(r.deps, fresh(8), spec());
-    // The first request carried the voltage item, which was not read: the gate runs on its own before the second.
-    expect(sent).toBe(2);
-    expect(r.singles).toEqual([VOLT_KEY, VOLT_KEY]);
-    for (const m of mods(8)) expect(out.state.done[m.ecu]).toMatchObject({ outcome: "error", code: "bad_request" });
-    expect(out.lines).toContain("M1, M2, M3, M4, M5, M6: [bad_request] unknown parameter: startWithinSeconds");
-    expect(out.lines).toContain("M7, M8: [bad_request] unknown parameter: startWithinSeconds");
+    expect(sent).toBe(1);
+    expect(r.singles).toEqual([VOLT_KEY]);
+    expect(out.state.done).toEqual({});
+    const reason = "[bad_request] unknown parameter: startWithinSeconds (M1, M2, M3, M4, M5, M6 FS_LESEN)";
+    expect(out.stop).toEqual({ reason, final: true });
+    expect(out.state.stopped).toMatchObject({ reason, final: true });
+    expect(out.lines.at(-1)).toBe(`Stopped: ${reason} — final: the engine may be older than this server: update both together, then call ediabas_sweep with restart: true.`);
+    expect(out.finalCode).toBe("bad_request");
+    expect(out.finished).toBe(false);
+  });
+
+  it("(e) one item's own bad_request is unchanged: that module is marked error and the loop goes on", async () => {
+    const r = modRig({ "M2:FS_LESEN": new BridgeError("bad_request", "bad argument") });
+    const out = await runModules(r.deps, fresh(3), spec());
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "bad_request" });
     expect(out.finished).toBe(true);
+    expect(out.finalCode).toBeNull();
   });
 
   it("(f) a module silent in its group gets its second try in a later request; one silent in the run this one replaced gets none", async () => {
@@ -620,17 +630,17 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
     expect(out.stop?.reason).toContain("cable_not_found");
   });
 
-  it("(e) a module left out of a bad_request batch as would-latch keeps its own job_would_latch mark and line", async () => {
+  it("(e) a module left out of a batch that fails whole (an engine error) as would-latch keeps its own job_would_latch mark and line", async () => {
     const r = modRig({}, {
       preflight: async (q) => (q.ecu === "M2" ? { verdict: "would_latch", detail: "sends $31 30", variant: "M2" } : clear()),
-      runJobs: async () => Promise.reject(new BridgeError("bad_request", "unknown parameter: startWithinSeconds")),
+      runJobs: async () => Promise.reject(new BridgeError("ediabas_error", "EDIABAS reported error 16")),
     });
     const out = await runModules(r.deps, fresh(3), spec());
     expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_would_latch" });
     expect(out.lines).toContain("M2: [job_would_latch] sends $31 30");
-    expect(out.lines).toContain("M1, M3: [bad_request] unknown parameter: startWithinSeconds");
-    expect(out.state.done.M1).toMatchObject({ outcome: "error", code: "bad_request" });
-    expect(out.state.done.M3).toMatchObject({ outcome: "error", code: "bad_request" });
+    expect(out.lines).toContain("M1, M3: [ediabas_error] EDIABAS reported error 16");
+    expect(out.state.done.M1).toMatchObject({ outcome: "error", code: "ediabas_error" });
+    expect(out.state.done.M3).toMatchObject({ outcome: "error", code: "ediabas_error" });
   });
 
   it("(h) a cancel between two requests: the second is not sent", async () => {

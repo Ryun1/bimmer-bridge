@@ -2295,6 +2295,34 @@ describe("ediabas_sweep", () => {
     expect(state).not.toHaveProperty("census");
   });
 
+  it("an engine that rejects the sweep's jobs request as bad_request: a final stop, not finished, no census stored, the audit outcome bad_request", async () => {
+    agent.setResponders({
+      "POST /ediabas/job": (q) => {
+        const b = q.body as { ecu: string; job: string };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      },
+      "POST /ediabas/jobs": (q) =>
+        (q.body as { items: { job: string }[] }).items.some((it) => it.job === "IDENT") ? agentErr(400, "bad_request", "unknown parameter", { parameter: "startWithinSeconds" }) : jobsResponder()(q),
+    });
+    const { call, auditLines } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep", { census: true });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Swept 2 of 2 (0 left).");
+    expect(r.text).toMatch(/Stopped: \[bad_request\] [^\n]*parameter startWithinSeconds[^\n]*\(CAS, CDC_E65 IDENT\) — final: the engine may be older than this server: update both together, then call ediabas_sweep with restart: true\./);
+    expect(r.text).not.toContain("Sweep finished");
+    expect(r.text).not.toContain("| Module | ID_BMW_NR |");
+    await expect(readdir(join(dataDir(), "census"))).rejects.toThrow();
+    const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { stopped: { final: boolean; reason: string } };
+    expect(state.stopped.final).toBe(true);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tbad_request\t/);
+    // Stopped for good: the next plain call is refused, nothing sent.
+    const before = jobPosts().length;
+    const again = await call("ediabas_sweep");
+    expect(again.text).toMatch(/^\[invalid_arguments\] The last sweep stopped for good at /);
+    expect(jobPosts()).toHaveLength(before);
+  });
+
   it("after a final stop on job_timeout, a plain call is refused (nothing sent); restart: true starts a new sweep", async () => {
     car((ecu) => (ecu === "CAS" ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : null));
     const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });

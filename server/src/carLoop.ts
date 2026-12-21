@@ -99,8 +99,9 @@ export interface CarLoop {
    * Several jobs as one engine request: the pre-flight of every item first (a would-latch item is
    * `latched` and left out), then `check`, then one `runJobs` whose items start no later than a
    * single request could have started (startWithinSeconds). With nothing left to send it sends
-   * nothing and returns the items. `error`: the whole request failed (a cancel is the cancel stop);
-   * `latched`, one per request, the pre-flight's detail of an item left out as would-latch, else null.
+   * nothing and returns the items. `error`: the whole request failed (a cancel is the cancel stop;
+   * `bad_request` counts as a final code, BATCH_FINAL_CODES); `latched`, one per request, the
+   * pre-flight's detail of an item left out as would-latch, else null.
    */
   sendBatch(reqs: Request[]): Promise<{ stop: Stop } | { error: BridgeError; latched: (string | null)[] } | { items: BatchSent[] }>;
   /** A later voltage gate's refusal by the job policy, as its stop; null when the voltage read is allowed. */
@@ -118,9 +119,15 @@ export interface CarLoop {
   reads: JobResult[];
   /** errorStop in this loop's words. */
   errorStop(e: BridgeError, req: Request): Stop | null;
-  /** errorStop in this loop's words for a whole batch, named by `what` (e.g. `M1, M2 FS_LESEN`). */
+  /**
+   * errorStop in this loop's words for a whole batch, named by `what` (e.g. `M1, M2 FS_LESEN`); a
+   * batch the engine rejects as malformed (`bad_request`) is a final stop too (batchBadRequestStop).
+   */
   errorStopFor(e: BridgeError, what: string): Stop | null;
-  /** The code of the first request through `send` that failed with a final-class error (FINAL_CODES), else null. */
+  /**
+   * The code of the first request through `send` or `sendBatch` that failed with a final-class
+   * error (FINAL_CODES; for a whole batch also BATCH_FINAL_CODES), else null.
+   */
   firstFinalCode(): string | null;
 }
 
@@ -164,6 +171,17 @@ const NOT_SENT_CODES: ReadonlySet<string> = new Set([
   "variant_changed",
 ]);
 
+/**
+ * A whole batch the engine rejects as malformed: `bad_request`, as from an engine older than this
+ * server that does not know a parameter of `jobs` (startWithinSeconds). Nothing ran, but the next
+ * request would be rejected the same way, and marking every module error would end the run as
+ * done with nothing read: it stops the module loop for good (batchBadRequestStop). Only for a
+ * whole batch in the module loop: a single job's, or one item's, bad_request is unchanged, and
+ * FINAL_CODES (used by server.ts and vehicleOrder.ts for single requests) does not hold it.
+ */
+const BAD_REQUEST = "bad_request";
+export const BATCH_FINAL_CODES: ReadonlySet<string> = new Set([BAD_REQUEST]);
+
 const callAgain = (w: LoopWords) => `call ${w.tool} again.`;
 
 /** The stop on the time budget: check()'s, and a batch item the engine did not start before the start limit (not_run). */
@@ -201,6 +219,19 @@ function finalStop(e: BridgeError, what: string, w: LoopWords): Stop {
 /** The stop an error forces (final, or not-sent), or null when the loop carries on. */
 export function errorStop(e: BridgeError, req: Request, w: LoopWords = SWEEP_WORDS): Stop | null {
   return errorStopFor(e, reqName(req), w);
+}
+
+/**
+ * The final stop for a batch the engine rejected as `bad_request`: the engine's own bracketed text
+ * (it names the parameter), and the advice to update both, then restart.
+ */
+export function batchBadRequestStop(e: BridgeError, what: string, w: LoopWords = SWEEP_WORDS): Stop {
+  return {
+    reason: `${errorText(e.code, cleanText(e.message, 300))} (${what})`,
+    final: true,
+    advice: `final: the engine may be older than this server: update both together, then call ${w.tool} with restart: true.`,
+    label: "stopped",
+  };
 }
 
 /** errorStop for a request named by `what`: one job (`ECU JOB`) or a batch's jobs (`M1, M2 FS_LESEN`). */
@@ -344,7 +375,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
       const err = toBridgeError(e);
       // The cancel came after the check above, while the request waited: nothing was written, so it is the same stop.
       if (err.code === CANCELLED) return { stop: cancelStop(w) };
-      if (firstFinal === null && FINAL_CODES.has(err.code)) firstFinal = err.code;
+      if (firstFinal === null && (FINAL_CODES.has(err.code) || BATCH_FINAL_CODES.has(err.code))) firstFinal = err.code;
       return { error: err, latched: items.map((it) => (it !== null && "latched" in it ? it.latched : null)) };
     }
     toSend.forEach((at, i) => {
@@ -416,7 +447,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     lines,
     reads,
     errorStop: (e, req) => errorStop(e, req, w),
-    errorStopFor: (e, what) => errorStopFor(e, what, w),
+    errorStopFor: (e, what) => (BATCH_FINAL_CODES.has(e.code) ? batchBadRequestStop(e, what, w) : errorStopFor(e, what, w)),
     firstFinalCode: () => firstFinal,
   };
 }
@@ -731,7 +762,8 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       return new Set();
     }
     if ("error" in out) {
-      // D5: a whole-request failure that stops the run (final, not sent, cancelled) marks no module of the group.
+      // D5: a whole-request failure that stops the run (final, a batch the engine rejects as
+      // malformed included, not sent, cancelled) marks no module of the group.
       const e = out.error;
       const sent = group.filter((_ecu, i) => out.latched[i] === null);
       const names = sent.map((ecu) => cleanName(ecu)).join(", ");
@@ -881,7 +913,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       const sent = ask.filter((_ecu, i) => out.latched[i] === null);
       const forced = loop.errorStopFor(e, `${sent.map((ecu) => cleanName(ecu)).join(", ")} ${a.job}`);
       if (forced) {
-        // D5: a whole-request failure that stops the run marks nothing: every read stays owed.
+        // D5: a whole-request failure that stops the run (final, bad_request, not sent, cancelled) marks nothing: every read stays owed.
         stop = forced;
         for (const ecu of ask) owe(ecu, forced.label);
         emit();

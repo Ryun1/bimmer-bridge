@@ -840,6 +840,29 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
     expect(out.stop?.final).toBe(true);
   });
 
+  it("a bad_request on the IDENT request stops for good: the FS_LESEN marks stay, no ident, nothing more sent", async () => {
+    const r = rig();
+    const inner = r.deps.runJobs;
+    const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+      if (reqs.some((q) => q.job === "IDENT")) {
+        r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
+        throw err("bad_request", "unknown parameter: startWithinSeconds");
+      }
+      return inner(reqs, o);
+    };
+    const out = await sweepCall({ ...r.deps, runJobs }, fresh(mods(7)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M2", "M3", "M4", "M5", "M6"), [...ids("M1", "M2", "M3", "M4", "M5", "M6"), VOLT_KEY]]);
+    for (let i = 1; i <= 6; i++) {
+      expect(out.state.done[`M${i}`]).toMatchObject({ outcome: "read", faults: [] });
+      expect(out.state.done[`M${i}`]).not.toHaveProperty("ident");
+    }
+    expect(out.lines).toContain("M1: no faults; IDENT: not asked (stopped)");
+    expect(out.stop).toEqual({ reason: "[bad_request] unknown parameter: startWithinSeconds (M1, M2, M3, M4, M5, M6 IDENT)", final: true });
+    expect(out.finalCode).toBe("bad_request");
+    expect(out.finished).toBe(false);
+    expect(out.lines.some((l) => l.startsWith("IDENT owed:"))).toBe(false);
+  });
+
   it("(g) without census: the requests, lines and saved state are Task 3's", async () => {
     const answers = { "M3:FS_LESEN": noAnswer(), "M2:FS_LESEN": faults("M2", fault(0x2f)) };
     const a = rig(answers);
