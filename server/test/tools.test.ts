@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOTICE_ENTRIES_MAX } from "../src/approvalWatch.js";
 import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
-import { loadConfig, type ExpectedModules } from "../src/config.js";
+import { loadConfig, type ExpectedModules, type ObdReaderSettings } from "../src/config.js";
 import { localTime } from "../src/formatCommon.js";
 import { PolicyGuard } from "../src/policy.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
@@ -29,6 +29,7 @@ afterEach(async () => {
 });
 
 interface Setup {
+  obdReader?: ObdReaderSettings;
   env?: Record<string, string>;
   policy?: PolicyGuard;
   now?: () => number;
@@ -57,7 +58,7 @@ async function connect(s: Setup = {}) {
   // The native backend on the stub engine.
   const env = { EDIABAS_AUDIT_LOG: auditPath, ...s.env };
   const { config: loaded } = loadConfig(env, dir);
-  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks, vehicleOrder: s.vehicleOrderFile || s.vehicleOrderEcu ? { ...(s.vehicleOrderFile ? { file: s.vehicleOrderFile } : {}), ...(s.vehicleOrderEcu ? { ecu: s.vehicleOrderEcu } : {}) } : loaded.vehicleOrder, settingsName: s.settingsName ?? loaded.settingsName };
+  const config = { ...loaded, voltageSources: s.voltageSources ?? [], expectedSilent: s.expectedSilent ?? [], battery: s.battery ?? {}, expectedModules: s.expectedModules ?? loaded.expectedModules, preflight: s.preflight ?? loaded.preflight, preflightExceptions: s.preflightExceptions ?? loaded.preflightExceptions, trendCodes: s.trendCodes ?? loaded.trendCodes, moduleLabels: s.moduleLabels ?? loaded.moduleLabels, optionChecks: s.optionChecks ?? loaded.optionChecks, vehicleOrder: s.vehicleOrderFile || s.vehicleOrderEcu ? { ...(s.vehicleOrderFile ? { file: s.vehicleOrderFile } : {}), ...(s.vehicleOrderEcu ? { ecu: s.vehicleOrderEcu } : {}) } : loaded.vehicleOrder, settingsName: s.settingsName ?? loaded.settingsName, obdReader: s.obdReader ?? loaded.obdReader };
   const logs: string[] = [];
   const server = createAppServer(config, {
     log: (m) => logs.push(m),
@@ -1193,6 +1194,24 @@ describe("ediabas_session_report", () => {
     expect(a.text).toMatch(/^Saved to .*captures\/bridge-session-2026-12-02-\d{4}\.md\.\n\n# Bridge session/);
     expect(b.text).toMatch(/^Saved to .*bridge-session-2026-12-02-\d{4}-2\.md\./);
     expect(await readdir(join(dir, "data", "captures"))).toHaveLength(2);
+  });
+
+  it("lists the OBD logs of the same day when a reader is set, and nothing without one; no recorder is asked", async () => {
+    await writeSession("2026-12-02T09-00-00Z", [1]);
+    const logs = join(dir, "data", "obd-logs");
+    await mkdir(logs, { recursive: true });
+    const log = (name: string, started: string) =>
+      writeFile(join(logs, `${name}.jsonl`), `${JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: name, started, label: "warm", preset: "warmup" })}\n${JSON.stringify({ type: "end", t: started, m: 60_000, reason: "stopped by the user", samples: 0, gaps: 0 })}\n`);
+    await log("same-day", "2026-12-02T09:30:00.000Z");
+    await log("last-week", "2026-11-25T09:30:00.000Z");
+    const without = await connect({ env: withDir() });
+    expect((await without.call("ediabas_session_report")).text).not.toContain("OBD logs");
+
+    const { call } = await connect({ env: withDir(), obdReader: { kind: "spp", path: "/dev/cu.FAKE-OBD" } });
+    const r = await call("ediabas_session_report", { save: true });
+    expect(r.text).toMatch(/\n## OBD logs\n\n- same-day: label warm, preset warmup, started 2026-12-02 \d\d:30:00, 01:00 long, ended\n\nSummaries: obd_log_read\.\n\n## Changes/);
+    expect(r.text).not.toContain("last-week");
+    expect(agent.requests).toHaveLength(0);
   });
 
   it("a report over the text budget: the path comes first and the file holds all of it", async () => {

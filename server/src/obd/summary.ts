@@ -72,7 +72,7 @@ const PEEK_BYTES = 64 * 1024;
 
 export const isSample = (l: SessionLine): l is SampleLine => !("type" in l);
 export const isGap = (l: SessionLine): l is GapLine => "type" in l && l.type === "gap";
-const isError = (l: SessionLine): l is ErrorLine => "type" in l && l.type === "error";
+export const isError = (l: SessionLine): l is ErrorLine => "type" in l && l.type === "error";
 export const isEnd = (l: SessionLine): l is EndLine => "type" in l && l.type === "end";
 
 function parseLine(text: string): SessionLine | null {
@@ -130,7 +130,7 @@ function mOf(l: SessionLine): number {
  * stands still while the Mac sleeps (a "mac slept" gap is ~0 ms on it); the monotonic length when
  * the wall-clock times are unreadable. The monotonic positions still order the events.
  */
-function gapLengthMs(g: GapLine): number {
+export function gapLengthMs(g: GapLine): number {
   const wall = Date.parse(g.to) - Date.parse(g.from);
   return Number.isFinite(wall) && wall >= 0 ? wall : Math.max(0, g.m1 - g.m0);
 }
@@ -154,7 +154,7 @@ export function startWall(header: HeaderLine, lines: SessionLine[]): number {
 }
 
 /** `+07:01` (or `+1:02:03` past an hour). */
-function off(ms: number): string {
+export function off(ms: number): string {
   return `+${clock(ms)}`;
 }
 
@@ -187,7 +187,7 @@ function windowMs(name: "from" | "to", s: string, start: number): number {
   return t - start;
 }
 
-interface PidInfo {
+export interface PidInfo {
   pid: string;
   key: string;
   unit: string;
@@ -195,7 +195,7 @@ interface PidInfo {
   order: number;
 }
 
-function pidInfo(pid: string): PidInfo {
+export function pidInfo(pid: string): PidInfo {
   if (pid === "ATRV") return { pid, key: "volts", unit: "V", name: "voltage at the reader's port (ATRV)", order: 1000 };
   const def = pidByKey(pid);
   if (!def) return { pid, key: "?", unit: "", name: "unknown PID", order: 999 };
@@ -336,15 +336,40 @@ function stepEvents(series: Series[]): Event[] {
   return all;
 }
 
-/** Summarises a session as text, at most about 6 000 characters with the default buckets. */
-export function summarise(s: Session, opts: SummaryOptions = {}): string {
-  const th: Thresholds = { ...DEFAULT_THRESHOLDS, ...opts.thresholds };
+/** The log's label, cleaned; its session name when it has none. */
+export function sessionLabel(s: Session): string {
+  return cleanText(typeof s.header.label === "string" ? s.header.label : s.header.session, 60);
+}
+
+/** The start (wall clock, NaN when unknown), the length and the asked window of a session, in monotonic ms. */
+export function sessionWindow(s: Session, opts: Pick<SummaryOptions, "from" | "to">): { start: number; total: number; fromM: number; toM: number } {
   const start = startWall(s.header, s.lines);
   const total = s.lines.find(isEnd)?.m ?? lastM(s.lines);
   const fromM = opts.from === undefined ? 0 : Math.max(0, windowMs("from", opts.from, start));
   const toM = opts.to === undefined ? total : Math.min(total, windowMs("to", opts.to, start));
-  const windowed = opts.from !== undefined || opts.to !== undefined;
   if (toM < fromM) throw new BridgeError("invalid_arguments", `"to" (${off(toM)}) is before "from" (${off(fromM)}).`);
+  return { start, total, fromM, toM };
+}
+
+/** The bucket width the caller asked for, or the smallest that keeps to MAX_BUCKETS rows, with a note that says it was raised. */
+function askedBucket(spanSec: number, askedSec: number): { sec: number; note: string } {
+  const asked = Math.round(askedSec);
+  if (asked >= 1 && spanSec / asked <= MAX_BUCKETS) return { sec: asked, note: "" };
+  const sec = NICE_BUCKETS_SEC.find((b) => spanSec / b <= MAX_BUCKETS) ?? NICE_BUCKETS_SEC[NICE_BUCKETS_SEC.length - 1] ?? 86_400;
+  return { sec, note: ` (${asked} s asked: raised to ${sec} s, at most ${MAX_BUCKETS} rows)` };
+}
+
+/** One bucket width for a table: the one asked for (askedBucket), else the smallest nice one with at most `rows` rows. */
+export function bucketSeconds(spanSec: number, rows: number, askedSec?: number): { sec: number; note: string } {
+  if (askedSec !== undefined && askedSec > 0) return askedBucket(spanSec, askedSec);
+  return { sec: NICE_BUCKETS_SEC.find((b) => spanSec / b <= rows) ?? NICE_BUCKETS_SEC[NICE_BUCKETS_SEC.length - 1] ?? 86_400, note: "" };
+}
+
+/** Summarises a session as text, at most about 6 000 characters with the default buckets. */
+export function summarise(s: Session, opts: SummaryOptions = {}): string {
+  const th: Thresholds = { ...DEFAULT_THRESHOLDS, ...opts.thresholds };
+  const { start, total, fromM, toM } = sessionWindow(s, opts);
+  const windowed = opts.from !== undefined || opts.to !== undefined;
   const inWin = (m: number) => m >= fromM && m <= toM;
 
   const samples = s.lines.filter(isSample).filter((l) => typeof l.v === "number" && inWin(l.m));
@@ -381,7 +406,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
     .sort((a, b) => a.info.order - b.info.order || a.info.pid.localeCompare(b.info.pid));
 
   // Header line.
-  const label = cleanText(typeof s.header.label === "string" ? s.header.label : s.header.session, 60);
+  const label = sessionLabel(s);
   const preset = cleanText(typeof s.header.preset === "string" ? s.header.preset : "custom", 30);
   const noData = errors.filter((e) => e.status === "no_data").length;
   const other = new Map<string, number>();
@@ -452,15 +477,12 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   const firstM = Math.min(...series.map((x) => x.samples[0]?.m ?? Infinity));
   const lastSampleM = Math.max(...series.map((x) => x.samples[x.samples.length - 1]?.m ?? 0));
   const spanSec = Math.max(1, (lastSampleM - firstM) / 1000);
-  const fitting = NICE_BUCKETS_SEC.find((b) => spanSec / b <= MAX_BUCKETS) ?? NICE_BUCKETS_SEC[NICE_BUCKETS_SEC.length - 1] ?? 86_400;
   let note = "";
   let candidates: number[];
   if (opts.bucketSec !== undefined && opts.bucketSec > 0) {
-    const asked = Math.round(opts.bucketSec);
-    if (asked < 1 || spanSec / asked > MAX_BUCKETS) {
-      note = ` (${asked} s asked: raised to ${fitting} s, at most ${MAX_BUCKETS} rows)`;
-      candidates = [fitting];
-    } else candidates = [asked];
+    const asked = askedBucket(spanSec, opts.bucketSec);
+    note = asked.note;
+    candidates = [asked.sec];
   } else {
     const target = spanSec / TARGET_BUCKETS;
     candidates = NICE_BUCKETS_SEC.filter((b) => b >= target);
