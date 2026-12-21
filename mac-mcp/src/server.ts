@@ -1735,7 +1735,8 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const held = parts.snapshots.load(session);
           const lines = done.map((d) => {
-            const missing = drainReadsMissing(held, d.step, extras);
+            // The extras are the caller's names: printed cleaned, as the other tools print a name.
+            const missing = drainReadsMissing(held, d.step, extras).map((k) => cleanText(k, 100));
             const errors = [...new Set(d.codes)].map((c) => `[${c}]`).join(", ");
             const not = missing.length ? ` Not stored: ${missing.join(", ")}${errors ? ` (${errors})` : ""}; the next call does this step again.` : "";
             return `Step ${d.step} done: ${d.text}.${not}`;
