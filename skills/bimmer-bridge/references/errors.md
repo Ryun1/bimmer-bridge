@@ -59,7 +59,9 @@ on the path to the car.
 ## The cable
 
 - **`[cable_not_found]`**: the cable is not on this machine. If the Windows VM in UTM may have it,
-  first ask whether anything in the VM is flashing or coding with the cable (WinKFP, NCS Expert, any progress bar; with `bimmer-vm-watch`, `vm_health` lists the BMW tools running). If so, or if the user is not sure, they must not touch the cable or the VM until it has finished: interrupting a flash can leave a module unusable. Only then ask them to untick it in UTM's USB menu; otherwise ask them to plug it in. Then call `bridge_health` once.
+  follow "Before taking the cable from the VM" in `../SKILL.md` (never take it while anything in
+  the VM may be flashing or coding); otherwise ask them to plug it in. Then call `bridge_health`
+  once.
 - **`[cable_in_use]`**: another program holds the cable (another `ediabasd` or `kline` session,
   or a program `bridge_health` lists), or the engine could not check who has it open
   (`bridge_health` warns). Name what the message names, ask the user to close it, then ask again
@@ -79,12 +81,8 @@ on the path to the car.
 - **`[ediabas_error]` 12 `IFH-0002`, 16 `IFH-0006`, 48 `IFH-0038`**: the cable did not answer or did
   not accept the command. Ask the user to check it is plugged into the computer and the OBD port,
   then `bridge_health`, before suggesting anything about the car.
-- **`ediabas_vehicle_status` battery and KL30 are not evidence the car is awake.** With no car
-  connected they read `STAT_UBATT=1` and KL30 `E02E0000` (rehearsal, 2026-11-22): they come from
-  the cable. Only a voltage source (a module's reading) shows the car answered. At the car on
-  2026-11-29 KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V: it never
-  tracks the car. The car's voltage came from `NVE_65` `STATUS_BORDNETZSPANNUNG` (0.1 V steps)
-  and `N62_TUE` `STATUS_IBS_MESSWERTE` / `STATUS_UBATT`.
+- **`ediabas_vehicle_status` battery and KL30 are not evidence the car is awake**: they come
+  from the cable. See "The cable's KL30 reading is not the car's voltage" in `../SKILL.md`.
 
 ## The latch
 
@@ -132,7 +130,7 @@ on the path to the car.
 
 - **`[job_not_allowed]`.** If the user believes a job is a pure read that should be allowed, that is
   a change to the policy files in the repo, made deliberately with its test cases, never
-  mid-session. Since 0.14.0 a `deny.ecuJob` refusal ends with the reason (`sends $31 2A …`,
+  mid-session. A `deny.ecuJob` refusal ends with the reason (`sends $31 2A …`,
   `returns immobiliser/key secrets …`); relay it as given.
 - **`[job_would_latch]`.** Nothing was sent. The MCP server's pre-flight read the job's code from
   its SGBD file and found a request the engine's frame gate refuses; sent, it would have latched
@@ -230,6 +228,28 @@ on the path to the car.
   new: report the message as it is and do not guess past it.
 - **`[obd_reader_unavailable]` "The OBD log is reconnecting to the reader"**: a log is running
   and has lost the reader for now; it reconnects by itself. Ask again shortly.
+- **`[obd_bus_init_failed]`**: the reader answered but found no car on the bus
+  (`BUS INIT: ERROR`, `UNABLE TO CONNECT`). Ask the user to turn the ignition on (position 2, or
+  the engine running), then ask again once.
+- **`[obd_busy]`**: the message says which of these it is:
+  - a log is already running: stop it with `obd_log_stop` first, if the user wants a new one;
+  - a log started by another bridge version is recording, and this version cannot talk to it: it
+    ends by itself when the engine has been off for 10 minutes or at its time limit. Tell the
+    user: ask again after that, or they stop it with the bridge version that started it;
+  - the recorder is still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs`
+    and `obd_health`): the reader is slow or stopped answering. Ask again shortly, once.
+- **`[obd_no_daemon]`**: the OBD recorder (`obdlogd`) did not start or stopped answering; the
+  message names its log, `<dataDir>/obd/obdlogd.log`. Ask again once; if it keeps failing, the
+  user restarts Claude.
+- **`[obd_timeout]`**: the reader did not answer one line in time; nothing more was sent to it.
+  Ask again once; if it keeps timing out, the car may have switched the bus off or the reader
+  lost power: tell the user. (Inside `obd_read`, a PID that times out is `NO DATA` instead.)
+- **`[obd_line_refused]`**: the bridge's OBD line policy refuses the line (clearing codes, any
+  service it does not list, a header command); nothing was sent. A refusal: never retry it or
+  look for another way to send it.
+- `obd_version_mismatch` is between the bridge and a recorder of another version; the bridge
+  replaces an idle one by itself, and the code does not reach a tool (a recording one is
+  `[obd_busy]`).
 
 ## `bimmer-vm-watch`'s errors (the `vm_*` tools)
 

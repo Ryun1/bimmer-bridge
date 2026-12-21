@@ -13,7 +13,17 @@ traces, MCP calls on a replay build) are in `tools/` ([tools/README.md](../../to
 | `ediabasd-replay/` | the .NET engine on a libkline recording in place of the cable ([tools/README.md](../../tools/README.md#the-replay-builds-ediabasd-replay)) |
 | `gate-screen/` | the gate screen (below) |
 
-## Gate screen (`gate-screen/`, M2)
+Their tests, from the repo root, with the .NET 10 SDK as
+[docs/development.md](../../docs/development.md#prerequisites) gives it:
+
+```sh
+export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec; D=/opt/homebrew/opt/dotnet@10/bin/dotnet
+$D test reference/harness/coverage.Tests && $D test reference/harness/census.Tests
+```
+
+Every other suite: [docs/development.md](../../docs/development.md#test-suites).
+
+## Gate screen (`gate-screen/`)
 
 Opens no device. For each SGBD named, runs every job the policy allows by name that takes no
 argument through EdiabasLib and `KlineInterface` into an empty libkline replay, and reports what
@@ -21,14 +31,15 @@ libkline's frame gate did with the first telegram: refused (with its service byt
 or nothing sent. An SGBD whose `INITIALISIERUNG` sends first is reported as not screened past
 it; a group is screened by its identification telegram. `--with-args SGBD:JOB` also runs a job
 whose arguments are optional. `--refused` writes the refused pairs for `tools/sessions/gate-refused.json`
-(names and service bytes only), which the job-list test checks every M2 list against. Results:
-[m2-results.md](../../docs/history/results/m2-results.md), section 2.
+(names and service bytes only), which the job-list test checks every trip job list in
+`tools/sessions/` against. The first results: [m2-results.md](../../docs/history/results/m2-results.md),
+section 2.
 
 `--rows FILE` writes one JSON line per probe (format: [golden/README.md](../../policy/cases/golden/README.md),
 `gate-rows.jsonl`); `ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]...
 SGBD...` (`ediabasd/src/dev/gate_screen.zig`) writes the same rows for the Zig engine, so `diff`
-compares the two engines. Where they differ by design: a row whose job sets D-CAN (decision J,
-the Zig engine answers IFH-0014), `nothing_sent` when nothing was sent before, else with the
+compares the two engines. Where they differ by design: a row whose job sets D-CAN (D41 in
+[ediabasd/DIFFERENCES.md](../../ediabasd/DIFFERENCES.md): the Zig engine answers IFH-0014), `nothing_sent` when nothing was sent before, else with the
 first telegram's outcome. The Zig tool also prints, totals only, the longest parameter block
 an `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked, counted on the
 paths the probes reached. Each writes only its own files, and each refuses an output inside
@@ -44,7 +55,9 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu ~/ediabas-ecu/Ecu --rows ~/m
   --with-args E60:IDENT_FUNKTIONAL --with-args E60:FS_LESEN_FUNKTIONAL NVE_65 CAS …
 ```
 
-## Parity harness (M3)
+<a id="parity-harness-m3"></a>
+
+## Parity harness
 
 These tools judge the Zig engine against the .NET engine (EdiabasLib on libkline), which is the
 reference. **None of them opens a device**: every engine run uses the offline interface, the
@@ -126,8 +139,8 @@ has its type, its value and the formatted text of each format the run asks for.
 At most one of `--replay`, `--strict-replay`, `--replay-dir` and `--strict-replay-dir` may be
 given. None of them, nor `--record`, goes with `--interface offline` or `capture`. `--calls` with
 any interface but `capture` is a usage error (exit 2), as are these. So is an output inside the Ecu
-folder (ruling R-outreal, as `ediabasd-run run` refuses it): `--out`, `--calls`, the `--trace`
-folder, a traced run's trace file or the `--record` folder (ruling P4-R15) whose real path
+folder (as `ediabasd-run run` refuses it): `--out`, `--calls`, the `--trace`
+folder, a traced run's trace file or the `--record` folder whose real path
 (links resolved, ASCII case folded; `reference/harness/coverage/RealPaths.cs`) is the folder or under it,
 checked before anything is made. `--out`, `--calls` and `--record` that are a link to nothing are
 refused too (exit 1).
@@ -170,7 +183,7 @@ every set's results by name: type, value, and each formatted text. Without `--ex
 of results within a set and the case of their names are ignored. A real is compared as a number
 (`1E+20` equals `1e20`). A real that is not finite is compared as its text. `--exact` also
 compares the error text, and each set's names in order and as spelled. This is the mode for Zig
-against .NET. Without it, the 2026-11-23 VM run can be compared (EDIABAS and EdiabasLib word
+against .NET. Without it, a run of EDIABAS in the VM (the one of 2026-11-23) can be compared (EDIABAS and EdiabasLib word
 errors differently). `--labels` names the two sides in the output (default `vm,mac`). Exit 0
 when every job matches, 1 when any differs, 2 on a usage error.
 
@@ -201,7 +214,8 @@ whose layout is refused or that BESTDIS throws on, the reason on stderr only. Li
 the file name as on disk, ordinal. It prints `N files, M errors: FILE`. FILE inside DIR is exit 2.
 BESTDIS cannot list a file with -1 at header 0x94, 0x7C or 0x84 (it seeks there unchecked), which
 includes this repo's fixture SGBDs but the DS2 ones, which `SgbdBuilder.listable()` gives a version
-info and an empty uses list. `census concepts` and `census opcodes` are the M0 census.
+info and an empty uses list. `census concepts` and `census opcodes` are the first census of the
+owner's SGBD folder (milestone M0; milestones: [docs/history/README.md](../../docs/history/README.md)).
 
 ### `census concepts --rows`: corpus c
 
@@ -210,7 +224,7 @@ $D run --project reference/harness/census -- concepts DIR [--json OUT] --rows FI
 ```
 
 Runs the `INITIALISIERUNG` of each `.prg` at the top of DIR (the extension in any case) on the
-capture interface, a fresh engine per file, with DIR's real path as EcuPath. It prints the M0
+capture interface, a fresh engine per file, with DIR's real path as EcuPath. It prints the
 census table, as without `--rows`, and writes one JSON line per file to FILE:
 `{"file","status","concept","params","calls","error","sets"}`, sorted by the bytes of the name.
 
@@ -225,7 +239,8 @@ census table, as without `--rows`, and writes one JSON line per file to FILE:
 - FILE's folder must exist, else exit 1.
 - FILE is written whole beside its real path, then renamed over it, so nothing in DIR is written.
 
-`ediabasd-run init-census` writes the same rows from the Zig engine. The golden file is
+`ediabasd-run init-census` writes the same rows from the Zig engine
+([ediabasd/README.md](../../ediabasd/README.md#ediabasd-run-the-zig-runner)). The golden file is
 `policy/cases/golden/init-rows.jsonl`. For the owner's folder (corpus c), outputs stay outside the repo
 and only totals are written down:
 
@@ -241,7 +256,7 @@ cmp ~/m3/c/rows-net.jsonl ~/m3/c/rows-zig.jsonl
 $D run --project reference/harness/census -- ds2 DIR [--json OUT [--resume]] [--only a.prg,b.prg] [--run-seconds N]
 ```
 
-The DS2 plan's census (`docs/history/plans/2026-12-05-ds2.md`, task 1): the evidence for which
+The DS2 census ([the DS2 plan](../../docs/history/plans/2026-12-05-ds2.md)): the evidence for which
 DS2 read jobs may ever be exact telegram entries. Only status `constant` can make a job eligible,
 and every doubt keeps a job from it.
 
@@ -258,13 +273,13 @@ and every doubt keeps a job from it.
   job's.
 - Each run is aborted after 10 s (`--run-seconds N`; 0 for none) or a million opcodes, whichever
   comes first. The engine asks for the abort between opcodes; a run that sleeps in a `wait` is
-  interrupted on its thread at the clock limit (ruling P10-R5), and that run's engine is not used
+  interrupted on its thread at the clock limit, and that run's engine is not used
   again (no `ENDE` on it: its exit is recorded as skipped). A run also stops when it has recorded
-  4,096 sends or 4,096 calls (`capped`, P10-R7). Every run opens the file on a fresh engine and
+  4,096 sends or 4,096 calls (`capped`). Every run opens the file on a fresh engine and
   runs `INITIALISIERUNG` first. The command prints `census: file N of M` on stderr before each
   file, counts only.
 - With `--json OUT`, each finished file's row (or why it is left out) is added to
-  `OUT.partial.jsonl` beside OUT as it finishes, and flushed (P10-R6). `--resume` goes on from it:
+  `OUT.partial.jsonl` beside OUT as it finishes, and flushed. `--resume` goes on from it:
   the files it holds are not run again, a last line cut by a stop is dropped and its file run
   again. Without `--resume` an existing partial file is refused (exit 2), never written over. At
   the end the conflicts, possible conflicts and tally are computed over every row, resumed and
@@ -281,7 +296,7 @@ and every doubt keeps a job from it.
   without the SGBD's own checksum, under concept 6 only), that a `constant` read, `INITIALISIERUNG`
   or `ENDE` sent and that any run of a job outside the read class sent: a job of class other, or
   an `INITIALISIERUNG` or `ENDE` that is not `constant`.
-- A possible conflict (rulings P10-R3, P10-R8): a `constant` read's address and first data byte,
+- A possible conflict: a `constant` read's address and first data byte,
   sent by a job of class other that is not `constant` (it takes arguments, its bytes varied, it
   stopped, ended not `OKAY`, reaches, or is unlisted), whatever the length. It moves no status; it
   is evidence for whoever decides the list.
@@ -319,7 +334,7 @@ Before the desk run (the owner's folder):
 - After a `kill -9`, check `$TMPDIR` for `census-bestdis-*` folders, as above.
 
 The tests run it on `fix_ds2.prg`, `fix_ds2i.prg`, `fix_ds2x.prg` and `fix_ds2w.prg`
-(`ediabasd/src/testing/fixtures.zig`). On the owner's folder it runs only with Ryan's go; OUT stays
+(`ediabasd/src/testing/fixtures.zig`). On the owner's folder it runs only with the owner's go; OUT stays
 outside the repo, and only counts are written down:
 
 ```sh
@@ -330,194 +345,15 @@ $D run --project reference/harness/census -c Release -- ds2 ~/ediabas-ecu/Ecu --
 
 ### `ediabasd-run`: the Zig runner
 
-The Zig interpreter's developer runner (H1). It is never installed by `zig build`'s default step:
-
-```sh
-(cd ediabasd && zig build runner)       # runs every test first, then zig-out/dev/ediabasd-run
-ediabasd/zig-out/dev/ediabasd-run listing FILE
-ediabasd/zig-out/dev/ediabasd-run listing-hashes DIR --out FILE
-ediabasd/zig-out/dev/ediabasd-run follow STEPS.gz --ecu DIR [--jobs FILE] [--interface offline|capture|replay] [--trace DIR]
-ediabasd/zig-out/dev/ediabasd-run run --out FILE [--jobs FILE] [--ecu DIR] [--interface offline|capture|replay] \
-  [--replay FILE | --strict-replay FILE | --replay-dir DIR | --strict-replay-dir DIR] [--record DIR] [--calls FILE] [--trace DIR]
-ediabasd/zig-out/dev/ediabasd-run init-census DIR --out FILE
-ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]... SGBD...
-```
-
-- `listing` and `listing-hashes`: BESTDIS's listing in Zig (`ediabasd/src/dev/listing.zig`), with
-  the arguments, line format, sort and exit codes of `census listing` and `listing-hashes`. The
-  two hash files of a folder must be byte-identical. On a hostile file the listing's time grows
-  with the square of the file's job and table counts, though its memory stays bounded: for a dev
-  tool that is stated, not fixed. For the owner's folder (corpus b), outputs stay outside the
-  repo:
-
-  ```sh
-  $D run --project reference/harness/census -c Release -- listing-hashes ~/ediabas-ecu/Ecu --out ~/ediabas-ecu-listings-net.txt
-  (cd ediabasd && zig build runner -Doptimize=ReleaseSafe)
-  ediabasd/zig-out/dev/ediabasd-run listing-hashes ~/ediabas-ecu/Ecu --out ~/ediabas-ecu-listings-zig.txt
-  cmp ~/ediabas-ecu-listings-net.txt ~/ediabas-ecu-listings-zig.txt
-  ```
-
-- `follow`: runs each job of a steps file (any `policy/cases/golden/trace-*.txt.gz`) on the Zig
-  interpreter's job host (`ediabasd/src/interp/host.zig`, all 71 host opcodes) over the SGBDs of
-  `--ecu DIR`, in the file's order, on a fresh `--interface` per run (`offline`, the default,
-  `capture` or `replay`, as the trace was made), and holds every line the run loop writes (`>`, `<`
-  and `SetError:`) and each job's end to the file's. Each run gets what `coverage run --trace` gives
-  the .NET engine: EcuPath the folder's real path (also where `fopen` reads), `IfhTrace` 3, a fresh
-  interface; the folder in a line is written `<ECU>` before it is compared, as `TraceSteps.cs`
-  writes it. It prints a line per run, `results12: 23 steps` or
-  `results11: the trace ends inside a job, after N steps` (its `TEST_CFG_FLAGS` closes the .NET
-  trace), then `125 of 125 runs followed to their end, 58920 steps compared`. Steps are compared `>`
-  lines. With `--jobs FILE`, the job list the trace was made from (`reference/harness/coverage/jobs.json`,
-  `tail-jobs.json`, `fixture-jobs.json`), the engine (`ediabasd/src/interp/engine.zig`,
-  `trace_follow.followJobs`) runs each run's jobs from the list, with the run's config and each
-  job's results request and standard arguments, and itself decides which jobs run: INITIALISIERUNG,
-  ENDE, a group's IDENTIFIKATION, the virtual jobs. The file's job lines (`job FILE NAME KIND ARGS`;
-  an `exit` line's FILE is `TraceSteps.cs`' own inference, the file open before the job the ENDE ran
-  inside, or at dispose the file open then, as upstream's CloseSgbdFs order gives it: upstream's log
-  does not name it) and end lines are then compared as well, and their counts printed before the
-  totals (corpus a: `424 job lines (176 own, 128 init, 119 exit, 1 ident), 423 end lines`;
-  results11's last job has no end line, its trace closed inside it). Without `--jobs` each job the
-  steps file names runs on the job host in the file's order, with no results request (the fixtures'
-  second `HOST_ETAG` then differs). `FILE_OUTSIDE`, which the .NET engine opened and this engine
-  refuses (decision C, README D22), is held to this engine's lines by
-  `trace_follow.withFileOutside`, the one named exception, in `follow` and in the Zig tests alike.
-  With the right flags, `follow` exits 0 on each committed trace (a CLI test in `run_main.zig` runs
-  all five). At the first line that differs it prints both lines, `expected:` from the file and
-  `got:` from the engine, and exits 1. Exit 0 no mismatch, 1 a mismatch or an error (a steps file or
-  folder it cannot read, or a steps file whose text is larger than 256 MiB once gunzipped), 2 usage.
-- `follow --trace DIR`: also writes each run's lines as the Zig engine wrote them to
-  `DIR/<run>.trc`, one file per run (a run with no job gets an empty file), for `trace-diff.ts`
-  against the .NET engine's trace of the same run. The lines are written as compared, the folder
-  as `<ECU>` (the .NET trace has the path there). DIR inside the Ecu folder is a usage error
-  (exit 2, before DIR is made), and a run's trace file that would be there (a link in DIR) ends
-  the follow with exit 1 when the run begins (ruling R-outreal). A run whose trace ends inside a
-  job ends at the first line past it, a run that mismatched at the line that differed, a run cut
-  short by an error at the last line written:
-
-  ```sh
-  $D run --project reference/harness/coverage -- run --interface offline --trace /tmp/trc-net --out /tmp/a.jsonl
-  ediabasd/zig-out/dev/ediabasd-run follow policy/cases/golden/trace-offline.txt.gz \
-    --ecu third_party/ediabaslib/EdiabasLib/Test/Ecu --trace /tmp/trc-zig
-  node tools/trace-diff.ts /tmp/trc-net/results12.trc /tmp/trc-zig/results12.trc   # same: 46 steps
-  node tools/trace-diff.ts /tmp/trc-net/results11.trc /tmp/trc-zig/results11.trc   # differs at the Zig trace's last line, past TEST_CFG_FLAGS' cfgis
-  ```
-
-  `trace-diff` counts `>` and `<` lines, `follow` only `>` lines, so `results12`'s 23 steps are
-  46 there. Each committed trace, with what it was made from:
-
-  ```sh
-  R=ediabasd/zig-out/dev/ediabasd-run; U=third_party/ediabaslib/EdiabasLib/Test/Ecu
-  $R follow policy/cases/golden/trace-offline.txt.gz --ecu $U --jobs reference/harness/coverage/jobs.json            # 125 of 125, 58920
-  $R follow policy/cases/golden/trace-tail-offline.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json  # 2 of 2, 10991
-  $R follow policy/cases/golden/trace-tail-capture.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface capture  # 2 of 2, 20390
-  (cd ediabasd && zig build fixtures)
-  $R follow policy/cases/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json  # 4 of 4, 1827
-  $R follow policy/cases/golden/trace-fixtures-capture.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json --interface capture  # 4 of 4, 1840
-  $R follow policy/cases/golden/trace-tail-replay.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface replay  # 2 of 2, 30179
-  $R follow policy/cases/golden/trace-fixtures-replay.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs-replay.json --interface replay  # 4 of 4, 1892
-  ```
-
-  The fixtures' counts are the file's but FILE_OUTSIDE's last three steps. `--interface replay`
-  is the live interface (`ediabasd/src/link/live.zig`) over an empty libkline recording, made in
-  `$TMPDIR` (else `/tmp`) and removed at the end, as the .NET traces were made.
-
-- `run`: `coverage run` on the Zig engine. It runs a job list (default `reference/harness/coverage/jobs.json`)
-  over the SGBDs of `--ecu DIR` (default upstream's test folder, where only its five test SGBDs
-  may be named). Each run gets a fresh engine, one shared memory serves the whole process, and
-  each job goes through `Engine.call`, the per-job sequence `follow --jobs` uses. It writes the
-  same records as `coverage run`, byte for byte.
-  - `--interface` is `offline` (the default), `capture` or `replay`: the live interface
-    (`ediabasd/src/link/live.zig`) over a libkline recording, a fresh one per run, as `coverage
-    run --interface replay` gives `KlineInterface`. With no recording named, every run replays an
-    empty one: a connect opens it, and every send fails. A recording option or `--record` with no
-    `--interface` implies `replay`. The default differs from `coverage run`'s, which is `replay`
-    (README D47): a plain `run --out FILE` runs offline, as before plan 4.
-  - `--replay FILE`, `--strict-replay FILE`, `--replay-dir DIR`, `--strict-replay-dir DIR` and
-    `--record DIR` work as `coverage run`'s ([above](#coverage-run)): the same verdicts with the
-    same texts (a strict replay never opened, mismatched, opened more than once, or with events
-    left over, exit 3), the same per-run recording under `--replay-dir` and `--record`, moved to
-    `DIR/R.jsonl`, the same refusal of a record folder that holds an earlier recording, and the
-    same lenient-mismatch warning, with `--record` ending in `; the recording written lacks this
-    send and every later send of the session (the other calls are written): do not replay it
-    strictly`. A recording must be a regular file: a folder, a device or a pipe is refused before
-    anything opens it (exit 1; README D45). Under a replay folder run names must be ASCII (README
-    D47). At most one of the four recording options, and none of them nor `--record` with
-    `offline` or `capture` (exit 2). `--record DIR` inside the Ecu folder is exit 2, a link to
-    nothing exit 1, a file exit 2, each before anything is made (ruling P4-R15).
-  - Each run gets a fresh replay, a fresh live interface and a fresh engine, which share one
-    clock; the interface's last reason is cleared before each job, as the .NET service does; the
-    interface is closed after the run's `ENDE`, whichever way the run ends.
-  - `--calls FILE` (capture only) writes the calls file.
-  - `--trace DIR` writes each traced run's lines as `follow --trace` writes them (this engine's
-    run-loop lines with the folder as `<ECU>`, not EdiabasLib's IFH trace). It skips the runs
-    with `"trace": false`.
-  - FILE is created, or truncated when it exists.
-  - Usage errors, exit 2: `--out`, `--calls` and a trace file naming the same file, compared at
-    their real paths; and any of them, or the trace folder, inside the Ecu folder (ruling
-    R-outreal, as `coverage run` refuses it), checked before anything is made.
-  - A run whose config sets EcuPath to anything but DIR's real path, byte for byte, is refused
-    before anything runs (README D24). The other runs run, and the exit is 1.
-  - Exit 0 when every job ran, whatever its result. Exit 1 on an I/O or job-list error, an
-    output that is a folder or a link to nothing, a refused run, or a run with no recording. Exit
-    3 when a replay or a recording was not as it must be (and no error). An error after the runs
-    began leaves FILE holding the whole records of the jobs before it, and stderr says it is
-    INCOMPLETE; so does a `--record` folder that cannot be made.
-  - The summary line goes to stderr.
-
-  The comparison, as run in task 12:
-
-  ```sh
-  R=ediabasd/zig-out/dev/ediabasd-run
-  $R run --out /tmp/a-zig.jsonl                                    # corpus a, offline
-  $D run --project reference/harness/coverage -- compare policy/cases/golden/coverage-offline.jsonl /tmp/a-zig.jsonl --exact --labels net,zig   # 217 of 217
-  $R run --jobs reference/harness/coverage/tail-jobs.json --interface capture --out /tmp/t.jsonl --calls /tmp/t-calls.jsonl
-  cmp policy/cases/golden/tail-capture-calls.jsonl /tmp/t-calls.jsonl
-  $R run --jobs reference/harness/coverage/fixture-jobs.json --ecu ediabasd/zig-out/fixtures/Ecu --out /tmp/f.jsonl
-  $D run --project reference/harness/coverage -- compare policy/cases/golden/fixtures-offline.jsonl /tmp/f.jsonl --exact --labels net,zig   # 50 of 51: FILE_OUTSIDE, decision C
-  $R run --out /tmp/a-replay.jsonl --interface replay              # corpus a on an empty replay (plan 4, task 9)
-  $D run --project reference/harness/coverage -- compare policy/cases/golden/coverage-replay.jsonl /tmp/a-replay.jsonl --exact --labels net,zig   # 217 of 217
-  ```
-
-  Corpus e (M2's recordings, one job and one recording per run) is run with `--strict-replay-dir`:
-  [tools/README.md](../../tools/README.md#m2s-recordings-as-a-corpus-m2-corpusts-m3-corpus-e).
-
-- `init-census DIR --out FILE`: `census concepts DIR --rows FILE` on the Zig engine. It writes the
-  same rows, byte for byte, with the same refusals and the same temp-file-and-rename
-  ([above](#census-concepts---rows-corpus-c)). A symbolic link named `.prg` gets an `error` row
-  without being opened (README D31). Exit 0 when every file has its row, 1 on an I/O error (FILE
-  is not written, or, when the rows of the files before the failure could be written, stderr
-  says FILE is INCOMPLETE and how many rows it holds), 2 on a usage error or an output inside
-  DIR.
-- `gate-screen --ecu DIR --rows FILE [--with-args SGBD:JOB]... SGBD...`: `gate-screen --rows` on
-  the Zig engine (`ediabasd/src/dev/gate_screen.zig`), each probe on a fresh empty replay, live
-  interface and engine, the first frame taken from the interface's `firstSent`. It writes the
-  .NET tool's rows (format: [golden/README.md](../../policy/cases/golden/README.md), `gate-rows.jsonl`), but for a
-  row whose job set D-CAN (README D41), and prints, totals only, the longest parameter block an
-  `xsetpar` was handed and how many SGBDs ran `xsetpar` with IFH-0041 masked, and how many SGBDs'
-  files `sgbd.zig` could not read (each screened as if every job took an argument, README D46).
-  A FILE inside DIR is exit 2. How to run both tools: [Gate screen](#gate-screen-gate-screen-m2).
+`ediabasd-run` is the Zig side of these tools: `listing`, `listing-hashes`, `follow`, `run`,
+`init-census` and `gate-screen` on the Zig engine, built by `zig build runner` in `ediabasd/`
+(`ediabasd/src/dev/`). Its commands, flags, exit codes and the comparisons with the commands
+above are in [ediabasd/README.md](../../ediabasd/README.md#ediabasd-run-the-zig-runner).
 
 ### Golden files (`policy/cases/golden/`)
 
-What each file is, its count, which test writes it, and the order to follow when the job list
-changes: [policy/cases/golden/README.md](../../policy/cases/golden/README.md). Each file is written by a .NET test when
-`BIMMER_WRITE_FIXTURES=1`, and compared by the same test otherwise. A golden file is never
-edited by hand; only the `given` part of the link and request cases is. To regenerate them:
-
-```sh
-BIMMER_WRITE_FIXTURES=1 $D test reference/harness/coverage.Tests --filter "FullyQualifiedName~GoldenTests|FullyQualifiedName~NumericCasesTests|FullyQualifiedName~TraceGoldenTests|FullyQualifiedName~JsonEscapingTests|FullyQualifiedName~GateRowsTests"
-BIMMER_WRITE_FIXTURES=1 $D test reference/harness/census.Tests --filter "FullyQualifiedName~ListingTests|FullyQualifiedName~InitRowsTests"
-BIMMER_WRITE_FIXTURES=1 $D test reference/engine/EdiabasLib.Native.Tests --filter "FullyQualifiedName~LinkCasesTests|FullyQualifiedName~ConceptCasesTests"
-BIMMER_WRITE_FIXTURES=1 $D test reference/engine/Core.Tests --filter "FullyQualifiedName~RequestCasesTests|FullyQualifiedName~ErrorCasesTests"
-git diff policy/cases/golden
-```
-
-`dotnet test reference/harness/coverage.Tests` runs `zig build fixtures` in `ediabasd/` first, to write the
-fixture SGBDs into `ediabasd/zig-out/fixtures/Ecu`. That step runs the ediabasd Zig tests first,
-about 3 s when they are cached. A failing Zig test stops the .NET tests from building. Under
-`BIMMER_WRITE_FIXTURES=1` the step is `zig build fixtures -Dfixtures_untested=true`, which skips
-the Zig tests, so that a changed fixture can get its new trace. The steps to change a fixture are
-in [policy/cases/golden/README.md](../../policy/cases/golden/README.md).
+What each golden file is, which test writes it, and the one command that regenerates them all
+are in [policy/cases/golden/README.md](../../policy/cases/golden/README.md#regenerate-everything).
 
 ### `trace-diff.ts`
 

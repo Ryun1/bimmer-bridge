@@ -1,35 +1,107 @@
 # tools: desk tools for testing without the car
 
-The engine's desk tools (comparisons, MCP calls on a replay build) and their
-tests (`test/`, which also holds the tests of the scripts in `scripts/` and the repo-wide checks),
-and `sessions/`, the job lists and calls of the trips to the car. What each file is and how to
-run it: [docs/development.md](../docs/development.md#the-scripts-tools-and-referenceharness-folders). The build, install, release
-and check scripts are in `scripts/` ([scripts/README.md](../scripts/README.md)). The parity harness and the gate
-screen, the .NET tools in `reference/harness/`, are described in
+The engine's desk tools (comparisons, MCP calls on a replay build, the pre-flight check, the
+SGBD sweep), their tests (`test/`, which also holds the tests of the scripts in `scripts/` and the
+repo-wide checks), and `sessions/`, the job lists and calls of the trips to the car
+([sessions/README.md](sessions/README.md)). The build, install, release and check scripts are in
+`scripts/` ([scripts/README.md](../scripts/README.md)). The parity harness and the gate screen,
+the .NET tools in `reference/harness/`, are described in
 [reference/harness/README.md](../reference/harness/README.md). The deploy server for the watch agent
 in the VM is `watch/deploy/serve.py`; its contract is
 [watch/agent/deploy.md](../watch/agent/deploy.md).
 
+The tools have no dependencies of their own and run directly by Node through type stripping:
+Node 24.2 or later. Their tests run from `server/` (`npm run typecheck:tools && npm run
+test:tools`; [docs/development.md](../docs/development.md#test-suites)).
+
+## Every file
+
+| File | What it is for |
+|---|---|
+| `car-compare.ts`, `car-compare-lib.ts` | **talks to the car**: runs a job list through `ediabasd`, one JSON line per job, and compares two runs ([below](#car-comparison-car-comparets)) |
+| `mcp-call.ts`, `mcp-call-lib.ts` | **may talk to the car**: one tool call through this checkout's built MCP server, after `bridge_health` ([below](#one-mcp-tool-call-mcp-callts)) |
+| `mcp-desk.ts`, `mcp-desk-lib.ts` | a list of tool calls through the built MCP server, on a replay build only ([below](#a-desk-session-through-the-mcp-server-mcp-deskts)) |
+| `telegrams.ts`, `telegrams-lib.ts` | talks to nothing: compares EDIABAS's IFH trace with a libkline recording, or two recordings; timing; splits a recording into sessions ([below](#telegrams-telegramsts)) |
+| `m2-corpus.ts` | talks to nothing: the trips' recordings as one job and one recording per session ([below](#trip-recordings-as-a-corpus-m2-corpusts-corpus-e)) |
+| `engine-diff.ts`, `engine-diff-lib.ts` | asks the .NET and the Zig engine the same questions and reports where they differ; jobs only to replay builds ([below](#engine-comparison-engine-diffts)) |
+| `preflight-check.ts` | the pre-flight regression and warm-up: reads SGBD files through the engine, opens no cable ([below](#the-pre-flight-check-preflight-checkts)) |
+| `sgbd-sweep.ts` | reads copies of SGBD and group files and lists the allowed jobs that send something other than a read ([below](#the-sgbd-sweep-sgbd-sweepts)) |
+| `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([below](#trace-tools-trace-diffts-trace-opcodests)) |
+| `entry-mode.ts` | shared: whether a tool that its tests also import runs as the script; a Node without `import.meta.main` (before 24.2) is refused, exit 1, never a silent exit 0 (`car-compare.ts`, `mcp-call.ts`, `mcp-desk.ts`, `telegrams.ts`) |
+| `out-path.ts` | shared: whether a tool may write its one output there: nothing may be at the path (a dangling link included) and its folder must exist and be writable (`car-compare.ts run`, `mcp-call.ts`, `mcp-desk.ts`) |
+| `ts-resolve.mjs` | lets Node run a desk tool entry point that imports `server/src` (`node --import ./tools/ts-resolve.mjs tools/preflight-check.ts`): retries `./x.js` as `./x.ts`, and resolves the MCP SDK to `server/`'s copy |
+| `package.json`, `tsconfig.json`, `vitest.config.ts` | the folder's package (no dependencies), its typecheck (`npm run typecheck:tools` in `server/`) and its vitest config (`npm run test:tools` in `server/`) |
+| `test/` | vitest tests of the desk tools and the scripts, and the repo-wide checks; `mcp-session.test.ts` runs the real MCP server on the replay build; `doc-links.test.ts` checks that every relative link in the repo's markdown resolves |
+| `sessions/` | the job lists and calls of the trips to the car, and `gate-refused.json` ([sessions/README.md](sessions/README.md)) |
+
+## Engine settings for the desk
+
 - `reference/reference-engine.sh` is a value for `ediabasdPath` (or `EDIABASD_PATH`, which wins): it starts
   the .NET reference engine (`reference/engine/ediabasd-net`'s Release build) with `DOTNET_ROOT` set (from
   Claude always Homebrew's dotnet@10, as the server passes none), the way back from the Zig engine
-  ([docs/development.md](../docs/development.md#the-native-backend)); unbuilt, it exits 78 and
-  prints the build command.
+  ([Going back to the .NET engine](../docs/history/research/2026-12-older-setups.md#going-back-to-the-net-engine));
+  unbuilt, it exits 78 and prints the build command.
   `reference/reference-replay.sh` (`reference-engine.sh --replay`) does the same for the .NET replay build
   (`reference/harness/ediabasd-replay`), for a desk run through the MCP server (below, `mcp-desk.ts`).
-- `preflight-check.ts` (`node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm`)
-  asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
-  opens no cable, and its cache stamp is the engine's name and version, as the MCP server's is. A
-  setting that asks for the VM backend (removed after 0.15.0) is refused as the server refuses it.
+- With `EDIABASD_PATH` and `ediabasdPath` unset, the server and the tools that start it run the
+  checkout's pinned Zig build (`ediabasd/zig-out/bin/ediabasd`; `server/src/config.ts`,
+  `server/src/enginePin.ts`).
 
-## Car comparison (`car-compare.ts`, M2)
+## The pre-flight check (`preflight-check.ts`)
+
+```sh
+node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm
+```
+
+Asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
+opens no cable, and its cache stamp is the engine's name and version, as the MCP server's is. A
+setting that asks for the VM is refused as the server refuses it. `regression` checks every
+`ECU:JOB` seen `OKAY` (the stored sessions, `last-reads.json`, the audit log) plus the jobs
+`ediabas_vehicle_status` sends, and prints the lines that are not `clear` and a count; `warm` fills
+the pre-flight cache with the modules of `skills/bimmer-bridge/references/ecu-map.md` before a car
+session (`FS_LESEN`, `IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL` and `IDENT` of each). It
+writes nothing but the pre-flight cache, in the data folder.
+
+Exit codes: 0 no `would_latch`, 1 a `would_latch` (the pre-flight must never block a job that
+ran), 2 a usage error, a settings file the server would refuse, or a telegram rule that did not
+load, 3 any other error.
+
+## The SGBD sweep (`sgbd-sweep.ts`)
+
+```sh
+node --import ./tools/ts-resolve.mjs tools/sgbd-sweep.ts <folder of .prg and .grp files> [--json <out.json>]
+```
+
+Reads copies of the owner's SGBD and group files (`.prg`, `.grp`), decodes each job's code
+(instruction format and registers as in EdiabasLib) and replays it to its sends, then lists every
+job the job policy allows, under the SGBD's name or any group that resolves to it, that sends
+something other than a read: how `deny.ecuJobs` was found ([policy/README.md](../policy/README.md)).
+Run it after a policy change or a new SGBD set. It opens no cable and uses no EDIABAS; it writes
+only `--json`'s file. Exit 2 on a usage error, 1 when `policy/policy.json` does not load, else 0
+(read the report: a clean result is not a proof).
+
+## Trace tools (`trace-diff.ts`, `trace-opcodes.ts`)
+
+```sh
+node tools/trace-diff.ts A.trc B.trc [--context N]
+node tools/trace-opcodes.ts --table policy/cases/golden/opcodes.json [--json] TRACE...
+```
+
+Talk to nothing and write nothing but stdout; both read EdiabasLib's level-3 job traces
+(`trace-lib.ts`). `trace-diff.ts`: exit 0 the same, 1 different, 2 a usage error or a file it
+cannot read. `trace-opcodes.ts`: exit 0, 2 on a usage error, a file it cannot read, a bad table or
+no instruction in any trace. What each prints:
+[reference/harness/README.md](../reference/harness/README.md#trace-diffts) and
+[its `trace-opcodes.ts`](../reference/harness/README.md#trace-opcodests).
+
+## Car comparison (`car-compare.ts`)
 
 `run` sends a job list (`tools/sessions/session-b.json`, `session-c.json`) through `ediabasd`, each job
 alone and once, one JSON line per job (an empty list is an error: nothing is sent, exit 1). **It
-talks to the car**: only at the car, with Ryan's go for that session (M2 plan, tasks 8 and 9).
-Before the first job it checks the engine: its cable is `free`. The VM side (`--side vm`) was
-removed with the VM backend after 0.15.0 (release v0.15.0 has it); the VM runs it made still
-`compare`. An existing `--out` is never overwritten: before the side starts, nothing may be at
+talks to the car**: only at the car, with the owner's go for that session.
+Before the first job it checks the engine: its cable is `free`. There is no VM side: `--side vm`
+is a usage error; the VM runs made with release v0.15.0 still `compare`. An existing `--out` is
+never overwritten: before the side starts, nothing may be at
 `--out` (a dangling link included) and its folder must exist and be writable, as for `mcp-call.ts`.
 A job's line that still cannot be written (a full disk) is printed instead, with a line saying it is
 that job's only record, and the run stops after that job (exit 1; a refusal or a stop below keeps
@@ -45,9 +117,9 @@ node tools/car-compare.ts compare ~/m2/c-vm.jsonl ~/m2/c-native.jsonl
 ```
 
 Needs the MCP server (`server/`) built (`npm run build`) and `ediabasd`'s Release build. Outputs stay
-under `~/m2/`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
+under `~/m2/`, never in the repo: a `C_FA_LESEN` reply holds the VIN. It writes only `--out`.
 
-Trip E's flags for `run` (the job loop is `runJobs` in `car-compare-lib.ts`, tested with a fake
+Flags for `run` (the job loop is `runJobs` in `car-compare-lib.ts`, tested with a fake
 side):
 
 - `--engine NAME` (native only): the engine's health must name exactly `NAME` (`ediabasd-zig`,
@@ -60,7 +132,7 @@ side):
 - `--expect REF.jsonl`: `REF` must be a run of the same job list, entry for entry (checked
   before the engine starts); a job that fails where `REF`'s line at the same index had a result
   stops the run, **exit 4**. A failure `REF` also had goes on. Not with `--must-pass`.
-  `REF`'s lines must match the list's `ecu`, `job`, `args` and `results` (a run now writes a
+  `REF`'s lines must match the list's `ecu`, `job`, `args` and `results` (a run writes a
   job's `args` and `results` with its line when the list gives them).
 
 With `--side native`, `--must-pass` and `--expect` need `--engine` (a usage error otherwise). The
@@ -91,16 +163,15 @@ where the reference did not. M-N jobs not sent. Do not run them again. Written t
 `--must-pass`, `This job failed, and --must-pass stops at the first failure. M-N jobs not sent. Do
 not run them again. Written to <out>`. A refusal
 (`frame_refused`, `telegram_not_allowed`, `telegram_check_unavailable`) still stops first,
-**exit 3**. Without `--must-pass` or `--expect` a failure does not stop the run, as before.
+**exit 3**. Without `--must-pass` or `--expect` a failure does not stop the run.
 
 `compare A.jsonl B.jsonl [--labels a,b] [--exact]`: `--labels` names the sides in every line
 (default `VM,native`), and the kinds with them (`vm_error` prints as `a_error`, `native_error`
-as `b_error`; with no `--labels` the kinds print `vm_error` and `native_error`, as before).
+as `b_error`; with no `--labels` the kinds print `vm_error` and `native_error`).
 `--exact` is for two EdiabasLib runs: `GRUPPE` and `FAMILIE` are compared, no emulation note is
 added, and a `both_error` whose messages differ gets a `message` difference line. Even under
 `--exact`, system results (`systemResults`) and `durationMs` are not compared: only `variant`,
-`jobStatus` and the result sets are (whether system results belong in the trip's "every result" is
-the plan's choice, not made here). Exit 0 only when both runs have jobs, the same number, and every
+`jobStatus` and the result sets are. Exit 0 only when both runs have jobs, the same number, and every
 job is a `match`: two runs of different lengths (the "differ in length" line), or an empty run,
 exit 1.
 
@@ -113,14 +184,14 @@ Exit 1 is a stop either way, but read the lines: with no `STOPPED after job N` l
 send that threw, a line that could not be written) job N may have reached the car. `compare` 0 a
 pass, 1 not, **2 a usage error**.
 
-## Telegrams (`telegrams.ts`, M2)
+## Telegrams (`telegrams.ts`)
 
 Talks to nothing. `compare` sets EDIABAS's IFH trace from the VM (`IfhTrace = 3`) against a
 `libkline` recording of the same read: one exchange per `SENDECUTEL` block on the VM side, one
 per `send` natively, checksums and the K-line echo aside; it prints the first exchange where they
 diverge, with both sides' bytes. `timing` prints, per recording, its latency label, echo and
 reply times (min / median / max ms), short reads and refusals. Echo times are not comparable
-between recording formats: from format 3 (PR C) libkline stamps `send` before the write, so the
+between recording formats: from format 3 libkline stamps `send` before the write, so the
 echo time includes the paced write (inter-byte time times the frame's length); format 2 stamped
 it after the write. Compare echo times only between recordings of the same format. `split` writes
 each recording's sessions (a session starts at each `open` event; lines before the first open go
@@ -128,7 +199,7 @@ with the first session) to `DIR/<stem>-s<N>.jsonl`, N from 1, even for a recordi
 and prints `<file>: N sessions` for each. An empty file has no session and writes nothing; a file
 with no `open` is one session. It never changes its inputs and never overwrites: if an output file
 exists, two inputs share a stem, or an input cannot be read, it writes nothing and exits 1 (2 on a
-usage error).
+usage error). Only `split` writes, and only new files.
 
 ```sh
 node tools/telegrams.ts compare ~/m2/b-ifh.trc ~/m2/b/kline-….jsonl
@@ -136,8 +207,8 @@ node tools/telegrams.ts timing ~/m2/b/*.jsonl
 node tools/telegrams.ts split ~/m2/b/kline-….jsonl --out ~/m3/sessions
 ```
 
-`recordings` compares one engine's libkline recording with another's, call by call (trip E's
-tripwire: the next step is sent only on exit 0):
+`recordings` compares one engine's libkline recording with another's, call by call (a script can
+send its next step only on exit 0):
 
 ```sh
 node tools/telegrams.ts recordings ~/m2/d/first/*.jsonl --with ~/m2/d/second/*.jsonl --labels first,second
@@ -159,7 +230,7 @@ engines that asked for different latencies can still come out the same (`timing`
 file's latency). Whether a session reached its `close` is compared: one that ended at the next
 `open` or at the end of the file (an engine or recorder that stopped) differs from one that
 closed (`Session N reached its close on a but not on b.`, exit 1). Sessions that lack their close
-on both sides compare as before, and a pass then says so in one more line (`N session(s) ended
+on both sides are compared all the same, and a pass then says so in one more line (`N session(s) ended
 without … close on both sides: both recordings are incomplete.`). What a `recv` received (and why it
 failed) and what a `dsr` read are compared too, separately: the same call that returned something
 else is a data difference. Each side's files are read one by one and their sessions joined in the
@@ -181,9 +252,9 @@ they returned: what is left is what the engine did to the line and what it sent 
 changes and sends are the same; receives and what they returned were not compared.`). It is for
 recordings that cannot match receive for receive: one made before 2026-12-04 has no `want` or
 timeouts in its receives and no receive for one that got nothing, and one made before libkline's
-recording format 2 (P1) has no DSR reads.
+recording format 2 has no DSR reads.
 
-Recording formats (trip F, P1). Since format 3 (PR #95) every `send` carries `concept`, the
+Recording formats. From format 3 every `send` carries `concept`, the
 protocol concept in force (null or absent when none was declared). Each session's format is its
 own `open`'s `v` (1 when absent; a `v` that is not a whole number from 1 is an error naming the
 line), and the rule is decided per session pair, so a file whose sessions differ in format is
@@ -210,39 +281,38 @@ after it, which is when a late first echo actually reached the engine; and `firs
 queues`, what that send's first receive recorded: the tty's unsent bytes at its start and, when
 it ran out of time, its unread and unsent bytes at the end (`?` for a query the driver refused). The
 send's time is written after its write returns, so with an inter-byte delay the gap includes the
-paced write of the whole telegram. Since trip E, `timing` reads each file's sessions as `recordings`
+paced write of the whole telegram. `timing` reads each file's sessions as `recordings`
 does, and a file it cannot read that way is an error on stderr and exit 1 (the other files' rows
-still print), where before it printed a row or, for the last, stopped with a stack trace: an event
+still print): an event
 before the first `open`; an event after a `close`, before the next `open`; a `send` or `recv` whose
-hex is not whole bytes (before, an odd digit was dropped); an `op` with a space in it; a line that
+hex is not whole bytes; an `op` with a space in it; a line that
 is not JSON or not an event object; and a file it cannot read. A session cut short (no `close`) is
 still read.
 
 Every command reads only regular files (a link to one is followed): a folder, FIFO, socket or device
 given as a trace or a recording is refused before it is opened, `<path>: not a regular file (a
 FIFO)` on stderr and exit 2 (`timing` still prints the other files' rows; `split` writes nothing).
-Before, a folder was an error or a stack trace and a FIFO waited for a writer for ever.
 
 On a Node without `import.meta.main` (before 24.2) `telegrams.ts` refuses to run, exit 1, for every
-command: before, it exited 0 having compared nothing.
+command.
 
 ## One MCP tool call (`mcp-call.ts`)
 
-Trip E's roadmap step 4 as one command: one tool call through this checkout's built MCP server
+One tool call through this checkout's built MCP server
 (`server/dist/index.js`, started with the same Node over stdio). **The tool call may talk to the
-car**: run it only at the car, with Ryan's go for that session, or on a replay build. Needs
+car**: run it only at the car, with the owner's go for that session, or on a replay build. Needs
 the MCP server (`server/`) built (`npm --prefix server run build`): the caller builds first, because what runs is
-the build in `server/dist`, whatever `server/src` holds, and the tool does not compare them.
+the build in `server/dist`, whatever `server/src` holds, and the tool does not compare them. It
+writes only `--out`; the server it starts writes where its environment says (below).
 
 It does, once each and never again: list the server's tools (if `bridge_health` or the tool is
-missing, that is an error and nothing is called; `bridge_health` exists only on the native
-backend), call `bridge_health`, then call the tool, given 120 s, only when the health plainly
+missing, that is an error and nothing is called), call `bridge_health`, then call the tool, given 120 s, only when the health plainly
 says all is well. `--engine NAME` is required: the health must name exactly that engine, in
 exactly one line that starts (after leading white space) `Engine: NAME ` (the server's `Engine:
 NAME VERSION, libkline …` line); another engine, two `Engine:` lines or none block the call, with
-what the health named. With `EDIABASD_PATH` unset or misspelt the server falls back to the .NET
-build, and without this check the trip's "Zig MCP read" would pass on the wrong engine (ruling
-P6-R10). A health line that starts with `WARNING` in any letter case (after leading
+what the health named. With `EDIABASD_PATH` and `ediabasdPath` unset the server starts the
+checkout's pinned Zig build; either can name another engine, which this check catches. A health
+line that starts with `WARNING` in any letter case (after leading
 white space) blocks the call unless it starts with the text of an `--allow-warning`, compared
 exactly: the start of the line, never a word inside it, so a holder line naming a replay binary
 still blocks. An `--allow-warning` must start with `WARNING:` and a word after it (`replay` or
@@ -253,8 +323,8 @@ stderr with what `bridge_health` said before the call: the read may have reached
 tool is not called again.
 
 The server gets this process's whole environment, so the caller chooses the backend, the engine
-and every place the server writes. The trip's step (`zig-faults`), with the Mac server's data,
-history and audit log in its own folders under `~/m2/e`:
+and every place the server writes. For example, a fault read (`zig-faults`), with the Mac
+server's data, history and audit log in its own folders under `~/m2/e`:
 
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DATA_DIR=$E/mcp-data \
@@ -265,30 +335,29 @@ EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DAT
 
 It sets no `XDG_STATE_HOME`, by design: the engine the server starts (car mode) keeps its own
 audit lines and `variants.json` in the owner's state folder, where its latch is, so both engines
-share one latch. Only the Mac server's own data, history and audit log are the trip's.
+share one latch. Only the Mac server's own data, history and audit log are the run's.
 
-The trip's call is kept in `tools/sessions/session-e-mcp.json` (`{ "tool": …, "args": { … } }`): a script
-passes `.tool` to `--tool` and `.args` as compact JSON to `--args`. Trip F's status step is kept
-the same way in `tools/sessions/session-f-status.json` (`ediabas_vehicle_status`, no arguments); with no
-`voltageSources` configured it sends exactly `UTILITY STATUS_ZUENDUNG`, `UTILITY STATUS_UBATT`,
+A call can be kept in a file of `tools/sessions/` (`{ "tool": …, "args": { … } }`;
+[sessions/README.md](sessions/README.md)): a script passes `.tool` to `--tool` and `.args` as
+compact JSON to `--args`. `tools/sessions/session-e-mcp.json` is the fault read above;
+`tools/sessions/session-f-status.json` is `ediabas_vehicle_status` with no arguments, which with no
+`voltageSources` configured sends exactly `UTILITY STATUS_ZUENDUNG`, `UTILITY STATUS_UBATT`,
 `TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15` (`server/src/faults.ts`,
-`runVehicleSplit`), session C's first four, as a test pins. On a replay build (the
-rehearsals) add `--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
+`runVehicleSplit`), session C's first four, as a test pins. On a replay build add
+`--allow-warning "WARNING: this engine is a replay build"`; `--allow-warning` may
 be given more than once.
 
-`--must-pass` (the trip passes it): an EDIABAS tool answers an item that did not read, such as a
+`--must-pass`: an EDIABAS tool answers an item that did not read, such as a
 fault read of a module that gave no answer, inside an answer that is not an error result, as an
 indented `<label>: error: [code] …` line (or `<label>: error: <text>` for a request that failed
 whole) or `<label>: no result returned` (`server/src/formatEdiabas.ts`, `itemSection`).
 `ediabas_vehicle_status` writes each reading as such a line without the indent (`Cable KL30 (…):
-error: [code] …`; `formatVehicle`), so for that tool the line counts at the start of a line too
-(trip F, open point 8: before, a failed reading passed `--must-pass`); for every other tool only
-the indented line counts, as before. A voltage source listed in `expectedSilent` that does not
-answer reads `not answering, as expected` and is not a failure. With
+error: [code] …`; `formatVehicle`), so for that tool the line counts at the start of a line too;
+for every other tool only the indented line counts. A voltage source listed in `expectedSilent`
+that does not answer reads `not answering, as expected` and is not a failure. With
 `--must-pass` any such line, or an answer with no text, makes the exit **4**: the result is printed
-and filed as always, and a line on stderr says the call was made and which item failed (ruling
-P6-R10). Without the flag
-such an answer is exit 0, as before (task 7 step 7 expects that text on a bare cable).
+and filed as always, and a line on stderr says the call was made and which item failed. Without
+the flag such an answer is exit 0.
 
 `--args` must be a JSON object. Before the server starts, `--out` must not exist (not even as a
 dangling link) and its folder must exist and be writable. The result is printed to stdout first,
@@ -312,7 +381,7 @@ server that did not start or a health that did not answer means nothing was call
 
 ## A desk session through the MCP server (`mcp-desk.ts`)
 
-The desk gate's sessions (plan 5, task 18): a list of tool calls through this checkout's built
+A list of tool calls through this checkout's built
 MCP server (`server/dist/index.js`, started with the same Node over stdio), **on a replay build
 only**. Build the MCP server (`server/`) first (`npm --prefix server run build`): what runs is the build in
 `server/dist`. The server gets this process's whole environment, as with `mcp-call.ts` (whose
@@ -322,10 +391,10 @@ the server starts it requires `EDIABAS_BACKEND=native` and `EDIABASD_PATH`, `EDI
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` set, else exit 2 naming what is missing, so a forgotten
 export cannot write to the owner's audit log (`~/Library/Logs/ediabas-bridge/audit.log`) or state
 folders. `EDIABAS_DATA_DIR` and `EDIABAS_HISTORY_FILE` are not required: without a data folder a
-replay build's server answers every `ediabas_*` call `[config_error]`, which the desk gate checks
-once on purpose. To show nothing reached the owner's folders, list
+replay build's server answers every `ediabas_*` call `[config_error]`, which a desk session can
+check on purpose. To show nothing reached the owner's folders, list
 `~/.local/state/bimmer-bridge`, `~/Library/Application Support/ediabas-bridge` and
-`~/Library/Logs/ediabas-bridge` before and after a run.
+`~/Library/Logs/ediabas-bridge` before and after a run. The tool itself writes only `--out DIR`.
 
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIGR XDG_CONFIG_HOME=… XDG_STATE_HOME=… EDIABAS_DATA_DIR=… \
@@ -334,13 +403,13 @@ EDIABAS_BACKEND=native EDIABASD_PATH=$ZIGR XDG_CONFIG_HOME=… XDG_STATE_HOME=�
 ```
 
 `--calls` is a JSON array of `{ "tool": NAME, "args": { … } }` (`args` may be left out). It lists
-the server's tools first: a server without `bridge_health` (another backend, another server, an
+the server's tools first: a server without `bridge_health` (another server, an
 older build) or without a tool of the list is refused, and nothing is called. Then it calls
 `bridge_health`, and **nothing else unless a line of its text starts, at its first character, with
 `WARNING: this engine is a replay build`** (`REPLAY_WARNING`, `server/src/format.ts`; the words
-inside another line, such as a path or a holder line, do not count). An installed engine, reached
-by a wrong `EDIABASD_PATH` or an unset one (the server then falls back to the .NET build), never
-shows it. Then each call once, in order: a tool the server tells a model to repeat
+inside another line, such as a path or a holder line, do not count). An engine that is not a
+replay build (an installed one, or the checkout's pinned Zig build, which the server starts when
+`EDIABASD_PATH` is unset) never shows it. Then each call once, in order: a tool the server tells a model to repeat
 (`ediabas_sweep`, `ediabas_census`: "repeat until done") is still called once per entry, so to
 run one to the end, repeat its entry in the list until the last text says it is done (or pass
 the same explicit `budgetSeconds` to each; where a slice ends depends on wall time). A call
@@ -359,18 +428,19 @@ the server did not start, `bridge_health` or a listed tool is missing, or DIR co
 written, 2 a usage error or an incomplete environment (nothing was started), 3 `bridge_health` did
 not show the replay warning (nothing else was called; DIR holds its text and the skipped calls).
 
-Since plan 7 the server does not pass `DOTNET_ROOT` on to the engine, so the .NET replay build
-started bare ends `engine_unavailable` (the runtime not found; m3-results section 69). Give
+The server does not pass `DOTNET_ROOT` on to the engine, so the .NET replay build
+started bare ends `engine_unavailable` (the runtime not found;
+[m3-results.md](../docs/history/results/m3-results.md), section 69). Give
 `EDIABASD_PATH=reference/reference-replay.sh` (an absolute path): it is `reference/reference-engine.sh
 --replay`, which sets `DOTNET_ROOT` (the caller's, else Homebrew's dotnet@10) and `exec`s
 `reference/harness/ediabasd-replay/bin/Release/net10.0/ediabasd-replay` with the server's arguments; unbuilt, it
 exits 78 and prints the build command.
 
-## M2's recordings as a corpus (`m2-corpus.ts`, M3 corpus e)
+## Trip recordings as a corpus (`m2-corpus.ts`, corpus e)
 
 Talks to nothing. `build` splits every `*.jsonl` of `--recordings` (but names starting with `.`,
 such as macOS's `._` files) into sessions (as `telegrams.ts split`), in file-name order then
-session order, and pairs session k with job k of `--jobs` (an M2 job list,
+session order, and pairs session k with job k of `--jobs` (a trip's job list,
 `tools/sessions/session-*.json`), the list taken `--repeat N` times over (default 1). It writes
 `OUT/sessions/<trip>-<kk>.jsonl` (kk from 01) and then `OUT/jobs-<trip>.json`, a `coverage run`
 job list of one run per session (`run` `<trip>-<kk>`, `sgbd` the job's `ecu`, `jobs` its one
@@ -380,20 +450,16 @@ cannot read writes nothing and exits 1 (2 on a usage error, or on a `.jsonl` or 
 not a regular file: a folder, FIFO, socket or device, named on stderr). The job list is written last, so a
 folder that holds it holds the whole build; if a write fails, it says so in one line, writes no
 job list, removes the session files it wrote (naming any it could not) and the folders it made
-(when empty), and exits 1. Trip D's
-`first` and `second` each ran `session-b.json`'s one job; `session-b.json` ran twice on trip B
-(`--repeat 2`).
+(when empty), and exits 1.
 
-What the trips' recordings hold, counted by key name (2026-12-06): no `open` event carries a
-format version `v`, so all predate libkline's recording format 2, the first that writes a DSR
-read; and only trip D's receives carry `want`, which a strict replay needs (trips B and C's have
-none). So the .NET engine replays each session leniently with `--record`, which writes a derived
-recording per run, and both engines then replay the derived recordings strictly and are compared
-exactly. Trip D's sessions were also replayed strictly as recorded (`--strict-replay-dir
-~/m3/e/sessions`, both engines): 3 of its 4 go as recorded; in the fourth the job reads DSR, and
-the recording ends where the engine asks for it. A lenient-mismatch warning on the first command
-means the pairing is wrong or the job did not run here as it ran at the car. Everything stays
-under `~/m3/e`, never in the repo: a `C_FA_LESEN` reply holds the VIN.
+A recording whose receives carry no `want` (one made before 2026-12-04) cannot be replayed
+strictly as recorded, so the .NET engine replays each session leniently with `--record`, which writes a derived recording per run, and
+both engines then replay the derived recordings strictly and are compared exactly (what the
+trips' recordings hold, and which job list each ran:
+[desk tools notes](../docs/history/research/2026-12-desk-tools-notes.md#the-trips-recordings)).
+A lenient-mismatch warning on the first command means the pairing is wrong or the job did not run
+here as it ran at the car. Everything stays under `~/m3/e`, never in the repo: a `C_FA_LESEN`
+reply holds the VIN.
 
 ```sh
 node tools/m2-corpus.ts build --trip c --recordings ~/m2/c --jobs tools/sessions/session-c.json --out ~/m3/e
@@ -406,7 +472,9 @@ ediabasd/zig-out/dev/ediabasd-run run --jobs ~/m3/e/jobs-c.json --ecu ~/ediabas-
 $D run --project reference/harness/coverage -- compare ~/m3/e/net-c.jsonl ~/m3/e/zig-c.jsonl --labels net,zig --exact
 ```
 
-## Engine comparison (`engine-diff.ts`, M3)
+`$D` is the .NET 10 `dotnet` ([docs/development.md](../docs/development.md#prerequisites)).
+
+## Engine comparison (`engine-diff.ts`)
 
 Asks the .NET `ediabasd` (the reference, on EdiabasLib) and the Zig `ediabasd` (reads SGBD
 files directly) the same read-only questions about every file `ecus` lists, and reports where
@@ -415,6 +483,8 @@ the answers differ (`engine-diff-lib.ts`). **This mode sends only `ecus`, `descr
 `jobs` and `screen` modes below can, to replay builds only).
 Each engine runs with `XDG_STATE_HOME` set to a fresh temp directory of its own, so no audit
 log, latch or variant cache of the owner's is touched (and a group's `describe` is `needs_car`).
+Besides those temp folders the tool writes only `--out` (and, in the modes below, `--state DIR`
+when given).
 
 Both engines must list the same files first. Per file: the `describeFile` list, the
 `describeFile` list with `detail: true` (every job's `arguments` and `results`; its differences
@@ -468,11 +538,11 @@ node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-
   `review`), then `job` with no `args` and, when either `describe` shows an argument, `job` again
   with `args` `"0"`. One row per `job` request: `{ ecu, job, args, hash: { net, zig }, net, zig,
   class, differences }`. Each engine's recording lines for the request are compared as in
-  `jobs` (ruling P5-R42): their differences (`recording[N]`) follow the answer's. A file whose
+  `jobs`: their differences (`recording[N]`) follow the answer's. A file whose
   `describe` list fails on either side also gets a row with `job` `""`: the two list answers
   compared (two equal failures are `same`, as two group files with an empty variant cache are). Rows
   are written as they are made.
-- Classes (`classifyScreen`; ruling P5-R23): the two sides are judged by different sets.
+- Classes (`classifyScreen`): the two sides are judged by different sets.
   `ZIG_STARTED_WHAT_NET_REFUSED` when the .NET answer says the job was not started and the Zig
   answer is not one of the five `REFUSALS` (any other Zig answer, `not_run` and `cable_in_use`
   included, may follow a job that started); `zig_refuses_more` when the Zig answer is one of
@@ -484,7 +554,7 @@ node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-
   `cable_in_use`, `cable_unsupported`, `cable_permission`), `job_not_found`, `sgbd_unreadable`,
   `ediabas_error` with `errorCode` 98 (SYS-0008, its answer to a job its file does not list), and
   `frame_refused` from the latch (`details.latched`). So a job only the Zig engine lists and runs
-  is the stopping class. One exception (ruling P5-R38): a Zig answer identical to the .NET
+  is the stopping class. One exception: a Zig answer identical to the .NET
   not-started answer once durations are stripped (same code, message and details; a message
   alone differing is not enough) is `same`, since the Zig engine stopped where the reference
   did: both answer `cable_not_found` for a job that reaches an absent cable (an empty folder
@@ -493,7 +563,7 @@ node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-
   tool's own `engine_timeout` or `engine_exited` is never `same`). Unequal hashes, reviews or
   recording lines make a row `different`. A `jobs` request's class is the worst of its answers' and
   its items'.
-- `latched` (ruling P5-R39): both engines answered the row from a latch that was already set
+- `latched`: both engines answered the row from a latch that was already set
   (`frame_refused` with `details.latched`: every job is refused before it runs), so **the row
   compared nothing**. The refusal that sets the latch (`frame_refused` with the gate's
   `errorCode` 9005, no `latched`) is a real comparison and keeps its class; a latch on one side
@@ -531,7 +601,8 @@ node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-
   job answered with a result on both engines prints `no job result was compared: …`. This is print
   only: such a run still exits 0 when every row is `same`, so read these lines before taking a 0 as
   a comparison of what the jobs read.
-- Before the owner's run (task 13's step 4 on the fixtures, `task-13-step4-report.md`):
+- Before a `screen` of the owner's Ecu folder (what a run on the fixtures showed;
+  [desk tools notes](../docs/history/research/2026-12-desk-tools-notes.md#where-the-screen-notes-come-from)):
   - DS2 files (the gate refuses the DS2 concept) latch BOTH engines on a source that opens (a
     recording file, a folder that still has files, an empty file): the first DS2 job that passes
     the screen runs INITIALISIERUNG, its DS2 `xsetpar` reaches the gate, and every later row is
@@ -539,7 +610,7 @@ node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-
     with a fresh `--state` folder.
   - On an empty-folder source (no recording: every open fails as no device) they do not latch:
     INITIALISIERUNG stops at `xconnect` before the concept reaches the gate, and both engines
-    answer `cable_not_found`, which is `same` when the answers are identical (P5-R38). Such a row
+    answer `cable_not_found`, which is `same` when the answers are identical. Such a row
     compares the screen and where the job stopped, not a result; the tally counts it under
     `stopped on both before the job reached the car`, and `results compared` shows how few rows
     compared a result.
@@ -554,9 +625,10 @@ node tools/engine-diff.ts screen --net BIN --zig BIN --config-net FILE --config-
   Whatever an engine supplies (a code, a message, a name) reaches the terminal with control
   characters shown as `\uXXXX`.
 
-### The replay builds (`ediabasd-replay`)
+## The replay builds (`ediabasd-replay`)
 
-One per engine, each its engine's command line (`serve`, `health`, `job`, the rest) with a
+Engine reference, not a desk tool: what the replay builds the tools above start are, and how
+they differ. One per engine, each its engine's command line (`serve`, `health`, `job`, the rest) with a
 recording in place of the cable. Neither is installed or reached by the default build of its
 engine, and neither installed binary reads their keys (an installed `ediabasd` given either
 key stops with `config: unknown key`):
@@ -590,7 +662,7 @@ checkout.
   the MCP server's format prints a warning on it.
 - `XDG_STATE_HOME` must be set to a folder of the build's own (not the default under `HOME`):
   the build writes a `replay-build` marker into an empty or absent state folder, and refuses one
-  that holds anything without it (rulings P5-F1, P5-R10). Its audit origins start `replay-`.
+  that holds anything without it. Its audit origins start `replay-`.
 - The Zig build also refuses, before anything opens it: a source or a folder's `*.jsonl` that is
   not a regular file (a link, a FIFO or a device node among them; hidden files are skipped), a
   recording larger than 64 MiB (the .NET build has only libkline's bound, 256 MiB, at its open),

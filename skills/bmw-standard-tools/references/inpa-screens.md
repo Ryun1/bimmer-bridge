@@ -40,4 +40,5 @@ labels from a fresh screenshot.
 - **For the E61:** `F4` (5/6 Series, which lists E61). What the next screen shows has not been
   recorded.
 - **Seen:** 2026-11-21, at the desk, window 1016 x 833 captured with `printwindow`; fixture
-  `dev/fixtures/inpa-open/` in the repo (eval 07 uses it).
+  `inpa-open` (removed from the repo in 0.16.0; in git history at
+  `87f25a3c^:dev/fixtures/inpa-open`). Eval 07 now uses the live screen, not this recording.

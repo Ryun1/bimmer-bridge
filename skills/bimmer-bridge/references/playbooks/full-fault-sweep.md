@@ -12,9 +12,9 @@ both (`ecu_restricted`): EDIABAS follows their request with an empty telegram, w
 refuses as malformed and latches on (at the car, 2026-11-29; the bridge then stays latched until
 the owner clears it, `../errors.md`). Read each module instead.
 
-**Every expected module: use `ediabas_sweep`** (0.13.0), not the steps below. It reads each module
+**Every expected module: use `ediabas_sweep`**, not the steps below. It reads each module
 in the owner's `expectedModules` list one at a time, with its own stops (time budget, 10 minutes,
-low battery, final stops); see "Sweeping the whole car" in `../../SKILL.md`. The steps below are
+low battery, final stops); see `../car-tools.md`. The steps below are
 for a narrower read: the modules behind one symptom, with `ediabas_read_faults`.
 
 ## Before the ignition goes on

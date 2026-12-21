@@ -250,7 +250,8 @@ suite tools "npm --prefix server run test:tools"
 run scripts/check-no-bmw-files.sh
 run scripts/check-public-tree.sh
 # The golden rewrite check (scripts/check-golden-rewrite.sh) needs the five golden writers run in write
-# mode (BIMMER_WRITE_FIXTURES=1), which this script does not do: CI's "Parity harness" job runs both.
+# mode (BIMMER_WRITE_FIXTURES=1), which this script does not do: CI's "Reference and parity harness"
+# job runs both.
 
 # ------------------------------------------------------------------------------ build
 NOT_RELEASE=""

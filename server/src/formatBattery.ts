@@ -5,7 +5,7 @@ import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type
 
 /**
  * The battery view for the N62 DME's power-management jobs (docs/tools.md "Output"). The result
- * names come from the SGBD file (docs/sgbd/N62_TUE.md); no car result has been seen yet, so
+ * names come from the SGBD file (docs/history/research/2026-11-29-n62-tue-sgbd.md); no car result has been seen yet, so
  * every field not placed in a section goes on an `other:` line and nothing is dropped.
  */
 
