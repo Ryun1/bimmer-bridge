@@ -24,7 +24,7 @@ import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
 import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
-import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
+import { comparedBlock3, diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot, type SnapshotRead } from "./snapshotStore.js";
@@ -34,6 +34,7 @@ import { sessionsDir as obdSessionsDir } from "./obd/protocol.js";
 import { listSessions as listObdSessions } from "./obd/summary.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_NO_ANSWER, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
 import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus, NO_ANSWER as CENSUS_NO_ANSWER } from "./census.js";
+import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP2_ECU, DRAIN_STEP3_ECU, drainExtras, drainReadsMissing, drainStepRan, drainStepText, drainStepsLeft, mayStart, type DrainStep } from "./drainRead.js";
 import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
 import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
@@ -239,6 +240,7 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_changes: "It compares every module read in both sessions; use ediabas_read_faults for one module in full.",
   ediabas_sweep: "Call again to continue; full tables are in ediabas_session_report.",
   ediabas_census: "The whole census is in the stored file named on the Stored line.",
+  ediabas_drain_read: "The comparison is in full in ediabas_changes; the full views are in ediabas_session_report.",
   ediabas_fault_history: "Ask for one code, or one ECU.",
   ediabas_module_check: "Use session for one session.",
   ediabas_trend: "Use a smaller last.",
@@ -247,7 +249,7 @@ const NARROW_HINT: Record<string, string> = {
 const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
-const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep", "ediabas_census"]);
+const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep", "ediabas_census", "ediabas_drain_read"]);
 
 /**
  * The car tools that run one call at a time each: a second call of the same tool while one runs
@@ -255,7 +257,7 @@ const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults",
  * included, is sent. The sweep and the census have their own guard (oneRun), shared between them,
  * with the same refusal.
  */
-const ONE_CALL_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch"]);
+const ONE_CALL_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_drain_read"]);
 
 /** The refusal of a second call of a car tool while one runs (ONE_CALL_TOOLS). */
 function toolBusy(tool: string): BridgeError {
@@ -984,6 +986,22 @@ export function buildServer(parts: ServerParts): McpServer {
       { ecu: a.ecus.join(","), job: "(find jobs)" }),
   );
 
+  /**
+   * ediabas_changes' text for the session starting at `chosen` (default the newest): its read
+   * compared with the previous one, with the car log and the older reads; or why there is nothing
+   * to compare. ediabas_drain_read prints the same text when its read is complete.
+   */
+  const changesText = (chosen: string | undefined): string => {
+    const store = parts.snapshots;
+    const sessions = store.sessions();
+    const pair = pickPair(sessions, chosen);
+    if ("error" in pair) return pair.error;
+    const cur = loadRead(store, pair.curRead);
+    const prev = loadRead(store, pair.prevRead);
+    if (!cur || !prev) return `The session file of ${!cur ? pair.cur : pair.prev} could not be read or holds no reads; nothing to compare.`;
+    return diffSessions(cur, prev, odometerOffsets, { carLog: logEvents(), earlier: earlierReads(store, sessions, pair.prevRead) });
+  };
+
   server.registerTool(
     "ediabas_changes",
     {
@@ -1003,14 +1021,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_changes",
         async () => {
           policy.require();
-          const store = parts.snapshots;
-          const sessions = store.sessions();
-          const pair = pickPair(sessions, a.session);
-          if ("error" in pair) return pair.error;
-          const cur = loadRead(store, pair.curRead);
-          const prev = loadRead(store, pair.prevRead);
-          if (!cur || !prev) return `The session file of ${!cur ? pair.cur : pair.prev} could not be read or holds no reads; nothing to compare.`;
-          return diffSessions(cur, prev, odometerOffsets, { carLog: logEvents(), earlier: earlierReads(store, sessions, pair.prevRead) });
+          return changesText(a.session);
         },
         { job: "(changes)" },
       ),
@@ -1048,11 +1059,17 @@ export function buildServer(parts: ServerParts): McpServer {
           const events = logEvents();
           let diff: string;
           let prevStart: string | undefined;
+          // The earlier block-3 read the comparison checks against, for the Readings' block views too.
+          let block3Previous: SnapshotRead | undefined;
           if ("error" in pair) diff = pair.error;
           else {
             const prev = loadRead(store, pair.prevRead);
-            diff = prev ? diffSessions(cur, prev, odometerOffsets, { carLog: events, earlier: earlierReads(store, sessions, pair.prevRead) }) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
-            if (prev) prevStart = pair.prev;
+            const earlier = earlierReads(store, sessions, pair.prevRead);
+            diff = prev ? diffSessions(cur, prev, odometerOffsets, { carLog: events, earlier }) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
+            if (prev) {
+              prevStart = pair.prev;
+              block3Previous = comparedBlock3(cur, prev, earlier);
+            }
           }
           // Descriptions the pre-flight already holds only: a stored session reads nothing new.
           const meanings = new Map<string, Map<string, Meaning>>();
@@ -1061,7 +1078,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const m = await meaningsOf(r.ecu, r.job, true);
             if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
           }
-          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events);
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events, block3Previous);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
           const dir = parts.capturesDir;
@@ -1320,6 +1337,14 @@ export function buildServer(parts: ServerParts): McpServer {
 
   /** Which car run (sweep or census) has a call running now (this process only); null when none. */
   let carRun: "sweep" | "census" | null = null;
+
+  /**
+   * The steps ediabas_drain_read ran to their end (no throw) in the current car session, keyed by
+   * its start, each with the extra modules it read (step 2) and its "Not stored in step N: …" line
+   * (null when it stored everything). Such a step is not run again in that car session. In this
+   * process only: after a restart a step may run once more.
+   */
+  let drainRan: { session: string; steps: Map<DrainStep, { extras: string[]; notStored: string | null }> } | null = null;
 
   /** The stored sessions with these starts; one that cannot be read is left out. */
   const loadSessions = (starts: string[]): SessionSnapshot[] => starts.flatMap((st) => parts.snapshots.load(st) ?? []);
@@ -1642,6 +1667,127 @@ export function buildServer(parts: ServerParts): McpServer {
           });
         },
         { job: "(census)" },
+        extra.signal,
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_drain_read",
+    {
+      title: "The standard battery-drain read",
+      description:
+        "The daily battery-drain read, in up to three steps, each through the same checks as ediabas_jobs and ediabas_read_faults: 1) KGM_60 history blocks 1 and 3 and N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1, PM_INFO_2 and STATUS_IBS_MESSWERTE in one request; " +
+        "2) the fault memory of N62_TUE and of `ecus`, with details; 3) the fault and info memory of KGM_60, with details. Run ediabas_vehicle_status first, as it starts only in a car session. " +
+        "A step whose reads the car session already holds (fault lists with the details of their codes) is skipped, and so is one it already ran in this car session (a read it did not store is listed, not tried again). A step that throws ends the call with its error: after a refusal, report it and do not call again with the same ecus (a refusal is never retried); the next call does a step again only after a cancelled call or an error the user has dealt with. A call starts no step that might not end within its time budget (budgetSeconds, default 25): call it again until it says complete. " +
+        "When complete it prints what changed since the previous read (ediabas_changes' text); the full views are in ediabas_session_report. Read-only: it cannot clear faults.",
+      inputSchema: {
+        ecus: z.array(Name).max(DRAIN_MAX_EXTRA).optional().describe("Up to 5 more modules (SGBD or group names) whose fault memory step 2 reads."),
+        budgetSeconds: z.number().int().min(10).max(30).optional().describe("Seconds this call may use, 10-30 (default 25)."),
+      },
+      annotations: { title: "The standard battery-drain read", ...SENDS_JOBS },
+    },
+    async (a, extra) =>
+      run(
+        "ediabas_drain_read",
+        async (ctx) => {
+          // The budget runs from here, as the sweep's.
+          const startedAt = nowMs();
+          const budget = a.budgetSeconds ?? 25;
+          policy.require();
+          const start = car.startedAt();
+          if (start === null) {
+            throw invalidArguments(
+              `The drain read starts only during a car session (a read from the car in the last 5 min). Switch the ignition on and run ediabas_vehicle_status first, then call ediabas_drain_read. ${NOTHING_SENT}`,
+            );
+          }
+          const extras = drainExtras(a.ecus ?? []);
+          const session = sessionStartText(start);
+          if (drainRan?.session !== session) drainRan = { session, steps: new Map() };
+          const ran = drainRan.steps;
+          // Step 2 counts as run only when it read every extra module asked for now (drainStepRan).
+          const toRun = (held: SessionSnapshot | null) => drainStepsLeft(held, extras).filter((st) => !drainStepRan(st, ran.get(st)?.extras, extras));
+          const todo = toRun(parts.snapshots.load(session));
+          // The pre-flight's warning lines, printed first, as the two tools print them.
+          const warnings: string[] = [];
+          const deps = {
+            client: ediabas,
+            policy,
+            onOk,
+            onResult,
+            beforeSend: async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice),
+            preflight: async (items: { ecu: string; job: string }[]) => {
+              const w = await checkJobs(items);
+              warnings.push(...w);
+              return w;
+            },
+            expectedSilent: silentNow(),
+            odometerOffsets,
+          };
+          const done: { step: DrainStep; text: string }[] = [];
+          /** A function, so the check after a step is not narrowed by the one before it. */
+          const cancelled = () => ctx.signal?.aborted === true;
+          /** The Not stored line of a step of this call that did not run to its end (null: nothing missing). */
+          const unfinished = new Map<DrainStep, string | null>();
+          for (const [i, step] of todo.entries()) {
+            if (cancelled() || !mayStart(nowMs() - startedAt, budget, i === 0)) break;
+            const codes: string[] = [];
+            const onError = (code: string) => {
+              codes.push(code);
+              noteFinal(ctx, code);
+            };
+            if (step === 1) {
+              const r = await runJobBatch({ ...deps, history, warnBelowVolts }, DRAIN_BATCH.map((b) => ({ ecu: b.ecu, job: b.job })));
+              for (const it of r.items) if (!it.ok && it.error) onError(it.error.code);
+              const reads = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
+              const low = lowVoltageWarning(reads, warnBelowVolts);
+              if (low) warnings.push(low);
+              done.push({ step, text: drainStepText(1, extras, reads.length) });
+            } else if (step === 2) {
+              await readFaults({ ...deps, signal: ctx.signal, onError }, [DRAIN_STEP2_ECU, ...extras], false, true);
+              done.push({ step, text: drainStepText(2, extras.map((e) => cleanText(e, 64))) });
+            } else {
+              await readFaults({ ...deps, signal: ctx.signal, onError }, [DRAIN_STEP3_ECU], true, true);
+              done.push({ step, text: drainStepText(3) });
+            }
+            // What the step did not store. The extras are the caller's names: printed cleaned, as
+            // the other tools print a name.
+            const missing = drainReadsMissing(parts.snapshots.load(session), step, extras).map((k) => cleanText(k, 100));
+            const errors = [...new Set(codes)].map((c) => `[${c}]`).join(", ");
+            const notStored = (then: string | null) => (missing.length ? `Not stored in step ${step}: ${missing.join(", ")}${errors ? ` (${errors})` : ""}${then ? `; ${then}` : ""}.` : null);
+            // A step the client cancelled (readFaults returns, with its unsent requests as items)
+            // or that ended with a latch or a refusal of the cable or telegram check did not run
+            // to its end: not remembered, so the next call runs it again; no further step starts.
+            // After a final-class code the Stopped line says not to call again, so its Not stored
+            // line does not invite the next call.
+            if (cancelled() || ctx.outcome !== undefined) {
+              unfinished.set(step, notStored(ctx.outcome === undefined ? "the next call runs this step again" : null));
+              break;
+            }
+            // Run to its end: remembered for this car session, with what it did not store.
+            ran.set(step, { extras: step === 2 ? extras.map((e) => e.toUpperCase()) : [], notStored: notStored("it is not run again in this car session") });
+          }
+          const held = parts.snapshots.load(session);
+          const head = warnings.length ? `${warnings.join("\n\n")}\n\n` : "";
+          const notStoredOf = (st: DrainStep) => (unfinished.has(st) ? unfinished.get(st)! : (ran.get(st)?.notStored ?? null));
+          const withNotStored = done.flatMap((d) => [`Step ${d.step} done: ${d.text}.`, ...(notStoredOf(d.step) !== null ? [notStoredOf(d.step)!] : [])]);
+          if (ctx.outcome !== undefined) {
+            withNotStored.push(`Stopped: step ${done.at(-1)!.step} ended with [${ctx.outcome}]. Do not call ediabas_drain_read again until the cause is dealt with (run bridge_health on its own and follow what it says).`);
+            return head + withNotStored.join("\n");
+          }
+          const left = toRun(held);
+          if (left.length) return head + [...withNotStored, `Steps left: ${left.join(", ")}. Call ediabas_drain_read again.`].join("\n");
+          // Every step held or run: the reads a run step did not store, every time, while they are still not held.
+          const missingLines = ([1, 2, 3] as const).flatMap((st) => {
+            const line = notStoredOf(st);
+            return line !== null && drainReadsMissing(held, st, extras).length > 0 ? [line] : [];
+          });
+          const when = localTime(new Date(start)).slice(0, 16);
+          const first = missingLines.length ? `Drain read done, with reads missing (car session of ${when}).` : `Drain read complete (car session of ${when}).`;
+          // The first line first; then this call's steps and warnings, then the reads missing.
+          const complete = [first, ...done.map((d) => `Step ${d.step} done: ${d.text}.`), ...warnings, ...missingLines].join("\n");
+          return `${complete}\n\n${changesText(session)}\n\nFull views: ediabas_session_report.`;
+        },
+        { job: "(drain read)" },
         extra.signal,
       ),
   );

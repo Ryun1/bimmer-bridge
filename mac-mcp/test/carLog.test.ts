@@ -271,6 +271,21 @@ describe("derived state", () => {
     expect(openLine(store.events(), nine)).toBe("Out now: F51 since 2026-12-21 (time not given) (DWA_E65).");
   });
 
+  it("a day event added before the local start of its date (a zone change, a hand edit) is placed at the start of its date, in any zone", () => {
+    for (const tz of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+      inZone(tz, () => {
+        const start = new Date(2026, 11, 16, 0, 0).getTime();
+        // Added the evening before the date, local time.
+        const e: CarEvent = { id: "e1", at: "2026-12-16", day: true, kind: "locked", added: new Date(start - 3 * 3_600_000).toISOString() };
+        expect(eventTime(e)).toBe(start);
+        // Added during the date, before noon: when it was added; after noon or unreadable: noon.
+        expect(eventTime({ ...e, added: new Date(start + 9 * 3_600_000).toISOString() })).toBe(start + 9 * 3_600_000);
+        expect(eventTime({ ...e, added: new Date(start + 20 * 3_600_000).toISOString() })).toBe(new Date(2026, 11, 16, 12, 0).getTime());
+        expect(eventTime({ ...e, added: "not a time" })).toBe(new Date(2026, 11, 16, 12, 0).getTime());
+      });
+    }
+  });
+
   it("a day event's printed date does not move with the time zone", () => {
     const e = new CarLogStore(path, () => NOW).add({ kind: "fuse_out", at: "2026-12-16", item: "F51", modules: ["DWA_E65"] });
     for (const tz of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {

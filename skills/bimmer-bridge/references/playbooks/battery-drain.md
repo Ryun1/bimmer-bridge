@@ -80,17 +80,31 @@ On the E61, in this order:
 ## The daily read (drain test, from 2026-11-30)
 
 When the user reads the car once a day to see whether the drain, the wake-ups and the clock
-resets stop, after `ediabas_vehicle_status` run two calls **in parallel** (Claude Desktop ran them
-in 12 s on 2026-11-30; the whole read was five calls in about 37 s, no latch), then a third:
+resets stop, the read is one tool: after `ediabas_vehicle_status`, call `ediabas_drain_read`, and
+again while it says `Steps left: … Call ediabas_drain_read again.`, until it says `Drain read
+complete`. It runs the read done by hand on 2026-11-30 (five calls in about 37 s, no latch) in up
+to three steps of at most about 12 s each, within its time budget (25 s by default):
 
-1. `ediabas_read_faults` with `details: true` for the modules the user names (five on 2026-11-30).
-2. One `ediabas_jobs` with `KGM_60` `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1` and `_BLOCK_3` (block 3
-   names the modules; block 1 takes its names from it), `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1`
-   and `_PM_INFO_2`, and `STATUS_IBS_MESSWERTE`. Add block 2 when the user wants the per-period
-   counts.
-3. `ediabas_read_faults` for `KGM_60` alone with `includeInfoMemory: true` and `details: true`, in
-   its own call (as at 18:23:12 on 2026-11-30), so its info details never compete with five
-   modules' fault details for the 20-detail cap.
+1. One request: `KGM_60` `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1` and `_BLOCK_3` (block 3 names the
+   modules; block 1 takes its names from it), `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1`,
+   `_PM_INFO_2` and `STATUS_IBS_MESSWERTE`.
+2. The fault memory with details of `N62_TUE` (the detail of `2DED`) and of the modules the user
+   names (`ecus`, up to five).
+3. `KGM_60` fault and info memory with details, in its own request, so its info details never
+   compete with the other modules' fault details for the 20-detail cap.
+
+A step the car session already holds is skipped (a fault list counts only with the details of its
+codes, so a sweep's lists do not), and so is a step the tool already ran in it, so a call after a
+pause in the same car session does only what is left. A step that is refused ends the call with the
+refusal: report it and do not call again with the same `ecus` (never retry a refusal). A cancelled
+call, or an error the user has dealt with, is done again by the next call. A step whose read did not come back says `Not stored in
+step N: …`, is not run again in that car session, and the end reads `Drain read done, with reads
+missing` with those lines: report them, do not retry. After `Stopped: step N
+ended with [code]` (a latch, `cable_in_use`, a timeout) do not call it again: report it. When
+complete, the answer is `ediabas_changes`' comparison with the previous read (or its text when
+there is nothing to compare); the full views are in `ediabas_session_report`. Add block 2, when the
+user wants the per-period counts, with `ediabas_jobs` after it. Nothing stays plugged into the car overnight: the
+cable comes out of the OBD port after every read (`../../SKILL.md`, step 6).
 
 Do not add `STATUS_GWSZ_ANZEIGE` or any job not yet shown allowed (`../job-cookbook.md`): a refusal
 must not stop the day's batch.
@@ -147,7 +161,8 @@ must not stop the day's batch.
   locked, the charger), so the views can use it: `ediabas_changes` lists the events between the
   reads and the fuses out at each, a module the log has unpowered is expected silent, and a dated
   wake-up row names the fuses out at its time.
-- Run `ediabas_changes` after each daily read: new and gone faults, new wake-ups and sleep
+- The complete `ediabas_drain_read` answer is `ediabas_changes`' text (after a read by hand, run
+  `ediabas_changes`): new and gone faults, new wake-ups and sleep
   cycles, battery and mileage against the previous session. It states differences, not causes.
   A drain job the previous session lacks (a fault sweep in between) is compared with the newest
   earlier session that has it, and the line says which. When the wake-up rows and the new sleep

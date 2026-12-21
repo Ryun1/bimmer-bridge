@@ -70,9 +70,9 @@ describe("MCP server", () => {
   it("lists the tools with read-only annotations, titles and descriptions", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(23);
     // The tools that send jobs to the car; ediabas_describe reads the SGBD file or the engine's describe, never the car.
-    const sendsJobs = ["ediabas_census", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
+    const sendsJobs = ["ediabas_census", "ediabas_drain_read", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
     // The tools that write the Mac's car log file (nothing sent to the car): not read-only, not idempotent.
     const writesCarLog = ["car_log_add", "car_log_remove"];
     for (const t of tools) {
@@ -107,6 +107,7 @@ describe("MCP server", () => {
         "ediabas_census",
         "ediabas_changes",
         "ediabas_describe",
+        "ediabas_drain_read",
         "ediabas_fault_history",
         "ediabas_fault_text",
         "ediabas_find_jobs",
@@ -130,6 +131,7 @@ describe("MCP server", () => {
     expect(props("bridge_logs_read")).toEqual(["grep", "length", "offset", "path", "tailBytes"]);
     expect(props("ediabas_sweep")).toEqual(["budgetSeconds", "details", "includeInfoMemory", "restart"]);
     expect(props("ediabas_census")).toEqual(["budgetSeconds", "restart"]);
+    expect(props("ediabas_drain_read")).toEqual(["budgetSeconds", "ecus"]);
     expect(props("ediabas_fault_history")).toEqual(["code", "ecu", "includeInfoMemory"]);
     expect(props("ediabas_module_check")).toEqual(["session"]);
     expect(props("ediabas_trend")).toEqual(["last", "save"]);

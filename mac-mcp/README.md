@@ -10,7 +10,7 @@ anything. An installed bridge runs it through the launcher `bimmer-bridge-mcp`; 
 
 ## Tools
 
-Twenty-two tools, all read-only (`readOnlyHint: true`) except `car_log_add` and `car_log_remove`,
+Twenty-three tools, all read-only (`readOnlyHint: true`) except `car_log_add` and `car_log_remove`,
 which write the Mac's car log file and send nothing; the tools that send jobs to the car, and those
 two, are not marked idempotent. The contract, with every argument and error code, is
 [docs/tools.md](../docs/tools.md).
@@ -23,6 +23,7 @@ two, are not marked idempotent. The contract, with every argument and error code
 | `ediabas_vehicle_status` | ignition, battery and cable voltage readings, and voltages from `voltageSources` in the settings when configured |
 | `ediabas_job`, `ediabas_jobs` | one allowed job, or 1–20 in one request, result sets as text (or the engine's JSON with `raw: true`); `timeoutSeconds` 1–60 |
 | `ediabas_read_faults`, `ediabas_watch`, `ediabas_sweep`, `ediabas_census` | fault memory of 1–20 ECUs; one status job watched for changes; `FS_LESEN` or `IDENT` of every expected module, one module at a time, over several calls |
+| `ediabas_drain_read` | the daily battery-drain read (the `KGM_60` history blocks and `N62_TUE` battery jobs, `N62_TUE`'s fault memory and up to 5 more modules', `KGM_60`'s fault and info memory, with details) in up to three steps over several calls, skipping what the car session already holds; when complete, the comparison with the previous read |
 | `ediabas_fault_text`, `ediabas_find_jobs`, `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_module_check`, `ediabas_trend` | read SGBD files or the stored sessions only; nothing is sent to the car |
 | `car_log_add`, `car_log_list`, `car_log_remove` | the owner's dated car log (`<dataDir>/car-log.json`): fuses out and in, locked, drives; listed with the bridge's own sessions and the fuses out now. A file on the Mac only; nothing is sent to the car |
 

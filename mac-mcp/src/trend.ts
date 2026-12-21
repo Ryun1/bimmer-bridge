@@ -167,7 +167,8 @@ function newCyclesCell(cur: SessionSnapshot, a: SnapshotRead | undefined): strin
   if (!n.fresh.length) return "0";
   // By the leading code, as the Sleep column reads a stored value ("0 keine Ruhestromverletzung, …" is code 0).
   const quiet = cycleText(0);
-  const loud = n.fresh.map(cycleText).filter((t) => t !== quiet);
+  // A value the table cannot decode prints as given (cycleText), cut to 20 characters for the cell.
+  const loud = n.fresh.map((v) => (cycleText(v) === valueText(v) ? valueText(v, 20) : cycleText(v))).filter((t) => t !== quiet);
   const counted = cycleTotals(loud.map((t) => t.replace(/, no standing consumer$/, ""))).map(([t, c]) => `${c}× ${t}`);
   return counted.length ? `${n.fresh.length}: ${counted.join(", ")}` : String(n.fresh.length);
 }
