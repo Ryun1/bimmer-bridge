@@ -93,17 +93,19 @@ export interface VehicleOrderSettings {
 /**
  * The Bluetooth OBD-II reader (config.local.json `obdReader`): the obd_* tools are there only when it is set.
  * `protocol` is an ELM327 protocol number to use instead of the reader's own search: 3 ISO 9141-2,
- * 4 ISO 14230-4 slow init, 5 ISO 14230-4 fast init.
+ * 4 ISO 14230-4 slow init, 5 ISO 14230-4 fast init. `dashboard` (default true) and `dashboardPort`
+ * (1024 to 65535) are the recorder's live page (docs/tools.md, the OBD recorder): false keeps the
+ * recorder on its Unix socket alone; the port is the one to try first, else a free one.
  */
 export type ObdReaderSettings =
   /** A Bluetooth serial (SPP) ELM327; `path` is its serial device, absolute after ~/ expansion, e.g. /dev/cu.OBDII. */
-  | { kind: "spp"; path: string; protocol?: "3" | "4" | "5" }
+  | { kind: "spp"; path: string; protocol?: "3" | "4" | "5"; dashboard?: boolean; dashboardPort?: number }
   /**
    * A Bluetooth LE ELM327, reached through the obd-ble helper (macOS only): `name` is the advertised
    * device name it must match (trimmed, 1..40 characters), `service` its GATT service, upper-case
    * (4 or 8 hex digits or a 36-character UUID; default FFF0).
    */
-  | { kind: "ble"; name: string; service: string; protocol?: "3" | "4" | "5" };
+  | { kind: "ble"; name: string; service: string; protocol?: "3" | "4" | "5"; dashboard?: boolean; dashboardPort?: number };
 
 /** The obd-ble helper this repo builds (obd-ble/out/obd-ble); OBD_BLE_PATH names another. */
 export const DEFAULT_OBD_BLE_PATH = fileURLToPath(new URL("../../obd-ble/out/obd-ble", import.meta.url));
@@ -543,7 +545,7 @@ export function voltageSourceErrors(sources: VoltageSource[], policy: PolicyGuar
   return out;
 }
 
-const OBD_READER_KEYS = ["kind", "path", "name", "service", "protocol"] as const;
+const OBD_READER_KEYS = ["kind", "path", "name", "service", "protocol", "dashboard", "dashboardPort"] as const;
 
 const OBD_IGNORED = "obdReader is ignored, so there are no obd_* tools.";
 
@@ -583,7 +585,7 @@ function readObdReader(path: string, value: unknown, warnings: string[], platfor
       return undefined;
     }
     const protocol = readObdProtocol(path, value.protocol, warnings);
-    return { kind: "ble", name, service, ...(protocol === undefined ? {} : { protocol }) };
+    return { kind: "ble", name, service, ...(protocol === undefined ? {} : { protocol }), ...readObdDashboard(path, value, warnings) };
   }
   const device = typeof value.path === "string" ? value.path.trim() : "";
   if (!isAbsoluteOrHome(device) || device === "~") {
@@ -591,7 +593,22 @@ function readObdReader(path: string, value: unknown, warnings: string[], platfor
     return undefined;
   }
   const protocol = readObdProtocol(path, value.protocol, warnings);
-  return { kind: "spp", path: device, ...(protocol === undefined ? {} : { protocol }) };
+  return { kind: "spp", path: device, ...(protocol === undefined ? {} : { protocol }), ...readObdDashboard(path, value, warnings) };
+}
+
+/** obdReader.dashboard (a boolean) and dashboardPort (an integer, 1024 to 65535): a value that breaks its rule is dropped with a warning, as for protocol. */
+function readObdDashboard(path: string, value: Record<string, unknown>, warnings: string[]): { dashboard?: boolean; dashboardPort?: number } {
+  const out: { dashboard?: boolean; dashboardPort?: number } = {};
+  if (value.dashboard !== undefined) {
+    if (typeof value.dashboard === "boolean") out.dashboard = value.dashboard;
+    else warnings.push(`${path}: obdReader.dashboard must be true or false; it is ignored (the live page is on).`);
+  }
+  if (value.dashboardPort !== undefined) {
+    const p = value.dashboardPort;
+    if (typeof p === "number" && Number.isInteger(p) && p >= 1024 && p <= 65535) out.dashboardPort = p;
+    else warnings.push(`${path}: obdReader.dashboardPort must be a whole number from 1024 to 65535; it is ignored (the live page takes a free port).`);
+  }
+  return out;
 }
 
 /** obdReader.protocol: "3", "4" or "5"; anything else is dropped with a warning (the reader then searches). */

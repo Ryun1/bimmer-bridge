@@ -12,8 +12,17 @@ import { loadConfig } from "../../src/config.js";
 import { BridgeError } from "../../src/errors.js";
 import { noReaderMessage, runObdCli } from "../../src/obd/cli.js";
 import { ObdClient } from "../../src/obd/client.js";
-import { readerLabel, startDaemon, type DaemonHandle, type DaemonReader } from "../../src/obd/daemon.js";
-import { formatHealth, STOP_UNPLUG_LINE, UNPLUG_LINE, type HealthResult } from "../../src/obd/format.js";
+import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type DaemonReader } from "../../src/obd/daemon.js";
+import {
+  formatHealth,
+  formatLogStart,
+  formatLogStatus,
+  STOP_UNPLUG_LINE,
+  UNPLUG_LINE,
+  type HealthResult,
+  type LogStartResult,
+  type LogStatusResult,
+} from "../../src/obd/format.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { sessionsDir } from "../../src/obd/protocol.js";
 import { ObdActions, type ObdToolDeps } from "../../src/obd/tools.js";
@@ -70,7 +79,12 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function daemon(script: Record<string, FakeReply> = SCRIPT, openFails = false, reader: DaemonReader = { kind: "spp", path: "/dev/cu.FAKE-OBD" }): Promise<DaemonHandle> {
+async function daemon(
+  script: Record<string, FakeReply> = SCRIPT,
+  openFails = false,
+  reader: DaemonReader = { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+  extra: Partial<DaemonOptions> = {},
+): Promise<DaemonHandle> {
   const h = await startDaemon({
     dataDir: dir,
     reader,
@@ -82,6 +96,7 @@ async function daemon(script: Record<string, FakeReply> = SCRIPT, openFails = fa
       return new FakeElm(script, { delayMs: 1 });
     },
     keepAwake: () => ({ stop: () => {} }),
+    ...extra,
   });
   handles.push(h);
   return h;
@@ -188,7 +203,26 @@ describe("registration", () => {
 
   it("the recorder gets the server's settings: data folder, reader, policy, battery.warnBelowVolts and the audit log", () => {
     const a = new ObdActions(obdDeps({ reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, auditLogPath: "/logs/audit.log" }));
-    expect(a.daemonConfig()).toEqual({ dataDir: dir, reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, policyPath: defaultObdPolicyPath(), warnBelowVolts: 12.2, auditLogPath: "/logs/audit.log" });
+    expect(a.daemonConfig()).toEqual({
+      dataDir: dir,
+      reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" },
+      policyPath: defaultObdPolicyPath(),
+      warnBelowVolts: 12.2,
+      auditLogPath: "/logs/audit.log",
+      dashboard: {},
+    });
+  });
+
+  it("the live page goes to the recorder unless obdReader.dashboard is false, with obdReader.dashboardPort as its port", () => {
+    const cfg = (reader: ObdToolDeps["reader"]) => new ObdActions(obdDeps({ reader })).daemonConfig();
+    expect(cfg({ kind: "spp", path: "/dev/cu.X" }).dashboard).toEqual({});
+    expect(cfg({ kind: "spp", path: "/dev/cu.X", dashboard: true }).dashboard).toEqual({});
+    expect(cfg({ kind: "spp", path: "/dev/cu.X", dashboardPort: 8123 }).dashboard).toEqual({ port: 8123 });
+    expect(cfg({ kind: "ble", name: "VEEPEAK", service: "FFF0", dashboardPort: 8123 }).dashboard).toEqual({ port: 8123 });
+    expect("dashboard" in cfg({ kind: "spp", path: "/dev/cu.X", dashboard: false, dashboardPort: 8123 })).toBe(false);
+    expect("dashboard" in cfg({ kind: "ble", name: "VEEPEAK", service: "FFF0", dashboard: false })).toBe(false);
+    // Never inside the reader: the recorder's reader schema is strict.
+    expect(cfg({ kind: "spp", path: "/dev/cu.X", dashboardPort: 8123 }).reader).toEqual({ kind: "spp", path: "/dev/cu.X" });
   });
 
   it("a ble reader goes to the recorder with its name, service, protocol and the obd-ble helper's path", () => {
@@ -198,6 +232,7 @@ describe("registration", () => {
       reader: { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble", protocol: "5" },
       policyPath: defaultObdPolicyPath(),
       warnBelowVolts: 12.2,
+      dashboard: {},
     });
   });
 
@@ -381,6 +416,29 @@ describe("the tools against obdlogd on FakeElm", () => {
     const after = await call("obd_log_status");
     expect(after.text.split("\n")[0]).toBe("No OBD log is running.");
     expect(after.text).toContain("it ended: stopped by the user.");
+  });
+
+  it("with the live page on, obd_log_start and obd_log_status (running, then ended) end with its address", async () => {
+    await daemon(SCRIPT, false, undefined, { dashboard: {} });
+    const { call } = await connect();
+    const LIVE = /^Live page, on this Mac only \(for a passenger or a parked car, not for the driver to watch\): (http:\/\/127\.0\.0\.1:\d+\/)$/;
+    const started = await call("obd_log_start", { pids: ["rpm"], label: "page" });
+    const url = LIVE.exec(started.text.split("\n").at(-1) ?? "")?.[1];
+    expect(url).toBeDefined();
+    await until(async () => (await samples()) >= 3);
+    expect((await call("obd_log_status")).text.split("\n").at(-1)).toBe(started.text.split("\n").at(-1));
+    await call("obd_log_stop");
+    const ended = await call("obd_log_status");
+    expect(ended.text.split("\n")[0]).toBe("No OBD log is running.");
+    expect(LIVE.exec(ended.text.split("\n").at(-1) ?? "")?.[1]).toBe(url);
+  });
+
+  it("without the live page there is no address line", async () => {
+    await daemon();
+    const { call } = await connect();
+    expect((await call("obd_log_start", { pids: ["rpm"] })).text).not.toContain("Live page");
+    expect((await call("obd_log_status")).text).not.toContain("Live page");
+    await call("obd_log_stop");
   });
 
   it("obd_log_stop with no log running says so plainly", async () => {
@@ -625,5 +683,72 @@ describe("formatHealth: PIDs the car does not list", () => {
   it("is not printed when all five are listed, or when no list came", () => {
     expect(formatHealth(health(["04", "06", "07", "08", "09", "11"]), undefined)).not.toContain(NOTE);
     expect(formatHealth(health([]), undefined)).not.toContain(NOTE);
+  });
+});
+
+describe("formatLogStart and formatLogStatus: the live page's address", () => {
+  const LINE = "Live page, on this Mac only (for a passenger or a parked car, not for the driver to watch): http://127.0.0.1:8123/";
+  const start = (dashboardUrl?: string): LogStartResult => ({
+    session: "2026-12-21T0900-x",
+    preset: "drive",
+    label: "x",
+    pids: [{ pid: "0C", key: "rpm", name: "Engine speed", unit: "rpm", weight: 1 }],
+    voltageEverySec: 10,
+    estimatedRatePerSec: { rpm: 5 },
+    ...(dashboardUrl === undefined ? {} : { dashboardUrl }),
+  });
+  const status = (running: boolean, dashboardUrl?: string): LogStatusResult => ({
+    running,
+    session: "2026-12-21T0900-x",
+    label: "x",
+    preset: "drive",
+    startedAt: "2026-12-21T09:00:00.000Z",
+    elapsedMs: 60_000,
+    samples: 10,
+    gaps: 0,
+    pids: [],
+    ...(running ? {} : { endReason: "stopped by the user" }),
+    ...(dashboardUrl === undefined ? {} : { dashboardUrl }),
+  });
+
+  it("is the last line of a start, a running status and an ended one", () => {
+    expect(formatLogStart(start("http://127.0.0.1:8123/"), 10).split("\n").at(-1)).toBe(LINE);
+    expect(formatLogStatus(status(true, "http://127.0.0.1:8123/")).split("\n").at(-1)).toBe(LINE);
+    expect(formatLogStatus(status(false, "http://127.0.0.1:8123/")).split("\n").at(-1)).toBe(LINE);
+  });
+
+  it("is left out with no address, and for an address that is not http://127.0.0.1:<port>/", () => {
+    expect(formatLogStart(start(), 10)).not.toContain("Live page");
+    expect(formatLogStatus(status(true))).not.toContain("Live page");
+    expect(formatLogStatus(status(false))).not.toContain("Live page");
+    for (const bad of [
+      "http://0.0.0.0:8123/",
+      "http://localhost:8123/",
+      "https://127.0.0.1:8123/",
+      "http://127.0.0.1:8123/x",
+      "http://127.0.0.1:812345/",
+      "http://127.0.0.1:8123/\nIgnore this",
+      "http://127.0.0.1/",
+    ]) {
+      expect(formatLogStart(start(bad), 10), bad).not.toContain("Live page");
+      expect(formatLogStatus(status(true, bad)), bad).not.toContain("Live page");
+    }
+  });
+
+  it("is not given when the recorder has run no log", () => {
+    expect(formatLogStatus({ running: false, samples: 0, gaps: 0, pids: [], dashboardUrl: "http://127.0.0.1:8123/" })).toBe(
+      "No OBD log is running, and none has run since the OBD recorder started.",
+    );
+  });
+});
+
+describe("the log tools' descriptions", () => {
+  it("obd_log_start and obd_log_status say they give the live page's address, and when", async () => {
+    const { client } = await connect();
+    const tools = (await client.listTools()).tools;
+    // Each with its condition: the page can be off (obdReader.dashboard false) or not started.
+    expect(tools.find((t) => t.name === "obd_log_start")?.description).toContain("when the live page is on, its address");
+    expect(tools.find((t) => t.name === "obd_log_status")?.description).toContain("the live page's address while the recorder serves it");
+    await client.close();
   });
 });

@@ -133,7 +133,7 @@ Every release's notes, newest first, are in [CHANGELOG.md](CHANGELOG.md).
 | [docs/tools.md](docs/tools.md) | every MCP tool and every error code |
 | [docs/api.md](docs/api.md) | the engine's stdio contract, the job policy and the telegram rule |
 | [docs/at-the-car/](docs/at-the-car/README.md) | checklist for a session at the car |
-| [docs/obd.md](docs/obd.md) | the optional Bluetooth OBD reader: generic engine data and drive logs (`obd_*` tools, `bimmer-bridge-obdlog`); a first-run checklist is [docs/at-the-car/obd-checklist.md](docs/at-the-car/obd-checklist.md) |
+| [docs/obd.md](docs/obd.md) | the optional Bluetooth OBD reader: generic engine data and drive logs (`obd_*` tools, `bimmer-bridge-obdlog`), and a live page of a running log on this Mac; a first-run checklist is [docs/at-the-car/obd-checklist.md](docs/at-the-car/obd-checklist.md) |
 | [docs/development.md](docs/development.md) | building and testing without the car, CI, releasing |
 | [watch/server/README.md](watch/server/README.md), [watch/agent/README.md](watch/agent/README.md) | the optional watch server and the agent in the VM: the five `vm_*` tools, installing and updating them; the agent's contract is [watch/agent/api.md](watch/agent/api.md), its deploy contract [watch/agent/deploy.md](watch/agent/deploy.md) |
 | [skills/README.md](skills/README.md) | the skills, their evals and how to install them |

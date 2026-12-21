@@ -41,6 +41,23 @@ does what took two. Each module line ends `; IDENT: <text>`; a call that stops w
 answered none less than 100 ms earlier.** In every other case it scans as before; libkline's lock
 and exclusive open are unchanged.
 
+**The OBD recorder serves a live page of a log** (issue #45). From its first `obd_log_start`
+until it exits, the recorder also listens on a TCP port of `127.0.0.1`, and a browser on the Mac
+shows the log as it records: each PID's last value, a dial, a chart of the last 2, 5 or 15
+minutes, the link's state, the gaps, the failed readings and the thresholds of `obd_log_read`'s
+summary. `obd_log_start` and `obd_log_status` (and the CLI's `start` and `status`) end with its
+address. It is for a passenger or a parked car, not for the driver. The page only shows: the
+listener answers `GET` only, never acts on a request body, refuses another `Host` or `Origin`
+and another site's request for anything but opening the page (`Sec-Fetch-Site`), and nothing it is
+sent can start, stop or change a log or reach the reader. Its start has a 2 s
+limit, a failed start leaves the log without it, and an open page does not keep the recorder
+running. Any program of any user of the Mac can read it while it is up; it holds the same readings
+as the session file (no VIN, no location). Two new optional keys in `obdReader`: `"dashboard":
+false` turns it off (the Unix socket alone, as before), and `"dashboardPort"` fixes its port. This
+changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-optional-obdreader)).
+`tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
+([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
+
 ## What changed in 0.17.0
 
 The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job

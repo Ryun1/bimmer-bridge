@@ -1,13 +1,16 @@
 import { spawn } from "node:child_process";
 import { chmodSync, closeSync, constants, ftruncateSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import type { AuditEntry } from "../audit.js";
 import { BridgeError, cleanText } from "../errors.js";
 import { openBlePort } from "./blePort.js";
+import { Dashboard, type DashboardEvent, type DashboardOptions } from "./dashboard.js";
+import { dashboardPids } from "./dashboardMeta.js";
 import { decodeDtcs, decodeVin, supportedPids } from "./decode.js";
-import { LogEndedError, Logger, type LoggerStatus } from "./logger.js";
+import { LogEndedError, Logger, type LoggerObserver, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy, type ObdRequest } from "./policy.js";
 import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
@@ -15,7 +18,7 @@ import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
 import type { Reply } from "./reply.js";
 import { ElmSession, type ElmInfo } from "./session.js";
-import { SessionWriter, type EndLine } from "./sessionFile.js";
+import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
 /**
@@ -31,6 +34,9 @@ import { readSession, summarise } from "./summary.js";
  * - Lines are built from numbers by `buildRequest`; the socket never carries a line.
  * - `caffeinate -i -w <pid>` while recording; exits after `idleExitMs` with no log and no client.
  * - Audit: one line per log start, stop and end, one-shot op and refusal (`tool: "obdlogd:<op>"`).
+ * - The live page (`dashboard`, spec 4.5 of docs/history/specs/2026-12-21-obd-live-dashboard-design.md):
+ *   a listener on 127.0.0.1 started at the first `logStart` and kept until the recorder exits, fed
+ *   by the logger's observer. It can neither fail nor delay a log, and it does not keep the recorder up.
  */
 
 export interface KeepAwakeHold {
@@ -45,6 +51,15 @@ export type DaemonReader =
 /** What output calls the reader: the device path for spp, `<name> (Bluetooth LE)` for ble. */
 export function readerLabel(reader: DaemonReader): string {
   return reader.kind === "spp" ? reader.path : `${reader.name} (Bluetooth LE)`;
+}
+
+/**
+ * The reader as the live page names it: an spp device's file name only (`cu.VEEPEAK`), never its
+ * folder, since any local user can read the page and a `~/…` path holds the user's name; a ble
+ * reader by its label. `readerLabel` and the session header keep the full path.
+ */
+function pageReaderLabel(reader: DaemonReader): string {
+  return reader.kind === "spp" ? basename(reader.path) : readerLabel(reader);
 }
 
 /** The default opener: `openSppPort` for spp, `openBlePort` (the obd-ble helper) for ble. Either judges every line by `policy`. */
@@ -74,6 +89,12 @@ export interface DaemonOptions {
   protocolVersion?: number;
   /** Test seam: the per-line reply timeout of the daemon's sessions (default ElmSession's, 3000 ms). */
   lineTimeoutMs?: number;
+  /** The live page: absent, no listener (the Unix socket alone); `port`, the one to try first (else a free one). */
+  dashboard?: { port?: number | undefined } | undefined;
+  /** Test seam: starts the live page's listener (default `Dashboard.start`). */
+  startDashboard?: ((opts: DashboardOptions) => Promise<Dashboard>) | undefined;
+  /** Test seam: how long the live page's start may take before it counts as failed (default 2000 ms). */
+  dashboardStartTimeoutMs?: number | undefined;
 }
 
 export interface DaemonHandle {
@@ -86,6 +107,8 @@ export interface DaemonHandle {
 
 const DEFAULT_IDLE_EXIT_MS = 300_000;
 const DEFAULT_SESSION_IDLE_MS = 60_000;
+/** The live page's start is awaited in logStart with the reader open: past this it counts as failed, so it can never stall a log. */
+const DASHBOARD_START_TIMEOUT_MS = 2000;
 const VOLTS_EVERY_SEC = 10;
 const ATPC_TIMEOUT_MS = 1000;
 const MAX_PIDS = 12;
@@ -95,6 +118,25 @@ const FREEZE_KEYS = ["fuel_status", "load", "coolant", "stft_b1", "ltft_b1", "st
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : "internal_error");
+
+/** A session file's line as the live page's event: an `error` line is `readfail` (never `error`); the `type` is dropped; the header is not sent. */
+function lineEvent(l: SessionLine): { event: DashboardEvent; data: object } | null {
+  if (!("type" in l)) return { event: "sample", data: l };
+  if (l.type === "header") return null;
+  const { type, ...data } = l;
+  return { event: type === "error" ? "readfail" : type, data };
+}
+
+/** The observer that feeds the live page: each line the logger writes and each link change. Never throws (`publish` does not). */
+function dashboardObserver(dash: Dashboard): LoggerObserver {
+  return {
+    line: (l) => {
+      const ev = lineEvent(l);
+      if (ev !== null) dash.publish(ev.event, ev.data);
+    },
+    link: (up, reason) => dash.publish("link", { up, t: new Date().toISOString(), ...(reason === undefined ? {} : { reason }) }),
+  };
+}
 
 /** The log header's `reader`: the device path for spp (as before ble existed), the name and service for ble; never the helper's path. */
 function readerHeader(reader: DaemonReader, elm: string): Record<string, string> {
@@ -366,6 +408,8 @@ class Daemon implements DaemonHandle {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionTimer: ReturnType<typeof setTimeout> | null = null;
   private closing: Promise<void> | null = null;
+  /** The live page's listener, once started (at the first `logStart` with `opts.dashboard`); null before, or when its start failed. */
+  private dashboard: Dashboard | null = null;
 
   constructor(opts: DaemonOptions, sock: string, lock: Lock) {
     this.opts = opts;
@@ -419,6 +463,16 @@ class Daemon implements DaemonHandle {
     this.closeOwn();
     await Promise.all([...this.orphans]);
     await this.settle();
+    // After the log's end went out on it; it ends every viewer's connection, so it never waits for a browser.
+    const dash = this.dashboard;
+    this.dashboard = null;
+    if (dash !== null) {
+      try {
+        await dash.close();
+      } catch (e) {
+        this.opts.log?.(`dashboard: close failed (${e instanceof Error ? e.message : String(e)})`);
+      }
+    }
     try {
       unlinkSync(this.sock);
     } catch {
@@ -554,6 +608,63 @@ class Daemon implements DaemonHandle {
     } catch (err) {
       this.opts.log?.(`audit failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  // ---- the live page ----
+
+  /**
+   * Starts the live page's listener when the options ask for one and it is not up: inside
+   * `logStart`'s serial section, so never for a one-shot op. A failure, or a start that has not come
+   * within DASHBOARD_START_TIMEOUT_MS, is logged and audited with its code, and the log starts
+   * without it; the next `logStart` tries again. A start that comes after the limit is closed. Never rejects.
+   */
+  private async ensureDashboard(): Promise<void> {
+    const want = this.opts.dashboard;
+    if (want === undefined || this.dashboard !== null || this.closing !== null) return;
+    const t0 = performance.now();
+    const start = this.opts.startDashboard ?? ((o: DashboardOptions) => Dashboard.start(o));
+    const limitMs = this.opts.dashboardStartTimeoutMs ?? DASHBOARD_START_TIMEOUT_MS;
+    try {
+      const starting = start({ port: want.port, log: (m) => this.opts.log?.(m) });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          // Too late to be used: a listener that comes after all is closed, never kept or leaked.
+          starting.then(
+            (late) => late.close().catch(() => {}),
+            () => {},
+          );
+          reject(new Error(`the live page did not start within ${limitMs} ms`));
+        }, limitMs);
+      });
+      let dash: Dashboard;
+      try {
+        dash = await Promise.race([starting, limit]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (this.closing !== null) {
+        await dash.close();
+        return;
+      }
+      this.dashboard = dash;
+      this.opts.log?.(`dashboard: live page on ${dash.url}`);
+      await this.audit({ time: new Date(), tool: "obdlogd:dashboard", outcome: "ok", durationMs: performance.now() - t0, job: `127.0.0.1:${dash.port}` });
+    } catch (e) {
+      this.opts.log?.(`dashboard: not started (${e instanceof Error ? e.message : String(e)}); the log starts without it`);
+      await this.audit({
+        time: new Date(),
+        tool: "obdlogd:dashboard",
+        outcome: codeOf(e),
+        durationMs: performance.now() - t0,
+        job: want.port === undefined ? undefined : `127.0.0.1:${want.port}`,
+      });
+    }
+  }
+
+  /** `dashboardUrl` for a result, while the listener is up. */
+  private dashboardField(): { dashboardUrl?: string } {
+    return this.dashboard === null ? {} : { dashboardUrl: this.dashboard.url };
   }
 
   // ---- idle ----
@@ -856,6 +967,8 @@ class Daemon implements DaemonHandle {
         first.session.close();
         throw e;
       }
+      await this.ensureDashboard();
+      const dash = this.dashboard;
       let pending: GentleSession | null = first.session;
       const logger = new Logger(
         {
@@ -877,6 +990,7 @@ class Daemon implements DaemonHandle {
           clock: { now: () => new Date(), mono: () => performance.now() },
           sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
           policy: this.opts.policy,
+          observer: dash === null ? undefined : dashboardObserver(dash),
         },
         {
           weights: Object.fromEntries(defs.map(({ def, weight }) => [def.key, weight])),
@@ -899,6 +1013,17 @@ class Daemon implements DaemonHandle {
         stopRequested: false,
         opening: null,
       };
+      dash?.beginLog({
+        session,
+        label,
+        preset,
+        started: header.started,
+        reader: pageReaderLabel(this.opts.reader),
+        protocol: first.info.protocol ?? "",
+        voltageEverySec: VOLTS_EVERY_SEC,
+        ...(a.maxMinutes !== undefined ? { maxMinutes: a.maxMinutes } : {}),
+        pids: dashboardPids(defs, { warnBelowVolts: this.opts.warnBelowVolts }),
+      });
       this.awake = (this.opts.keepAwake ?? caffeinate)();
       this.log = run;
       this.clearIdle();
@@ -913,6 +1038,7 @@ class Daemon implements DaemonHandle {
         ...(a.maxMinutes !== undefined ? { maxMinutes: a.maxMinutes } : {}),
         /** An estimate from 5 requests/s until stage 2 measures the reader. */
         estimatedRatePerSec: Object.fromEntries(defs.map(({ def, weight }) => [def.key, Math.round(((5 * weight) / total) * 100) / 100])),
+        ...this.dashboardField(),
       };
     });
   }
@@ -983,7 +1109,7 @@ class Daemon implements DaemonHandle {
 
   private status(): unknown {
     const run = this.log ?? this.lastLog;
-    if (run === null) return { running: false, samples: 0, gaps: 0, pids: [] };
+    if (run === null) return { running: false, samples: 0, gaps: 0, pids: [], ...this.dashboardField() };
     const st: LoggerStatus = run.logger.status();
     const pids = Object.keys({ ...st.ratePerPid, ...st.last }).map((pid) => {
       const def = pid === "ATRV" ? undefined : pidByKey(pid);
@@ -1007,6 +1133,7 @@ class Daemon implements DaemonHandle {
       gaps: st.gaps,
       pids,
       ...(st.running ? {} : { endReason: run.endReason }),
+      ...this.dashboardField(),
     };
   }
 }

@@ -130,6 +130,8 @@ export const DaemonConfigSchema = z.strictObject({
   warnBelowVolts: z.number().min(10).max(14).optional(),
   auditLogPath: z.string().refine(isAbsolute, "must be an absolute path").optional(),
   idleExitMs: z.number().int().min(1000).optional(),
+  /** The live page (dashboard.ts): absent, no listener; a port, the one to try first (else a free one). */
+  dashboard: z.strictObject({ port: z.number().int().min(1024).max(65535).optional() }).optional(),
 });
 
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;

@@ -24,6 +24,7 @@ test:tools`; [docs/development.md](../docs/development.md#test-suites)).
 | `telegrams.ts`, `telegrams-lib.ts` | talks to nothing: compares EDIABAS's IFH trace with a libkline recording, or two recordings; timing; splits a recording into sessions ([below](#telegrams-telegramsts)) |
 | `m2-corpus.ts` | talks to nothing: the trips' recordings as one job and one recording per session ([below](#trip-recordings-as-a-corpus-m2-corpusts-corpus-e)) |
 | `engine-diff.ts`, `engine-diff-lib.ts` | asks the .NET and the Zig engine the same questions and reports where they differ; jobs only to replay builds ([below](#engine-comparison-engine-diffts)) |
+| `obd-dashboard-demo.ts` | talks to nothing: the OBD recorder's live page fed with a made-up warm-up, to see and check the page at the desk ([below](#the-obd-live-page-with-made-up-data-obd-dashboard-demots)) |
 | `preflight-check.ts` | the pre-flight regression and warm-up: reads SGBD files through the engine, opens no cable ([below](#the-pre-flight-check-preflight-checkts)) |
 | `sgbd-sweep.ts` | reads copies of SGBD and group files and lists the allowed jobs that send something other than a read ([below](#the-sgbd-sweep-sgbd-sweepts)) |
 | `trace-diff.ts`, `trace-opcodes.ts`, `trace-lib.ts` | the first instruction two level-3 job traces disagree on; the opcodes a set of traces ran ([below](#trace-tools-trace-diffts-trace-opcodests)) |
@@ -46,6 +47,20 @@ test:tools`; [docs/development.md](../docs/development.md#test-suites)).
 - With `EDIABASD_PATH` and `ediabasdPath` unset, the server and the tools that start it run the
   checkout's pinned Zig build (`ediabasd/zig-out/bin/ediabasd`; `server/src/config.ts`,
   `server/src/enginePin.ts`).
+
+## The OBD live page with made-up data (`obd-dashboard-demo.ts`)
+
+```sh
+node --import ./tools/ts-resolve.mjs tools/obd-dashboard-demo.ts [--port N] [--end-after SECONDS]
+```
+
+Starts the OBD recorder's live page (`server/src/obd/dashboard.ts`) on 127.0.0.1, a free port
+unless `--port` names one, and feeds it an invented log labelled `demo` with the `warmup` preset's
+PIDs and the port voltage: about four requests a second, now and then a failed reading, a link drop
+and its gap about once a minute, and coolant past its 110 °C threshold once, from about two
+minutes. It prints that the data is made up and the address to open, and runs until Ctrl-C. With
+`--end-after` it ends the log after that many seconds and keeps serving, to show the ended page.
+It talks to no reader, no car and no recorder, and writes no file.
 
 ## The pre-flight check (`preflight-check.ts`)
 

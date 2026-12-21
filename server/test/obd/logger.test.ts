@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../src/errors.js";
-import { Logger, type LoggerOptions } from "../../src/obd/logger.js";
+import { Logger, type LoggerObserver, type LoggerOptions } from "../../src/obd/logger.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { ElmSession } from "../../src/obd/session.js";
 import { SessionWriter, slugLabel } from "../../src/obd/sessionFile.js";
@@ -68,6 +68,7 @@ function rig(
   elmOpts: (i: number) => FakeElmOptions = () => ({}),
   failConnects = 0,
   failMessage = "fake: no link",
+  observer?: LoggerObserver,
 ): Rig {
   const clock = new FakeClock();
   const elms: FakeElm[] = [];
@@ -96,6 +97,7 @@ function rig(
         await s.init();
         return s;
       },
+      ...(observer === undefined ? {} : { observer }),
     },
     opts,
   );
@@ -636,5 +638,104 @@ describe("Logger", () => {
     await expect(logger.run()).rejects.toMatchObject({ code: "obd_reader_unavailable" });
     const lines = readFileSync(join(dir, writer.name), "utf8").trim().split("\n");
     expect(JSON.parse(lines[lines.length - 1] ?? "")).toMatchObject({ type: "end", reason: "reader unavailable (obd_reader_unavailable)", samples: 0 });
+  });
+
+  describe("the observer", () => {
+    /** A run whose first reader drops after its third RPM request, then reconnects and records to 5 s. */
+    const dropRun = (observer?: LoggerObserver) => {
+      const r: Rig = rig(
+        [
+          (c, i) => ({
+            "010C": costs(c, 160, (n) => {
+              if (n === 3 && i === 0) queueMicrotask(() => r.elms[0]?.drop("bluetooth link dropped"));
+              return rpmReply(800);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 }, maxDurationMs: 5_000 },
+        () => ({}),
+        0,
+        "fake: no link",
+        observer,
+      );
+      return r;
+    };
+
+    it("sees every line after it is written, in file order, and each link change around the reconnect", async () => {
+      const seen: unknown[] = [];
+      /** For each line the observer is told of: the line, and the file's last line at that moment. */
+      const fileAtCall: { told: unknown; fileLast: unknown }[] = [];
+      let r: Rig | undefined;
+      const r1 = dropRun({
+        line: (l) => {
+          // Only record here: the logger swallows a throw from the observer, an assertion's too.
+          fileAtCall.push({ told: JSON.parse(JSON.stringify(l)), fileLast: r?.lines().at(-1) });
+          seen.push({ line: l });
+        },
+        link: (up, reason) => seen.push(reason === undefined ? { link: up } : { link: up, reason }),
+      });
+      r = r1;
+      await r1.logger.run();
+      const lines = r1.lines();
+      // Written before the observer hears of it: the file already ended with each line it was told of.
+      expect(fileAtCall.length).toBeGreaterThan(5);
+      for (const c of fileAtCall) expect(c.fileLast).toEqual(c.told);
+      const fromObserver = seen.filter((e): e is { line: unknown } => typeof e === "object" && e !== null && "line" in e).map((e) => e.line);
+      // Every line but the header (written by SessionWriter.create, not by the logger).
+      expect(fromObserver).toEqual(lines.slice(1));
+      const gapAt = seen.findIndex((e) => (e as { line?: { type?: string } }).line?.type === "gap");
+      const gap = lines.find((l) => l.type === "gap");
+      const links = seen.filter((e) => typeof e === "object" && e !== null && "link" in e);
+      expect(links).toEqual([{ link: false, reason: gap?.reason }, { link: true }]);
+      // link(false) at the start of the reconnect, link(true) when it has a session: both before the gap line.
+      expect(seen.indexOf(links[0])).toBeLessThan(seen.indexOf(links[1]));
+      expect(seen.indexOf(links[1])).toBeLessThan(gapAt);
+      expect(gap?.reason).toEqual(expect.stringContaining("bluetooth link lost"));
+    });
+
+    it("a reconnect ended by stop() gives link(false) and no link(true)", async () => {
+      const links: [boolean, string | undefined][] = [];
+      const r = rig(
+        [
+          (c, i) => ({
+            "010C": costs(c, 160, (n) => {
+              if (n === 3 && i === 0) queueMicrotask(() => r.elms[0]?.drop());
+              return rpmReply(800);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 }, maxDurationMs: 600_000 },
+        () => ({}),
+        1000,
+        "fake: no link",
+        { line: () => {}, link: (up, reason) => links.push([up, reason]) },
+      );
+      const run = r.logger.run();
+      await vi.waitFor(() => expect(r.sleeps.length).toBeGreaterThan(1));
+      r.logger.stop("stopped by user");
+      await run;
+      expect(links).toEqual([[false, expect.stringContaining("bluetooth link lost")]]);
+    });
+
+    it("an observer that throws changes nothing: the same lines are written as with no observer", async () => {
+      const plain = dropRun();
+      await plain.logger.run();
+      let calls = 0;
+      const throwing = dropRun({
+        line: () => {
+          calls++;
+          throw new Error("observer line");
+        },
+        link: () => {
+          calls++;
+          throw new Error("observer link");
+        },
+      });
+      await throwing.logger.run();
+      expect(calls).toBeGreaterThan(5);
+      expect(throwing.lines().slice(1)).toEqual(plain.lines().slice(1));
+      expect(throwing.logger.status()).toEqual(plain.logger.status());
+      expect(throwing.sleeps).toEqual(plain.sleeps);
+    });
   });
 });

@@ -1,13 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type Server, type Socket } from "node:net";
-import { tmpdir } from "node:os";
+import { request as httpRequest, type ClientRequest } from "node:http";
+import { createConnection, createServer, type AddressInfo, type Server, type Socket } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuditEntry } from "../../src/audit.js";
 import { BridgeError } from "../../src/errors.js";
 import { callTimeoutMs, ObdClient } from "../../src/obd/client.js";
+import { Dashboard, type DashboardOptions } from "../../src/obd/dashboard.js";
 import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type DaemonReader } from "../../src/obd/daemon.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import type { Port } from "../../src/obd/port.js";
@@ -877,5 +879,355 @@ describe("a ble reader end to end over the fake helper (the default opener, no o
     // The log's end closed the last session through the helper, and no helper is left.
     expect(recorded().endsWith("ATPC\r")).toBe(true);
     expect(helperPids()).toEqual([]);
+  });
+});
+
+describe("the live page (issue #45)", () => {
+  type Ev = { event: string; data: Record<string, unknown> };
+  interface Viewer {
+    events: Ev[];
+    until(pred: (evs: Ev[]) => boolean, ms?: number): Promise<void>;
+    closed: Promise<void>;
+  }
+  const viewers: ClientRequest[] = [];
+  afterEach(() => {
+    for (const r of viewers.splice(0)) r.destroy();
+  });
+
+  /** Opens the page's event stream at `url` and parses its events as they come. */
+  function view(url: string): Promise<Viewer> {
+    const { port } = new URL(url);
+    return new Promise((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: Number(port), path: "/events", headers: { Host: `127.0.0.1:${port}` }, agent: false }, (res) => {
+        const events: Ev[] = [];
+        let buf = "";
+        let onClosed: () => void = () => {};
+        const closed = new Promise<void>((r) => (onClosed = r));
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => {
+          buf += c;
+          let at: number;
+          while ((at = buf.indexOf("\n\n")) >= 0) {
+            const fields = buf.slice(0, at).split("\n");
+            buf = buf.slice(at + 2);
+            const ev = fields.find((f) => f.startsWith("event: "));
+            const data = fields.find((f) => f.startsWith("data: "));
+            if (ev !== undefined && data !== undefined) events.push({ event: ev.slice(7), data: JSON.parse(data.slice(6)) as Record<string, unknown> });
+          }
+        });
+        res.on("close", () => onClosed());
+        res.on("error", () => onClosed());
+        resolve({ events, closed, until: (pred, ms) => until(() => pred(events), ms) });
+      });
+      viewers.push(req);
+      req.on("error", reject);
+      req.end();
+    });
+  }
+
+  /** What a TCP connect to 127.0.0.1:`port` gives: "connected" or the error's code. */
+  function connectTo(host: string, port: number): Promise<string> {
+    return new Promise((resolve) => {
+      const s = createConnection(port, host);
+      s.on("connect", () => {
+        s.destroy();
+        resolve("connected");
+      });
+      s.on("error", (e: NodeJS.ErrnoException) => resolve(e.code ?? "error"));
+    });
+  }
+
+  const URL_RE = /^http:\/\/127\.0\.0\.1:\d{1,5}\/$/;
+  const named = (evs: Ev[], name: string) => evs.filter((e) => e.event === name);
+
+  it("a log's samples, failed readings and end arrive on the stream; dashboardUrl is in logStart and logStatus, after the end too", async () => {
+    await daemon({ dashboard: {} }, { ...SCRIPT, "010D": "NO DATA" });
+    const c = await client();
+    const started = await c.call<{ session: string; dashboardUrl?: string }>("logStart", { pids: ["coolant", "speed"], label: "live" });
+    expect(started.dashboardUrl).toMatch(URL_RE);
+    const url = started.dashboardUrl ?? "";
+    const port = Number(new URL(url).port);
+    expect(audits.map((e) => [e.tool, e.outcome, e.job])).toEqual([
+      ["obdlogd:dashboard", "ok", `127.0.0.1:${port}`],
+      ["obdlogd:logStart", "ok", undefined],
+    ]);
+
+    const v = await view(url);
+    await v.until((evs) => named(evs, "sample").length >= 5 && named(evs, "readfail").length >= 1);
+    expect(v.events[0]).toEqual({ event: "hello", data: { v: 1, running: true } });
+    expect(v.events[1]?.event).toBe("log");
+    const header = sessionLines(started.session)[0] ?? {};
+    expect(v.events[1]?.data).toEqual({
+      session: started.session,
+      label: "live",
+      preset: "custom",
+      started: header.started,
+      reader: "cu.FAKE-OBD",
+      protocol: "kwp",
+      voltageEverySec: 10,
+      pids: [
+        { pid: "05", key: "coolant", name: "Coolant temperature", unit: "°C", weight: 1, min: 0, max: 130, warnAbove: 110 },
+        { pid: "0D", key: "speed", name: "Vehicle speed", unit: "km/h", weight: 1, min: 0, max: 260 },
+        { pid: "0C", key: "rpm", name: "Engine speed", unit: "rpm", weight: 0, min: 0, max: 7000 },
+        { pid: "ATRV", key: "volts", name: "Voltage at the OBD port (ATRV)", unit: "V", weight: 0, min: 10, max: 16, warnBelow: 12.2 },
+      ],
+    });
+    const coolant = named(v.events, "sample").find((e) => e.data.pid === "05");
+    expect(coolant?.data).toMatchObject({ pid: "05", v: 90 });
+    expect(Object.keys(coolant?.data ?? {}).sort()).toEqual(["lat", "m", "pid", "t", "v"]);
+    // An error line goes out as readfail, without its type; no event is named error.
+    expect(named(v.events, "readfail")[0]?.data).toEqual({ t: expect.any(String), m: expect.any(Number), pid: "0D", status: "no_data" });
+    expect(named(v.events, "error")).toEqual([]);
+
+    const status = await c.call<{ running: boolean; dashboardUrl?: string }>("logStatus");
+    expect(status).toMatchObject({ running: true, dashboardUrl: url });
+    await c.call("logStop");
+    await v.until((evs) => named(evs, "end").length === 1);
+    expect(named(v.events, "end")[0]?.data).toMatchObject({ reason: "stopped by the user" });
+    expect(named(v.events, "end")[0]?.data).not.toHaveProperty("type");
+    // Every line of the file after the header is on the stream, in the file's order.
+    const fileKinds = sessionLines(started.session)
+      .slice(1)
+      .map((l) => (l.type === undefined ? "sample" : l.type === "error" ? "readfail" : String(l.type)));
+    expect(v.events.slice(2).map((e) => e.event)).toEqual(fileKinds);
+    // The log has ended; the page still shows it, so the address is still given.
+    expect(await c.call<{ running: boolean; dashboardUrl?: string }>("logStatus")).toMatchObject({ running: false, dashboardUrl: url });
+  });
+
+  it("the page names an spp reader by its device's file name, never its folder; a ble reader by its label; the session header is unchanged", async () => {
+    const home = "/var/folder-of-a-user/devices/cu.VEEPEAK";
+    await daemon({ dashboard: {}, reader: { kind: "spp", path: home } });
+    const c = await client();
+    const spp = await c.call<{ session: string; dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const v = await view(spp.dashboardUrl ?? "");
+    await v.until((evs) => named(evs, "log").length === 1);
+    expect(named(v.events, "log")[0]?.data.reader).toBe("cu.VEEPEAK");
+    expect(JSON.stringify(v.events)).not.toContain("folder-of-a-user");
+    await c.call("logStop");
+    expect(sessionLines(spp.session)[0]?.reader).toMatchObject({ path: home });
+    for (const cl of clients.splice(0)) cl.close();
+    for (const h of handles.splice(0)) await h.close();
+
+    await daemon({ dashboard: {}, reader: { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" } });
+    const c2 = await client();
+    const ble = await c2.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const v2 = await view(ble.dashboardUrl ?? "");
+    await v2.until((evs) => named(evs, "log").length === 1);
+    expect(named(v2.events, "log")[0]?.data.reader).toBe("VEEPEAK (Bluetooth LE)");
+    await c2.call("logStop");
+  });
+
+  it("a dropped link shows link down, then the gap and link up", async () => {
+    await daemon({ dashboard: {} });
+    const c = await client();
+    const { dashboardUrl } = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const v = await view(dashboardUrl ?? "");
+    await v.until((evs) => named(evs, "sample").length >= 3);
+    elms[0]?.drop("bluetooth link dropped");
+    await v.until((evs) => named(evs, "gap").length === 1 && named(evs, "link").length === 2, 5000);
+    const order = v.events.map((e) => e.event);
+    const down = order.indexOf("link");
+    const up = order.lastIndexOf("link");
+    const gap = order.indexOf("gap");
+    expect(v.events[down]?.data).toMatchObject({ up: false, reason: expect.stringContaining("bluetooth link lost") });
+    expect(v.events[up]?.data).toEqual({ up: true, t: expect.any(String) });
+    for (const i of [down, up]) expect(new Date(String(v.events[i]?.data.t)).toISOString()).toBe(v.events[i]?.data.t);
+    expect(down).toBeLessThan(gap);
+    expect(down).toBeLessThan(up);
+    expect(v.events[gap]?.data).toMatchObject({ reason: v.events[down]?.data.reason, attempts: 1 });
+    // Samples go on after the reconnect.
+    const after = named(v.events, "sample").length;
+    await v.until((evs) => named(evs, "sample").length >= after + 3);
+    await c.call("logStop");
+  });
+
+  it("the listener refuses a connect to any address of this Mac but 127.0.0.1", async () => {
+    await daemon({ dashboard: {} });
+    const c = await client();
+    const { dashboardUrl } = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const port = Number(new URL(dashboardUrl ?? "").port);
+    expect(await connectTo("127.0.0.1", port)).toBe("connected");
+    const addresses = Object.values(networkInterfaces())
+      .flat()
+      .filter((a) => a !== undefined && a.family === "IPv4" && !a.internal)
+      .map((a) => a?.address ?? "");
+    // A host with no non-internal IPv4 address (no network) has nothing to refuse: the loop is empty and the check holds vacuously.
+    for (const address of addresses) expect(await connectTo(address, port), address).toBe("ECONNREFUSED");
+    await c.call("logStop");
+  });
+
+  it("with no dashboard option there is no listener; with one there is none for health, read or dtcs", async () => {
+    let starts = 0;
+    const counting = { startDashboard: (o: DashboardOptions) => (starts++, Dashboard.start(o)) };
+    await daemon(counting);
+    const c = await client();
+    const started = await c.call<Record<string, unknown>>("logStart", { pids: ["rpm"] });
+    expect(started).not.toHaveProperty("dashboardUrl");
+    expect(await c.call("logStatus")).not.toHaveProperty("dashboardUrl");
+    await c.call("logStop");
+    expect(starts).toBe(0);
+    for (const cl of clients.splice(0)) cl.close();
+    for (const h of handles.splice(0)) await h.close();
+
+    await daemon({ dashboard: {}, ...counting });
+    const c2 = await client();
+    await c2.call("health");
+    await c2.call("read", { pids: ["rpm"] });
+    await c2.call("dtcs");
+    expect(starts).toBe(0);
+    expect(await c2.call("logStatus")).not.toHaveProperty("dashboardUrl");
+    expect(audits.map((e) => e.tool)).not.toContain("obdlogd:dashboard");
+  });
+
+  it("a dashboard that cannot start does not stop the log; the next logStart tries again; a started one stays for every later log", async () => {
+    const logs: string[] = [];
+    let starts = 0;
+    await daemon({
+      dashboard: { port: 8_999 },
+      log: (m) => logs.push(m),
+      startDashboard: (o) => {
+        starts++;
+        expect(o.port).toBe(8_999);
+        if (starts === 1) return Promise.reject(Object.assign(new Error("listen EADDRNOTAVAIL"), { code: "EADDRNOTAVAIL" }));
+        return Dashboard.start({ ...o, port: undefined });
+      },
+    });
+    const c = await client();
+    const first = await c.call<{ session: string; dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    expect(first).not.toHaveProperty("dashboardUrl");
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    expect(await c.call("logStatus")).not.toHaveProperty("dashboardUrl");
+    expect(logs.some((l) => l.includes("dashboard") && l.includes("listen EADDRNOTAVAIL"))).toBe(true);
+    await c.call("logStop");
+    expect(sessionLines(first.session).at(-1)).toMatchObject({ type: "end", reason: "stopped by the user" });
+    expect(audits.find((e) => e.tool === "obdlogd:dashboard")).toMatchObject({ outcome: "internal_error", job: "127.0.0.1:8999" });
+
+    const second = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    expect(second.dashboardUrl).toMatch(URL_RE);
+    await c.call("logStop");
+    const third = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["coolant"] });
+    expect(third.dashboardUrl).toBe(second.dashboardUrl);
+    await c.call("logStop");
+    expect(starts).toBe(2);
+    expect(audits.filter((e) => e.tool === "obdlogd:dashboard").map((e) => e.outcome)).toEqual(["internal_error", "ok"]);
+  });
+
+  it("a start that has not come within the time limit counts as failed: the log starts without the page; the next logStart tries again", async () => {
+    const logs: string[] = [];
+    let starts = 0;
+    await daemon({
+      dashboard: {},
+      dashboardStartTimeoutMs: 100,
+      log: (m) => logs.push(m),
+      startDashboard: (o) => {
+        starts++;
+        return starts === 1 ? new Promise<Dashboard>(() => {}) : Dashboard.start(o);
+      },
+    });
+    const c = await client();
+    const t0 = Date.now();
+    const first = await c.call<Record<string, unknown>>("logStart", { pids: ["rpm"] });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(first).not.toHaveProperty("dashboardUrl");
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    expect(logs.some((l) => l.includes("dashboard") && l.includes("did not start within 100 ms"))).toBe(true);
+    expect(audits.find((e) => e.tool === "obdlogd:dashboard")).toMatchObject({ outcome: "internal_error" });
+    await c.call("logStop");
+    const second = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    expect(second.dashboardUrl).toMatch(URL_RE);
+    await c.call("logStop");
+    expect(starts).toBe(2);
+  });
+
+  it("a start that resolves after the time limit is closed, not kept", async () => {
+    let late: Dashboard | null = null;
+    let starts = 0;
+    await daemon({
+      dashboard: {},
+      dashboardStartTimeoutMs: 100,
+      startDashboard: async (o) => {
+        starts++;
+        const d = await Dashboard.start(o);
+        if (starts === 1) {
+          await new Promise((r) => setTimeout(r, 300));
+          late = d;
+        }
+        return d;
+      },
+    });
+    const c = await client();
+    expect(await c.call("logStart", { pids: ["rpm"] })).not.toHaveProperty("dashboardUrl");
+    await until(() => late !== null);
+    const port = (late as Dashboard | null)?.port ?? 0;
+    await until(async () => (await connectTo("127.0.0.1", port)) === "ECONNREFUSED");
+    expect(await c.call("logStatus")).not.toHaveProperty("dashboardUrl");
+    await c.call("logStop");
+    // Not kept: the next logStart starts a listener of its own.
+    const next = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    expect(next.dashboardUrl).toMatch(URL_RE);
+    await c.call("logStop");
+  });
+
+  it("a new log replaces the old one on an open stream: log again, the ring emptied", async () => {
+    await daemon({ dashboard: {} });
+    const c = await client();
+    const a = await c.call<{ session: string; dashboardUrl?: string }>("logStart", { pids: ["rpm"], label: "one" });
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    await c.call("logStop");
+    const b = await c.call<{ session: string }>("logStart", { pids: ["coolant"], label: "two" });
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    const v = await view(a.dashboardUrl ?? "");
+    await v.until((evs) => named(evs, "sample").length >= 1);
+    expect(named(v.events, "log").map((e) => e.data.session)).toEqual([b.session]);
+    expect(named(v.events, "end")).toEqual([]);
+    await c.call("logStop");
+  });
+
+  it("listens on the configured port when it is free", async () => {
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise<void>((r) => probe.close(() => r()));
+    await daemon({ dashboard: { port } });
+    const c = await client();
+    const { dashboardUrl } = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    expect(dashboardUrl).toBe(`http://127.0.0.1:${port}/`);
+    await c.call("logStop");
+  });
+
+  it("a viewer does not keep the recorder up: the idle exit closes the page and its streams", async () => {
+    const h = await daemon({ dashboard: {}, idleExitMs: 100 });
+    const c = await client();
+    const { dashboardUrl } = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const v = await view(dashboardUrl ?? "");
+    await v.until((evs) => named(evs, "sample").length >= 1);
+    await c.call("logStop");
+    c.close();
+    await h.done;
+    await v.closed;
+    expect(await connectTo("127.0.0.1", Number(new URL(dashboardUrl ?? "").port))).toBe("ECONNREFUSED");
+  });
+
+  it("shutdown while recording sends the end, then closes the page", async () => {
+    const h = await daemon({ dashboard: {} });
+    const c = await client();
+    const { dashboardUrl } = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    const v = await view(dashboardUrl ?? "");
+    await v.until((evs) => named(evs, "sample").length >= 1);
+    await h.close();
+    await v.closed;
+    expect(named(v.events, "end").map((e) => e.data.reason)).toEqual(["obdlogd stopped"]);
+    expect(await connectTo("127.0.0.1", Number(new URL(dashboardUrl ?? "").port))).toBe("ECONNREFUSED");
+  });
+
+  it("obdlogd's configuration takes dashboard {} or {port} and refuses a port out of range or another key", () => {
+    const base = { dataDir: "/d", policyPath: "/p/obd.json", reader: { kind: "spp", path: "/dev/cu.X" } };
+    const parse = (extra: object) => parseDaemonConfig(JSON.stringify({ ...base, ...extra }));
+    expect(parse({}).dashboard).toBeUndefined();
+    expect(parse({ dashboard: {} }).dashboard).toEqual({});
+    expect(parse({ dashboard: { port: 8080 } }).dashboard).toEqual({ port: 8080 });
+    for (const bad of [{ port: 80 }, { port: 65536 }, { port: 8080.5 }, { port: "8080" }, { host: "0.0.0.0" }, true]) {
+      expect(() => parse({ dashboard: bad }), JSON.stringify(bad)).toThrow(/obdlogd's configuration is not valid: dashboard/);
+    }
   });
 });

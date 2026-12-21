@@ -154,7 +154,8 @@ use in place of the reader's own search; the first run found the DME on `5` by t
 Without `obdReader` there are no `obd_*` tools at all; with it set and still no `obd_*` tools,
 the server's stderr says why ([install.md](install.md#troubleshooting)). The full rules are in
 [tools.md](tools.md#obd-bluetooth-reader) and the `_obdReader` comment in
-`config.local.example.json`.
+`config.local.example.json`. `dashboard` and `dashboardPort`, both optional, are the
+[live page](#the-live-page)'s.
 
 The recorder (below) keeps the reader it was started with. After changing `obdReader`, restart
 Claude, and if a recorder is still running, wait until it exits by itself (five minutes with no
@@ -167,8 +168,8 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 | `obd_health` | first call: the reader, its protocol, the voltage at the port, which modules answer, the supported PIDs, the VIN if the car gives it, whether a log is running |
 | `obd_read` | one reading of 1–12 PIDs (`rpm`, `coolant`, or hex such as `0C`) |
 | `obd_read_dtcs` | the warning lamp (MIL), stored and pending codes, the freeze frame; codes only |
-| `obd_log_start` | starts a log: a preset (`drive`, the default; `warmup`; `trims`; `coldstart`) or a PID list, an optional label and time limit |
-| `obd_log_status` | the running log: time so far, samples, gaps, rates, last values |
+| `obd_log_start` | starts a log: a preset (`drive`, the default; `warmup`; `trims`; `coldstart`) or a PID list, an optional label and time limit; gives the [live page](#the-live-page)'s address |
+| `obd_log_status` | the running log: time so far, samples, gaps, rates, last values, and the live page's address |
 | `obd_log_stop` | stops the log and returns its summary |
 | `obd_log_list` | the recorded sessions, newest first |
 | `obd_log_read` | the summary of any session, optionally a time window and bucket size |
@@ -217,6 +218,63 @@ Also `read <pid…>`, `dtcs` and `--max-minutes N`. In a checkout it is
 `node server/dist/obdlog.js`; an installed bridge has `bin/bimmer-bridge-obdlog`. It reads the
 same settings file and talks to the same recorder, so a log started from the CLI can be stopped
 and read by Claude.
+
+## The live page
+
+While a log runs, the recorder also serves a page that shows it as it records, in a browser on
+the same Mac. It is for a passenger, or for a parked car with the engine running; it is not for
+the driver to watch. It has not yet shown a real log: it is built and checked at the desk only,
+against a fake reader and the demo below.
+
+**What it shows.** For each of the log's PIDs, and for engine speed and the port voltage, the
+last value, a dial where the value has a scale, the requests a second, and a chart of the last 2,
+5 or 15 minutes. Above them: the log's label, preset and reader (for a Bluetooth serial reader
+its device's file name, such as `cu.OBDII`, never its folder), whether it is recording, has ended
+or is reconnecting to the reader (with the reason), the time since the start, the samples, the
+gaps and the requests a second over the last 30 s. A gap is hatched on the charts and a
+threshold is a dashed line, with a flag on the value past it: coolant above 110 °C, a short-term
+fuel trim beyond ±15 % or a long-term one beyond ±10 %, the port voltage below
+`battery.warnBelowVolts` (else 12.2 V), the same thresholds as `obd_log_read`'s summary. They
+are for the eye only: nothing acts on them. A value with no reading for three of its own intervals
+(at least 5 s; 30 s while it has only one) is marked stale, so the port voltage, read every 10 s,
+is not stale between two readings. A tile counts its PID's failed readings and gives the last
+one's reason. A page opened after the start catches up on the log so far (up to its last 20 000
+lines).
+
+**Its address.** `obd_log_start` and `obd_log_status` end with a line that gives it (the CLI's
+`start` and `status` too):
+
+```
+Live page, on this Mac only (for a passenger or a parked car, not for the driver to watch): http://127.0.0.1:<port>/
+```
+
+The page starts with the recorder's first log, never for `obd_health`, `obd_read` or
+`obd_read_dtcs`, and stays up until the recorder exits (after five minutes with no log and no
+client); an open page does not keep it running. The address stays the same for every log
+until then. If the page could not start (within 2 s), the log starts without it and the line is
+left out; the next `obd_log_start` tries again.
+
+**No controls.** The page only shows. Its one choice is the chart's window; nothing on it, and
+nothing a browser sends, can start, stop or change a log or reach the reader. A log is started
+and stopped with the tools or the CLI.
+
+**Who can see it.** It listens on `127.0.0.1` only, so another computer cannot reach it, but any
+program run by any user of this Mac can read it while it is up. It shows the same readings as the
+session file: no VIN and no location. Another site's page cannot read it or use it up: a request
+with an `Origin` other than `http://127.0.0.1:<port>` or `http://localhost:<port>` is refused, and
+so is one the browser marks as from another site (`Sec-Fetch-Site`), except opening the page
+itself from a link. How each limit is enforced:
+[safety.md](safety.md#the-obd-reader-optional-obdreader), row 6.
+
+**Settings.** Two optional keys in `obdReader`: `"dashboard": false` turns the page off (the
+recorder then listens on its Unix socket alone), and `"dashboardPort"` (1024 to 65535) is the port
+to use, else a free one (also when that one is taken). The details:
+[tools.md](tools.md#the-obd-recorder) and [the `obdReader` setting](tools.md#the-obdreader-setting).
+
+**Trying it at the desk.** In a checkout,
+`node --import ./tools/ts-resolve.mjs tools/obd-dashboard-demo.ts` serves the page fed with a
+made-up warm-up, and prints its address. It talks to no reader and no recorder
+([tools/README.md](../tools/README.md#the-obd-live-page-with-made-up-data-obd-dashboard-demots)).
 
 ## A cold-start log
 

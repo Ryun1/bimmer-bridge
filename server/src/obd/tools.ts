@@ -104,6 +104,7 @@ export class ObdActions {
       policyPath: d.policyPath ?? defaultObdPolicyPath(),
       ...(d.warnBelowVolts === undefined ? {} : { warnBelowVolts: d.warnBelowVolts }),
       ...(d.auditLogPath === undefined ? {} : { auditLogPath: d.auditLogPath }),
+      ...(r.dashboard === false ? {} : { dashboard: r.dashboardPort === undefined ? {} : { port: r.dashboardPort } }),
     };
   }
 
@@ -272,7 +273,8 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
       title: "Start an OBD log",
       description:
         "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims, coldstart) " +
-        "or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID. " +
+        "or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID, " +
+        "and, when the live page is on, its address (a page on this Mac that shows the log as it records). " +
         `The log ends with obd_log_stop, at its time limit (coldstart: ${COLDSTART_MAX_MINUTES} minutes unless maxMinutes is given), or by itself when the engine has been off for 10 minutes.` +
         TALKS_TO_CAR,
       inputSchema: LogStartInput,
@@ -286,7 +288,8 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
     {
       title: "OBD log status",
       description:
-        "Whether an OBD log is running: its session, time so far, samples, gaps, and each PID's rate and last value; or how the last one ended. " +
+        "Whether an OBD log is running: its session, time so far, samples, gaps, and each PID's rate and last value; or how the last one ended; " +
+        "and the live page's address while the recorder serves it. " +
         "Asks the recorder only; nothing is sent to the car, and no recorder is started. Read-only.",
       annotations: { title: "OBD log status", ...readOnly },
     },
