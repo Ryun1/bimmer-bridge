@@ -7,12 +7,16 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-Everything on main since 0.16.0; the version stays 0.16.0 until a release is made. The job policy
-(version 8) and the telegram rule (version 2) are unchanged. Two rules are stricter: the frame gate
+Nothing on main since 0.17.0 yet.
+
+## What changed in 0.17.0
+
+The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job
+policy (version 8) and the telegram rule (version 2) are unchanged from 0.16.0. Two rules are stricter: the frame gate
 refuses a send on a line that was not set for its concept, and there is a new line policy for the
 optional Bluetooth OBD reader (`policy/obd.json`, version 1). The server has four more tools
 (`ediabas_drain_read`, `car_log_add`, `car_log_list` and `car_log_remove`: twenty-three in all),
-and eight `obd_*` tools more when `obdReader` is set.
+and nine `obd_*` tools more when `obdReader` is set (thirty-two in all).
 
 **At the car.** One session, on 2026-12-20, with main as it was on 15 December (through the
 reader's stage 1): a cable session with a whole-car sweep, and the reader's first run
@@ -22,8 +26,20 @@ car once. Everything below that came after has not: the fixes from that session,
 drain read, the dated wake-ups, the cold-start log, the wider log presets, the later engine savings and everything over
 Bluetooth LE.
 
-**To get this on a Mac that runs the server from a checkout**, follow the steps under "The repo
-layout" below: they are the whole update.
+**Update**, by how the bridge was installed ([install.md](docs/install.md#updating)):
+
+- **A checkout whose own server you run:** the steps under "The repo layout" below. They are the
+  whole update, and they are needed: the server's folder has a new name.
+- **Homebrew:** `brew update`, then `brew upgrade bimmer-bridge`, once the formula on `main` holds
+  this release's checksum (a commit shortly after the release is published). On a Mac the formula
+  now builds the reader's Bluetooth LE helper, so it needs the Xcode Command Line Tools.
+- **A Linux tarball:** unpack the new one beside the old, point the registration at its launcher,
+  and remove the old folder.
+
+Then quit Claude Desktop (Cmd+Q) and reopen it, and start a new Claude Code session. From a
+checkout, warm the pre-flight cache at the desk
+([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)): a new version empties it.
+Upload the new `.skill` files on claude.ai. The optional watch side has steps of its own, below.
 
 - **A Bluetooth OBD reader (optional).** With `obdReader` in the settings the server offers nine
   `obd_*` tools: `obd_health`, `obd_read`, `obd_read_dtcs` and six for logs (`obd_log_start`,
