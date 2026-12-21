@@ -411,9 +411,12 @@ export function diffSessions(cur: MergedSnapshot, prevRead: MergedSnapshot, offs
   const from = paired.length ? Math.min(...paired) : Math.min(Date.parse(prev.start), ...readTimes(Object.values(prev.reads)));
   const curTimes = readTimes(Object.values(cur.reads));
   const to = curTimes.length ? Math.max(...curTimes) : Date.parse(cur.start);
+  // A module not read in the previous session is checked at that session's own latest read, not at a stand-in's.
+  const prevTimes = readTimes(Object.values(prevRead.reads));
+  const prevAt = prevTimes.length ? Math.max(...prevTimes) : Date.parse(prevRead.start);
   const withFuse = (text: string): string =>
-    log.length && Number.isFinite(from) && Number.isFinite(to)
-      ? text.replace(/^( {2}not compared: (\S+) [FI]S_LESEN not read in (this|the previous) session)$/gm, (line, _l: string, ecu: string, side: string) => line + unpoweredNote(log, ecu, side === "this" ? to : from))
+    log.length && Number.isFinite(prevAt) && Number.isFinite(to)
+      ? text.replace(/^( {2}not compared: (\S+) [FI]S_LESEN not read in (this|the previous) session)$/gm, (line, _l: string, ecu: string, side: string) => line + unpoweredNote(log, ecu, side === "this" ? to : prevAt))
       : text;
   const logSection = log.length && Number.isFinite(from) && Number.isFinite(to) ? [carLogSection(log, from, to, (ecu) => answeredIn(cur, ecu))] : [];
   return [
