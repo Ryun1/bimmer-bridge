@@ -33,10 +33,10 @@
 //! The open does not scan a second time in one case only (the sweep plan's D10; a scan walks
 //! every process's descriptors, up to about 13 ms): the Device's last holder check answered
 //! none, for a port byte for byte the one the open has just resolved, less than
-//! `holder_reuse_ms` (100 ms) before, on the Device's monotonic clock. What is reused is that
-//! one answer, "none on this path", and it is used by one open at most: every open clears it
-//! first, whether it reaches the holder step or stops at an earlier door, and every check
-//! replaces it. A busy answer, a check that could not answer, no port, a clock that cannot be
+//! `holder_reuse_ms` (100 ms) before, on the Device's monotonic clock, which counts sleep. What
+//! is reused is that one answer, "none on this path", and it is used by one open at most: every
+//! open clears it first, whether it reaches the holder step or stops at an earlier door, and
+//! every check replaces it. A busy answer, a check that could not answer, no port, a clock that cannot be
 //! read, another port, or an older answer is not reused: the open scans as before. The Device
 //! does not know which request asked the check; within a request the engine runner's check
 //! comes just before the first live job's open, and requests are served one at a time. A
@@ -133,10 +133,12 @@ pub const holder_reuse_ms: u64 = 100;
 /// A monotonic clock in milliseconds, or null when it gives no such count.
 const MonotonicMsFn = *const fn (io: std.Io) ?u64;
 
-/// The machine's monotonic clock (`awake`), in milliseconds; null if its reading is not a
-/// count from zero, so nothing is remembered and nothing reused on it.
-fn awakeMs(io: std.Io) ?u64 {
-    const ns = std.Io.Timestamp.now(io, .awake).nanoseconds;
+/// The machine's monotonic clock that counts sleep (`boot`: CLOCK_MONOTONIC_RAW on macOS,
+/// CLOCK_BOOTTIME on Linux), in milliseconds, so a "none" from before the machine slept is old
+/// after it; null if its reading is not a count from zero, so nothing is remembered and nothing
+/// reused on it.
+fn bootMs(io: std.Io) ?u64 {
+    const ns = std.Io.Timestamp.now(io, .boot).nanoseconds;
     return std.math.cast(u64, @divFloor(ns, std.time.ns_per_ms));
 }
 
@@ -154,8 +156,8 @@ pub const Device = struct {
     /// field is `void`, as the front's test options).
     find: if (builtin.is_test) FindFn else void = if (builtin.is_test) findCable else {},
     /// The monotonic clock the remembered holder answer is timed on; tests only (outside a test
-    /// build this field is `void`, and the Device reads `awakeMs`).
-    monotonic_ms: if (builtin.is_test) MonotonicMsFn else void = if (builtin.is_test) awakeMs else {},
+    /// build this field is `void`, and the Device reads `bootMs`).
+    monotonic_ms: if (builtin.is_test) MonotonicMsFn else void = if (builtin.is_test) bootMs else {},
     /// The last holder check's "none" and the port it was about, or null (the head says when
     /// the open uses it). Under `remembered_lock`.
     remembered: ?Remembered = null,
@@ -299,9 +301,9 @@ pub const Device = struct {
         return r;
     }
 
-    /// The Device's monotonic clock, in milliseconds, or null (`awakeMs`).
+    /// The Device's monotonic clock, in milliseconds, or null (`bootMs`).
     fn nowMs(self: *Device) ?u64 {
-        return if (builtin.is_test) self.monotonic_ms(self.io) else awakeMs(self.io);
+        return if (builtin.is_test) self.monotonic_ms(self.io) else bootMs(self.io);
     }
 };
 
@@ -767,6 +769,14 @@ test "open: a clock that cannot be read means nothing is reused; the open scans"
     TestClock.ms -= 1;
     try expectFailed(.no_device, r.open());
     try testing.expectEqual(4, Probe.now.holder_checks);
+}
+
+test "open: the Device's own clock reads a count that does not go back" {
+    // The boot clock (it counts sleep); a test cannot make the machine sleep, so this holds
+    // only that it is read and monotonic.
+    const first = bootMs(testing.io) orelse return error.TestUnexpectedResult;
+    const second = bootMs(testing.io) orelse return error.TestUnexpectedResult;
+    try testing.expect(second >= first);
 }
 
 test "open: one check serves one open; the second open scans" {
