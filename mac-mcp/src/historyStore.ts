@@ -40,6 +40,8 @@ export interface ViewContext {
   meanings?: Map<string, Meaning>;
   /** When the read was taken (ms since the epoch), for the KGM wake-up rows' times; without it no time is printed. */
   readAt?: number;
+  /** KGM block 1: block 3's read to compare with (as `previous` is for block 3), so both tables check one counter alike. */
+  block3Previous?: StoredRead;
 }
 
 export const NOT_COMPARED_TRIMMED = "trimmed with results";

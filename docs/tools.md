@@ -382,9 +382,12 @@ the same text as the tools; on failure the bracketed error on stderr and exit 1;
   restarts: going from the newest row to older ones, the first row with a higher counter than the
   row before it and every older row print `–` ("Rows from row N on are older than a counter
   restart and are not dated."), as do placeholder counters (0xFF…). Block 1 rows are dated from
-  the same call's block 3 (no block 3 in the call: no column, and the note says so), only when
-  the row's km is at or above the oldest dated block 3 row's, and always as `no later than`. A
-  view given no read time prints no times. Desk evidence: between the stored reads of 2026-12-04
+  the same call's block 3 anchor (no block 3 in the call: no column, and the note says so), only
+  when the row's km is at or above the oldest dated block 3 row's (a row with no km is not
+  dated), with the same check against block 3's earlier stored read, so both tables say `about`
+  or both say `no later than`. While the table has times, the `Highest rel. time` line is left
+  out (after a counter restart it can name an old row). A view given no read time prints no
+  times and keeps the `Highest rel. time` line. Desk evidence: between the stored reads of 2026-12-04
   20:13:03Z and 2026-12-20 22:29:03Z the newest row's counter advanced 1,390,436 s against
   1,390,560 s on the clock.
 - **List vs detail (0.14.0).** When one read (a batch, a stored session) has both a code's list

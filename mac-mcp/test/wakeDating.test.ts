@@ -138,6 +138,10 @@ describe("dateBlock1", () => {
     // A counter above the anchor's is from before a restart.
     expect(rows[3]).toMatchObject({ at: null, why: "restart" });
     expect(rows[4]).toMatchObject({ at: null, why: "no counter" });
+    // A row with no km cannot be placed against the floor.
+    const noKm = block1([[0x27, 1360857, 196984]]);
+    noKm[0]!.f.delete("km");
+    expect(dateBlock1(noKm, b3)[0]).toMatchObject({ at: null, why: "no mileage" });
   });
 
   it("nothing is dated when block 3 dated nothing", () => {

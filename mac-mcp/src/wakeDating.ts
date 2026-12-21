@@ -19,7 +19,7 @@ export interface DatedRow {
   /** ms, or null when not dated. */
   at: number | null;
   /** Why not dated. */
-  why?: "restart" | "no counter" | "mileage below the dated rows";
+  why?: "restart" | "no counter" | "mileage below the dated rows" | "no mileage";
 }
 
 export interface Dating {
@@ -27,10 +27,21 @@ export interface Dating {
   quality: "checked" | "upper-bound";
   /** One line for the view: the check and its result, or why there is none. */
   note: string;
+  /**
+   * The check's clause alone (`checked against the read of …: 2 min apart over 16.1 days`, or why
+   * not), for a view that dates other rows from the same anchor; absent when the anchor is not dated.
+   */
+  check?: string;
 }
 
-const HEAD = "Times: the cluster's counter, anchored on the newest row as this read's own wake-up";
 const UPPER = 'times are upper bounds ("no later than")';
+
+/** The note's head, before the check's clause; `anchor` names the row the counter is anchored on. */
+export const anchorHead = (anchor = "the newest row"): string => `Times: the cluster's counter, anchored on ${anchor} as this read's own wake-up`;
+
+/** `; times are upper bounds ("no later than")` for an upper-bound dating, else nothing. */
+export const upperText = (quality: Dating["quality"]): string => (quality === "checked" ? "" : `; ${UPPER}`);
+
 
 /** `2026-12-16 07:37`, local time. */
 const minute = (ms: number): string => localTime(new Date(ms)).slice(0, 16);
@@ -85,10 +96,11 @@ export function dateBlock3(records: Rec[], readAt: number, check?: { records: Re
     return { rec, at: readAt - (rel1 - rel) * 1000 };
   });
   const c = checkAnchor(rel1, readAt, check);
-  let note = c.ok ? `${HEAD}; ${c.text}.` : `${HEAD}; ${c.text}; ${UPPER}.`;
+  const quality = c.ok ? "checked" : "upper-bound";
+  let note = `${anchorHead()}; ${c.text}${upperText(quality)}.`;
   if (restartAt !== undefined) note += ` Rows from row ${restartAt} on are older than a counter restart and are not dated.`;
   if (noCounter) note += " Rows without a counter (0xFF…) are not dated.";
-  return { rows, quality: c.ok ? "checked" : "upper-bound", note };
+  return { rows, quality, note, check: c.text };
 }
 
 /** Block 1 rows from block 3's anchor: dated only when the row's km is at or above the oldest dated block-3 row's. */
@@ -102,8 +114,9 @@ export function dateBlock1(records: Rec[], block3: Dating): DatedRow[] {
     const rel = relOf(rec);
     if (rel === undefined) return { rec, at: null, why: "no counter" };
     const km = kmOf(rec);
-    // Older rows may predate a restart; a row without km cannot be placed either.
-    if (km === undefined || floor === undefined || km < floor) return { rec, at: null, why: "mileage below the dated rows" };
+    if (km === undefined) return { rec, at: null, why: "no mileage" };
+    // Older rows may predate a restart.
+    if (floor === undefined || km < floor) return { rec, at: null, why: "mileage below the dated rows" };
     if (rel > rel1) return { rec, at: null, why: "restart" };
     return { rec, at: anchor.at! - (rel1 - rel) * 1000 };
   });

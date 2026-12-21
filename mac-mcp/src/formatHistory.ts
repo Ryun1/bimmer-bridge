@@ -2,7 +2,7 @@ import type { JobResult } from "./apiTypes.js";
 import { mileageText, offsetFor } from "./mileage.js";
 import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import type { ViewContext } from "./historyStore.js";
-import { dateBlock1, dateBlock3, whenText, type Dating, type DatedRow } from "./wakeDating.js";
+import { anchorHead, dateBlock1, dateBlock3, upperText, whenText, type Dating, type DatedRow } from "./wakeDating.js";
 
 /**
  * The wake-up view for KGM_60's history blocks (STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1/2/3;
@@ -435,8 +435,9 @@ const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
 
 /**
  * The view's times (wakeDating.ts) for the records that hold data: block 3 from its own newest
- * row, checked against the earlier read; block 1 from the same call's block 3 (`ctx.batch`),
- * unchecked. `rows` is absent when block 1 has no block 3 to anchor on.
+ * row, block 1 from the same call's block 3 (`ctx.batch`); both checked against block 3's earlier
+ * read (`ctx.previous`, `ctx.block3Previous`). `rows` is absent when block 1 has no block 3 to
+ * anchor on.
  */
 function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prevRecs: Rec[] | undefined): { rows?: Map<Rec, DatedRow>; quality: Dating["quality"]; note: string } {
   const byRec = (rows: DatedRow[]) => new Map(rows.map((x) => [x.rec, x]));
@@ -447,13 +448,17 @@ function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prev
   }
   const b3 = (ctx.batch ?? []).find((r) => JOBS[r.job.toUpperCase()] === 3 && isHistoryResult(r));
   if (!b3) return { quality: "upper-bound", note: "Times: not dated: block 3 is not in this call (its newest row is the anchor)." };
-  const d3 = dateBlock3(parseBlock(b3).records, readAt);
+  const p3 = ctx.block3Previous;
+  const check = p3 ? { records: parseBlock({ ...b3, systemResults: null, sets: p3.sets }).records, readAt: Date.parse(p3.at) } : undefined;
+  const d3 = dateBlock3(parseBlock(b3).records, readAt, check);
   const rows = dateBlock1(own, d3);
-  if (d3.rows[0]?.at === null || d3.rows[0]?.at === undefined) return { rows: byRec(rows), quality: d3.quality, note: "Times: not dated: block 3's newest row, the anchor, has no counter or time." };
-  const notes = ["Times: the cluster's counter, anchored on block 3's newest row as this read's own wake-up; checked in block 3's view only, so times are upper bounds (\"no later than\")."];
+  // Block 3 dated nothing (no row, no counter on its newest row, no read time): its own note says why.
+  if (d3.check === undefined) return { rows: byRec(rows), quality: d3.quality, note: d3.note.replace(/^Times: /, "Times, from block 3: ") };
+  const notes = [`${anchorHead("block 3's newest row")}; ${d3.check}${upperText(d3.quality)}.`];
   if (rows.some((x) => x.why === "mileage below the dated rows")) notes.push("Rows below the oldest dated block-3 row's km are not dated (they may be older than a counter restart).");
   if (rows.some((x) => x.why === "restart")) notes.push("Rows with a counter above the anchor's are older than a counter restart and are not dated.");
   if (rows.some((x) => x.why === "no counter")) notes.push("Rows without a counter (0xFF…) are not dated.");
+  if (rows.some((x) => x.why === "no mileage")) notes.push("Rows without a km are not dated.");
   return { rows: byRec(rows), quality: d3.quality, note: notes.join(" ") };
 }
 
@@ -553,7 +558,9 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
     const counts = [...byModule.entries()].sort((a, b) => b[1] - a[1]).map(([m, n]) => `${m} ${n}`);
     out.push(`Wake-ups by module: ${counts.join(", ")}`);
   }
-  if (latest) out.push(`Highest rel. time (${latest.rel}${latest.unit}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
+  // With times in the table it would contradict them (a row older than a counter restart can hold the highest).
+  const timed = [...(datedRows?.values() ?? [])].some((d) => d.at !== null || d.why === "restart");
+  if (latest && !timed) out.push(`Highest rel. time (${latest.rel}${latest.unit}): ${latest.rows.join("; ")}. That is the most recent wake-up if the counter only counts up.`);
   for (const [reason, n] of empty) out.push(`${plural(n, block === 2 ? "unused record" : "empty record")} not shown (${reason}).`);
   if (emptyTemplate) out.push(`The unnumbered fields (${emptyTemplate}: the SGBD's template) are not shown.`);
   if (unusedSlots) out.push(`${plural(unusedSlots, "unused module slot")} not shown (diag id 0).`);
