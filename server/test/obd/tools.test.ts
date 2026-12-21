@@ -743,12 +743,12 @@ describe("formatLogStart and formatLogStatus: the live page's address", () => {
 });
 
 describe("the log tools' descriptions", () => {
-  it("obd_log_start and obd_log_status say they give the live page's address", async () => {
+  it("obd_log_start and obd_log_status say they give the live page's address, and when", async () => {
     const { client } = await connect();
     const tools = (await client.listTools()).tools;
-    for (const name of ["obd_log_start", "obd_log_status"]) {
-      expect(tools.find((t) => t.name === name)?.description, name).toMatch(/live page's address/);
-    }
+    // Each with its condition: the page can be off (obdReader.dashboard false) or not started.
+    expect(tools.find((t) => t.name === "obd_log_start")?.description).toContain("when the live page is on, its address");
+    expect(tools.find((t) => t.name === "obd_log_status")?.description).toContain("the live page's address while the recorder serves it");
     await client.close();
   });
 });

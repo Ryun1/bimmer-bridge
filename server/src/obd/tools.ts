@@ -274,7 +274,7 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
       description:
         "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims, coldstart) " +
         "or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID, " +
-        "and the live page's address (a page on this Mac that shows the log as it records). " +
+        "and, when the live page is on, its address (a page on this Mac that shows the log as it records). " +
         `The log ends with obd_log_stop, at its time limit (coldstart: ${COLDSTART_MAX_MINUTES} minutes unless maxMinutes is given), or by itself when the engine has been off for 10 minutes.` +
         TALKS_TO_CAR,
       inputSchema: LogStartInput,

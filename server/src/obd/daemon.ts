@@ -83,6 +83,8 @@ export interface DaemonOptions {
   dashboard?: { port?: number | undefined } | undefined;
   /** Test seam: starts the live page's listener (default `Dashboard.start`). */
   startDashboard?: ((opts: DashboardOptions) => Promise<Dashboard>) | undefined;
+  /** Test seam: how long the live page's start may take before it counts as failed (default 2000 ms). */
+  dashboardStartTimeoutMs?: number | undefined;
 }
 
 export interface DaemonHandle {
@@ -95,6 +97,8 @@ export interface DaemonHandle {
 
 const DEFAULT_IDLE_EXIT_MS = 300_000;
 const DEFAULT_SESSION_IDLE_MS = 60_000;
+/** The live page's start is awaited in logStart with the reader open: past this it counts as failed, so it can never stall a log. */
+const DASHBOARD_START_TIMEOUT_MS = 2000;
 const VOLTS_EVERY_SEC = 10;
 const ATPC_TIMEOUT_MS = 1000;
 const MAX_PIDS = 12;
@@ -600,16 +604,35 @@ class Daemon implements DaemonHandle {
 
   /**
    * Starts the live page's listener when the options ask for one and it is not up: inside
-   * `logStart`'s serial section, so never for a one-shot op. A failure is logged and audited with
-   * its code, and the log starts without it; the next `logStart` tries again. Never rejects.
+   * `logStart`'s serial section, so never for a one-shot op. A failure, or a start that has not come
+   * within DASHBOARD_START_TIMEOUT_MS, is logged and audited with its code, and the log starts
+   * without it; the next `logStart` tries again. A start that comes after the limit is closed. Never rejects.
    */
   private async ensureDashboard(): Promise<void> {
     const want = this.opts.dashboard;
     if (want === undefined || this.dashboard !== null || this.closing !== null) return;
     const t0 = performance.now();
     const start = this.opts.startDashboard ?? ((o: DashboardOptions) => Dashboard.start(o));
+    const limitMs = this.opts.dashboardStartTimeoutMs ?? DASHBOARD_START_TIMEOUT_MS;
     try {
-      const dash = await start({ port: want.port, log: (m) => this.opts.log?.(m) });
+      const starting = start({ port: want.port, log: (m) => this.opts.log?.(m) });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const limit = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          // Too late to be used: a listener that comes after all is closed, never kept or leaked.
+          starting.then(
+            (late) => late.close().catch(() => {}),
+            () => {},
+          );
+          reject(new Error(`the live page did not start within ${limitMs} ms`));
+        }, limitMs);
+      });
+      let dash: Dashboard;
+      try {
+        dash = await Promise.race([starting, limit]);
+      } finally {
+        clearTimeout(timer);
+      }
       if (this.closing !== null) {
         await dash.close();
         return;

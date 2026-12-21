@@ -1028,7 +1028,7 @@ describe("the live page (issue #45)", () => {
       .flat()
       .filter((a) => a !== undefined && a.family === "IPv4" && !a.internal)
       .map((a) => a?.address ?? "");
-    if (addresses.length === 0) console.log("daemon LAN check: this host has no non-internal IPv4 address, nothing to refuse (vacuous pass)");
+    // A host with no non-internal IPv4 address (no network) has nothing to refuse: the loop is empty and the check holds vacuously.
     for (const address of addresses) expect(await connectTo(address, port), address).toBe("ECONNREFUSED");
     await c.call("logStop");
   });
@@ -1087,6 +1087,62 @@ describe("the live page (issue #45)", () => {
     await c.call("logStop");
     expect(starts).toBe(2);
     expect(audits.filter((e) => e.tool === "obdlogd:dashboard").map((e) => e.outcome)).toEqual(["internal_error", "ok"]);
+  });
+
+  it("a start that has not come within the time limit counts as failed: the log starts without the page; the next logStart tries again", async () => {
+    const logs: string[] = [];
+    let starts = 0;
+    await daemon({
+      dashboard: {},
+      dashboardStartTimeoutMs: 100,
+      log: (m) => logs.push(m),
+      startDashboard: (o) => {
+        starts++;
+        return starts === 1 ? new Promise<Dashboard>(() => {}) : Dashboard.start(o);
+      },
+    });
+    const c = await client();
+    const t0 = Date.now();
+    const first = await c.call<Record<string, unknown>>("logStart", { pids: ["rpm"] });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(first).not.toHaveProperty("dashboardUrl");
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    expect(logs.some((l) => l.includes("dashboard") && l.includes("did not start within 100 ms"))).toBe(true);
+    expect(audits.find((e) => e.tool === "obdlogd:dashboard")).toMatchObject({ outcome: "internal_error" });
+    await c.call("logStop");
+    const second = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    expect(second.dashboardUrl).toMatch(URL_RE);
+    await c.call("logStop");
+    expect(starts).toBe(2);
+  });
+
+  it("a start that resolves after the time limit is closed, not kept", async () => {
+    let late: Dashboard | null = null;
+    let starts = 0;
+    await daemon({
+      dashboard: {},
+      dashboardStartTimeoutMs: 100,
+      startDashboard: async (o) => {
+        starts++;
+        const d = await Dashboard.start(o);
+        if (starts === 1) {
+          await new Promise((r) => setTimeout(r, 300));
+          late = d;
+        }
+        return d;
+      },
+    });
+    const c = await client();
+    expect(await c.call("logStart", { pids: ["rpm"] })).not.toHaveProperty("dashboardUrl");
+    await until(() => late !== null);
+    const port = (late as Dashboard | null)?.port ?? 0;
+    await until(async () => (await connectTo("127.0.0.1", port)) === "ECONNREFUSED");
+    expect(await c.call("logStatus")).not.toHaveProperty("dashboardUrl");
+    await c.call("logStop");
+    // Not kept: the next logStart starts a listener of its own.
+    const next = await c.call<{ dashboardUrl?: string }>("logStart", { pids: ["rpm"] });
+    expect(next.dashboardUrl).toMatch(URL_RE);
+    await c.call("logStop");
   });
 
   it("a new log replaces the old one on an open stream: log again, the ring emptied", async () => {

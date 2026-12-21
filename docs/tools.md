@@ -1397,9 +1397,11 @@ and the summary ends that gap's event with `; last open error: …`.
 a live page of the log on `http://127.0.0.1:<port>/`: `obdReader.dashboardPort` when it is set and
 free, else a free port. The listener starts at the recorder's first `logStart` (never for
 `health`, `read` or `dtcs`), after the reader is open and before the log begins, and stays up until
-the recorder exits. A listener that cannot start is a line in the recorder's log, and the log
-starts without it; the next `logStart` tries again. Each start is one audit line: tool
-`obdlogd:dashboard`, outcome `ok` (or the error's code), `job` `127.0.0.1:<port>`. The `logStart`
+the recorder exits. A listener that cannot start, or has not started within 2 s, is a line in the
+recorder's log, and the log starts without it (a listener that comes later is closed); the next
+`logStart` tries again. Each start is one audit line, tool `obdlogd:dashboard`: outcome `ok` with
+`job` `127.0.0.1:<port>`, or for a failed start the error's code, with `job` `127.0.0.1:<port>` when
+`dashboardPort` is set and no `job` otherwise. The `logStart`
 and `logStatus` results carry `dashboardUrl` while the listener is up (after the log has ended
 too), and `obd_log_start` and `obd_log_status` then end with this line (only for an address of the
 form `http://127.0.0.1:<port>/`):
