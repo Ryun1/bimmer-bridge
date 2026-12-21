@@ -226,7 +226,10 @@ lower bound.
 **Low battery.** A `WARNING` at the top of a read (from `battery.warnBelowVolts` in the
 bridge's settings) means the battery is low: tell the user first, suggest the charger, and
 keep the reads short. A module listed in `expectedSilent` that answers `IFH-0009` is expected,
-with the reason printed; do not ask for a retry.
+with the reason printed; do not ask for a retry. So is a module whose fuse the car log has out
+(`car_log_add` `fuse_out` with its `modules`): it is still read, and when silent its line ends
+`(car log)`. If `ediabas_changes` says such a module answered, ask the user whether the fuse is
+back and log `fuse_in`.
 
 **The car-session clock.** Every result of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`,
 `ediabas_read_faults`, `ediabas_sweep`, `ediabas_census` and `ediabas_vehicle_status` ends with "Car session: … since the first

@@ -143,8 +143,16 @@ must not stop the day's batch.
 
 ## After
 
+- Log what is done to the car as it happens (`car_log_add`: a fuse out with the modules it powers,
+  locked, the charger), so the views can use it: `ediabas_changes` lists the events between the
+  reads and the fuses out at each, a module the log has unpowered is expected silent, and a dated
+  wake-up row names the fuses out at its time.
 - Run `ediabas_changes` after each daily read: new and gone faults, new wake-ups and sleep
   cycles, battery and mileage against the previous session. It states differences, not causes.
+  A drain job the previous session lacks (a fault sweep in between) is compared with the newest
+  earlier session that has it, and the line says which. When the wake-up rows and the new sleep
+  cycles agree in number it pairs them in order, an estimate of when each sleep was; report it as
+  that, with the fuses out it names.
   `ediabas_session_report` with `save: true` files the session as markdown.
 - Report readings and faults as returned, and what could not be read and why. Do not claim a
   cause the readings do not show.
