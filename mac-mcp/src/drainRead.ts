@@ -101,8 +101,8 @@ function andList(names: string[]): string {
   return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** What a step read, for its line; `read` is how many of step 1's jobs came back. `extras` as drainExtras gives them. */
-export function drainStepText(step: DrainStep, extras: string[], read = 0): string {
+/** What a step read, for its line; `read` is how many of step 1's jobs came back. `extras` (step 2) as drainExtras gives them. */
+export function drainStepText(step: DrainStep, extras: string[] = [], read = 0): string {
   if (step === 1) return `KGM_60 history blocks 1 and 3; N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1, STATUS_SYSTEMCHECK_PM_INFO_2 and STATUS_IBS_MESSWERTE (${read} of ${DRAIN_BATCH.length} read)`;
   if (step === 2) return `fault memory of ${andList([DME, ...extras])}, with details`;
   return `fault and info memory of ${KGM}, with details`;

@@ -1722,8 +1722,12 @@ export function buildServer(parts: ServerParts): McpServer {
             odometerOffsets,
           };
           const done: { step: DrainStep; text: string }[] = [];
+          /** A function, so the check after a step is not narrowed by the one before it. */
+          const cancelled = () => ctx.signal?.aborted === true;
+          /** The Not stored line of a step of this call that did not run to its end (null: nothing missing). */
+          const unfinished = new Map<DrainStep, string | null>();
           for (const [i, step] of todo.entries()) {
-            if (ctx.signal?.aborted === true || !mayStart(nowMs() - startedAt, budget, i === 0)) break;
+            if (cancelled() || !mayStart(nowMs() - startedAt, budget, i === 0)) break;
             const codes: string[] = [];
             const onError = (code: string) => {
               codes.push(code);
@@ -1741,20 +1745,26 @@ export function buildServer(parts: ServerParts): McpServer {
               done.push({ step, text: drainStepText(2, extras.map((e) => cleanText(e, 64))) });
             } else {
               await readFaults({ ...deps, signal: ctx.signal, onError }, [DRAIN_STEP3_ECU], true, true);
-              done.push({ step, text: drainStepText(3, extras) });
+              done.push({ step, text: drainStepText(3) });
             }
-            // Run to its end: remembered for this car session, with what it did not store. The
-            // extras are the caller's names: printed cleaned, as the other tools print a name.
+            // What the step did not store. The extras are the caller's names: printed cleaned, as
+            // the other tools print a name.
             const missing = drainReadsMissing(parts.snapshots.load(session), step, extras).map((k) => cleanText(k, 100));
             const errors = [...new Set(codes)].map((c) => `[${c}]`).join(", ");
-            const notStored = missing.length ? `Not stored in step ${step}: ${missing.join(", ")}${errors ? ` (${errors})` : ""}; it is not run again in this car session.` : null;
-            ran.set(step, { extras: step === 2 ? extras.map((e) => e.toUpperCase()) : [], notStored });
-            // A latch or a refusal of the cable or telegram check: no further step is started.
-            if (ctx.outcome !== undefined) break;
+            const notStored = (then: string) => (missing.length ? `Not stored in step ${step}: ${missing.join(", ")}${errors ? ` (${errors})` : ""}; ${then}.` : null);
+            // A step the client cancelled (readFaults returns, with its unsent requests as items)
+            // or that ended with a latch or a refusal of the cable or telegram check did not run
+            // to its end: not remembered, so the next call runs it again; no further step starts.
+            if (cancelled() || ctx.outcome !== undefined) {
+              unfinished.set(step, notStored("the next call runs this step again"));
+              break;
+            }
+            // Run to its end: remembered for this car session, with what it did not store.
+            ran.set(step, { extras: step === 2 ? extras.map((e) => e.toUpperCase()) : [], notStored: notStored("it is not run again in this car session") });
           }
           const held = parts.snapshots.load(session);
           const head = warnings.length ? `${warnings.join("\n\n")}\n\n` : "";
-          const notStoredOf = (st: DrainStep) => ran.get(st)?.notStored ?? null;
+          const notStoredOf = (st: DrainStep) => (unfinished.has(st) ? unfinished.get(st)! : (ran.get(st)?.notStored ?? null));
           const withNotStored = done.flatMap((d) => [`Step ${d.step} done: ${d.text}.`, ...(notStoredOf(d.step) !== null ? [notStoredOf(d.step)!] : [])]);
           if (ctx.outcome !== undefined) {
             withNotStored.push(`Stopped: step ${done.at(-1)!.step} ended with [${ctx.outcome}]. Do not call ediabas_drain_read again until the cause is dealt with (run bridge_health on its own and follow what it says).`);
@@ -1769,8 +1779,9 @@ export function buildServer(parts: ServerParts): McpServer {
           });
           const when = localTime(new Date(start)).slice(0, 16);
           const first = missingLines.length ? `Drain read done, with reads missing (car session of ${when}).` : `Drain read complete (car session of ${when}).`;
-          const complete = [...done.map((d) => `Step ${d.step} done: ${d.text}.`), first, ...missingLines].join("\n");
-          return `${head}${complete}\n\n${changesText(session)}\n\nFull views: ediabas_session_report.`;
+          // The first line first; then this call's steps and warnings, then the reads missing.
+          const complete = [first, ...done.map((d) => `Step ${d.step} done: ${d.text}.`), ...warnings, ...missingLines].join("\n");
+          return `${complete}\n\n${changesText(session)}\n\nFull views: ediabas_session_report.`;
         },
         { job: "(drain read)" },
         extra.signal,

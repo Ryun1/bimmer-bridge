@@ -3854,7 +3854,7 @@ describe("ediabas_drain_read", () => {
     ]);
     const start = localTime(new Date(NOW)).slice(0, 16);
     const parts = second.text.split("\n\n");
-    expect(parts[0]).toBe(`${STEP_3}\nDrain read complete (car session of ${start}).`);
+    expect(parts[0]).toBe(`Drain read complete (car session of ${start}).\n${STEP_3}`);
     expect(parts[1]).toMatch(/^Comparing the car session of 2026-12-21 \d\d:00:00 with 2026-12-13 \d\d:09:51\./);
     expect(second.text).toMatch(/ {2}N62_TUE FS_LESEN \([^)]*\):\n {4}new: 0x2DED Fault 11757\n {4}gone: 0x2EF4 Fault 12020/);
     expect(second.text).toMatch(/\n\nFull views: ediabas_session_report\.\n\nCar session: /);
@@ -3934,7 +3934,7 @@ describe("ediabas_drain_read", () => {
       ],
     ]);
     const start = localTime(new Date(NOW)).slice(0, 16);
-    expect(second.text.split("\n\n")[0]).toBe(`${STEP_3}\nDrain read done, with reads missing (car session of ${start}).\n${NOT_STORED}`);
+    expect(second.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${STEP_3}\n${NOT_STORED}`);
     expect(second.text).toContain("\n\nFull views: ediabas_session_report.");
 
     // A third sends nothing and still says what is missing.
@@ -3943,6 +3943,7 @@ describe("ediabas_drain_read", () => {
     expect(agent.requests).toHaveLength(before);
     expect(third.text.split("\n\n")[0]).toBe(`Drain read done, with reads missing (car session of ${start}).\n${NOT_STORED}`);
   });
+
   it("a final-class error in a step: no further step is started, and the call does not ask to be called again", async () => {
     const c = await drainCar({ fail: { item: (it) => it.job === "STATUS_IBS_MESSWERTE", code: "job_timeout" } });
     await openSession(c);
@@ -3950,9 +3951,50 @@ describe("ediabas_drain_read", () => {
     expect(r.isError).toBeFalsy();
     expect(jobsSent()).toHaveLength(1);
     expect(r.text).toMatch(
-      /^Step 1 done: [^\n]*\(4 of 5 read\)\.\nNot stored in step 1: N62_TUE:STATUS_IBS_MESSWERTE \(\[job_timeout\]\); it is not run again in this car session\.\nStopped: step 1 ended with \[job_timeout\]\. Do not call ediabas_drain_read again until the cause is dealt with \(run bridge_health on its own and follow what it says\)\.\n\nCar session: /,
+      /^Step 1 done: [^\n]*\(4 of 5 read\)\.\nNot stored in step 1: N62_TUE:STATUS_IBS_MESSWERTE \(\[job_timeout\]\); the next call runs this step again\.\nStopped: step 1 ended with \[job_timeout\]\. Do not call ediabas_drain_read again until the cause is dealt with \(run bridge_health on its own and follow what it says\)\.\n\nCar session: /,
     );
     expect((await c.auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tjob_timeout\t/);
+    // Not remembered as run: the next call in the car session runs step 1 again.
+    c.clock.t += 1_000;
+    await c.call("ediabas_drain_read", { budgetSeconds: 10 });
+    expect(jobsSent()).toHaveLength(2);
+    expect(jobsSent()[1]).toEqual(jobsSent()[0]);
+  });
+
+  it("a call the client cancels between step 2's list and its details: step 2 is not remembered, and the next call runs it again", async () => {
+    const c = await drainCar();
+    await openSession(c);
+    let entered!: () => void;
+    const reached = new Promise<void>((res) => (entered = res));
+    let release!: () => void;
+    const held = new Promise<void>((res) => (release = res));
+    let done = false;
+    agent.beforeAnswer((r) => {
+      if (done || r.path !== "/ediabas/jobs") return;
+      const items = (r.body as { items: Item[] }).items;
+      if (!items.some((it) => it.ecu === "N62_TUE" && it.job === "FS_LESEN")) return;
+      done = true;
+      entered();
+      return held;
+    });
+    const ac = new AbortController();
+    const cancelled = c.client.callTool({ name: "ediabas_drain_read", arguments: { budgetSeconds: 30 } }, undefined, { signal: ac.signal }).catch((e: unknown) => e);
+    await reached;
+    ac.abort();
+    // The cancel notification reaches the server before the held list request is answered.
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    expect(await cancelled).toBeInstanceOf(Error);
+    for (let i = 0; i < 200 && !(await c.auditLines()).at(-1)!.includes("\tediabas_drain_read\t"); i++) await new Promise((r) => setTimeout(r, 10));
+    // Step 1 and step 2's list went out; its detail request did not.
+    expect(jobsSent().map((b) => b.map((it) => it.job))).toEqual([
+      ["STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", "STATUS_SYSTEMCHECK_PM_INFO_1", "STATUS_SYSTEMCHECK_PM_INFO_2", "STATUS_IBS_MESSWERTE"],
+      ["FS_LESEN"],
+    ]);
+    c.clock.t += 1_000;
+    const next = await c.call("ediabas_drain_read", { budgetSeconds: 10 });
+    expect(next.text).toMatch(new RegExp(`^${escapeRe(STEP_2)}\\nSteps left: 3\\.`));
+    expect(jobsSent().slice(2)).toEqual([[{ ecu: "N62_TUE", job: "FS_LESEN" }], [{ ecu: "N62_TUE", job: "FS_LESEN_DETAIL", args: "11757" }]]);
   });
 
   it("a second call while one runs is ediabas_busy and sends nothing", async () => {
