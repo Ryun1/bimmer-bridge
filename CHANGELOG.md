@@ -7,9 +7,107 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-The repo's folders are grouped by role; nothing the bridge does changed: the engine, the MCP
-server, the job policy (version 8), the telegram rule (version 2), the tools and their answers are
-the same. The version stays 0.16.0. The map is in the README ("Repo layout") and in
+Everything on main since 0.16.0; the version stays 0.16.0 until a release is made. The job policy
+(version 8) and the telegram rule (version 2) are unchanged. Two rules are stricter: the frame gate
+refuses a send on a line that was not set for its concept, and there is a new line policy for the
+optional Bluetooth OBD reader (`policy/obd.json`, version 1). The server has four more tools
+(`ediabas_drain_read`, `car_log_add`, `car_log_list` and `car_log_remove`: twenty-three in all),
+and eight `obd_*` tools more when `obdReader` is set.
+
+**At the car.** One session, on 2026-12-20, with main as it was on 15 December (through the
+reader's stage 1): a cable session with a whole-car sweep, and the reader's first run
+([obd-checklist.md](docs/at-the-car/obd-checklist.md#the-first-run-2026-12-20)). So the holder
+scan, the job wait, the gate's line check and the reader over Bluetooth Classic have been at the
+car once. Everything below that came after has not: the fixes from that session, the car log, the
+drain read, the dated wake-ups, the cold-start log, the later engine savings and everything over
+Bluetooth LE.
+
+**To get this on a Mac that runs the server from a checkout**, follow the steps under "The repo
+layout" below: they are the whole update.
+
+- **A Bluetooth OBD reader (optional).** With `obdReader` in the settings the server offers eight
+  `obd_*` tools: `obd_health`, `obd_read`, `obd_read_dtcs` and five for logs (`obd_log_start`,
+  `obd_log_status`, `obd_log_stop`, `obd_log_list`, `obd_log_read`). They read the engine's
+  generic OBD-II data through an ELM327 reader and log a drive to a file on the Mac; a detached
+  recorder, `obdlogd`, holds the reader, so a log outlives Claude, and `bimmer-bridge-obdlog` is
+  the same from a shell. Every line written to the reader is judged first by `policy/obd.json`
+  (default deny; service 04 and every other write are refused). Without `obdReader` nothing
+  changes ([obd.md](docs/obd.md), [tools.md](docs/tools.md#obd-bluetooth-reader)).
+- **Two ways to reach the reader.** `{"kind": "spp", "path": "/dev/cu.<reader>"}` is its
+  Bluetooth Classic serial port. At the car the Veepeak answered there only on the first open
+  after a pairing with its PIN, so one-shot reads worked and a log could not start. `{"kind":
+  "ble", "name": "VEEPEAK"}` (macOS only) reaches it over Bluetooth LE, which needs no pairing,
+  through a small Swift helper, `obd-ble/`: it relays lines between the recorder and the reader
+  and passes on only short printable lines, as a second check behind the line policy.
+  `scripts/update-mac.sh`, the stage, the tarball and the formula build it on a Mac (it needs `swiftc`
+  from the Xcode Command Line Tools); it is installed as `libexec/bimmer-bridge/obd-ble`, not in
+  `bin/`. The helper and the `ble` kind have never met the real reader: the steps are in
+  [obd-checklist.md](docs/at-the-car/obd-checklist.md#bluetooth-le-not-yet-run).
+- **A cold-start log.** `obd_log_start { preset: "coldstart" }` logs engine speed, fuel trims,
+  load, coolant and intake temperature for 10 minutes unless `maxMinutes` says otherwise. Its
+  summary adds `Cold start (readings only):` with idle speed per 10 s for two minutes, coolant per
+  minute and the time to 80 °C, and both banks' trims per minute; it gives no verdict
+  ([obd.md](docs/obd.md#a-cold-start-log)). From the first run at the car: a request with a
+  response count is now refused (the count returned only the gearbox module's answer),
+  `obd_health` says that PIDs 06 to 09 and 11 are read when asked though the car's list omits
+  them, the reader's first reply gets 12 s, and every `obd_log_stop` answer ends with a reminder to
+  unplug the reader, which keeps the engine and gearbox modules answering with the key out.
+- **`ediabas_drain_read`: the daily battery-drain read in one tool.** Up to three steps, each
+  through the code and the checks of the tool it stands for: the cluster's history blocks 1 and 3
+  with the DME's power-management reads, then the fault memory with details on the DME and up to
+  five more modules, then the cluster's fault and info memory. A step already stored in this car
+  session is skipped; a call starts another step only when 12 s more fits its budget, and says
+  which steps are left. When none is left it prints `ediabas_changes`' text
+  ([tools.md](docs/tools.md)).
+- **A car log.** `car_log_add`, `car_log_list` and `car_log_remove` keep the owner's dated record
+  of what was done to the car (a fuse out or in, locked, a drive, a battery registered, faults
+  cleared, a charger, a note) in a file on the Mac. Nothing is sent to the car. The views use it:
+  a module that a logged pulled fuse unpowers is still read, and only when it does not answer is
+  it shown as `not answering, as expected: F51 out since …`; `ediabas_changes` and the session
+  report list the events between two reads and the fuses out at each; `ediabas_trend`'s notes
+  list them too ([tools.md](docs/tools.md#car-log)).
+- **Drain accounting.** New sleep cycles are numbered, newest first, with totals per code. Under
+  the battery lines `ediabas_changes` prints the DME's charge counters at both reads and
+  `calculated: discharge with the engine off … Ah over … h between the reads = … mA on average`.
+  The counters are the DME's and the division is the bridge's; it prints `not calculated: …` with
+  the reason when a counter is missing or went down (a battery registration resets them) or the
+  reads are less than 6 h apart. `ediabas_trend` has two new columns, `New cycles` and
+  `Off-drain mA (calc)`.
+- **Wake-up rows get clock times.** The cluster's wake-up rows (history blocks 3 and 1) have a
+  `When` column: `about 2026-12-16 07:37` when the cluster's counter kept pace with the clock
+  since an earlier stored read (within 15 minutes), `no later than …` otherwise, and `–` for rows
+  older than a restart of the counter. No job reads the cluster's clock: the newest row is the
+  wake-up the read itself caused, and the others are dated back from it. When the counts match,
+  new sleep cycles are paired with the sleeps between dated wake-ups, marked as an estimate.
+- **Sweep and census.** A module whose SGBD has no `FS_LESEN` is listed as `no fault memory read:
+  the SGBD has no FS_LESEN job`, not as an error (the census does the same for `IDENT`). A module that
+  gives no answer gets one second try after every module has had its first, unless it was also
+  silent in the run this one replaced; a stopped call says `Second try owed: …`.
+- **`ediabas_changes` and the battery history.** An entry whose own state is "has not occurred"
+  prints as `new entry, has not occurred: …`, not as `new:`, and the sweep counts such entries
+  apart from the faults. A past day whose fields are all ones (a charge of 99.6 %, a mileage of
+  655,350 km) prints `no value`.
+- **The frame gate: a line belongs to its concept.** libkline refuses a send unless the line in
+  force was set for the concept now declared (`line_settings`; it latches like any refusal).
+  Before, the line was checked only when it was set, so a concept declared with no line after it
+  could send an allowed frame at the port's previous rate and framing; an SGBD's 7-value KWP2000\*
+  parameter block reached that. Found by reading the cable path, not seen at the car; every
+  accepted parameter block sets its line straight after the concept and sends as before
+  ([safety.md](docs/safety.md)).
+- **Faster, with the same answers.** On macOS the lookup of who holds the cable scans each
+  process's descriptors once (about 220 ms to 10 ms a lookup; the engine makes one per `health`
+  with a cable present and two per request that runs jobs). The job service waits on its worker
+  instead of polling every 50 ms (about 55 ms to under 1 ms per job at the desk; difference D74
+  from the reference, still marked as proposed in
+  [ediabasd/README.md](ediabasd/README.md)). `memset` is the system's on macOS and the
+  engine's own word stores on Linux, not the compiler runtime's byte loop (`describe` about 18 to
+  29% faster on the Mac), and the engine reads less of each file and copies less (`describe` on a
+  large SGBD about 20% faster again). The holder scan fails closed: a process list it cannot read
+  refuses the job. The Linux `memset` was run only in CI.
+
+**The repo layout.** The repo's folders are grouped by role. The move itself changed nothing the
+bridge does: the engine, the MCP server, the rules, the tools and their answers are as they were
+before it. The map is in the README ("Repo layout") and in
 [CLAUDE.md](CLAUDE.md); every old name and where it is now is in
 [docs/history/README.md](docs/history/README.md#old-names). The main moves: `mac-mcp/` is
 `server/`; `vm-watch/`, `vm-agent/` and `vm-setup/` are `watch/server/`, `watch/agent/` and
