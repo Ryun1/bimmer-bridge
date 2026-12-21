@@ -6,7 +6,7 @@ full notes are `CHANGELOG.md` in the repo.
 
 - **0.17.0** (update the bridge; the job policy, version 8, is unchanged). New things to ask for:
   log a drive with a Bluetooth OBD reader (`obd_*`, only with `obdReader` in the settings; a log
-  outlives Claude), including a 10-minute cold-start log (`preset: "coldstart"`); keep a dated car
+  outlives Claude), including a 10-minute cold-start log (`preset: "coldstart"`) and the fuel trims of two logs side by side (`obd_log_compare`); keep a dated car
   log of what was done to the car, such as a fuse pulled (`car_log_add`, `car_log_list`,
   `car_log_remove`); the daily drain read in one tool (`ediabas_drain_read`); and wake-up rows
   with clock times (`about …`, `no later than …`) in the cluster's history.

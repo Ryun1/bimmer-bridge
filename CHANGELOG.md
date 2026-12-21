@@ -16,7 +16,7 @@ policy (version 8) and the telegram rule (version 2) are unchanged from 0.16.0. 
 refuses a send on a line that was not set for its concept, and there is a new line policy for the
 optional Bluetooth OBD reader (`policy/obd.json`, version 1). The server has four more tools
 (`ediabas_drain_read`, `car_log_add`, `car_log_list` and `car_log_remove`: twenty-three in all),
-and eight `obd_*` tools more when `obdReader` is set.
+and nine `obd_*` tools more when `obdReader` is set (thirty-two in all).
 
 **At the car.** One session, on 2026-12-20, with main as it was on 15 December (through the
 reader's stage 1): a cable session with a whole-car sweep, and the reader's first run
