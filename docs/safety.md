@@ -8,6 +8,9 @@ them. They are enforced in code, in the
 engine (`ediabasd/`), its cable layer (`kline/`) and the MCP server (`server/`), not only in tool
 descriptions or skills, which are guidance. Check any change against this list.
 
+The optional Bluetooth OBD reader is a second path to the car that passes none of these layers
+and has a check of its own: [The OBD reader](#the-obd-reader-optional-obdreader).
+
 **Anything that runs against the car is run by the owner, at the car.** Claude Code may run only
 what cannot reach a module: the tools that read files (`ediabas_list_ecus`, `ediabas_describe`,
 `ediabas_fault_text`, `ediabas_find_jobs`, `ediabas_trend`, …) and `bridge_health`, which never
@@ -223,6 +226,47 @@ has none of Node's modules that open a connection; `fetch` outside the client; `
 `/usr/bin/plutil`). It does not catch code that builds a verb, a path, a module name or a program
 name at run time, so a change under `watch/server/src` still needs a reviewer.
 
+## The OBD reader (optional, `obdReader`)
+
+With `obdReader` in the settings, the MCP server also offers eight `obd_*` tools that read a
+Bluetooth ELM327 reader in the car's OBD port ([obd.md](obd.md); the contract is in
+[tools.md](tools.md#obd-bluetooth-reader)). It is a second path to the car. It does not go
+through the engine, so the job policy, the frame gate, the second check and the latch do not
+apply to it. Its own check is a default-deny policy on every line written to the reader. The
+rows below say how each rule holds on this path; the numbers are those of
+[the table above](#the-rules-and-what-enforces-them).
+
+| # | Rule, on the reader path | Enforced in |
+|---|---|---|
+| 1 | No tool, and no request to the recorder, that is not a read | The `obd_*` tools are registered only when `obdReader` is set, each `readOnlyHint: true` (`registerObdTools`, `server/src/obd/tools.ts`, called from `server/src/server.ts`). They and the command line `bimmer-bridge-obdlog` (`server/src/obdlog.ts`) reach the reader only through the recorder, `obdlogd` (`server/src/obd/daemon.ts`), whose operations are `health`, `read`, `dtcs`, `logStart`, `logStop`, `logStatus` and `shutdown` (`OPS`, `server/src/obd/protocol.ts`): the whole list. None takes a line for the reader: `read` and `logStart` take PID keys or hex numbers, looked up in the PID table (`pidDef`), and `read` reads service 01 only. There is no tool and no operation that clears codes |
+| 2 | No writes to the car | No operation for one (row 1), and the line policy refuses the services that write: `04` (clears codes and the freeze frame, resets the readiness monitors) and `08` (runs a test or an actuator), with every other service it does not list (row 3) |
+| 3 | Lines are default-deny, judged on the exact line | `policy/obd.json`, version 1: the `AT` and `ST` commands it lists by their exact text (and `ATST` with a value from `19` to `FF`), and services `01`, `02` (frame `00` only), `03`, `07` and `09` (PIDs `00` to `0B`). Everything else is refused: services `04`, `05`, `06`, `08` and `0A` by name, header commands (`ATSH` and the like, which could address any module), the reader's own write commands (`ATPP`, `ATWM`, `ATSW`, `ATSD`) and a response-count digit. The `AT` commands that are allowed change the reader's settings, not the car. The recorder builds each line from range-checked integers and judges it (`buildRequest`, `server/src/obd/policy.ts`) before anything is sent for a read and before the reader is opened for a log. `judgeLine` then runs again inside the port's `write`, the last step before a byte leaves the process, in both ports (`SppPort.write`, `server/src/obd/port.ts`; `BlePort.write`, `server/src/obd/blePort.ts`). A refused line is `obd_line_refused`: nothing is written, and it is never retried. A recorder that cannot load the policy file does not start (`loadObdPolicy`, from `server/src/obdlogd.ts`). `server/test/obd/policy.test.ts` runs every case in `policy/cases/obd-cases.json`; a policy change without a case change is a bug |
+| 4 | One user of the reader at a time | One recorder: `obdlogd` holds a lock on `<dataDir>/obd/obdlogd.lock` for its lifetime, taken before any reader is opened (`takeLock`, `server/src/obd/daemon.ts`), and a second one exits at once. It keeps one session on the reader: while a log runs, a one-off read goes between two of the log's requests (`Logger.runOneShot`). For `spp` on macOS a second descriptor holds the device's `O_EXLOCK` while the port is open (`openSppPort`): it refuses another program that asks for the lock, not one that takes none. For `ble` one helper runs at a time: the recorder waits for a closed one to exit before it starts the next |
+| 5 | Release the reader | With no log running, the recorder closes its session after 60 s without a request, sending `ATPC` first so the reader stops its keep-alive on the K-line (after a timeout it writes nothing more and only closes), and it exits after five minutes with no log and no client. A log ends on `obd_log_stop`, at its time limit, after 10 minutes with the engine off (RPM 0, or no answer from the car), or after 2 minutes below `battery.warnBelowVolts` with the engine off (`server/src/obd/logger.ts`) |
+| 6 | No network exposure | The recorder listens on a Unix socket only, `<dataDir>/obd/obdlogd.sock`, mode 0600 in a folder made 0700 (`startDaemon` and `listen`, `server/src/obd/daemon.ts`); a request line over 64 KiB closes the connection. The LE helper (`obd-ble/`) has no listener: its stdin and stdout are the byte link, its stderr its events |
+| 7 | Files | The recorder writes one session file per log, `<dataDir>/obd-logs/<session>.jsonl` (0600, folder 0700, never over an existing file; `server/src/obd/sessionFile.ts`), its lock, socket and own log in `<dataDir>/obd/`, and its audit lines. A session file holds no location |
+| 9 | Audit trail | The MCP server writes one line per tool call, as for every tool (`server/src/audit.ts`). The recorder writes one line per one-off operation, per log start, stop and end, and per refusal, as `obdlogd:<op>`, to the same audit log (`audited`, `server/src/obd/daemon.ts`). The lines sent to the reader are not logged one by one |
+| 10 | Never against the car unattended | Not a code check. The five tools that talk to the reader (`obd_health`, `obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`) reach the car's modules, so the owner is at the car for them. A log is the one thing that runs on without Claude, by design: the recorder is detached and outlasts Claude quitting, and it ends as row 5 says |
+
+Rule 8 has no row: this path does not use the engine.
+
+What this path does not have:
+
+- **No check of the bytes on the wire, no second check, no latch.** The policy judges the line
+  handed to the reader. What goes onto the K-line for it (the bus start-up, the frame around the
+  request, the keep-alive between requests) is made by the reader's firmware, which the bridge
+  neither sees nor judges. A refused line fails its call and the next call is judged afresh. The
+  engine's latch neither stops this path nor is set by it.
+- **The LE helper is a relay, not a gate.** It connects only to a device whose advertised name
+  contains `obdReader.name`, writes only what arrives on its stdin, and only to the one write
+  characteristic (`pump`, `obd-ble/Sources/main.swift`). Its line guard drops a line longer than
+  16 bytes or with a byte outside printable ASCII (`LineGuard`, `obd-ble/Sources/Core.swift`):
+  that guards a line's form, not what it asks for.
+- **The reader and the cable together.** The car has one OBD socket and no code checks that only
+  one of them is in it. Never both on a splitter ([obd.md](obd.md#one-obd-socket)).
+- **Another process.** Any other process of the owner's user can open the reader itself
+  (rule 1): the serial device's lock stops only a program that asks for it.
+
 ## What is outside these layers
 
 The layers above are the path of a tool call from Claude. Two programs that come with every
@@ -233,9 +277,10 @@ terminal, and they do not pass all of them.
   the port through `Port` directly, not through libkline's `Session`, so the frame gate, the
   latch, the holder check and the job policy do not apply to it; only the lock file and the
   exclusive open do (`Port.open`). The MCP server never runs it: `node:child_process` is imported
-  in two files of `server/src/` only, `nativeClient.ts` (the engine) and `deps.ts` (the
-  keep-awake command, `caffeinate` or `systemd-inhibit`, `keepAwake.ts`), and neither
-  starts `kline`. The install and at-the-car pages agree about it: run it by hand, at a desk
+  in five files of `server/src/` only: `nativeClient.ts` (the engine), `deps.ts` (the
+  keep-awake command, `caffeinate` or `systemd-inhibit`, `keepAwake.ts`), and three of the OBD
+  reader's, `obd/client.ts` (the recorder, `obdlogd`), `obd/daemon.ts` (`caffeinate` while a
+  log runs) and `obd/blePort.ts` (the LE helper, `obd-ble`). None starts `kline`. The install and at-the-car pages agree about it: run it by hand, at a desk
   ([install.md](install.md#the-cable)), and close any terminal running a `kline` command before a
   session at the car ([at-the-car/README.md](at-the-car/README.md#before-going-to-the-car)). Its subcommands:
   - `kline list` sends nothing and opens no port: it lists `/dev/cu.usbserial-*` (macOS) or
