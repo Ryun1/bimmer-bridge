@@ -1,3 +1,4 @@
+import { chargeBetween, chargeText } from "./chargeAccounting.js";
 import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./formatEdiabas.js";
@@ -261,8 +262,15 @@ function sleepSection(cur: SessionSnapshot, prev: SessionSnapshot): string {
   let tail: string;
   if (!before.length || !now.length) tail = `not compared: the read of ${storedTime((before.length ? p.cur : p.prev).at)} has no completed-cycle values (VOR_1 … VOR_31)`;
   else if (before.length !== now.length) tail = `not compared: the earlier read had ${plural(before.length, "completed-cycle value")}, the later one ${now.length}`;
-  else tail = cycleShiftText(before, now);
+  else tail = cycleShiftText(before, now).replace(/\n/g, "\n  "); // the numbered cycles and totals under this line
   return `Sleep cycles\n  ${name} ${span(p.prev, p.cur)}: ${tail}`;
+}
+
+/** The DME's charge counters old → new, then the calculated engine-off average or why there is none. */
+function chargeLines(cur: SessionSnapshot, prev: SessionSnapshot): string {
+  const p = pairOf(findRead(prev, DME, PM_INFO_1), findRead(cur, DME, PM_INFO_1), `${DME} ${PM_INFO_1}`);
+  if (typeof p === "string") return p;
+  return [`  Charge counters, ${DME} ${PM_INFO_1} ${span(p.prev, p.cur)}:`, ...chargeText(chargeBetween(p.prev, p.cur))].join("\n");
 }
 
 /** `label, SGBD JOB (times): old → new unit (delta)`, or why not. */
@@ -311,7 +319,7 @@ export function diffSessions(cur: MergedSnapshot, prev: MergedSnapshot, offsets:
     memorySection("Info memory", "IS_LESEN", "IS_LESEN_DETAIL", cur, prev),
     wakeUpSection(cur, prev),
     sleepSection(cur, prev),
-    ["Battery", valueLine("SOC", DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT", cur, prev), valueLine("IBS voltage", DME, IBS, "STAT_UBATT_IBS_WERT", cur, prev)].join("\n"),
+    ["Battery", valueLine("SOC", DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT", cur, prev), valueLine("IBS voltage", DME, IBS, "STAT_UBATT_IBS_WERT", cur, prev), chargeLines(cur, prev)].join("\n"),
     [
       "Mileage",
       mileageLine("Dash", "KOMB60", "STATUS_GWSZ_ANZEIGE", "STAT_GWSZ_ANZEIGE_WERT", cur, prev, offsets),
