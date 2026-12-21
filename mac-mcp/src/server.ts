@@ -27,12 +27,13 @@ import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderL
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
-import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
+import { SnapshotStore, type SessionSnapshot, type SnapshotRead } from "./snapshotStore.js";
 import { CAR_EVENT_KINDS, CAR_LOG_FILE, CarLogStore, carLogList, eventLine, openLine, type BridgeSpan } from "./carLog.js";
+import { labelLogged, silentFor } from "./carLogViews.js";
 import { sessionsDir as obdSessionsDir } from "./obd/protocol.js";
 import { listSessions as listObdSessions } from "./obd/summary.js";
-import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
-import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus } from "./census.js";
+import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_NO_ANSWER, SWEEP_SESSION_LIMIT_MS, sweepCall, type SweepDeps } from "./sweep.js";
+import { CENSUS_WORDS, CensusStore, censusCall, censusRecord, formatCensus, NO_ANSWER as CENSUS_NO_ANSWER } from "./census.js";
 import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } from "./carLoop.js";
 import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
@@ -274,6 +275,26 @@ function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null
   return mergeSessions([first, ...starts.slice(1).flatMap((st) => store.load(st) ?? [])]);
 }
 
+/**
+ * The newest stored read of a key (`ECU:JOB[:ARGS]`, as SessionSnapshot.reads is keyed) from the
+ * sessions that started before every session of `read`, newest first: ediabas_changes and the
+ * trend compare with it when the previous read lacks the job. A session is loaded only when a key
+ * is asked for, once; one that cannot be read is skipped.
+ */
+function earlierReads(store: SnapshotStore, sessions: { start: string }[], read: string[]): (key: string) => SnapshotRead | undefined {
+  const first = Math.min(...read.map((s) => Date.parse(s)).filter(Number.isFinite));
+  const older = sessions.filter((s) => Date.parse(s.start) < first);
+  const loaded = new Map<string, SessionSnapshot | null>();
+  return (key) => {
+    for (const s of older) {
+      if (!loaded.has(s.start)) loaded.set(s.start, store.load(s.start));
+      const r = loaded.get(s.start)?.reads[key];
+      if (r) return r;
+    }
+    return undefined;
+  };
+}
+
 /** A car-session start as SnapshotStore names its files: `YYYY-MM-DDTHH:mm:ssZ`. */
 function sessionStartText(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
@@ -509,7 +530,22 @@ export function buildServer(parts: ServerParts): McpServer {
   const voltageSources = parts.voltageSources ?? [];
   // How messages name the settings file: the one in use (an install's bridge.json), else the checkout's.
   const settingsFile = parts.settingsName ?? "config.local.json";
+  // The settings' entries: they skip a module in the sweep and census (runDeps).
   const expectedSilent = parts.expectedSilent ?? [];
+  // The car log: what the owner did to the car. File-only: no preflight, no policy, nothing sent.
+  const carLog = parts.carLog ?? new CarLogStore(join(parts.dataDir, CAR_LOG_FILE), parts.now, parts.log);
+  const nowMs = () => (parts.now ?? Date.now)();
+  /** The car log's live events; [] when the file cannot be used (the store logs why). */
+  const logEvents = () => {
+    try {
+      return carLog.events();
+    } catch (e) {
+      parts.log(`warning: the car log could not be read (${cleanText((e as Error).message, 200)}); the views print without it.`);
+      return [];
+    }
+  };
+  /** The silent list for a call: the settings', then the modules a fuse out now unpowers (carLogViews.ts). */
+  const silentNow = () => silentFor(expectedSilent, logEvents(), nowMs());
   const odometerOffsets = parts.odometerOffsets ?? {};
   const warnBelowVolts = parts.battery?.warnBelowVolts;
   const car = new CarSession(parts.now);
@@ -524,7 +560,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const start = car.startedAt();
     if (start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
   };
-  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt(), now: parts.now ?? Date.now };
+  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt(), now: parts.now ?? Date.now, carLog: logEvents };
   // The vehicle order read from the car: a C_FA_LESEN read on vehicleOrder.ecu is decoded by BMW's
   // offline FA job (captureAfter, below) and kept in <dataDir>/vehicle-order.json.
   const vehicleOrderEcu = parts.vehicleOrderEcu?.toUpperCase();
@@ -954,7 +990,8 @@ export function buildServer(parts: ServerParts): McpServer {
       title: "What changed since the previous car session",
       description:
         "Compares a car session's stored reads with the previous session's: faults and info memory new / gone / still per ECU (frequency changes), KGM wake-up rows new by module, " +
-        "sleep cycles new, SOC and IBS voltage, and mileage. The previous session is the newest that started at least 6 h earlier (a read split by a pause is one read). " +
+        "sleep cycles new, SOC and IBS voltage, and mileage. The previous session is the newest that started at least 6 h earlier (a read split by a pause is one read); a job it lacks is compared with the newest earlier session that has it, and the line says so. " +
+        "With a car log (car_log_add), a Car log section lists the events between the reads and the fuses out at each. " +
         "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks another session (its start as the error lists it, e.g. 2026-12-01T09:05:07Z). Read-only.",
       inputSchema: {
         session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the newest session)."),
@@ -967,12 +1004,13 @@ export function buildServer(parts: ServerParts): McpServer {
         async () => {
           policy.require();
           const store = parts.snapshots;
-          const pair = pickPair(store.sessions(), a.session);
+          const sessions = store.sessions();
+          const pair = pickPair(sessions, a.session);
           if ("error" in pair) return pair.error;
           const cur = loadRead(store, pair.curRead);
           const prev = loadRead(store, pair.prevRead);
           if (!cur || !prev) return `The session file of ${!cur ? pair.cur : pair.prev} could not be read or holds no reads; nothing to compare.`;
-          return diffSessions(cur, prev, odometerOffsets);
+          return diffSessions(cur, prev, odometerOffsets, { carLog: logEvents(), earlier: earlierReads(store, sessions, pair.prevRead) });
         },
         { job: "(changes)" },
       ),
@@ -1007,12 +1045,13 @@ export function buildServer(parts: ServerParts): McpServer {
           // The sessions of the same read (less than 6 h before it) are part of the report.
           const cur = loadRead(store, "cur" in pair ? pair.curRead : sameRead(sessions, start));
           if (!cur) return `The session file of ${start} could not be read or holds no reads.`;
+          const events = logEvents();
           let diff: string;
           let prevStart: string | undefined;
           if ("error" in pair) diff = pair.error;
           else {
             const prev = loadRead(store, pair.prevRead);
-            diff = prev ? diffSessions(cur, prev, odometerOffsets) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
+            diff = prev ? diffSessions(cur, prev, odometerOffsets, { carLog: events, earlier: earlierReads(store, sessions, pair.prevRead) }) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
             if (prev) prevStart = pair.prev;
           }
           // Descriptions the pre-flight already holds only: a stored session reads nothing new.
@@ -1022,7 +1061,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const m = await meaningsOf(r.ecu, r.job, true);
             if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
           }
-          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings);
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
           const dir = parts.capturesDir;
@@ -1068,11 +1107,12 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           // TMODE and UTILITY read the cable; only a voltage source starts the car session.
-          const deps = { client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent };
+          const silent = silentNow();
+          const deps = { client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent: silent };
           // The sources in a request of their own, so a gate refusal cannot take the fixed readings with it.
           const r = await runVehicleSplit(deps, voltageSources);
           for (const it of r.items) if (!it.ok) noteFinal(ctx, it.error?.code);
-          return withWarnings(r.warnings, formatVehicle(r, voltageSources, expectedSilent, warnBelowVolts, settingsFile));
+          return withWarnings(r.warnings, formatVehicle(r, voltageSources, silent, warnBelowVolts, settingsFile));
         },
         { ecu: items.map((i) => i.ecu).join(","), job: items.map((i) => i.job).join(",") },
         extra.signal,
@@ -1113,7 +1153,7 @@ export function buildServer(parts: ServerParts): McpServer {
           } catch (e) {
             // A listed module that does not answer is an expected result, not a failed call.
             const err = toBridgeError(e);
-            const quiet = silentText(a.ecu, { code: err.code, message: err.message, details: err.details }, expectedSilent);
+            const quiet = silentText(a.ecu, { code: err.code, message: err.message, details: err.details }, silentNow());
             if (quiet) return withWarnings(warnings, quiet);
             throw e;
           }
@@ -1231,7 +1271,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
           const items = a.jobs.map((j) => ({ ecu: j.ecu, job: j.job, args: j.args, results: j.results }));
-          const r = await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent, odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds });
+          const r = await runJobBatch({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, history, expectedSilent: silentNow(), odometerOffsets, warnBelowVolts, meanings: (ecu, job) => meaningsOf(ecu, job) }, items, { raw: a.raw, timeoutSeconds: a.timeoutSeconds });
           for (const it of r.items) if (!it.ok) noteFinal(ctx, it.error?.code);
           // Once per call: the last C_FA_LESEN on vehicleOrder.ecu that came back with a result.
           const last = r.items.findLastIndex((it, i) => it.ok && it.result && readsOrder(items[i]!));
@@ -1266,7 +1306,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_read_faults",
         (ctx) => {
           const beforeSend = async () => void (ctx.notice = (await preflight({ sendsJobs: true })).notice);
-          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent, odometerOffsets, signal: ctx.signal, onError: (code) => noteFinal(ctx, code) }, a.ecus, includeInfo, a.details === true);
+          return readFaults({ client: ediabas, policy, onOk, onResult, beforeSend, preflight: checkJobs, expectedSilent: silentNow(), odometerOffsets, signal: ctx.signal, onError: (code) => noteFinal(ctx, code) }, a.ecus, includeInfo, a.details === true);
         },
         { ecu: a.ecus.join(","), job: jobs },
         extra.signal,
@@ -1543,9 +1583,10 @@ export function buildServer(parts: ServerParts): McpServer {
               throw withOrderLines(e, order);
             });
             noteFinal(ctx, res.finalCode);
-            const out = [...notes, ...res.lines, "Full fault tables are in ediabas_session_report."];
+            const silent = silentNow();
+            const out = [...notes, ...labelLogged(res.lines, silent, SWEEP_NO_ANSWER), "Full fault tables are in ediabas_session_report."];
             if (res.finished) {
-              out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent, settingsName: settingsFile }));
+              out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(res.state.sessions), sweep: res.state, expectedSilent: silent, settingsName: settingsFile }));
             }
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
@@ -1586,7 +1627,7 @@ export function buildServer(parts: ServerParts): McpServer {
               throw withOrderLines(e, order);
             });
             noteFinal(ctx, res.finalCode);
-            const out = [...notes, ...res.lines];
+            const out = [...notes, ...labelLogged(res.lines, silentNow(), CENSUS_NO_ANSWER)];
             if (res.finished) {
               const finishedAt = res.state.stopped!.at;
               const censuses = new CensusStore(join(dataDir, "census"), parts.log);
@@ -1670,7 +1711,10 @@ export function buildServer(parts: ServerParts): McpServer {
           const shown = loaded.slice(0, last).filter((x): x is MergedSnapshot => x !== null).reverse();
           const before = loaded.length > last ? (loaded[last] ?? undefined) : undefined;
           const seedPath = join(parts.dataDir, TREND_SEED_FILE);
-          const text = trendTable(shown, readTrendSeed(seedPath), parts.trendCodes ?? [], odometerOffsets, { before, olderReads: Math.max(0, groups.length - last), seedPath });
+          // Past the read before the first row: the sessions older than it, for a job it lacks.
+          const oldest = groups[Math.min(last, groups.length - 1)];
+          const earlier = oldest ? earlierReads(store, sessions, oldest) : undefined;
+          const text = trendTable(shown, readTrendSeed(seedPath), parts.trendCodes ?? [], odometerOffsets, { before, olderReads: Math.max(0, groups.length - last), seedPath, earlier, carLog: logEvents() });
           if (!a.save) return text;
           const dir = parts.capturesDir;
           let path: string;
@@ -1688,9 +1732,6 @@ export function buildServer(parts: ServerParts): McpServer {
       ),
   );
 
-  // The car log: what the owner did to the car. File-only: no preflight, no policy, nothing sent.
-  const carLog = parts.carLog ?? new CarLogStore(join(parts.dataDir, CAR_LOG_FILE), parts.now, parts.log);
-  const nowMs = () => (parts.now ?? Date.now)();
   /** The bridge's own spans for car_log_list: each stored cable session (first to last read) and each reader log. */
   const bridgeSpans = (): BridgeSpan[] => {
     const spans: BridgeSpan[] = [];
@@ -1832,7 +1873,7 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           const fa = await readVehicleOrder({ store: orderStore, ecu: vehicleOrderEcu, file: parts.vehicleOrderFile });
           const copiedOrder = await copiedOrderBeside(fa, { file: parts.vehicleOrderFile });
-          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent, optionChecks: parts.optionChecks, copiedOrder, settingsName: settingsFile })}`;
+          return `${checked}\n${moduleCheck({ fa, cfg: parts.expectedModules, snapshots, sweep, expectedSilent: silentNow(), optionChecks: parts.optionChecks, copiedOrder, settingsName: settingsFile })}`;
         },
         { job: "(module check)" },
       ),

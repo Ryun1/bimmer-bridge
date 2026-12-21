@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { eventLine, type CarEvent } from "../src/carLog.js";
 import { localTime } from "../src/formatCommon.js";
 import { diffSessions, mergeSessions, MIN_SESSION_GAP_MS, pickPair } from "../src/sessionDiff.js";
 import { allNew, BLOCK3_JOB, block3Sets, earlierRead } from "./kgmBlock3Fixture.js";
@@ -366,5 +367,152 @@ describe("list vs detail note in ediabas_changes (N14)", () => {
     expect(text).toMatch(new RegExp(`    new: 0x944D .*\\(has not occurred\\) ${NOTE.replace(/[()]/g, "\\$&")}`));
     expect(text).not.toContain("new entry, has not occurred: 0x944D");
     expect(text).not.toContain('"has not occurred" is the module\'s own state');
+  });
+});
+
+describe("the car log and the earlier reads in ediabas_changes", () => {
+  const T0 = "2026-12-04T20:13:03Z";
+  const T1 = "2026-12-07T20:13:03Z"; // 3 days on
+  const R0 = 369500;
+  const DAY = 86_400;
+  const m = (iso: string) => local(iso).slice(0, 16);
+  const plus = (iso: string, s: number) => new Date(Date.parse(iso) + s * 1000).toISOString();
+  const b3 = (rels: number[]) => [
+    Object.fromEntries(
+      rels.flatMap((rel, i) => [
+        [`STAT_WECKER_CAN_ID_${i + 1}`, 0x4e0],
+        [`STAT_RELATIVZEIT_BEGINN_WERT_${i + 1}`, rel],
+        [`STAT_KM_STAND_WERT_${i + 1}`, 190000 + Math.floor(rel / 1000)],
+        [`STAT_WECKER_SG_ANZAHL_${i + 1}`, 1],
+        [`STAT_WECKER_SG_ID_${i + 1}_1`, 0x27],
+        [`STAT_WECKER_SG_NAME_${i + 1}_1`, "PGS"],
+      ]),
+    ),
+  ];
+  const cycles = (values: number[]) => [Object.fromEntries(values.map((v, i) => [i === 0 ? "STAT_RUHESTROM_VOR_1_ZYKLUS_WERT" : `STAT_RUHESTROM_VOR_${i + 1}_ZYKLEN_WERT`, v]))];
+  const OLD = [0, 1, 0, 2, 0, 0, 1, 0, 3, 0, 1, 2];
+  const NEW3 = [2, 0, 1, ...OLD.slice(0, -3)];
+  const PM1 = "STATUS_SYSTEMCHECK_PM_INFO_1";
+  const prevReads = (rels = [R0, R0 - 555]) => [read("KGM_60", BLOCK3_JOB, b3(rels), T0), read("N62_TUE", PM1, cycles(OLD), T0), read("PGS_65_2", "FS_LESEN", [], T0)];
+  const curReads = (rels = [R0 + 3 * DAY, R0 + 2 * DAY, R0 + DAY, R0, R0 - 555]) => [read("KGM_60", BLOCK3_JOB, b3(rels), T1), read("N62_TUE", PM1, cycles(NEW3), T1), read("DWA_E65", "FS_LESEN", [], T1)];
+  const ev = (id: string, at: string, kind: CarEvent["kind"], extra: Partial<CarEvent> = {}): CarEvent => ({ id, at, day: false, kind, added: "2026-12-21T00:40:11Z", ...extra });
+  const F51 = ev("e1", "2026-12-05", "fuse_out", { day: true, item: "F51", modules: ["DWA_E65"] });
+  const F36 = ev("e2", plus(T0, 1.5 * DAY), "fuse_out", { item: "F36", modules: ["PGS_65_2"] });
+  const LOG = [F51, F36];
+  const strip = (e: CarEvent) => eventLine(e).replace(/ {2}\[e\d+\]$/, "");
+
+  it("a Car log section after the first line: the events between the reads and the fuses out at each", () => {
+    const t = diffSessions(snap(T1, curReads()), snap(T0, prevReads()), {}, { carLog: LOG });
+    const parts = t.split("\n\n");
+    expect(parts[1]!.split("\n")).toEqual([
+      "Car log",
+      `  between the reads of ${m(T0)} and ${m(T1)}:`,
+      `    ${eventLine(F51)}`,
+      `    ${eventLine(F36)}`,
+      `  out at ${m(T0)}:`,
+      "    no fuse logged as out",
+      `  out at ${m(T1)}:`,
+      `    F36 since ${m(F36.at)} (PGS_65_2)`,
+      "    F51 since 2026-12-05 (time not given) (DWA_E65) — but DWA_E65 answered in this session: log fuse_in if the fuse is back",
+    ]);
+    // The module the log has unpowered, not read in this session, carries the fuse.
+    expect(t).toContain(`  not compared: PGS_65_2 FS_LESEN not read in this session (F36 out since ${m(F36.at)}, car log)\n`);
+    // DWA_E65 was powered at the earlier read: nothing added.
+    expect(t).toContain("  not compared: DWA_E65 FS_LESEN not read in the previous session\n");
+    // A dated new row carries the fuses out at its time.
+    expect(t).toContain(`    about ${m(T1)}  PGS; out: F36, F51\n`);
+    expect(t).toContain(`    about ${m(plus(T0, DAY))}  PGS; out: F51\n`);
+    expect(t).not.toMatch(/NaN|Invalid Date/);
+  });
+
+  it("sleep windows: 3 new cycles and 3 sleeps are paired in order, with the fuses out and the fuse events inside", () => {
+    const t = diffSessions(snap(T1, curReads()), snap(T0, prevReads()), {}, { carLog: LOG });
+    const sleep = t.split("\n\n").find((s) => s.startsWith("Sleep cycles\n"))!;
+    expect(sleep.split("\n").slice(-4)).toEqual([
+      "  estimate, paired in order (wake-up rows under 60 min apart are one wake-up):",
+      `    1 200–1000 mA, no standing consumer: about ${m(plus(T0, 2 * DAY))} → ${m(T1)}; out: F36, F51`,
+      `    2 no violation, no standing consumer: about ${m(plus(T0, DAY))} → ${m(plus(T0, 2 * DAY))}; out: F51; then ${strip(F36)}`,
+      `    3 80–200 mA, no standing consumer: about ${m(T0)} → ${m(plus(T0, DAY))}; then ${strip(F51)}`,
+    ]);
+    // Without a log: the same windows, no out or then part.
+    const plain = diffSessions(snap(T1, curReads()), snap(T0, prevReads()), {});
+    expect(plain).toContain(`    1 200–1000 mA, no standing consumer: about ${m(plus(T0, 2 * DAY))} → ${m(T1)}\n`);
+  });
+
+  it("sleep windows: 3 new cycles and 2 sleeps are not paired; nor when block 3 wrapped", () => {
+    const two = diffSessions(snap(T1, curReads([R0 + 3 * DAY, R0 + 2 * DAY, R0, R0 - 555])), snap(T0, prevReads()), {});
+    expect(two).toContain("  not paired with wake-ups: 3 new cycles, 2 sleeps between dated wake-ups");
+    expect(two).not.toContain("paired in order");
+    const wrapped = diffSessions(snap(T1, curReads()), snap(T0, prevReads([R0, R0 - 555, R0 - 9999])), {});
+    expect(wrapped).toContain("  not paired with wake-ups: block 3 wrapped since the earlier read (rows are missing)");
+    expect(wrapped).not.toContain("paired in order");
+  });
+
+  it("the shape of the owner's reads: drain lines compare with the newest earlier session holding the read, and say so; faults with the previous", () => {
+    const S1 = "2026-12-04T20:12:38Z";
+    const S2 = "2026-12-13T19:09:51Z";
+    const S3 = "2026-12-20T22:28:58Z";
+    const counters = (d: number) => ({ STAT_BATTERIEENTLADUNG_GESAMT_WERT: d, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: 1, STAT_BATTERIELADUNG_GESAMT_WERT: 900 });
+    const s1 = snap(S1, [
+      read("KGM_60", BLOCK3_JOB, b3([R0, R0 - 555]), at(S1, 1)),
+      read("N62_TUE", PM1, [{ ...cycles(OLD)[0], ...counters(20) }], at(S1, 1)),
+      read("N62_TUE", "FS_LESEN", [fault(0x2ded, "Lambda")], at(S1, 2)),
+    ]);
+    const s2 = snap(S2, [read("N62_TUE", "FS_LESEN", [fault(0x2ded, "Lambda"), fault(0x1234, "Coolant")], at(S2, 2))]);
+    const s3 = snap(S3, [
+      read("KGM_60", BLOCK3_JOB, b3([R0 + 10 * DAY, R0]), at(S3, 1)),
+      read("N62_TUE", PM1, [{ ...cycles(NEW3)[0], ...counters(100) }], at(S3, 1)),
+      read("N62_TUE", "FS_LESEN", [fault(0x2ded, "Lambda")], at(S3, 2)),
+    ]);
+    const earlier = (key: string) => s1.reads[key];
+    const t = diffSessions(s3, s2, {}, { earlier });
+    const note = ` (not read in the session of ${m(S2)})`;
+    expect(t).toContain(`  N62_TUE FS_LESEN (${local(at(S2, 2))} → ${local(at(S3, 2))}):\n    gone: 0x1234 Coolant`);
+    expect(t).toContain(`  Block 3 (KGM_60, ${local(at(S1, 1))} → ${local(at(S3, 1))})${note}: 1 new row: PGS 1`);
+    expect(t).toContain(`  N62_TUE ${PM1} (${local(at(S1, 1))} → ${local(at(S3, 1))})${note}: 3 new (count exact`);
+    expect(t).toContain(`  Charge counters, N62_TUE ${PM1} (${local(at(S1, 1))} → ${local(at(S3, 1))})${note}:`);
+    expect(t).not.toContain("not read in the previous session");
+    // Without earlier: as before.
+    expect(diffSessions(s3, s2, {})).toContain(`  not compared: N62_TUE ${PM1} not read in the previous session`);
+  });
+
+  it("a module not read in the previous session is checked at that session's time, not at an older stand-in's", () => {
+    const S1 = "2026-12-04T20:12:38Z";
+    const S2 = "2026-12-13T19:09:51Z";
+    const S3 = "2026-12-20T22:28:58Z";
+    const s1 = snap(S1, [read("N62_TUE", PM1, cycles(OLD), at(S1, 1))]);
+    const s2 = snap(S2, [read("N62_TUE", "FS_LESEN", [], at(S2, 1))]);
+    const s3 = snap(S3, [read("N62_TUE", PM1, cycles(NEW3), at(S3, 1)), read("N62_TUE", "FS_LESEN", [], at(S3, 2)), read("DWA_E65", "FS_LESEN", [], at(S3, 3))]);
+    // Pulled after the stand-in read of 04/12, before the previous session of 13/12.
+    const pulled = ev("e1", "2026-12-12T10:00:00Z", "fuse_out", { item: "F51", modules: ["DWA_E65"] });
+    const t = diffSessions(s3, s2, {}, { carLog: [pulled], earlier: (k) => s1.reads[k] });
+    expect(t).toContain(`  between the reads of ${m(at(S1, 1))} and ${m(at(S3, 3))}:`);
+    expect(t).toContain(`  not compared: DWA_E65 FS_LESEN not read in the previous session (F51 out since ${m(pulled.at)}, car log)\n`);
+  });
+
+  it("sleep windows: not paired when block 3 and PM_INFO_1 come from different reads, or when no row is dated", () => {
+    const late = [read("KGM_60", BLOCK3_JOB, b3([R0, R0 - 555]), T0), read("N62_TUE", PM1, cycles(OLD), plus(T0, 7 * 3600))];
+    expect(diffSessions(snap(T1, curReads()), snap(T0, late), {})).toContain(`\n  not paired with wake-ups: block 3 and ${PM1} come from different reads\n`);
+    // The newest row, the anchor, holds a placeholder counter: nothing is dated.
+    const undated = diffSessions(snap(T1, curReads([0xffffffff, R0, R0 - 555])), snap(T0, prevReads()), {});
+    expect(undated).toContain("\n  not paired with wake-ups: 3 new cycles; not dated: the newest row, the anchor, has no counter.\n");
+  });
+
+  it("with an empty log and no earlier reads, the text is the same as without extras", () => {
+    const pairs: [SessionSnapshot, SessionSnapshot][] = [
+      [snap(T1, curReads()), snap(T0, prevReads())],
+      [snap(T1, curReads([R0 + 3 * DAY, R0])), snap(T0, prevReads([R0, R0 - 555, R0 - 9999]))],
+      [snap(CUR, [read("N62_TUE", "FS_LESEN", [fault(0x2ded, "Lambda")], at(CUR, 1))]), snap(PREV, [read("PGS_65_2", "FS_LESEN", [], at(PREV, 1))])],
+    ];
+    for (const [c, p] of pairs) {
+      expect(diffSessions(c, p, {}, { carLog: [] })).toBe(diffSessions(c, p, {}));
+      expect(diffSessions(c, p, {}, {})).toBe(diffSessions(c, p, {}));
+    }
+  });
+
+  it("the IBS voltage prints at most 3 decimals", () => {
+    const ibs = (v: number, when: string) => read("N62_TUE", "STATUS_IBS_MESSWERTE", [{ STAT_UBATT_IBS_WERT: v, STAT_UBATT_IBS_EINH: "V" }], when);
+    const t = diffSessions(snap(CUR, [ibs(11.955, at(CUR, 7))]), snap(PREV, [ibs(12.068000000000001, at(PREV, 7))]), {});
+    expect(t).toContain(`  IBS voltage, N62_TUE STATUS_IBS_MESSWERTE (${local(at(PREV, 7))} → ${local(at(CUR, 7))}): 12.068 → 11.955 V (-0.113)`);
   });
 });

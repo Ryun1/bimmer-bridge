@@ -41,6 +41,8 @@ export function itemErrorText(err: AgentErrorInfo | null | undefined): string {
 export interface SilentEcu {
   ecu: string;
   reason: string;
+  /** From the car log (a fuse out), not the settings: the module is still tried, never skipped. */
+  carLog?: true;
 }
 
 /**
@@ -74,6 +76,8 @@ export function isNoSuchJobError(err: AgentErrorInfo | null | undefined): boolea
 export function silentText(ecu: string, err: AgentErrorInfo | null | undefined, silent: readonly SilentEcu[]): string | null {
   const entry = silent.find((s) => s.ecu.toUpperCase() === ecu.toUpperCase());
   if (!entry || !isNoAnswerError(err)) return null;
+  // A car-log reason names its source: "F51 out since 2026-12-16 (car log)".
+  if (entry.carLog) return `not answering, as expected: ${cleanText(entry.reason, 200)}`;
   return `not answering, as expected: ${cleanText(entry.reason, 200)} (expectedSilent in the settings file)`;
 }
 

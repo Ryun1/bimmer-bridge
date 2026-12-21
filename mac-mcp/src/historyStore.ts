@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import type { JobResult } from "./apiTypes.js";
 import type { OdometerOffsets } from "./mileage.js";
 import type { ResultSet } from "./formatCommon.js";
+import type { CarEvent } from "./carLog.js";
 
 /**
  * The previous-read store: the last full car read of each history-type job, so a view can mark
@@ -42,6 +43,8 @@ export interface ViewContext {
   readAt?: number;
   /** KGM block 1: block 3's read to compare with (as `previous` is for block 3), so both tables check one counter alike. */
   block3Previous?: StoredRead;
+  /** The car log's live events: a dated wake-up row names the fuses out at its time; none: nothing added. */
+  carLog?: CarEvent[];
 }
 
 export const NOT_COMPARED_TRIMMED = "trimmed with results";

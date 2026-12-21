@@ -1070,13 +1070,13 @@ describe("the session store is always there", () => {
     const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
     const r = await call("ediabas_trend");
     expect(r.isError).toBeFalsy();
-    // The empty table: no stored read, no hand row, then the notes and the column sources.
+    // The empty table: no stored read, no hand row, then the column sources.
     expect(
       r.text.startsWith(
         "Trend: 0 stored reads and 0 hand-kept rows, oldest first. \u2013 = not read.\n\n" +
           "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | New cycles | Off-drain mA (calc) | IBS V | Resting V | Wake rows new | Notes |\n" +
           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
-          "Notes: session notes are not stored yet (N2)\n\nSources:\n",
+          "Sources:\n",
       ),
     ).toBe(true);
     expect(r.text).not.toMatch(/stores no car sessions/);

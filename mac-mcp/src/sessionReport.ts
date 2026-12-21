@@ -8,6 +8,7 @@ import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { MergedSnapshot } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
+import type { CarEvent } from "./carLog.js";
 
 /**
  * ediabas_session_report: one stored car session (snapshotStore.ts) as markdown, optionally saved
@@ -54,7 +55,7 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
  * ediabas_changes, or the reason there is none;
  * `prev` the start (ISO) of the session it compares with, for the heading.
  */
-export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offsets: OdometerOffsets = {}, prev?: string, meanings?: ReadonlyMap<string, Map<string, Meaning>>): string {
+export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offsets: OdometerOffsets = {}, prev?: string, meanings?: ReadonlyMap<string, Map<string, Meaning>>, carLog: CarEvent[] = []): string {
   const out = [`# Bridge session ${storedTime(cur.start)}`, ""];
   if (cur.merged && cur.merged.length > 1) {
     const others = cur.merged.slice(1).reverse().map(storedTime).join(", ");
@@ -73,7 +74,7 @@ export function sessionMarkdown(cur: MergedSnapshot, diff: string | null, offset
   const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
   if (!others.length) out.push("No other reads in this session.", "");
   for (const r of others) {
-    out.push(`### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`, "", ...fenced(formatJobResult(asResult(r), { offsets, ...readAtOf(r), ...(meanings?.get(`${r.ecu}:${r.job}`) ? { meanings: meanings.get(`${r.ecu}:${r.job}`)! } : {}) })), "");
+    out.push(`### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`, "", ...fenced(formatJobResult(asResult(r), { offsets, ...readAtOf(r), ...(carLog.length ? { carLog } : {}), ...(meanings?.get(`${r.ecu}:${r.job}`) ? { meanings: meanings.get(`${r.ecu}:${r.job}`)! } : {}) })), "");
   }
 
   out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.");
