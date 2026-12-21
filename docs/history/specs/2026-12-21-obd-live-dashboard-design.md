@@ -234,7 +234,8 @@ largest window (15 minutes) are dropped from the page's memory.
   passed through by `server/src/obdlogd.ts`.
 - The listener is started at the first `logStart` (inside the serial section, before the logger is
   made), never for `health`, `read` or `dtcs`. It then stays up until the recorder exits. A start
-  that fails is logged and tried again at the next `logStart`; the log starts either way.
+  that fails, or has not come within 2 s, is logged and tried again at the next `logStart`; the log
+  starts either way, and a listener that comes after the limit is closed.
 - One audit line when the listener starts: tool `obdlogd:dashboard`, outcome `ok` (or the error's
   code), `job` `127.0.0.1:<port>`.
 - `logStart` calls `beginLog` with the meta of 4.2 and gives the logger an observer that publishes
