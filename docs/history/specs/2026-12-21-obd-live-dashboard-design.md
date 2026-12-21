@@ -99,12 +99,18 @@ a free one (`listen(0, "127.0.0.1")`), with a line to `log`.
 |---|---|
 | `Host` is not exactly `127.0.0.1:<port>` or `localhost:<port>` | `421` |
 | an `Origin` header that is not `http://127.0.0.1:<port>` or `http://localhost:<port>` | `403` |
+| a `Sec-Fetch-Site` header that is neither `same-origin` nor `none`, unless the request is a top-level navigation to the page (path `/`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) | `403` |
 | method is not `GET` | `405`, `Allow: GET` |
 | path (query string ignored) is `/` | the page |
 | path is `/events` | the event stream |
 | anything else | `404` |
 
-No request body is ever read. No response has an `Access-Control-Allow-Origin` header. Every
+The `Sec-Fetch-Site` rule is for requests that carry no `Origin`: another site's `<img>`, `<script>` or
+no-cors `fetch` to `/events` could not read the stream, but eight of them would fill the stream
+cap and keep the owner's own tab out. A browser that sends no `Sec-Fetch-Site` (an old one, or
+`curl`) is not refused by this rule; a link to the page clicked on another site still opens it.
+
+No request body is ever acted on (the handlers never read one). No response has an `Access-Control-Allow-Origin` header. Every
 response has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
 `Referrer-Policy: no-referrer`. The page's response also has
 `Content-Type: text/html; charset=utf-8` and
@@ -142,7 +148,7 @@ failures, and the page must tell a failed reading from a lost stream.
 | Event | Data |
 |---|---|
 | `hello` | `v` (1), `running` |
-| `log` | `session`, `label`, `preset`, `started` (ISO), `reader` (the reader's label), `protocol`, `voltageEverySec`, `maxMinutes?`, `pids` |
+| `log` | `session`, `label`, `preset`, `started` (ISO), `reader` (the reader's label; for a serial reader the device's file name only, never its folder), `protocol`, `voltageEverySec`, `maxMinutes?`, `pids` |
 | `sample` | the file's sample line: `t`, `m`, `pid`, `v`, `lat` |
 | `readfail` | the file's `error` line (a request that gave no value): `t`, `m`, `pid`, `status` |
 | `gap` | `from`, `to`, `m0`, `m1`, `reason`, `attempts`, `lastError?` |
