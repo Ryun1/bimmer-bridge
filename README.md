@@ -5,7 +5,7 @@ local MCP server (`server/`, TypeScript) gives Claude Code and the Claude deskto
 tools: the seventeen `ediabas_*` tools (`ediabas_drain_read` is the daily battery-drain read in
 one tool); `bridge_health`, `bridge_logs_list` and `bridge_logs_read`; and `car_log_add`,
 `car_log_list` and `car_log_remove`, the owner's dated log of what was done to the car (a file on
-the Mac). Setting `obdReader` adds eight `obd_*` tools for a Bluetooth OBD reader
+the Mac). Setting `obdReader` adds nine `obd_*` tools for a Bluetooth OBD reader
 ([docs/obd.md](docs/obd.md)).
 
 The server starts the project's own engine, `ediabasd` (`ediabasd/`, Zig), as its child process.

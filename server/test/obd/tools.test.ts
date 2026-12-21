@@ -142,15 +142,15 @@ async function samples(): Promise<number> {
   }
 }
 
-const OBD_TOOLS = ["obd_health", "obd_log_list", "obd_log_read", "obd_log_start", "obd_log_status", "obd_log_stop", "obd_read", "obd_read_dtcs"];
+const OBD_TOOLS = ["obd_health", "obd_log_compare", "obd_log_list", "obd_log_read", "obd_log_start", "obd_log_status", "obd_log_stop", "obd_read", "obd_read_dtcs"];
 
 describe("registration", () => {
-  it("without obdReader there is no obd_* tool; with it the eight, read-only, the five that talk to the car not idempotent", async () => {
+  it("without obdReader there is no obd_* tool; with it the nine, read-only, the five that talk to the car not idempotent", async () => {
     const without = (await (await connect(null)).client.listTools()).tools;
     expect(without.filter((t) => t.name.startsWith("obd_"))).toEqual([]);
     expect(without).toHaveLength(23);
     const tools = (await (await connect()).client.listTools()).tools;
-    expect(tools).toHaveLength(31);
+    expect(tools).toHaveLength(32);
     const obd = tools.filter((t) => t.name.startsWith("obd_"));
     expect(obd.map((t) => t.name).sort()).toEqual(OBD_TOOLS);
     const toCar = ["obd_health", "obd_read", "obd_read_dtcs", "obd_log_start", "obd_log_stop"];
@@ -164,6 +164,7 @@ describe("registration", () => {
     expect(props("obd_log_start")).toEqual(["label", "maxMinutes", "pids", "preset"]);
     expect(props("obd_log_read")).toEqual(["bucketSec", "from", "session", "to"]);
     expect(props("obd_log_list")).toEqual(["limit"]);
+    expect(props("obd_log_compare")).toEqual(["a", "b"]);
   });
 
   it("createAppServer registers them from config.local.json obdReader, and not without it", async () => {
@@ -468,6 +469,100 @@ describe("the tools against obdlogd on FakeElm", () => {
     };
     expect(await at(12.2)).not.toMatch(/below 12\.2/);
     expect(await at(12.5)).toMatch(/12\.5/);
+  });
+});
+
+/** Writes an ended trims log of `seconds` at idle (700 rpm, 20 % load, 90 °C, closed loop) into the sessions folder. */
+function writeTrimLog(name: string, stft: number, seconds = 30, end = true): void {
+  const d = sessionsDir(dir);
+  mkdirSync(d, { recursive: true });
+  const started = Date.parse("2026-12-15T09:00:00.000Z");
+  const lines = [JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: name, started: new Date(started).toISOString(), label: name, preset: "trims", pids: [] })];
+  const pids: [string, number][] = [["0C", 700], ["04", 20], ["05", 90], ["03", 2], ["06", stft], ["07", 3], ["08", stft], ["09", 3]];
+  for (let s = 0; s < seconds; s++) {
+    pids.forEach(([pid, v], i) => lines.push(JSON.stringify({ t: new Date(started + s * 1000 + i * 50).toISOString(), m: s * 1000 + i * 50, pid, v, lat: 40 })));
+  }
+  if (end) lines.push(JSON.stringify({ type: "end", t: new Date(started + seconds * 1000).toISOString(), m: seconds * 1000, reason: "stopped by the user", samples: seconds * pids.length, gaps: 0 }));
+  writeFileSync(join(d, `${name}.jsonl`), `${lines.join("\n")}\n`);
+}
+
+describe("obd_log_compare", () => {
+  it("compares two listed sessions from their files: no recorder is asked for the reader and none is started", async () => {
+    writeTrimLog("2026-12-15T0900-before", 4);
+    writeTrimLog("2026-12-20T0900-after", 1.5);
+    const { call } = await connect();
+    const r = await call("obd_log_compare", { a: "2026-12-15T0900-before", b: "2026-12-20T0900-after" });
+    expect(r.isError).toBe(false);
+    const lines = r.text.split("\n");
+    expect(lines[0]).toBe("OBD log comparison: fuel trims by operating cell (readings only). Difference = b − a.");
+    expect(lines[1]).toMatch(/^a: 2026-12-15T0900-before /);
+    expect(lines[2]).toMatch(/^b: 2026-12-20T0900-after /);
+    expect(r.text).toMatch(/^idle <1000, load <30 +30 +4\.0 +3\.0 +7\.0 +30 +1\.5 +3\.0 +4\.5 +-2\.5$/m);
+    expect(spawned).toEqual([]);
+    expect(audits.at(-1)).toMatchObject({ tool: "obd_log_compare", job: "2026-12-15T0900-before vs 2026-12-20T0900-after" });
+  });
+
+  it("takes listed session names only: a path, an unknown name and the same name twice are [invalid_arguments]", async () => {
+    writeTrimLog("2026-12-15T0900-before", 4);
+    const { call } = await connect();
+    for (const [a, b] of [
+      ["../x", "2026-12-15T0900-before"],
+      ["2026-12-15T0900-before", "/etc/passwd"],
+      ["2026-12-15T0900-before", "2026-12-15T0900-nope"],
+      [join(sessionsDir(dir), "2026-12-15T0900-before.jsonl"), "2026-12-15T0900-before"],
+    ]) {
+      const r = await call("obd_log_compare", { a, b });
+      expect(r.isError, `${a} / ${b}`).toBe(true);
+      expect(r.text).toMatch(/^\[invalid_arguments\] No OBD log named /);
+    }
+    const same = await call("obd_log_compare", { a: "2026-12-15T0900-before", b: "2026-12-15T0900-before" });
+    expect(same.isError).toBe(true);
+    expect(same.text).toMatch(/^\[invalid_arguments\] Give two different OBD logs/);
+    expect(spawned).toEqual([]);
+  });
+
+  it("a log with no end line and a torn last line is compared up to its last whole line", async () => {
+    writeTrimLog("2026-12-15T0900-before", 4);
+    writeTrimLog("2026-12-20T0900-killed", 1.5, 30, false);
+    appendFileSync(join(sessionsDir(dir), "2026-12-20T0900-killed.jsonl"), '{"t":"2026-12');
+    const { call } = await connect();
+    const r = await call("obd_log_compare", { a: "2026-12-15T0900-before", b: "2026-12-20T0900-killed" });
+    expect(r.isError).toBe(false);
+    expect(r.text).not.toMatch(/still recording/);
+    expect(r.text).toMatch(/^idle <1000, load <30 .* -2\.5$/m);
+    expect(spawned).toEqual([]);
+  });
+
+  it("a log the recorder is still writing is compared up to now, and the answer says so first", async () => {
+    await daemon();
+    writeTrimLog("2026-12-15T0900-before", 4);
+    const { call } = await connect();
+    const started = await call("obd_log_start", { pids: ["rpm", "coolant"], label: "desk" });
+    const session = /^OBD log started: (\S+)$/m.exec(started.text)?.[1] ?? "";
+    await until(async () => (await samples()) >= 2);
+    const r = await call("obd_log_compare", { a: "2026-12-15T0900-before", b: session });
+    expect(r.isError).toBe(false);
+    expect(r.text.split("\n")[0]).toBe(`Log ${session} is still recording; it is compared up to now.`);
+    expect(r.text).toContain("No fuel trims to compare: b holds no short-term fuel trim.");
+    await call("obd_log_stop");
+  });
+
+  it("the CLI's compare prints the tool's text; one name is a usage error", async () => {
+    writeTrimLog("2026-12-15T0900-before", 4);
+    writeTrimLog("2026-12-20T0900-after", 1.5);
+    const actions = new ObdActions(obdDeps());
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t) };
+    expect(await runObdCli(["compare", "2026-12-15T0900-before", "2026-12-20T0900-after"], actions, io)).toBe(0);
+    const { call } = await connect();
+    expect(out).toEqual([(await call("obd_log_compare", { a: "2026-12-15T0900-before", b: "2026-12-20T0900-after" })).text]);
+    expect(await runObdCli(["compare", "2026-12-15T0900-before"], actions, io)).toBe(2);
+    expect(err.at(-1)).toMatch(/compare takes two session names/);
+    expect(err.at(-1)).toMatch(/compare <a> <b>/);
+    expect(await runObdCli(["compare", "../x", "2026-12-20T0900-after"], actions, io)).toBe(1);
+    expect(err.at(-1)).toMatch(/^\[invalid_arguments\] No OBD log named "\.\.\/x"/);
+    expect(spawned).toEqual([]);
   });
 });
 

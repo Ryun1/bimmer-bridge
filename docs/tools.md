@@ -9,7 +9,7 @@ follows it: change this file first.
 
 There are 23 tools without `obdReader` in the settings file: `bridge_health`, `bridge_logs_list`,
 `bridge_logs_read`, seventeen `ediabas_*` tools and the three `car_log_*` tools. With `obdReader`
-set there are 31: the eight `obd_*` tools of the Bluetooth OBD reader are added
+set there are 32: the nine `obd_*` tools of the Bluetooth OBD reader are added
 ([below](#obd-bluetooth-reader)); without it they are not registered at all. The `vm_*` tools (a
 screenshot of the Windows VM, its windows and its log files) are not this server's: they come from
 the separate watch server `bimmer-vm-watch` ([watch/server/README.md](../watch/server/README.md)),
@@ -62,6 +62,7 @@ every other tool has `idempotentHint: true`.
 | [`obd_log_stop`](#obd_log_stop) | stops the running log | talks to the reader |
 | [`obd_log_list`](#obd_log_list) | the stored OBD logs | no |
 | [`obd_log_read`](#obd_log_read) | a stored OBD log's summary | no |
+| [`obd_log_compare`](#obd_log_compare) | the fuel trims of two stored OBD logs, by engine speed and load | no |
 
 ## Tools
 
@@ -988,6 +989,38 @@ time to 80 °C (or the last value), and fuel trims per minute for both banks (th
 file that is not an OBD log, a `from` or `to` that is neither an offset nor an ISO time, or a `to`
 before `from`.
 
+### `obd_log_compare`
+
+The fuel trims of two stored logs by operating cell. Recorder op: none (reads the two files;
+`logStatus` only for a session with no end line). Never starts a recorder.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `a` | 1 to 200 characters | required | the first session (the earlier or baseline log): a name as `obd_log_list` gives it; anything else, a path included, is `invalid_arguments` |
+| `b` | 1 to 200 characters | required | the second session, as `a`; the difference given is `b − a` |
+
+**Returns** readings only, no verdict. A line per log: name, label, preset, start, length, and the
+filters applied to it. The filters are warm (coolant at or above 80 °C) and closed loop (fuel
+system status 2; the log holds the first fuel system's status only, so both banks are filtered on
+it), each applied only when the log holds that PID and said when it does not; `Note: the two logs
+are not filtered alike.` when they differ. Then the short-term trim samples each log had, how many
+were used and why the others were not (`no RPM near`, `no load near`, `no coolant near`, `cold`,
+`no fuel status near`, `open loop`, `no long-term trim near`). Then one table per bank: per cell
+and per log n, mean short-term, mean long-term and mean total trim (short + long), then the
+difference of the totals, `b − a`. The cells are an RPM band (under 1000, 1000 to 1999, 2000 to
+2999, 3000 and over) and a load band (under 30, 30 to 59, 60 and over), or the RPM band alone
+when either log has no load. A cell with fewer than 10 samples in either log has `too few` in
+place of the difference; a bank where only one log has the long-term trim has `n/a`, since that
+log's total is the short-term trim alone. Each short-term sample is joined to the nearest RPM and
+load within 5 s, fuel system status within 15 s, and coolant and long-term trim within 60 s,
+never across a gap. A log with no short-term trim: one line saying so and no table. "Log … is
+still recording; it is compared up to now." first when one is.
+
+**Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a
+file that is not an OBD log, or the same session as both `a` and `b`.
+
 ## Rules the server enforces
 
 ### Policy first
@@ -1334,7 +1367,7 @@ report and `ediabas_changes`. With no log, or an unusable one, every view prints
 `<dataDir>/obd/obdlogd.lock` and listening on `<dataDir>/obd/obdlogd.sock` (mode 0600). Every
 `obd_*` call opens its own connection to it. `obd_health`, `obd_read`, `obd_read_dtcs` and
 `obd_log_start` start it (detached, so a log outlives Claude) when none answers; `obd_log_status`,
-`obd_log_stop`, `obd_log_list` and `obd_log_read` never start one (no recorder means no log is
+`obd_log_stop`, `obd_log_list`, `obd_log_read` and `obd_log_compare` never start one (no recorder means no log is
 running). It is given the data folder, the reader, `policy/obd.json`, `battery.warnBelowVolts` and
 the audit log, and writes its own audit lines (`obdlogd:<op>`) beside the tools' own. It exits
 after five minutes with no log and no client. Session files are
@@ -1359,7 +1392,7 @@ transport: "bt-spp"}` for `spp`). A reconnect's failed open is kept on the gap l
 and the summary ends that gap's event with `; last open error: …`.
 
 **The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
-[--max-minutes N] | status | stop | list | summary <session>` (`server/dist/obdlog.js`; an
+[--max-minutes N] | status | stop | list | summary <session> | compare <a> <b>` (`server/dist/obdlog.js`; an
 install's `bin/bimmer-bridge-obdlog`) reads the same settings file and talks to the same recorder.
 It prints the same text as the tools; on failure the bracketed error on stderr and exit 1; a usage
 error exits 2.
