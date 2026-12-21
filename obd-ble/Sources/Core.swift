@@ -1,4 +1,4 @@
-// The pure parts of obd-ble: arguments, the name match, the line guard and write chunks.
+// The pure parts of obd-ble: arguments, the name match, the line guard, the line queue and write chunks.
 // No CoreBluetooth here, so `--self-test` checks all of it without a Bluetooth stack.
 
 let contractLine = "obd-ble contract 1"
@@ -81,8 +81,10 @@ func nameMatches(advertised: String?, wanted: String) -> Bool {
 
 /// A cheap second guard on what reaches the reader (the bridge's gate is the policy). Input is cut
 /// into lines at CR; a line passes, CR included, only when it is at most 16 bytes with its CR and
-/// every other byte is printable ASCII (0x20...0x7E). Any other line is dropped whole and its
-/// length reported. A line that passes 16 bytes before its CR is reported once, as 17 (the count
+/// every other byte is printable ASCII (0x20...0x7E), at least one of them not a space. A blank
+/// line (a lone CR, or spaces only) is dropped: an ELM327 ignores spaces and repeats its last
+/// command on an empty line, and that command need not have come from this helper. Any line
+/// that does not pass is dropped whole and its length reported. A line that passes 16 bytes before its CR is reported once, as 17 (the count
 /// when the limit was passed), and everything up to and including its CR is discarded, whichever
 /// feeds it arrives in; the guard resumes with the byte after that CR.
 struct LineGuard {
@@ -110,13 +112,38 @@ struct LineGuard {
             let line = pending
             pending = []
             let body = line.dropLast()
-            if line.count <= LineGuard.maxLine && body.allSatisfy({ (0x20...0x7E).contains($0) }) {
+            if line.count <= LineGuard.maxLine && body.allSatisfy({ (0x20...0x7E).contains($0) })
+                && body.contains(where: { (0x21...0x7E).contains($0) }) {
                 send.append(line)
             } else {
                 dropped.append(line.count)
             }
         }
         return (send, dropped)
+    }
+}
+
+// MARK: - Line queue
+
+/// The lines that passed the guard and wait for `ready` or for room to write, oldest first.
+struct LineQueue {
+    static let limit = 64
+    private var lines: [[UInt8]] = []
+
+    var count: Int { lines.count }
+    var isEmpty: Bool { lines.isEmpty }
+
+    /// Queues the line, or refuses it (false) when `limit` lines are already waiting; the caller
+    /// reports a refused line as dropped. The stdin thread never blocks, so this bounds the memory
+    /// a fast writer can take, above all before `ready`.
+    mutating func push(_ line: [UInt8]) -> Bool {
+        guard lines.count < LineQueue.limit else { return false }
+        lines.append(line)
+        return true
+    }
+
+    mutating func pop() -> [UInt8]? {
+        lines.isEmpty ? nil : lines.removeFirst()
     }
 }
 
@@ -261,6 +288,31 @@ func runSelfTest() -> Bool {
         let r = g.feed(bytes(String(repeating: "x", count: 20) + "04\rATI\r"))
         check("guard: 20 junk bytes, 04, ATI in one feed sends only ATI, one report",
               r.send == [bytes("ATI\r")] && r.dropped == [17])
+    }
+
+    do {
+        var g = LineGuard()
+        let r = g.feed(bytes("\r"))
+        check("guard: a lone CR is dropped as 1", r.send.isEmpty && r.dropped == [1])
+        var sp = LineGuard()
+        let rsp = sp.feed(bytes("  \r"))
+        check("guard: a spaces-only line is dropped as 3", rsp.send.isEmpty && rsp.dropped == [3])
+        var inner = LineGuard()
+        let rin = inner.feed(bytes("AT I\r"))
+        check("guard: a space inside a real line still passes", rin.send == [bytes("AT I\r")] && rin.dropped.isEmpty)
+    }
+
+    do {
+        var q = LineQueue()
+        var accepted = 0
+        for i in 0..<LineQueue.limit where q.push(bytes("L\(i)\r")) { accepted += 1 }
+        let overflow = q.push(bytes("X\r"))
+        check("queue: 64 lines are taken, the 65th is refused", accepted == 64 && !overflow && q.count == 64)
+        let first = q.pop()
+        check("queue: lines come out in order", first == bytes("L0\r"))
+        check("queue: a line is taken again once there is room", q.push(bytes("Y\r")) && q.count == 64)
+        var e = LineQueue()
+        check("queue: an empty queue pops nothing", e.isEmpty && e.pop() == nil)
     }
 
     check("chunks: size 4",

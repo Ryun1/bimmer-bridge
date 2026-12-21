@@ -78,12 +78,14 @@ bridge's logger decides whether to start a new one.
 - write anything that did not come in on stdin.
 
 As a cheap second guard (not a second policy) it passes on only lines cut at CR that are at most
-16 bytes with their CR, every other byte printable ASCII (0x20 to 0x7E). Any other line is
-dropped whole and reported as a `dropped` event. A line that passes 16 bytes before its CR is
-reported once, with `"bytes":17` (the count when the limit was passed, not the line's full
-length), and everything up to and including its CR is discarded, however many reads it spans; the
-guard resumes with the byte after that CR. So the tail of an over-long line is never sent as a
-line of its own.
+16 bytes with their CR, every other byte printable ASCII (0x20 to 0x7E), at least one of them not
+a space. A blank line (a lone CR, or spaces only) is dropped: an ELM327 ignores spaces and repeats
+its last command on an empty line, and that command need not have come from the bridge. Any other
+line that does not pass is dropped whole and reported as a `dropped` event. A line that passes
+16 bytes before its CR is reported once, with `"bytes":17` (the count when the limit was passed,
+not the line's full length), and everything up to and including its CR is discarded, however
+many reads it spans; the guard resumes with the byte after that CR. So the tail of an over-long
+line is never sent as a line of its own.
 
 ## Contract notes
 
@@ -95,6 +97,8 @@ Where the contract above leaves a choice, the helper does this:
   came on in time: exit 3 while macOS permission is still not answered, otherwise exit 4.
 - Lines that arrive on stdin before `ready` pass the guard at once (any `dropped` event comes
   then) and are queued, then written once `ready`. Lines still queued when it stops are not sent.
+- At most 64 lines wait in the queue. A line that passes the guard while 64 are waiting is
+  dropped and reported as `dropped` with its length.
 - `SIGINT` is handled like `SIGTERM`: `end`, disconnect, exit 0.
 - Bluetooth turned off after `ready` exits 6 (the link dropped); before `ready`, exit 4.
 - Bluetooth resetting (bluetoothd restarting) once a reader is found ends it: exit 6 after
@@ -103,4 +107,6 @@ Where the contract above leaves a choice, the helper does this:
   before any reader is found only restarts the scan when Bluetooth is back (`scanning` is not
   printed again).
 - A with-response write the reader refuses ends it: exit 6, reason naming the write failure.
+- The reader withdrawing (invalidating) the service in use ends it: exit 6 after `ready`, 5
+  before, reason "the reader withdrew its service <uuid>". Writes would otherwise go nowhere.
 - A notification that comes with an error is not written to stdout.

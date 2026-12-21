@@ -54,7 +54,7 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var ending = false
     var endCode: Int32 = 0
     var lineGuard = LineGuard()
-    var lines: [[UInt8]] = []         // passed the guard, waiting for ready or for room to write
+    var lines = LineQueue()           // passed the guard, waiting for ready or for room to write
     var chunkQueue: [[UInt8]] = []    // the line being written, split to the write size
     var awaitingResponse = false      // a write-with-response is in flight
 
@@ -108,7 +108,9 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard !ending else { return }
         let r = lineGuard.feed(bytes)
         for n in r.dropped { emit([("event", .text("dropped")), ("bytes", .number(n))]) }
-        lines += r.send
+        for line in r.send where !lines.push(line) {
+            emit([("event", .text("dropped")), ("bytes", .number(line.count))])  // the queue is full
+        }
         pump()
     }
 
@@ -117,8 +119,8 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard ready, !ending, let p = reader, let w = writeChar else { return }
         while true {
             if chunkQueue.isEmpty {
-                guard !lines.isEmpty else { return }
-                chunkQueue = chunks(lines.removeFirst(), size: writeBytes)
+                guard let line = lines.pop() else { return }
+                chunkQueue = chunks(line, size: writeBytes)
             }
             if writeType == .withoutResponse {
                 guard p.canSendWriteWithoutResponse else { return }  // peripheralIsReady resumes
@@ -246,6 +248,13 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) { pump() }
+
+    func peripheral(_ p: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        // The write characteristic belongs to the one service with serviceUUID (see
+        // didDiscoverCharacteristicsFor). Once it is withdrawn, writes would go nowhere.
+        guard !ending, writeChar != nil, invalidatedServices.contains(where: { $0.uuid == serviceUUID }) else { return }
+        finish(ready ? 6 : 5, "the reader withdrew its service \(o.service)")
+    }
 
     func peripheral(_ p: CBPeripheral, didWriteValueFor ch: CBCharacteristic, error: Error?) {
         // Only with-response writes report here. A refused write is a faulty link: never hidden.
