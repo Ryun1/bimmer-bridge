@@ -33,17 +33,41 @@ export function isBatteryResult(r: JobResult): boolean {
 const BANDS = ["no violation", "80–200 mA", "200–1000 mA", "over 1000 mA"];
 const CONSUMERS = ["no standing consumer", "lights", "auxiliary heater", "other consumer"];
 
-/** The decoded text of a closed-circuit current value, or the value as given when it is not a code the table has. */
-function ruhestromText(v: unknown): string {
+/** The table's code of a closed-circuit current value (0–15, 255), or undefined when it is not one. */
+function ruhestromCode(v: unknown): number | undefined {
   let n: number | undefined;
   if (typeof v === "number") n = Number.isInteger(v) ? v : undefined;
   else if (typeof v === "string") {
     const t = v.trim();
     if (/^(0x[0-9A-F]{1,2}|\d{1,3})$/i.test(t)) n = /^0x/i.test(t) ? parseInt(t.slice(2), 16) : parseInt(t, 10);
   }
-  if (n === undefined || !((n >= 0 && n <= 15) || n === 255)) return valueText(v);
+  return n !== undefined && ((n >= 0 && n <= 15) || n === 255) ? n : undefined;
+}
+
+/** The decoded text of a closed-circuit current value, or the value as given when it is not a code the table has. */
+export function ruhestromText(v: unknown): string {
+  const n = ruhestromCode(v);
+  if (n === undefined) return valueText(v);
   if (n === 255) return "status unknown";
   return `${BANDS[n & 3]}, ${CONSUMERS[n >> 2]}`;
+}
+
+/**
+ * The leading code of a stored cycle value ("0 keine Ruhestromverletzung, …" → "0") and the text
+ * after it, else the value, short. The DME stores each cycle as its code and German text.
+ */
+export function cycleCode(v: unknown): { code: string; text?: string } {
+  if (typeof v === "number") return { code: valueText(v) };
+  const m = typeof v === "string" ? /^\s*(\d{1,3})\b\s*(.*)$/.exec(v) : null;
+  if (!m) return { code: valueText(v, 20) };
+  const text = valueText(m[2]!, 80).trim();
+  return text ? { code: m[1]!, text } : { code: m[1]! };
+}
+
+/** A cycle value decoded by its leading code when the table has that code, else as given. */
+export function cycleText(v: unknown): string {
+  const { code } = cycleCode(v);
+  return ruhestromText(ruhestromCode(code) === undefined ? v : code);
 }
 
 // ---------------------------------------------------------------------------
@@ -239,16 +263,41 @@ function cycleLine(prev: StoredRead, all: Entry[]): string {
 }
 
 /**
+ * The completed sleep cycles new in `cur` since `before` (both completed-cycle values, newest
+ * first, the same count): the new values as given, newest first, with the count of overlapping
+ * cycles; or why the count cannot be told (`text`, as cycleShiftText prints it).
+ */
+export function newCycles(before: unknown[], cur: unknown[]): { fresh: unknown[]; overlap: number } | { text: string } {
+  const shift = cyclesShift(before.map((v) => valueText(v)), cur.map((v) => valueText(v)));
+  if (!shift) return { text: `more than ${cur.length - MIN_OVERLAP} new cycles, or the record was reset` };
+  if (shift.ambiguous) return { text: `${shift.shift} or more new cycles (the record repeats, so the count cannot be told)` };
+  return { fresh: cur.slice(0, shift.shift), overlap: cur.length - shift.shift };
+}
+
+/** Each text with its count, largest first (the newest first among equal counts). */
+export function cycleTotals(texts: string[]): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const t of texts) counts.set(t, (counts.get(t) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+/**
  * How many completed sleep cycles are new in `cur` since `before` (both completed-cycle values,
- * newest first, the same count), and the new ones decoded: `0 new`, `2 new (newest first: …)`,
- * or why the count cannot be told.
+ * newest first, the same count): `0 new`; for N new, `N new (count exact: K cycles overlap)`, then
+ * one numbered line per new cycle, newest first, then `totals:` (the lines after the first indented
+ * two spaces; the caller indents them under its heading); or why the count cannot be told.
  */
 export function cycleShiftText(before: unknown[], cur: unknown[]): string {
-  const shift = cyclesShift(before.map((v) => valueText(v)), cur.map((v) => valueText(v)));
-  if (!shift) return `more than ${cur.length - MIN_OVERLAP} new cycles, or the record was reset`;
-  if (shift.ambiguous) return `${shift.shift} or more new cycles (the record repeats, so the count cannot be told)`;
-  if (shift.shift === 0) return "0 new";
-  return `${shift.shift} new (newest first: ${cur.slice(0, shift.shift).map((v) => ruhestromText(v)).join("; ")})`;
+  const n = newCycles(before, cur);
+  if ("text" in n) return n.text;
+  if (!n.fresh.length) return "0 new";
+  // Decoded only for printing: the shift above compares the values as stored.
+  const decoded = n.fresh.map(cycleText);
+  return [
+    `${decoded.length} new (count exact: ${n.overlap} cycles overlap)`,
+    ...decoded.map((t, i) => `  ${i + 1} ${t}`),
+    `  totals: ${cycleTotals(decoded).map(([t, c]) => `${c}× ${t}`).join("; ")}`,
+  ].join("\n");
 }
 
 /** The "now" fields of an earlier PM_INFO_2 read: the battery line and the AKTUELL of each series. */

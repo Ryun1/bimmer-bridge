@@ -1070,8 +1070,8 @@ describe("the session store is always there", () => {
     expect(
       r.text.startsWith(
         "Trend: 0 stored reads and 0 hand-kept rows, oldest first. \u2013 = not read.\n\n" +
-          "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | IBS V | Resting V | Wake rows new | Notes |\n" +
-          "|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
+          "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | New cycles | Off-drain mA (calc) | IBS V | Resting V | Wake rows new | Notes |\n" +
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
           "Notes: session notes are not stored yet (N2)\n\nSources:\n",
       ),
     ).toBe(true);
