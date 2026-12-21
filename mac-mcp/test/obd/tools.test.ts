@@ -13,7 +13,7 @@ import { BridgeError } from "../../src/errors.js";
 import { noReaderMessage, runObdCli } from "../../src/obd/cli.js";
 import { ObdClient } from "../../src/obd/client.js";
 import { readerLabel, startDaemon, type DaemonHandle, type DaemonReader } from "../../src/obd/daemon.js";
-import { UNPLUG_LINE } from "../../src/obd/format.js";
+import { formatHealth, STOP_UNPLUG_LINE, UNPLUG_LINE, type HealthResult } from "../../src/obd/format.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { sessionsDir } from "../../src/obd/protocol.js";
 import { ObdActions, type ObdToolDeps } from "../../src/obd/tools.js";
@@ -385,13 +385,46 @@ describe("the tools against obdlogd on FakeElm", () => {
   it("obd_log_stop with no log running says so plainly", async () => {
     await daemon();
     const { call } = await connect();
-    expect((await call("obd_log_stop")).text).toBe("No OBD log was running, so nothing was stopped.");
+    expect((await call("obd_log_stop")).text).toBe(`No OBD log was running, so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`);
+  });
+
+  it("obd_log_start coldstart asks the recorder for a 10-minute limit; an explicit maxMinutes wins; other presets keep none", async () => {
+    await daemon();
+    const { call } = await connect();
+    const cold = await call("obd_log_start", { preset: "coldstart" });
+    expect(cold.isError).toBe(false);
+    expect(cold.text).toContain("Preset coldstart, label coldstart, stops after 10 min.");
+    expect(cold.text).toContain("  stft_b1 (06) Short-term fuel trim bank 1: weight 3, about ");
+    await until(async () => (await samples()) >= 3);
+    const stopped = await call("obd_log_stop");
+    expect(stopped.text).toContain("\n\nCold start (readings only):\n");
+    expect(stopped.text.split("\n").at(-1)).toBe(STOP_UNPLUG_LINE);
+    expect(STOP_UNPLUG_LINE).toBe("Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.");
+
+    const five = await call("obd_log_start", { preset: "coldstart", maxMinutes: 5 });
+    expect(five.text).toContain("Preset coldstart, label coldstart, stops after 5 min.");
+    await call("obd_log_stop");
+
+    const drive = await call("obd_log_start", { preset: "drive" });
+    expect(drive.text).toContain("Preset drive, label drive.");
+    const driveStop = await call("obd_log_stop");
+    expect(driveStop.text).not.toContain("Cold start");
+    expect(driveStop.text.split("\n").at(-1)).toBe(STOP_UNPLUG_LINE);
+  });
+
+  it("the CLI takes --preset coldstart", async () => {
+    await daemon();
+    const out: string[] = [];
+    const code = await runObdCli(["start", "--preset", "coldstart"], new ObdActions(obdDeps()), { out: (t) => void out.push(t), err: () => {} });
+    expect(code).toBe(0);
+    expect(out.join("\n")).toContain("Preset coldstart, label coldstart, stops after 10 min.");
+    await new ObdActions(obdDeps()).logStop();
   });
 
   it("with no recorder running, status, stop, list and read answer without starting one", async () => {
     const { call } = await connect();
     expect((await call("obd_log_status")).text).toBe("No OBD log is running (the OBD recorder is not running).");
-    expect((await call("obd_log_stop")).text).toBe("No OBD log was running (the OBD recorder is not running), so nothing was stopped.");
+    expect((await call("obd_log_stop")).text).toBe(`No OBD log was running (the OBD recorder is not running), so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`);
     expect((await call("obd_log_list")).text).toMatch(/^No OBD logs yet/);
     // A log killed mid-write: no end line, a torn last line.
     const d = sessionsDir(dir);
@@ -469,5 +502,33 @@ describe("bimmer-bridge-obdlog", () => {
   it("the build makes the CLI executable", () => {
     const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { scripts: { build: string } };
     expect(pkg.scripts.build).toMatch(/chmod \+x [^&]*dist\/obdlog\.js/);
+  });
+});
+
+describe("formatHealth: PIDs the car does not list", () => {
+  const NOTE = "PIDs the car does not list are still read when asked: on this car the engine answers 06 to 09 and 11 though its list omits them.";
+  const health = (pids: string[]): HealthResult => ({
+    reader: "/dev/cu.X",
+    elm: "ELM327 v1.5",
+    protocol: "kwp",
+    dpn: "A5",
+    volts: 12.6,
+    sources: ["10"],
+    supported: pids.map((pid) => ({ pid, key: `k${pid}`, name: `n${pid}` })),
+    vin: null,
+    log: { running: false },
+  });
+
+  it("is printed under the supported list when one of 06 to 09 and 11 is absent", () => {
+    const lines = formatHealth(health(["04", "05", "06", "07", "0C", "11"]), undefined).split("\n");
+    const i = lines.indexOf(NOTE);
+    expect(i).toBeGreaterThan(0);
+    expect(lines[i - 1]).toBe("  k11 (11): n11");
+    expect(lines[i + 1]).toBe("VIN (09 02): no answer.");
+  });
+
+  it("is not printed when all five are listed, or when no list came", () => {
+    expect(formatHealth(health(["04", "06", "07", "08", "09", "11"]), undefined)).not.toContain(NOTE);
+    expect(formatHealth(health([]), undefined)).not.toContain(NOTE);
   });
 });

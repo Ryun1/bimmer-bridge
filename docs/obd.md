@@ -77,7 +77,7 @@ once the first run at the car has shown which one the DME uses. Without `obdRead
 | `obd_health` | first call: the reader, its protocol, the voltage at the port, which modules answer, the supported PIDs, the VIN if the car gives it, whether a log is running |
 | `obd_read` | one reading of 1–12 PIDs (`rpm`, `coolant`, or hex such as `0C`) |
 | `obd_read_dtcs` | the warning lamp (MIL), stored and pending codes, the freeze frame; codes only |
-| `obd_log_start` | starts a log: a preset (`drive`, the default; `warmup`; `trims`) or a PID list, an optional label and time limit |
+| `obd_log_start` | starts a log: a preset (`drive`, the default; `warmup`; `trims`; `coldstart`) or a PID list, an optional label and time limit |
 | `obd_log_status` | the running log: time so far, samples, gaps, rates, last values |
 | `obd_log_stop` | stops the log and returns its summary |
 | `obd_log_list` | the recorded sessions, newest first |
@@ -88,6 +88,7 @@ once the first run at the car has shown which one the DME uses. Without `obdRead
 | `drive` | engine speed, vehicle speed, load, throttle, air flow (MAF), timing advance, coolant, intake air temperature |
 | `warmup` | engine speed, coolant, intake air temperature, short- and long-term fuel trims, both banks |
 | `trims` | short- and long-term fuel trims and upstream O2 sensors, both banks, air flow, load |
+| `coldstart` | engine speed (weight 4), short-term fuel trims both banks (3), load (2), coolant, intake air temperature, long-term fuel trims both banks, throttle (1 each); stops after 10 minutes unless `maxMinutes` is given |
 
 K-line asks one PID per request, a few requests a second in all, so each PID in a preset gets
 about one reading a second. The real rate is to be checked at the car; until then
@@ -122,6 +123,31 @@ Also `read <pid…>`, `dtcs` and `--max-minutes N`. In a checkout it is
 `node mac-mcp/dist/obdlog.js`; an installed bridge has `bin/bimmer-bridge-obdlog`. It reads the
 same settings file and talks to the same recorder, so a log started from the CLI can be stopped
 and read by Claude.
+
+## A cold-start log
+
+The `coldstart` preset records the engine from key-on: idle speed, coolant, intake air, load and
+both banks' fuel trims. At about 250 ms a request, engine speed comes about every second, the
+short-term trims every 1.5 s and the slow values every 4 to 5 s.
+
+1. That morning, before the first start, plug the reader in.
+2. Start the log: `obd_log_start` with `preset: "coldstart"` (or
+   `bimmer-bridge-obdlog start --preset coldstart`).
+3. Start the engine.
+4. Let it idle for 10 minutes (the log stops by itself at 10 minutes).
+5. Stop the log: `obd_log_stop` returns the summary, also when the log has already stopped.
+6. Unplug the reader.
+
+The summary of a `coldstart` log has a section headed `Cold start (readings only):` with three
+tables of readings and no verdict: idle speed per 10 s for the 2 minutes from the first sample
+above 400 rpm (mean, min, max, count); coolant per minute with its calculated rise in °C a minute, then the
+time it reached 80 °C or its last value and when; and the mean fuel trims per minute for both
+banks (`–` where a bank has no sample). A last minute or 10 s step (after the first) with under 10 s of log
+is left out; a last minute with under 50 s of log prints its coolant mean, with `–` for its
+rise (a mean of the start of a minute reads low while coolant is rising). The tables cover the whole log (at most its first 30
+minutes), whatever `from` and `to` say. Every `obd_log_stop` answer, also one that found no log
+running, ends with
+`Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.`
 
 ## Session files
 
@@ -162,6 +188,9 @@ The same rule as the cable: nothing that writes to the car.
   commands (`ATSH` and the like, which could address any module) and the reader's own write
   commands (`ATWM`, `ATSW`, `ATPP`, `ATSD`). A refusal is `[obd_line_refused]`: nothing was sent,
   and it is never retried.
+- **No response count.** A request never carries the ELM's response-count digit (`010C1`): on
+  this car the gearbox answers first, so a count of 1 returns its refusal and hides the engine's
+  value. The policy refuses one on services 01 and 02 (`responseCount: false`).
 - The reader's own settings commands that are allowed (such as `ATSP`, the protocol) change the
   reader, not the car.
 - There is no tool to clear codes. Clearing is the owner's, by hand, as on the cable path.

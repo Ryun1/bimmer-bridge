@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../src/errors.js";
 import { ElmSession } from "../../src/obd/session.js";
 import { FakeElm, KWP_0100 } from "./fakeElm.js";
@@ -19,6 +19,10 @@ async function codeOf(p: Promise<unknown>): Promise<string> {
   }
   return "resolved";
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("ElmSession.init", () => {
   it("sends the init lines in order and returns the ELM, protocol kwp for ATDPN A5 and the DPN", async () => {
@@ -41,6 +45,16 @@ describe("ElmSession.init", () => {
     const elm = new FakeElm({}, { delayFor: { "0100": 80 } });
     const s = new ElmSession(elm, { timeoutMs: 30, firstTimeoutMs: 400 });
     await expect(s.init()).resolves.toMatchObject({ protocol: "kwp" });
+  });
+
+  it("gives ATZ the first timeout too: a reader whose first reply comes after 6 s passes init with the default timeouts", async () => {
+    vi.useFakeTimers();
+    const elm = new FakeElm({}, { delayFor: { ATZ: 6000 } });
+    const s = new ElmSession(elm);
+    const init = s.init();
+    await vi.advanceTimersByTimeAsync(7000);
+    await expect(init).resolves.toMatchObject({ elm: "ELM327 v1.5", protocol: "kwp" });
+    expect(elm.written).toEqual(INIT_LINES);
   });
 
   it("a bus that does not answer 0100 is [obd_bus_init_failed]", async () => {

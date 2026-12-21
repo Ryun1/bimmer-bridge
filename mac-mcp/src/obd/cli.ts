@@ -1,5 +1,8 @@
 import { errorText, invalidArguments, toBridgeError } from "../errors.js";
+import { PRESET_NAMES, type PresetName } from "./presets.js";
 import type { ObdActions } from "./tools.js";
+
+const isPresetName = (s: string): s is PresetName => (PRESET_NAMES as readonly string[]).includes(s);
 
 /**
  * bimmer-bridge-obdlog: the obd_* tools from a terminal (src/obdlog.ts is the entry). It prints
@@ -18,7 +21,7 @@ export const USAGE = [
   "  read <pid…>               read 1-12 PIDs once, by key (rpm, coolant) or hex (0C)",
   "  dtcs                      the MIL, stored and pending codes and the freeze frame (codes only)",
   "  start [--preset P] [--label L] [--max-minutes N]",
-  "                            start a log (preset drive, warmup or trims; default drive)",
+  "                            start a log (preset drive, warmup, trims or coldstart; default drive)",
   "  status                    the running log, or how the last one ended",
   "  stop                      stop the log and print its summary",
   "  list                      the log sessions, newest first",
@@ -64,7 +67,7 @@ async function dispatch(argv: string[], actions: ObdActions): Promise<string> {
     case "start": {
       const f = flags(rest);
       const preset = f["--preset"];
-      if (preset !== undefined && preset !== "drive" && preset !== "warmup" && preset !== "trims") throw new UsageError("--preset is drive, warmup or trims");
+      if (preset !== undefined && !isPresetName(preset)) throw new UsageError("--preset is drive, warmup, trims or coldstart");
       const label = f["--label"];
       if (label !== undefined && label.length > 40) throw new UsageError("--label is at most 40 characters");
       const mm = f["--max-minutes"];
