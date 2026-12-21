@@ -42,6 +42,11 @@ const readyOf = (bytes) => {
 
 if (failures[name]) {
   end(...failures[name]);
+} else if (name === "lingers") {
+  // Ready, then ignores the end of its input: it goes only on a signal.
+  event({ event: "ready", name, service, notify: "FFF1", write: "FFF2", writeBytes: 20 });
+  process.stdin.resume();
+  setInterval(() => {}, 1000);
 } else if (name === "nonewline") {
   // The last event has no newline before the exit.
   process.stderr.write('{"event":"end","reason":"the last line had no newline"}', () => process.exit(6));

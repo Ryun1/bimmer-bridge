@@ -9,6 +9,7 @@ import { BridgeError } from "../../src/errors.js";
 import { callTimeoutMs, ObdClient } from "../../src/obd/client.js";
 import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type DaemonReader } from "../../src/obd/daemon.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
+import type { Port } from "../../src/obd/port.js";
 import { MAX_LINE_BYTES, obdDir, parseDaemonConfig, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
 import { FakeElm, type FakeReply } from "./fakeElm.js";
 
@@ -700,5 +701,87 @@ describe("the reader kinds", () => {
     ]) {
       expect(() => parse(bad), JSON.stringify(bad)).toThrow(/obdlogd's configuration is not valid: reader/);
     }
+  });
+});
+
+describe("one helper on the reader at a time", () => {
+  /** A FakeElm behind a port whose `released` the test settles: a port that is released later than its close(). */
+  function slowRelease(script: Record<string, FakeReply> = SCRIPT): { elm: FakeElm; port: Port; release: () => void } {
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    const elm = new FakeElm(script, { delayMs: 1 });
+    const port: Port = {
+      write: (l) => elm.write(l),
+      onData: (cb) => elm.onData(cb),
+      onClose: (cb) => elm.onClose(cb),
+      close: () => elm.close(),
+      released,
+    };
+    return { elm, port, release };
+  }
+
+  it("the next session opens only once the previous port's released has resolved", async () => {
+    const releases: (() => void)[] = [];
+    await daemon({
+      sessionIdleMs: 50,
+      openPort: async () => {
+        const { elm, port, release } = slowRelease();
+        elms.push(elm);
+        releases.push(release);
+        return port;
+      },
+    });
+    const c = await client();
+    await c.call("read", { pids: ["rpm"] });
+    await until(() => elms[0]?.written.at(-1) === "ATPC");
+    const next = c.call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] });
+    // The first port is closed but not released: no second open.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(elms).toHaveLength(1);
+    releases[0]?.();
+    expect((await next).values[0]?.value).toBe(800);
+    expect(elms).toHaveLength(2);
+    // The daemon's own close (afterEach) waits for its port's release too.
+    for (const r of releases) r();
+  });
+
+  it("logStop during a reconnect's pending open returns without waiting for it; the late session is closed before the next one opens", async () => {
+    let finishOpen: (p: FakeElm) => void = () => {};
+    let opens = 0;
+    await daemon({
+      openPort: async () => {
+        opens++;
+        if (opens === 2) {
+          // The reconnect's open: pending until the test lets it through.
+          const e = await new Promise<FakeElm>((r) => {
+            finishOpen = r;
+          });
+          elms.push(e);
+          return e;
+        }
+        const e = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    await c.call("logStart", { pids: ["rpm"] });
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    elms[0]?.drop("bluetooth link dropped");
+    await until(() => opens === 2, 4000);
+    const stopped = await c.call<{ stopped: boolean; endReason: string | null }>("logStop");
+    expect(stopped).toMatchObject({ stopped: true, endReason: "stopped by the user" });
+    // A one-shot now must wait for the late open: never two sessions on the reader.
+    const read = c.call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(opens).toBe(2);
+    const late = new FakeElm(SCRIPT, { delayMs: 1 });
+    finishOpen(late);
+    expect((await read).values[0]?.value).toBe(800);
+    expect(opens).toBe(3);
+    // The late session was set up and closed (ATPC) before the read's own session opened.
+    expect(late.written.at(-1)).toBe("ATPC");
   });
 });

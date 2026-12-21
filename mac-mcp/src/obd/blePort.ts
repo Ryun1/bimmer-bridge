@@ -63,13 +63,22 @@ export async function openBlePort(policy: ObdPolicy, opts: OpenBleOptions): Prom
     env: { ...process.env, ...opts.env },
   });
   const port = new BlePort(child, policy, opts, scanTimeoutMs);
-  await port.opened;
+  try {
+    await port.opened;
+  } catch (e) {
+    // The helper is being stopped: the open fails once it has gone, so a next open never meets it.
+    await port.released;
+    throw e;
+  }
   return port;
 }
 
 class BlePort implements Port {
   /** Resolves on `ready`; rejects once, with the open's error. */
   readonly opened: Promise<void>;
+  /** Resolves once the helper process has exited (or could not be started). */
+  readonly released: Promise<void>;
+  private resolveReleased!: () => void;
   private state: "opening" | "open" | "closed" = "opening";
   private closeWhy = "";
   private exited = false;
@@ -99,9 +108,14 @@ class BlePort implements Port {
       this.resolveOpen = resolve;
       this.rejectOpen = reject;
     });
+    this.released = new Promise<void>((resolve) => {
+      this.resolveReleased = resolve;
+    });
 
     child.on("error", (e: NodeJS.ErrnoException) => this.onChildError(e));
     child.on("close", (code: number | null, signal: NodeJS.Signals | null) => this.onExit(code, signal));
+    // The process is gone at `exit`; `close` (after its streams) also covers a helper that never started.
+    child.on("exit", () => this.resolveReleased());
     child.stdin.on("error", () => this.onStdinError());
     child.stdout.on("error", () => {
       // Its end shows as the child's close.
@@ -228,6 +242,7 @@ class BlePort implements Port {
 
   private onExit(code: number | null, signal: NodeJS.Signals | null): void {
     this.exited = true;
+    this.resolveReleased();
     for (const t of this.timers.splice(0)) clearTimeout(t);
     const reason = this.endReason === null ? null : cleanText(this.endReason, MAX_HELPER_TEXT);
     const ended = reason ?? (code !== null ? `the helper ended (exit ${code})` : `the helper ended (signal ${signal ?? "unknown"})`);

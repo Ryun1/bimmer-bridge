@@ -261,6 +261,38 @@ describe("openBlePort over the fake obd-ble helper", () => {
     expect((await errOf(() => p.write("ATI"))).code).toBe("obd_reader_unavailable");
   });
 
+  it("released resolves only once the helper process is gone (one that ignores the end of its input lives until SIGTERM)", { timeout: 15_000 }, async () => {
+    const p = await openBlePort(policy, opts("lingers", { killAfterMs: 500 }));
+    port = p;
+    expect(p.released).toBeInstanceOf(Promise);
+    const pid = helperPid();
+    expect(alive(pid)).toBe(true);
+    let done = false;
+    void p.released?.then(() => {
+      done = true;
+    });
+    p.close();
+    // stdin has ended, but this helper does not go on that: released waits for it.
+    await sleep(200);
+    expect(alive(pid)).toBe(true);
+    expect(done).toBe(false);
+    await p.released;
+    expect(alive(pid)).toBe(false);
+    expect(helperPids()).toEqual([]);
+  });
+
+  it("released resolves after a helper that exits on the end of its input has gone, and on a drop", { timeout: 15_000 }, async () => {
+    const a = await openBlePort(policy, opts("VEEPEAK"));
+    const pidA = helperPid();
+    a.close();
+    await a.released;
+    expect(alive(pidA)).toBe(false);
+    const b = await openBlePort(policy, opts("dies"));
+    port = b;
+    await b.released;
+    expect(alive(helperPid())).toBe(false);
+  });
+
   it("a helper killed with SIGTERM while scanning: the open rejects once with [obd_reader_unavailable], well before the scan timeout", { timeout: 15_000 }, async () => {
     let rejections = 0;
     let resolutions = 0;

@@ -189,7 +189,10 @@ export class Logger {
     this.finish(reason);
   }
 
-  /** Ends the log after the request in flight (or at once, during a reconnect wait) with `reason`. */
+  /**
+   * Ends the log after the request in flight (or at once, during a reconnect's wait or open) with
+   * `reason`. A reconnect's session that opens after the stop is closed when it comes.
+   */
   stop(reason: string): void {
     this.stopReason ??= reason;
     this.wakeStop();
@@ -378,13 +381,35 @@ export class Logger {
       attempts++;
       await Promise.race([this.deps.sleep(Math.min(1000 * 2 ** (attempts - 1), BACKOFF_CAP_MS)), this.stopped]);
       if (this.stopReason !== null) continue;
-      try {
-        this.session = await this.deps.session();
-        break;
-      } catch (e) {
-        // Try again after the next wait; the gap line says why the last open failed.
-        lastError = cleanText(e instanceof Error ? e.message : String(e), LAST_ERROR_MAX);
+      // An open can take long (a Bluetooth LE scan): a stop does not wait for it.
+      const opening = this.deps.session();
+      const got = await Promise.race([
+        opening.then(
+          (session) => ({ session }),
+          (error: unknown) => ({ error }),
+        ),
+        this.stopped.then(() => null),
+      ]);
+      if (got === null) {
+        // Stopped first. A session that comes later is closed (it would hold the reader); a later failure is no one's.
+        opening.then(
+          (late) => {
+            try {
+              late.close();
+            } catch {
+              // Already closed.
+            }
+          },
+          () => {},
+        );
+        continue;
       }
+      if ("session" in got) {
+        this.session = got.session;
+        break;
+      }
+      // Try again after the next wait; the gap line says why the last open failed.
+      lastError = cleanText(got.error instanceof Error ? got.error.message : String(got.error), LAST_ERROR_MAX);
     }
     this.gap(from, clock.now(), m0, clock.mono(), reason, attempts, lastError);
     return end;

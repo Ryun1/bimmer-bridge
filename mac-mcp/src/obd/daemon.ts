@@ -104,16 +104,25 @@ function readerHeader(reader: DaemonReader, elm: string): Record<string, string>
 /**
  * An ElmSession that closes the protocol (`ATPC`, so the ELM stops its keep-alives on the K-line
  * and the DME can sleep) before it closes the port, unless its last line timed out: after a
- * timeout nothing is written "to unstick" the reader (Review Focus 2).
+ * timeout nothing is written "to unstick" the reader (Review Focus 2). Its closing (tracked) ends
+ * when the port is released (`Port.released`: the Bluetooth LE helper has exited), so the next
+ * session never meets the last one's helper on the reader.
  */
 class GentleSession extends ElmSession {
   private lastTimedOut = false;
   private closing: Promise<void> | null = null;
   private readonly track: (p: Promise<void>) => void;
+  private readonly link: Port;
 
   constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number) {
     super(port, { ...(protocol === undefined ? {} : { protocol }), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
     this.track = track;
+    this.link = port;
+  }
+
+  /** Settles when the session's close has finished, the port released (at once if it was never closed). */
+  whenClosed(): Promise<void> {
+    return this.closing ?? Promise.resolve();
   }
 
   override send(line: string, timeoutMs?: number): Promise<Reply> {
@@ -131,15 +140,19 @@ class GentleSession extends ElmSession {
 
   override close(): void {
     if (this.closing !== null) return;
+    const released = () => this.link.released ?? Promise.resolve();
     if (this.lastTimedOut) {
-      this.closing = Promise.resolve();
       super.close();
-      return;
+      this.closing = released();
+    } else {
+      this.closing = super
+        .send("ATPC", ATPC_TIMEOUT_MS)
+        .then(
+          () => super.close(),
+          () => super.close(),
+        )
+        .then(released);
     }
-    this.closing = super.send("ATPC", ATPC_TIMEOUT_MS).then(
-      () => super.close(),
-      () => super.close(),
-    );
     this.track(this.closing);
   }
 }
@@ -161,6 +174,8 @@ interface LogRun {
   done: Promise<void>;
   /** `logStop` asked for the end (it writes the audit line, not `runLog`). */
   stopRequested: boolean;
+  /** A reconnect's open the logger is waiting for, or null. */
+  opening: Promise<Own> | null;
   endReason: string | null;
 }
 
@@ -344,6 +359,8 @@ class Daemon implements DaemonHandle {
   private lastLog: LogRun | null = null;
   private awake: KeepAwakeHold | null = null;
   private readonly closings = new Set<Promise<void>>();
+  /** Reconnect opens of a log stopped while they were pending: each ends once its session (if any) has closed. */
+  private readonly orphans = new Set<Promise<void>>();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -395,11 +412,12 @@ class Daemon implements DaemonHandle {
     this.server.close();
     const run = this.log;
     if (run !== null) {
-      run.logger.stop("obdlogd stopped");
+      this.stopLog(run, "obdlogd stopped");
       await run.done;
     }
     await this.queue.catch(() => {});
     this.closeOwn();
+    await Promise.all([...this.orphans]);
     await this.settle();
     try {
       unlinkSync(this.sock);
@@ -579,8 +597,10 @@ class Daemon implements DaemonHandle {
     void p.finally(() => this.closings.delete(p));
   };
 
-  /** Opens the reader and runs `init()`; waits for an earlier session's close first. */
+  /** Opens the reader and runs `init()`; waits for an earlier session's close (and a stopped log's pending open) first. */
   private async openSession(): Promise<Own> {
+    // The orphans there are now: never this open itself, which an orphan may later become.
+    await Promise.all([...this.orphans]);
     await this.settle();
     const port = await this.openPort(this.opts.reader);
     const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs);
@@ -845,7 +865,13 @@ class Daemon implements DaemonHandle {
               pending = null;
               return s;
             }
-            return (await this.openSession()).session;
+            const opening = this.openSession();
+            run.opening = opening;
+            try {
+              return (await opening).session;
+            } finally {
+              if (run.opening === opening) run.opening = null;
+            }
           },
           writer,
           clock: { now: () => new Date(), mono: () => performance.now() },
@@ -871,6 +897,7 @@ class Daemon implements DaemonHandle {
         endReason: null,
         done: Promise.resolve(),
         stopRequested: false,
+        opening: null,
       };
       this.awake = (this.opts.keepAwake ?? caffeinate)();
       this.log = run;
@@ -923,10 +950,31 @@ class Daemon implements DaemonHandle {
       return last === null ? { stopped: false } : { stopped: false, session: last.session, endReason: last.endReason, summary: this.summary(last) };
     }
     run.stopRequested = true;
-    run.logger.stop("stopped by the user");
+    this.stopLog(run, "stopped by the user");
     await run.done;
     await this.audit({ time: new Date(), tool: "obdlogd:logStop", outcome: "ok", durationMs: performance.now() - t0, job: run.session });
     return { stopped: true, session: run.session, endReason: run.endReason, summary: this.summary(run) };
+  }
+
+  /**
+   * Stops a log at once, even while its reconnect's open is pending (a Bluetooth LE scan can take
+   * ~20 s). That open becomes an orphan: when it brings a session, the session is closed (ATPC,
+   * the helper gone), and the next session waits for that (`openSession`), not the stop.
+   */
+  private stopLog(run: LogRun, reason: string): void {
+    run.logger.stop(reason);
+    const late = run.opening;
+    if (late === null) return;
+    run.opening = null;
+    const orphan = late.then(
+      (own) => {
+        own.session.close();
+        return own.session.whenClosed();
+      },
+      () => undefined,
+    );
+    this.orphans.add(orphan);
+    void orphan.finally(() => this.orphans.delete(orphan));
   }
 
   private summary(run: LogRun): string {
