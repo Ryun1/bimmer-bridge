@@ -1,7 +1,7 @@
 namespace EdiabasAgent.Core;
 
 /// <summary>
-/// The text rules for log paths (docs/api.md "/logs/read"). Security code: the agent runs
+/// The text rules for log paths (watch/agent/api.md, "GET /logs/read"). Security code: the agent runs
 /// elevated, so these rules and the resolved-path check in <see cref="LogService"/> are the
 /// only barrier between a request and every file on the disk. Everything here fails closed:
 /// a path is accepted only in the one plain shape <c>X:\name\name\...\name</c>.
