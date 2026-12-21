@@ -101,10 +101,14 @@ function stage(dir: string, ...extra: string[]) {
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
+/** A test that stages and then runs both launchers spawns several processes: about 1 s alone,
+ *  more than vitest's 5 s default on a loaded machine. */
+const STAGE_AND_RUN_MS = 30_000;
+
 /** stage() as on `os`: a fake uname, first on PATH, says it is Darwin or Linux. */
 function stageOn(os: "Darwin" | "Linux", dir: string, ...extra: string[]) {
-  const env = { ...baseEnv(), FAKE_UNAME_S: os };
-  env.PATH = `${fakeUname}:${env.PATH}`;
+  const base = baseEnv();
+  const env: Record<string, string> = { ...base, PATH: `${fakeUname}:${base.PATH ?? "/usr/bin:/bin"}`, FAKE_UNAME_S: os };
   const r = spawnSync("bash", [join(tree, "dev", "stage-install.sh"), "--prefix", dir, ...extra], { encoding: "utf8", timeout: 60_000, env });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
@@ -194,7 +198,7 @@ describe("dev/stage-install.sh", () => {
       expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe(helper);
     }
     expect(check(prefix).status).toBe(0);
-  });
+  }, STAGE_AND_RUN_MS);
 
   it("on macOS a tree without obd-ble/out/obd-ble is not built: it stops, naming it, and leaves no prefix", () => {
     rmSync(join(tree, "obd-ble"), { recursive: true });
@@ -210,7 +214,7 @@ describe("dev/stage-install.sh", () => {
     expect(r.status, r.stderr).toBe(0);
     expect(walk(prefix).filter((f) => f.includes("obd-ble"))).toEqual([]);
     for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
-  });
+  }, STAGE_AND_RUN_MS);
 
   it("on Linux the helper is not required: a tree without it stages, saying nothing of it", () => {
     rmSync(join(tree, "obd-ble"), { recursive: true });
@@ -218,14 +222,14 @@ describe("dev/stage-install.sh", () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout + r.stderr).not.toContain("obd-ble");
     expect(walk(prefix).filter((f) => f.includes("obd-ble"))).toEqual([]);
-  });
+  }, STAGE_AND_RUN_MS);
 
   it("an OBD_BLE_PATH the user set wins, in both launchers", () => {
     expect(stageOn("Darwin", prefix).status).toBe(0);
     for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) {
       expect(runWithFakeNode(join(prefix, l), { env: { OBD_BLE_PATH: "/x/obd-ble" } }).OBD_BLE_PATH, l).toBe("/x/obd-ble");
     }
-  });
+  }, STAGE_AND_RUN_MS);
 
   it("with no .skill file built, stages no skills, says so on stderr with how to build them, and still exits 0", () => {
     rmSync(join(tree, "skills"), { recursive: true });
