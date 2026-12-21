@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PINNED_ENGINE_PATH } from "./enginePin.js";
 import { cleanText } from "./errors.js";
+import { BLE_SERVICE, isBleName } from "./obd/bleRules.js";
 import type { PolicyGuard } from "./policy.js";
 import { vmSettingRefusal } from "./removed.js";
 import type { TrendCode } from "./trend.js";
@@ -546,9 +547,6 @@ const OBD_READER_KEYS = ["kind", "path", "name", "service", "protocol"] as const
 
 const OBD_IGNORED = "obdReader is ignored, so there are no obd_* tools.";
 
-/** A GATT service: 4 or 8 hex digits, or a 36-character UUID (upper-cased before the test). */
-const BLE_SERVICE = /^(?:[0-9A-F]{4}|[0-9A-F]{8}|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})$/;
-
 function readObdReader(path: string, value: unknown, warnings: string[], platform: NodeJS.Platform): ObdReaderSettings | undefined {
   if (!isPlainObject(value)) {
     warnings.push(`${path}: obdReader must be an object such as {"kind": "spp", "path": "/dev/cu.OBDII"}; it is ignored.`);
@@ -575,8 +573,7 @@ function readObdReader(path: string, value: unknown, warnings: string[], platfor
       return undefined;
     }
     const name = typeof value.name === "string" ? value.name.trim() : "";
-    // eslint-disable-next-line no-control-regex
-    if (name.length < 1 || name.length > 40 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+    if (!isBleName(name)) {
       warnings.push(`${path}: obdReader.name must be the reader's Bluetooth name, 1 to 40 characters with no control characters, e.g. "VEEPEAK"; ${OBD_IGNORED}`);
       return undefined;
     }

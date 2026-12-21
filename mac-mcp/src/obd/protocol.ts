@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { BridgeError, cleanText } from "../errors.js";
+import { BLE_SERVICE, isBleName } from "./bleRules.js";
 
 /**
  * The socket protocol between `obdlogd` (daemon.ts) and its clients (client.ts): one JSON object
@@ -119,9 +120,8 @@ export const DaemonConfigSchema = z.strictObject({
     // As config.ts reads obdReader for kind "ble", and the helper's absolute path.
     z.strictObject({
       kind: z.literal("ble"),
-      // eslint-disable-next-line no-control-regex
-      name: z.string().min(1).max(40).regex(/^[^\u0000-\u001f\u007f-\u009f]+$/, "must have no control characters"),
-      service: z.string().regex(/^(?:[0-9A-F]{4}|[0-9A-F]{8}|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})$/, "must be 4 or 8 hex digits or a UUID"),
+      name: z.string().refine(isBleName, "must be 1 to 40 characters with no control characters"),
+      service: z.string().regex(BLE_SERVICE, "must be 4 or 8 hex digits or a UUID"),
       helperPath: z.string().refine(isAbsolute, "must be an absolute path"),
       protocol: z.enum(["3", "4", "5"]).optional(),
     }),
