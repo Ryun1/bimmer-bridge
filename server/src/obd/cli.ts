@@ -26,6 +26,7 @@ export const USAGE = [
   "  stop                      stop the log and print its summary",
   "  list                      the log sessions, newest first",
   "  summary <session>         the summary of one session (a name from list)",
+  "  compare <a> <b>           the fuel trims of two sessions by engine speed and load (b minus a)",
 ].join("\n");
 
 export interface CliIo {
@@ -78,6 +79,11 @@ async function dispatch(argv: string[], actions: ObdActions): Promise<string> {
     case "summary":
       if (rest.length !== 1 || rest[0] === undefined) throw new UsageError("summary takes one session name");
       return actions.logRead({ session: rest[0] });
+    case "compare": {
+      const [a, b] = rest;
+      if (rest.length !== 2 || a === undefined || b === undefined) throw new UsageError("compare takes two session names");
+      return actions.logCompare({ a, b });
+    }
     default:
       throw new UsageError(cmd === undefined ? "no command" : `unknown command ${cmd}`);
   }

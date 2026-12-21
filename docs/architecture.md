@@ -13,55 +13,89 @@ flowchart LR
     MCP["MCP server<br/>server/ (Node)"]
     Zig["ediabasd<br/>ediabasd/ (Zig): SGBD interpreter"]
     KL["libkline<br/>kline/ (Zig module): cable layer + frame gate"]
-    MacFiles[("audit.log, last-reads.json,<br/>preflight-cache.json")]
+    Rec["obdlogd<br/>OBD recorder (Node), optional"]
+    BLE["obd-ble<br/>LE helper (Swift, macOS)"]
+    MacFiles[("audit.log, and the data folder:<br/>last-reads.json, sessions/,<br/>preflight-cache.json, obd-logs/, …")]
     State[("state folder<br/>latch.json, audit.log, variants.json")]
     Ecu[("Ecu folder<br/>SGBD files, the owner's")]
-    Claude -- "MCP over stdio<br/>twenty-two tools" --> MCP
+    Claude -- "MCP over stdio<br/>MCP tools" --> MCP
     MCP -- "JSON lines over stdio<br/>one request at a time" --> Zig
     Zig --> KL
+    MCP -- "JSON lines over<br/>a Unix socket" --> Rec
+    Rec -- "stdin and stdout" --> BLE
     MCP -. writes .-> MacFiles
+    Rec -. writes .-> MacFiles
     Zig -. writes .-> State
     Zig -. reads .-> Ecu
   end
   Cable["K+DCAN cable<br/>FTDI FT232R over USB"]
+  Reader["Bluetooth OBD reader<br/>ELM327"]
   Car["BMW<br/>diagnostic socket, ECUs"]
   KL --> Cable --> Car
+  Rec -- "serial port (spp)" --> Reader
+  BLE -- "Bluetooth LE (ble)" --> Reader
+  Reader --> Car
 ```
 
-One chain: Claude, the MCP server, the engine `ediabasd`, the cable layer `libkline`, the cable,
-the car. The MCP server starts `ediabasd serve` as its child process when the first request needs
-it; there is no network and no token on this path. How each limit is enforced, layer by layer:
-[safety.md](safety.md#the-layers). The Windows VM and BMW Standard Tools are not on this path: the
-optional watch server reads the VM ([below](#the-watch-server)).
+The main chain: Claude, the MCP server, the engine `ediabasd`, the cable layer `libkline`, the
+cable, the car. The MCP server starts `ediabasd serve` as its child process when the first request
+needs it; there is no network and no token on this path. How each limit is enforced, layer by
+layer: [safety.md](safety.md#the-layers).
+
+The optional OBD reader is a second route to the car, from release 0.17.0, used only when
+`obdReader` is set ([obd.md](obd.md)): the MCP server's `obd_*` tools ask the recorder `obdlogd`,
+which talks to a Bluetooth ELM327 reader in the car's OBD socket, through the serial device of a
+paired reader (`spp`) or through the LE helper `obd-ble` (`ble`, macOS only). It does not pass
+the engine or libkline; it has its own line policy ([below](#where-the-policy-is-enforced);
+[safety.md](safety.md#the-obd-reader-optional-obdreader)).
+
+The Windows VM and BMW Standard Tools are on neither route: the optional watch server reads the
+VM ([below](#the-watch-server)).
 
 ## Components
 
 | Component | Where it runs | What it is |
 |---|---|---|
-| MCP server (`server/`) | the Mac or the Linux machine (Linux has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk), started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Offers the twenty-two tools, holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `server/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
-| engine (`ediabasd/`) | a child process of the MCP server | Zig 0.16. Reads SGBD files itself, interprets their jobs, applies the job policy and the description screen, and drives the cable through libkline. Answers JSON lines on stdin and stdout ([api.md](api.md#ediabasd-stdio-native-engine)); also a command line (`health`, `unlatch`, `job`, …) |
+| MCP server (`server/`) | the Mac or the Linux machine (Linux has never been on a cable: the suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker container at the desk), started by Claude Code or the desktop app over stdio | TypeScript, Node 20+. Registers the tools ([tools.md](tools.md)), holds the Mac-side checks (job policy, pre-flight, second check of what was sent), formats the answers, writes its own audit log. Built to `server/dist/index.js`; installed, started by `bimmer-bridge-mcp`. Its parts: [below](#inside-the-mcp-server) |
+| engine (`ediabasd/`) | a child process of the MCP server | Zig 0.16. Reads SGBD files itself, interprets their jobs, applies the job policy and the description screen, and drives the cable through libkline. Answers JSON lines on stdin and stdout ([api.md](api.md#transport-ediabasd-stdio)); also a command line (`health`, `unlatch`, `job`, …) |
 | cable layer (`kline/`) | linked into `ediabasd` as a Zig module | `libkline`: finds and opens the FTDI cable, sets the line, and judges every frame with the frame gate before it is written. Also a command-line tool, `kline` ([kline/README.md](../kline/README.md)) |
 | telegram rule (`gate/`, `policy/telegrams.json`) | built into libkline | which bytes may go to the car: read services, the default session, the adapter's own queries and reviewed exact telegrams ([api.md](api.md#telegram-rule)). Compiled in; changing it means rebuilding the engine |
 | job policy (`policy/policy.json`) | the engine and the MCP server | default-deny list of what may run, by ECU and job name. Embedded in the engine at build time; read by the MCP server at start-up |
+| OBD recorder `obdlogd` (`server/src/obdlogd.ts`, `server/src/obd/`) | a detached process on the Mac, started by the MCP server or the logger's command line when `obdReader` is set | the one program that opens the Bluetooth OBD reader: one-off reads and logs of a drive, over a Unix socket in the data folder. Outlasts Claude quitting while a log runs ([obd.md](obd.md)) |
+| OBD logger command line `bimmer-bridge-obdlog` (`server/src/obdlog.ts`) | a terminal | the `obd_*` tools from a terminal; reads the same settings and talks to the same recorder |
+| LE helper `obd-ble` (`obd-ble/`) | macOS only, a child process of the recorder; installed in `libexec/bimmer-bridge/`, not on PATH | Swift. Relays bytes between its stdin and stdout and the reader's Bluetooth LE characteristics; a relay, not a gate |
+| OBD line policy (`policy/obd.json`) | the recorder | default-deny list of the lines that may be written to the reader, judged on the exact line. Read at the recorder's start ([policy/README.md](../policy/README.md)) |
 | reference engine (`reference/engine/`) | a checkout only, never installed | the .NET engine the Zig one was ported from, on EdiabasLib; the golden files in `policy/cases/golden/` hold its answers ([reference/engine/README.md](../reference/engine/README.md)) |
 | skills (`skills/`) | Claude | guidance on running a session; they enforce nothing |
 | watch server (`watch/server/`), agent (`watch/agent/`), VM scripts (`watch/vm-scripts/`), deploy server (`watch/deploy/serve.py`) | the Mac and the Windows VM, optional | watching mode only: screenshots, window lists and trace files of the VM. No EDIABAS path ([below](#the-watch-server)) |
 
 ### Inside the MCP server
 
+Every file is in `server/src/`.
+
 | Part | File | What it does |
 |---|---|---|
-| tools | `server.ts` | registers the twenty-two tools (all `readOnlyHint` but the two that write the car log file), checks arguments, runs each call through one `run()` that formats, cuts and audits it, and checks the engine's health before each `ediabas_*` call (`checkEngineHealth`) |
-| settings | `config.ts`, `backend.ts`, `removed.ts` | reads `config.local.json` (or `bridge.json`, through `EDIABAS_LOCAL_CONFIG`) and the environment; refuses settings that ask for the VM or name a retired key |
-| the engine | `nativeClient.ts`, `enginePin.ts` | starts `ediabasd serve`, one request at a time, 90 s per answer; checks a fresh engine's health before its first job line; kills and replaces an engine that does not answer |
+| entry | `index.ts`, `deps.ts`, `versions.ts` | starts the server on stdio (stdout is the MCP channel); the system access it is given (keeping the Mac awake, stderr); the version in the server files on disk |
+| tools | `server.ts` | registers the tools (all `readOnlyHint` but the two that write the car log file), checks arguments, runs each call through one `run()` that formats, cuts and audits it, and checks the engine's health before each `ediabas_*` call (`checkEngineHealth`) |
+| errors | `errors.ts` | the typed errors and their user-facing messages ([tools.md](tools.md#errors)) |
+| settings | `config.ts`, `removed.ts` | reads `config.local.json` (or `bridge.json`, through `EDIABAS_LOCAL_CONFIG`) and the environment; refuses settings that ask for the VM or name a retired key |
+| the engine | `backend.ts`, `apiTypes.ts`, `nativeClient.ts`, `enginePin.ts` | what the tools need from the engine, in api.md's shapes; starts `ediabasd serve`, one request at a time, 90 s per answer; checks a fresh engine's health before its first job line; kills and replaces an engine that does not answer; checks the checkout's engine against its pin |
 | job policy | `policy.ts` | the Mac-side check of every `ediabas_*` call before anything leaves the Mac |
-| pre-flight | `preflight.ts`, `telegramRule.ts`, `sgbdCode.ts` | before a job is sent, reads its code from the SGBD file (`describeFile` with `code`) and refuses one whose requests the frame gate would refuse (`job_would_latch`) |
+| pre-flight | `preflight.ts`, `telegramRule.ts`, `sgbdCode.ts`, `sgbdFile.ts` | before a job is sent, reads its code from the SGBD file (`describeFile` with `code`) and refuses one whose requests the frame gate would refuse (`job_would_latch`); keys each verdict to the SGBD file's SHA-256 |
 | second check and latch | `sentCheck.ts`, `macLatch.ts` | judges each frame the engine reports having sent; latches the cable itself when what reached the car is unknown or refused |
 | car session | `carSession.ts`, `keepAwake.ts` | counts from the first successful read from a module in the car (not the cable's own SGBDs) and ends after a gap without one; while a session is open the server holds `caffeinate -i` on macOS, `systemd-inhibit` on Linux, so idle sleep does not cut it |
 | approvals watch | `approvalWatch.ts` | notices when the engine's `reviewedJobs` list changes while the server runs and says so at the top of the next answer |
+| repeated and whole-car reads | `watch.ts`, `carLoop.ts`, `sweep.ts`, `sweepState.ts`, `census.ts`, `batteryGuard.ts` | `ediabas_watch` (one status job run again for a short while); the guarded send loop of `ediabas_sweep` and `ediabas_census`, with the sweep's state file and the census of expected modules; the low-voltage warning |
+| drain read | `drainRead.ts`, `chargeAccounting.ts`, `wakeDating.ts` | `ediabas_drain_read`'s steps; the engine-off discharge between two reads of the DME's charge counters; clock times for `KGM_60`'s wake-up rows |
+| car log | `carLog.ts`, `carLogViews.ts` | the owner's dated events (`car_log_*`) in `car-log.json`, and the car log in the other views |
 | previous reads and snapshots | `historyStore.ts`, `snapshotStore.ts`, `formatHistory.ts`, `formatBattery.ts` | keeps the last car read of each history job and each car read's snapshot, so the views can mark what is new since an earlier car session |
-| output | `format*.ts`, `faults.ts`, `textBudget.ts` | fault tables (miles first), describe and battery views; one text budget on every result |
+| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files |
+| SGBD desk lookups | `faultText.ts`, `findJobs.ts`, `valueMeanings.ts` | `ediabas_fault_text`, `ediabas_find_jobs`; value meanings quoted from an SGBD's result descriptions |
+| vehicle order | `vehicleOrder.ts`, `faTrc.ts`, `mileage.ts` | the vehicle order (FA), from the car or a copied `fa.trc`; module odometers against the dash (`odometerOffsets`) |
+| engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
+| output | `format*.ts`, `faults.ts`, `faultStatus.ts`, `textBudget.ts` | fault tables (miles first) and a fault's state in the module's words, describe and battery views; one text budget on every result |
 | audit | `audit.ts` | one line per tool call ([below](#logs-and-audit)) |
+| OBD reader | `obd/` (`tools.ts`, `client.ts`, `protocol.ts`, `daemon.ts`, `policy.ts`, `port.ts`, `blePort.ts`, `bleRules.ts`, `session.ts`, `logger.ts`, `scheduler.ts`, `sessionFile.ts`, `pids.ts`, `presets.ts`, `decode.ts`, `reply.ts`, `summary.ts`, `format.ts`, `cli.ts`), `obdlogd.ts`, `obdlog.ts` | the `obd_*` tools, registered only when `obdReader` is set, and their client; the recorder and its socket protocol; the line policy, judged again in each port's `write`; the serial and LE ports; the reader session, the log and its session file; the PID table and presets; the logger's command line |
 
 ## The request path
 
@@ -119,8 +153,8 @@ sequenceDiagram
    screens where needed, checks that no other process of this user has the cable open and that
    no latch is held, opens the cable (`ediabasd/src/service/device.zig`) and runs the job.
 7. Every frame the job sends goes through libkline's frame gate (`kline/src/gate.zig`) before it
-   is written. A refused frame is not sent; the refusal is written to `latch.json` and every later
-   job is refused until the owner runs `ediabasd unlatch` ([safety.md](safety.md#the-latch)).
+   is written. A refused frame is not sent, and the bridge refuses every later job until the
+   owner clears the latch ([safety.md](safety.md#the-latch)).
 8. The answer carries `sent`, what the request handed to the cable. The Mac's second check
    (`server/src/sentCheck.ts`) judges each frame with its own copy of the telegram rule; a
    refusal, or a record it cannot read, latches the bridge (`server/src/macLatch.ts`).
@@ -138,7 +172,7 @@ step 1 only: they never ask the engine.
 | Step | MCP server (`server/src/policy.ts`) | Engine (`ediabasd/src/policy.zig`, `ediabasd/src/screen.zig`) |
 |---|---|---|
 | Loading | at start-up from `policy/policy.json`; invalid file: every `ediabas_*` tool refuses with `policy_unavailable` | embedded at build time; invalid: every job refused |
-| Name rules | `ediabas_job`, every item of `ediabas_jobs`, every ECU of `ediabas_read_faults` and every reading of `ediabas_vehicle_status` (the whole call is refused if one is), shape only for `ediabas_describe` | every job, the `_` info jobs included; for a group file, also the variant it resolves to |
+| Name rules | every tool that sends a job, before the request, and shape only for `ediabas_describe`: the list is in [tools.md "Rules the server enforces"](tools.md#rules-the-server-enforces). In a call that asks for several jobs, the whole call is refused if one is | every job, the `_` info jobs included; for a group file, also the variant it resolves to |
 | Description screen | no | yes, for jobs allowed only by the `STATUS_` pattern; `reviewedJobs` in the engine's config skips it |
 | Telegram rule | the pre-flight before a job, and the second check of what was sent | the frame gate, before each frame is written |
 
@@ -147,19 +181,64 @@ so they cannot drift apart, and the Mac refuses every call that asks the engine 
 engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
 [safety.md](safety.md#the-job-policy-in-plain-words).
 
+The OBD reader's lines are judged by the recorder alone, against `policy/obd.json`: each line is
+built from range-checked numbers and judged before anything is sent (`buildRequest`,
+`server/src/obd/policy.ts`), and judged again in the port's `write`, the last step before a byte
+leaves the process (`judgeLine`). A refused line is `obd_line_refused`; nothing is written. The
+case file `policy/cases/obd-cases.json` holds both. The engine, the frame gate and the latch play
+no part ([safety.md](safety.md#the-obd-reader-optional-obdreader)).
+
 ## Logs and audit
 
 | File | Written by | Holds |
 |---|---|---|
-| the MCP server's audit log: `~/Library/Logs/ediabas-bridge/audit.log` on macOS, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/ediabas-bridge/`) on Linux (`EDIABAS_AUDIT_LOG`) | `server/src/audit.ts` | one tab-separated line per tool call: time, tool, outcome (`ok` or the error code; for a call that answered but whose run ended part-way in a final-class error (`FINAL_CODES` in `server/src/carLoop.ts`: a later request of `ediabas_read_faults` refused by the frame gate, a watch or sweep stopped by one), the first such code), duration; `ecu=`, `job=` and, for a policy refusal, `rule=`; for a car tool whose requests the Mac's second check judged, `frames=` (how many frames the engine listed as `sent`, over every record of the call, a refused one included; `frames=?` alone when a record, or a frame in it, could not be read, or no record came), with at least one such frame `framesSha=` (the first 12 hex digits of SHA-256 over those frames in order, each its 2-byte big-endian length then its bytes: no frame bytes, VIN or value from the car), and `framesFailed=` when records list frames as `failed` or `cancelled` (not sent); and `approvals_changed=1` when the approvals watch flagged a change. The four leading fields are positional, the rest named, so a line from before a field was added still reads |
+| the MCP server's audit log: `~/Library/Logs/ediabas-bridge/audit.log` on macOS, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/ediabas-bridge/`) on Linux (`EDIABAS_AUDIT_LOG`) | `server/src/audit.ts`; the OBD recorder too (`obdlogd:<op>` lines, `server/src/obd/daemon.ts`) | one tab-separated line per tool call ([below](#the-mcp-servers-audit-line)); the recorder adds one line per one-off operation, per log start, stop and end, and per refusal |
 | the engine's audit log, `audit.log` in its state folder | `ediabasd/src/audit.zig` | one tab-separated line per request: time, origin (`zig-stdio` or `zig-cli`), method, status, error code, duration, ECU, job, rule. Every byte outside printable ASCII becomes `_` |
-| `latch.json` in the engine's state folder | the engine (`ediabasd/src/latch.zig`) or the MCP server (`server/src/macLatch.ts`) | the refusal that stops every job, until `ediabasd unlatch` ([api.md](api.md#ediabasd-stdio-native-engine), "The latch") |
+| `latch.json` in the engine's state folder | the engine (`ediabasd/src/latch.zig`) or the MCP server (`server/src/macLatch.ts`) | the refusal that stops every job, until `ediabasd unlatch` ([safety.md](safety.md#the-latch); its fields: [api.md](api.md#the-latch)) |
 | `variants.json` in the engine's state folder | `ediabasd/src/variants.zig` | the variant each group file last resolved to at the car |
 | `traceDir`, `recordDir` (engine config, optional) | the engine | one job's interface trace (`ifh.trc`); recordings of the cable's bytes. Both hold the VIN |
-| the data folder: `~/Library/Application Support/ediabas-bridge/` on macOS, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/ediabas-bridge/`) on Linux (`EDIABAS_HISTORY_FILE` moves `last-reads.json`) | the MCP server | `last-reads.json` (the last car read of each history job), each car session's snapshot (`sessions/`), `preflight-cache.json` |
+| the data folder: `~/Library/Application Support/ediabas-bridge/` on macOS, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/ediabas-bridge/`) on Linux (`EDIABAS_DATA_DIR`; `EDIABAS_HISTORY_FILE` moves `last-reads.json`) | the MCP server; the OBD recorder for `obd-logs/` and `obd/` | the files [below](#the-data-folder) |
 | stderr (in the desktop app: `~/Library/Logs/Claude/mcp-server-bimmer-bridge.log`) | the MCP server and the engine | start-up, warnings, the engine's own messages |
 
 `bridge_logs_list` and `bridge_logs_read` read the engine's audit log, traces and recordings.
+
+### The MCP server's audit line
+
+One tab-separated line per tool call: time, tool, outcome (`ok` or the error code; for a call
+that answered but whose run ended part-way in a final-class error (`FINAL_CODES` in
+`server/src/carLoop.ts`: a later request of `ediabas_read_faults` refused by the frame gate, a
+watch or sweep stopped by one), the first such code), duration. Then, named:
+
+- `ecu=`, `job=` and, for a policy refusal, `rule=`;
+- for a car tool whose requests the Mac's second check judged, `frames=` (how many frames the
+  engine listed as `sent`, over every record of the call, a refused one included; `frames=?`
+  alone when a record, or a frame in it, could not be read, or no record came), with at least
+  one such frame `framesSha=` (the first 12 hex digits of SHA-256 over those frames in order,
+  each its 2-byte big-endian length then its bytes: no frame bytes, VIN or value from the car),
+  and `framesFailed=` when records list frames as `failed` or `cancelled` (not sent);
+- `approvals_changed=1` when the approvals watch flagged a change.
+
+The four leading fields are positional, the rest named, so a line from before a field was added
+still reads.
+
+### The data folder
+
+What the MCP server and the OBD recorder write there (the tools that use each: [tools.md](tools.md)):
+
+| File | Written by | Holds |
+|---|---|---|
+| `last-reads.json` | `historyStore.ts` | the last car read of each history job |
+| `sessions/` | `snapshotStore.ts` | each car session's snapshot |
+| `preflight-cache.json` | `preflight.ts` | the pre-flight's verdicts ([safety.md](safety.md#the-pre-flight-telegram-check)) |
+| `car-log.json` | `carLog.ts` (`car_log_add`, `car_log_remove`) | the owner's dated events: a fuse out or in, locked, a drive |
+| `sweep.json`, `census/` | `sweepState.ts`, `census.ts` | the sweep's state; the census records |
+| `vehicle-order.json` | `vehicleOrder.ts` | the vehicle order read from the car |
+| `captures/` | `sessionReport.ts`, `trend.ts` | saved reports (`save: true`); `capturesDir` moves it |
+| `obd-logs/` | the recorder (`server/src/obd/sessionFile.ts`) | one session file per OBD log, `<session>.jsonl` |
+| `obd/` | the recorder (`server/src/obd/daemon.ts`) | `obdlogd.lock`, `obdlogd.sock` and the recorder's own log, `obdlogd.log` |
+
+Two hand-kept files sit there too, read and never written: `trend-seed.json` (`ediabas_trend`)
+and `fault-history-seed.json` (`ediabas_fault_history`).
 
 ## Trust boundaries
 
@@ -175,6 +254,14 @@ engine's policy hash is not its own (`policy_mismatch`). Plain-words rules:
   ([safety.md](safety.md#the-latch)).
 - **The settings.** The engine's config and the MCP server's settings file are the owner's; the
   MCP server refuses to send jobs when the engine's state folder does not come from its config.
+- **The OBD recorder** listens only on a Unix socket in the data folder (mode 0600, in a folder
+  made 0700), and holds a lock there so only one recorder runs. Its clients (the MCP server and
+  `bimmer-bridge-obdlog`) never send a line for the reader: they send PID keys, and the recorder
+  builds and judges each line. The reader itself is reached by Bluetooth, and any other process of
+  the user can open it too ([safety.md](safety.md#the-obd-reader-optional-obdreader)).
+- **The LE helper** has no listener: its stdin and stdout are the byte link to the recorder. It
+  connects only to a device whose advertised name contains `obdReader.name`, and judges no line
+  beyond its form.
 
 ## The watch server
 

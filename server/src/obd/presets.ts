@@ -1,6 +1,8 @@
 /**
  * The logger's PID presets with their scheduler weights (spike §3,
  * docs/history/spikes/2026-12-05-obd-logging-location-dashboard.md). Keys are `PIDS` keys (pids.ts).
+ * A preset that logs fuel trims also logs what `obd_log_compare` joins them to (compare.ts): rpm,
+ * load, coolant and the fuel system status (docs/history/specs/2026-12-21-obd-log-compare-design.md §5).
  */
 /** Every preset's name, for the tools', the recorder's and the CLI's checks. */
 export const PRESET_NAMES = ["drive", "warmup", "trims", "coldstart"] as const;
@@ -28,6 +30,8 @@ export const PRESETS: Record<PresetName, { key: string; weight: number }[]> = {
     { key: "stft_b2", weight: 2 },
     { key: "ltft_b1", weight: 1 },
     { key: "ltft_b2", weight: 1 },
+    { key: "load", weight: 2 },
+    { key: "fuel_status", weight: 1 },
   ],
   trims: [
     { key: "stft_b1", weight: 3 },
@@ -36,8 +40,11 @@ export const PRESETS: Record<PresetName, { key: string; weight: number }[]> = {
     { key: "o2_b2s1", weight: 3 },
     { key: "maf", weight: 2 },
     { key: "load", weight: 2 },
+    { key: "rpm", weight: 2 },
     { key: "ltft_b1", weight: 1 },
     { key: "ltft_b2", weight: 1 },
+    { key: "coolant", weight: 1 },
+    { key: "fuel_status", weight: 1 },
   ],
   coldstart: [
     { key: "rpm", weight: 4 },
@@ -49,6 +56,7 @@ export const PRESETS: Record<PresetName, { key: string; weight: number }[]> = {
     { key: "ltft_b1", weight: 1 },
     { key: "ltft_b2", weight: 1 },
     { key: "throttle", weight: 1 },
+    { key: "fuel_status", weight: 1 },
   ],
 };
 

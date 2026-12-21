@@ -1,8 +1,10 @@
 # kline
 
-The cable layer of the native engine: a Zig library for the K+DCAN cable (FTDI FT232R, USB
-`0403:6001`) on macOS and Linux, its C ABI (`libkline`, used by `ediabasd`), and a `kline` CLI
-for bringing the cable up at a desk.
+The cable layer of the engine: a Zig library for the K+DCAN cable (FTDI FT232R, USB
+`0403:6001`) on macOS and Linux, and a `kline` CLI for bringing the cable up at a desk.
+`ediabasd` imports the library as a Zig module (`addImport("kline", …)` in `ediabasd/build.zig`).
+Its C ABI, `libkline` (`include/kline.h`), is used by the .NET reference engine
+(`reference/engine/EdiabasLib.Native/`, `KlineNative.cs`).
 
 **Never run `kline` with the cable plugged into a car.** `probe` toggles DTR and holds a
 25 ms break on the K-line, and a break is how a fast-init wake-up starts. `loopback` is for a
@@ -104,38 +106,50 @@ anything but a regular file with exactly one link (a hard link to someone else's
 
 One handle per open cable, or per replayed recording. Every call on a handle that returns an
 `int` returns a reason (`KLINE_OK`, `KLINE_NO_DEVICE`, … `KLINE_UNSUPPORTED`, `KLINE_NOT_RECORDED`); `kline_last_error` gives the last
-failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`,
-`cable_in_use`, `cable_unsupported`, `cable_permission`, `frame_refused`).
+failure's reason. The engines turn a reason into a bridge error (`cable_not_found`,
+`cable_in_use`, `cable_unsupported`, `cable_permission`, `frame_refused`): the .NET reference
+through the C ABI, `ediabasd` from the same reasons in the Zig API (`Session.lastError`,
+`session.reasonOf`; `ediabasd/src/service/error_map.zig`). The sections below name the C calls;
+the Zig `Session` has the same behaviour.
 
-- **Frame gate** (`src/gate.zig`). Every send is checked, with the concept the SGBD declared
-  with `kline_set_concept`, against the shared telegram rule ([docs/api.md "Telegram
-  rule"](../docs/api.md#telegram-rule), version 2): read services by service ID, anything else
-  only as an exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1`
-  adapter commands only as the FA/FD/FE reads. The rule (`gate/src/rule.zig`) and its
-  list are built in: `build.zig` turns `policy/telegrams.json` into Zig source at build time with
-  `gate/`'s generator, and nothing is read at run time. It fails closed:
-  no concept, an unknown one, DS2 or KWP2000 BMW (0x010C) or a malformed frame refuses. The
-  concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
-  `KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is
-  refused too. A line setting must be the declared concept's own line: 115200 8N1 for BMW-FAST
-  and D-CAN, 9600 8E1 for KWP2000\* (`gate.allowed_lines`). Anything else, or a line before any
-  concept, is `KLINE_GATE_REFUSED` and latches. A send is refused the same way (`what` `send`,
-  reason `line_settings`, after the rule's own check, so a frame the rule refuses keeps the
-  rule's reason) unless the last line setting that succeeded was made under the concept now
-  declared: no line set since the open, a line setting that failed, or a concept changed since
-  the line was set (KWP2000\* declared on BMW-FAST's line, say) all refuse it. Declaring that
-  same concept again, even after another or after clearing it, keeps its line. So a telegram
-  the gate allowed cannot reach a module at another rate or framing, whatever the caller did
-  or did not set. A break is not judged by the line: it carries no telegram. The rule is the
-  same on a replay, so a recording with a send and no line event for its concept is refused
-  there too. The first refusal **latches** until `kline_close`: every
-  later send, concept, break, DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches
-  nothing. Releasing a break, reading DSR, purge, receive and cancel still work, and clearing
-  the concept (count 0) never clears the latch. `kline_refusal` says what was refused first:
-  `what` (`send`, `concept`, `break` or `line`), the `reason` (the rule's, or `line_settings`
-  for a line the concept does not use, or for a send with no line set for its concept), the
-  concept, and for a send the frame's whole length
-  and its first 64 bytes, as it was sent, checksum byte included.
+### Frame gate
+
+`src/gate.zig`. Every send is checked, with the concept the SGBD declared with
+`kline_set_concept`, against the shared telegram rule ([docs/api.md "Telegram
+rule"](../docs/api.md#telegram-rule), version 2): read services by service ID, anything else only
+as an exact reviewed telegram to its address from `policy/telegrams.json`, and `F1→F1` adapter
+commands only as the FA/FD/FE reads. The rule (`gate/src/rule.zig`) and its list are built in:
+`build.zig` turns `policy/telegrams.json` into Zig source at build time with `gate/`'s generator,
+and nothing is read at run time. It fails closed: no concept, an unknown one, DS2 or KWP2000 BMW
+(0x010C) or a malformed frame refuses.
+
+The concept is judged when it is set: `kline_set_concept` with one the rule refuses returns
+`KLINE_GATE_REFUSED`, before any line signal. Setting a break with no accepted concept is refused
+too. A line setting must be the declared concept's own line: 115200 8N1 for BMW-FAST and D-CAN,
+9600 8E1 for KWP2000\* (`gate.allowed_lines`). Anything else, or a line before any concept, is
+`KLINE_GATE_REFUSED` and latches.
+
+A send is refused the same way (`what` `send`, reason `line_settings`, after the rule's own
+check, so a frame the rule refuses keeps the rule's reason) unless the last line setting that
+succeeded was made under the concept now declared: no line set since the open, a line setting
+that failed, or a concept changed since the line was set (KWP2000\* declared on BMW-FAST's line,
+say) all refuse it. Declaring that same concept again, even after another or after clearing it,
+keeps its line. So a telegram the gate allowed cannot reach a module at another rate or framing,
+whatever the caller did or did not set. A break is not judged by the line: it carries no
+telegram. The rule is the same on a replay, so a recording with a send and no line event for its
+concept is refused there too.
+
+The first refusal **latches** the handle until `kline_close`: every later send, concept, break,
+DTR, RTS and line setting is `KLINE_GATE_REFUSED` and reaches nothing. Releasing a break, reading
+DSR, purge, receive and cancel still work, and clearing the concept (count 0) never clears the
+latch. `kline_refusal` says what was refused first: `what` (`send`, `concept`, `break` or
+`line`), the `reason` (the rule's, or `line_settings` for a line the concept does not use, or for
+a send with no line set for its concept), the concept, and for a send the frame's whole length and
+its first 64 bytes, as it was sent, checksum byte included. The engine then writes the latch file
+that outlasts the handle and the process: [docs/safety.md "The latch"](../docs/safety.md#the-latch).
+
+### The rest of the C ABI
+
 - **Sent log.** A send is logged before it is written. Every send the gate accepts goes into
   the handle's sent log, with the concept in force, before any of its bytes reaches the port
   (`Session.sentFrames`; C ABI `kline_sent_count` and `kline_sent_frame`), and with a record
@@ -149,8 +163,10 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   mismatched one as `failed`.
 - **Gate identity.** `kline_rule_version()` is the telegram rule version the gate enforces (2),
   and `kline_list_sha256_12()` the first 12 lower-case hex digits of the SHA-256 of the
-  `policy/telegrams.json` built in. `ediabasd` compares both with its own copy at start and
-  refuses every job when they differ; `kline_version()` is the library's version only.
+  `policy/telegrams.json` built in. The engine compares both with its own copy at start and
+  refuses every job when they differ (`ediabasd` reads the same values from the Zig module,
+  `kline.gate.rule_version` and `kline.gate.list_sha256_12`); `kline_version()` is the library's
+  version only.
 - **Inter-byte time.** With `kline_set_interbyte(ms)` the bytes of one send are paced as
   EdiabasLib paces them (one byte time plus the inter-byte time per byte), so the gate always
   sees whole telegrams.
@@ -159,7 +175,8 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   latches), and a blocked receive or a paced send waiting out a long inter-byte time returns
   within about 10 ms; `kline_cancel(k, 0)` clears it.
 - **Latency.** `kline_open` sets the FTDI latency timer to 1 ms; `kline_open_ex` takes 1 or
-  16 (anything else is `KLINE_UNSUPPORTED` before anything opens), for M2's echo measurement.
+  16 (anything else is `KLINE_UNSUPPORTED` before anything opens): the engine config's
+  `latencyMs` passes it, and 16 ms (the FTDI default) is for measuring echo timing.
   `kline_latency` returns what the open applied (`"1ms"`, `"16ms"`, or `"unsupported"` when
   the driver refused), which is also the recording's `open` event `latency`. On Linux the
   driver's `latency_timer` (`/sys/class/tty/<name>/device/latency_timer`) is read back after the
@@ -187,17 +204,17 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
   session's `send` is written before its bytes are and carries the concept in force
   (`"concept":271`, absent with none), and a send that fails or is cancelled part-way is
   followed by `{"op":"sendfail","written":N,"reason":"io|cancelled|timeout"}`. Format 2 wrote
-  the `send` after the bytes and nothing for a send that failed. A device session's `recv` also
-  carries diagnostics, for telling apart why bytes came late, and nothing else
-  (`src/recording.zig`, "Diagnostics"; still format 3): `reads`, each `read()` that returned
-  bytes as `[t_us, n]` (the first 64, `reads_dropped` counting the rest); `outq_start`, the
-  tty's unsent bytes (`TIOCOUTQ`) at the start of the first receive after a send; and, on a
-  receive that ran out of time, `inq_end` (`FIONREAD`, received and unread) and `outq_end`
-  (unsent) as it ended. A query the driver refuses is `null`. They are asked only while a
-  recording is written, never on a replay, and nothing reads them back: replay and the
-  recording comparison ignore them. A record directory that
+  the `send` after the bytes and nothing for a send that failed. A record directory that
   cannot be written does not stop a device open, but every send is then `KLINE_NOT_RECORDED`:
   recording is optional, but one asked for is never skipped.
+- **Receive diagnostics.** A device session's `recv` also carries diagnostics, for telling apart
+  why bytes came late, and nothing else (`src/recording.zig`, "Diagnostics"; still format 3):
+  `reads`, each `read()` that returned bytes as `[t_us, n]` (the first 64, `reads_dropped`
+  counting the rest); `outq_start`, the tty's unsent bytes (`TIOCOUTQ`) at the start of the
+  first receive after a send; and, on a receive that ran out of time, `inq_end` (`FIONREAD`,
+  received and unread) and `outq_end` (unsent) as it ended. A query the driver refuses is
+  `null`. They are asked only while a recording is written, never on a replay, and nothing reads
+  them back: replay and the recording comparison ignore them.
 - **Replay.** `kline_open_replay` opens a recording in place of the cable, leniently;
   `kline_open_replay_ex(path, flags, record_dir, &k)` can make it strict
   (`KLINE_REPLAY_STRICT`) and record it. Nothing ever falls back to a device. A recording that
@@ -230,7 +247,7 @@ failure's reason, and `ediabasd` turns it into a bridge error (`cable_not_found`
      leniently with a `record_dir`, make the same calls, and replay the recording that writes.
   4. *A mismatch* (another call, another value, or no event left) returns
      `KLINE_REPLAY_MISMATCH`, breaks the replay (strict, every later call that reaches it
-     returns `KLINE_REPLAY_MISMATCH`; lenient, every later send, as before) and keeps the first mismatch's text, which
+     returns `KLINE_REPLAY_MISMATCH`; lenient, every later send) and keeps the first mismatch's text, which
      `kline_replay_mismatch` returns: `event 7 (line): recorded 9600 8 even, asked 115200 8
      none`, or `recording ended: asked send 8212F11A80A0`. The index is the event's 1-based
      position in the file. Values print as: line `baud bits parity`; `on`/`off`; concept params

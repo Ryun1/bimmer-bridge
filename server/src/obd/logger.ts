@@ -157,7 +157,7 @@ export class Logger {
     this.maxDurationMs = opts.maxDurationMs;
     this.warnBelowVolts = opts.warnBelowVolts;
     for (const key of Object.keys(opts.weights)) this.requests.set(key, pidRequest(deps.policy, key));
-    // Without RPM in the weights (the trims preset) the engine-off rules still need it: read it at the volts cadence.
+    // Without RPM in the weights (a PID list of the caller's own) the engine-off rules still need it: read it at the volts cadence.
     const hasRpm = [...this.requests.values()].some((r) => r.def.key === "rpm");
     this.rpmWatch = hasRpm ? null : pidRequest(deps.policy, "rpm");
     this.scheduler = new WeightedScheduler(opts.weights);
