@@ -114,6 +114,14 @@ describe("buildRequest: policy/obd-cases.json requests", () => {
   });
 });
 
+describe("response counts", () => {
+  it("the shipped policy refuses a response count: buildRequest({ service: 1, pid: 0x0c, responses: 1 }) is shape", () => {
+    expect(buildRequest(p, { service: 1, pid: 0x0c, responses: 1 })).toEqual({ refused: "shape" });
+    expect(buildRequest(p, { service: 2, pid: 0x00, frame: 0, responses: 1 })).toEqual({ refused: "shape" });
+    for (const [id, rule] of Object.entries(p.services)) expect(rule.responseCount, id).toBe(false);
+  });
+});
+
 describe("properties", () => {
   it("refuses every service other than 01/02/03/07/09, alone and with any PID byte", () => {
     const listed = new Set(["01", "02", "03", "07", "09"]);
@@ -144,8 +152,8 @@ describe("properties", () => {
               if (!judgeLine(p, r.line).allowed) expect.fail(`${JSON.stringify({ service, pid, frame, responses })} built ${r.line}, which the gate refuses`);
             }
           }
-    // 01: 256 PIDs x (none, 1, 15); 02: the same with frame 0; 03, 07; 09: 12 info types.
-    expect(built).toBe(256 * 3 + 256 * 3 + 2 + 12);
+    // 01: 256 PIDs; 02: the same with frame 0; 03, 07; 09: 12 info types. No response count anywhere.
+    expect(built).toBe(256 + 256 + 2 + 12);
   });
 
   it("no header, EEPROM, monitor or STN-setting command passes with any 0-4 hex digit tail", () => {

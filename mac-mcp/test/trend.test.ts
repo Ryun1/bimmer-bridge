@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { localTime } from "../src/formatCommon.js";
+import { eventLine, type CarEvent } from "../src/carLog.js";
+import { localTime, valueText } from "../src/formatCommon.js";
 import { mergeSessions, type MergedSnapshot } from "../src/sessionDiff.js";
 import type { SessionSnapshot } from "../src/snapshotStore.js";
 import { readTrendSeed, saveTrend, trendTable, type TrendCode } from "../src/trend.js";
@@ -96,7 +97,7 @@ describe("trendTable", () => {
     expect(cell(t, 1, "New cycles")).toBe("?");
     expect(cell(t, 1, "Off-drain mA (calc)")).toBe("?");
     expect(cell(t, 1, "Car-on")).toBe(`${localTime(new Date("2026-12-02T20:57:34.345Z")).slice(11, 16)}–${localTime(new Date("2026-12-02T21:01:17.623Z")).slice(11, 16)}`);
-    expect(t).toContain("Notes: session notes are not stored yet (N2)");
+    expect(t).not.toContain("session notes are not stored yet");
   });
 
   it("watched codes: present, absent, not read; an info code adds its detail's frequency", () => {
@@ -164,8 +165,48 @@ describe("trendTable", () => {
       const one = trendTable([b], null, [], {}, { before: a, olderReads: 1 });
       expect(cell(one, 0, "New cycles")).toBe("2: 1× 80–200 mA");
       expect(cell(one, 0, "Off-drain mA (calc)")).toBe("213");
-      expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the previous bridge row's read/m);
+      expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the newest earlier bridge row that holds the read/m);
       expect(t).toMatch(/^- Off-drain mA \(calc\): calculated by the bridge from N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1's charge counters/m);
+    });
+
+    it("a new cycle value the table cannot decode prints cut to 20 characters", () => {
+      const odd = "Unbekannter Zustand der Ruhestromueberwachung, sehr lang";
+      const c = withPm1("2026-12-20T22:25:00Z", "2026-12-20T22:29:03Z", [odd, ...older.slice(0, 30)], { charge: 936.437, discharge: 111.266, running: 4.078 });
+      const t = trendTable([a, c], null, [], {});
+      expect(cell(t, 1, "New cycles")).toBe(`1: 1× ${valueText(odd, 20)}`);
+      expect(valueText(odd, 20).length).toBeLessThan(odd.length);
+    });
+
+    it("a row without the read compares with the newest earlier row that holds it (A, B without, C: C against A)", () => {
+      const none = mergeSessions([{ ...session(), start: "2026-12-13T19:09:51Z" }]);
+      delete none.reads[PM1];
+      const t = trendTable([a, none, b], null, [], {});
+      expect(cell(t, 1, "New cycles")).toBe("?");
+      expect(cell(t, 2, "New cycles")).toBe("2: 1× 80–200 mA");
+      expect(cell(t, 2, "Off-drain mA (calc)")).toBe("213");
+      // Before the first shown row: the read before it, else the earlier reads.
+      const viaBefore = trendTable([b], null, [], {}, { before: none, earlier: (k) => a.reads[k] });
+      expect(cell(viaBefore, 0, "New cycles")).toBe("2: 1× 80–200 mA");
+      expect(cell(viaBefore, 0, "Off-drain mA (calc)")).toBe("213");
+      expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the newest earlier bridge row that holds the read/m);
+    });
+
+    it("the Notes cell: the car log's events since the previous row, without ids, cut at 200 characters", () => {
+      const ev = (id: string, at: string, note?: string): CarEvent => ({ id, at, day: false, kind: "fuse_out", item: "F36", modules: ["PGS_65_2"], added: "2026-12-21T00:00:00Z", ...(note ? { note } : {}) });
+      const e1 = ev("e1", "2026-12-10T10:00:00Z");
+      const e2 = { ...ev("e2", "2026-12-16T12:46:00Z"), kind: "fuse_in" as const, modules: undefined };
+      const before = ev("e3", "2026-12-01T10:00:00Z");
+      const t = trendTable([a, b], null, [], {}, { carLog: [before, e1, e2] });
+      expect(cell(t, 0, "Notes")).toBe("");
+      expect(cell(t, 1, "Notes")).toBe(`${eventLine(e1).replace(/ {2}\[e1\]$/, "")}; ${eventLine(e2).replace(/ {2}\[e2\]$/, "")}`);
+      const long = trendTable([a, b], null, [], {}, { carLog: [ev("e1", "2026-12-10T10:00:00Z", "x".repeat(150)), ev("e2", "2026-12-11T10:00:00Z", "y".repeat(150))] });
+      expect(cell(long, 1, "Notes")).toHaveLength(200);
+      expect(cell(long, 1, "Notes").endsWith("…")).toBe(true);
+      expect(long).toMatch(/^- Notes: bridge rows: the car log's events since the previous bridge row/m);
+    });
+
+    it("with an empty log the table is the same as without", () => {
+      expect(trendTable([a, b], null, [], {}, { carLog: [] })).toBe(trendTable([a, b], null, [], {}));
     });
 
     it("0 new cycles; all new cycles code 0 is the count alone", () => {

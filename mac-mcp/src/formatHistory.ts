@@ -3,6 +3,7 @@ import { mileageText, offsetFor } from "./mileage.js";
 import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import type { ViewContext } from "./historyStore.js";
 import { anchorHead, dateBlock1, dateBlock3, upperText, whenText, type Dating, type DatedRow } from "./wakeDating.js";
+import { outNote } from "./carLogViews.js";
 
 /**
  * The wake-up view for KGM_60's history blocks (STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1/2/3;
@@ -484,7 +485,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   const when = datedRows && dated
     ? (rec: Rec): string => {
         const d = datedRows.get(rec);
-        return d ? whenText(d, dated.quality) : "–";
+        return d ? `${whenText(d, dated.quality)}${d.at !== null && ctx.carLog?.length ? outNote(ctx.carLog, d.at) : ""}` : "–";
       }
     : undefined;
   const headers = when ? [...HEADERS[block], "When"] : HEADERS[block];

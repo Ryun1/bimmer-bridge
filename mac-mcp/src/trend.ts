@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { JobResult } from "./apiTypes.js";
+import type { CarEvent } from "./carLog.js";
+import { notesCell } from "./carLogViews.js";
 import { chargeBetween } from "./chargeAccounting.js";
 import { completedCycleValues, cycleCode, cycleText, cycleTotals, newCycles } from "./formatBattery.js";
 import { group, localTime, miles, storedTime, valueText, type ResultSet } from "./formatCommon.js";
@@ -151,12 +153,11 @@ function sleepCell(s: SessionSnapshot, seen: Map<string, string>): string {
 }
 
 /**
- * The completed sleep cycles new since the previous bridge row's read: the count, then the codes
+ * The completed sleep cycles new since the earlier read `a` (earlierPm1): the count, then the codes
  * other than 0 (no violation, no standing consumer) with their counts; `?` when either read is missing.
  */
-function newCyclesCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined): string {
+function newCyclesCell(cur: SessionSnapshot, a: SnapshotRead | undefined): string {
   const b = findRead(cur, DME, PM_INFO_1);
-  const a = prev ? findRead(prev, DME, PM_INFO_1) : undefined;
   if (!a || !b) return "?";
   const before = completedCycleValues(a.sets);
   const now = completedCycleValues(b.sets);
@@ -166,15 +167,15 @@ function newCyclesCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined):
   if (!n.fresh.length) return "0";
   // By the leading code, as the Sleep column reads a stored value ("0 keine Ruhestromverletzung, …" is code 0).
   const quiet = cycleText(0);
-  const loud = n.fresh.map(cycleText).filter((t) => t !== quiet);
+  // A value the table cannot decode prints as given (cycleText), cut to 20 characters for the cell.
+  const loud = n.fresh.map((v) => (cycleText(v) === valueText(v) ? valueText(v, 20) : cycleText(v))).filter((t) => t !== quiet);
   const counted = cycleTotals(loud.map((t) => t.replace(/, no standing consumer$/, ""))).map(([t, c]) => `${c}× ${t}`);
   return counted.length ? `${n.fresh.length}: ${counted.join(", ")}` : String(n.fresh.length);
 }
 
-/** The calculated engine-off average since the previous bridge row's read, whole mA; `?` with no previous row, `–` when it cannot be calculated. */
-function offDrainCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined): string {
-  if (!prev) return "?";
-  const a = findRead(prev, DME, PM_INFO_1);
+/** The calculated engine-off average since the earlier read `a` (earlierPm1), whole mA; `?` without one, `–` when it cannot be calculated. */
+function offDrainCell(cur: SessionSnapshot, a: SnapshotRead | undefined): string {
+  if (!a) return "?";
   const b = findRead(cur, DME, PM_INFO_1);
   const off = a && b ? chargeBetween(a, b).off : undefined;
   return off ? String(off.mA) : NOT_READ;
@@ -267,6 +268,16 @@ export interface TrendOptions {
   olderReads?: number;
   /** The seed file's path, for its error line. */
   seedPath?: string;
+  /** The newest read of a key (as `reads` is keyed) from the stored sessions older than `before` (else the first row), newest first. */
+  earlier?: ((key: string) => SnapshotRead | undefined) | undefined;
+  /** The car log's live events, for the Notes cell; none: the cell stays empty. */
+  carLog?: CarEvent[];
+}
+
+/** The latest read's time of a stored read (ms), else its start. */
+function readEnd(s: SessionSnapshot): number {
+  const times = Object.values(s.reads).map((r) => Date.parse(r.at)).filter((t) => Number.isFinite(t));
+  return times.length ? Math.max(...times) : Date.parse(s.start);
 }
 
 /**
@@ -277,8 +288,24 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
   const head = ["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "New cycles", "Off-drain mA (calc)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
   const rows: Row[] = [];
   const sleepCodes = new Map<string, string>();
+  /** PM_INFO_1 of the newest bridge row before row i that holds it, then `before`, then the earlier reads. */
+  const earlierPm1 = (i: number): SnapshotRead | undefined => {
+    for (let j = i - 1; j >= 0; j--) {
+      const r = findRead(reads[j]!, DME, PM_INFO_1);
+      if (r) return r;
+    }
+    const r = opts.before ? findRead(opts.before, DME, PM_INFO_1) : undefined;
+    if (r) return r;
+    try {
+      return opts.earlier?.(`${DME}:${PM_INFO_1}`);
+    } catch {
+      return undefined; // A store error leaves the cell as without it.
+    }
+  };
   reads.forEach((s, i) => {
     const when = storedTime(s.start).slice(0, 16);
+    const prevRow = i === 0 ? opts.before : reads[i - 1];
+    const notes = opts.carLog?.length && prevRow ? notesCell(opts.carLog, readEnd(prevRow), readEnd(s)) : "";
     rows.push({
       key: when,
       hand: false,
@@ -291,13 +318,13 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
         "",
         valueCell(s, DME, PM_INFO_2, "STAT_SOC_FIT_WERT"),
         sleepCell(s, sleepCodes),
-        newCyclesCell(s, i === 0 ? opts.before : reads[i - 1]),
-        offDrainCell(s, i === 0 ? opts.before : reads[i - 1]),
+        newCyclesCell(s, earlierPm1(i)),
+        offDrainCell(s, earlierPm1(i)),
         valueCell(s, DME, IBS, "STAT_UBATT_IBS_WERT"),
         "",
         wakeCell(s, i === 0 ? opts.before : reads[i - 1]),
         ...codes.map((c) => codeCell(s, c)),
-        "",
+        notes,
       ],
     });
   });
@@ -343,7 +370,7 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
     const codes = [...sleepCodes.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
     out.push(`Sleep codes: ${codes.map(([k, t]) => `${k} = ${t}`).join("; ")} (the module's own text, as stored).`, "");
   }
-  out.push("Notes: session notes are not stored yet (N2)", "", "Sources:");
+  out.push("Sources:");
   out.push(
     "- Date: the car session's start (local); hand rows: the seed's date",
     `- Source: bridge = a stored car session (its start in UTC; sessions less than 6 h apart are one read, as in ediabas_changes); hand = ${TREND_SEED_FILE}, with its source`,
@@ -353,13 +380,13 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
     `- SOC % (hand): hand rows only (the seed's soc, %); never a module value`,
     `- SOC fit: ${DME} ${PM_INFO_2} STAT_SOC_FIT_WERT`,
     `- Sleep (newest 3): ${DME} ${PM_INFO_1} STAT_RUHESTROM codes of the newest 3 completed cycles (VOR_1 … VOR_3), newest first`,
-    `- New cycles: ${DME} ${PM_INFO_1} completed sleep cycles new since the previous bridge row's read (counted as ediabas_changes counts them), then the codes other than 0 (no violation, no standing consumer) with their counts; ? when either read is missing; otherwise why the count cannot be told, as ediabas_changes prints it; hand rows –`,
-    `- Off-drain mA (calc): calculated by the bridge from ${DME} ${PM_INFO_1}'s charge counters against the previous bridge row's read: (the rise in STAT_BATTERIEENTLADUNG_GESAMT_WERT − the rise in STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT) ÷ the hours between the reads, whole mA (the hours include any time the engine ran); – when it cannot be calculated (a read or counter missing, a counter lower than before, reads less than 6 h apart: ediabas_changes says why); ? with no previous row; hand rows –`,
+    `- New cycles: ${DME} ${PM_INFO_1} completed sleep cycles new since the newest earlier bridge row that holds the read (counted as ediabas_changes counts them), then the codes other than 0 (no violation, no standing consumer) with their counts; ? when either read is missing; otherwise why the count cannot be told, as ediabas_changes prints it; hand rows –`,
+    `- Off-drain mA (calc): calculated by the bridge from ${DME} ${PM_INFO_1}'s charge counters against the newest earlier bridge row that holds the read: (the rise in STAT_BATTERIEENTLADUNG_GESAMT_WERT − the rise in STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT) ÷ the hours between the reads, whole mA (the hours include any time the engine ran); – when it cannot be calculated (a read or counter missing, a counter lower than before, reads less than 6 h apart: ediabas_changes says why); ? with no earlier row holding the read; hand rows –`,
     `- IBS V: ${DME} ${IBS} STAT_UBATT_IBS_WERT; hand rows: ibsV`,
     "- Resting V: hand rows only (restingV)",
     `- Wake rows new: ${KGM} ${BLOCK_3} rows not in the previous bridge row's read, by module; ? when either read is missing`,
     ...codes.map((c) => `- ${clean(c.label)}: ${c.ecu} ${c.info ? "IS_LESEN" : "FS_LESEN"} code ${c.code}: present / stored / absent / not read${c.info ? "; the frequency from IS_LESEN_DETAIL when it was read" : ""}`),
-    "- Notes: hand rows: the seed's note",
+    "- Notes: bridge rows: the car log's events since the previous bridge row (car-log.json, without ids, cut at 200 characters); hand rows: the seed's note",
   );
   return out.join("\n") + "\n";
 }

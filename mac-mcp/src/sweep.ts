@@ -81,6 +81,9 @@ function faultList(r: JobResult): { code: string; state?: string }[] {
   return out;
 }
 
+/** The sweep's line for a module that gives no answer. */
+export const SWEEP_NO_ANSWER = "silent (no answer)";
+
 /**
  * Runs the sweep in `state` (already chosen by `decide`) on the shared module loop (carLoop.ts
  * `runModules`): FS_LESEN per module, then, for a module that answered, IS_LESEN and the detail
@@ -94,7 +97,7 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     ...(o.startedAt === undefined ? {} : { startedAt: o.startedAt }),
     jobTimeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS,
     sessionLimitMs: SWEEP_SESSION_LIMIT_MS,
-    noAnswerText: "silent (no answer)",
+    noAnswerText: SWEEP_NO_ANSWER,
     noJobText: "no fault memory read: the SGBD has no FS_LESEN job",
     progress: (done, total) => `Swept ${done} of ${total} (${total - done} left).`,
     finishedLine: "Sweep finished: every module on the list is done.",

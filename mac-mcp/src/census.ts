@@ -33,7 +33,7 @@ export interface CensusOptions {
 export type CensusRecord = Record<string, { at: string; variant: string | null; fields?: Record<string, string>; error?: string }>;
 
 const up = (s: string) => s.toUpperCase();
-const NO_ANSWER = "no answer";
+export const NO_ANSWER = "no answer";
 const NO_JOB = "no IDENT job in the SGBD";
 
 /** Every ID_* result of an IDENT read, as text, from the first result set that has any. */

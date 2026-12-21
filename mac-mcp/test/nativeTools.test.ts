@@ -178,6 +178,7 @@ const EDIABAS_TOOLS = [
   "ediabas_census",
   "ediabas_changes",
   "ediabas_describe",
+  "ediabas_drain_read",
   "ediabas_fault_history",
   "ediabas_fault_text",
   "ediabas_find_jobs",
@@ -843,7 +844,7 @@ describe("what the model is told on native", () => {
 
   it("the tools that send jobs are not idempotent, so a client does not send one again by itself; on native ediabas_describe sends nothing and is", async () => {
     const { client } = await connect({ ediabas: new StubBackend(), nativeHealth: async () => nativeHealth() });
-    const sends = ["ediabas_census", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
+    const sends = ["ediabas_census", "ediabas_drain_read", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
     // car_log_add and car_log_remove write the Mac's car log file: not read-only and not idempotent, though nothing is sent.
     const writes = ["car_log_add", "car_log_remove"];
     for (const t of (await client.listTools()).tools) {
@@ -1070,13 +1071,13 @@ describe("the session store is always there", () => {
     const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
     const r = await call("ediabas_trend");
     expect(r.isError).toBeFalsy();
-    // The empty table: no stored read, no hand row, then the notes and the column sources.
+    // The empty table: no stored read, no hand row, then the column sources.
     expect(
       r.text.startsWith(
         "Trend: 0 stored reads and 0 hand-kept rows, oldest first. \u2013 = not read.\n\n" +
           "| Date | Source | Car-on | Dash mi | Q SOC (Ah) | SOC % (hand) | SOC fit | Sleep (newest 3) | New cycles | Off-drain mA (calc) | IBS V | Resting V | Wake rows new | Notes |\n" +
           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n\n" +
-          "Notes: session notes are not stored yet (N2)\n\nSources:\n",
+          "Sources:\n",
       ),
     ).toBe(true);
     expect(r.text).not.toMatch(/stores no car sessions/);
