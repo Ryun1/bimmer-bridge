@@ -503,6 +503,18 @@ describe("sweepCall", () => {
     expect(out.state.done.M2).toMatchObject({ outcome: "read", faults: [] });
   });
 
+  it("lists an entry that has not occurred apart from the faults", async () => {
+    const none = "Fehler bisher nicht aufgetreten";
+    const r = rig({
+      "M1:FS_LESEN": faults("M1", fault(0x1111), fault(0x2222, none)),
+      "M2:FS_LESEN": faults("M2", fault(0x3333, none), fault(0x4444, none)),
+    });
+    const res = await sweepCall(r.deps, fresh(), opts());
+    expect(res.lines).toContain("M1: 1 fault (0x1111 present now); 1 entry that has not occurred (0x2222)");
+    expect(res.lines).toContain("M2: no faults; 2 entries that have not occurred (0x3333, 0x4444)");
+    expect(res.state.done.M1!.faults).toEqual(["0x1111", "0x2222"]);
+  });
+
   it("with details, budget-checks each detail and lists the rest as not detailed (budget)", async () => {
     const r = rig({ "M1:FS_LESEN": faults("M1", fault(1), fault(2), fault(3)) }, { step: 5000 });
     // 0 voltage, 5 FS_LESEN, 10 detail 1, 15 detail 2, at 20 the next would cross 25.
