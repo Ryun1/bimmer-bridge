@@ -8,9 +8,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuditEntry } from "../../src/audit.js";
 import type { EdiabasBackend } from "../../src/backend.js";
-import { DEFAULT_OBD_BLE_PATH, loadConfig } from "../../src/config.js";
+import { loadConfig } from "../../src/config.js";
 import { BridgeError } from "../../src/errors.js";
-import { runObdCli } from "../../src/obd/cli.js";
+import { noReaderMessage, runObdCli } from "../../src/obd/cli.js";
 import { ObdClient } from "../../src/obd/client.js";
 import { readerLabel, startDaemon, type DaemonHandle, type DaemonReader } from "../../src/obd/daemon.js";
 import { UNPLUG_LINE } from "../../src/obd/format.js";
@@ -91,6 +91,7 @@ function obdDeps(extra: Partial<ObdToolDeps> = {}): ObdToolDeps {
   return {
     dataDir: dir,
     reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+    bleHelperPath: "/opt/x/obd-ble",
     warnBelowVolts: 12.2,
     // Never a real detached daemon in a test: a spawn is recorded and starts nothing.
     spawn: (p) => void spawned.push(p),
@@ -197,9 +198,12 @@ describe("registration", () => {
       policyPath: defaultObdPolicyPath(),
       warnBelowVolts: 12.2,
     });
-    // Without one given, the helper this repo builds.
-    const d = new ObdActions(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } })).daemonConfig();
-    expect(d.reader).toEqual({ kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: DEFAULT_OBD_BLE_PATH });
+  });
+
+  it("bleHelperPath is required: a caller that left it out would ignore the owner's OBD_BLE_PATH", () => {
+    // @ts-expect-error -- no bleHelperPath.
+    const deps: ObdToolDeps = { dataDir: dir, reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } };
+    expect(deps.dataDir).toBe(dir);
   });
 
   it("createAppServer passes config.obdBleHelperPath to the recorder for a ble reader", async () => {
@@ -454,6 +458,12 @@ describe("bimmer-bridge-obdlog", () => {
     expect(await runObdCli(["frobnicate"], actions, io)).toBe(2);
     expect(err.at(-1)).toMatch(/usage: bimmer-bridge-obdlog/);
     expect(spawned).toEqual([]);
+  });
+
+  it("with no reader set, the message names both kinds of reader", () => {
+    expect(noReaderMessage("config.local.json")).toBe(
+      'No OBD reader is set: add "obdReader": {"kind": "spp", "path": "/dev/cu.<your reader>"} or {"kind": "ble", "name": "<your reader\'s name>"} to config.local.json (config.local.example.json shows the key).',
+    );
   });
 
   it("the build makes the CLI executable", () => {

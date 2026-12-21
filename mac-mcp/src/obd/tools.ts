@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { DEFAULT_OBD_BLE_PATH, type ObdReaderSettings } from "../config.js";
+import type { ObdReaderSettings } from "../config.js";
 import { BridgeError, cleanText, invalidArguments } from "../errors.js";
 import { ObdClient } from "./client.js";
 import {
@@ -38,8 +38,8 @@ export interface ObdToolDeps {
   dataDir: string;
   /** config.obdReader: a Bluetooth serial device (spp) or a Bluetooth LE reader (ble). */
   reader: ObdReaderSettings;
-  /** config.obdBleHelperPath: the obd-ble helper a ble reader is reached through (default DEFAULT_OBD_BLE_PATH). */
-  bleHelperPath?: string | undefined;
+  /** config.obdBleHelperPath: the obd-ble helper a ble reader is reached through (required, so OBD_BLE_PATH is never dropped). */
+  bleHelperPath: string;
   /** battery.warnBelowVolts: the port-voltage warning, the logger's low-voltage rule and the summary's voltsLow. */
   warnBelowVolts?: number | undefined;
   /** Config.auditLogPath: obdlogd writes its own lines to the same audit log. */
@@ -89,7 +89,7 @@ export class ObdActions {
       reader:
         r.kind === "spp"
           ? { kind: "spp", path: r.path, ...protocol }
-          : { kind: "ble", name: r.name, service: r.service, helperPath: d.bleHelperPath ?? DEFAULT_OBD_BLE_PATH, ...protocol },
+          : { kind: "ble", name: r.name, service: r.service, helperPath: d.bleHelperPath, ...protocol },
       policyPath: d.policyPath ?? defaultObdPolicyPath(),
       ...(d.warnBelowVolts === undefined ? {} : { warnBelowVolts: d.warnBelowVolts }),
       ...(d.auditLogPath === undefined ? {} : { auditLogPath: d.auditLogPath }),

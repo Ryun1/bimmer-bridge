@@ -7,6 +7,11 @@ import type { ObdActions } from "./tools.js";
  * error the usage and exit 2.
  */
 
+/** What the CLI says when the settings name no OBD reader. */
+export function noReaderMessage(settingsName: string): string {
+  return `No OBD reader is set: add "obdReader": {"kind": "spp", "path": "/dev/cu.<your reader>"} or {"kind": "ble", "name": "<your reader's name>"} to ${settingsName} (config.local.example.json shows the key).`;
+}
+
 export const USAGE = [
   "usage: bimmer-bridge-obdlog <command>",
   "  health                    the reader, the port voltage, the supported PIDs and the VIN",

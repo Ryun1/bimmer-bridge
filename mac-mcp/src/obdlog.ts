@@ -7,7 +7,7 @@
  */
 import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "./config.js";
 import { errorText } from "./errors.js";
-import { runObdCli, USAGE } from "./obd/cli.js";
+import { noReaderMessage, runObdCli, USAGE } from "./obd/cli.js";
 import { ObdActions } from "./obd/tools.js";
 
 async function main(): Promise<number> {
@@ -23,9 +23,7 @@ async function main(): Promise<number> {
   }
   for (const w of warnings) process.stderr.write(`warning: ${w}\n`);
   if (config.obdReader === undefined) {
-    process.stderr.write(
-      `${errorText("config_error", `No OBD reader is set: add "obdReader": {"kind": "spp", "path": "/dev/cu.<your reader>"} to ${config.settingsName} (config.local.example.json shows the key).`)}\n`,
-    );
+    process.stderr.write(`${errorText("config_error", noReaderMessage(config.settingsName))}\n`);
     return 1;
   }
   const actions = new ObdActions({
