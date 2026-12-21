@@ -76,7 +76,7 @@ B and C touch disjoint files and are built in parallel.
   - `func chunks(_ line: [UInt8], size: Int) -> [[UInt8]]`
   - `func runSelfTest() -> Bool`
 
-**`LineGuard` rule:** input is cut into lines at CR. A line is passed on, CR included, only when it is at most 16 bytes with its CR and every other byte is `0x20…0x7E`. Any other line is dropped whole and its length reported. Bytes waiting for a CR are dropped once they exceed 16.
+**`LineGuard` rule:** input is cut into lines at CR. A line is passed on, CR included, only when it is at most 16 bytes with its CR and every other byte is `0x20…0x7E`. Any other line is dropped whole and its length reported. Once the bytes waiting for a CR exceed 16, the drop is reported once and everything up to and including the next CR is discarded: the tail of an over-long line never passes as a line of its own.
 
 **Behaviour of `main.swift`:** wait for the Bluetooth state; `unauthorized` exits 3, `poweredOff`/`unsupported` exit 4. Scan with no service filter (the reader may not advertise its service). Connect to the first device for which `nameMatches` holds. Discover the configured service only; take the first characteristic with `notify` or `indicate` and the first with `write` or `writeWithoutResponse`; prefer without-response when offered. `ready` is printed only after notifications are confirmed on. The timeout covers everything up to `ready`. It never reconnects. Every exit path prints the `end` event first. `SIGTERM` and stdin end both cancel the connection and exit 0.
 
@@ -94,7 +94,9 @@ guard: "AT" then "I\r" in two feeds -> second feed sends ["ATI\r"]
 guard: "ATI\r010C\r" in one feed -> sends two lines
 guard: a 17-byte line with its CR -> dropped [17], nothing sent
 guard: "AT\u{01}I\r" -> dropped [5]; a line holding LF -> dropped
-guard: 40 bytes with no CR -> dropped once, then "ATI\r" still sends
+guard: 40 bytes with no CR -> dropped reported once, nothing sent; then "04\r" -> nothing sent, no second report; then "ATI\r" -> sends ["ATI\r"]
+guard: 20 junk bytes, "04\r", "ATI\r" in one feed -> sends only ["ATI\r"], dropped reported once
+guard: a line of exactly 16 bytes with its CR -> sent
 chunks("0123456789\r", size 4) -> ["0123","4567","89\r"]; size 20 -> one chunk
 ```
 
