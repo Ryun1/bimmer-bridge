@@ -174,9 +174,9 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 | `trims` | short- and long-term fuel trims and upstream O2 sensors, both banks, air flow, load |
 
 K-line asks one PID per request. On the first run, engine idling, a request took about 250 ms
-(236 to 307 ms), so a round of the eight PIDs of `drive` took about 2 s: each PID gets about one
-reading every 2 s. The presets' rates are not yet set from that measurement, so
-`obd_log_start` still gives its rates as estimates.
+(236 to 307 ms), so one pass over eight PIDs took about 2 s: about four requests a second in
+all, which a preset shares among its PIDs by their weights. The presets' rates are not yet set
+from that measurement, so `obd_log_start` still gives its rates as estimates.
 
 ## Logging a drive
 
