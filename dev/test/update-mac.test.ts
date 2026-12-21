@@ -90,6 +90,10 @@ function spawn(script: string, args: string[], env: Record<string, string>, path
 const run = (args: string[], env: Record<string, string>, opts: { path?: string } = {}) =>
   spawn("update-mac.sh", args, env, opts.path ?? `${bin}:/usr/bin:/bin`);
 
+/** A test that runs the update script through the stubs spawns several processes: well under 1 s
+ *  alone, more than vitest's 5 s default on a loaded machine. */
+const RUN_SCRIPT_MS = 30_000;
+
 const runRef = (args: string[], env: Record<string, string>) => spawn("reference-engine.sh", args, env, "/usr/bin:/bin");
 
 function stubEngine(body: string) {
@@ -165,7 +169,7 @@ describe("dev/update-mac.sh --engine-only", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("update-mac.sh: neither shasum nor sha256sum was found, so the engine cannot be pinned.");
     expect(existsSync(pinPath())).toBe(false);
-  });
+  }, RUN_SCRIPT_MS);
   it("--no-engine leaves an existing pin as it is", () => {
     writeFileSync(pinPath(), "an earlier pin");
     const r = run(["--no-pull", "--no-engine"], {});
@@ -196,19 +200,19 @@ describe("dev/update-mac.sh --engine-only", () => {
     expect(r.status, r.stderr).toBe(0);
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
     expect(r.stdout).toContain(`Built: ${tmp}/obd-ble/out/obd-ble`);
-  });
+  }, RUN_SCRIPT_MS);
   it("on Linux leaves the obd-ble helper alone", () => {
     const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Linux" });
     expect(r.status, r.stderr).toBe(0);
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe"]);
     expect(r.stdout + r.stderr).not.toContain("obd-ble");
-  });
+  }, RUN_SCRIPT_MS);
   it("on macOS a failing obd-ble/test.sh stops it before the Mac server", () => {
     const r = run(["--no-pull"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", OBD_BLE_EXIT: "1" });
     expect(r.status).not.toBe(0);
     expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe", "obd-ble: test.sh"]);
     expect(r.stdout).not.toContain("mac-mcp/dist/index.js");
-  });
+  }, RUN_SCRIPT_MS);
   it("on macOS without the Command Line Tools (swiftc's shim on PATH, xcrun finding no swiftc) says to install them, then gives xcrun's own words, and stops before anything is built", () => {
     const r = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0", UNAME_S: "Darwin", XCRUN_FAIL: "1" });
     expect(r.status).toBe(1);
@@ -216,7 +220,7 @@ describe("dev/update-mac.sh --engine-only", () => {
     // xcrun also fails with Xcode installed but its licence not accepted: its own stderr says which.
     expect(r.stderr).toContain(`${message}\nxcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)\n`);
     expect(zigLog()).toEqual([]);
-  });
+  }, RUN_SCRIPT_MS);
   it("--no-engine with --engine-only, or an unknown argument, is usage", () => {
     expect(run(["--no-engine", "--engine-only"], {}).status).toBe(2);
     expect(run(["--fast"], {}).status).toBe(2);
