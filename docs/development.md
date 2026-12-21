@@ -142,6 +142,14 @@ scripts/check-skips.sh kline macos < /tmp/kline.log`. The pins are CI's: on a Ma
 `~/ediabas-ecu/Ecu` the MCP server's suite runs the test that needs it and skips one test fewer.
 The deploy server's suite is pinned too (`serve`, Python's unittest summary).
 
+**Zig cache.** setup-zig can only restore and save its cache together, so it does neither; it
+still points `ZIG_GLOBAL_CACHE_DIR` and `ZIG_LOCAL_CACHE_DIR` at `.zig-cache` in the checkout's
+root, and `actions/cache/restore` and `actions/cache/save` steps keep that folder instead. Every
+run of the MCP server job and of each macOS matrix leg but the obd-ble helper's restores the newest cache `main`
+saved for that job or leg; only a run on `main` saves, since a pull request's cache can be read by
+no other pull request and counts against the repository's 10 GB. The folder is emptied before a
+save once it passes 2048 MiB, as setup-zig did, since a cache only grows.
+
 Two tests run on no CI job: `server/test/valueMeanings.test.ts:91` needs the owner's Ecu folder
 (by design), and `server/test/enginePin.test.ts:105` needs a case-insensitive volume, which the
 MCP server's suite has only on a Mac, while CI runs that suite on Linux. Both run at the desk.

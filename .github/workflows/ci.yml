@@ -53,7 +53,19 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
-          cache-key: mcp
+          use-cache: false
+      # The Zig cache. setup-zig can only restore and save together, so it does neither here; it
+      # still names the folder (ZIG_GLOBAL_CACHE_DIR, ZIG_LOCAL_CACHE_DIR: .zig-cache at the
+      # checkout's root). Every run restores the newest cache main saved for this job. Only a run
+      # on main saves, since a pull request's cache can be read by no other pull request and counts
+      # against the repository's 10 GB. The folder is emptied before a save once it passes
+      # 2048 MiB, as setup-zig did, since a cache only grows.
+      - name: Zig cache (restore)
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-mcp-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: zig-cache-${{ runner.os }}-${{ runner.arch }}-mcp-
       - uses: actions/setup-node@v5
         with:
           # The dev tools run through Node's type stripping, which needs 24+.
@@ -78,6 +90,23 @@ jobs:
           npm --prefix server run typecheck:tools
           npm --prefix server run test:tools 2>&1 | tee "$RUNNER_TEMP/tools.log"
           scripts/check-skips.sh tools linux < "$RUNNER_TEMP/tools.log"
+      - name: Zig cache (cleared when over 2 GiB; main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          mkdir -p .zig-cache
+          mib="$(du -sm .zig-cache | cut -f1)"
+          echo "The Zig cache holds $mib MiB"
+          if [ "$mib" -gt 2048 ]; then
+            find .zig-cache -mindepth 1 -delete
+            echo "Over 2048 MiB: cleared, so an empty cache is saved and the next run starts over"
+          fi
+      - name: Zig cache (save; main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .zig-cache
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-mcp-${{ github.run_id }}-${{ github.run_attempt }}
 
   zig-linux:
     # The Zig suites on Linux x86_64, through scripts/linux-suite.sh as at the desk (there aarch64), so
@@ -179,7 +208,20 @@ jobs:
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
           version: 0.16.0
-          cache-key: ${{ matrix.key }}
+          use-cache: false
+      # The Zig cache, as in the mcp job, one per leg. setup-zig can only restore and save
+      # together, so it does neither here; it still names the folder (ZIG_GLOBAL_CACHE_DIR,
+      # ZIG_LOCAL_CACHE_DIR: .zig-cache at the checkout's root). Every run restores the newest
+      # cache main saved for this leg. Only a run on main saves, since a pull request's cache can be
+      # read by no other pull request and counts against the repository's 10 GB. The folder is
+      # emptied before a save once it passes 2048 MiB, as setup-zig did, since a cache only grows.
+      - name: Zig cache (restore)
+        if: ${{ matrix.key != 'obd-ble' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.key }}-
       - if: ${{ !startsWith(matrix.key, 'zig') && matrix.key != 'obd-ble' }}
         uses: actions/setup-dotnet@v5
         with:
@@ -193,6 +235,23 @@ jobs:
         run: |
           set -euo pipefail
           ${{ matrix.run }}
+      - name: Zig cache (cleared when over 2 GiB; main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && matrix.key != 'obd-ble' }}
+        run: |
+          set -euo pipefail
+          mkdir -p .zig-cache
+          mib="$(du -sm .zig-cache | cut -f1)"
+          echo "The Zig cache holds $mib MiB"
+          if [ "$mib" -gt 2048 ]; then
+            find .zig-cache -mindepth 1 -delete
+            echo "Over 2048 MiB: cleared, so an empty cache is saved and the next run starts over"
+          fi
+      - name: Zig cache (save; main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && matrix.key != 'obd-ble' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .zig-cache
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.key }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   watch:
     # The watch side (watch/), which stays in this repo outside the release: bimmer-vm-watch
