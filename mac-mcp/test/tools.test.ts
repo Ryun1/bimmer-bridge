@@ -2931,6 +2931,83 @@ describe("ediabas_trend", () => {
   });
 });
 
+describe("car_log", () => {
+  const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
+  const SESSION = readFileSync(new URL("./data/session-2026-12-02.json", import.meta.url), "utf8");
+  const NOW = Date.parse("2026-12-21T00:40:11Z");
+
+  it("add, list and remove: the event, a bridge cable session and what is out now; audited ok, nothing sent", async () => {
+    const sessions = join(dir, "data", "sessions");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, "2026-12-02T20-57-28Z.json"), SESSION);
+    const { call, auditLines } = await connect({ env: withDir(), now: () => NOW });
+
+    const add = await call("car_log_add", { kind: "fuse_out", at: "2026-12-01T10:00:00Z", item: "f51", modules: ["dwa_e65"], note: "drain test" });
+    expect(add.isError).toBeFalsy();
+    expect(add.text).toMatch(/^Recorded: 2026-12-01 \d\d:00  fuse out F51 \(DWA_E65\); drain test  \[e1\]$/m);
+    expect(add.text).toMatch(/^Out now: F51 since 2026-12-01 \d\d:00 \(DWA_E65\)\.$/m);
+    expect(JSON.parse(await readFile(join(dir, "data", "car-log.json"), "utf8"))).toHaveLength(1);
+
+    const list = await call("car_log_list");
+    expect(list.isError).toBeFalsy();
+    const lines = list.text.split("\n");
+    const ev = lines.findIndex((l) => l.includes("[e1]"));
+    const span = lines.findIndex((l) => /  bridge: cable session$/.test(l));
+    expect(ev).toBeGreaterThan(0);
+    expect(span).toBeGreaterThan(ev);
+    expect(lines[span]).toBe(`${localTime(new Date("2026-12-02T20:57:34Z")).slice(0, 16)}–${localTime(new Date("2026-12-02T21:01:17Z")).slice(11, 16)}  bridge: cable session`);
+    expect(lines.at(-1)).toMatch(/^Out now: F51 since/);
+
+    const removed = await call("car_log_remove", { id: "e1" });
+    expect(removed.isError).toBeFalsy();
+    expect(removed.text).toMatch(/^Removed: .*\[e1\]$/m);
+    expect(removed.text).toContain("No fuse is logged as out.");
+    const after = await call("car_log_list");
+    expect(after.text).not.toContain("[e1]");
+    expect(after.text).toMatch(/^The car log is empty/);
+
+    const audit = (await auditLines()).slice(-4);
+    expect(audit.map((l) => l.split("\t").slice(1, 3))).toEqual([
+      ["car_log_add", "ok"],
+      ["car_log_list", "ok"],
+      ["car_log_remove", "ok"],
+      ["car_log_list", "ok"],
+    ]);
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("a date-only fuse_out for today, added at 09:00, is out at once", async () => {
+    const nine = new Date(2026, 11, 21, 9, 0).getTime();
+    const { call } = await connect({ env: withDir(), now: () => nine });
+    const add = await call("car_log_add", { kind: "fuse_out", at: "2026-12-21", item: "F51", modules: ["DWA_E65"] });
+    expect(add.isError).toBeFalsy();
+    expect(add.text).toContain("Recorded: 2026-12-21 (time not given)  fuse out F51 (DWA_E65)  [e1]");
+    expect(add.text).toContain("Out now: F51 since 2026-12-21 (time not given) (DWA_E65).");
+    expect(JSON.parse(await readFile(join(dir, "data", "car-log.json"), "utf8"))[0]).toMatchObject({ at: "2026-12-21", day: true });
+  });
+
+  it("refusals are invalid_arguments, and an unusable file is left as it was", async () => {
+    await mkdir(join(dir, "data"), { recursive: true });
+    const { call, logs } = await connect({ env: withDir(), now: () => NOW });
+    expect((await call("car_log_add", { kind: "fuse_out" })).text).toMatch(/^\[invalid_arguments\].*item/);
+    expect((await call("car_log_add", { kind: "locked", at: "2026-12-21T00:47:00Z" })).text).toMatch(/^\[invalid_arguments\].*ahead/);
+    expect((await call("car_log_remove", { id: "e9" })).text).toMatch(/^\[invalid_arguments\].*e9/);
+    expect((await call("car_log_list", { last: 201 })).isError).toBe(true);
+
+    const file = join(dir, "data", "car-log.json");
+    await writeFile(file, "{ not json");
+    const add = await call("car_log_add", { kind: "locked" });
+    expect(add.text).toMatch(/^\[config_error\].*car-log\.json/);
+    expect(await readFile(file, "utf8")).toBe("{ not json");
+    const list = await call("car_log_list");
+    expect(list.isError).toBeFalsy();
+    expect(list.text).toMatch(/^The car log file is not usable: .*car-log\.json is not valid JSON/);
+    expect(list.text).toContain("No fuse is logged as out.");
+    expect(logs.some((l) => /car-log\.json is not valid JSON/.test(l))).toBe(true);
+    expect(agent.requests).toHaveLength(0);
+  });
+});
+
 describe("ediabas_module_check", () => {
   // Without vehicleOrderFile there is no vehicle order on native, so only "always" modules are
   // expected; the tests that need the order give it copiedFa().

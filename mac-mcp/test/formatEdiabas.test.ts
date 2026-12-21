@@ -26,6 +26,7 @@ import {
   formatVehicle,
   isKmName,
   itemErrorText,
+  isNoSuchJobError,
   silentText,
   jobStatusText,
   vehicleBatch,
@@ -682,6 +683,17 @@ describe("silentText", () => {
     expect(silentText("KGM_60", err(19, "IFH-0009: X"), silent)).toBeNull();
     const bad = { ecu: "KGM_60", faults: { ok: false as const, result: null, error: err(19, "IFH-0009: X") } };
     expect(formatFaultReport([bad], false, silent)).toBe(formatFaultReport([bad], false));
+  });
+});
+
+describe("isNoSuchJobError", () => {
+  it("is SYS-0008 or job_not_found, not a no-answer or an unread result", () => {
+    expect(isNoSuchJobError({ code: "ediabas_error", message: "EDIABAS reported error 98", details: { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" } })).toBe(true);
+    expect(isNoSuchJobError({ code: "ediabas_error", message: "EDIABAS reported error 98", details: { errorCode: 98 } })).toBe(true);
+    expect(isNoSuchJobError({ code: "job_not_found", message: "M1 has no job FS_LESEN." })).toBe(true);
+    expect(isNoSuchJobError({ code: "ediabas_error", message: "x", details: { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND", resultsUnread: true } })).toBe(false);
+    expect(isNoSuchJobError({ code: "ediabas_error", message: "x", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } })).toBe(false);
+    expect(isNoSuchJobError(null)).toBe(false);
   });
 });
 
