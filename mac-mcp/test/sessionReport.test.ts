@@ -61,6 +61,15 @@ describe("saveReport", () => {
   beforeEach(async () => void (dir = await mkdtemp(join(tmpdir(), "report-"))));
   afterEach(() => rm(dir, { recursive: true, force: true }));
 
+  it("a stored KGM block 3 read gets times from its own time", () => {
+    const b3 = { STAT_WECKER_CAN_ID_1: 0x4e0, STAT_WECKER_SG_ANZAHL_1: 1, STAT_WECKER_SG_ID_1_1: 0x27, STAT_WECKER_SG_NAME_1_1: "PGS", STAT_RELATIVZEIT_BEGINN_WERT_1: 5000, STAT_KM_STAND_WERT_1: 197000 };
+    const md = sessionMarkdown(snap([read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", [b3])]), null);
+    expect(md).toContain(`| no later than ${localTime(new Date(START)).slice(0, 16)} |`);
+    const bad = sessionMarkdown(snap([{ ...read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", [b3]), at: "not a time" }]), null);
+    expect(bad).not.toContain("When");
+    expect(bad).not.toMatch(/NaN|Invalid Date/);
+  });
+
   it("save never overwrites (-2 suffix), and creates the folder", async () => {
     const folder = join(dir, "a", "captures");
     const start = new Date(2026, 11, 2, 9, 5);

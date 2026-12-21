@@ -107,7 +107,17 @@ must not stop the day's batch.
 - **A sleep-cycle count needs 8 of the 31 completed cycles to overlap** (`AKTUELL`, the cycle in
   progress, is not compared), so at most 23 new cycles can be counted. The
   record can repeat (for example all 0); the view then says "N or more"; a different-length read is not
-  compared. Report it as printed.
+  compared. A count lists the new cycles, numbered newest first, and totals them per code. Report it
+  as printed.
+- **The engine-off average between two reads is the bridge's calculation.** `ediabas_changes`
+  prints the DME's charge counters (`PM_INFO_1`: total charge, total discharge, discharge with the
+  engine running) old → new, then `calculated: discharge with the engine off … = N mA on average`:
+  the counters are the DME's, the division is the bridge's, and the hours include any time the
+  engine ran. Report it as calculated, never as a measured current. It is left out, with the
+  reason, when a counter is missing, a counter went down (a battery registration resets them),
+  the reads are less than 6 h apart, or the engine-running counter rose more than total discharge. `ediabas_trend` shows the same figure per row
+  (`Off-drain mA (calc)`) and the new cycles (`New cycles`). An average does not say what drew
+  the current.
 - **The info memory read** (`KGM_60`, with details) prints a frequency and two timers per code, not
   necessarily a mileage. Location texts 9445 to 944C are known; 944D, 944E and 9450 print
   `(no text in KGM_60.prg)`: the SGBD has no row for them, so that is not a decoding error
@@ -122,7 +132,10 @@ must not stop the day's batch.
   records, 9445 and 9446 the corresponding RES records (same notes). `KOMB60` `A559` shows
   "frequency: not counted" and keeps its old stamp (the KOMB does not count repeats), so its stamp
   does not date the latest cut (same notes). The bridge reads no clock: "Rel. time" in the KGM tables is the
-  instrument cluster's seconds counter, and the SGBD does not say what it counts from.
+  instrument cluster's seconds counter, and the SGBD does not say what it counts from. The `When`
+  column dates the wake-up rows from that counter, anchored on the read's own wake-up (`about …`
+  when checked against the earlier read, `no later than …` otherwise; `–` before a counter
+  restart): see `wake-cause.md`.
 - **The fuse-pull pattern.** Per the owner's 2026-11-30 session notes (read through the bridge on
   29/11 and 30/11; the raw reads are not in this repo), with F36 = PGS out: `PM_INFO_1`'s newest
   sleep cycles read 0, `2DED` (the DME's quiescent-current fault, CDKPMRUHV; see the cookbook) did not come back, PGS no longer appears among block 3's wakers, and

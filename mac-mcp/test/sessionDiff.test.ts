@@ -144,7 +144,59 @@ describe("diffSessions", () => {
     const prev = snap(PREV, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles(old), at(PREV, 5))]);
     const cur = snap(CUR, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles([2, 1, ...old.slice(0, -2)]), at(CUR, 5))]);
     const text = diffSessions(cur, prev, {});
-    expect(text).toContain(`Sleep cycles\n  N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 2 new (newest first: 200–1000 mA, no standing consumer; 80–200 mA, no standing consumer)`);
+    expect(text).toContain(
+      [
+        "Sleep cycles",
+        `  N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 2 new (count exact: 10 cycles overlap)`,
+        "    1 200–1000 mA, no standing consumer",
+        "    2 80–200 mA, no standing consumer",
+        "    totals: 1× 200–1000 mA, no standing consumer; 1× 80–200 mA, no standing consumer",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("sleep cycles stored as code and German text are decoded by the code", () => {
+    const cycles = (values: string[]) => [Object.fromEntries(values.map((v, i) => [i === 0 ? "STAT_RUHESTROM_VOR_1_ZYKLUS" : `STAT_RUHESTROM_VOR_${i + 1}_ZYKLEN`, v]))];
+    const old = Array.from({ length: 31 }, (_, i) => `${(i * 7) % 31} gespeichert`);
+    const prev = snap(PREV, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles(old), at(PREV, 5))]);
+    const cur = snap(CUR, [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", cycles(["1 Ruhestromverletzung 80-200 mA", "0 keine Ruhestromverletzung, keine Standverbraucher aktiv", ...old.slice(0, 29)]), at(CUR, 5))]);
+    expect(diffSessions(cur, prev, {})).toContain(
+      [
+        `  N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(at(PREV, 5))} → ${local(at(CUR, 5))}): 2 new (count exact: 29 cycles overlap)`,
+        "    1 80–200 mA, no standing consumer",
+        "    2 no violation, no standing consumer",
+        "    totals: 1× 80–200 mA, no standing consumer; 1× no violation, no standing consumer",
+      ].join("\n"),
+    );
+  });
+
+  it("charge counters and the calculated engine-off average under Battery", () => {
+    const counters = (charge: number, discharge: number, running: number) => [
+      { STAT_BATTERIELADUNG_GESAMT_WERT: charge, STAT_BATTERIELADUNG_GESAMT_EINH: "Ah", STAT_BATTERIEENTLADUNG_GESAMT_WERT: discharge, STAT_BATTERIEENTLADUNG_GESAMT_EINH: "Ah", STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: running, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_EINH: "Ah" },
+    ];
+    const T1 = "2026-12-04T20:13:03Z";
+    const T2 = "2026-12-20T22:29:03Z";
+    const prev = snap("2026-12-04T20:10:00Z", [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", counters(832.744, 25.632, 0.878), T1)]);
+    const cur = snap("2026-12-20T22:25:00Z", [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", counters(936.437, 111.266, 4.078), T2)]);
+    const text = diffSessions(cur, prev, {});
+    const battery = text.split("\n\n").find((s) => s.startsWith("Battery\n"))!;
+    expect(battery.split("\n")).toEqual([
+      "Battery",
+      "  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 not read in either session",
+      "  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in either session",
+      `  Charge counters, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (${local(T1)} → ${local(T2)}):`,
+      "    total charge: 832.744 → 936.437 Ah (+103.693)",
+      "    total discharge: 25.632 → 111.266 Ah (+85.634)",
+      "    discharge with the engine running: 0.878 → 4.078 Ah (+3.2)",
+      "    calculated: discharge with the engine off 82.434 Ah over 386.3 h between the reads = 213 mA on average (the hours include any time the engine ran; counters from the DME, the division is the bridge's)",
+    ]);
+
+    // A registration between the reads: no average, and why.
+    const reset = snap("2026-12-20T22:25:00Z", [read("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", counters(2.5, 1.1, 0.2), T2)]);
+    const after = diffSessions(reset, prev, {});
+    expect(after).toContain("    not calculated: total charge is lower than in the earlier read (a battery registration resets the counters)");
+    expect(after).not.toContain("mA on average");
   });
 
   it("SOC and IBS delta", () => {
@@ -173,6 +225,7 @@ describe("diffSessions", () => {
     expect(text).toContain("  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 not read in the previous session");
     expect(text).toContain("  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in this session");
     expect(text).toContain("  not compared: KOMB60 STATUS_GWSZ_ANZEIGE not read in either session");
+    expect(text).toContain("Battery\n  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2 not read in the previous session\n  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in this session\n  not compared: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 not read in either session\n");
   });
 
   it("mileage on the dash scale for a module with an offset", () => {
@@ -204,11 +257,45 @@ describe("KGM block 3 wrap warning in ediabas_changes", () => {
   const run = (earlier: Record<string, unknown>[], now = sets) =>
     diffSessions(snap(CUR, [read("KGM_60", BLOCK3_JOB, now, at(CUR, 4))]), snap(PREV, [read("KGM_60", BLOCK3_JOB, earlier, at(PREV, 4))]), {});
 
-  it("3 rows lost: wrap line and dating note", () => {
+  it("3 rows lost: wrap line, each new row with its time, and the dating note", () => {
     const t = run(earlierRead(sets, 3));
     expect(t).toContain("3 new rows");
     expect(t).toContain("buffer wrapped since the earlier read: 3 of its rows are gone (oldest first: ");
-    expect(t).toContain("rows cannot be dated: rel. time is the cluster's own counter");
+    // The counter advanced 5.3 h against 71 h on the clock: the check fails, times are upper bounds.
+    expect(t).toContain(`    no later than ${local(at(CUR, 4)).slice(0, 16)}  KBM\n`);
+    expect(t).toContain(`    no later than ${localTime(new Date(Date.parse(at(CUR, 4)) - 135_000)).slice(0, 16)}  KGM\n`);
+    expect(t).toContain(`the check against the read of ${local(at(PREV, 4)).slice(0, 16)} failed: `);
+    expect(t).not.toContain("cannot be dated");
+  });
+
+  it("new rows dated from the stored reads of 04/12 and 20/12: about, and the check named", () => {
+    const b3 = (rels: number[], names: string[]) => [
+      Object.fromEntries(
+        rels.flatMap((rel, i) => [
+          [`STAT_WECKER_CAN_ID_${i + 1}`, 0x4e0],
+          [`STAT_RELATIVZEIT_BEGINN_WERT_${i + 1}`, rel],
+          [`STAT_KM_STAND_WERT_${i + 1}`, 190000 + Math.floor(rel / 1000)],
+          [`STAT_WECKER_SG_ANZAHL_${i + 1}`, 1],
+          [`STAT_WECKER_SG_ID_${i + 1}_1`, 0x27],
+          [`STAT_WECKER_SG_NAME_${i + 1}_1`, names[i] ?? "PGS"],
+        ]),
+      ),
+    ];
+    const then = "2026-12-04T20:13:03Z";
+    const now = "2026-12-20T22:29:03Z";
+    const t = diffSessions(
+      snap("2026-12-20T22:20:00Z", [read("KGM_60", BLOCK3_JOB, b3([1759936, 1493916, 1360857, 1328692, 1324758, 369500, 368945], ["KGM", "KBM"]), now)]),
+      snap("2026-12-04T20:00:00Z", [read("KGM_60", BLOCK3_JOB, b3([369500, 368945], []), then)]),
+      {},
+    );
+    const m = (iso: string) => local(iso).slice(0, 16);
+    expect(t).toContain("5 new rows: PGS 3, KGM 1, KBM 1");
+    expect(t).toContain(`    about ${m("2026-12-16T07:37:44Z")}  PGS\n`);
+    expect(t).toContain(`    about ${m("2026-12-15T22:41:39Z")}  PGS\n`);
+    expect(t).toContain(`    about ${m("2026-12-15T21:36:05Z")}  PGS\n`);
+    expect(t).toContain(`    about ${m(now)}  KGM\n`);
+    expect(t).toContain(`    Times: the cluster's counter, anchored on the newest row as this read's own wake-up; checked against the read of ${m(then)}: 2 min apart over 16.1 days.`);
+    expect(t).not.toContain("cannot be dated");
   });
 
   it("every earlier row replaced: the gone line", () => expect(run(allNew(sets))).toContain("buffer wrapped since the earlier read: 26 of its rows are gone (oldest first: "));

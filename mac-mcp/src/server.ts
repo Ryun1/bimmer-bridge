@@ -514,7 +514,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const start = car.startedAt();
     if (start !== null && car.isCarEcu(req.ecu)) parts.snapshots.record(start, req, r);
   };
-  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt() };
+  const history: History | undefined = parts.history && { store: parts.history, sessionStart: () => car.startedAt(), now: parts.now ?? Date.now };
   // The vehicle order read from the car: a C_FA_LESEN read on vehicleOrder.ecu is decoded by BMW's
   // offline FA job (captureAfter, below) and kept in <dataDir>/vehicle-order.json.
   const vehicleOrderEcu = parts.vehicleOrderEcu?.toUpperCase();
