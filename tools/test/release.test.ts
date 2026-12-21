@@ -2,6 +2,9 @@
 // scripts/release.sh, tested the way it can be without building anything: only with --dry-run, and only on
 // a scratch copy in a throwaway repository (tempRepo.ts), so its git checks read that repository
 // and nothing it might write lands in the checkout. A fake `zig` first on PATH prints $ZIG_VERSION.
+// A fake `uname` beside it prints $FAKE_UNAME when that is set (the real one otherwise), and a fake
+// `xcrun` finds swiftc unless $FAKE_XCRUN is "missing": the macOS-only helper step is tested on
+// either system, and no test needs the Command Line Tools.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -33,6 +36,10 @@ beforeEach(() => {
   mkdirSync(fakeBin);
   writeFileSync(join(fakeBin, "zig"), '#!/bin/sh\nif [ "$1" = version ]; then echo "$ZIG_VERSION"; exit 0; fi\necho "fake zig: $*" >&2\nexit 9\n');
   chmodSync(join(fakeBin, "zig"), 0o755);
+  writeFileSync(join(fakeBin, "uname"), '#!/bin/sh\nif [ -n "$FAKE_UNAME" ]; then echo "$FAKE_UNAME"; exit 0; fi\nexec /usr/bin/uname "$@"\n');
+  chmodSync(join(fakeBin, "uname"), 0o755);
+  writeFileSync(join(fakeBin, "xcrun"), '#!/bin/sh\nif [ "$FAKE_XCRUN" = missing ]; then echo "xcrun: error: unable to find utility \\"swiftc\\", not a developer tool or in PATH" >&2; exit 72; fi\necho /usr/bin/swiftc\n');
+  chmodSync(join(fakeBin, "xcrun"), 0o755);
 });
 
 afterEach(() => {
@@ -40,12 +47,12 @@ afterEach(() => {
   rmSync(fakeBin, { recursive: true, force: true });
 });
 
-function release(args: string[], zigVersion = "0.16.0") {
+function release(args: string[], zigVersion = "0.16.0", extraEnv: Record<string, string> = {}) {
   const r = spawnSync(join(repo.dir, "scripts", "release.sh"), args, {
     cwd: repo.dir,
     encoding: "utf8",
     timeout: 60_000,
-    env: { ...repo.env, PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`, ZIG_VERSION: zigVersion },
+    env: { ...repo.env, PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`, ZIG_VERSION: zigVersion, ...extraEnv },
   });
   return { status: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
 }
@@ -154,6 +161,50 @@ describe("release.sh --dry-run", () => {
     const r = release(["--dry-run"]);
     expect(r.status).toBe(1);
     expect(r.out).toContain("a real run stops here");
+  });
+
+  // The stage requires obd-ble/out/obd-ble on macOS (scripts/stage-install.sh), so the release builds it.
+  it("on macOS, builds and checks the OBD helper after the engines and before the stage, without its Bluetooth checks", () => {
+    const r = release(["--dry-run"], "0.16.0", { FAKE_UNAME: "Darwin", OBD_BLE_BT_TESTS: "1" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("Checking swiftc");
+    const helper = r.out.indexOf("+ OBD_BLE_BT_TESTS= obd-ble/test.sh");
+    expect(helper, r.out).toBeGreaterThan(0);
+    expect(helper).toBeGreaterThan(r.out.indexOf("+ (cd ediabasd && zig build -Doptimize=ReleaseSafe)"));
+    expect(helper).toBeLessThan(r.out.indexOf("+ scripts/stage-install.sh --prefix release/stage"));
+    // The one line that runs the helper's script empties the variable that turns its Bluetooth checks on.
+    expect(r.out.match(/obd-ble\/(test|build)\.sh/g)).toEqual(["obd-ble/test.sh"]);
+  });
+
+  it("on Linux, where the helper is neither built nor staged, there is no helper step and no swiftc check", () => {
+    const r = release(["--dry-run"], "0.16.0", { FAKE_UNAME: "Linux", FAKE_XCRUN: "missing" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toContain("obd-ble/test.sh");
+    expect(r.out).not.toContain("swiftc");
+    expect(r.out).toContain("scripts/stage-install.sh --prefix release/stage");
+  });
+
+  it("on macOS without swiftc, a dry run would stop, and names the Command Line Tools", () => {
+    const r = release(["--dry-run"], "0.16.0", { FAKE_UNAME: "Darwin", FAKE_XCRUN: "missing" });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("swiftc not found: the OBD helper (obd-ble/) needs it on macOS (xcode-select --install)");
+    expect(r.out).toContain('unable to find utility "swiftc"');
+    expect(r.out).toContain("a real run stops here");
+  });
+
+  it("on macOS without swiftc, a real run stops before any suite", () => {
+    const r = release([], "0.16.0", { FAKE_UNAME: "Darwin", FAKE_XCRUN: "missing" });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("FAILED: swiftc not found: the OBD helper (obd-ble/) needs it on macOS (xcode-select --install)");
+    expect(r.out).not.toContain("Zig suites");
+    expect(existsSync(join(repo.dir, "release")), "nothing was written").toBe(false);
+  });
+
+  it("--no-build on macOS builds no helper and needs no swiftc", () => {
+    const r = release(["--dry-run", "--no-build"], "0.16.0", { FAKE_UNAME: "Darwin", FAKE_XCRUN: "missing" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toContain("obd-ble/test.sh");
+    expect(r.out).not.toContain("swiftc");
   });
 
   it("--skip-dotnet is gone: an unknown argument", () => {
