@@ -2,15 +2,16 @@
 
 What the MCP server (`mac-mcp`) offers Claude. The engine it starts is `ediabasd`, whose stdio
 contract is [api.md](api.md). Skills are written against this file. Every tool has
-`readOnlyHint: true`; none is destructive. The tools that send jobs to the car (`ediabas_job`,
+`readOnlyHint: true` except `car_log_add` and `car_log_remove`, which write the Mac's car log file
+and send nothing to the car ([Car log](#car-log)); none is destructive. The tools that send jobs to the car (`ediabas_job`,
 `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_vehicle_status`,
 `ediabas_sweep`, `ediabas_census`) have `idempotentHint: false`, so a client does not send one
 again by itself, and so do the five `obd_*` tools that talk to the OBD reader (`obd_health`,
-`obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`); every other tool has
-`idempotentHint: true`.
+`obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`), and so do `car_log_add` and
+`car_log_remove`; every other tool has `idempotentHint: true`.
 
-There are 19 tools without `obdReader` in the settings file: `bridge_health`, `bridge_logs_list`,
-`bridge_logs_read` and sixteen `ediabas_*` tools. With `obdReader` set there are 27: the eight
+There are 22 tools without `obdReader` in the settings file: `bridge_health`, `bridge_logs_list`,
+`bridge_logs_read`, sixteen `ediabas_*` tools and the three `car_log_*` tools. With `obdReader` set there are 30: the eight
 `obd_*` tools of the Bluetooth OBD reader are added ([below](#obd-bluetooth-reader)); without it
 they are not registered at all. The `vm_*` tools (a screenshot of the Windows VM, its windows and its log
 files) are not this server's: they come from the separate watch server `bimmer-vm-watch`
@@ -115,6 +116,33 @@ itself ([development.md](development.md#the-native-backend)).
 | `ediabas_fault_history` | `ecu?`, `code?` (hex, `0x` optional), `includeInfoMemory?`; at least one of `ecu` and `code` | — (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the session snapshots) | One timeline per fault code, oldest first: `date time | source | state | frequency | dash miles | note`. A row is hand-kept (the seed file) or a bridge car session; a session where the module's `FS_LESEN` read OKAY and the code was not in it says `not in memory at this read` (and, after a row in memory, `gone since <date>; cleared or self-healed — the read does not say which`); a session where the module was not read is no row, only the count `not read in N sessions`. With only `ecu`, one block for every code that module ever had; a module that was read but never had a fault prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<dates>)`, one never read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read through `D_MOTOR` counts for `N62_TUE`). The header of each code is `<ECU> <code> — <text>`: the text from the newest bridge read that had the code, else the seed note, else `(no text)` (`ediabas_fault_text` is not called). A bad seed file is named in the first line and not used. Nothing sent to the car |
 | `ediabas_module_check` | `session?` (a session start as `ediabas_changes` takes it; blank is not given; default the sweep while it is not finished (not final) or while its newest session is in the newest stored read, else the newest session with the sessions of its read) | — (reads the Mac's own files: the stored order, the copy `vehicleOrder.file` names, the session snapshots and `sweep.json`) | The expected modules against the ones that answered: first what was checked (`Checked: sweep started <time> (sessions <times>)` or `Checked: car session <time>`), then the line for the vehicle order (the order last read from the car when `vehicleOrder.ecu` is set, else the copy `vehicleOrder.file` names): its source, written or read time, chassis, type, option codes and how many are mapped (`Vehicle order read from the car (CAS C_FA_LESEN) <time>: …` or `Vehicle order from the copied fa.trc (<path>), written <time>: … It is a copy: it does not change when the car is recoded.`; the order read from the car is the module's stream as EDIABAS returns it, decoded by BMW's `FA_STREAM2STRUCT`); when that order is the one read from the car, `vehicleOrder.file` is set too and the two option-code sets differ, `Vehicle order: the car's order and the copied fa.trc differ: +<codes only in the car's order> -<codes only in the copy>` (information, not a warning; silent when they are equal; when the copy cannot be read or is not a whole order, `Vehicle order: the copied fa.trc was not compared with the car's order: {why}.`), `Expected and answering`, `Expected but silent` (silent in the sweep only; the snapshots hold no failures), `Expected, not read in this session`, `Answering but not expected`, `expectedSilent`, `Option codes with no byOption entry`; an empty section is left out. Then one line per `optionChecks` entry in `config.local.json`: `$322 Comfort Access: in the vehicle order (read from the car (CAS C_FA_LESEN) <time>)` (`copied fa.trc, written <time>` from the copy) or `… not in the vehicle order (…)` (`not checked (no vehicle order)` without one). The vehicle order is what was ordered: "not in the vehicle order" means not ordered, not "not fitted", and the bridge never maps an option code to a meaning (the label is the owner's). The default for a sweep counts every car session the sweep read in. No vehicle order: `No vehicle order (<each source tried and why it gave none>): only "always" modules are expected.`, then what to do (with `vehicleOrder.ecu` set, read it from the car: `ediabas_job <ecu> C_FA_LESEN` with the ignition on; or set `vehicleOrder.file`), and checks the `always` modules only. Nothing sent to the car |
 | `ediabas_trend` | `last?` (1–30, default 10: how many of the newest stored reads), `save?` | — (reads the Mac's own files: the session snapshots, `<dataDir>/sessions/`, and `<dataDir>/trend-seed.json`) | `Trend: N stored reads (M older not shown) and K hand-kept rows, oldest first.`, then a markdown table, one row per stored read (sessions less than 6 h apart merged, as `ediabas_changes` merges them) and one per seed row, oldest first: `Date`, `Source` (`bridge <session start in UTC>` / `hand: <the seed's source>`), `Car-on` (first → last stored read, local), `Dash mi` (`KOMB60 STATUS_GWSZ_ANZEIGE`; an all-ones value is `no stamp`), `Q SOC (Ah)` (`N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2` `STAT_Q_SOC_AKTUELL_WERT`, Ah in this module; bridge rows only), `SOC % (hand)` (the seed's `soc`; hand rows only, never a module value), `SOC fit` (`STAT_SOC_FIT_WERT`, %), `Sleep (newest 3)` (`PM_INFO_1` completed-cycle codes, newest first; a `Sleep codes:` line under the table gives each code seen with the module's stored text), `IBS V` (`STATUS_IBS_MESSWERTE` `STAT_UBATT_IBS_WERT`), `Resting V` (hand rows only), `Wake rows new` (`KGM_60` block 3 rows not in the previous bridge row's read, by module, `(buffer wrapped)` when rows are gone; `?` when either read is missing), one column per `config.local.json` `trend.codes` entry (`present` / `stored` / `absent` / `not read`, else the module's own state phrase; an `info` code adds the frequency from its `IS_LESEN_DETAIL`), `Notes` (the seed's note). A value not read prints `–`, never 0. Then `Notes: session notes are not stored yet (N2)` and one source line per column. The seed file is a JSON list of `{date: "YYYY-MM-DD", dashMi?, soc?, restingV?, ibsV?, note?, source}` (date and source required, numbers finite); a bad file is one line and the bridge rows still print. With older reads not shown, seed rows before the first shown read are left out. With `save: true` the text is also written to the captures folder as `bridge-trend-YYYY-MM-DD-HHmm.md` (now, local; `-2`, `-3` … never overwriting) and the result starts with `Saved to <path>.` Nothing sent to the car |
+
+## Car log
+
+What the owner did to the car, dated: a fuse out or in, locked, a drive. The three tools read or
+write one file on the Mac, `<dataDir>/car-log.json`; nothing is sent to the car, no engine is
+started, and neither the job policy nor the pre-flight is involved. Every call is audited.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `car_log_add` | `kind` (`fuse_out`, `fuse_in`, `locked`, `unlocked`, `drive`, `battery_registered`, `faults_cleared`, `charger_on`, `charger_off`, `note`), `at?` (ISO 8601 with a zone, `YYYY-MM-DD HH:MM` in the Mac's time, or `YYYY-MM-DD`; default now), `item?` (the fuse kinds only, and required there: `F` and 1–3 digits), `modules?` (`fuse_out` only: 0–8 SGBD names the fuse powers), `note?` (at most 200 characters; required for `note`) | `Recorded: <event line>`, then the `Out now:` line. Refused (`invalid_arguments`): a time more than 5 minutes ahead (a date: after today), a local time that does not exist at a clock change (an ambiguous one takes the first), a fuse kind without `item`, `item` or `modules` on another kind. `config_error` when the file exists but is unusable or holds 2,000 events; the file is then left as it was |
+| `car_log_list` | `last?` (1–200, default 30: the newest events), `since?` (`YYYY-MM-DD`, the Mac's time) | `Car log: N events, oldest first, …`, one line per event (`2026-12-16 12:46  fuse out F36 (PGS_65_2); drain test  [e7]`; a date-only event prints `2026-12-16 (time not given)`), and between them, from the oldest event shown on, the bridge's own cable sessions (first to last stored read of a session in `<dataDir>/sessions/`) and reader logs (`<dataDir>/obd-logs/`) as `2026-12-16 13:00–13:10  bridge: cable session`; then the `Out now:` line (`Out now: F36 since 2026-12-16 12:46 (PGS_65_2); F51 since 2026-12-16 (time not given) (DWA_E65).` or `No fuse is logged as out.`). An unusable file is named first and read as empty |
+| `car_log_remove` | `id` (as `car_log_list` prints it, e.g. `e7`) | `Removed: <event line>`, then the `Out now:` line. The event stays in the file with `removed` set and is used nowhere; an unknown or already removed id is `invalid_arguments` |
+
+The file is a JSON list, written whole through a temporary file and a rename in the same folder:
+
+```json
+[{ "id": "e7", "at": "2026-12-16T12:46:00Z", "day": false, "kind": "fuse_out", "item": "F36",
+   "modules": ["PGS_65_2"], "note": "drain test", "added": "2026-12-21T00:40:11Z" }]
+```
+
+`id` is `e<n>`, one more than the highest ever used; `at` is UTC to the second; `day: true` means
+only the date was given (`at` is then 12:00 of that date in the Mac's time, which is where the event
+is placed); `added` is when it was recorded; `removed`, when set, is when `car_log_remove` removed
+it. A fuse is out from its newest live `fuse_out` while no later `fuse_in` of it is logged; its
+modules are those of its newest `fuse_out` that named any. A file that is not valid JSON, not a
+list, or has an entry that does not fit this shape is unusable: it is never overwritten, adding is
+refused, and everything that reads the log reads it as empty (one warning in the server log).
 
 ## OBD (Bluetooth reader)
 
