@@ -26,7 +26,7 @@ const noAnswer = () => err("ediabas_error", "EDIABAS reported error 19", { error
 
 const mods = (n: number) => Array.from({ length: n }, (_, i) => ({ ecu: `M${i + 1}`, why: ["always"] }));
 const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({ startedAt: new Date(T0).toISOString(), list, sessions: [], done: {}, previousSilent: [], ...over });
-const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 30, ...over });
+const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 30, census: false, ...over });
 
 interface Rig {
   deps: SweepDeps;
@@ -632,6 +632,199 @@ describe("sweepCall", () => {
     expect(out.state.stopped).toMatchObject({ reason: "done", final: true });
     expect(r.saves.at(-1)?.stopped).toMatchObject({ reason: "done", final: true });
     expect(out.lines).toContain("Swept 3 of 3 (0 left).");
+  });
+});
+
+describe("sweepCall with census: true (IDENT in the same pass)", () => {
+  const identOf = (ecu: string, nr: string): JobResult => result(ecu, "IDENT", [{ ID_BMW_NR: nr, ID_HW_NR: "01", JOB_STATUS: "OKAY" }], "OKAY", ecu);
+  const fs = (...ecus: string[]) => ecus.map((e) => `${e}:FS_LESEN`);
+  const ids = (...ecus: string[]) => ecus.map((e) => `${e}:IDENT`);
+
+  it("(a) six modules, one silent: the second request holds five IDENT items (the voltage last) and not the silent one", async () => {
+    const r = rig({ "M3:FS_LESEN": noAnswer(), "M2:IDENT": identOf("M2", "7188110") });
+    const out = await sweepCall(r.deps, fresh(mods(6)), opts({ census: true }));
+    expect(r.requests[0]).toEqual(fs("M1", "M2", "M3", "M4", "M5", "M6"));
+    // M3's second try is owed after it: more will be sent, so the voltage read goes last on the IDENT request.
+    expect(r.requests[1]).toEqual([...ids("M1", "M2", "M4", "M5", "M6"), VOLT_KEY]);
+    expect(r.requests[1]!.some((q) => q.startsWith("M3:"))).toBe(false);
+    expect(r.requests[2]).toEqual(fs("M3"));
+    expect(r.requests).toHaveLength(3);
+    expect(out.lines).toContain("M1: no faults; IDENT: answered");
+    expect(out.lines).toContain("M2: no faults; IDENT: answered, ID_BMW_NR 7188110");
+    expect(out.lines).toContain("M3: silent (no answer)");
+    expect(out.lines).toContain("M3: second try: silent (no answer)");
+    expect(out.state.done.M2).toMatchObject({ outcome: "read", faults: [], ident: { outcome: "read" }, fields: { ID_BMW_NR: "7188110", ID_HW_NR: "01" } });
+    expect(out.state.done.M3).not.toHaveProperty("ident");
+    expect(out.finished).toBe(true);
+  });
+
+  it("(a) one line per module, in today's order, each with its IDENT text", async () => {
+    const r = rig({ "M2:IDENT": noAnswer(), "M3:IDENT": err("ediabas_error", "EDIABAS reported error 98", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" }), "M4:IDENT": err("ediabas_error", "EDIABAS reported error 16", { errorCode: 16, errorText: "IFH-0006" }), "M5:IDENT": result("M5", "IDENT", [{}], "ERROR_X") });
+    const out = await sweepCall(r.deps, fresh(mods(5)), opts({ census: true }));
+    expect(out.lines.filter((l) => /^M\d:/.test(l))).toEqual([
+      "M1: no faults; IDENT: answered",
+      "M2: no faults; IDENT: no answer",
+      "M3: no faults; IDENT: no IDENT job in the SGBD",
+      "M4: no faults; IDENT: [ediabas_error] EDIABAS reported error 16",
+      "M5: no faults; IDENT: IDENT ended with job status ERROR_X",
+    ]);
+    expect(out.state.done.M2!.ident).toEqual({ outcome: "silent", code: "ediabas_error" });
+    expect(out.state.done.M3!.ident).toEqual({ outcome: "no_job", code: "ediabas_error" });
+    expect(out.state.done.M4!.ident).toEqual({ outcome: "error", code: "ediabas_error" });
+    expect(out.state.done.M5!.ident).toEqual({ outcome: "error", code: "job_status" });
+    // Nothing more is owed after the IDENT request: no voltage item on it.
+    expect(r.requests).toEqual([fs("M1", "M2", "M3", "M4", "M5"), ids("M1", "M2", "M3", "M4", "M5")]);
+    expect(out.finished).toBe(true);
+  });
+
+  it("(b) a call that stops on the budget after the FS_LESEN request owes the IDENTs; the next call asks them first and reads no FS_LESEN", async () => {
+    // 0 s voltage; at 5 s M1 to M3 as one request (5 s each) to 20 s; the IDENT request's 10 s would cross 25 s.
+    const a = rig({}, { step: 5000 });
+    const state = fresh(mods(3));
+    const first = await sweepCall(a.deps, state, opts({ census: true, budgetSeconds: 25 }));
+    expect(a.requests).toEqual([fs("M1", "M2", "M3")]);
+    expect(first.stop).toEqual({ reason: "time budget", final: false });
+    expect(first.finished).toBe(false);
+    expect(first.lines).toContain("M1: no faults; IDENT: not asked (budget)");
+    expect(first.state.done.M1).not.toHaveProperty("ident");
+    expect(first.lines.slice(-3)).toEqual(["Swept 3 of 3 (0 left).", "IDENT owed: M1, M2, M3.", "Stopped: time budget — call ediabas_sweep again."]);
+
+    const b = rig({ "M2:IDENT": identOf("M2", "42") });
+    const second = await sweepCall(b.deps, first.state, opts({ census: true }));
+    expect(b.calls[0]).toBe(VOLT_KEY);
+    expect(b.requests).toEqual([ids("M1", "M2", "M3")]);
+    expect(b.calls.some((c) => c.endsWith(":FS_LESEN"))).toBe(false);
+    expect(second.lines).toContain("M1: IDENT: answered");
+    expect(second.lines).toContain("M2: IDENT: answered, ID_BMW_NR 42");
+    expect(second.state.done.M2).toMatchObject({ outcome: "read", faults: [], ident: { outcome: "read" }, fields: { ID_BMW_NR: "42" } });
+    expect(second.finished).toBe(true);
+  });
+
+  it("(b) a low voltage item on the IDENT request keeps the IDENT answers and stops; nothing more is sent", async () => {
+    const r = rig({ [VOLT_KEY]: (n) => volts(n === 1 ? 12.4 : 11.5) });
+    const out = await sweepCall(r.deps, fresh(mods(8)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M2", "M3", "M4", "M5", "M6"), [...ids("M1", "M2", "M3", "M4", "M5", "M6"), VOLT_KEY]]);
+    expect(out.state.done.M6).toMatchObject({ ident: { outcome: "read" } });
+    expect(out.stop?.reason).toContain("battery 11.5 V");
+    expect(Object.keys(out.state.done)).toHaveLength(6);
+  });
+
+  it("(b) a cancel before the IDENT request leaves the IDENTs owed with a not-asked note", async () => {
+    const ctl = new AbortController();
+    const r = rig({ "M2:FS_LESEN": () => (ctl.abort(), noFaults("M2")) });
+    const out = await sweepCall({ ...r.deps, signal: ctl.signal }, fresh(mods(2)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M2")]);
+    expect(out.lines).toContain("M1: no faults; IDENT: not asked (cancelled)");
+    expect(out.lines).toContain("IDENT owed: M1, M2.");
+    expect(out.finished).toBe(false);
+  });
+
+  it("(c) a module whose SGBD has no FS_LESEN is still asked for IDENT", async () => {
+    const r = rig({ "M2:FS_LESEN": err("ediabas_error", "EDIABAS reported error 98", { errorCode: 98, errorText: "SYS-0008: JOB NOT FOUND" }) });
+    const out = await sweepCall(r.deps, fresh(mods(3)), opts({ census: true }));
+    expect(r.requests[1]).toEqual(ids("M1", "M2", "M3"));
+    expect(out.lines).toContain("M2: no fault memory read: the SGBD has no FS_LESEN job; IDENT: answered");
+    expect(out.state.done.M2).toMatchObject({ outcome: "no_job", ident: { outcome: "read" } });
+  });
+
+  it("an IDENT the policy refuses is marked error job_not_allowed and not sent; a skipped module is not asked", async () => {
+    const r = rig({}, { allowed: (q) => (q.ecu === "M2" && q.job === "IDENT" ? "R5" : null), expectedSilent: [{ ecu: "M3", reason: "fuse out" }] });
+    const out = await sweepCall(r.deps, fresh(mods(3)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M2"), ids("M1")]);
+    expect(out.lines).toContain("M2: no faults; IDENT: [job_not_allowed] IDENT is not allowed by the job policy (rule R5)");
+    expect(out.lines).toContain("M3: skipped: fuse out (expectedSilent in config.local.json)");
+    expect(out.state.done.M2!.ident).toEqual({ outcome: "error", code: "job_not_allowed" });
+    expect(out.state.done.M3).not.toHaveProperty("ident");
+    expect(out.finished).toBe(true);
+  });
+
+  it("a final error on an IDENT item stops for good; the module keeps the error", async () => {
+    const r = rig({ "M1:IDENT": err("job_timeout", "timed out") });
+    const out = await sweepCall(r.deps, fresh(mods(7)), opts({ census: true }));
+    expect(r.requests).toHaveLength(2);
+    expect(out.state.done.M1!.ident).toEqual({ outcome: "error", code: "job_timeout" });
+    expect(out.stop?.final).toBe(true);
+    expect(out.lines.some((l) => l.startsWith("IDENT owed:"))).toBe(false);
+  });
+
+  it("a whole-request failure of the IDENT request: an engine error marks each module's ident error; a not-sent one leaves them owed", async () => {
+    for (const [code, owed] of [["ediabas_error", false], ["ediabas_busy", true]] as const) {
+      const r = rig();
+      const inner = r.deps.runJobs;
+      const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+        if (reqs.some((q) => q.job === "IDENT")) {
+          r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
+          throw err(code, "whole request failed");
+        }
+        return inner(reqs, o);
+      };
+      const out = await sweepCall({ ...r.deps, runJobs }, fresh(mods(2)), opts({ census: true }));
+      expect(r.requests).toEqual([fs("M1", "M2"), ids("M1", "M2")]);
+      if (owed) {
+        expect(out.state.done.M1).not.toHaveProperty("ident");
+        expect(out.lines).toContain("M1: no faults; IDENT: not asked (stopped)");
+        expect(out.lines).toContain("IDENT owed: M1, M2.");
+        expect(out.stop?.final).toBe(false);
+      } else {
+        expect(out.state.done.M1!.ident).toEqual({ outcome: "error", code });
+        expect(out.lines).toContain("M1: no faults; IDENT: [ediabas_error] whole request failed");
+        expect(out.finished).toBe(true);
+      }
+    }
+  });
+
+  it("a whole-request engine error of the FS_LESEN request prints one line per module, each ending with its IDENT text", async () => {
+    const r = rig();
+    const inner = r.deps.runJobs;
+    const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+      if (reqs.some((q) => q.job === "FS_LESEN")) {
+        r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
+        throw err("ediabas_error", "whole request failed");
+      }
+      return inner(reqs, o);
+    };
+    const out = await sweepCall({ ...r.deps, runJobs }, fresh(mods(2)), opts({ census: true }));
+    expect(out.lines.filter((l) => /^M\d/.test(l))).toEqual(["M1: [ediabas_error] whole request failed; IDENT: answered", "M2: [ediabas_error] whole request failed; IDENT: answered"]);
+  });
+
+  it("eight IDENTs owed from an earlier call go in requests of six, each with the voltage last while more is to send, then the first tries", async () => {
+    const done: SweepState["done"] = {};
+    for (let i = 1; i <= 8; i++) done[`M${i}`] = { at: "x", outcome: "read", variant: null, faults: [] };
+    const r = rig();
+    const out = await sweepCall(r.deps, fresh(mods(9), { census: true, done, stopped: { at: "x", reason: "time budget", final: false } }), opts({ census: true }));
+    expect(r.requests).toEqual([[...ids("M1", "M2", "M3", "M4", "M5", "M6"), VOLT_KEY], [...ids("M7", "M8"), VOLT_KEY], fs("M9"), ids("M9")]);
+    expect(out.lines).toContain("M7: IDENT: answered");
+    expect(out.lines).toContain("M9: no faults; IDENT: answered");
+    expect(out.finished).toBe(true);
+  });
+
+  it("(g) without census: the requests, lines and saved state are Task 3's", async () => {
+    const answers = { "M3:FS_LESEN": noAnswer(), "M2:FS_LESEN": faults("M2", fault(0x2f)) };
+    const a = rig(answers);
+    const out = await sweepCall(a.deps, fresh(mods(7)), opts());
+    expect(a.requests).toEqual([[...fs("M1", "M2", "M3", "M4", "M5", "M6"), VOLT_KEY], [...fs("M7"), VOLT_KEY], fs("M3")]);
+    expect(out.lines.filter((l) => !l.startsWith("Battery"))).toEqual([
+      "M1: no faults",
+      "M2: 1 fault (0x002F present now)",
+      "M3: silent (no answer)",
+      "M4: no faults",
+      "M5: no faults",
+      "M6: no faults",
+      "M7: no faults",
+      "M3: second try: silent (no answer)",
+      "Swept 7 of 7 (0 left).",
+      "Sweep finished: every module on the list is done.",
+    ]);
+    for (const s of a.saves) {
+      expect(s).not.toHaveProperty("census");
+      for (const d of Object.values(s.done)) expect(d).not.toHaveProperty("ident");
+    }
+    // The option absent reads as false.
+    const b = rig(answers);
+    const { census: _drop, ...noCensus } = opts();
+    const again = await sweepCall(b.deps, fresh(mods(7)), noCensus as SweepOptions);
+    expect(b.requests).toEqual(a.requests);
+    expect(again.lines.filter((l) => !l.startsWith("Battery"))).toEqual(out.lines.filter((l) => !l.startsWith("Battery")));
   });
 });
 

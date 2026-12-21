@@ -2,9 +2,9 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { randomBytes } from "node:crypto";
 import { basename, join } from "node:path";
 import type { JobResult } from "./apiTypes.js";
-import { runModules, type LoopWords } from "./carLoop.js";
+import { runModules, SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, type LoopWords, type ModuleRunSpec } from "./carLoop.js";
 import { cleanText } from "./errors.js";
-import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, type SweepCallResult, type SweepDeps } from "./sweep.js";
+import type { SweepCallResult, SweepDeps } from "./sweep.js";
 import type { SweepState } from "./sweepState.js";
 
 /**
@@ -35,6 +35,7 @@ export type CensusRecord = Record<string, { at: string; variant: string | null; 
 const up = (s: string) => s.toUpperCase();
 export const NO_ANSWER = "no answer";
 const NO_JOB = "no IDENT job in the SGBD";
+const SKIPPED = "skipped (expectedSilent)";
 
 /** Every ID_* result of an IDENT read, as text, from the first result set that has any. */
 export function identFields(r: JobResult): Record<string, string> {
@@ -49,6 +50,16 @@ export function identFields(r: JobResult): Record<string, string> {
   }
   return {};
 }
+
+/** An OKAY IDENT read: the census's line text after `NAME: ` and its ID_* fields. */
+function identRead(r: JobResult): { text: string; fields: Record<string, string> } {
+  const fields = identFields(r);
+  const nr = fields.ID_BMW_NR;
+  return { text: `answered${nr !== undefined ? `, ID_BMW_NR ${nr}` : ""}`, fields };
+}
+
+/** The sweep's IDENT read in the same pass (D6), in the census's own texts and fields. */
+export const IDENT_ALSO: NonNullable<ModuleRunSpec["also"]> = { job: "IDENT", noAnswerText: NO_ANSWER, noJobText: NO_JOB, onRead: identRead };
 
 /**
  * Runs the census in `state` (already chosen by `decide`) on the module loop it shares with the
@@ -68,9 +79,8 @@ export async function censusCall(deps: CensusDeps, state: SweepState, o: CensusO
     progress: (done, total) => `Census: ${done} of ${total} (${total - done} left).`,
     finishedLine: "Census finished: every module on the list is done.",
     onRead: async (_ecu, r) => {
-      const fields = identFields(r);
-      const nr = fields.ID_BMW_NR;
-      return { text: `answered${nr !== undefined ? `, ID_BMW_NR ${nr}` : ""}`, mark: { fields } };
+      const { text, fields } = identRead(r);
+      return { text, mark: { fields } };
     },
   });
 }
@@ -86,8 +96,33 @@ export function censusRecord(state: SweepState): CensusRecord {
     if (d.outcome === "read") out[k] = { at: d.at, variant, fields: d.fields ?? {} };
     else if (d.outcome === "silent") out[k] = { at: d.at, variant, error: NO_ANSWER };
     else if (d.outcome === "no_job") out[k] = { at: d.at, variant, error: NO_JOB };
-    else if (d.outcome === "skipped") out[k] = { at: d.at, variant, error: "skipped (expectedSilent)" };
+    else if (d.outcome === "skipped") out[k] = { at: d.at, variant, error: SKIPPED };
     else out[k] = { at: d.at, variant, error: d.code ?? "error" };
+  }
+  return out;
+}
+
+/**
+ * The finished census of a sweep with the census (SweepState.census): every module on its list, in
+ * list order. A module silent on FS_LESEN is `no answer` and a skipped one skipped, as the census
+ * marks them; the rest by its IDENT read (`ident`), as censusRecord maps a census's marks.
+ */
+export function sweepCensusRecord(state: SweepState): CensusRecord {
+  const out: CensusRecord = {};
+  for (const m of state.list) {
+    const k = up(m.ecu);
+    const d = state.done[k];
+    if (d === undefined || out[k] !== undefined) continue;
+    const variant = d.variant ?? null;
+    const i = d.ident;
+    if (d.outcome === "silent") out[k] = { at: d.at, variant, error: NO_ANSWER };
+    else if (d.outcome === "skipped") out[k] = { at: d.at, variant, error: SKIPPED };
+    // Not reached in a finished sweep (every module that answered has its read); named rather than dropped.
+    else if (i === undefined) out[k] = { at: d.at, variant, error: "IDENT not asked" };
+    else if (i.outcome === "read") out[k] = { at: d.at, variant, fields: d.fields ?? {} };
+    else if (i.outcome === "silent") out[k] = { at: d.at, variant, error: NO_ANSWER };
+    else if (i.outcome === "no_job") out[k] = { at: d.at, variant, error: NO_JOB };
+    else out[k] = { at: d.at, variant, error: i.code ?? "error" };
   }
   return out;
 }

@@ -1,5 +1,6 @@
 import type { JobResult } from "./apiTypes.js";
-import { isNoAnswer, runModules, SWEEP_WORDS, type CarLoopDeps, type CarLoopPreflight, type ModuleRunResult, type Request } from "./carLoop.js";
+import { IDENT_ALSO } from "./census.js";
+import { isNoAnswer, runModules, SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, SWEEP_WORDS, type CarLoopDeps, type CarLoopPreflight, type ModuleRunResult, type Request } from "./carLoop.js";
 import { cleanText, errorText } from "./errors.js";
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, jobStatusText, plural, type ResultSet } from "./formatCommon.js";
@@ -15,12 +16,8 @@ import type { SweepState, SweepStore } from "./sweepState.js";
  * car-session limit and the time budget first; after any stop nothing more is sent.
  */
 
-/** Each request is counted at this worst case against the budget and the car-session limit. */
-export const SWEEP_JOB_TIMEOUT_SECONDS = 10;
-/** The voltage is read again after this many modules sent (the shared module loop's). */
-export { isNoAnswer, VOLTAGE_EVERY } from "./carLoop.js";
-/** The sweep stops before a request that would take the car session past this. */
-export const SWEEP_SESSION_LIMIT_MS = 10 * 60_000;
+/** The voltage is read again after this many modules sent; each request's worst case and the car-session limit (the shared module loop's). */
+export { isNoAnswer, SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, VOLTAGE_EVERY } from "./carLoop.js";
 
 /** The pre-flight telegram check of one job (see carLoop.ts). */
 export type SweepPreflight = CarLoopPreflight;
@@ -57,6 +54,8 @@ export interface SweepOptions {
   budgetSeconds: number;
   /** When the ediabas_sweep handler started (ms); the budget runs from here (default: now). */
   startedAt?: number;
+  /** Also ask each module that answered for IDENT in the same pass (SweepState.census; D6). */
+  census: boolean;
 }
 
 /** One sweep call's outcome; `stop` is null when the sweep finished (state.stopped then says "done"). */
@@ -92,7 +91,8 @@ export const SWEEP_NO_ANSWER = "silent (no answer)";
 /**
  * Runs the sweep in `state` (already chosen by `decide`) on the shared module loop (carLoop.ts
  * `runModules`): FS_LESEN per module, then, for a module that answered, IS_LESEN and the detail
- * jobs when asked. Throws as runModules does (nothing sent).
+ * jobs when asked; with `census`, after each group IDENT for its modules that answered (the
+ * census's own texts and fields, IDENT_ALSO). Throws as runModules does (nothing sent).
  */
 export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOptions): Promise<SweepCallResult> {
   return runModules(deps, state, {
@@ -106,6 +106,7 @@ export async function sweepCall(deps: SweepDeps, state: SweepState, o: SweepOpti
     noJobText: "no fault memory read: the SGBD has no FS_LESEN job",
     progress: (done, total) => `Swept ${done} of ${total} (${total - done} left).`,
     finishedLine: "Sweep finished: every module on the list is done.",
+    ...(o.census ? { also: IDENT_ALSO } : {}),
     onRead: async (ecu, r, ctx) => {
       const { send } = ctx.loop;
       const found = faultList(r);

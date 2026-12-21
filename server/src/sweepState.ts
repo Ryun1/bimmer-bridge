@@ -11,6 +11,12 @@ import type { OrderSource } from "./vehicleOrder.js";
 
 export type Outcome = "read" | "silent" | "error" | "skipped" | "no_job";
 
+/** A census sweep's IDENT read of one module (its ID_* values are the entry's `fields`). */
+export interface IdentMark {
+  outcome: "read" | "silent" | "no_job" | "error";
+  code?: string;
+}
+
 export interface SweepState {
   /** When the sweep started (ISO 8601); the resume window runs from here. */
   startedAt: string;
@@ -20,13 +26,16 @@ export interface SweepState {
   /**
    * Per ECU (upper case): what happened when it was read (the census keeps the IDENT fields).
    * `tries` is 2 once the module had its second try (after a first try with no answer); absent before.
+   * `ident`: a sweep with the census (`census`) asked the module for IDENT; its ID_* values are `fields`.
    */
-  done: Record<string, { at: string; outcome: Outcome; code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string>; tries?: number }>;
+  done: Record<string, { at: string; outcome: Outcome; code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string>; tries?: number; ident?: IdentMark }>;
   stopped?: { at: string; reason: string; final: boolean };
   /** ECUs that were silent in the sweep this one replaced. */
   previousSilent: string[];
   /** Where the vehicle order behind `list` came from at the start; null with none. A file from before this field reads as null. */
   orderSource?: OrderSource | null;
+  /** A sweep that also reads each module's IDENT in the same pass (fixed when it starts); absent: it does not. */
+  census?: boolean;
 }
 
 /** A stopped, non-final sweep is resumed for this long after it started. */
@@ -97,6 +106,8 @@ export class SweepStore {
     const out: SweepState = { ...s, sessions: Array.isArray(s.sessions) ? s.sessions : [], previousSilent: Array.isArray(s.previousSilent) ? s.previousSilent : [] };
     // Any value other than a known source (or null) reads as null: the source is not known.
     if (s.orderSource !== undefined && s.orderSource !== null && !ORDER_SOURCES.includes(s.orderSource)) out.orderSource = null;
+    // Only true or false says whether the sweep reads the census; anything else reads as absent.
+    if (s.census !== undefined && typeof s.census !== "boolean") delete out.census;
     return out;
   }
 

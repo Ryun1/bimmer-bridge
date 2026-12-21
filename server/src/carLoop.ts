@@ -5,7 +5,7 @@ import type { ExpectedModule } from "./faTrc.js";
 import { findKey, isNoAnswerError, isNoSuchJobError } from "./formatEdiabas.js";
 import { ENGINE_BREAK_GRACE_MS, ENGINE_ENDE_GRACE_MS } from "./nativeClient.js";
 import type { Verdict } from "./preflight.js";
-import type { Outcome, SweepState } from "./sweepState.js";
+import type { IdentMark, Outcome, SweepState } from "./sweepState.js";
 
 /**
  * The guarded send loop shared by ediabas_sweep and ediabas_census: every request to the car goes
@@ -424,6 +424,11 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
 /** The voltage is read again after this many modules sent. */
 export const VOLTAGE_EVERY = 6;
 
+/** Each request of a sweep or census is counted at this worst case against the budget and the car-session limit. */
+export const SWEEP_JOB_TIMEOUT_SECONDS = 10;
+/** A sweep or census stops before a request that would take the car session past this. */
+export const SWEEP_SESSION_LIMIT_MS = 10 * 60_000;
+
 /** What a module run (sweep or census) needs besides the car loop's own dependencies. */
 export interface ModuleRunDeps extends CarLoopDeps {
   /** ISO start of the current car session, recorded in state.sessions. */
@@ -461,6 +466,20 @@ export interface ModuleRunSpec {
   progress: (done: number, total: number) => string;
   /** The last line when every module is done. */
   finishedLine: string;
+  /**
+   * D6: a second job read in the same pass (the sweep's IDENT with census: true). After a group's
+   * request, one request with `job` for each module of the group that is done, not silent, not
+   * skipped and without its `ident`, each through the job policy and the pre-flight as a module
+   * job is; the outcome is the module's `ident`, an OKAY read's fields its `fields`, and its text
+   * ends the module's line (`; JOB: <text>`). Modules owed it from an earlier call are asked first
+   * (`NAME: JOB: <text>`). Absent: nothing of this is sent, printed or stored.
+   */
+  also?: {
+    job: string;
+    noAnswerText: string;
+    noJobText: string;
+    onRead: (r: JobResult) => { text: string; fields: Record<string, string> };
+  };
 }
 
 export interface ModuleRunResult {
@@ -524,6 +543,8 @@ export function modulesToRetry(state: SweepState, expectedSilent: readonly { ecu
  * 10–30, no car session is running or the stop voltage is not set, and (nothing else sent) when
  * the first voltage read is refused, fails or has no reading; a final-class failure there also
  * marks the run stopped for good. Nothing is sent before the first voltage gate has passed.
+ * With `spec.also` (D6): the `also` reads owed from an earlier call first (owedPass), and after
+ * each group's request its `also` request (sendAlso); the run is done only when none is owed.
  */
 export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: ModuleRunSpec): Promise<ModuleRunResult> {
   const w = spec.words;
@@ -564,8 +585,16 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     state.done[up(ecu)] = { at: iso(), outcome, ...extra };
     deps.store.save(state);
   };
+  /**
+   * With spec.also: each module line of this call by upper-case ECU (where it is, and the ECU as
+   * listed), until its `also` text ends it (alsoLine).
+   */
+  const lineAt = new Map<string, { at: number; ecu: string }>();
   /** A second try's line reads `NAME: second try: …` and its mark carries `tries: 2`. */
-  const say = (ecu: string, second: boolean, text: string) => lines.push(`${cleanName(ecu)}: ${second ? "second try: " : ""}${text}`);
+  const say = (ecu: string, second: boolean, text: string) => {
+    if (spec.also !== undefined) lineAt.set(up(ecu), { at: lines.length, ecu });
+    lines.push(`${cleanName(ecu)}: ${second ? "second try: " : ""}${text}`);
+  };
   const markTry = (ecu: string, second: boolean, outcome: Outcome, extra: Parameters<typeof mark>[2] = {}) => mark(ecu, outcome, second ? { ...extra, tries: 2 } : extra);
 
   /** One module of a pass: skipped (expectedSilent's reason), refused by the job policy (the rule), or to send (refused null). */
@@ -689,7 +718,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
    * stop nothing more is sent: each module is handled `live` until a stop is known, then `held`
    * (see Mode for the rule). A not-run or not-sent item leaves its module to do.
    */
-  const sendGroup = async (group: string[], second: boolean, withVoltage: boolean): Promise<void> => {
+  const sendGroup = async (group: string[], second: boolean, withVoltage: boolean): Promise<Set<string>> => {
     const reqs: Request[] = group.map((ecu) => ({ ecu, job: spec.job }));
     // A voltage read the policy refuses stops the run after this request, where today's gate stood.
     const refused = withVoltage ? loop.voltageRefused() : null;
@@ -699,7 +728,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     if ("stop" in out) {
       // Nothing was sent: every module of the group stays as it was.
       stop = out.stop;
-      return;
+      return new Set();
     }
     if ("error" in out) {
       // D5: a whole-request failure that stops the run (final, not sent, cancelled) marks no module of the group.
@@ -709,21 +738,23 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       const forced = loop.errorStopFor(e, `${names} ${spec.job}`);
       if (forced) {
         stop = forced;
-        return;
+        return new Set();
       }
-      // Any other: each module sent is marked error with its code, in one line, and the run goes on;
-      // a module left out as would-latch keeps its own line and mark.
+      // Any other: each module sent is marked error with its code, in one line (with spec.also one
+      // line per module, for its IDENT text to end), and the run goes on; a module left out as
+      // would-latch keeps its own line and mark.
       group.forEach((ecu, i) => {
         const latched = out.latched[i];
         if (latched === null || latched === undefined) return;
         say(ecu, second, errorText("job_would_latch", latched));
         markTry(ecu, second, "error", { code: "job_would_latch" });
       });
-      if (sent.length > 0) lines.push(`${names}: ${second ? "second try: " : ""}${errorText(e.code, cleanText(e.message, 300))}`);
+      if (spec.also !== undefined) for (const ecu of sent) say(ecu, second, errorText(e.code, cleanText(e.message, 300)));
+      else if (sent.length > 0) lines.push(`${names}: ${second ? "second try: " : ""}${errorText(e.code, cleanText(e.message, 300))}`);
       for (const ecu of sent) markTry(ecu, second, "error", { code: e.code });
       sinceVoltage += sent.length;
       stop = voltage?.stop ?? null;
-      return;
+      return new Set(sent.map(up));
     }
     const items = out.items.slice(0, group.length);
     if (withRead) {
@@ -734,7 +765,8 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
         voltage = s === null ? null : { stop: s, notRun: false };
       }
     }
-    sinceVoltage += items.filter((it) => "result" in it || "error" in it).length;
+    const counted = new Set(group.filter((_ecu, i) => "result" in items[i]! || "error" in items[i]!).map(up));
+    sinceVoltage += counted.size;
     if (withRead && voltage === null) sinceVoltage = 0;
 
     // The stops the answer forces, known before any module is handled.
@@ -751,6 +783,184 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       } else await handle(group[i]!, second, items[i]!, { kind: "held", stop: known.stop });
     }
     stop = found?.stop ?? null;
+    return counted;
+  };
+
+  /** A module owed its `also` read: done, not silent, not skipped, without its ident. */
+  const alsoDue = (ecu: string): boolean => {
+    const d = state.done[up(ecu)];
+    return d !== undefined && d.outcome !== "silent" && d.outcome !== "skipped" && d.ident === undefined;
+  };
+  /** The modules owed their `also` read, each once, in list order (none without spec.also). */
+  const alsoOwed = (): string[] => {
+    if (spec.also === undefined) return [];
+    const seen = new Set<string>();
+    return state.list
+      .filter((m) => {
+        const k = up(m.ecu);
+        if (seen.has(k) || !alsoDue(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .map((m) => m.ecu);
+  };
+  /** This call's modules whose line waits for its `also` text, in line order. */
+  const waiting = (): string[] =>
+    [...lineAt.entries()]
+      .filter(([k]) => alsoDue(k))
+      .sort((a, b) => a[1].at - b[1].at)
+      .map(([, v]) => v.ecu);
+  /** The `also` job is allowed by the job policy for this module. */
+  const alsoAllowed = (ecu: string) => deps.allowed({ ecu, job: spec.also!.job }) === null;
+  /** The module's `also` text: the end of its line in this call (`; JOB: <text>`), or, owed from an earlier call, a line `NAME: JOB: <text>`. */
+  const alsoLine = (ecu: string, earlier: boolean, text: string) => {
+    const job = spec.also!.job;
+    if (earlier) {
+      lines.push(`${cleanName(ecu)}: ${job}: ${text}`);
+      return;
+    }
+    const l = lineAt.get(up(ecu));
+    if (l === undefined) return;
+    lines[l.at] = `${lines[l.at]}; ${job}: ${text}`;
+    lineAt.delete(up(ecu));
+  };
+  const markAlso = (ecu: string, ident: IdentMark, fields?: Record<string, string>) => {
+    const k = up(ecu);
+    state.done[k] = { ...state.done[k]!, ident, ...(fields === undefined ? {} : { fields }) };
+    deps.store.save(state);
+  };
+
+  /**
+   * One `also` request (D6) for `ecus`: those the job policy refuses are marked error
+   * job_not_allowed and not sent; the rest go as one jobs request, the voltage read as its last
+   * item when `withVoltage` (D2). Sets `stop`. An answer that came back is kept whatever stop the
+   * request gives (it needs nothing more); a module whose read was not sent or not run is owed
+   * (`not asked (<label>)`) and asked again by the next call. `counted`: modules already counted
+   * toward the voltage gate by the group's own request (upper case); `earlier`: owed from an
+   * earlier call (lines of their own).
+   */
+  const sendAlso = async (ecus: string[], counted: ReadonlySet<string>, withVoltage: boolean, earlier: boolean): Promise<void> => {
+    const a = spec.also!;
+    const texts = new Map<string, string>();
+    const owe = (ecu: string, label: string) => texts.set(ecu, `not asked (${label})`);
+    const emit = () => {
+      for (const ecu of ecus) {
+        const t = texts.get(ecu);
+        if (t !== undefined) alsoLine(ecu, earlier, t);
+      }
+    };
+    const ask: string[] = [];
+    for (const ecu of ecus) {
+      const rule = deps.allowed({ ecu, job: a.job });
+      if (rule === null) {
+        ask.push(ecu);
+        continue;
+      }
+      markAlso(ecu, { outcome: "error", code: "job_not_allowed" });
+      texts.set(ecu, `${errorText("job_not_allowed", `${a.job} is not allowed by the job policy`)} (rule ${cleanName(rule)})`);
+    }
+    if (ask.length === 0) {
+      emit();
+      return;
+    }
+    const reqs: Request[] = ask.map((ecu) => ({ ecu, job: a.job }));
+    const refused = withVoltage ? loop.voltageRefused() : null;
+    let voltage: Candidate | null = refused === null ? null : { stop: refused, notRun: false };
+    const withRead = withVoltage && refused === null;
+    const out = await loop.sendBatch(withRead ? [...reqs, VOLTAGE] : reqs);
+    if ("stop" in out) {
+      stop = out.stop;
+      for (const ecu of ask) owe(ecu, out.stop.label);
+      emit();
+      return;
+    }
+    if ("error" in out) {
+      const e = out.error;
+      const sent = ask.filter((_ecu, i) => out.latched[i] === null);
+      const forced = loop.errorStopFor(e, `${sent.map((ecu) => cleanName(ecu)).join(", ")} ${a.job}`);
+      if (forced) {
+        // D5: a whole-request failure that stops the run marks nothing: every read stays owed.
+        stop = forced;
+        for (const ecu of ask) owe(ecu, forced.label);
+        emit();
+        return;
+      }
+      ask.forEach((ecu, i) => {
+        const latched = out.latched[i];
+        if (latched === null || latched === undefined) {
+          markAlso(ecu, { outcome: "error", code: e.code });
+          texts.set(ecu, errorText(e.code, cleanText(e.message, 300)));
+        } else {
+          markAlso(ecu, { outcome: "error", code: "job_would_latch" });
+          texts.set(ecu, errorText("job_would_latch", latched));
+        }
+      });
+      sinceVoltage += sent.filter((ecu) => !counted.has(up(ecu))).length;
+      stop = voltage?.stop ?? null;
+      emit();
+      return;
+    }
+    const items = out.items.slice(0, ask.length);
+    if (withRead) {
+      const v = out.items[ask.length]!;
+      if ("notRun" in v) voltage = { stop: budgetStop(w), notRun: true };
+      else {
+        const s = loop.judgeVoltage(v);
+        voltage = s === null ? null : { stop: s, notRun: false };
+      }
+    }
+    sinceVoltage += ask.filter((ecu, i) => ("result" in items[i]! || "error" in items[i]!) && !counted.has(up(ecu))).length;
+    if (withRead && voltage === null) sinceVoltage = 0;
+    let found: Candidate | null = null;
+    items.forEach((it, i) => {
+      found = pick(found, forcedBy(it, reqs[i]!));
+    });
+    found = pick(found, voltage);
+    ask.forEach((ecu, i) => {
+      const it = items[i]!;
+      if ("notRun" in it) {
+        owe(ecu, budgetStop(w).label);
+        return;
+      }
+      if ("latched" in it) {
+        markAlso(ecu, { outcome: "error", code: "job_would_latch" });
+        texts.set(ecu, errorText("job_would_latch", it.latched));
+        return;
+      }
+      if ("error" in it) {
+        const e = it.error;
+        if (isNoAnswer(e)) {
+          markAlso(ecu, { outcome: "silent", code: e.code });
+          texts.set(ecu, a.noAnswerText);
+          return;
+        }
+        if (isNoSuchJob(e)) {
+          markAlso(ecu, { outcome: "no_job", code: e.code });
+          texts.set(ecu, a.noJobText);
+          return;
+        }
+        const forced = loop.errorStop(e, reqs[i]!);
+        // Nothing reached the car: the read stays owed.
+        if (forced && !forced.final) {
+          owe(ecu, forced.label);
+          return;
+        }
+        markAlso(ecu, { outcome: "error", code: e.code });
+        texts.set(ecu, errorText(e.code, cleanText(e.message, 300)));
+        return;
+      }
+      const r = it.result;
+      if (r.jobStatus !== "OKAY") {
+        markAlso(ecu, { outcome: "error", code: "job_status" });
+        texts.set(ecu, `${a.job} ended with ${jobStatusText(r.jobStatus)}`);
+        return;
+      }
+      const read = a.onRead(r);
+      markAlso(ecu, { outcome: "read" }, read.fields);
+      texts.set(ecu, read.text);
+    });
+    stop = found?.stop ?? null;
+    emit();
   };
 
   /** A second try is owed now (D2: one owed when a request is composed means more will be sent after it). */
@@ -779,7 +989,49 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
       }
       if (group.length === 0) continue;
       const more = entries.slice(at).some(sendable) || (!second && retryOwed());
-      await sendGroup(group, second, more);
+      if (spec.also === undefined) {
+        await sendGroup(group, second, more);
+        continue;
+      }
+      // D6: the group's request (no voltage item), its modules handled, then, with no stop, its
+      // `also` request, which carries the voltage read when more will be sent after it.
+      const counted = await sendGroup(group, second, false);
+      const ask = waiting();
+      // Judged now: a second try the group's own request made owed is more to send after it.
+      if (stop === null && ask.length > 0) await sendAlso(ask, counted, entries.slice(at).some(sendable) || (!second && retryOwed()), false);
+    }
+    // Modules marked without a request (refused by the job policy) after the last group still owe their `also` read.
+    if (spec.also !== undefined && stop === null && waiting().length > 0) {
+      if (sinceVoltage >= VOLTAGE_EVERY && waiting().some(alsoAllowed)) {
+        stop = await gate(false);
+        if (stop) return;
+      }
+      await sendAlso(waiting(), new Set(), !second && retryOwed(), false);
+    }
+  };
+
+  /**
+   * The `also` reads owed from earlier calls, asked first, in requests of up to VOLTAGE_EVERY
+   * modules since the last voltage read (D2 as runPass: the gate on its own when due, the voltage
+   * read as the last item when more will be sent after it). Each module counts toward the gate.
+   */
+  const owedPass = async (owed: string[], plan: Entry[]): Promise<void> => {
+    let at = 0;
+    while (stop === null && at < owed.length) {
+      if (sinceVoltage >= VOLTAGE_EVERY && owed.slice(at).some(alsoAllowed)) {
+        stop = await gate(false);
+        if (stop) return;
+      }
+      const room = sinceVoltage >= VOLTAGE_EVERY ? VOLTAGE_EVERY : VOLTAGE_EVERY - sinceVoltage;
+      const batch: string[] = [];
+      let n = 0;
+      while (at < owed.length && n < room) {
+        const ecu = owed[at++]!;
+        batch.push(ecu);
+        if (alsoAllowed(ecu)) n++;
+      }
+      const more = owed.slice(at).some(alsoAllowed) || plan.some(sendable) || retryOwed();
+      await sendAlso(batch, new Set(), more, true);
     }
   };
 
@@ -789,13 +1041,17 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     if (skip) return { ecu: m.ecu, skip: skip.reason, refused: null };
     return { ecu: m.ecu, refused: deps.allowed({ ecu: m.ecu, job: spec.job }) };
   });
-  // A second try owed from an earlier call needs the first gate too, even with no first try left.
-  if (plan.some(sendable) || retryOwed()) {
+  // `also` reads owed from an earlier call (D6), asked first after the first gate.
+  const owed = alsoOwed();
+  // A second try or an `also` read owed from an earlier call needs the first gate too, even with no first try left.
+  if (plan.some(sendable) || retryOwed() || owed.some(alsoAllowed)) {
     stop = await gate(true);
     // The run has read in this car session once the first gate has passed.
     const start = stop === null ? deps.sessionStart() : null;
     if (start !== null && !state.sessions.includes(start)) state.sessions.push(start);
   }
+
+  if (stop === null) await owedPass(owed, plan);
 
   // First tries.
   await runPass(plan, false);
@@ -809,6 +1065,9 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     );
   }
 
+  // After a stop, a module of this call whose `also` read was not sent says so; it is owed.
+  if (stop !== null) for (const ecu of waiting()) alsoLine(ecu, false, `not asked (${(stop as Stop).label})`);
+
   const total = state.list.length;
   const done = state.list.filter((m) => state.done[up(m.ecu)] !== undefined).length;
   const finished = stop === null;
@@ -817,8 +1076,10 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   lines.push(spec.progress(done, total));
   // The count says nothing is left while second tries still are: name them. Not after a final stop:
   // only restart: true goes on, and the new run counts these modules as silent in the run it replaced.
-  const owed = finished || stop!.final ? [] : modulesToRetry(state, deps.expectedSilent);
-  if (owed.length > 0) lines.push(`Second try owed: ${owed.map((m) => cleanName(m.ecu)).join(", ")}.`);
+  const retries = finished || stop!.final ? [] : modulesToRetry(state, deps.expectedSilent);
+  if (retries.length > 0) lines.push(`Second try owed: ${retries.map((m) => cleanName(m.ecu)).join(", ")}.`);
+  const alsoLeft = finished || stop!.final ? [] : alsoOwed();
+  if (alsoLeft.length > 0) lines.push(`${spec.also!.job} owed: ${alsoLeft.map((ecu) => cleanName(ecu)).join(", ")}.`);
   lines.push(finished ? spec.finishedLine : `Stopped: ${stop!.reason} — ${stop!.advice}`);
   return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads, finalCode: loop.firstFinalCode() };
 }

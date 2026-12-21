@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
-import { CensusStore, censusCall, censusRecord, formatCensus, identFields, type CensusDeps, type CensusRecord } from "../src/census.js";
+import { CensusStore, censusCall, censusRecord, formatCensus, identFields, sweepCensusRecord, type CensusDeps, type CensusRecord } from "../src/census.js";
 import { BridgeError } from "../src/errors.js";
 import type { SweepState } from "../src/sweepState.js";
 import { batchFrom } from "./fakeBatch.js";
@@ -182,6 +182,34 @@ describe("censusRecord", () => {
       M2: { at: "b", variant: null, error: "no answer" },
       M3: { at: "c", variant: null, error: "job_would_latch" },
       M4: { at: "d", variant: null, error: "skipped (expectedSilent)" },
+    });
+  });
+});
+
+describe("sweepCensusRecord", () => {
+  it("(f) maps a census sweep's state: silent and skipped by the module's outcome, the rest by its ident", () => {
+    const s = fresh(mods(9), {
+      census: true,
+      done: {
+        M1: { at: "a", outcome: "read", variant: "V1", faults: [], ident: { outcome: "read" }, fields: { ID_BMW_NR: "1" } },
+        M2: { at: "b", outcome: "silent", code: "ediabas_error" },
+        M3: { at: "c", outcome: "skipped" },
+        M4: { at: "d", outcome: "read", variant: null, faults: ["0x0001"], ident: { outcome: "silent", code: "ediabas_error" } },
+        M5: { at: "e", outcome: "no_job", code: "ediabas_error", ident: { outcome: "no_job", code: "ediabas_error" } },
+        M6: { at: "f", outcome: "error", code: "job_status", ident: { outcome: "error", code: "job_would_latch" } },
+        M7: { at: "g", outcome: "no_job", code: "ediabas_error", ident: { outcome: "read" }, fields: { ID_BMW_NR: "7" } },
+        M8: { at: "h", outcome: "read", variant: null, faults: [], ident: { outcome: "error" } },
+      },
+    });
+    expect(sweepCensusRecord(s)).toEqual({
+      M1: { at: "a", variant: "V1", fields: { ID_BMW_NR: "1" } },
+      M2: { at: "b", variant: null, error: "no answer" },
+      M3: { at: "c", variant: null, error: "skipped (expectedSilent)" },
+      M4: { at: "d", variant: null, error: "no answer" },
+      M5: { at: "e", variant: null, error: "no IDENT job in the SGBD" },
+      M6: { at: "f", variant: null, error: "job_would_latch" },
+      M7: { at: "g", variant: null, fields: { ID_BMW_NR: "7" } },
+      M8: { at: "h", variant: null, error: "error" },
     });
   });
 });

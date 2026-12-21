@@ -2211,6 +2211,90 @@ describe("ediabas_sweep", () => {
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tok\t\d+\tjob=\(sweep\)\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
 
+  it("(d) census: true asks IDENT in the same pass; when done the module check, then the census table and a Stored: line; census.json is not written", async () => {
+    car();
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep", { census: true });
+    expect(r.isError).toBeFalsy();
+    expect(jobPosts().slice(1).map((p) => `${p.ecu} ${p.job}`)).toEqual(["N62_TUE STATUS_IBS_MESSWERTE", "CAS FS_LESEN", "CDC_E65 FS_LESEN", "CAS IDENT", "CDC_E65 IDENT"]);
+    expect(r.text).toContain('CAS: 1 fault (0xA0B4 "Fault currently present"); IDENT: answered');
+    expect(r.text).toContain("CDC_E65: no faults; IDENT: answered");
+    const check = r.text.indexOf("Expected and answering (2)");
+    const table = r.text.indexOf("| Module | ID_BMW_NR |");
+    const files = await readdir(join(dataDir(), "census"));
+    expect(files).toHaveLength(1);
+    const stored = r.text.indexOf(`Stored: ${join(dataDir(), "census", files[0]!)}`);
+    expect(check).toBeGreaterThan(0);
+    expect(table).toBeGreaterThan(check);
+    expect(stored).toBeGreaterThan(table);
+    expect(r.text).toContain("Changes since the previous census: no earlier census stored.");
+    await expect(readFile(join(dataDir(), "census.json"), "utf8")).rejects.toThrow();
+    const rec = JSON.parse(await readFile(join(dataDir(), "census", files[0]!), "utf8")) as Record<string, unknown>;
+    expect(Object.keys(rec).sort()).toEqual(["CAS", "CDC_E65"]);
+    const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { census?: boolean };
+    expect(state.census).toBe(true);
+  });
+
+  it("(e) a resumed sweep keeps its own census value; a differing argument prints the note", async () => {
+    let t = NOW;
+    let stepMs = 6000;
+    agent.setResponders({
+      "POST /ediabas/job": (q) => {
+        t += stepMs;
+        const b = q.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    agent.useClock(() => t);
+    const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    // 6 s a job, 20 s budget: the voltage and CAS's FS_LESEN; CDC_E65's comes back not_run.
+    const first = await call("ediabas_sweep", { census: true, budgetSeconds: 20 });
+    expect(first.text).toContain("CAS: no faults; IDENT: not asked (budget)");
+    expect(first.text).toContain("Stopped: time budget");
+    stepMs = 0;
+    const before = jobPosts().length;
+    const second = await call("ediabas_sweep", { census: false });
+    expect(second.isError).toBeFalsy();
+    expect(second.text).toContain("This sweep was started with the census. Call with restart: true to change that.");
+    const posts = jobPosts().slice(before).map((p) => `${p.ecu} ${p.job}`);
+    expect(posts).toContain("CAS IDENT");
+    expect(posts).toContain("CDC_E65 IDENT");
+    expect(posts).not.toContain("CAS FS_LESEN");
+    expect(second.text).toContain("CAS: IDENT: answered");
+    expect(second.text).toContain("| Module | ID_BMW_NR |");
+    const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { census?: boolean };
+    expect(state.census).toBe(true);
+  });
+
+  it("(e) a sweep started without the census says so when census: true is given on resume", async () => {
+    let t = NOW;
+    let stepMs = 6000;
+    agent.setResponders({
+      "POST /ediabas/job": (q) => {
+        t += stepMs;
+        const b = q.body as { ecu: string; job: string };
+        if (b.job === "STATUS_IBS_MESSWERTE") return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
+      },
+    });
+    agent.useClock(() => t);
+    const { call } = await connect({ now: () => t, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const first = await call("ediabas_sweep", { budgetSeconds: 20 });
+    expect(first.text).toContain("Stopped: time budget");
+    stepMs = 0;
+    const before = jobPosts().length;
+    const second = await call("ediabas_sweep", { census: true });
+    expect(second.text).toContain("This sweep was started without the census. Call with restart: true to change that.");
+    expect(jobPosts().slice(before).some((p) => p.job === "IDENT")).toBe(false);
+    expect(second.text).not.toContain("| Module | ID_BMW_NR |");
+    const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as Record<string, unknown>;
+    expect(state).not.toHaveProperty("census");
+  });
+
   it("after a final stop on job_timeout, a plain call is refused (nothing sent); restart: true starts a new sweep", async () => {
     car((ecu) => (ecu === "CAS" ? agentErr(504, "job_timeout", "timed out", { timeoutSeconds: 10 }) : null));
     const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
