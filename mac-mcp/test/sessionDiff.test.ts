@@ -124,6 +124,20 @@ describe("diffSessions", () => {
     expect(infoPart!.split("\n").at(-1)).toBe(NOT_OCCURRED_NOTE);
   });
 
+  it("a new entry that has not occurred, with a detail read that agrees: the not-occurred line and the note", () => {
+    const none = { F_VORHANDEN_NR: 0x00, F_VORHANDEN_TEXT: "Fehler bisher nicht aufgetreten" };
+    const prev = snap(PREV, [read("M1", "FS_LESEN", [fault(0x1111, "Old")], at(PREV, 1))]);
+    const cur = snap(CUR, [
+      read("M1", "FS_LESEN", [fault(0x1111, "Old"), fault(0x2222, "Quiet", none)], at(CUR, 1)),
+      read("M1", "FS_LESEN_DETAIL", [fault(0x2222, "Quiet", none)], at(CUR, 2), String(0x2222)),
+    ]);
+    const text = diffSessions(cur, prev, {});
+    const [, faultsPart] = text.split("\n\n");
+    expect(faultsPart).toContain("    new entry, has not occurred: 0x2222 Quiet\n");
+    expect(faultsPart).not.toContain("the detail read says");
+    expect(faultsPart!.split("\n").at(-1)).toBe(NOT_OCCURRED_NOTE);
+  });
+
   it("an entry that had not occurred and is present now is still, with its state change", () => {
     const none = { F_VORHANDEN_NR: 0x00, F_VORHANDEN_TEXT: "Fehler bisher nicht aufgetreten" };
     const now = { F_VORHANDEN_NR: 0x23, F_VORHANDEN_TEXT: "Fehler momentan vorhanden und bereits gespeichert" };

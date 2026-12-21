@@ -182,7 +182,7 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
       // The module lists the entry but says it has not happened, and no detail read says otherwise: new in the list, not a new fault.
       if (e.presence === NOT_OCCURRED && note === "") {
         notOccurred = true;
-        lines.push(`    new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}${note}`);
+        lines.push(`    new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}`);
       } else lines.push(`    new: ${e.id} ${e.text}${state(e)}${note}`);
     }
     for (const b of before) if (!now.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}${state(b)}`);
