@@ -28,12 +28,14 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
   var KEEP_MS = 15 * 60 * 1000;
   /** The rates' span. */
   var RATE_MS = 30 * 1000;
-  /** A value older than this is stale. */
-  var STALE_MS = 5000;
+  /** A value is stale when older than three of its pid's intervals, and never sooner than this. */
+  var STALE_MIN_MS = 5000;
+  /** A pid with one sample only (no interval yet) is stale after this. */
+  var STALE_ONE_MS = 30 * 1000;
 
   function newState() {
     return {
-      hello: false, running: false, log: null, order: [], pids: {},
+      hello: false, running: false, log: null, order: [], pids: Object.create(null),
       gaps: [], openGap: null, link: true, linkReason: null, ended: null,
       samples: 0, gapCount: 0, req: { ms: [], start: 0 },
       anchorM: 0, anchorAt: 0, anchored: false
@@ -41,11 +43,17 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
   }
 
   function pidEntry(meta) {
-    return { meta: meta, ms: [], vs: [], start: 0, last: null, lastM: null, fails: 0, lastFail: null };
+    return { meta: meta, ms: [], vs: [], start: 0, last: null, lastM: null, prevM: null, fails: 0, lastFail: null };
+  }
+
+  /** A pid's entry. The map has no prototype, so a pid named __proto__ or constructor is only a name. */
+  function pidOf(s, pid) {
+    return Object.prototype.hasOwnProperty.call(s.pids, pid) ? s.pids[pid] : null;
   }
 
   function addPid(s, meta) {
-    if (Object.prototype.hasOwnProperty.call(s.pids, meta.pid)) return s.pids[meta.pid];
+    var had = pidOf(s, meta.pid);
+    if (had) return had;
     var p = pidEntry(meta);
     s.pids[meta.pid] = p;
     s.order.push(meta.pid);
@@ -130,9 +138,10 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
       if (typeof d.pid !== "string") return s;
       var m = num(d.m, null), v = num(d.v, null);
       if (m === null || v === null) return s;
-      var p = s.pids[d.pid] || addPid(s, { pid: d.pid, key: d.pid, name: d.pid, unit: "", weight: 0 });
+      var p = pidOf(s, d.pid) || addPid(s, { pid: d.pid, key: d.pid, name: d.pid, unit: "", weight: 0 });
       pushSorted(p, m, v, true);
-      if (p.lastM === null || m >= p.lastM) { p.last = v; p.lastM = m; }
+      if (p.lastM === null || m >= p.lastM) { p.prevM = p.lastM; p.last = v; p.lastM = m; }
+      else if (p.prevM === null || m > p.prevM) p.prevM = m;
       s.samples++;
       request(s, m, nowMs);
       prune(p, s.anchorM - KEEP_MS, true);
@@ -142,7 +151,7 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
       if (typeof d.pid !== "string") return s;
       var fm = num(d.m, null);
       if (fm === null) return s;
-      var f = s.pids[d.pid] || addPid(s, { pid: d.pid, key: d.pid, name: d.pid, unit: "", weight: 0 });
+      var f = pidOf(s, d.pid) || addPid(s, { pid: d.pid, key: d.pid, name: d.pid, unit: "", weight: 0 });
       f.fails++;
       f.lastFail = typeof d.status === "string" ? d.status : "failed";
       request(s, fm, nowMs);
@@ -175,6 +184,8 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
     }
     if (name === "end") {
       var em = num(d.m, nowM(s, nowMs));
+      // A reconnect the log ended in (no gap line came): keep its span shaded, closed at the end.
+      if (s.openGap) s.gaps.push({ m0: s.openGap.m0, m1: s.openGap.m1 === null ? Math.max(s.openGap.m0, em) : s.openGap.m1, reason: s.linkReason || "" });
       touch(s, em, nowMs);
       s.ended = { m: em, reason: typeof d.reason === "string" ? d.reason : "" };
       s.running = false;
@@ -190,7 +201,7 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
 
   /** Requests a second over the last 30 s: of one pid's samples, or (pid null) every sample and failed reading. */
   function rates(s, pid, nowMs) {
-    var series = pid === null || pid === undefined ? s.req : s.pids[pid];
+    var series = pid === null || pid === undefined ? s.req : pidOf(s, pid);
     if (!series || !s.log) return 0;
     var now = nowM(s, nowMs);
     var lo = now - RATE_MS;
@@ -215,7 +226,7 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
       if (om1 > from && s.openGap.m0 < to) gaps.push({ m0: Math.max(s.openGap.m0, from), m1: Math.min(om1, to), open: s.openGap.m1 === null });
     }
     var segments = [];
-    var p = s.pids[pid];
+    var p = pidOf(s, pid);
     if (p) {
       var i = Math.max(p.start, atOrAfter(p.ms, p.start, from) - 1);
       var end = after(p.ms, p.start, to);
@@ -250,11 +261,22 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
     return f < 0 ? 0 : f > 1 ? 1 : f;
   }
 
-  /** Whether a pid's last value is older than 5 s (false when it has none). */
+  /**
+   * How old a pid's value may be before it is stale: three times its own interval (the time
+   * between its last two samples), at least 5 s; 30 s when it has had one sample only. So the port
+   * voltage, read every 10 s, and a low-weight PID are not stale between two of their readings.
+   */
+  function staleAfterMs(s, pid) {
+    var p = pidOf(s, pid);
+    if (!p || p.lastM === null || p.prevM === null) return STALE_ONE_MS;
+    return Math.max(STALE_MIN_MS, 3 * (p.lastM - p.prevM));
+  }
+
+  /** Whether a pid's last value is older than staleAfterMs (false when it has none). */
   function stale(s, pid, nowMs) {
-    var p = s.pids[pid];
+    var p = pidOf(s, pid);
     if (!p || p.lastM === null) return false;
-    return p.lastM < nowM(s, nowMs) - STALE_MS;
+    return nowM(s, nowMs) - p.lastM > staleAfterMs(s, pid);
   }
 
   /** The header's state mark; streamUp null: not connected yet. */
@@ -269,7 +291,7 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
 
   /** The port voltage's last value (ATRV), or null. */
   function portVolts(s) {
-    var p = s.pids.ATRV;
+    var p = pidOf(s, "ATRV");
     return p && p.last !== null ? p.last : null;
   }
 
@@ -289,7 +311,7 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
 
   return {
     newState: newState, apply: apply, rates: rates, windowSeries: windowSeries, beyond: beyond,
-    fraction: fraction, nowM: nowM, stale: stale, status: status, portVolts: portVolts, format: format,
+    fraction: fraction, nowM: nowM, stale: stale, staleAfterMs: staleAfterMs, status: status, portVolts: portVolts, format: format,
     KEEP_MS: KEEP_MS
   };
 })();
@@ -304,7 +326,7 @@ const DASHBOARD_VIEW = String.raw`(function () {
   var streamUp = null;
   var windowMin = 5;
   var builtFor = null, builtCount = -1;
-  var tiles = {};
+  var tiles = Object.create(null);
   var pending = false;
   var colours = null;
   var source = null;
@@ -429,7 +451,7 @@ const DASHBOARD_VIEW = String.raw`(function () {
   function buildTiles() {
     var grid = $("tiles");
     while (grid.firstChild) grid.removeChild(grid.firstChild);
-    tiles = {};
+    tiles = Object.create(null);
     builtFor = state.log;
     builtCount = state.order.length;
     $("empty").hidden = !!state.log;

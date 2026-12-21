@@ -123,6 +123,25 @@ describe("DASHBOARD_CORE: the reducer", () => {
     expect(w.gaps).toEqual([{ m0: 10_400, m1: 15_900, open: false }]);
   });
 
+  it("a log that ends with the link down keeps the open gap, closed at the end", () => {
+    const D = core();
+    let s = started(D);
+    s = D.apply(s, "sample", sample("05", 10_000, 40), 10_000);
+    s = D.apply(s, "link", { up: false, t: "x", reason: "timeout" }, 10_000);
+    s = D.apply(s, "end", { t: "x", m: 14_000, reason: "stopped", samples: 1, gaps: 0 }, 14_000);
+    expect(D.windowSeries(s, "05", 99_000, 60_000).gaps).toEqual([{ m0: 10_000, m1: 14_000, open: false }]);
+  });
+
+  it("a log that ends after link up but before its gap line keeps the provisional gap", () => {
+    const D = core();
+    let s = started(D);
+    s = D.apply(s, "sample", sample("05", 10_000, 40), 10_000);
+    s = D.apply(s, "link", { up: false, t: "x", reason: "timeout" }, 10_000);
+    s = D.apply(s, "link", { up: true, t: "x" }, 13_000);
+    s = D.apply(s, "end", { t: "x", m: 13_500, reason: "stopped", samples: 1, gaps: 0 }, 13_500);
+    expect(D.windowSeries(s, "05", 99_000, 60_000).gaps).toEqual([{ m0: 10_000, m1: 13_000, open: false }]);
+  });
+
   it("while the link is down the chart window shades an open gap up to now", () => {
     const D = core();
     let s = started(D);
@@ -131,6 +150,35 @@ describe("DASHBOARD_CORE: the reducer", () => {
     const w = D.windowSeries(s, "05", 14_000, 60_000);
     expect(w.to).toBe(14_000);
     expect(w.gaps).toEqual([{ m0: 10_000, m1: 14_000, open: true }]);
+  });
+});
+
+describe("DASHBOARD_CORE: hostile pid names", () => {
+  it("events for pids named __proto__, constructor or toString neither throw nor touch Object.prototype", () => {
+    const D = core();
+    let s = started(D);
+    for (const pid of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
+      expect(() => {
+        s = D.apply(s, "sample", sample(pid, 1000, 7), 1000);
+        s = D.apply(s, "readfail", { t: "x", m: 1100, pid, status: "NO DATA" }, 1100);
+      }, pid).not.toThrow();
+      expect(s.pids[pid].last, pid).toBe(7);
+      expect(s.pids[pid].fails, pid).toBe(1);
+      expect(D.rates(s, pid, 1100), pid).toBeGreaterThan(0);
+      expect(D.windowSeries(s, pid, 1100, 60_000).segments, pid).toHaveLength(1);
+    }
+    expect(s.order.slice(-4)).toEqual(["__proto__", "constructor", "toString", "hasOwnProperty"]);
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, "last")).toBe(false);
+    expect(({} as Record<string, unknown>).last).toBeUndefined();
+    expect(Object.getPrototypeOf(s.pids)).toBeNull();
+  });
+
+  it("a log.pids entry named __proto__ gets a tile like any other", () => {
+    const D = core();
+    let s = D.apply(D.newState(), "hello", { v: 1, running: true }, 0);
+    s = D.apply(s, "log", { ...LOG, pids: [{ pid: "__proto__", key: "x", name: "x", unit: "", weight: 1 }] }, 0);
+    expect(s.order).toEqual(["__proto__"]);
+    expect(s.pids["__proto__"].meta.name).toBe("x");
   });
 });
 
@@ -147,13 +195,39 @@ describe("DASHBOARD_CORE: time", () => {
     expect(D.nowM(s, 90_000)).toBe(7500);
   });
 
-  it("a value older than 5 s is stale", () => {
+  it("a value read every second is stale when older than 5 s", () => {
     const D = core();
     let s = started(D);
+    s = D.apply(s, "sample", sample("05", 0, 40), 0);
     s = D.apply(s, "sample", sample("05", 1000, 40), 1000);
     expect(D.stale(s, "05", 6000)).toBe(false);
     expect(D.stale(s, "05", 6001)).toBe(true);
     expect(D.stale(s, "06", 1000)).toBe(false); // no value: nothing to call stale
+  });
+
+  it("a slow PID is not stale between two of its own readings: three of its intervals, at least 5 s", () => {
+    const D = core();
+    let s = started(D);
+    // ATRV every 10 s: stale after 30 s.
+    s = D.apply(s, "sample", sample("ATRV", 0, 14.1), 0);
+    s = D.apply(s, "sample", sample("ATRV", 10_000, 14.1), 10_000);
+    expect(D.staleAfterMs(s, "ATRV")).toBe(30_000);
+    expect(D.stale(s, "ATRV", 19_000)).toBe(false);
+    expect(D.stale(s, "ATRV", 35_000)).toBe(false);
+    expect(D.stale(s, "ATRV", 41_000)).toBe(true);
+    // A 250 ms PID: the 5 s floor.
+    for (let m = 0; m <= 10_000; m += 250) s = D.apply(s, "sample", sample("0C", m, 800), m);
+    expect(D.staleAfterMs(s, "0C")).toBe(5000);
+    expect(D.stale(s, "0C", 16_000)).toBe(true);
+  });
+
+  it("a PID with one sample is stale after 30 s", () => {
+    const D = core();
+    let s = started(D);
+    s = D.apply(s, "sample", sample("05", 1000, 40), 1000);
+    expect(D.staleAfterMs(s, "05")).toBe(30_000);
+    expect(D.stale(s, "05", 30_000)).toBe(false);
+    expect(D.stale(s, "05", 32_000)).toBe(true);
   });
 });
 
@@ -212,6 +286,22 @@ describe("DASHBOARD_CORE: the chart window", () => {
     expect(p.ms.length - p.start).toBeLessThanOrEqual(15 * 60 + 1);
     const w = D.windowSeries(s, "05", 20 * 60_000, 15 * 60_000);
     expect(w.segments[0][0][0]).toBeGreaterThanOrEqual(5 * 60_000 - 1000);
+  });
+
+  it("compacts what it drops: the arrays' real length stays near the window's", () => {
+    const D = core();
+    let s = started(D);
+    // 10 a second for 40 minutes: 24 001 samples, of which 15 minutes (9001) are kept.
+    for (let m = 0; m <= 40 * 60_000; m += 100) s = D.apply(s, "sample", sample("05", m, m), m);
+    const kept = 15 * 60 * 10 + 1;
+    const p = s.pids["05"];
+    expect(p.ms.length - p.start).toBeLessThanOrEqual(kept);
+    expect(p.ms.length).toBeLessThanOrEqual(2 * kept + 1);
+    expect(p.vs.length).toBe(p.ms.length);
+    expect(s.req.ms.length).toBeLessThanOrEqual(2 * kept + 1);
+    // Values stay paired with their times after compaction.
+    const w = D.windowSeries(s, "05", 40 * 60_000, 60_000);
+    for (const seg of w.segments) for (const [m, v] of seg) expect(v).toBe(m);
   });
 });
 
