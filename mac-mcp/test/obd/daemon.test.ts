@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuditEntry } from "../../src/audit.js";
 import { BridgeError } from "../../src/errors.js";
@@ -783,5 +784,98 @@ describe("one helper on the reader at a time", () => {
     expect(opens).toBe(3);
     // The late session was set up and closed (ATPC) before the read's own session opened.
     expect(late.written.at(-1)).toBe("ATPC");
+  });
+});
+
+describe("a ble reader end to end over the fake helper (the default opener, no openPort seam)", () => {
+  let helperDir: string;
+  let helper: string;
+  let record: string;
+  let saved: Record<string, string | undefined>;
+  const ENV = ["FAKE_BLE_RECORD", "FAKE_BLE_COUNT", "FAKE_BLE_PID", "FAKE_BLE_SENT"] as const;
+
+  beforeEach(() => {
+    // A private copy of the fake, so its processes can be found by path.
+    helperDir = mkdtempSync(join(tmpdir(), "obdd-ble-"));
+    helper = join(helperDir, "obd-ble.mjs");
+    copyFileSync(fileURLToPath(new URL("./fakeBleHelper.mjs", import.meta.url)), helper);
+    chmodSync(helper, 0o755);
+    record = join(helperDir, "record.hex");
+    saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+    for (const k of ENV) delete process.env[k];
+    // The helper is started by the daemon's own opener: it inherits this process's environment.
+    process.env.FAKE_BLE_RECORD = record;
+    process.env.FAKE_BLE_COUNT = join(helperDir, "count");
+  });
+  afterEach(async () => {
+    // The daemon first (it closes its session through the helper), then any helper left.
+    for (const c of clients.splice(0)) c.close();
+    for (const h of handles.splice(0)) await h.close();
+    for (const k of ENV) {
+      const v = saved[k];
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    for (const pid of helperPids()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Gone.
+      }
+    }
+    rmSync(helperDir, { recursive: true, force: true });
+  });
+
+  /** Pids of running processes whose command line names this test's copy of the fake. */
+  const helperPids = (): number[] =>
+    execFileSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8" })
+      .split("\n")
+      .filter((l) => l.includes(helper))
+      .map((l) => Number(l.trim().split(/\s+/, 1)[0]))
+      .filter((n) => Number.isInteger(n) && n > 1);
+  const recorded = () => Buffer.from(existsSync(record) ? readFileSync(record, "utf8") : "", "hex").toString("latin1");
+
+  async function bleDaemon(name: string, extra: Partial<DaemonOptions> = {}): Promise<void> {
+    const o = opts({ reader: { kind: "ble", name, service: "FFF0", helperPath: helper }, ...extra });
+    delete o.openPort;
+    handles.push(await startDaemon(o));
+  }
+
+  it("health runs through the helper (ATZ, ATE0, … first); the idle close sends ATPC and leaves no helper", { timeout: 15_000 }, async () => {
+    await bleDaemon("scripted", { sessionIdleMs: 300 });
+    const c = await client();
+    const h = await c.call<{ reader: string; elm: string; protocol: string; volts: number }>("health");
+    expect(h).toMatchObject({ reader: "scripted (Bluetooth LE)", elm: "ELM327 v1.5", protocol: "kwp", volts: 12.6 });
+    expect(recorded().startsWith("ATZ\rATE0\rATL0\rATS1\rATH1\rATAT1\rATSP0\rATI\r0100\rATDPN\r")).toBe(true);
+    // After sessionIdleMs the daemon closes its session: ATPC reaches the helper, then the helper goes.
+    await until(() => recorded().endsWith("ATPC\r"), 10_000);
+    await until(() => helperPids().length === 0, 10_000);
+    expect(helperPids()).toEqual([]);
+  });
+
+  it("a log whose helper drops reconnects through a failed open; the session file has one gap line with lastError", { timeout: 15_000 }, async () => {
+    await bleDaemon("scripted-drop");
+    const c = await client();
+    const started = await c.call<{ session: string }>("logStart", { pids: ["rpm"], label: "ble drop" });
+    // The first helper drops at its 5th 010C; the second is "not found"; the third works.
+    await until(async () => (await c.call<StatusResult & { gaps: number }>("logStatus")).gaps === 1, 12_000);
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 6, 5000);
+    const stopped = await c.call<{ stopped: boolean; endReason: string | null }>("logStop");
+    expect(stopped).toMatchObject({ stopped: true, endReason: "stopped by the user" });
+    const lines = sessionLines(started.session);
+    const gaps = lines.filter((l) => l.type === "gap");
+    expect(gaps).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining("bluetooth link lost"),
+        attempts: 2,
+        lastError: expect.stringContaining("it was not found within 20 s"),
+      }),
+    ]);
+    expect(lines.filter((l) => l.type === undefined && l.pid === "0C" && l.v === 800).length).toBeGreaterThanOrEqual(6);
+    expect(lines.at(-1)).toMatchObject({ type: "end", reason: "stopped by the user", gaps: 1 });
+    expect(readFileSync(join(helperDir, "count"), "utf8")).toBe("3");
+    // The log's end closed the last session through the helper, and no helper is left.
+    expect(recorded().endsWith("ATPC\r")).toBe(true);
+    expect(helperPids()).toEqual([]);
   });
 });
