@@ -5,21 +5,22 @@
       "sites": [
         { "at": "kline/src/sys/linux.zig:124", "why": "Linux only: its constants against the Linux kernel headers" },
         { "at": "kline/src/sys/linux.zig:183", "why": "Linux only: the termios2 flag bits against the Linux kernel headers" },
-        { "at": "kline/src/port.zig:632", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
+        { "at": "kline/src/port.zig:653", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
       ],
       "conditional": [
         { "at": "kline/src/cable_state.zig:113", "why": "only inside a sandbox that forbids chmod on a device: Homebrew's build (the formula runs no skip check); not counted, since every run pinned here makes the chmod" }
       ]
     },
     "linux": {
-      "count": 6,
+      "count": 7,
       "sites": [
         { "at": "kline/src/sys/darwin.zig:170", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:227", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:264", "why": "macOS only: the libproc constants and structs against the macOS SDK headers" },
         { "at": "kline/src/holders.zig:348", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
         { "at": "kline/src/holders.zig:375", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
-        { "at": "kline/src/port.zig:604", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
+        { "at": "kline/src/port.zig:625", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" },
+        { "at": "kline/src/port.zig:845", "why": "macOS only: a Linux pty reports 0 in TIOCOUTQ and holds no unsent output, so purge's flush of unsent output cannot be shown on it" }
       ]
     }
   },
@@ -52,7 +53,7 @@
       "sites": [
         { "at": "kline/src/sys/linux.zig:124", "why": "Linux only: its constants against the Linux kernel headers" },
         { "at": "kline/src/sys/linux.zig:183", "why": "Linux only: the termios2 flag bits against the Linux kernel headers" },
-        { "at": "kline/src/port.zig:632", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
+        { "at": "kline/src/port.zig:653", "why": "not on macOS: a macOS pty accepts TIOCEXCL but does not enforce it (checked on the cable by kline probe)" }
       ],
       "conditional": [
         { "at": "kline/src/cable_state.zig:113", "why": "only inside a sandbox that forbids chmod on a device: Homebrew's build (the formula runs no skip check); not counted, since every run pinned here makes the chmod" }
@@ -60,14 +61,15 @@
     },
     "linux": {
       "note": "one pin for both Linux legs of CI's Release build, x86_64 (ubuntu-latest) and aarch64 (ubuntu-24.04-arm); .github/workflows/release.yml holds its two tarball builds to it too",
-      "count": 6,
+      "count": 7,
       "sites": [
         { "at": "kline/src/sys/darwin.zig:170", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:227", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:264", "why": "macOS only: the libproc constants and structs against the macOS SDK headers" },
         { "at": "kline/src/holders.zig:348", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
         { "at": "kline/src/holders.zig:375", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
-        { "at": "kline/src/port.zig:604", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
+        { "at": "kline/src/port.zig:625", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" },
+        { "at": "kline/src/port.zig:845", "why": "macOS only: a Linux pty reports 0 in TIOCOUTQ and holds no unsent output, so purge's flush of unsent output cannot be shown on it" }
       ]
     }
   },

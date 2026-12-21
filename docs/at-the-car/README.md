@@ -156,6 +156,66 @@ at the car: [history/](../history/README.md).
       plugged into the car overnight. Log it with `car_log_add` (the charger off, the car locked,
       a fuse back in).
 
+## Check: purge only when pending
+
+Once, before the draft change to libkline's purge is merged. Before every send the engine purges
+the line; the draft skips the `tcflush` behind it (a USB request of about 4 ms on the FTDI driver)
+when the tty reports nothing waiting in either direction. The same reads run twice in one visit,
+first on main's build, then on the draft's, so the draft is compared with main on the same car,
+cable and battery. Each run is its own ignition-on, under 10 minutes.
+
+Before going to the car:
+
+- [ ] The engine's config names `recordDir` ([install.md](../install.md#the-engines-config)), so
+      both runs leave a cable recording. Recordings hold the VIN; they stay on this Mac.
+- [ ] In the checkout Claude runs the bridge from (its registered `<repo>/server/dist/index.js`),
+      fetch the draft's branch (`git fetch origin perf/purge-when-pending`), so the switch at the
+      car needs no network. Then `git switch main` and `scripts/update-mac.sh`
+      ([install.md](../install.md#updating)), restart Claude (Cmd+Q, open again) and check
+      `bridge_health` has no WARNING line.
+
+Run 1, main's build:
+
+- [ ] Ignition on, then `ediabas_vehicle_status`.
+- [ ] One `ediabas_read_faults` of three modules, one of them known not to answer (the skill's
+      `ecu-map.md`). Note which one.
+- [ ] One `ediabas_sweep`, called again until it says it is done.
+- [ ] Ignition off. Note any `IFH-0003` (no valid echo) and any `IFH-0009` from a module other
+      than the silent one: a reply with a bad checksum or header is reported as `IFH-0009`, the
+      same code as no answer.
+
+Switch to the draft (ignition off; the script runs the suites, several minutes):
+
+- [ ] In the same checkout: `git switch perf/purge-when-pending`, then
+      `scripts/update-mac.sh --no-pull`. It ends with `Built: <repo>/server/dist/index.js` and the
+      engine's and server's versions. Restart Claude; `bridge_health`: no WARNING line.
+
+Run 2, the draft's build:
+
+- [ ] Ignition on, then the same three: `ediabas_vehicle_status`, `ediabas_read_faults` of the
+      same three modules, `ediabas_sweep` until done.
+- [ ] Ignition off, whatever the results.
+
+Afterwards, at the desk:
+
+- [ ] Errors: compare each run's tool results and the engine's `audit.log` (`<stateDir>/audit.log`,
+      one line per request with its error code and duration; `bridge_logs_read` reads it). Pass:
+      run 2 has no `IFH-0003`, and no `IFH-0009` from a module that answered in run 1, that run 1
+      did not have.
+- [ ] That the skip happened: have Claude read both runs' recordings with `bridge_logs_read` and
+      give, for each `purge` event, the time (`t_us`) since the `interbyte` event just before it,
+      which is how long the purge took. Run 1's are mostly about 4 ms (the `tcflush`; trip F's
+      were 0.7 to 4.0 ms, most near 3.9). Run 2's should be mostly well under 1 ms. If run 2's
+      are still about 4 ms, every purge still flushed (the driver refused `FIONREAD` or
+      `TIOCOUTQ`, or always reports something waiting): the check has not tested the change, and
+      is not a pass. The `recv` events' `outq_start`, `inq_end` and `outq_end` are those two
+      queries; numbers there, not `null`, show this driver answers them (trip F's all did).
+- [ ] On a fail, the change is not merged; keep both recordings. First suspect: a late stray byte
+      before a send. The skipped `tcflush` probably also had the FTDI chip drop what it still
+      held (bytes in its buffer or on USB, which neither count sees), so such a byte is no longer
+      dropped and is read as the echo or the start of the reply.
+- [ ] Back to main: `git switch main`, `scripts/update-mac.sh`, restart Claude, `bridge_health`.
+
 ## Afterwards
 
 - [ ] `bridge_health` at the desk. Watch for: a `WARNING: LATCHED` line; if there is one, decide

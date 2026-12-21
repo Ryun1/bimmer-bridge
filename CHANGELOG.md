@@ -41,6 +41,12 @@ does what took two. Each module line ends `; IDENT: <text>`; a call that stops w
 answered none less than 100 ms earlier.** In every other case it scans as before; libkline's lock
 and exclusive open are unchanged.
 
+**libkline purges the line only when something is pending.** Before each send the engine purges
+the line; the `tcflush` behind it, a USB request of about 4 ms on the FTDI driver, is now made
+only when the tty reports unread input or unsent output (or cannot say). A recording still holds
+every purge. Held as a draft until the check at the car
+([at-the-car checklist](docs/at-the-car/README.md#check-purge-only-when-pending)).
+
 ## What changed in 0.17.0
 
 The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job

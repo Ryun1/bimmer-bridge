@@ -68,6 +68,11 @@ pub const ReadTrace = struct {
 pub const test_hooks = if (builtin.is_test) struct {
     pub var queries: std.atomic.Value(usize) = .init(0);
     pub var fail_queries: bool = false;
+    /// The tcflush calls purge made, so a test can tell a purge that flushed from one that
+    /// found nothing pending (a pty shows no difference after the fact).
+    pub var flushes: std.atomic.Value(usize) = .init(0);
+    /// While set, purge's own two queries fail, as on a driver without them.
+    pub var fail_purge_queries: bool = false;
 } else struct {};
 
 pub const Port = struct {
@@ -258,9 +263,25 @@ pub const Port = struct {
         }
     }
 
-    /// Drops anything received but not read, and anything written but not yet sent.
+    /// Drops anything received but not read, and anything written but not yet sent. The
+    /// tcflush (on the FTDI driver a USB request of about 4 ms) is made only when the tty
+    /// reports something there: unread input (FIONREAD) or unsent output (TIOCOUTQ). When
+    /// both are 0 it returns without one; when either query fails, it flushes as before.
     pub fn purge(self: *Port) IoError!void {
+        if (self.nothingPending()) return;
+        if (builtin.is_test) _ = test_hooks.flushes.fetchAdd(1, .monotonic);
         if (libc.tcflush(self.fd, sys.TCIOFLUSH) != 0) return error.Io;
+    }
+
+    /// True only when both of the tty's queues are reported empty; a query that fails is
+    /// "something may be there". Local ioctls, no USB request. Not counted in test_hooks.queries,
+    /// which counts the recorder's diagnostics.
+    fn nothingPending(self: *Port) bool {
+        if (builtin.is_test and test_hooks.fail_purge_queries) return false;
+        var n: c_int = 0;
+        if (sys.ioctl(self.fd, sys.FIONREAD, &n) != 0 or n != 0) return false;
+        if (sys.ioctl(self.fd, sys.TIOCOUTQ, &n) != 0 or n != 0) return false;
+        return true;
     }
 
     /// Fills buf exactly. The first byte must arrive within timeout_ms and no later gap may exceed
@@ -792,9 +813,69 @@ test "purge drops unread input" {
     // pty hands written bytes to the other side from a work queue, which a busy machine runs late.
     var fds = [_]std.c.pollfd{.{ .fd = p.fd, .events = std.c.POLL.IN, .revents = 0 }};
     try std.testing.expectEqual(@as(c_int, 1), std.c.poll(&fds, 1, 5000));
+    const before = test_hooks.flushes.load(.monotonic);
     try p.purge();
+    try std.testing.expectEqual(before + 1, test_hooks.flushes.load(.monotonic));
     var buf: [1]u8 = undefined;
     try std.testing.expectError(error.Timeout, p.receive(&buf, 30, 20));
+}
+
+test "purge with nothing pending makes no tcflush, and a byte that comes after it is read" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    // The normal case before a send: the last reply was read to its end.
+    try writeMaster(&pty, "\x01\x02");
+    var got: [2]u8 = undefined;
+    try p.receive(&got, 5000, 1000);
+    const before = test_hooks.flushes.load(.monotonic);
+    try p.purge();
+    try std.testing.expectEqual(before, test_hooks.flushes.load(.monotonic));
+    try writeMaster(&pty, "\x5a");
+    var buf: [1]u8 = undefined;
+    try p.receive(&buf, 5000, 1000);
+    try std.testing.expectEqualSlices(u8, "\x5a", &buf);
+}
+
+test "purge with unsent output flushes it" {
+    // A Linux pty hands what is written straight to the other side and reports 0 in TIOCOUTQ
+    // (no chars_in_buffer), so it never holds output to drop; a macOS pty keeps it in the
+    // slave's output queue until the master reads it.
+    if (!is_darwin) return error.SkipZigTest;
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    var written: usize = 0;
+    try p.write("\x01\x02", &written);
+    try std.testing.expectEqual(@as(?u32, 2), p.outputQueued());
+    try std.testing.expectEqual(@as(?u32, 0), p.inputQueued());
+    const before = test_hooks.flushes.load(.monotonic);
+    try p.purge();
+    try std.testing.expectEqual(before + 1, test_hooks.flushes.load(.monotonic));
+    try std.testing.expectEqual(@as(?u32, 0), p.outputQueued());
+    var buf: [4]u8 = undefined;
+    try std.testing.expectError(error.NothingToRead, readMaster(&pty, &buf, 50));
+}
+
+test "purge flushes when its queries fail, though nothing is pending" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var p = try Port.open(pty.slave_path, .{ .require_ftdi = false });
+    defer p.close();
+    test_hooks.fail_purge_queries = true;
+    defer test_hooks.fail_purge_queries = false;
+    const before = test_hooks.flushes.load(.monotonic);
+    try p.purge();
+    try std.testing.expectEqual(before + 1, test_hooks.flushes.load(.monotonic));
+}
+
+test "purge of a closed descriptor: FIONREAD fails, TIOCOUTQ is not asked, the tcflush is tried and is Io" {
+    var p: Port = .{ .fd = -1, .lock_fd = -1 };
+    const before = test_hooks.flushes.load(.monotonic);
+    try std.testing.expectError(error.Io, p.purge());
+    try std.testing.expectEqual(before + 1, test_hooks.flushes.load(.monotonic));
 }
 
 test "receive after the other end has gone is Io, not a hang" { // Review Focus 3
