@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One command for a release (docs/development.md, "Releasing"): checks that the versions agree, the
 # tree is clean and Zig is 0.16.0, runs every suite with each skipped count held to its pin
-# (scripts/check-skips.sh, scripts/skips.json), builds the engines in ReleaseSafe, the MCP server and the
-# skill files, lays them out under release/stage (scripts/stage-install.sh) and checks the staged
+# (scripts/check-skips.sh, scripts/skips.json), builds the engines in ReleaseSafe, on macOS the OBD
+# reader's Bluetooth LE helper (obd-ble/test.sh: built and checked, never its Bluetooth checks), the
+# MCP server and the skill files, lays them out under release/stage (scripts/stage-install.sh) and checks the staged
 # engine's health, then writes the source archive release/bimmer-bridge-VERSION.tar.gz and its
 # SHA-256 (scripts/make-source-archive.sh, the script .github/workflows/release.yml makes the release's
 # own archive with, from a pushed tag). Stops at the first failure. It writes nothing outside
@@ -38,7 +39,7 @@ for arg in "$@"; do
     --no-reference) NO_REFERENCE=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "release.sh: unknown argument $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -161,6 +162,31 @@ else
   fi
 fi
 
+# ------------------------------------------------------------------------------ swiftc
+# macOS only, and only for a run that builds: the stage requires the OBD reader's Bluetooth LE
+# helper there (scripts/stage-install.sh), and obd-ble/build.sh builds it with swiftc. Checked here,
+# so a Mac without it stops before the suites and not at the build step after them. As xcrun finds
+# it: /usr/bin/swiftc is a shim that is there without the Command Line Tools. xcrun's own words
+# follow the message: it also fails with Xcode there but its licence not accepted, and says so.
+SWIFTC_STOP=0
+if [ "$PINS_OS" = macos ] && [ "$NO_BUILD" -eq 0 ]; then
+  step "Checking swiftc"
+  if XCRUN_OUT="$(xcrun --find swiftc 2>&1)"; then
+    echo "  swiftc ($XCRUN_OUT)"
+  else
+    SWIFTC_PROBLEM="swiftc not found: the OBD helper (obd-ble/) needs it on macOS (xcode-select --install)"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "  $SWIFTC_PROBLEM"
+      [ -z "$XCRUN_OUT" ] || printf '%s\n' "$XCRUN_OUT" | sed 's/^/  /'
+      echo "  (dry run: a real run stops here)"
+      SWIFTC_STOP=1
+    else
+      [ -z "$XCRUN_OUT" ] || printf '%s\n' "$XCRUN_OUT" >&2
+      die "$SWIFTC_PROBLEM"
+    fi
+  fi
+fi
+
 # ------------------------------------------------------------------------------ suites
 # Each suite's output is kept in release/logs/NAME.log and its skipped count held to its pin.
 SUITES_RUN=()
@@ -240,6 +266,15 @@ if [ "$NO_BUILD" -eq 0 ]; then
   run_line "(cd kline && zig build -Doptimize=ReleaseSafe)"
   run_line "(cd ediabasd && zig build -Doptimize=ReleaseSafe)"
 
+  # macOS only: there the stage requires obd-ble/out/obd-ble (on Linux there is no helper).
+  # obd-ble/test.sh builds it (obd-ble/build.sh) and checks it against its contract with no reader
+  # present. OBD_BLE_BT_TESTS is emptied on the line itself, so the script's two Bluetooth checks
+  # never run in a release, whatever the caller's environment holds.
+  if [ "$PINS_OS" = macos ]; then
+    step "Building and checking the OBD reader's Bluetooth LE helper (obd-ble/out/obd-ble; macOS only, no Bluetooth check)"
+    run_line "OBD_BLE_BT_TESTS= obd-ble/test.sh"
+  fi
+
   # tsc never clears dist/, so the output of a removed source would be staged: it is built afresh.
   # The path is the script's own root, never an argument (REPO is this script's folder's parent, checked).
   step "Building the MCP server (server/dist, from nothing)"
@@ -306,7 +341,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "Dry run: nothing was run after the version, tree and Zig checks."
   if [ -n "$NOT_RELEASE" ]; then echo "A real run would be NOT a release:$NOT_RELEASE."; fi
   echo "Nothing was pushed, tagged or deployed."
-  [ "$VERSIONS_OK" -eq 1 ] && [ "$DIRTY_STOP" -eq 0 ] && [ "$ZIG_STOP" -eq 0 ] || exit 1
+  [ "$VERSIONS_OK" -eq 1 ] && [ "$DIRTY_STOP" -eq 0 ] && [ "$ZIG_STOP" -eq 0 ] && [ "$SWIFTC_STOP" -eq 0 ] || exit 1
   exit 0
 fi
 
