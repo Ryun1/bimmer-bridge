@@ -346,8 +346,9 @@ Never fill in a result that was not returned; say what could not be read and why
   either way. `dash scale (the settings file)` is the owner's declaration.
 - **KGM block 3:** `buffer wrapped since the earlier read …` and `every row is new: the buffer
   wrapped …` are inferences from which rows are gone: say "rows were lost", never how many
-  wake-ups there were. Rows cannot be dated: `+N h of cluster time` is the cluster's counter, not
-  clock time (`references/playbooks/wake-cause.md`).
+  wake-ups there were. The `When` column is calculated from the cluster's counter, anchored on
+  the read's own wake-up: say `about` or `no later than` as printed, and a `–` row is not dated
+  (`references/playbooks/wake-cause.md`).
 - Raw values (`raw: true`, every result field) only when the user asks for them.
 - `ediabas_vehicle_status` may show readings as `key=value` because the field names are not
   yet confirmed for this car. Report them as shown; do not infer "ignition on" or a voltage
