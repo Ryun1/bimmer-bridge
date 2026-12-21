@@ -538,7 +538,7 @@ any composite action under `.github/actions/`). The jobs:
 Every step of the release workflow but the draft-release step runs one script under `scripts/` (a
 test in `tools/test/` holds it so). CI's "Release build" jobs run `scripts/fetch-zig.sh`,
 `scripts/make-source-archive.sh`, `scripts/make-skill-files.sh`, `scripts/make-tarball.sh` (on Linux x86_64 and
-aarch64, the two runners the workflow uses, and on macOS, whose tarball is not released) and every mode of `scripts/write-sha256sums.sh` on every
+aarch64, the two runners the workflow uses; on macOS too, whose tarball is not released, but only on pushes to `main` and manual runs) and every mode of `scripts/write-sha256sums.sh` on every
 push, and `scripts/check-release-tag.sh` and `scripts/check-release-assets.sh` have their tests. What only
 a tag runs: those scripts' calls in the workflow, the artifacts moved between its jobs, and the
 draft-release step (the check that no release of the tag exists, then `gh release create`). A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
@@ -570,7 +570,7 @@ asset `…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz` and its `sha256`
 that release is published. Between a version bump and that commit the formula names an asset
 that does not exist yet, then one whose checksum it does not have: `brew install` stops at the
 download or at the checksum, before anything is built or installed. (Before 0.16.0, the first
-release made by the workflow, `sha256` was 64 zeros.) CI's "Homebrew formula" job proves the formula on every push without a release:
+release made by the workflow, `sha256` was 64 zeros.) CI's "Homebrew formula" job proves the formula without a release, on every push but a pull request that changes only docs:
 `scripts/formula-for-archive.mjs` writes a copy whose `url` is the commit's source archive
 (`file://`) and whose `sha256` is its SHA-256 into a scratch tap, then `brew install
 --build-from-source` and `brew test` run on it, and the installed tree is held to `--check-only`
