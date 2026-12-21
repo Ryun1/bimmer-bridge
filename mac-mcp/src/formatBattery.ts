@@ -1,6 +1,6 @@
 import type { JobResult } from "./apiTypes.js";
 import type { StoredRead, ViewContext } from "./historyStore.js";
-import { mileageText, offsetFor } from "./mileage.js";
+import { isNoStamp, mileageText, offsetFor } from "./mileage.js";
 import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 
 /**
@@ -12,6 +12,12 @@ import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type
 const JOBS = new Set(["STATUS_SYSTEMCHECK_PM_INFO_1", "STATUS_SYSTEMCHECK_PM_INFO_2", "STATUS_IBS_MESSWERTE"]);
 const BATTERY_ITEMS: [string, string][] = [["capacity", "STAT_BATTERIE_KAPAZITAET"], ["SOH", "STAT_SOH"], ["SOC_FIT", "STAT_SOC_FIT"], ["TEMP_SAISON", "STAT_TEMP_SAISON"], ["KALIBRIER_EVENT_CNT", "STAT_KALIBRIER_EVENT_CNT"]];
 const SERIES: [string, string][] = [["Q_SOC", "STAT_Q_SOC"], ["LADUNGSZUSTAND", "STAT_LADUNGSZUSTAND"], ["STARTFAEHIGKEITSGRENZE", "STAT_STARTFAEHIGKEITSGRENZE"]];
+/**
+ * Each series' value on a day the DME holds no data for: every byte FF, so 255 times the field's
+ * scale (seen on the E61's N62_TUE, 2026-12-20).
+ */
+const ALL_ONES: Record<string, number> = { STAT_Q_SOC: 1188.386139, STAT_LADUNGSZUSTAND: 99.6081, STAT_STARTFAEHIGKEITSGRENZE: 99.6081 };
+const NO_VALUE = "no value";
 const KEY_FIELDS = ["STAT_BATTERIE_KAPAZITAET_WERT", "STAT_BATTERIETAUSCH_LETZTER_WERT", "STAT_UBATT_IBS_WERT"];
 
 export function isBatteryResult(r: JobResult): boolean {
@@ -140,20 +146,49 @@ function joinLabelled(f: Fields, items: [string, string][]): string[] {
   return out;
 }
 
+/** One day of a series: its text and unit, and the field's raw value (undefined for an absent day). */
+interface Day {
+  value: string;
+  unit: string;
+  raw: unknown;
+}
+
 /** Five-day series: `AKTUELL`, `VOR_1_TAG` … `VOR_5_TAG`; absent days are `–`, trailing ones dropped. */
-function series(f: Fields, base: string): { values: { value: string; unit: string }[] } | undefined {
+function series(f: Fields, base: string): { values: Day[] } | undefined {
   const names = [`${base}_AKTUELL`, ...[1, 2, 3, 4, 5].map((i) => `${base}_VOR_${i}_TAG`)];
   const found = names.map((n) => f.find(n));
   if (found.every((e) => !e)) return undefined;
   let last = found.length - 1;
   while (!found[last]) last--;
-  return { values: found.slice(0, last + 1).map((e) => (e ? f.show(e) : { value: "–", unit: "" })) };
+  return { values: found.slice(0, last + 1).map((e) => (e ? { ...f.show(e), raw: e.value } : { value: "–", unit: "", raw: undefined })) };
 }
 
-function seriesLine(label: string, s: { values: { value: string; unit: string }[] }): string {
+/** The note under series whose days `idx` (ascending) print no value; none when there are none. */
+function noValueNote(idx: number[]): string[] {
+  if (!idx.length) return [];
+  const names = idx.map((i) => (i === 0 ? "now" : `day -${i}`));
+  return [`  ${NO_VALUE}: the DME's fields for that day are all ones (${names.join(", ")})`];
+}
+
+/**
+ * The days on which the three series are all ones: at least two of them have a value for the day,
+ * and every one that has holds its all-ones value. A single series at its top value is a reading.
+ */
+function allOnesDays(found: [string, { values: Day[] }][]): number[] {
+  const n = Math.max(0, ...found.map(([, s]) => s.values.length));
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const present = found.filter(([, s]) => s.values[i] !== undefined && s.values[i]!.raw !== undefined);
+    if (present.length < 2) continue;
+    if (present.every(([base, s]) => typeof s.values[i]!.raw === "number" && Math.abs((s.values[i]!.raw as number) - ALL_ONES[base]!) < 0.001)) out.push(i);
+  }
+  return out;
+}
+
+function seriesLine(label: string, s: { values: Day[] }): string {
   const units = [...new Set(s.values.map((v) => v.unit))];
   const shared = units.length === 1 && units[0] !== "" ? units[0]! : undefined;
-  const body = s.values.map((v) => (shared || !v.unit ? v.value : `${v.value} ${v.unit}`)).join(", ");
+  const body = s.values.map((v) => (shared || !v.unit || v.value === NO_VALUE ? v.value : `${v.value} ${v.unit}`)).join(", ");
   return `  ${label}${shared ? ` (${cleanName(shared)})` : ""}: ${body}`;
 }
 
@@ -286,11 +321,14 @@ export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
   if (battery.length) out.push(`Battery: ${battery.join(", ")}`);
 
   const now2 = r.job.toUpperCase().endsWith("PM_INFO_2") && ctx?.previous ? previousNow(r, ctx.previous, ctx) : undefined;
-  const fiveDays = SERIES.flatMap(([label, base]) => {
+  const found = SERIES.flatMap(([label, base]) => {
     const s = series(f, base);
-    return s ? [seriesLine(label, s)] : [];
+    return s ? [{ label, base, s }] : [];
   });
-  if (fiveDays.length) out.push("Last 5 days (now, -1 … -5 days):", ...fiveDays);
+  const blankDays = allOnesDays(found.map(({ base, s }) => [base, s]));
+  // The unit stays, so the shared-unit header prints as before; seriesLine prints no unit beside "no value".
+  for (const { s } of found) for (const i of blankDays) if (s.values[i]?.raw !== undefined) s.values[i]!.value = NO_VALUE;
+  if (found.length) out.push("Last 5 days (now, -1 … -5 days):", ...found.map(({ label, s }) => seriesLine(label, s)), ...noValueNote(blankDays));
   if (now2) out.push(now2);
   else if (!ctx?.previous && ctx?.notCompared && r.job.toUpperCase().endsWith("PM_INFO_2")) out.push(`Not compared with an earlier read: ${ctx.notCompared}`);
 
@@ -306,7 +344,11 @@ export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
   if (fifth) out.push(`FUENFTLETZTER (the SGBD's "5th registration"; not a registration: it counts up and resets to 0 at one; meaning unknown): ${f.text(fifth)}`);
 
   const km = series(f, "STAT_KM_STAND");
-  if (km) out.push("Mileage (now, -1 … -5 days):", `  ${km.values.map((v) => (v.unit ? `${v.value} ${v.unit}` : v.value)).join(", ")}`);
+  if (km) {
+    const noStamp = km.values.flatMap((v, i) => (typeof v.raw === "number" && isNoStamp(v.raw) ? [i] : []));
+    const text = km.values.map((v, i) => (noStamp.includes(i) ? NO_VALUE : v.unit ? `${v.value} ${v.unit}` : v.value));
+    out.push("Mileage (now, -1 … -5 days):", `  ${text.join(", ")}`, ...noValueNote(noStamp));
+  }
 
   const balance = joinLabelled(f, [
     ["balance", "STAT_BATTERIELADUNG_BILANZ"],

@@ -33,11 +33,14 @@ function strayNegation(t: string, known: RegExp): boolean {
 
 const PRESENCE_NEGATIONS = /bisher nicht aufgetreten|momentan nicht vorhanden|\bnicht vorhanden|noch nicht gespeichert|nicht obd-entprellt|nicht entprellt/g;
 
+/** The phrase for "bisher nicht aufgetreten": the module lists the entry but says it has not happened. */
+export const NOT_OCCURRED = "has not occurred";
+
 /** F_VORHANDEN_TEXT in English, or undefined when no rule knows it. */
 export function presenceText(text: string): string | undefined {
   const t = norm(text);
   if (strayNegation(t, PRESENCE_NEGATIONS)) return undefined;
-  if (/bisher nicht aufgetreten/.test(t)) return "has not occurred";
+  if (/bisher nicht aufgetreten/.test(t)) return NOT_OCCURRED;
   const present = /nicht vorhanden/.test(t) ? false : /vorhanden/.test(t) ? true : undefined;
   let stored: string | undefined;
   if (/nicht obd-entprellt/.test(t)) stored = "not yet OBD-debounced";
