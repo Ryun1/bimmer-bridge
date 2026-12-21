@@ -96,7 +96,8 @@ temporary file and a rename.
 - `modules`: only with `fuse_out`: the SGBD names the fuse powers (0 to 8). A later `fuse_out` of
   the same item without `modules` keeps the last ones given.
 - `at`: ISO 8601 UTC to the second. `day: true` when only the date was given: the event is placed
-  at 12:00 local for ordering and prints as a date with "(time not given)".
+  at 12:00 local, or at the time it was added when that is earlier (an event cannot happen after
+  it is recorded), and prints as a date with "(time not given)".
 - `removed`: set by `car_log_remove`; a removed event is kept in the file and used nowhere.
 - `id`: `e<n>`, n one more than the highest ever used.
 
