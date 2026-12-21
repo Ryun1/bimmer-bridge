@@ -18,6 +18,10 @@ below, its setup is [watch/agent/README.md](../watch/agent/README.md).
   folder by themselves, ahead of any other `dotnet` on `PATH`. `global.json` pins the SDK to
   10.0.x (any 10.0 feature band), so a newer major is refused, not silently used. For `dotnet` by
   hand, see below.
+- **The Xcode Command Line Tools** (`xcode-select --install`), on a Mac only, for the OBD
+  reader's Bluetooth LE helper (`obd-ble/`, Swift with CoreBluetooth). `scripts/update-mac.sh`,
+  `scripts/make-tarball.sh` and `obd-ble/build.sh` find `swiftc` through `xcrun` (`/usr/bin/swiftc`
+  is there without the tools) and stop, with xcrun's own error, when it is missing.
 - **Python 3** (the macOS one is enough), for `watch/deploy/serve.py` and its tests (the watch side).
 - The MCP server's dependencies, once: `(cd server && npm ci)`. `tools/` has none of its own; its
   tests run from `server/` and use its packages. The watch server (`watch/server/`) has its own:
@@ -415,6 +419,8 @@ the same layout:
 <prefix>/bin/ediabasd                   the Zig engine, ReleaseSafe
 <prefix>/bin/kline                      the cable CLI (probe)
 <prefix>/bin/bimmer-bridge-mcp          launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG when unset, then execs node (or --node)
+<prefix>/bin/bimmer-bridge-obdlog       the same launcher for the OBD logger's CLI (dist/obdlog.js)
+<prefix>/libexec/bimmer-bridge/obd-ble  macOS only: the OBD reader's Bluetooth LE helper
 <prefix>/libexec/bimmer-bridge/VERSION
 <prefix>/libexec/bimmer-bridge/policy/  policy.json, deny-reasons.json, telegrams.json
 <prefix>/libexec/bimmer-bridge/server/  dist/, package.json, node_modules/ (runtime packages only)
@@ -426,7 +432,13 @@ the same layout:
 `package.json` as it does in a checkout. The launcher sets `EDIABASD_PATH` to `<prefix>/bin/ediabasd`
 and `EDIABAS_LOCAL_CONFIG` to `bridge.json` under `$XDG_CONFIG_HOME/bimmer-bridge/` (when that is an
 absolute path), else under `~/.config/bimmer-bridge/`, the folder the engine's own `config.json` is
-in: outside the prefix, so an upgrade never replaces the owner's settings. A value already set wins.
+in: outside the prefix, so an upgrade never replaces the owner's settings. On macOS both launchers
+also set `OBD_BLE_PATH` to `<prefix>/libexec/bimmer-bridge/obd-ble` when that file is executable
+(on Linux it is not staged, and the line does nothing). A value already set wins. The helper is
+kept out of `bin/`, which Homebrew links onto `PATH`: it relays bytes to the reader with only a
+shape check of its own, and the read-only check is the server's, in front of it, so it should not
+be runnable by name. In a checkout, with `OBD_BLE_PATH` unset, the server uses
+`obd-ble/out/obd-ble`.
 Without `--absolute` the launcher finds the prefix from its own path through any symlinks, so the
 tree can be unpacked anywhere; with `--absolute` the prefix is written in (Homebrew's symlinked
 `bin/`). With no `node` on `PATH` the launcher says so in one line and exits 127. With

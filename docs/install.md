@@ -18,6 +18,9 @@ How the pieces fit: [architecture.md](architecture.md). What it refuses and why:
   tests it on Node 24, as the dev tools need (they run TypeScript directly).
 - **A Mac** (tested on Apple Silicon, at the car), or Linux (below: it has never been on a cable).
 - Claude Code or the Claude desktop app.
+- **On a Mac, building from source: the Xcode Command Line Tools** (`xcode-select --install`).
+  `scripts/update-mac.sh` builds the Bluetooth OBD reader's LE helper, a small Swift program
+  ([obd.md](obd.md#bluetooth-le-ble)), beside the engine, and stops without them.
 
 **On Linux.** The suites pass on Linux x86_64 in CI, and the Zig suites on Linux aarch64 in a Docker
 container at the desk (`scripts/linux-suite.sh`, [m3-results](history/results/m3-results.md)); CI builds and
@@ -63,7 +66,12 @@ one fails), and depends on Homebrew's `node`. It installs:
 | `share/bimmer-bridge/` | `config.local.example.json` (every key of the bridge's settings) and `skills/*.skill` |
 
 `brew info bimmer-bridge` prints the same next steps as below (the formula's caveats). The
-formula also builds on Linux; the Linux words above hold for it.
+formula also builds on Linux; the Linux words above hold for it. On macOS the formula also builds
+the OBD reader's Bluetooth LE helper, into the formula's own folder as
+`$(brew --prefix bimmer-bridge)/libexec/bimmer-bridge/obd-ble` (not linked into `bin/`; the
+launchers set `OBD_BLE_PATH` to it, by its versioned path in Homebrew's Cellar), but only from a
+source archive that has it: release 0.16.0's has not, so an install from 0.16.0 has no LE reader
+kind.
 
 ### From a release tarball (Linux)
 
@@ -89,8 +97,9 @@ such as `/usr/local/bin`, or set `PATH` in the registration (`claude mcp add -e 
 
 This is the way to install today. You need git, Node 24 (as CI uses), Zig 0.16.0 exactly
 (`zig version`; a newer Homebrew `zig` is refused by the scripts below, and
-[ziglang.org](https://ziglang.org/download/) keeps 0.16.0), and `zip` and `unzip` (the skills
-step packs the `.skill` files with `zip`, and [the skills](#the-skills) are unpacked with
+[ziglang.org](https://ziglang.org/download/) keeps 0.16.0), on a Mac the Xcode Command Line
+Tools (`xcode-select --install`, for the OBD reader's Swift helper), and `zip` and `unzip` (the
+skills step packs the `.skill` files with `zip`, and [the skills](#the-skills) are unpacked with
 `unzip`; a minimal Linux may lack both).
 
 ```sh
@@ -103,8 +112,11 @@ scripts/stage-install.sh --prefix <prefix> --node "$(command -v node)"
 `scripts/update-mac.sh` builds the cable layer (`kline/`), then the engine (`ediabasd/`), each with
 `zig build -Doptimize=ReleaseSafe`, which runs its tests first and installs nothing if one fails
 (`Built: <repo>/ediabasd/zig-out/bin/ediabasd`). It then pins the engine it built
-([the engine pin](#the-engine-pin)): `Pinned: <path> (sha256 <first 12 digits>)`. Last it installs,
-typechecks, tests and builds the MCP server (`Built: <repo>/server/dist/index.js`) and prints the
+([the engine pin](#the-engine-pin)): `Pinned: <path> (sha256 <first 12 digits>)`. On a Mac it
+then builds and checks the OBD reader's Bluetooth LE helper
+(`Built: <repo>/obd-ble/out/obd-ble`); without the Xcode Command Line Tools it stops before
+building anything, and says to install them. Last it installs, typechecks, tests and builds the
+MCP server (`Built: <repo>/server/dist/index.js`) and prints the
 engine's and the server's versions, which must be the same. On a first install the engine's
 config does not exist yet ([next section](#the-engines-config)), so the engine's version reads
 `unknown (health: …)` until it does; that is expected. It never edits a config. The tests
@@ -124,7 +136,9 @@ launcher with a short `PATH`; `command -v node` prints the one on your `PATH`. P
 stays where it is: one inside an nvm version folder breaks when that version is removed, so give
 another node's absolute path in that case. From here on a source install is used as a tarball
 is: the launcher `<prefix>/bin/bimmer-bridge-mcp`, settings in `bridge.json`, and its engine is
-a copy, so `bridge_health` says `Engine pin: not pinned` ([the engine pin](#the-engine-pin)).
+a copy, so `bridge_health` says `Engine pin: not pinned` ([the engine pin](#the-engine-pin)). On
+a Mac the helper is staged as `<prefix>/libexec/bimmer-bridge/obd-ble`, out of `bin/` on
+purpose, and the launchers set `OBD_BLE_PATH` to it unless it is already set.
 
 If you already ran the checkout's own server, your settings are in the checkout's
 `config.local.json`, which an install never reads: copy it to `bridge.json` in the engine's config
@@ -306,6 +320,7 @@ still loads. Restart Claude after editing. `config.local.example.json` (in an in
 | `trend` | `{ "codes": [ { "ecu", "code" (hex), "info"?: true, "label" (1 to 20 characters) } ] }`, at most 8: one `ediabas_trend` column per code |
 | `capturesDir` | where `ediabas_session_report` and `ediabas_trend` save (absolute or `~/…`); default `<data dir>/captures` |
 | `backend` | only `"native"` is accepted. `"vm"` is refused ([below](#if-you-used-the-vm-backend)) |
+| `obdReader` | the Bluetooth OBD reader for the `obd_*` tools: `{"kind": "spp", "path": "/dev/cu.<reader>"}` (its serial port, once paired) or, on macOS, `{"kind": "ble", "name": "VEEPEAK"}` (Bluetooth LE through the `obd-ble` helper, not yet run against the reader); optional `protocol`, and `service` for `ble`. Without it there are no `obd_*` tools ([obd.md](obd.md#settings)) |
 | `vmName`, `vmMac`, `agentPort` | read only by `bimmer-vm-watch` and `watch/deploy/serve.py`; this server passes over them |
 
 Not a key: `ediabas_trend`'s hand-kept rows go in `<data dir>/trend-seed.json`, a JSON list of
@@ -332,8 +347,9 @@ written) unless every path it would derive from `HOME` is set absolutely.
   empty): remove the old `<prefix>` and run the same `scripts/stage-install.sh` line as at install.
   `scripts/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips the
   pull), builds and pins the engine, then builds the server, last on purpose, so a failed engine
-  build never leaves a new server beside an old engine. `--no-engine` skips the engine and leaves
-  the pin as it is; `--engine-only` builds only the engine; the two together are a usage error.
+  build never leaves a new server beside an old engine. `--no-engine` skips the engine (and on a
+  Mac the LE helper) and leaves the pin as it is; `--engine-only` builds only the engine (and the
+  helper); the two together are a usage error.
   With no `zig`, or one that is not 0.16.0, it stops before building anything. Coming from a
   checkout whose own server you ran (release 0.15.0 or older included): copy its
   `config.local.json` to `bridge.json`, and clear a stale `server/dist` first, as
