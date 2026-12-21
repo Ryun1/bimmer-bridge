@@ -57,6 +57,24 @@ runs `obd-ble/test.sh` (build and checks, never the Bluetooth checks) after the 
 that builds stops before the suites when `swiftc` is missing. Nothing changes on Linux or with
 `--no-build`.
 
+**`obd_log_compare` compares the fuel trims of two OBD logs** (the CLI:
+`bimmer-bridge-obdlog compare <a> <b>`). Two drives never line up by time, so it compares by
+operating condition: for each bank and each cell of engine speed and load, the samples and the
+mean short-term, long-term and total trim in each log, and the difference of the totals, the
+second log minus the first. It uses warm samples (coolant at or above 80 °C) and closed-loop
+samples (fuel system status 2), each when the log holds that PID, says which filters it applied
+to each log, and gives `too few` in place of a difference for a cell with fewer than 10 samples
+in either log. It reads the two files; nothing is sent to the car. With `obdReader` set there are
+now nine `obd_*` tools, 32 tools in all.
+
+**The `trims`, `warmup` and `coldstart` presets log more**, so that a log holds what the
+comparison needs: `trims` gains engine speed, coolant and the fuel system status; `warmup` gains
+load and the fuel system status; `coldstart` gains the fuel system status. Each added PID slows
+the others a little. The engine's supported list does not name the fuel system status (PID 03),
+as it does not name the fuel trims it answers; whether it answers 03 is not known until a log at
+the car. If it does not, each asking is one `NO DATA` in the log, and the comparison uses the
+warm filter alone and says so.
+
 ## What changed in 0.16.0
 
 The first release with one backend (reading through EDIABAS in the Windows VM is gone), and the

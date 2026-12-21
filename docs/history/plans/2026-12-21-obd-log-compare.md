@@ -77,7 +77,7 @@ The answer's shape, exactly (tests pin it):
 
 ```
 OBD log comparison: fuel trims by operating cell (readings only). Difference = b − a.
-a: <session> "<label>" (preset <p>), started <local time>, <clock> long; filters: warm (coolant ≥ 80 °C), closed loop (fuel status 2).
+a: <session> "<label>" (preset <p>), started <local time>, <clock> long; filters: warm (coolant ≥ 80 °C); closed loop (fuel status 2).
 b: <session> "<label>" (preset <p>), started <local time>, <clock> long; filters: warm (coolant ≥ 80 °C); closed loop not known (no fuel status in this log).
 Short-term trim samples used: a <used> of <all> (<n> cold, <n> open loop, <n> no RPM near); b <used> of <all>.
 Cells: RPM band and load band.
@@ -89,9 +89,11 @@ idle <1000, load <30    120     1.2     3.4      4.6  110    -0.5     3.0      2
 3000+, load 60+           4     2.0     3.0      5.0   12     1.0     3.0      4.0  too few
 ```
 
-- No coolant in a log: `filters: none for warm (no coolant in this log)` in place of the warm filter. Filter lines that differ between a and b add the line `Note: the two logs are not filtered alike.`
+The band labels use an en dash: `1000–1999`, `load 30–59`.
+
+- No coolant in a log: `not by temperature (no coolant in this log)` in place of the warm filter. Filter lines that differ between a and b add the line `Note: the two logs are not filtered alike.`
 - No load in either log: `Cells: RPM band only (no load in <a|b|a and b>).` and labels without the load part.
-- No long-term trim in a log: `<a|b> has no long-term trim: its total is the short-term trim.` in place of the `Total =` line's claim for that log, and `-` in its LTFT column.
+- No long-term trim in a log: the line `<a|b> has no long-term trim: its total is the short-term trim.` after the `Total =` line, and `-` in its LTFT column.
 - Not-used reasons, printed only when not zero, in this order: `no RPM near`, `no load near`, `no coolant near`, `cold`, `no fuel status near`, `open loop`, `no long-term trim near`.
 - A side with n 0 in a cell prints `-` for its three means.
 - Numbers: one decimal; the difference with its sign (`+1.3`, `-2.1`, `0.0`).
