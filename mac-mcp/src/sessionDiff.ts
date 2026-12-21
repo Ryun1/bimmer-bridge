@@ -3,9 +3,10 @@ import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./formatEdiabas.js";
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
-import { addressNames, BLOCK3_CAPACITY, causerAddress, DATING_NOTE, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
+import { addressNames, BLOCK3_CAPACITY, causerAddress, moduleGroup, parseBlock, rowKey, wrapLines, type Rec } from "./formatHistory.js";
 import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
+import { dateBlock3, whenText } from "./wakeDating.js";
 
 /**
  * ediabas_changes: what changed between two stored car sessions (snapshotStore.ts). Reads only the
@@ -222,11 +223,13 @@ const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 
 const asJob = (r: SnapshotRead) => ({ ecu: r.ecu, job: r.job, jobStatus: "OKAY", variant: r.variant, systemResults: null, sets: r.sets });
 
-/** The records of `cur` whose identity (rel. time, id, km) is not in `prev`. */
-function newRecords(prev: SnapshotRead, cur: SnapshotRead) {
-  const before = new Set(parseBlock(asJob(prev)).records.map(rowKey));
-  return parseBlock(asJob(cur)).records.filter((r) => !before.has(rowKey(r)));
+/** The records of the later read (`cur`, parsed) whose identity (rel. time, id, km) is not among the earlier read's. */
+function newRecords(prev: Rec[], cur: Rec[]): Rec[] {
+  const before = new Set(prev.map(rowKey));
+  return cur.filter((r) => !before.has(rowKey(r)));
 }
+
+const recordsOf = (r: SnapshotRead): Rec[] => parseBlock(asJob(r)).records;
 
 const counted = (counts: Map<string, number>): string => [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(", ");
 
@@ -235,19 +238,25 @@ function wakeUpSection(cur: SessionSnapshot, prev: SessionSnapshot): string {
   const p3 = pairOf(findRead(prev, KGM, BLOCK_3), findRead(cur, KGM, BLOCK_3), `${KGM} ${BLOCK_3}`);
   if (typeof p3 === "string") out.push(p3);
   else {
-    const fresh = newRecords(p3.prev, p3.cur);
+    const prevRecs = recordsOf(p3.prev);
+    const curRecs = recordsOf(p3.cur);
+    const isNew = new Set(newRecords(prevRecs, curRecs));
+    // Times from the later read's newest row, checked against the earlier read (wakeDating.ts).
+    const dating = dateBlock3(curRecs, Date.parse(p3.cur.at), { records: prevRecs, readAt: Date.parse(p3.prev.at) });
+    const fresh = dating.rows.filter((d) => isNew.has(d.rec));
     const byModule = new Map<string, number>();
-    for (const r of fresh) byModule.set(moduleGroup(r), (byModule.get(moduleGroup(r)) ?? 0) + 1);
+    for (const { rec } of fresh) byModule.set(moduleGroup(rec), (byModule.get(moduleGroup(rec)) ?? 0) + 1);
     out.push(`  Block 3 (${KGM}, ${times(p3.prev, p3.cur)}): ${fresh.length ? `${plural(fresh.length, "new row")}: ${counted(byModule)}` : "no new row"}`);
     if (fresh.length) {
-      out.push(...wrapLines(parseBlock(asJob(p3.prev)).records, parseBlock(asJob(p3.cur)).records, BLOCK3_CAPACITY).map((l) => `    ${l}`));
-      out.push(`    ${DATING_NOTE}`);
+      for (const d of fresh) out.push(`    ${whenText(d, dating.quality)}  ${moduleGroup(d.rec)}${d.why ? ` (not dated: ${d.why})` : ""}`);
+      out.push(...wrapLines(prevRecs, curRecs, BLOCK3_CAPACITY).map((l) => `    ${l}`));
+      out.push(`    ${dating.note}`);
     }
   }
   const p1 = pairOf(findRead(prev, KGM, BLOCK_1), findRead(cur, KGM, BLOCK_1), `${KGM} ${BLOCK_1}`);
   if (typeof p1 === "string") out.push(p1);
   else {
-    const fresh = newRecords(p1.prev, p1.cur);
+    const fresh = newRecords(recordsOf(p1.prev), recordsOf(p1.cur));
     const b3 = findRead(cur, KGM, BLOCK_3);
     const names = addressNames(b3 ? [asJob(b3)] : []);
     const byCauser = new Map<string, number>();
