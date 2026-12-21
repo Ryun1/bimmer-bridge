@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
-import { BridgeError } from "../src/errors.js";
+import { BridgeError, engineError } from "../src/errors.js";
 import { isNoAnswer, sweepCall, VOLTAGE_EVERY, type SweepDeps, type SweepOptions } from "../src/sweep.js";
 import type { SweepState } from "../src/sweepState.js";
 import { batchFrom } from "./fakeBatch.js";
@@ -24,6 +24,9 @@ function err(code: string, message: string, details?: unknown): BridgeError {
 }
 const noAnswer = () => err("ediabas_error", "EDIABAS reported error 19", { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" });
 
+/** What the client makes of an engine without jobs' startWithinSeconds (ediabasd/src/service/request.zig: an unknown key of a jobs body). */
+const oldEngine = () => engineError("bad_request", "Unknown property 'startWithinSeconds'.", { parameter: "startWithinSeconds" });
+const OLD_ENGINE_TEXT = `The engine rejected the request as malformed (parameter startWithinSeconds). The engine said: "Unknown property 'startWithinSeconds'.". Check the arguments.`;
 const mods = (n: number) => Array.from({ length: n }, (_, i) => ({ ecu: `M${i + 1}`, why: ["always"] }));
 const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({ startedAt: new Date(T0).toISOString(), list, sessions: [], done: {}, previousSilent: [], ...over });
 const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 30, census: false, ...over });
@@ -208,11 +211,12 @@ describe("sweepCall", () => {
   it("stops before a request that would cross the budget", async () => {
     const r = rig({}, { step: 5000 });
     const out = await sweepCall(r.deps, fresh(mods(10)), opts({ budgetSeconds: 25 }));
-    // 0 s voltage, 5 s M1, 10 s M2, 15 s M3; at 20 s the next 10 s would cross 25 s.
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    // 0 s voltage; at 5 s M1 to M6 as one request, items starting before 5 + 10 s (25 - 5 - 10): M1
+    // at 5 s, M2 at 10 s; M3 would start at 15 s, at the limit, so it and the rest are not run.
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
     expect(out.stop).toEqual({ reason: "time budget", final: false });
     expect(out.lines).toContain("Stopped: time budget — call ediabas_sweep again.");
-    expect(out.lines).toContain("Swept 3 of 10 (7 left).");
+    expect(out.lines).toContain("Swept 2 of 10 (8 left).");
   });
 
   it("measures the budget from startedAt (the handler's start), not from sweepCall", async () => {
@@ -299,9 +303,9 @@ describe("sweepCall", () => {
   });
 
   it("a stop before the second try leaves the module silent without tries; the next call tries it, after a voltage read", async () => {
-    // 0 s voltage, 5 s M1, 10 s M2 (silent), 15 s M3; at 20 s the second try's 10 s would cross 25 s.
+    // 0 s voltage, 5 s M1, 10 s M2 (silent), 15 s M3 (start limit 5 + 11 s); at 20 s the second try's 10 s would cross 26 s.
     const a = rig({ "M2:FS_LESEN": noAnswer() }, { step: 5000 });
-    const first = await sweepCall(a.deps, fresh(), opts({ budgetSeconds: 25 }));
+    const first = await sweepCall(a.deps, fresh(), opts({ budgetSeconds: 26 }));
     expect(a.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
     expect(first.finished).toBe(false);
     expect(first.stop).toEqual({ reason: "time budget", final: false });
@@ -343,7 +347,8 @@ describe("sweepCall", () => {
   it("names no second try as owed after a final stop (only restart: true goes on)", async () => {
     const r = rig({ "M1:FS_LESEN": noAnswer(), "M2:FS_LESEN": err("job_timeout", "timed out") });
     const res = await sweepCall(r.deps, fresh(), opts());
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    // After M2's job_timeout the engine (a job that did not stop) starts no further item: M3 is not run.
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
     expect(r.requests).toHaveLength(1);
     expect(res.stop?.final).toBe(true);
     expect(res.state.done.M1).toMatchObject({ outcome: "silent" });
@@ -369,10 +374,13 @@ describe("sweepCall", () => {
     it(`each final error stops for good: ${code}`, async () => {
       const r = rig({ "M2:FS_LESEN": err(code, "bad") });
       const out = await sweepCall(r.deps, fresh(mods(5)), opts());
-      // M1 to M5 went as one jobs request: nothing was sent after it; the answers after M2, already read, are kept.
-      expect(r.calls).toEqual([VOLT_KEY, ...Array.from({ length: 5 }, (_, i) => `M${i + 1}:FS_LESEN`)]);
+      // M1 to M5 went as one jobs request: nothing was sent after it; the answers after M2, already
+      // read, are kept. After a job_timeout (a job that did not stop) the engine runs no later item.
+      const ran = code === "job_timeout" ? 2 : 5;
+      expect(r.calls).toEqual([VOLT_KEY, ...Array.from({ length: ran }, (_, i) => `M${i + 1}:FS_LESEN`)]);
       expect(r.requests).toHaveLength(1);
-      expect(out.state.done.M3).toMatchObject({ outcome: "read" });
+      if (code === "job_timeout") expect(out.state.done.M3).toBeUndefined();
+      else expect(out.state.done.M3).toMatchObject({ outcome: "read" });
       expect(out.stop?.final).toBe(true);
       expect(out.state.stopped?.final).toBe(true);
       expect(out.state.done.M2).toMatchObject({ outcome: "error", code });
@@ -678,10 +686,10 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
   });
 
   it("(b) a call that stops on the budget after the FS_LESEN request owes the IDENTs; the next call asks them first and reads no FS_LESEN", async () => {
-    // 0 s voltage; at 5 s M1 to M3 as one request (5 s each) to 20 s; the IDENT request's 10 s would cross 25 s.
+    // 0 s voltage; at 5 s M1 to M3 as one request (5 s each, start limit 5 + 11 s) to 20 s; the IDENT request's 10 s would cross 26 s.
     const a = rig({}, { step: 5000 });
     const state = fresh(mods(3));
-    const first = await sweepCall(a.deps, state, opts({ census: true, budgetSeconds: 25 }));
+    const first = await sweepCall(a.deps, state, opts({ census: true, budgetSeconds: 26 }));
     expect(a.requests).toEqual([fs("M1", "M2", "M3")]);
     expect(first.stop).toEqual({ reason: "time budget", final: false });
     expect(first.finished).toBe(false);
@@ -827,13 +835,13 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
   });
 
   it("a final error on a group's FS_LESEN item: every marked module's line ends not asked, no IDENT owed line, nothing more sent", async () => {
-    const r = rig({ "M2:FS_LESEN": err("job_timeout", "timed out") });
+    const r = rig({ "M2:FS_LESEN": err("telegram_not_allowed", "refused") });
     const out = await sweepCall(r.deps, fresh(mods(3)), opts({ census: true }));
     expect(r.requests).toEqual([fs("M1", "M2", "M3")]);
     expect(r.calls).toEqual([VOLT_KEY, ...fs("M1", "M2", "M3")]);
     expect(out.lines.filter((l) => /^M\d/.test(l))).toEqual([
       "M1: no faults; IDENT: not asked (stopped)",
-      "M2: [job_timeout] timed out; IDENT: not asked (stopped)",
+      "M2: [telegram_not_allowed] refused; IDENT: not asked (stopped)",
       "M3: no faults; IDENT: not asked (stopped)",
     ]);
     expect(out.lines.some((l) => l.startsWith("IDENT owed:"))).toBe(false);
@@ -846,7 +854,7 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
     const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
       if (reqs.some((q) => q.job === "IDENT")) {
         r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
-        throw err("bad_request", "unknown parameter: startWithinSeconds");
+        throw oldEngine();
       }
       return inner(reqs, o);
     };
@@ -857,9 +865,64 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
       expect(out.state.done[`M${i}`]).not.toHaveProperty("ident");
     }
     expect(out.lines).toContain("M1: no faults; IDENT: not asked (stopped)");
-    expect(out.stop).toEqual({ reason: "[bad_request] unknown parameter: startWithinSeconds (M1, M2, M3, M4, M5, M6 IDENT)", final: true });
+    expect(out.stop).toEqual({ reason: `[bad_request] ${OLD_ENGINE_TEXT} (M1, M2, M3, M4, M5, M6 IDENT)`, final: true });
     expect(out.finalCode).toBe("bad_request");
     expect(out.finished).toBe(false);
+    expect(out.lines.some((l) => l.startsWith("IDENT owed:"))).toBe(false);
+  });
+
+  it("a plan whose only work is the IDENT of modules whose FS_LESEN the policy refuses runs the first gate first", async () => {
+    const allowed = (q: { ecu: string; job: string }) => (q.job === "FS_LESEN" ? "R1" : null);
+    const r = rig({}, { allowed });
+    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ census: true }));
+    expect(r.calls).toEqual([VOLT_KEY, "M1:IDENT", "M2:IDENT"]);
+    expect(r.requests).toEqual([ids("M1", "M2")]);
+    expect(out.state.sessions).toHaveLength(1);
+    expect(out.lines).toContain("M1: [job_not_allowed] FS_LESEN is not allowed by the job policy (rule R1); IDENT: answered");
+    expect(out.finished).toBe(true);
+
+    const low = rig({ [VOLT_KEY]: volts(11.5) }, { allowed });
+    const stopped = await sweepCall(low.deps, fresh(mods(2)), opts({ census: true }));
+    expect(low.calls).toEqual([VOLT_KEY]);
+    expect(low.requests).toEqual([]);
+    expect(stopped.state.done).toEqual({});
+    expect(stopped.stop?.reason).toContain("battery 11.5 V");
+  });
+
+  it("a whole-request bad_request on an owed-read request: final stop, the owed reads stay owed, nothing marked", async () => {
+    const done: SweepState["done"] = { M1: { at: "x", outcome: "read", variant: null, faults: [] }, M2: { at: "x", outcome: "read", variant: null, faults: [] } };
+    const r = rig();
+    const runJobs: SweepDeps["runJobs"] = async (reqs) => {
+      r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
+      throw oldEngine();
+    };
+    const out = await sweepCall({ ...r.deps, runJobs }, fresh(mods(3), { census: true, done, stopped: { at: "x", reason: "time budget", final: false } }), opts({ census: true }));
+    expect(r.requests).toEqual([[...ids("M1", "M2"), VOLT_KEY]]);
+    expect(out.state.done.M1).not.toHaveProperty("ident");
+    expect(out.state.done.M3).toBeUndefined();
+    expect(out.lines).toContain("M1: IDENT: not asked (stopped)");
+    expect(out.stop).toEqual({ reason: `[bad_request] ${OLD_ENGINE_TEXT} (M1, M2 IDENT)`, final: true });
+    expect(out.finalCode).toBe("bad_request");
+  });
+
+  it("a whole-request bad_request on a later IDENT request: the first request's idents are kept, the rest owed, final stop", async () => {
+    // A group of six plus two modules whose FS_LESEN is refused: IDENT requests of six and two; the second is rejected.
+    const r = rig({}, { allowed: (q) => ((q.ecu === "M2" || q.ecu === "M5") && q.job === "FS_LESEN" ? "R1" : null) });
+    const inner = r.deps.runJobs;
+    let identRequests = 0;
+    const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+      if (reqs.some((q) => q.job === "IDENT") && ++identRequests === 2) {
+        r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
+        throw oldEngine();
+      }
+      return inner(reqs, o);
+    };
+    const out = await sweepCall({ ...r.deps, runJobs }, fresh(mods(8)), opts({ census: true }));
+    expect(r.requests).toEqual([fs("M1", "M3", "M4", "M6", "M7", "M8"), [...ids("M2", "M5", "M1", "M3", "M4", "M6"), VOLT_KEY], ids("M7", "M8")]);
+    for (const m of ["M1", "M2", "M3", "M4", "M5", "M6"]) expect(out.state.done[m]!.ident).toEqual({ outcome: "read" });
+    for (const m of ["M7", "M8"]) expect(out.state.done[m]).not.toHaveProperty("ident");
+    expect(out.lines).toContain("M7: no faults; IDENT: not asked (stopped)");
+    expect(out.stop).toEqual({ reason: `[bad_request] ${OLD_ENGINE_TEXT} (M7, M8 IDENT)`, final: true });
     expect(out.lines.some((l) => l.startsWith("IDENT owed:"))).toBe(false);
   });
 
@@ -890,6 +953,62 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
     const again = await sweepCall(b.deps, fresh(mods(7)), noCensus as SweepOptions);
     expect(b.requests).toEqual(a.requests);
     expect(again.lines.filter((l) => !l.startsWith("Battery"))).toEqual(out.lines.filter((l) => !l.startsWith("Battery")));
+  });
+});
+
+describe("progress across calls: under a budget-only stop with nothing marked, the first held module that asks to send is kept", () => {
+  const fsOf = (...ecus: string[]) => ecus.map((e) => `${e}:FS_LESEN`);
+
+  it("(a) items 1 and 2 answer, item 3 on are not run: M1 is marked with its note, M2 stays to do; the next call starts with M2", async () => {
+    // 0 s voltage; at 5 s M1 to M4 as one request (5 s each), the start limit 5 + 10 s: M1 at 5 s, M2 at 10 s; M3 at 15 s is not run.
+    const a = rig({}, { step: 5000 });
+    const first = await sweepCall(a.deps, fresh(mods(4)), opts({ includeInfoMemory: true, budgetSeconds: 25 }));
+    expect(a.requests).toEqual([fsOf("M1", "M2", "M3", "M4")]);
+    expect(a.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+    expect(first.lines).toContain("M1: no faults; info memory not read (budget)");
+    expect(first.state.done.M1).toMatchObject({ outcome: "read", faults: [] });
+    expect(first.state.done.M2).toBeUndefined();
+    expect(first.lines.some((l) => l.startsWith("M2:"))).toBe(false);
+    expect(first.stop).toEqual({ reason: "time budget", final: false });
+
+    const b = rig();
+    await sweepCall(b.deps, first.state, opts({ includeInfoMemory: true }));
+    expect(b.requests[0]).toEqual(fsOf("M2", "M3", "M4"));
+  });
+
+  it("(b) only the voltage item is not run: M1 is kept with its note, M2 to M6 stay to do", async () => {
+    // 1 s a job, budget 17 s: the gate ends at 1 s, so items start before 1 + 6 s: the six modules, not the voltage item.
+    const r = rig({}, { step: 1000 });
+    const out = await sweepCall(r.deps, fresh(mods(7)), opts({ includeInfoMemory: true, budgetSeconds: 17 }));
+    expect(r.requests).toEqual([[...fsOf("M1", "M2", "M3", "M4", "M5", "M6"), VOLT_KEY]]);
+    expect(r.calls).toEqual([VOLT_KEY, ...fsOf("M1", "M2", "M3", "M4", "M5", "M6")]);
+    expect(Object.keys(out.state.done)).toEqual(["M1"]);
+    expect(out.lines).toContain("M1: no faults; info memory not read (budget)");
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+  });
+
+  it("(c) when an earlier group of the call marked a module, no held module is kept (the rule as before)", async () => {
+    // 2 s a job, budget 30 s: group 1 (M1 to M6, no faults, nothing more to read) and its voltage
+    // item run and are marked; group 2 at 16 s has a start limit of 4 s: M7 and M8 (faults, details
+    // wanted) answer, M9 is not run.
+    const answers: Record<string, Answer> = { "M7:FS_LESEN": faults("M7", fault(7)), "M8:FS_LESEN": faults("M8", fault(8)) };
+    const r = rig(answers, { step: 2000 });
+    const out = await sweepCall(r.deps, fresh(mods(9)), opts({ details: true, budgetSeconds: 30 }));
+    expect(r.requests).toEqual([[...fsOf("M1", "M2", "M3", "M4", "M5", "M6"), VOLT_KEY], fsOf("M7", "M8", "M9")]);
+    expect(r.calls.filter((c) => c.includes("DETAIL"))).toEqual([]);
+    expect(Object.keys(out.state.done)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6"]);
+    expect(out.lines.some((l) => /^M[789]:/.test(l))).toBe(false);
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+  });
+
+  it("(d) under a low-voltage stop or a not-sent stop nothing is kept (the rule as before)", async () => {
+    const low = rig({ [VOLT_KEY]: (n) => volts(n === 1 ? 12.4 : 11.5) });
+    const a = await sweepCall(low.deps, fresh(mods(7)), opts({ includeInfoMemory: true }));
+    expect(a.state.done).toEqual({});
+    const notSent = rig({ "M3:FS_LESEN": err("cable_not_found", "no cable") });
+    const b = await sweepCall(notSent.deps, fresh(mods(3)), opts({ includeInfoMemory: true }));
+    expect(b.state.done).toEqual({});
+    expect(b.stop?.reason).toContain("cable_not_found");
   });
 });
 

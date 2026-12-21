@@ -154,9 +154,10 @@ describe("censusCall", () => {
   it("a final error stops with census restart wording", async () => {
     const r = rig({ "M1:IDENT": err("job_timeout", "timed out") });
     const out = await censusCall(r.deps, fresh(), { budgetSeconds: 30 });
-    // M1 to M3 went as one jobs request; nothing was sent after it.
+    // M1 to M3 went as one jobs request; nothing was sent after it. After M1's job_timeout the
+    // engine (a job that did not stop) starts no further item: M2 and M3 are not run.
     expect(r.requests).toEqual([["M1:IDENT", "M2:IDENT", "M3:IDENT"]]);
-    expect(r.calls).toEqual([VOLT_KEY, "M1:IDENT", "M2:IDENT", "M3:IDENT"]);
+    expect(r.calls).toEqual([VOLT_KEY, "M1:IDENT"]);
     expect(out.stop?.final).toBe(true);
     expect(out.lines.at(-1)).toMatch(/final: the census must be restarted \(restart: true\)/);
   });

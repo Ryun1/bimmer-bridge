@@ -1609,12 +1609,12 @@ export function buildServer(parts: ServerParts): McpServer {
         "It stops at the time budget (budgetSeconds, default 25, counted from the start of the call), at 10 min of car session, on a low battery (N62_TUE STAT_UBATT_IBS_WERT below battery.sweepStopBelowVolts) or after any latch or refusal of the cable or telegram check. " +
         "Call it again to continue where it stopped; a final stop needs restart: true once its cause is dealt with. " +
         "Prints one line per module and, when every module is done, the expected-module check. " +
-        "With census: true it also asks each module that answered for IDENT in the same pass (fixed when the sweep starts; restart: true changes it) and, when every module is done, prints and stores the census as ediabas_census does. " +
+        "With census: true it also asks each module that is not silent or skipped for IDENT in the same pass (fixed when the sweep starts; restart: true changes it) and, when every module is done, prints and stores the census as ediabas_census does. " +
         "Full fault tables are in ediabas_session_report. Read-only: it cannot clear faults.",
       inputSchema: {
         details: z.boolean().optional().describe("Also run FS_LESEN_DETAIL for each fault found (more reads from the car)."),
         includeInfoMemory: z.boolean().optional().describe("Also read the info memory (IS_LESEN)."),
-        census: z.boolean().optional().describe("Also ask each module that answered for IDENT in the same pass and store the census, so ediabas_census is not needed."),
+        census: z.boolean().optional().describe("Also ask each module that is not silent or skipped for IDENT in the same pass and store the census, so ediabas_census is not needed."),
         restart: z.boolean().optional().describe("Start a new sweep instead of continuing the stored one."),
         budgetSeconds: z.number().int().min(10).max(30).optional().describe("Seconds this call may use, 10-30 (default 25)."),
       },

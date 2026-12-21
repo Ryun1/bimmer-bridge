@@ -294,6 +294,27 @@ describe("CarLoop.sendBatch", () => {
     expect(sent).toBe(0);
   });
 
+  it("reads the car session's start once: a session that lapses after the check still gives the request a start limit", async () => {
+    const seen: number[] = [];
+    let n = 0;
+    const r = rig({
+      // The first read answers the session's start, any later one none (it lapsed).
+      sessionStartedAt: () => (++n === 1 ? T0 - 60_000 : null),
+      runJobs: async (reqs, o) => (seen.push(o.startWithinSeconds), reqs.map((q) => okItem(q.ecu))),
+    });
+    r.clock.t = T0 + 2000;
+    const out = await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }]);
+    expect(seen).toEqual([18]);
+    expect(out).toMatchObject({ items: [{ result: { ecu: "M1" } }] });
+  });
+
+  it("a session that has lapsed when the batch is due is check()'s no-session stop; nothing is sent", async () => {
+    let sent = 0;
+    const r = rig({ sessionStartedAt: () => null, runJobs: async () => (sent++, []) });
+    expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toMatchObject({ stop: { label: "no car session", final: false } });
+    expect(sent).toBe(0);
+  });
+
   it("check()'s stop sends nothing", async () => {
     const r = rig();
     r.clock.t = T0 + 21_000;
@@ -442,7 +463,8 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
   });
 
   it("(b) items past the start limit, by the engine's clock: the modules started are kept", async () => {
-    // 5 s a job, budget 25 s: the gate ends at 5 s, so items may start until 5 + 10 s (25 - 5 - 10).
+    // 5 s a job, budget 25 s: the gate ends at 5 s, so items may start before 5 + 10 s (25 - 5 - 10;
+    // the engine turns an item down once the limit is reached, >=).
     const slow = modRig();
     const step5 = async (req: { ecu: string; job: string }): Promise<JobResult> => {
       slow.clock.t += 5000;
@@ -453,8 +475,8 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
     slow.deps.runJobs = batchFrom(step5, () => slow.clock.t, slow.requests);
     const out = await runModules(slow.deps, fresh(8), spec({ budgetSeconds: 25 }));
     expect(slow.requests).toEqual([[...ms(1, 6), VOLT_KEY]]);
-    expect(slow.calls).toEqual([VOLT_KEY, ...ms(1, 3)]);
-    expect(Object.keys(out.state.done)).toEqual(["M1", "M2", "M3"]);
+    expect(slow.calls).toEqual([VOLT_KEY, ...ms(1, 2)]);
+    expect(Object.keys(out.state.done)).toEqual(["M1", "M2"]);
     expect(out.stop).toEqual({ reason: "time budget", final: false });
   });
 
@@ -537,17 +559,31 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
 
   it("(e) an engine that does not know startWithinSeconds answers bad_request: one request, no module marked, a final stop that names the parameter", async () => {
     let sent = 0;
-    const r = modRig({}, { runJobs: async () => (sent++, Promise.reject(new BridgeError("bad_request", "unknown parameter: startWithinSeconds"))) });
+    // What the client makes of the engine's answer (ediabasd/src/service/request.zig, an unknown key of a jobs body).
+    const old = () => engineError("bad_request", "Unknown property 'startWithinSeconds'.", { parameter: "startWithinSeconds" });
+    const r = modRig({}, { runJobs: async () => (sent++, Promise.reject(old())) });
     const out = await runModules(r.deps, fresh(8), spec());
     expect(sent).toBe(1);
     expect(r.singles).toEqual([VOLT_KEY]);
     expect(out.state.done).toEqual({});
-    const reason = "[bad_request] unknown parameter: startWithinSeconds (M1, M2, M3, M4, M5, M6 FS_LESEN)";
+    const reason = `[bad_request] The engine rejected the request as malformed (parameter startWithinSeconds). The engine said: "Unknown property 'startWithinSeconds'.". Check the arguments. (M1, M2, M3, M4, M5, M6 FS_LESEN)`;
     expect(out.stop).toEqual({ reason, final: true });
     expect(out.state.stopped).toMatchObject({ reason, final: true });
     expect(out.lines.at(-1)).toBe(`Stopped: ${reason} — final: the engine may be older than this server: update both together, then call ediabas_sweep with restart: true.`);
     expect(out.finalCode).toBe("bad_request");
     expect(out.finished).toBe(false);
+  });
+
+  it("a held read that only asks check() counts as asking to send: it is set aside", async () => {
+    const checking: ModuleRunSpec["onRead"] = async (_ecu, _r, ctx) => {
+      const s = ctx.loop.check();
+      return { text: s === null ? "read; checked" : `read; not checked (${s.label})`, mark: {} };
+    };
+    // M2's item forces a not-sent stop: M1 and M3 are handled held.
+    const r = modRig({ "M2:FS_LESEN": new BridgeError("cable_not_found", "no cable") });
+    const out = await runModules(r.deps, fresh(3), spec({ onRead: checking }));
+    expect(out.state.done).toEqual({});
+    expect(out.lines.some((l) => /^M\d:/.test(l))).toBe(false);
   });
 
   it("(e) one item's own bad_request is unchanged: that module is marked error and the loop goes on", async () => {
@@ -581,14 +617,32 @@ describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () 
   });
 
   it("(g) an item job_timeout: that module error, the stop final; a module after it already read is kept", async () => {
-    const r = modRig({ "M2:FS_LESEN": new BridgeError("job_timeout", "timed out") });
-    const out = await runModules(r.deps, fresh(3), spec());
+    // Built by hand: the engine answers a later item after a job_timeout when the timed-out job
+    // stopped after its break (the fake, batchFrom, takes every job_timeout as one that did not, and
+    // answers the rest not_run).
+    const r = modRig();
+    const runJobs: ModuleRunDeps["runJobs"] = async (reqs) => (
+      r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`)),
+      reqs.map((q) => (q.ecu === "M2" ? { ok: false, result: null, error: { code: "job_timeout", message: "timed out", details: null } } : { ok: true, result: read(q.ecu), error: null }))
+    );
+    const out = await runModules({ ...r.deps, runJobs }, fresh(3), spec());
     expect(r.requests).toEqual([ms(1, 3)]);
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
     expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_timeout" });
     expect(out.state.done.M3).toMatchObject({ outcome: "read" });
     expect(out.stop?.final).toBe(true);
     expect(out.finalCode).toBe("job_timeout");
+  });
+
+  it("(g) an item job_timeout as from a job that did not stop: the items after it come back not_run and stay to do", async () => {
+    const r = modRig({ "M2:FS_LESEN": new BridgeError("job_timeout", "timed out") });
+    const out = await runModules(r.deps, fresh(3), spec());
+    expect(r.requests).toEqual([ms(1, 3)]);
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_timeout" });
+    expect(out.state.done.M3).toBeUndefined();
+    expect(out.stop?.final).toBe(true);
   });
 
   it("(g) a final item later in the request makes the stop final even after an earlier not-sent one", async () => {

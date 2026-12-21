@@ -84,6 +84,11 @@ async function connect(s: Setup = {}) {
   return { client, call, logs, auditLines };
 }
 
+/** An engine without jobs' startWithinSeconds rejects the module loop's request as an unknown key of a jobs body (ediabasd/src/service/request.zig). */
+const oldEngine = () => agentErr(400, "bad_request", "Unknown property 'startWithinSeconds'.", { parameter: "startWithinSeconds" });
+/** The server's text for it (errors.ts describeAgentError, bad_request). */
+const OLD_ENGINE_TEXT = `The engine rejected the request as malformed (parameter startWithinSeconds). The engine said: "Unknown property 'startWithinSeconds'.". Check the arguments.`;
+
 function override(key: string, r: Responder): void {
   agent.setResponders({ [key]: r });
 }
@@ -2295,6 +2300,26 @@ describe("ediabas_sweep", () => {
     expect(state).not.toHaveProperty("census");
   });
 
+  it("an engine without startWithinSeconds rejects the first group's request: the exact stop line, nothing marked, final", async () => {
+    agent.setResponders({
+      "POST /ediabas/job": (q) => {
+        const b = q.body as { ecu: string; job: string };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      },
+      // Every jobs request of the module loop carries startWithinSeconds, so an older engine rejects each.
+      "POST /ediabas/jobs": () => oldEngine(),
+    });
+    const { call } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_sweep");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Swept 0 of 2 (2 left).");
+    expect(r.text).toContain(`Stopped: [bad_request] ${OLD_ENGINE_TEXT} (CAS, CDC_E65 FS_LESEN) — final: the engine may be older than this server: update both together, then call ediabas_sweep with restart: true.`);
+    const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { done: Record<string, unknown>; stopped: { final: boolean } };
+    expect(state.done).toEqual({});
+    expect(state.stopped.final).toBe(true);
+  });
+
   it("an engine that rejects the sweep's jobs request as bad_request: a final stop, not finished, no census stored, the audit outcome bad_request", async () => {
     agent.setResponders({
       "POST /ediabas/job": (q) => {
@@ -2302,14 +2327,14 @@ describe("ediabas_sweep", () => {
         return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
       },
       "POST /ediabas/jobs": (q) =>
-        (q.body as { items: { job: string }[] }).items.some((it) => it.job === "IDENT") ? agentErr(400, "bad_request", "unknown parameter", { parameter: "startWithinSeconds" }) : jobsResponder()(q),
+        (q.body as { items: { job: string }[] }).items.some((it) => it.job === "IDENT") ? oldEngine() : jobsResponder()(q),
     });
     const { call, auditLines } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     const r = await call("ediabas_sweep", { census: true });
     expect(r.isError).toBeFalsy();
     expect(r.text).toContain("Swept 2 of 2 (0 left).");
-    expect(r.text).toMatch(/Stopped: \[bad_request\] [^\n]*parameter startWithinSeconds[^\n]*\(CAS, CDC_E65 IDENT\) — final: the engine may be older than this server: update both together, then call ediabas_sweep with restart: true\./);
+    expect(r.text).toContain(`Stopped: [bad_request] ${OLD_ENGINE_TEXT} (CAS, CDC_E65 IDENT) — final: the engine may be older than this server: update both together, then call ediabas_sweep with restart: true.`);
     expect(r.text).not.toContain("Sweep finished");
     expect(r.text).not.toContain("| Module | ID_BMW_NR |");
     await expect(readdir(join(dataDir(), "census"))).rejects.toThrow();
@@ -2330,10 +2355,11 @@ describe("ediabas_sweep", () => {
     const first = await call("ediabas_sweep");
     expect(first.isError).toBeFalsy();
     expect(first.text).toMatch(/Stopped: .*job_timeout.*restart: true/);
-    // CAS and CDC_E65 went as one jobs request; CDC_E65's answer (no faults, nothing more to read) is kept.
+    // CAS and CDC_E65 went as one jobs request; after CAS's job_timeout (a job that did not stop) the
+    // engine starts no further item: CDC_E65 is not run and stays to do, with no line.
     expect(jobPosts().filter((p) => p.job === "FS_LESEN").map((p) => p.ecu)).toEqual(["CAS", "CDC_E65"]);
-    expect(JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")).done.CDC_E65).toMatchObject({ outcome: "read" });
-    expect(first.text).toContain("CDC_E65: no faults");
+    expect(JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")).done.CDC_E65).toBeUndefined();
+    expect(first.text).not.toContain("CDC_E65:");
     car();
     const before = jobPosts().length;
     const second = await call("ediabas_sweep");
@@ -3106,6 +3132,27 @@ describe("ediabas_census", () => {
     expect(r.text).toContain("Census: 3 of 3 (0 left).");
     const third = await call("ediabas_census");
     expect(third.isError).toBeFalsy();
+  });
+
+  it("an engine without startWithinSeconds: the census stops for good, naming ediabas_census, nothing marked", async () => {
+    agent.setResponders({
+      "POST /ediabas/job": (q) => {
+        const b = q.body as { ecu: string; job: string };
+        return { status: 200, body: jobResult(b.ecu, b.job, [{ STAT_UBATT_IBS_WERT: 12.4, JOB_STATUS: "OKAY" }]) };
+      },
+      "POST /ediabas/jobs": () => oldEngine(),
+    });
+    const { call, auditLines } = await connect({ now: () => NOW, battery, env: withDir(), expectedModules: modules, vehicleOrderFile: await copiedFa() });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_census");
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain(`Stopped: [bad_request] ${OLD_ENGINE_TEXT} (CAS, HKL_65_2, CDC_E65 IDENT) — final: the engine may be older than this server: update both together, then call ediabas_census with restart: true.`);
+    expect(r.text).not.toContain("Census finished");
+    const state = JSON.parse(await readFile(join(dataDir(), "census.json"), "utf8")) as { done: Record<string, unknown>; stopped: { final: boolean } };
+    expect(state.done).toEqual({});
+    expect(state.stopped.final).toBe(true);
+    await expect(readdir(join(dataDir(), "census"))).rejects.toThrow();
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_census\tbad_request\t/);
   });
 
   it("refuses a census call while a sweep is running, naming the sweep; nothing sent", async () => {

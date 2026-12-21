@@ -199,7 +199,10 @@ export function jobsResponder(o: { faults?: Record<string, number[]>; info?: Rec
  * A jobs request of the sweep's or census's module loop (it carries `startWithinSeconds`), unless
  * the test set its own jobs responder: each item answered by the job responder as the engine runs
  * each item as a job (with the request's timeoutSeconds), an error reply an item error. With a
- * clock (StubEngine.useClock), an item that would start past startWithinSeconds is not_run.
+ * clock (StubEngine.useClock), an item turned to once startWithinSeconds have passed is not_run
+ * (`>=`, as the engine compares). After an item that timed out (job_timeout, taken as a job that
+ * did not stop after its break) every later item is not_run, as the engine answers a poisoned
+ * request (ediabasd/src/service/service.zig); a timed-out job whose break settled is not modelled.
  */
 function jobsByItem(job: Responder | undefined, params: Record<string, unknown>, now: (() => number) | undefined): Responder | undefined {
   if (!job) return undefined;
@@ -207,16 +210,21 @@ function jobsByItem(job: Responder | undefined, params: Record<string, unknown>,
     const items = (params.items ?? []) as Record<string, unknown>[];
     const began = now?.();
     const limitMs = Number(params.startWithinSeconds) * 1000;
+    let poisoned = false;
     return {
       status: 200,
       body: {
         items: items.map((it) => {
-          // With the test's clock: an item that would start after the request's start limit is not run, as the engine does.
-          if (now && began !== undefined && now() - began > limitMs) return { ok: false, result: null, error: { code: "not_run", message: "not started before the request's start limit", details: null } };
+          // After a job that timed out (taken as one that did not stop after its break) the engine starts nothing more.
+          if (poisoned) return { ok: false, result: null, error: { code: "not_run", message: "An earlier job did not stop after apiBreak; no further jobs are started.", details: null } };
+          // With the test's clock: an item turned to once the request's start limit is reached is not run (>=, as the engine compares).
+          if (now && began !== undefined && now() - began >= limitMs) return { ok: false, result: null, error: { code: "not_run", message: "not started before the request's start limit", details: null } };
           const reply = job({ ...r, path: "/ediabas/job", body: { ...it, ...(params.timeoutSeconds === undefined ? {} : { timeoutSeconds: params.timeoutSeconds }) } });
           const b = "body" in reply ? reply.body : null;
           if (reply.status < 400) return { ok: true, result: b, error: null };
-          return { ok: false, result: null, error: (b as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` } };
+          const error = (b as { error?: { code?: unknown } } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` };
+          if (error.code === "job_timeout") poisoned = true;
+          return { ok: false, result: null, error };
         }),
       },
     };

@@ -322,16 +322,17 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const lines: string[] = [];
   const reads: JobResult[] = [];
 
-  const check = (): Stop | null => {
+  /** `check` with the car session's start already read (`s`), so a caller that needs it again uses the same value. */
+  const checkAt = (s: number | null): Stop | null => {
     // Between requests only: a request already written to the engine is never broken off.
     if (deps.signal?.aborted === true) return cancelStop(w);
     const t = deps.now();
-    const s = deps.sessionStartedAt();
     if (s === null) return { reason: "no car session (no read from the car in the last 5 min)", final: false, advice: `run ediabas_vehicle_status, then ${callAgain(w)}`, label: "no car session" };
     if (t - s + sessionJobMs > o.sessionLimitMs) return { reason: `car session at ${o.sessionLimitMs / 60_000} min`, final: false, advice: IGNITION_OFF, label: "car session limit" };
     if (t - o.startedAt + jobMs > budgetMs) return budgetStop(w);
     return null;
   };
+  const check = (): Stop | null => checkAt(deps.sessionStartedAt());
 
   // A pre-flight warning is printed once per job: the details of one module share it.
   const warned = new Set<string>();
@@ -362,9 +363,12 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     }
     const toSend = items.flatMap((it, i) => (it === null ? [i] : []));
     if (toSend.length === 0) return { items: items as BatchSent[] };
-    const s = check();
+    // The session's start read once: the check and the start limit judge the same value (a session
+    // that lapsed between two reads would give no limit, and the request would be refused whole).
+    const sessionStartedAt = deps.sessionStartedAt();
+    const s = checkAt(sessionStartedAt);
     if (s) return { stop: s };
-    const sessionStartedAt = deps.sessionStartedAt()!;
+    if (sessionStartedAt === null) throw new Error("unreachable: checkAt stops without a car session");
     const within = startWithinSeconds(deps.now(), { startedAt: o.startedAt, budgetMs, jobMs, sessionStartedAt, sessionLimitMs: o.sessionLimitMs, sessionJobMs });
     let answer: BatchItem[];
     try {
@@ -491,7 +495,13 @@ export interface ModuleRunSpec {
   noAnswerText: string;
   /** The module line's text after `NAME: ` when the module's SGBD has no such job (SYS-0008). */
   noJobText: string;
-  /** The job answered OKAY: the module line's text after `NAME: `, and what is stored with it. May send more through ctx.loop and set ctx.stop. */
+  /**
+   * The job answered OKAY: the module line's text after `NAME: `, and what is stored with it. May
+   * send more through ctx.loop and set ctx.stop. A read may assume only what ctx.loop answers: it
+   * may be handled after a stop is known (Mode `held`), when every send, `check` and `gate` of
+   * ctx.loop gives that stop and sends nothing, and asking any of them counts as asking to send.
+   * It is called once per module and answer.
+   */
   onRead: (ecu: string, r: JobResult, ctx: ModuleContext) => Promise<{ text: string; mark: { faults?: string[]; fields?: Record<string, string> } }>;
   /** The count line, e.g. `Swept 3 of 5 (2 left).` */
   progress: (done: number, total: number) => string;
@@ -612,7 +622,10 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     if (s === null) sinceVoltage = 0;
     return s;
   };
+  /** Marks of this call (a module's, a skip or refusal, an ident): a call that ends on the time budget marks at least one (Mode). */
+  let marks = 0;
   const mark = (ecu: string, outcome: Outcome, extra: { code?: string; variant?: string | null; faults?: string[]; fields?: Record<string, string>; tries?: number } = {}) => {
+    marks++;
     state.done[up(ecu)] = { at: iso(), outcome, ...extra };
     deps.store.save(state);
   };
@@ -631,6 +644,14 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   /** One module of a pass: skipped (expectedSilent's reason), refused by the job policy (the rule), or to send (refused null). */
   type Entry = { ecu: string; skip?: string; refused: string | null };
   const sendable = (p: Entry) => p.skip === undefined && p.refused === null;
+
+  /**
+   * An entry whose only send is its `also` read: its `spec.job` the policy refuses (it is marked at
+   * once, taking no place in a group), its `also` job it allows (asked after the last group).
+   */
+  const alsoOnly = (p: Entry) => spec.also !== undefined && p.skip === undefined && p.refused !== null && alsoAllowed(p.ecu);
+  /** An entry that sends something: its job, or only its `also` read. */
+  const sends = (p: Entry) => sendable(p) || alsoOnly(p);
 
   /** A module that takes no place in a group, marked at once: skipped, or refused by the job policy. */
   const markUnsent = (p: Entry, second: boolean) => {
@@ -664,7 +685,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     const s = loop.errorStop(out.error, req);
     return s === null ? null : { stop: s, notRun: false };
   };
-  /** A loop that sends nothing: `send`, `sendBatch` and `gate` give `held` and record that a send was asked. */
+  /** A loop that sends nothing: `check`, `send`, `sendBatch` and `gate` give `held` and record that a send was asked. */
   const guarded = (held: Stop): { loop: CarLoop; asked: () => boolean } => {
     let asked = false;
     const ask = () => {
@@ -672,7 +693,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     };
     const g: CarLoop = {
       ...loop,
-      check: () => held,
+      check: () => (ask(), held),
       send: async () => (ask(), { stop: held }),
       sendBatch: async () => (ask(), { stop: held }),
       gate: async () => (ask(), held),
@@ -689,6 +710,14 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
    * is set aside: no line, no mark, the module stays to do and the next call reads it again with
    * its further reads. A held read that asks nothing is marked and printed as today, and a stop it
    * sets is ignored (the request's stop stays).
+   *
+   * Progress across calls: under a stop that is only the time budget (label `budget`), when this
+   * call has marked nothing so far (no module, skip or refusal mark, no ident), the first held
+   * module whose read asks to send is kept, not set aside: it is marked and printed with the notes
+   * its read gave under the held stop (e.g. `not detailed (budget): …`), as the module where a
+   * budget stop arises is. After it the rule is as above. So a call that ends on the time budget
+   * has marked at least one module, and the next call cannot meet the same answer forever. Under
+   * any other stop nothing is kept.
    */
   type Mode = { kind: "live" } | { kind: "held"; stop: Stop };
 
@@ -735,7 +764,8 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
     const g = mode.kind === "live" ? null : guarded(mode.stop);
     const ctx: ModuleContext = { loop: g?.loop ?? loop, stop: null };
     const read = await spec.onRead(ecu, r, ctx);
-    if (g?.asked()) return null;
+    // Set aside, unless it is the module kept for progress under a budget-only stop (Mode).
+    if (g?.asked() && !(mode.kind === "held" && mode.stop.label === budgetStop(w).label && marks === 0)) return null;
     line(read.text);
     markTry(ecu, second, "read", { variant, ...read.mark });
     // A stop set while a stop was already in force is not this request's stop: the first one stays.
@@ -860,6 +890,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   const variantOf = (r: JobResult): { variant?: string } => (typeof r.variant === "string" ? { variant: r.variant } : {});
   const markAlso = (ecu: string, ident: IdentMark, fields?: Record<string, string>) => {
     const k = up(ecu);
+    marks++;
     state.done[k] = { ...state.done[k]!, ident, ...(fields === undefined ? {} : { fields }) };
     deps.store.save(state);
   };
@@ -1014,10 +1045,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
      * `also` read of a module left whose job the policy refuses (marked at once, asked after the
      * last group), or (first tries) a second try already owed.
      */
-    const moreAfter = () =>
-      entries.slice(at).some(sendable) ||
-      (spec.also !== undefined && entries.slice(at).some((p) => p.skip === undefined && p.refused !== null && alsoAllowed(p.ecu))) ||
-      (!second && retryOwed());
+    const moreAfter = () => entries.slice(at).some(sends) || (!second && retryOwed());
     while (stop === null && at < entries.length) {
       if (sinceVoltage >= VOLTAGE_EVERY && entries.slice(at).some(sendable)) {
         stop = await gate(false);
@@ -1082,7 +1110,7 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
 
   /** The `also` reads owed from earlier calls, asked first (alsoRequests); each module counts toward the gate. */
   const owedPass = async (owed: string[], plan: Entry[]): Promise<void> =>
-    alsoRequests(owed, new Set(), true, false, () => plan.some((p) => sendable(p) || (p.skip === undefined && p.refused !== null && alsoAllowed(p.ecu))) || retryOwed());
+    alsoRequests(owed, new Set(), true, false, () => plan.some(sends) || retryOwed());
 
   // The modules left, in list order with last run's silent ones last, and what to do with each.
   const plan: Entry[] = modulesLeft(state).map((m) => {
@@ -1093,7 +1121,8 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   // `also` reads owed from an earlier call (D6), asked first after the first gate.
   const owed = alsoOwed();
   // A second try or an `also` read owed from an earlier call needs the first gate too, even with no first try left.
-  if (plan.some(sendable) || retryOwed() || owed.some(alsoAllowed)) {
+  // An `also` read alone (a module whose own job the policy refuses) needs it as well (sends).
+  if (plan.some(sends) || retryOwed() || owed.some(alsoAllowed)) {
     stop = await gate(true);
     // The run has read in this car session once the first gate has passed.
     const start = stop === null ? deps.sessionStart() : null;

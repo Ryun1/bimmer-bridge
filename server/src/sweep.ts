@@ -54,7 +54,7 @@ export interface SweepOptions {
   budgetSeconds: number;
   /** When the ediabas_sweep handler started (ms); the budget runs from here (default: now). */
   startedAt?: number;
-  /** Also ask each module that answered for IDENT in the same pass (SweepState.census; D6). */
+  /** Also ask each module that is not silent or skipped for IDENT in the same pass (SweepState.census; D6). */
   census: boolean;
 }
 
