@@ -871,7 +871,7 @@ test "purge flushes when its queries fail, though nothing is pending" {
     try std.testing.expectEqual(before + 1, test_hooks.flushes.load(.monotonic));
 }
 
-test "purge of a descriptor the queries fail on tries the tcflush, and that is Io" {
+test "purge of a closed descriptor: FIONREAD fails, TIOCOUTQ is not asked, the tcflush is tried and is Io" {
     var p: Port = .{ .fd = -1, .lock_fd = -1 };
     const before = test_hooks.flushes.load(.monotonic);
     try std.testing.expectError(error.Io, p.purge());
