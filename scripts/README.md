@@ -23,6 +23,7 @@ Every file, one line each:
 | `check-release-assets.sh` | the last release job's downloads: exactly this version's assets, each matching its `.sha256` |
 | `check-release-tag.sh` | the ref a release is built from is the tag v + VERSION, on a commit of main |
 | `formula-for-archive.mjs` | a copy of the Homebrew formula that installs a local source archive (CI's formula job) |
+| `ci-plan.mjs` | says which CI jobs a change needs: the macOS jobs unless a pull request changes only docs, and the Release build's legs |
 | `check-staged-server.mjs` | starts a staged install's MCP server through a relative link and asks it for `bridge_health` |
 | `check-no-bmw-files.sh` | fails if a tracked path is a BMW SGBD or library file (`.prg`, `.grp`, `.lib`) |
 | `check-public-tree.sh` | fails if anything that must not be public is in the tree (BMW files, VINs, owner paths, recordings, local config) |

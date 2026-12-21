@@ -1,0 +1,94 @@
+// tools/test/ci-plan.test.ts
+// scripts/ci-plan.mjs says which CI jobs a change needs. Each test runs the script as a child
+// process with the event as its argument and the changed paths on stdin, NUL-separated, the way
+// the workflow gives them (git diff --name-only -z).
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const script = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), "scripts", "ci-plan.mjs");
+
+const MACOS = { os: "macOS", runner: "macos-latest" };
+const LINUX = { os: "Linux", runner: "ubuntu-latest" };
+const LINUX_ARM = { os: "Linux aarch64", runner: "ubuntu-24.04-arm" };
+
+function run(args: string[], input = "") {
+  const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 30_000, input });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+function plan(event: string, paths: string[]): { macos: string; legs: { os: string; runner: string }[]; stdout: string } {
+  const r = run([event], paths.join("\0"));
+  expect(r.status, r.stderr).toBe(0);
+  const macos = /^macos=(.*)$/m.exec(r.stdout)?.[1] ?? "";
+  const legs = JSON.parse(/^release_legs=(.*)$/m.exec(r.stdout)?.[1] ?? "null");
+  return { macos, legs, stdout: r.stdout };
+}
+
+describe("scripts/ci-plan.mjs: which CI jobs a change needs", () => {
+  it("a push runs everything: the macOS jobs and all three Release build legs, macOS first", () => {
+    for (const [event, paths] of [["push", []], ["workflow_dispatch", []], ["push", ["docs/api.md"]]] as [string, string[]][]) {
+      const p = plan(event, paths);
+      expect(p.macos, event).toBe("true");
+      expect(p.legs, event).toEqual([MACOS, LINUX, LINUX_ARM]);
+    }
+  });
+
+  it("a pull request never builds the macOS Release leg", () => {
+    expect(plan("pull_request", ["docs/api.md"]).legs).toEqual([LINUX, LINUX_ARM]);
+    expect(plan("pull_request", ["server/src/config.ts"]).legs).toEqual([LINUX, LINUX_ARM]);
+  });
+
+  it("every event keeps the two Linux legs a tag releases", () => {
+    for (const event of ["push", "pull_request", "workflow_dispatch"]) {
+      const legs = plan(event, ["server/src/config.ts"]).legs;
+      expect(legs, event).toContainEqual({ os: "Linux", runner: "ubuntu-latest" });
+      expect(legs, event).toContainEqual({ os: "Linux aarch64", runner: "ubuntu-24.04-arm" });
+    }
+  });
+
+  it("a pull request that changes only docs skips the macOS jobs", () => {
+    const paths = ["docs/tools.md", "README.md", "skills/bimmer-bridge/SKILL.md", "docs/at-the-car/obd-checklist.md", "docs/history/results/x.json"];
+    expect(plan("pull_request", paths).macos).toBe("false");
+  });
+
+  it("one path that is not a doc runs them", () => {
+    for (const paths of [["docs/api.md", "server/src/config.ts"], ["third_party/ediabaslib"], [".github/workflows/ci.yml"], ["VERSION"]]) {
+      expect(plan("pull_request", paths).macos, paths.join(" ")).toBe("true");
+    }
+  });
+
+  it("a deleted code path beside a doc path runs them", () => {
+    expect(plan("pull_request", ["ediabasd/src/health.zig", "docs/health.md"]).macos).toBe("true");
+  });
+
+  it("a path that only looks like a doc runs them", () => {
+    for (const path of ["mydocs/x.txt", "watch/docs/x.png", "notes.md.sh", "docs", "x.MD"]) {
+      expect(plan("pull_request", [path]).macos, path).toBe("true");
+    }
+  });
+
+  it("a pull request with no changed path runs them", () => {
+    expect(plan("pull_request", []).macos).toBe("true");
+  });
+
+  it("paths are split at NUL only: a newline, a space or a non-ASCII letter stays in its path", () => {
+    expect(plan("pull_request", ["docs/a\nserver/b.ts", "docs/é x.md"]).macos).toBe("false");
+  });
+
+  it("prints two key=value lines and nothing else, the legs as one line of JSON", () => {
+    for (const [event, paths] of [["push", []], ["pull_request", ["docs/api.md"]], ["pull_request", ["VERSION"]]] as [string, string[]][]) {
+      expect(plan(event, paths).stdout).toMatch(/^macos=(true|false)\nrelease_legs=\[.*\]\n$/);
+    }
+  });
+
+  it("no event, or two arguments, is a usage error: exit 2, nothing on stdout", () => {
+    for (const args of [[], ["pull_request", "push"]]) {
+      const r = run(args);
+      expect(r.status, args.join(" ")).toBe(2);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toMatch(/usage/);
+    }
+  });
+});
