@@ -1949,7 +1949,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     obd:
       config.obdReader === undefined
         ? undefined
-        : { dataDir: config.dataDir, reader: config.obdReader, warnBelowVolts: config.battery.warnBelowVolts, auditLogPath: config.auditLogPath, spawn: deps.spawnObdlogd },
+        : { dataDir: config.dataDir, reader: config.obdReader, bleHelperPath: config.obdBleHelperPath, warnBelowVolts: config.battery.warnBelowVolts, auditLogPath: config.auditLogPath, spawn: deps.spawnObdlogd },
   };
 
   // A config error (an engine path that is not absolute, a setting left over from the VM backend)

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig, localConfigFile, voltageSourceErrors } from "../src/config.js";
+import { DEFAULT_EDIABASD_PATH, DEFAULT_LOCAL_CONFIG_PATH, DEFAULT_OBD_BLE_PATH, hostPathStyle, loadConfig, localConfigFile, voltageSourceErrors } from "../src/config.js";
 import { PINNED_ENGINE_PATH } from "../src/enginePin.js";
 import { PolicyGuard } from "../src/policy.js";
 import { LAST_VM_RELEASE, vmSettingRefusal } from "../src/removed.js";
@@ -30,6 +30,7 @@ describe("loadConfig", () => {
       moduleLabels: {},
       settingsName: "config.local.json",
       optionChecks: [],
+      obdBleHelperPath: DEFAULT_OBD_BLE_PATH,
     });
     expect(warnings).toEqual([]);
   });
@@ -246,7 +247,7 @@ describe("config.local.json", () => {
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(config.obdReader).toEqual({ kind: "spp", path: "/dev/cu.OBDII" });
     expect(warnings).toEqual([
-      `${path}: obdReader.baud is not a known key; it is ignored (known: kind, path, protocol).`,
+      `${path}: obdReader.baud is not a known key; it is ignored (known: kind, path, name, service, protocol).`,
       `${path}: obdReader.protocol must be "3", "4" or "5"; it is ignored (the reader searches for the protocol itself).`,
     ]);
   });
@@ -260,6 +261,77 @@ describe("config.local.json", () => {
   it("obdReader.path with ~/ and a relative HOME stops the server (B6)", () => {
     write({ obdReader: { kind: "spp", path: "~/obd" } });
     expect(loadConfig({ EDIABAS_DATA_DIR: "/d", EDIABAS_AUDIT_LOG: "/a", EDIABAS_HISTORY_FILE: "/hf", XDG_CONFIG_HOME: "/x" }, "rel", path).fatal).toMatch(/obdReader\.path in config\.local\.json/);
+  });
+  it("obdReader ble: a name gives the reader, service FFF0 by default; a service is upper-cased; a protocol is kept", () => {
+    write({ obdReader: { kind: "ble", name: "VEEPEAK" } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin")).toMatchObject({ config: { obdReader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } }, warnings: [] });
+    expect(loadConfig({}, "/h", path, "macos", "darwin").config.obdReader).toEqual({ kind: "ble", name: "VEEPEAK", service: "FFF0" });
+    write({ obdReader: { kind: "ble", name: "VEEPEAK", service: "fff0" } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin").config.obdReader).toEqual({ kind: "ble", name: "VEEPEAK", service: "FFF0" });
+    write({ obdReader: { kind: "ble", name: " VEEPEAK ", service: "0000fff0-0000-1000-8000-00805f9b34fb", protocol: "5" } });
+    const { config, warnings } = loadConfig({}, "/h", path, "macos", "darwin");
+    expect(config.obdReader).toEqual({ kind: "ble", name: "VEEPEAK", service: "0000FFF0-0000-1000-8000-00805F9B34FB", protocol: "5" });
+    expect(warnings).toEqual([]);
+    write({ obdReader: { kind: "ble", name: "VEEPEAK", service: "0000fff0" } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin").config.obdReader).toEqual({ kind: "ble", name: "VEEPEAK", service: "0000FFF0" });
+  });
+  it.each([
+    [{ kind: "ble" }],
+    [{ kind: "ble", name: "" }],
+    [{ kind: "ble", name: "   " }],
+    [{ kind: "ble", name: "A".repeat(41) }],
+    [{ kind: "ble", name: "VEE\nPEAK" }],
+    [{ kind: "ble", name: 7 }],
+    [{ kind: "ble", name: "VEEPEAK", service: "nonsense" }],
+    [{ kind: "ble", name: "VEEPEAK", service: "FFF" }],
+    [{ kind: "ble", name: "V", path: "/dev/cu.X" }],
+    [{ kind: "spp", path: "/dev/cu.X", name: "V" }],
+    [{ kind: "spp", path: "/dev/cu.X", service: "FFF0" }],
+  ])("obdReader %j is ignored with one warning", (value) => {
+    write({ obdReader: value });
+    const { config, warnings } = loadConfig({}, "/h", path, "macos", "darwin");
+    expect(config.obdReader).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^.*obdReader.*obdReader is ignored, so there are no obd_\* tools\.$/);
+  });
+  it("obdReader ble: a name of 40 characters is kept", () => {
+    write({ obdReader: { kind: "ble", name: "A".repeat(40) } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin").config.obdReader).toEqual({ kind: "ble", name: "A".repeat(40), service: "FFF0" });
+  });
+  it("obdReader: path with ble, and name with spp, name the key", () => {
+    write({ obdReader: { kind: "ble", name: "V", path: "/dev/cu.X" } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin").warnings[0]).toMatch(/obdReader\.path/);
+    write({ obdReader: { kind: "spp", path: "/dev/cu.X", name: "V" } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin").warnings[0]).toMatch(/obdReader\.name/);
+  });
+  it("obdReader ble on Linux is ignored with a warning", () => {
+    write({ obdReader: { kind: "ble", name: "VEEPEAK" } });
+    const { config, warnings } = loadConfig({}, "/h", path, "macos", "linux");
+    expect(config.obdReader).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/macOS.*obdReader is ignored, so there are no obd_\* tools\.$/);
+  });
+  it("obdReader: a kind that is neither spp nor ble names both", () => {
+    write({ obdReader: { kind: "usb", path: "/dev/cu.X" } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin").warnings).toEqual([
+      `${path}: obdReader.kind must be "spp" (a Bluetooth serial ELM327 reader) or "ble" (a Bluetooth LE one); obdReader is ignored, so there are no obd_* tools.`,
+    ]);
+  });
+  it("obdBleHelperPath: OBD_BLE_PATH with ~/ is expanded; unset or empty, the repo's build", () => {
+    expect(loadConfig({ OBD_BLE_PATH: "~/x/obd-ble" }, "/h", path).config.obdBleHelperPath).toBe("/h/x/obd-ble");
+    expect(loadConfig({}, "/h", path).config.obdBleHelperPath).toBe(DEFAULT_OBD_BLE_PATH);
+    expect(loadConfig({ OBD_BLE_PATH: "  " }, "/h", path).config.obdBleHelperPath).toBe(DEFAULT_OBD_BLE_PATH);
+    expect(DEFAULT_OBD_BLE_PATH).toMatch(/\/obd-ble\/out\/obd-ble$/);
+    expect(DEFAULT_OBD_BLE_PATH.startsWith("/")).toBe(true);
+  });
+
+  it.each(["obd-ble", "./obd-ble/out/obd-ble", "~", "~x/obd-ble"])("obdBleHelperPath: OBD_BLE_PATH %j is never started: a warning, and the repo's build", (value) => {
+    const { config, warnings, fatal } = loadConfig({ OBD_BLE_PATH: value }, "/h", path);
+    expect(config.obdBleHelperPath).toBe(DEFAULT_OBD_BLE_PATH);
+    expect(warnings).toEqual([`OBD_BLE_PATH must be an absolute path or start with ~/; it is ignored, and the obd-ble helper this repo builds (${DEFAULT_OBD_BLE_PATH}) is used.`]);
+    expect(fatal).toBeUndefined();
+    // With a relative HOME, an ignored value is not named as one to set absolutely.
+    expect(loadConfig({ OBD_BLE_PATH: value, EDIABAS_DATA_DIR: "/d", EDIABAS_AUDIT_LOG: "/a", EDIABAS_HISTORY_FILE: "/hf", EDIABASD_PATH: "/e" }, "rel", path).fatal ?? "").not.toContain("OBD_BLE_PATH");
   });
   it("vehicleOrder.file: a ~/ path is kept, expanded", () => {
     write({ vehicleOrder: { file: "~/car/fa.trc" } });

@@ -426,7 +426,9 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   const events: Event[] = [...thresholdEvents(series, th), ...stepEvents(series)];
   for (const g of gaps) {
     const att = g.attempts > 0 ? ` (${g.attempts} reconnect attempt${g.attempts === 1 ? "" : "s"})` : "";
-    events.push({ m: g.m0, text: `${off(g.m0)}–${off(g.m1)} gap ${Math.round(gapLengthMs(g) / 1000)} s: ${cleanText(g.reason, 120)}${att}` });
+    // Why the reconnect took that long: the last failed open's message, when the logger wrote one.
+    const why = typeof g.lastError === "string" && g.lastError.length > 0 ? `; last open error: ${cleanText(g.lastError, 160)}` : "";
+    events.push({ m: g.m0, text: `${off(g.m0)}–${off(g.m1)} gap ${Math.round(gapLengthMs(g) / 1000)} s: ${cleanText(g.reason, 120)}${att}${why}` });
   }
   const terminal: Event[] = [];
   if (end !== undefined && inWin(end.m)) terminal.push({ m: end.m, text: `${off(end.m)} end: ${cleanText(end.reason, 120)}` });
