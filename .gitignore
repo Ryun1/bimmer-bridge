@@ -47,3 +47,6 @@ reports/
 # gate/ (the telegram rule's tests) build output
 gate/zig-out/
 gate/.zig-cache/
+
+# obd-ble helper build output
+obd-ble/out/

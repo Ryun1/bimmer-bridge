@@ -17,6 +17,11 @@ export interface Port {
   /** Called once, when the port closes: `close()` ("closed") or the link dropping. */
   onClose(cb: (why: string) => void): void;
   close(): void;
+  /**
+   * Resolves when the port's resources are really released (the Bluetooth LE helper has exited),
+   * which can be later than `close()` returns. A port without it is released when `close()` returns.
+   */
+  readonly released?: Promise<void>;
 }
 
 /**

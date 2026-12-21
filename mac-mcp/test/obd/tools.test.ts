@@ -10,9 +10,9 @@ import type { AuditEntry } from "../../src/audit.js";
 import type { EdiabasBackend } from "../../src/backend.js";
 import { loadConfig } from "../../src/config.js";
 import { BridgeError } from "../../src/errors.js";
-import { runObdCli } from "../../src/obd/cli.js";
+import { noReaderMessage, runObdCli } from "../../src/obd/cli.js";
 import { ObdClient } from "../../src/obd/client.js";
-import { startDaemon, type DaemonHandle } from "../../src/obd/daemon.js";
+import { readerLabel, startDaemon, type DaemonHandle, type DaemonReader } from "../../src/obd/daemon.js";
 import { UNPLUG_LINE } from "../../src/obd/format.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { sessionsDir } from "../../src/obd/protocol.js";
@@ -70,15 +70,15 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function daemon(script: Record<string, FakeReply> = SCRIPT, openFails = false): Promise<DaemonHandle> {
+async function daemon(script: Record<string, FakeReply> = SCRIPT, openFails = false, reader: DaemonReader = { kind: "spp", path: "/dev/cu.FAKE-OBD" }): Promise<DaemonHandle> {
   const h = await startDaemon({
     dataDir: dir,
-    reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+    reader,
     policy: POLICY,
     warnBelowVolts: 12.2,
     idleExitMs: 60_000,
-    openPort: async (path) => {
-      if (openFails) throw new BridgeError("obd_reader_unavailable", `The OBD reader at ${path} could not be used (test). The user needs to turn the ignition on, then ask again.`);
+    openPort: async (r) => {
+      if (openFails) throw new BridgeError("obd_reader_unavailable", `The OBD reader at ${readerLabel(r)} could not be used (test). The user needs to turn the ignition on, then ask again.`);
       return new FakeElm(script, { delayMs: 1 });
     },
     keepAwake: () => ({ stop: () => {} }),
@@ -91,6 +91,7 @@ function obdDeps(extra: Partial<ObdToolDeps> = {}): ObdToolDeps {
   return {
     dataDir: dir,
     reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
+    bleHelperPath: "/opt/x/obd-ble",
     warnBelowVolts: 12.2,
     // Never a real detached daemon in a test: a spawn is recorded and starts nothing.
     spawn: (p) => void spawned.push(p),
@@ -188,6 +189,51 @@ describe("registration", () => {
     const a = new ObdActions(obdDeps({ reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, auditLogPath: "/logs/audit.log" }));
     expect(a.daemonConfig()).toEqual({ dataDir: dir, reader: { kind: "spp", path: "/dev/cu.X", protocol: "5" }, policyPath: defaultObdPolicyPath(), warnBelowVolts: 12.2, auditLogPath: "/logs/audit.log" });
   });
+
+  it("a ble reader goes to the recorder with its name, service, protocol and the obd-ble helper's path", () => {
+    const a = new ObdActions(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0", protocol: "5" }, bleHelperPath: "/opt/x/obd-ble" }));
+    expect(a.daemonConfig()).toEqual({
+      dataDir: dir,
+      reader: { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble", protocol: "5" },
+      policyPath: defaultObdPolicyPath(),
+      warnBelowVolts: 12.2,
+    });
+  });
+
+  it("bleHelperPath is required: a caller that left it out would ignore the owner's OBD_BLE_PATH", () => {
+    // @ts-expect-error -- no bleHelperPath.
+    const deps: ObdToolDeps = { dataDir: dir, reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } };
+    expect(deps.dataDir).toBe(dir);
+  });
+
+  it("createAppServer passes config.obdBleHelperPath to the recorder for a ble reader", async () => {
+    const settings = join(dir, "bridge.json");
+    writeFileSync(settings, JSON.stringify({ obdReader: { kind: "ble", name: "VEEPEAK" } }));
+    const { config, warnings } = loadConfig(
+      { EDIABAS_DATA_DIR: dir, EDIABAS_AUDIT_LOG: join(dir, "audit.log"), OBD_BLE_PATH: "/opt/x/obd-ble" },
+      dir,
+      settings,
+      "macos",
+      "darwin",
+    );
+    expect(warnings).toEqual([]);
+    const args: string[] = [];
+    const spawnObdlogd = (_p: string, json: string) => {
+      args.push(json);
+      // A recorder in this process on the reader it was given (FakeElm behind it), as a spawned one would be.
+      void daemon(SCRIPT, false, JSON.parse(json).reader as DaemonReader);
+    };
+    const server = createAppServer(config, { log: () => {}, enginePin: () => ({ ok: true, pinned: null }), spawnObdlogd });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await server.connect(serverT);
+    await client.connect(clientT);
+    const r = (await client.callTool({ name: "obd_health", arguments: {} })) as { content: { text?: string }[] };
+    await client.close();
+    expect(args).toHaveLength(1);
+    expect(JSON.parse(args[0] ?? "{}").reader).toEqual({ kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" });
+    expect(r.content[0]?.text).toMatch(/^OBD reader VEEPEAK \(Bluetooth LE\): /);
+  });
 });
 
 describe("the tools against obdlogd on FakeElm", () => {
@@ -242,6 +288,25 @@ describe("the tools against obdlogd on FakeElm", () => {
     expect(lines.at(-1)).toBe(UNPLUG_LINE);
     expect(UNPLUG_LINE).toBe("Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.");
     expect(r.text).not.toMatch(/WARNING/);
+  });
+
+  it("obd_health on a ble reader names it '<name> (Bluetooth LE)', never undefined or a path", async () => {
+    await daemon(SCRIPT, false, { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" });
+    const { call } = await connect(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" }, bleHelperPath: "/opt/x/obd-ble" }));
+    const r = await call("obd_health");
+    expect(r.isError).toBe(false);
+    expect(r.text.split("\n")[0]).toBe("OBD reader VEEPEAK (Bluetooth LE): ELM327 v1.5; protocol ISO 14230-4 (KWP2000) (ATDPN A5).");
+    expect(r.text).not.toContain("undefined");
+    expect(r.text).not.toContain("/opt/x/obd-ble");
+  });
+
+  it("a ble reader that cannot be opened: the open's message, with no undefined", async () => {
+    await daemon(SCRIPT, true, { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" });
+    const { call } = await connect(obdDeps({ reader: { kind: "ble", name: "VEEPEAK", service: "FFF0" } }));
+    const r = await call("obd_health");
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("VEEPEAK (Bluetooth LE)");
+    expect(r.text).not.toContain("undefined");
   });
 
   it("obd_health: a port voltage below battery.warnBelowVolts starts with the battery warning", async () => {
@@ -393,6 +458,12 @@ describe("bimmer-bridge-obdlog", () => {
     expect(await runObdCli(["frobnicate"], actions, io)).toBe(2);
     expect(err.at(-1)).toMatch(/usage: bimmer-bridge-obdlog/);
     expect(spawned).toEqual([]);
+  });
+
+  it("with no reader set, the message names both kinds of reader", () => {
+    expect(noReaderMessage("config.local.json")).toBe(
+      'No OBD reader is set: add "obdReader": {"kind": "spp", "path": "/dev/cu.<your reader>"} or {"kind": "ble", "name": "<your reader\'s name>"} to config.local.json (config.local.example.json shows the key).',
+    );
   });
 
   it("the build makes the CLI executable", () => {

@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import type { AuditEntry } from "../audit.js";
 import { BridgeError, cleanText } from "../errors.js";
+import { openBlePort } from "./blePort.js";
 import { decodeDtcs, decodeVin, supportedPids } from "./decode.js";
 import { LogEndedError, Logger, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
@@ -36,17 +37,34 @@ export interface KeepAwakeHold {
   stop(): void;
 }
 
+/** The reader the daemon owns: a Bluetooth serial device, or a Bluetooth LE one reached through the obd-ble helper. */
+export type DaemonReader =
+  | { kind: "spp"; path: string; protocol?: string | undefined }
+  | { kind: "ble"; name: string; service: string; helperPath: string; protocol?: string | undefined };
+
+/** What output calls the reader: the device path for spp, `<name> (Bluetooth LE)` for ble. */
+export function readerLabel(reader: DaemonReader): string {
+  return reader.kind === "spp" ? reader.path : `${reader.name} (Bluetooth LE)`;
+}
+
+/** The default opener: `openSppPort` for spp, `openBlePort` (the obd-ble helper) for ble. Either judges every line by `policy`. */
+function openReader(reader: DaemonReader, policy: ObdPolicy): Promise<Port> {
+  return reader.kind === "spp"
+    ? openSppPort(reader.path, policy)
+    : openBlePort(policy, { helperPath: reader.helperPath, name: reader.name, service: reader.service });
+}
+
 export interface DaemonOptions {
   dataDir: string;
-  reader: { kind: "spp"; path: string; protocol?: string | undefined };
+  reader: DaemonReader;
   policy: ObdPolicy;
   warnBelowVolts?: number | undefined;
   /** Default 300 000 (5 min). */
   idleExitMs?: number | undefined;
   /** The daemon's own session (no log running) closes after this long without an op (default 60 000). */
   sessionIdleMs?: number | undefined;
-  /** Test seam: opens the reader (default `openSppPort(path, policy)`). */
-  openPort?: (path: string) => Promise<Port>;
+  /** Test seam: opens the reader (default `openSppPort(reader.path, policy)` for spp, `openBlePort(policy, …)` for ble). */
+  openPort?: (reader: DaemonReader) => Promise<Port>;
   audit?: (e: AuditEntry) => Promise<void>;
   /** Test seam: holds off idle sleep while recording (default `caffeinate -i -w <pid>` on macOS). */
   keepAwake?: () => KeepAwakeHold;
@@ -78,19 +96,33 @@ const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : "internal_error");
 
+/** The log header's `reader`: the device path for spp (as before ble existed), the name and service for ble; never the helper's path. */
+function readerHeader(reader: DaemonReader, elm: string): Record<string, string> {
+  return reader.kind === "spp" ? { path: reader.path, elm, transport: "bt-spp" } : { name: reader.name, service: reader.service, elm, transport: "bt-le" };
+}
+
 /**
  * An ElmSession that closes the protocol (`ATPC`, so the ELM stops its keep-alives on the K-line
  * and the DME can sleep) before it closes the port, unless its last line timed out: after a
- * timeout nothing is written "to unstick" the reader (Review Focus 2).
+ * timeout nothing is written "to unstick" the reader (Review Focus 2). Its closing (tracked) ends
+ * when the port is released (`Port.released`: the Bluetooth LE helper has exited), so the next
+ * session never meets the last one's helper on the reader.
  */
 class GentleSession extends ElmSession {
   private lastTimedOut = false;
   private closing: Promise<void> | null = null;
   private readonly track: (p: Promise<void>) => void;
+  private readonly link: Port;
 
   constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number) {
     super(port, { ...(protocol === undefined ? {} : { protocol }), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
     this.track = track;
+    this.link = port;
+  }
+
+  /** Settles when the session's close has finished, the port released (at once if it was never closed). */
+  whenClosed(): Promise<void> {
+    return this.closing ?? Promise.resolve();
   }
 
   override send(line: string, timeoutMs?: number): Promise<Reply> {
@@ -108,15 +140,19 @@ class GentleSession extends ElmSession {
 
   override close(): void {
     if (this.closing !== null) return;
+    const released = () => this.link.released ?? Promise.resolve();
     if (this.lastTimedOut) {
-      this.closing = Promise.resolve();
       super.close();
-      return;
+      this.closing = released();
+    } else {
+      this.closing = super
+        .send("ATPC", ATPC_TIMEOUT_MS)
+        .then(
+          () => super.close(),
+          () => super.close(),
+        )
+        .then(released);
     }
-    this.closing = super.send("ATPC", ATPC_TIMEOUT_MS).then(
-      () => super.close(),
-      () => super.close(),
-    );
     this.track(this.closing);
   }
 }
@@ -138,6 +174,8 @@ interface LogRun {
   done: Promise<void>;
   /** `logStop` asked for the end (it writes the audit line, not `runLog`). */
   stopRequested: boolean;
+  /** A reconnect's open the logger is waiting for, or null. */
+  opening: Promise<Own> | null;
   endReason: string | null;
 }
 
@@ -313,7 +351,7 @@ class Daemon implements DaemonHandle {
   private readonly server: Server;
   private readonly version: number;
   private readonly clients = new Set<Socket>();
-  private readonly openPort: (path: string) => Promise<Port>;
+  private readonly openPort: (reader: DaemonReader) => Promise<Port>;
   private readonly idleExitMs: number;
   private readonly sessionIdleMs: number;
   private own: Own | null = null;
@@ -321,6 +359,8 @@ class Daemon implements DaemonHandle {
   private lastLog: LogRun | null = null;
   private awake: KeepAwakeHold | null = null;
   private readonly closings = new Set<Promise<void>>();
+  /** Reconnect opens of a log stopped while they were pending: each ends once its session (if any) has closed. */
+  private readonly orphans = new Set<Promise<void>>();
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -334,7 +374,7 @@ class Daemon implements DaemonHandle {
     this.version = opts.protocolVersion ?? PROTOCOL_VERSION;
     this.idleExitMs = opts.idleExitMs ?? DEFAULT_IDLE_EXIT_MS;
     this.sessionIdleMs = opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
-    this.openPort = opts.openPort ?? ((path) => openSppPort(path, opts.policy));
+    this.openPort = opts.openPort ?? ((reader) => openReader(reader, opts.policy));
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve;
     });
@@ -372,11 +412,12 @@ class Daemon implements DaemonHandle {
     this.server.close();
     const run = this.log;
     if (run !== null) {
-      run.logger.stop("obdlogd stopped");
+      this.stopLog(run, "obdlogd stopped");
       await run.done;
     }
     await this.queue.catch(() => {});
     this.closeOwn();
+    await Promise.all([...this.orphans]);
     await this.settle();
     try {
       unlinkSync(this.sock);
@@ -556,10 +597,12 @@ class Daemon implements DaemonHandle {
     void p.finally(() => this.closings.delete(p));
   };
 
-  /** Opens the reader and runs `init()`; waits for an earlier session's close first. */
+  /** Opens the reader and runs `init()`; waits for an earlier session's close (and a stopped log's pending open) first. */
   private async openSession(): Promise<Own> {
+    // The orphans there are now: never this open itself, which an orphan may later become.
+    await Promise.all([...this.orphans]);
     await this.settle();
-    const port = await this.openPort(this.opts.reader.path);
+    const port = await this.openPort(this.opts.reader);
     const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs);
     try {
       const info = await session.init();
@@ -754,7 +797,7 @@ class Daemon implements DaemonHandle {
       if (!(e instanceof BridgeError && e.code === "obd_timeout")) throw e;
     }
     return {
-      reader: this.opts.reader.path,
+      reader: readerLabel(this.opts.reader),
       elm: info.elm,
       protocol: info.protocol,
       dpn: info.dpn,
@@ -799,7 +842,7 @@ class Daemon implements DaemonHandle {
         started: now.toISOString(),
         label,
         preset,
-        reader: { path: this.opts.reader.path, elm: first.info.elm, transport: "bt-spp" },
+        reader: readerHeader(this.opts.reader, first.info.elm),
         protocol: first.info.protocol,
         dpn: first.info.dpn,
         pids: defs.map(({ def, weight }) => ({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, weight })),
@@ -822,7 +865,13 @@ class Daemon implements DaemonHandle {
               pending = null;
               return s;
             }
-            return (await this.openSession()).session;
+            const opening = this.openSession();
+            run.opening = opening;
+            try {
+              return (await opening).session;
+            } finally {
+              if (run.opening === opening) run.opening = null;
+            }
           },
           writer,
           clock: { now: () => new Date(), mono: () => performance.now() },
@@ -848,6 +897,7 @@ class Daemon implements DaemonHandle {
         endReason: null,
         done: Promise.resolve(),
         stopRequested: false,
+        opening: null,
       };
       this.awake = (this.opts.keepAwake ?? caffeinate)();
       this.log = run;
@@ -900,10 +950,31 @@ class Daemon implements DaemonHandle {
       return last === null ? { stopped: false } : { stopped: false, session: last.session, endReason: last.endReason, summary: this.summary(last) };
     }
     run.stopRequested = true;
-    run.logger.stop("stopped by the user");
+    this.stopLog(run, "stopped by the user");
     await run.done;
     await this.audit({ time: new Date(), tool: "obdlogd:logStop", outcome: "ok", durationMs: performance.now() - t0, job: run.session });
     return { stopped: true, session: run.session, endReason: run.endReason, summary: this.summary(run) };
+  }
+
+  /**
+   * Stops a log at once, even while its reconnect's open is pending (a Bluetooth LE scan can take
+   * ~20 s). That open becomes an orphan: when it brings a session, the session is closed (ATPC,
+   * the helper gone), and the next session waits for that (`openSession`), not the stop.
+   */
+  private stopLog(run: LogRun, reason: string): void {
+    run.logger.stop(reason);
+    const late = run.opening;
+    if (late === null) return;
+    run.opening = null;
+    const orphan = late.then(
+      (own) => {
+        own.session.close();
+        return own.session.whenClosed();
+      },
+      () => undefined,
+    );
+    this.orphans.add(orphan);
+    void orphan.finally(() => this.orphans.delete(orphan));
   }
 
   private summary(run: LogRun): string {

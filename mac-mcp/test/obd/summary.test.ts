@@ -111,6 +111,8 @@ describe("summarise", () => {
     expect(lines[0]).toMatch(/^OBD log "cold start" \(preset warmup\), started .+, 10:0\d long, \d+ samples, [\d.]+ per second while connected; 1 gap\(s\), 26 s; 0 NO DATA\.$/);
     expect(text).toMatch(/\+07:0\d–\+07:1\d stft_b1 \(Short-term fuel trim bank 1\) past ±15 % \(peak 21\.\d at \+07:0\d\)/);
     expect(text).toMatch(/\+05:00–\+05:26 gap 26 s: bluetooth link lost .*\(4 reconnect attempts\)/);
+    // The gap line's lastError says why the reconnect took that long.
+    expect(text).toContain("gap 26 s: bluetooth link lost (obd_reader_unavailable) (4 reconnect attempts); last open error: fixture: reader out of range\n");
     expect(text).toMatch(/ltft_b1 .*step 0\.00 → 3\.13/);
     expect(text).toMatch(/end: duration reached/);
     expect(text).not.toMatch(/without an end line/);
@@ -128,6 +130,9 @@ describe("summarise", () => {
     expect(text).toMatch(/iat \(Intake air temperature\) \d+ steps of more than 8\.00 within 10 s/);
     expect(text).toMatch(/\+30:00–\+30:30 gap 30 s/);
     expect(text).toMatch(/\+1:23:20–\+1:24:00 gap 40 s/);
+    // A gap without lastError prints as it always did.
+    expect(text).toContain("+30:00–+30:30 gap 30 s: bluetooth link lost (write failed) (3 reconnect attempts)\n");
+    expect(text).not.toContain("last open error");
     expect(text).toMatch(/\+2:00:00 end: duration reached/);
     expect(text.length).toBeLessThanOrEqual(6000);
   });
@@ -149,6 +154,26 @@ describe("summarise", () => {
     expect(text.split("\n")[0]).toMatch(/1 gap\(s\), 1500 s;/);
     // The rate is per connected (monotonic) second: the sleep is not in it.
     expect(text.split("\n")[0]).toMatch(/121 samples, 1\.0 per second while connected/);
+  });
+
+  it("a gap's lastError is shown cleaned (no control characters) and cut to 160 characters", () => {
+    const start = Date.parse("2026-12-15T12:00:00.000Z");
+    const out = [JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "s", label: "lasterr", preset: "drive", started: new Date(start).toISOString() })];
+    for (let m = 0; m <= 60_000; m += 1000) {
+      if (m > 20_000 && m < 40_000) continue;
+      out.push(JSON.stringify({ t: new Date(start + m).toISOString(), m, pid: "0C", v: 800, lat: 100 }));
+    }
+    const long = `not found\nin the scan ${"x".repeat(300)}`;
+    out.push(JSON.stringify({ type: "gap", from: new Date(start + 20_000).toISOString(), to: new Date(start + 40_000).toISOString(), m0: 20_000, m1: 40_000, reason: "bluetooth link lost (obd_reader_unavailable)", attempts: 3, lastError: long }));
+    out.push(JSON.stringify({ type: "end", t: new Date(start + 60_000).toISOString(), m: 60_000, reason: "stopped by the user", samples: 41, gaps: 1 }));
+    const path = join(dir, "lasterr.jsonl");
+    writeFileSync(path, `${out.join("\n")}\n`);
+    const text = summarise(readSession(path));
+    const line = text.split("\n").find((l) => l.includes("last open error")) ?? "";
+    expect(line).toMatch(/gap 20 s: bluetooth link lost \(obd_reader_unavailable\) \(3 reconnect attempts\); last open error: not found in the scan x+/);
+    const shown = line.slice(line.indexOf("last open error: ") + "last open error: ".length);
+    expect(shown.length).toBeLessThanOrEqual(160);
+    expect(shown).not.toMatch(/[\u0000-\u001f]/);
   });
 
   it("a torn file: the summary says the session ended without an end line", () => {
