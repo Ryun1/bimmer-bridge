@@ -293,6 +293,15 @@ describe("openBlePort over the fake obd-ble helper", () => {
     expect(alive(helperPid())).toBe(false);
   });
 
+  it.each([
+    ["usage", ` It said: unknown option --service`],
+    ["usageplain", ""],
+  ])("%s: exit 64 says the helper does not accept the bridge's arguments, with its reason when it gave one", async (name, said) => {
+    const e = await errOf(openBlePort(policy, opts(name)));
+    expect(e.code).toBe("obd_reader_unavailable");
+    expect(e.message).toBe(PREFIX(name) + `the helper ${helper} does not accept the bridge's arguments. Rebuild it (from a source checkout: dev/update-mac.sh).${said}`);
+  });
+
   it("a helper killed with SIGTERM while scanning: the open rejects once with [obd_reader_unavailable], well before the scan timeout", { timeout: 15_000 }, async () => {
     let rejections = 0;
     let resolutions = 0;

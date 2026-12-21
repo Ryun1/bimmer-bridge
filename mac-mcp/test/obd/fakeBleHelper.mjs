@@ -95,6 +95,12 @@ function startCount() {
 
 if (failures[name]) {
   end(...failures[name]);
+} else if (name === "usage") {
+  // A helper of another contract: refuses the arguments, its usage error as an `end` event.
+  end(64, "unknown option --service");
+} else if (name === "usageplain") {
+  // As usage, but the usage line is plain text, not an event.
+  process.stderr.write("usage: obd-ble --device <text>\n", () => process.exit(64));
 } else if (name === "lingers") {
   // Ready, then ignores the end of its input: it goes only on a signal.
   event({ event: "ready", name, service, notify: "FFF1", write: "FFF2", writeBytes: 20 });

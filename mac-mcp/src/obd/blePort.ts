@@ -262,6 +262,12 @@ class BlePort implements Port {
         case 5:
           this.failOpen(`its Bluetooth LE side is not the expected kind${reason ? `: ${reason}` : "."}`);
           break;
+        case 64:
+          // A helper of another contract: it refused the arguments (its usage error, when it gave one as an event, is the reason).
+          this.failOpen(
+            `the helper ${cleanText(this.opts.helperPath, 200)} does not accept the bridge's arguments. Rebuild it (from a source checkout: dev/update-mac.sh).${reason ? ` It said: ${reason}` : ""}`,
+          );
+          break;
         default:
           this.failOpen(ended);
       }
