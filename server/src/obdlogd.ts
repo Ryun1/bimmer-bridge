@@ -38,6 +38,7 @@ async function main(): Promise<void> {
     policy,
     warnBelowVolts: cfg.warnBelowVolts,
     idleExitMs: cfg.idleExitMs,
+    ...(cfg.dashboard !== undefined ? { dashboard: cfg.dashboard } : {}),
     ...(audit !== undefined ? { audit: (e) => audit.record(e) } : {}),
     log,
   });

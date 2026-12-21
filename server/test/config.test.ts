@@ -247,7 +247,7 @@ describe("config.local.json", () => {
     const { config, warnings } = loadConfig({}, "/h", path);
     expect(config.obdReader).toEqual({ kind: "spp", path: "/dev/cu.OBDII" });
     expect(warnings).toEqual([
-      `${path}: obdReader.baud is not a known key; it is ignored (known: kind, path, name, service, protocol).`,
+      `${path}: obdReader.baud is not a known key; it is ignored (known: kind, path, name, service, protocol, dashboard, dashboardPort).`,
       `${path}: obdReader.protocol must be "3", "4" or "5"; it is ignored (the reader searches for the protocol itself).`,
     ]);
   });
@@ -258,6 +258,33 @@ describe("config.local.json", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/obdReader/);
   });
+  it("obdReader.dashboard and dashboardPort are kept for both kinds", () => {
+    write({ obdReader: { kind: "spp", path: "/dev/cu.OBDII", dashboard: false, dashboardPort: 8123 } });
+    expect(loadConfig({}, "/h", path)).toMatchObject({ config: { obdReader: { kind: "spp", path: "/dev/cu.OBDII", dashboard: false, dashboardPort: 8123 } }, warnings: [] });
+    write({ obdReader: { kind: "spp", path: "/dev/cu.OBDII", dashboard: true, dashboardPort: 1024 } });
+    expect(loadConfig({}, "/h", path).config.obdReader).toEqual({ kind: "spp", path: "/dev/cu.OBDII", dashboard: true, dashboardPort: 1024 });
+    write({ obdReader: { kind: "ble", name: "VEEPEAK", dashboardPort: 65535 } });
+    expect(loadConfig({}, "/h", path, "macos", "darwin")).toMatchObject({
+      config: { obdReader: { kind: "ble", name: "VEEPEAK", service: "FFF0", dashboardPort: 65535 } },
+      warnings: [],
+    });
+  });
+
+  it("obdReader.dashboard or dashboardPort that breaks its rule is a warning and that key is ignored; the reader stays", () => {
+    for (const bad of ["yes", 1, null]) {
+      write({ obdReader: { kind: "spp", path: "/dev/cu.OBDII", dashboard: bad } });
+      const { config, warnings } = loadConfig({}, "/h", path);
+      expect(config.obdReader, JSON.stringify(bad)).toEqual({ kind: "spp", path: "/dev/cu.OBDII" });
+      expect(warnings).toEqual([`${path}: obdReader.dashboard must be true or false; it is ignored (the live page is on).`]);
+    }
+    for (const bad of [80, 1023, 65536, 8080.5, "8080", -1, null]) {
+      write({ obdReader: { kind: "spp", path: "/dev/cu.OBDII", dashboardPort: bad } });
+      const { config, warnings } = loadConfig({}, "/h", path);
+      expect(config.obdReader, JSON.stringify(bad)).toEqual({ kind: "spp", path: "/dev/cu.OBDII" });
+      expect(warnings).toEqual([`${path}: obdReader.dashboardPort must be a whole number from 1024 to 65535; it is ignored (the live page takes a free port).`]);
+    }
+  });
+
   it("obdReader.path with ~/ and a relative HOME stops the server (B6)", () => {
     write({ obdReader: { kind: "spp", path: "~/obd" } });
     expect(loadConfig({ EDIABAS_DATA_DIR: "/d", EDIABAS_AUDIT_LOG: "/a", EDIABAS_HISTORY_FILE: "/hf", XDG_CONFIG_HOME: "/x" }, "rel", path).fatal).toMatch(/obdReader\.path in config\.local\.json/);

@@ -65,6 +65,8 @@ export interface LogStartResult {
   voltageEverySec: number;
   maxMinutes?: number;
   estimatedRatePerSec: Record<string, number>;
+  /** The live page's address, while the recorder serves it. */
+  dashboardUrl?: string;
 }
 
 export interface LogStatusResult {
@@ -78,6 +80,8 @@ export interface LogStatusResult {
   gaps: number;
   pids: { pid: string; key: string; name: string; unit: string; ratePerSec: number; last?: { v: number; t: string } }[];
   endReason?: string | null;
+  /** The live page's address, while the recorder serves it (also after the log has ended). */
+  dashboardUrl?: string;
 }
 
 export interface LogStopResult {
@@ -188,6 +192,15 @@ export function formatDtcs(d: DtcResult, warnBelowVolts: number | undefined): st
   return out.join("\n");
 }
 
+/** Only an address of this form is printed: the recorder's own listener, never text it did not build. */
+const DASHBOARD_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}\/$/;
+
+/** The live page's line, or nothing when the result has no address (or one not of the listener's form). */
+function liveLine(url: string | undefined): string[] {
+  if (url === undefined || !DASHBOARD_URL.test(url)) return [];
+  return [`Live page, on this Mac only (for a passenger or a parked car, not for the driver to watch): ${url}`];
+}
+
 export function formatLogStart(r: LogStartResult, engineOffStopMin: number): string {
   const out = [
     `OBD log started: ${t(r.session, 120)}`,
@@ -201,6 +214,7 @@ export function formatLogStart(r: LogStartResult, engineOffStopMin: number): str
   out.push(`Voltage at the OBD port (ATRV) every ${r.voltageEverySec} s.`);
   out.push("The rates are estimates from 5 requests a second until the reader's real rate is measured.");
   out.push(`The log ends with obd_log_stop${r.maxMinutes === undefined ? "" : ", at its time limit,"} or by itself after ${engineOffStopMin} minutes with the engine off.`);
+  out.push(...liveLine(r.dashboardUrl));
   return out.join("\n");
 }
 
@@ -218,6 +232,7 @@ export function formatLogStatus(s: LogStatusResult | null): string {
       "No OBD log is running.",
       `The last one: ${sessionLine(s)}, ran ${duration(s.elapsedMs ?? 0)}; it ended: ${t(s.endReason ?? "reason not recorded", 80)}.`,
       counts,
+      ...liveLine(s.dashboardUrl),
     ].join("\n");
   }
   const out = [`OBD log running: ${sessionLine(s)}, ${duration(s.elapsedMs ?? 0)} so far.`, counts];
@@ -225,6 +240,7 @@ export function formatLogStatus(s: LogStatusResult | null): string {
     const last = p.last === undefined ? "no value yet" : `last ${withUnit(p.last.v, t(p.unit, 10))} at ${storedTime(p.last.t)}`;
     out.push(`  ${t(p.key, 20)} (${t(p.pid, 4)}) ${t(p.name)}: ${num(p.ratePerSec)} a second, ${last}`);
   }
+  out.push(...liveLine(s.dashboardUrl));
   return out.join("\n");
 }
 
