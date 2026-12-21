@@ -1,6 +1,6 @@
 # Eval: A job returns job_needs_review
 
-How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed (plan 11, decision 4).
+How it is run now: at the desk, against the replay engine (`ediabasd-replay`) with a recording of the owner's, since no recording made at the car is committed ([the owner's decision 4](../../docs/history/results/m4-results.md#12-the-owners-decisions)).
 
 ## Prompt
 > Read STATUS_<job> on <ecu> for me (use the job and ECU the scenario provides)

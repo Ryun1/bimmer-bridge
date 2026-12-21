@@ -1,7 +1,7 @@
 namespace EdiabasAgent.Core;
 
 /// <summary>Codes the native engine reports in place of EDIABAS's own when libkline gave the
-/// reason (all above EDIABAS's range). docs/api.md, "ediabasd stdio".</summary>
+/// reason (all above EDIABAS's range). docs/api.md, "Errors".</summary>
 public static class NativeErrorCodes
 {
     public const int NoDevice = 9001;

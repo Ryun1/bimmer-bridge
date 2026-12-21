@@ -1,134 +1,1219 @@
 # MCP tools — contract
 
-What the MCP server (`server/`) offers Claude. The engine it starts is `ediabasd`, whose stdio
-contract is [api.md](api.md). Skills are written against this file. Every tool has
-`readOnlyHint: true` except `car_log_add` and `car_log_remove`, which write the Mac's car log file
-and send nothing to the car ([Car log](#car-log)); none is destructive. The tools that send jobs to the car (`ediabas_job`,
-`ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_vehicle_status`,
-`ediabas_sweep`, `ediabas_census`, `ediabas_drain_read`) have `idempotentHint: false`, so a client does not send one
-again by itself, and so do the five `obd_*` tools that talk to the OBD reader (`obd_health`,
-`obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`), and so do `car_log_add` and
-`car_log_remove`; every other tool has `idempotentHint: true`.
+What the MCP server (`server/`) offers Claude: each tool's arguments, answer and errors. The
+engine it starts is `ediabasd`, whose stdio contract is [api.md](api.md): every `ediabas_*` tool
+that reads an SGBD file or the car goes to `ediabasd serve`, a child process the server starts on
+this machine; the engine drives the K+DCAN cable through libkline, whose frame gate enforces the
+telegram rule (`policy/telegrams.json`). Skills are written against this file, and the server code
+follows it: change this file first.
 
 There are 23 tools without `obdReader` in the settings file: `bridge_health`, `bridge_logs_list`,
-`bridge_logs_read`, seventeen `ediabas_*` tools and the three `car_log_*` tools. With `obdReader` set there are 31: the eight
-`obd_*` tools of the Bluetooth OBD reader are added ([below](#obd-bluetooth-reader)); without it
-they are not registered at all. The `vm_*` tools (a screenshot of the Windows VM, its windows and its log
-files) are not this server's: they come from the separate watch server `bimmer-vm-watch`
-([watch/server/README.md](../watch/server/README.md)), which has no job, no policy and no cable.
+`bridge_logs_read`, seventeen `ediabas_*` tools and the three `car_log_*` tools. With `obdReader`
+set there are 31: the eight `obd_*` tools of the Bluetooth OBD reader are added
+([below](#obd-bluetooth-reader)); without it they are not registered at all. The `vm_*` tools (a
+screenshot of the Windows VM, its windows and its log files) are not this server's: they come from
+the separate watch server `bimmer-vm-watch` ([watch/server/README.md](../watch/server/README.md)),
+which has no job, no policy and no cable.
 
-**The engine.** Every `ediabas_*` tool that reads an SGBD file or the car goes to `ediabasd serve`
-([api.md](api.md#ediabasd-stdio-native-engine)), a child process the server starts on this
-machine; the engine drives the K+DCAN cable through libkline, whose frame gate enforces the
-telegram rule (`policy/telegrams.json`). `EDIABASD_PATH` (else `ediabasdPath` in the settings
-file) names the engine: in a source checkout the default is `ediabasd/zig-out/bin/ediabasd`, which
-`scripts/update-mac.sh` builds and pins; an installed bridge's launcher sets `EDIABASD_PATH` to the
-`ediabasd` beside it. `ediabasdConfig` names the engine's config file (default
-`$XDG_CONFIG_HOME/bimmer-bridge/config.json`, else `~/.config/bimmer-bridge/config.json`). The
-engine's paths must be absolute or start with `~/`, as `capturesDir` must: a bare name would be
-looked up on the inherited `PATH` and a relative path resolved against the server's working
-directory. Such a path is a start-up warning, no engine is started (no default stands in for it),
-and `bridge_health` and every `ediabas_*` tool answer `config_error` naming the key until it is
-fixed.
+**Names.** `bridge_*` tools report on the bridge itself (the engine, the cable, the engine's log
+files). `ediabas_*` tools read SGBD files or the car through the engine, or the Mac's own stored
+reads of it. `car_log_*` tools keep the owner's log of what was done to the car. `obd_*` tools use
+the Bluetooth OBD reader.
 
-**The settings file.** In a source checkout it is `config.local.json` at the repo root
-(git-ignored). An installed bridge's launcher sets `EDIABAS_LOCAL_CONFIG` (when it is unset) to
-`bridge.json` in `$XDG_CONFIG_HOME/bimmer-bridge/` (else `~/.config/bimmer-bridge/`), beside the
-engine's `config.json`. `EDIABAS_LOCAL_CONFIG` must be an absolute path: a relative one is not read,
-no engine is started and every `ediabas_*` tool and `bridge_health` answer `config_error`. A
-missing file means every setting has its default. Every message that tells the user to set or fix
-a key names the file in use: `config.local.json`, or the path `EDIABAS_LOCAL_CONFIG` gave. Three
-labels printed beside a reading say "the settings file" instead (an odometer offset, a dash-scale
-stamp, a module expected to be silent). Below, "`config.local.json`" means whichever of the two the
-server reads.
+**Annotations.** Every tool has `readOnlyHint: true` except `car_log_add` and `car_log_remove`,
+which write the Mac's car log file and send nothing to the car ([Car log](#car-log)); none is
+destructive. The tools that send jobs to the car (`ediabas_job`, `ediabas_jobs`, `ediabas_watch`,
+`ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_sweep`, `ediabas_census`,
+`ediabas_drain_read`) have `idempotentHint: false`, so a client does not send one again by itself,
+and so do the five `obd_*` tools that talk to the OBD reader (`obd_health`, `obd_read`,
+`obd_read_dtcs`, `obd_log_start`, `obd_log_stop`), and so do `car_log_add` and `car_log_remove`;
+every other tool has `idempotentHint: true`.
 
-**Settings that ask for the VM are refused.** Release 0.15.0 was the last whose bridge could send
-the `ediabas_*` tools to the Windows VM.
-`"backend": "vm"` (any letter case) or `EDIABAS_BACKEND=vm`, and a set `EDIABAS_AGENT_URL` with
-no backend named `native`, are each a start-up warning, and `bridge_health` and every `ediabas_*`
-tool answer `config_error` saying the setting asks for what was removed and to remove it;
-nothing is sent and no engine is started (the cable on this machine is never used in its place).
-`"backend": "native"` and `EDIABAS_BACKEND=native` are accepted; any other value is a
-`config_error`. The watch server's keys (`vmName`, `vmMac`, `agentPort`) and variables
-(`EDIABAS_AGENT_PORT`, `EDIABAS_AGENT_TOKEN`, `EDIABAS_VM_NAME`, `EDIABAS_VM_MAC`) are known and
-passed over in silence; none of them reaches the engine.
+| Tool | What it does | Reads the car |
+|---|---|---|
+| [`bridge_health`](#bridge_health) | the engine, the cable, the frame gate, the latch, the policy and the approvals | no |
+| [`bridge_logs_list`](#bridge_logs_list) | lists the engine's audit log, traces and recordings | no |
+| [`bridge_logs_read`](#bridge_logs_read) | reads one of those files | no |
+| [`ediabas_list_ecus`](#ediabas_list_ecus) | the SGBD names in the Ecu folder | no |
+| [`ediabas_describe`](#ediabas_describe) | an SGBD's jobs, one job, or one of its tables, from the file | no |
+| [`ediabas_fault_text`](#ediabas_fault_text) | the text of fault and info codes, from the SGBD files | no |
+| [`ediabas_find_jobs`](#ediabas_find_jobs) | searches SGBDs for jobs by keyword | no |
+| [`ediabas_vehicle_status`](#ediabas_vehicle_status) | ignition, the cable's voltages and configured voltage sources | yes |
+| [`ediabas_job`](#ediabas_job) | runs one allowed read job | yes |
+| [`ediabas_jobs`](#ediabas_jobs) | runs up to 20 allowed read jobs in one request | yes |
+| [`ediabas_watch`](#ediabas_watch) | runs one job repeatedly and shows what changes | yes |
+| [`ediabas_read_faults`](#ediabas_read_faults) | fault memory (and info memory) of up to 20 modules | yes |
+| [`ediabas_sweep`](#ediabas_sweep) | fault memory of every expected module, a few per call | yes |
+| [`ediabas_census`](#ediabas_census) | `IDENT` of every expected module, a few per call | yes |
+| [`ediabas_drain_read`](#ediabas_drain_read) | the standard battery-drain read in three steps | yes |
+| [`ediabas_changes`](#ediabas_changes) | what changed between two stored car sessions | no |
+| [`ediabas_session_report`](#ediabas_session_report) | a stored car session as markdown | no |
+| [`ediabas_fault_history`](#ediabas_fault_history) | one timeline per fault code across stored sessions | no |
+| [`ediabas_module_check`](#ediabas_module_check) | expected modules against the ones that answered | no |
+| [`ediabas_trend`](#ediabas_trend) | a table of battery and wake-up values across stored reads | no |
+| [`car_log_add`](#car_log_add) | records an event in the car log | no |
+| [`car_log_list`](#car_log_list) | lists the car log | no |
+| [`car_log_remove`](#car_log_remove) | marks a car log event removed | no |
+| [`obd_health`](#obd_health) | the OBD reader, the port voltage, supported PIDs, the VIN | yes (OBD reader) |
+| [`obd_read`](#obd_read) | reads up to 12 PIDs once | yes (OBD reader) |
+| [`obd_read_dtcs`](#obd_read_dtcs) | the MIL, stored and pending codes, the freeze frame | yes (OBD reader) |
+| [`obd_log_start`](#obd_log_start) | starts a log of PIDs on a drive | yes (OBD reader) |
+| [`obd_log_status`](#obd_log_status) | the running log | no |
+| [`obd_log_stop`](#obd_log_stop) | stops the running log | talks to the reader |
+| [`obd_log_list`](#obd_log_list) | the stored OBD logs | no |
+| [`obd_log_read`](#obd_log_read) | a stored OBD log's summary | no |
 
-**Before a request.** Each `ediabas_*` call that reads an SGBD file or the car first reads the
-engine's `health` and refuses with `policy_mismatch` when its policy hash differs from the Mac's or
-it reports none, then with `gate_mismatch` when the engine's frame gate is not built from this
-Mac's `policy/telegrams.json` (its `gate.list` is not the first 12 hex digits of the Mac's
-SHA-256, `gate.matches` is false, the engine reports no gate, or the Mac cannot read its own file).
-A tool that sends jobs also checks the latch, that the engine's state folder comes from `stateDir`
-in its config, that the latch can be kept on disk, that the engine reports what it sends and that
-this Mac's own telegram rule loaded (`checkEngineHealth` in `server/src/server.ts`). When the
-engine was started afresh for a request that runs a job (the first request, or after the engine
-exited), the same checks run once more on the new engine's `health` before its first job line is
-written. The checks feed the approvals watch, naming `reviewedJobs in ediabasd's config on this
-Mac`. `ediabasd` takes one request at a time and the server never resends one; if the engine exits
-or stops answering, the next call starts a fresh one.
+## Tools
 
-`ediabas_describe` reads the SGBD file by default (the engine's `describeFile`), with what each job
-sends, the file's tables and `table`'s rows. `fromFile: false` asks the engine's own `describe`,
-which sends nothing either; it is how a group file (`.grp`) is described, through the variant the
-car last resolved it to, and a group file asked for by the default path goes there by itself (see
-the `ediabas_describe` row). The pre-flight's job code, value meanings, `ediabas_fault_text` and
-`ediabas_find_jobs` are the engine's `describeFile` too, so the pre-flight checks every job
-against the same telegram rule the engine's frame gate enforces, and refuses with
-`job_would_latch` before the gate would latch. `ediabas_find_jobs` asks `describeFile` with
-`detail`, so it searches arguments and results; an engine from before `detail` is asked again
-without it, and the answer says `results not searched: this ediabasd's describeFile has no detail
-(rebuild or reinstall the bridge so the server and the engine come from the same build, from a source checkout with scripts/update-mac.sh, and restart Claude with Cmd+Q)`.
+In the tables below, `ecu` and `job` names are at most 256 characters each: they are only
+length-checked here, and the job policy decides ([Policy first](#policy-first)). Every failed call
+answers with a code ([Errors](#errors)); a tool's section lists only the codes particular to it.
+
+**Health and the engine's logs.**
+
+### `bridge_health`
+
+Reports the engine, the cable, the frame gate, the latch, the job policy, the checks around a
+send and the approved jobs. Call it first, on its own. Engine request: `ediabasd` `health`.
+
+**Arguments.** None.
+
+**Returns** one line or block per item, in this order (each exact text:
+[Messages of `bridge_health`](#messages-of-bridge_health)):
+
+1. `MCP server {version}, started {local time}; backend: native`, then a `WARNING` when the server
+   files on disk are another version (Claude was not restarted after an update).
+2. The engine and libkline versions (`Engine: ediabasd-zig {version}, libkline …`), then, when the
+   engine is not the default one (the .NET reference engine, `ediabasd-net`), a `Note:` line
+   (information, not a warning).
+3. The engine pin: matches, not pinned, or a `WARNING` that the next start of the engine is refused
+   (when the engine at the path does not match `engine-pin.json` or the checkout's build has no
+   pin).
+4. The Ecu folder.
+5. The cable: `free`, `absent` (with what to do), `locked`, `several` or `unsupported`.
+6. The frame gate (`Frame gate: rule v{n}, list {12 hex}; Mac list {12 hex}.`), with a `WARNING`
+   that every `ediabas_*` tool refuses with `[gate_mismatch]` when the lists differ, the gate's own
+   check fails or the engine reports no gate.
+7. The latch, once the gate has latched (`WARNING: LATCHED at {time}: …`), or the Mac's latch held
+   in memory.
+8. A `WARNING` for each of the user's other processes the engine finds holding the cable (at most 5,
+   then a count), or one when the engine reports its holder lookup failed (`cable.holdersFailed`).
+9. When the engine is `ediabasd-zig` and its version is not the Mac server's (a build that failed or
+   was skipped), a `WARNING`; the .NET reference engine has its own version and gets no such line.
+10. The engine's policy version and hash against the Mac's, with a `WARNING` when they differ or the
+    engine reports none (and, when the policy file has one, `Policy revision: …`, the one line
+    saying what changed in its content).
+11. The checks around a send: `Second check: on (engine sent log v1).`, or a `WARNING` that the
+    engine does not report what it sends; in place of the `Second check` line, a `WARNING` when
+    this Mac's own telegram rule did not load.
+12. `Pre-flight: enforce` or `Pre-flight: warn (a job it says would latch is still sent, with a
+    warning first)`, with `; no exceptions.` or `; N exception(s) (preflightExceptions in
+    config.local.json).` (information, not a warning).
+13. A `WARNING` when the engine's last re-read of its config failed (the problem is cut to 300
+    characters).
+14. `Approved jobs: N pinned, M ignored.`, then each pinned entry on its own line (followed by
+    ` — <note>` when `pinNotes` in `config.local.json` has one for its `ECU:JOB`; at most 20, each
+    cut to 80 characters, then `... and N more`), and when M > 0
+    `M approval entries are ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.`
+
+Engine text is cut to a bound per field, so the gate and latch warnings always fit. `bridge_health`
+answers even when the gate does not match, and feeds the approvals watch
+([Approvals changed](#approvals-changed)).
+
+**A replay build.** A dev replay build (cable state `replay`) gets a `WARNING` in place of the cable
+line; `bridge_health` still answers. Every `ediabas_*` tool that asks the engine then carries
+`REPLAY BUILD: this answer comes from a recording, not from the car.` (its first line, or after the
+error text, which keeps its leading `[code]`, on an error), and unless `EDIABAS_DATA_DIR`,
+`EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set, with any `capturesDir` in
+config.local.json inside `EDIABAS_DATA_DIR`, each of those tools refuses with `[config_error]`
+before sending anything, so a recording's reads never reach the owner's store or audit log (the
+refusal's own `[config_error]` line is still audited).
+
+**Errors and refusals.** `config_error` (see [Settings the server reads](#settings-the-server-reads)),
+`engine_unavailable`.
+
+### `bridge_logs_list`
+
+Lists the engine's log files: the audit log, the variants file and the latch in the state folder,
+traces and recordings. Engine request: `ediabasd` `health` (for `stateDir`, `traceDir`,
+`recordDir`); the Mac lists the files itself.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `root` | integer, 0 to 2 | every folder | one folder: 0 state, 1 trace, 2 record |
+| `glob` | string, 1 to 200 characters | none | file-name pattern with `*` and `?`, case-insensitive |
+| `since` | ISO 8601 date or time, at most 40 characters | none | only files modified at or after it |
+| `limit` | integer, 1 to 200 | 50 | most files to list |
+
+**Returns** `Log folders:` then `[0] state: {folder}`, `[1] trace: …`, `[2] record: …` (`not
+reported` when the engine reports no such folder: null, as for a folder not configured, or the .NET
+engine's state folder with a latch kept in memory; an empty string is shown the same way; `(not
+read: missing, not a folder, a link, or not a plain absolute path)` when it is not used), then
+path / size / modified, newest first.
+
+Only regular files directly in a folder with the engine's names: `audit.log`, `variants.json`,
+`latch.json` in the state folder, `*.trc` in the trace folder, `kline-*.jsonl` in the record
+folder; no subfolders, links, other files, the engine's config or the Mac's data folder. A reported
+folder is used only when it is an absolute path with no `.` or `..` and is a folder, not a link; it
+is never resolved against the server's working folder and `~` is not expanded.
+
+**Errors and refusals.** An engine whose `health` has no folder keys (one older than this server) is
+`config_error`:
+`The engine is older than this Mac server: this ediabasd does not report its folders, … rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q). Nothing was read.`
+A bad `root`, `limit`, `glob` or `since` is `invalid_arguments`.
+
+### `bridge_logs_read`
+
+Reads one file `bridge_logs_list` listed. Engine request: `ediabasd` `health`; the Mac reads the
+file itself. Nothing is written, and nothing is sent to the car.
+
+**Arguments.** At most 65536 bytes per call.
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `path` | string, 1 to 1024 characters | required | the file, exactly as `bridge_logs_list` gave it |
+| `tailBytes` | integer, 1 to 65536 | 16384 | read this many bytes from the end; not with `offset` and `length` |
+| `offset` | integer, 0 or more | none | start of the range in bytes; only with `length` |
+| `length` | integer, 1 to 65536 | none | length of the range in bytes; only with `offset` |
+| `grep` | string, 1 to 200 characters | none | a plain substring, case-insensitive, not a regular expression: only lines containing it |
+
+**Returns** a header line (path, range, encoding `utf-8`, truncated), then a line saying the file's
+own text follows up to the line `[end of file text <tag>]`, the text, and that closing line; the
+tag is 32 random hex digits, new for each call, so text in the file cannot end the block or pass
+for the bridge's words. An answer the 60 000-character limit cuts has no closing line and ends with
+the `… cut at` line instead; a range with no text is the header and `(no text)`.
+
+A file of the trace or record folder holds every byte the car answered, the VIN among them, and is
+not masked: the answer starts with
+`NOTE: this file holds what the car answered, byte for byte, the VIN among it. Keep it in this conversation.`
+and a blank line; the state folder's files have no note. The note is decided by the folder the read
+itself used, not by looking at the folders again.
+
+**Errors and refusals.** `invalid_arguments`, and nothing is read: `tailBytes` with
+`offset`/`length`, or only one of `offset` and `length`; no folder reported at all (the answer says
+so); a path whose folder does not match. The path's folder is compared as text with each folder as
+reported (doubled and trailing slashes dropped) and with its real path, never looked up on disk; any
+other spelling, a link, a subfolder, a file with more than one hard link or another name is
+`invalid_arguments`.
+
+**SGBD files (no car).** These read the SGBD files through the engine on this Mac: no cable, nothing
+sent to the car.
+
+### `ediabas_list_ecus`
+
+Lists the SGBD names in the engine's Ecu folder. Engine request: `ecus`.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `filter` | string, 1 to 64 characters | none | case-insensitive substring of the name |
+
+**Returns** names with type (`prg` / `grp`); at most 500 names, then "N more; use filter to narrow
+the list."
+
+### `ediabas_describe`
+
+Describes an SGBD's jobs, one job, or one of the file's tables. Engine request: `describeFile`;
+with `fromFile: false`, `describe`. Nothing is sent to the car either way.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `ecu` | SGBD or group name | required | the file to describe |
+| `job` | job name | none | one job to describe |
+| `filter` | string, 1 to 64 characters | none | case-insensitive substring of job names (job list only); ignored with `job`; with `table`, matches any cell |
+| `namesOnly` | boolean | false | job list only, and only with `fromFile: false`: names without descriptions (sent as `comments=false`); otherwise ignored, and the answer says `(namesOnly applies only with fromFile: false)` on its second line |
+| `fromFile` | boolean | true | true reads the SGBD file (the engine's `describeFile`); false asks the engine's own `describe` |
+| `table` | table name | none | that table's rows; needs `fromFile` (the default) and no `job` |
+
+**Returns** a job list with description and whether each is runnable; or one job's description,
+arguments and results.
+
+*From the file* (the default). The engine on this Mac reads the `.prg` itself (no cable, nothing
+sent; the same verdicts, every description read), with what each job sends, the file's tables and
+`table`'s rows. It adds the file's `ECU`/`REVISION`/`ECUCOMMENT` lines and table names, and with
+`table` returns that table's rows. Every answer from the file starts with the line "(read from the
+SGBD file … by the engine on this Mac; nothing was sent to the car)", and the approval line names
+`reviewedJobs` in ediabasd's config.
+
+Each job also shows what its code sends, from the bridge's own analyser of the job's code:
+`sends $22 ReadDataByCommonIdentifier (read)`; a send the analyser could not follow adds `; N
+other sends not determined`; a service in the code but not seen sent reads `(read; in the code,
+not seen sent)`, worst kind first; `sends nothing the code shows`; `sends: not determined from the
+code`; `sends: code not returned`. A `! ` before `sends` (`    ! sends …` in the list, `Sends: !
+…` for one job) and a line ending `: more than a read` mark that the code shows a write, control,
+define or session service, whatever the verdict says. This is shown only: it changes no verdict,
+and a clean result is not a proof. A job refused by `deny.ecuJob` shows the reason from
+`policy/deny-reasons.json` (`not allowed (Mac policy rule deny.ecuJob: sends $31 2A (start routine); …)`;
+`ediabas_find_jobs` likewise).
+
+*Group files.* `fromFile: false` asks the engine's own `describe`, which sends nothing either and
+shows no sends lines; it is how a group file (`.grp`) is described, through the variant the car
+last resolved it to (`needs_car` until a job has run on it at the car). A group file asked for by
+the default path (no `table`) goes there by itself, with `(a group file: described through the
+variant the car last resolved it to; no sends lines)` as its second line.
+
+*Approvals.* With `namesOnly` the answer adds the line "(names only: not screened, verdicts by
+name)". With `job`, for a screened job (review is not `not_required`) it prints
+`Description hash: <hash>` under the description, and when the job needs review also:
+`To approve this job as it is described now, the user adds "ECU:JOB@<hash>" to reviewedJobs in ediabasd's config on this Mac (bridge_health shows the Ecu folder; the config is {config}). No restart needed.`
+`{config}` is the config the server starts the engine with: `ediabasdConfig`, else
+`$XDG_CONFIG_HOME/bimmer-bridge/config.json` when `XDG_CONFIG_HOME` is an absolute path, else
+`~/.config/bimmer-bridge/config.json`.
+
+**Errors and refusals.** `table` with `job` or `fromFile: false` is `invalid_arguments` ("…
+Nothing was sent."). `table` on a group file is `sgbd_unreadable` saying a group file has no tables
+of its own. `table_not_found`, `job_not_found`, `ecu_not_found`, `needs_car`. Its `ecu` is checked
+against the job policy, and `job` for shape only ([Policy first](#policy-first)).
+
+### `ediabas_fault_text`
+
+The text of fault and info codes from the SGBD files: no EDIABAS, no cable, nothing sent to the
+car. Engine request: `describeFile` (`table` `FORTTEXTE` or `IORTTEXTE`; one filtered read per code
+the table's first 500 rows lack).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `lookups` | 1 to 20 of `{ecu, codes, info?}` | required | one lookup per SGBD |
+| `lookups[].ecu` | SGBD name | required | the file to read |
+| `lookups[].codes` | 1 to 50 hex codes, each at most 12 characters | required | `0x` optional, any case |
+| `lookups[].info` | boolean | false | true: info memory, `IORTTEXTE`, instead of `FORTTEXTE` |
+
+**Returns** the text of each code. Every ECU name is shape-checked before anything is sent. A code
+with no row in the asked table is looked up in the other table of the same file (`FORTTEXTE` for an
+info code, `IORTTEXTE` for a fault code), then in up to 5 other `.prg` files whose name starts with
+the SGBD's name up to the first `_` (`KGM*` for `KGM_60`); a text found that way is labelled `(from
+FORTTEXTE)` or `(from <sibling>.prg)`. Only then `(no text in KGM_60.prg; it is the only KGM SGBD
+in the Ecu folder)`, or `(no text in <each file tried>)`, or `(no text in X.prg)` when the Ecu
+folder could not be listed in full; a bad code is reported on its own line. A group file or unknown
+name tries up to 3 `.prg` files whose name contains it, each labelled `candidate for NAME; the car
+picks the variant`. One ECU's error prints in its place; the others still print. Each section's
+head says where the file was read: `(read from the SGBD file by the engine on this Mac; nothing
+sent to the car)`.
+
+### `ediabas_find_jobs`
+
+Searches SGBDs for jobs whose name, description, arguments or results contain a term. No cable,
+nothing sent to the car. Engine request: `describeFile` with `detail: true`, one read per ECU.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `ecus` | 1 to 10 SGBD names | required | the files to search |
+| `terms` | 1 to 8 keywords of 2 to 40 characters | required | case-insensitive substrings; the SGBD's words are mostly German |
+| `allowedOnly` | boolean | false | hide jobs the policy refuses; needs-review jobs stay, marked |
+
+**Returns**, per ECU, the matching jobs ranked by terms matched then name, at most 25 (`… N more;
+add a term or narrow ecus`). Each shows the Mac policy verdict (then the engine's if it differs),
+the description's first line, `args:` and up to 6 `matching results:`; then `ediabas_describe ECU
+job=<JOB> shows what a job sends.` Each ECU's first line ends `(read from the SGBD file; nothing
+sent to the car)`. Every ECU name is shape-checked before anything is sent.
+
+An engine from before `detail` is asked again without it, and the answer says (`results not
+searched: …` for short)
+`results not searched: this ediabasd's describeFile has no detail (rebuild or reinstall the bridge so the server and the engine come from the same build, from a source checkout with scripts/update-mac.sh, and restart Claude with Cmd+Q)`.
+
+**Reads from the car.** Each of these goes through the job policy, the pre-flight and the checks of
+[Before a request](#before-a-request), and ends with the car-session line
+([Car session](#car-session)).
+
+### `ediabas_vehicle_status`
+
+Reads ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the
+interface's KL30/KL15 voltages (`TMODE`), and any `voltageSources` configured on the Mac. Engine
+request: `jobs`: the four fixed readings, then a second `jobs` for the voltage sources.
+
+**Arguments.** None.
+
+**Returns** each reading's result fields as returned (`key=value`); the field names are not mapped
+to "ignition on/off" or volts. It reads `UTILITY STATUS_ZUENDUNG`, `UTILITY STATUS_UBATT`,
+`TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15`, then each `voltageSources` entry.
+Readings are labelled "Cable supply (UTILITY STATUS_UBATT; from the cable, not a battery reading)"
+and "Cable KL30 (TMODE LESE_SPANNUNG_KL30; from the cable, not a battery reading)". A failed
+reading shows its `[code]` in its place.
+
+It sends two requests, the four fixed readings, then the voltage sources, because the engine's
+frame gate fails a whole request; a source the gate refuses (any `$30`/`$31` read not on
+`policy/telegrams.json`; `NVE_65 STATUS_BORDNETZSPANNUNG` is on it) shows `[frame_refused]` in its
+place and the other readings still print.
+
+The result ends with two notes: IGNITION_NOTE (`STAT_ZUENDUNG` and the cable's KL15 as seen with
+the ignition on at the car, 2026-11-23, and with no car connected, 2026-11-22; ignition off in the
+car is not recorded yet) and CABLE_NOTE (`STAT_UBATT` and the cable's KL30 read the same with and
+without the car, `STAT_UBATT=1` and KL30 `E02E0000`, so they show only that the cable is powered;
+only a module reading, a voltage source, shows the car's supply voltage).
+
+Voltage sources are car-specific extra readings in the Mac's git-ignored `config.local.json`, e.g.
+`"voltageSources": [ { "ecu": "NVE_65", "job": "STATUS_BORDNETZSPANNUNG" } ]` (the E60/E61
+night-vision module's supply voltage); none by default, and the result then says "Voltage sources:
+none configured (voltageSources in config.local.json on the Mac)." At most 16 entries, each only
+`ecu` and `job`; a malformed entry is a start-up warning and is not used. The server reads the file
+at start-up: restart Claude after changing it.
+
+**Errors and refusals.** An entry the job policy refuses is a start-up `config error` in the
+server's log, and the tool then refuses with `job_not_allowed` naming the entry, sending nothing,
+until it is fixed. The second request failing as a whole is shown against each voltage source.
+
+### `ediabas_job`
+
+Runs one read job the job policy allows. Engine request: `job`.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `ecu` | SGBD or group name | required | the module |
+| `job` | job name | required | from `ediabas_describe` |
+| `args` | string, at most 1000 characters | none | job arguments, semicolon-separated |
+| `results` | string, at most 1000 characters | none | result names to return, semicolon-separated |
+| `raw` | boolean | false | return the engine's JSON instead of formatted text |
+| `timeoutSeconds` | integer, 1 to 60 | the engine's setting | seconds the job may run; the engine clamps it to its own maximum |
+
+**Returns** formatted result sets ([Output](#output) has the views); the engine's JSON when `raw:
+true` (warnings and notes, such as the vehicle-order line after a `C_FA_LESEN` read on
+`vehicleOrder.ecu`, can precede or follow the JSON).
+
+**Errors and refusals.** A decoder failure that latches or ends a run for good (`frame_refused`,
+`ediabas_request_lost`, `job_timeout`, …) is not the vehicle-order line but the call's error,
+`[code] The vehicle order decoder (FA FA_STREAM2STRUCT), run after the CAS C_FA_LESEN read, failed: …`,
+with nothing stored. `variant_changed`: run the same call once more.
+
+### `ediabas_jobs`
+
+Runs up to 20 allowed read jobs in one request. Engine request: `jobs`.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `jobs` | 1 to 20 of `{ecu, job, args?, results?}` | required | as `ediabas_job`'s arguments of the same names |
+| `raw` | boolean | false | the raw JSON for each job |
+| `timeoutSeconds` | integer, 1 to 60 | the engine's setting | for each job |
+
+**Returns** a header "N of M ran.", then one block per job in request order; a failed job as `ECU
+JOB: [code] …`; with `raw: true`, warnings and notes can precede or follow the JSON.
+
+**Errors and refusals.** Every item is policy-checked before anything is sent: one refused job and
+nothing is sent. A would-latch job (`job_would_latch`) refuses the whole call. A `variant_changed`
+item does not stop the others ([Errors](#errors)).
+
+### `ediabas_watch`
+
+Runs one job repeatedly and shows only what changes. Engine request: `job`, once per run.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `ecu` | SGBD name of a module in the car | required | the module |
+| `job` | job name | required | from `ediabas_describe` |
+| `args` | string, at most 1000 characters | none | job arguments, semicolon-separated |
+| `results` | string, at most 1000 characters | none | result names to return, semicolon-separated |
+| `intervalSeconds` | integer, 1 to 10 | 2 | seconds from one run's start to the next |
+| `durationSeconds` | integer, 1 to 45 | 30 | how long to watch |
+
+**Returns** the first read whole, then only the fields that changed, `+mm:ss FIELD old → new` (`set
+N` before the field when there are several result sets; `(none)` for a field that appears or
+goes), unchanged reads collapsed into `(N reads without change)`, then `Ran N times in S s.`
+
+Runs start at 0, interval, 2·interval … (run start to run start, one at a time) while under the
+duration, at most 45 runs and 45 s. Each run sends `timeoutSeconds: 10`. Policy checked and
+`/health` read once; the pre-flight runs once before its first run. Every run extends the car
+session; only the last read is saved to the session snapshot; a low battery in any read prints the
+warning once at the top.
+
+**Errors and refusals.** The first error ends it with `Stopped at +mm:ss: [code] …` after the lines
+it had; an error on the first run is the tool's error. A read whose job status is not `OKAY` (the
+first read included) is shown, then ends it with `Stopped at +mm:ss: job status <status>`; nothing
+more is sent. Refused (`invalid_arguments`, nothing sent): the stored-history jobs by name on any
+ECU (the `KGM_60` history blocks, `STATUS_SYSTEMCHECK_PM_INFO_1/2`; the `CAS` ring buffer logs as
+it happens and may be watched), BMW's vehicle-order decoder, and `TMODE`/`UTILITY`.
+
+### `ediabas_read_faults`
+
+Reads the fault memory (and the info memory) of up to 20 modules. Engine request: `jobs`.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `ecus` | 1 to 20 SGBD or group names | required | the modules |
+| `includeInfoMemory` | boolean | false | also read the info memory (`IS_LESEN`) |
+| `details` | boolean | false | each fault's `FS_LESEN_DETAIL` under it, and with `includeInfoMemory` each info code's `IS_LESEN_DETAIL` (at most 20 in all, one more request) |
+
+**Returns** one fault table per ECU ([Fault tables](#fault-tables)); with `details`, each fault's
+`FS_LESEN_DETAIL` under it, and with `includeInfoMemory` each info code's `IS_LESEN_DETAIL`.
+
+It sends `FS_LESEN` per ECU, plus `IS_LESEN` per ECU with `includeInfoMemory`, 20 items per request
+at most (so at most two requests). With `details: true` it then sends one more request:
+`FS_LESEN_DETAIL` (`F_CODE` as the decimal of `F_ORT_NR`) for each code an `FS_LESEN` that read
+`OKAY` returned, and, with `includeInfoMemory`, `IS_LESEN_DETAIL` (the same decimal `F_CODE`) for
+each info code an `IS_LESEN` returned. At most 20 details in all, fault details first in report
+order, then info details (the rest are listed as "not detailed" or "info not detailed"); the policy
+is checked for both detail jobs before anything is sent.
+
+The conditions, frequency and mileage print under the fault or info row; a failed detail prints its
+error there and the summary row stays. A detail with more than one environment set prints each as
+"set i of n" with its own mileage and conditions; the sets are not called first or last occurrence
+(the SGBD's own labels in `FS_LESEN_LANG` suggest it, but that is inferred). The mileage says
+"module odometer, 8 km steps" for `N62_TUE` and `KGM_60`. A fault text that is the SGBD's default
+"unbekannter Fehlerort" prints `(no text in <SGBD>.prg)` after it: the file has no row for that
+code.
+
+**Errors and refusals.** Every item is policy-checked before anything is sent; if any ECU is
+refused, the whole call is refused and nothing is sent; so is a would-latch job. If the second
+request of the call fails as a whole (any code), its ECUs show that error and the detail request is
+not sent: the answer ends "Details not read: a request of this call failed as a whole ([code];
+…)".
+
+### `ediabas_sweep`
+
+Reads the fault memory (`FS_LESEN`) of each module in the expected list, one module at a time,
+never the whole-car job, a few per call. Engine request: `job`, one request per read.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `details` | boolean | false | also run the detail jobs for each code found |
+| `includeInfoMemory` | boolean | false | also read the info memory (`IS_LESEN`) |
+| `restart` | boolean | false | start a new sweep instead of continuing the stored one |
+| `budgetSeconds` | integer, 10 to 30 | 25 | seconds this call may use |
+
+**Returns** one line per module, then the progress and the stop, the battery readings and the
+car-session line; when every module is done, the module check. The expected list is
+`expectedModules` in `config.local.json` with the option codes of the vehicle order
+([The vehicle order](#the-vehicle-order)). The exact lines:
+[Messages of `ediabas_sweep` and `ediabas_census`](#messages-of-ediabas_sweep-and-ediabas_census).
+Call it again to continue; how it runs and stops: [The sweep](#the-sweep). Full fault tables are in
+`ediabas_session_report`.
+
+**Errors and refusals.** Starts only in a car session and refuses (nothing sent) without
+`battery.sweepStopBelowVolts` (`config_error`) or `expectedModules`. A changed module list is
+`invalid_arguments` until `restart: true`; a sweep that stopped for good is refused until `restart:
+true`; a call while a sweep or census runs is `ediabas_busy`.
+
+### `ediabas_census`
+
+Reads `IDENT` of each module in the same expected list as `ediabas_sweep`, one module at a time,
+and compares it with the previous stored census. Engine request: `job`, one request per read.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `restart` | boolean | false | start a new census instead of continuing the stored one |
+| `budgetSeconds` | integer, 10 to 30 | 25 | seconds this call may use |
+
+**Returns** one line per module, then the progress and the stop, the battery readings and the
+car-session line. When every module is done: a table of the idents, the count of modules that
+answered, the changes since the previous stored census and where it was stored. With
+`vehicleOrder.ecu` set, a fresh run first reads the vehicle order from the car, as the sweep does
+(a final-class failure of the read or its decoder ends the call as an error and stops the run for
+good; the read's answer, `FAHRZEUGAUFTRAG` included, is in the car session's snapshot and so in
+`ediabas_session_report`'s readings, as when the owner reads it by hand). A fresh start first
+prints where the vehicle order came from, as the sweep does. A module that does not answer is `no
+answer`, never reported as missing. The exact lines:
+[Messages of `ediabas_sweep` and `ediabas_census`](#messages-of-ediabas_sweep-and-ediabas_census);
+how it runs: [The census](#the-census).
+
+**Errors and refusals.** As the sweep: starts only in a car session and refuses (nothing sent)
+without `battery.sweepStopBelowVolts` or `expectedModules`.
+
+### `ediabas_drain_read`
+
+The standard drain read in up to three steps, each with the checks of the tool whose code it runs
+(policy, pre-flight, the telegram check, the silent list, the stores). Engine request: `jobs`,
+through `ediabas_jobs`' and `ediabas_read_faults`' own code.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `ecus` | 0 to 5 more SGBD or group names | none | more modules whose fault memory step 2 reads; `N62_TUE` or `KGM_60` among them is not read twice |
+| `budgetSeconds` | integer, 10 to 30 | 25 | seconds this call may use |
+
+**The steps.**
+
+1. One request of `KGM_60` `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1` and `_BLOCK_3` and `N62_TUE`
+   `STATUS_SYSTEMCHECK_PM_INFO_1`, `_PM_INFO_2` and `STATUS_IBS_MESSWERTE`.
+2. `ediabas_read_faults` with `details` on `N62_TUE` and `ecus`.
+3. `ediabas_read_faults` with `includeInfoMemory` and `details` on `KGM_60` alone.
+
+A step is skipped when the current car session's stored reads already hold it (a read stored under
+the name asked for or the variant that answered: step 1 every job of its request; step 2 `FS_LESEN`
+of each module, step 3 `KGM_60` `FS_LESEN` and `IS_LESEN`, each fault list only with the stored
+`FS_LESEN_DETAIL`/`IS_LESEN_DETAIL` of every code `ediabas_read_faults` with `details` would ask
+for from it, fault details first and at most 20, so a list read without details, as a sweep reads
+it, does not count; a list with no fault needs none), or when this server has already run it to its
+end in this car session (remembered in the process, by car session; step 2 only with the same or
+fewer `ecus`). A step that ran but did not store a read is not run again in that car session; a
+step the client cancelled or that ended with a final-class error is not remembered, and the next
+call runs it again. After its first step a call starts another only when 12 s more (a step's worst
+case, measured at the car) still fits its budget. A call with no step left sends nothing.
+
+**Returns** one line per step done in the call, the reads it did not store, then the steps left;
+when no step is left, a completion line, this call's step lines and warnings, the not-stored lines,
+then `ediabas_changes`' text for this car session (or its text for nothing to compare) and `Full
+views: ediabas_session_report.` The exact lines:
+[Messages of `ediabas_drain_read`](#messages-of-ediabas_drain_read).
+
+**Errors and refusals.** A step that throws (a policy refusal, `job_would_latch`, …) ends the call
+with that error, and its reads are not held. A refusal is not retried: report it and do not call
+again with the same `ecus`; the next call does a step again after a cancelled call or an error the
+user has dealt with. After a final-class error in a step (a latch, `cable_in_use`, `job_timeout`,
+`ediabas_request_lost`) no further step starts and the call ends with a `Stopped:` line. Starts
+only in a car session: without one it refuses as the sweep does (`invalid_arguments`, nothing sent,
+no health request). A second call while one runs is `ediabas_busy`.
+
+**Stored reads (no car).** These read the Mac's own files and send nothing to the car.
+
+### `ediabas_changes`
+
+Compares the newest stored car session (or the one named) with the previous one. Engine request:
+none (reads the Mac's own session snapshots, `<dataDir>/sessions/`).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `session` | a session start in UTC as stored, e.g. `2026-12-01T09:05:07Z`; at most 40 characters | the newest | the later session |
+
+**Returns** `Comparing the car session of <local start> with <local start>.`: the previous session
+is the newest that started at least 6 h earlier. Sessions that started less than 6 h before either
+one are the same read split by a pause: they are merged into it (the newest read of each job wins),
+the halves are never compared with each other, and that side reads `the read of <local start of the
+earliest> (N car sessions merged)`. Every line names the two reads it compares (local times,
+earlier first). Fewer than two usable sessions says so. Then, in order:
+
+- **Car log** (with a car log, `<dataDir>/car-log.json`, any live event): `between the reads of
+  <earliest read compared> and <latest read of the later session>:` with each event (`car_log_list`'s
+  line, id included) or `no event logged`, then `out at <earlier read>:` and `out at <later read>:`,
+  each fuse out then (`F51 since 2026-12-16 (time not given) (DWA_E65)`) or `no fuse logged as out`;
+  a fuse out at the later read whose module answered in the later session adds ` — but DWA_E65
+  answered in this session: log fuse_in if the fuse is back`.
+- **`Faults` and `Info memory`** per ECU (`new`, `gone`, `still` with code and text; a still code's
+  frequency when it changed: from the detail read when both sessions have one, else from the list
+  read's `F_HFK`). A new entry whose state in the module's own words is "has not occurred", and
+  whose detail read in that session (if any) states no other state, prints `new entry, has not
+  occurred: <code> <text>` in place of `new:`, and its section (`Faults` or `Info memory`) then
+  ends with a note that the entry is new but the module does not say the fault has happened.
+- **`KGM wake-ups`** (block 3 rows not in the earlier read, by module; block 1 new records by
+  address). A dated new wake-up row adds `; out: F36` for the fuses the car log has out at its time.
+- **`Sleep cycles`** (`N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1`: `N new (count exact: K cycles
+  overlap)`, then one numbered line per new completed cycle, decoded by its leading code (a value
+  the table has no code for prints as stored), newest first, then `totals:` per code, largest
+  first; `0 new`, or why the count cannot be told). Under the sleep cycles, when `KGM_60` block 3
+  was read on both sides (from the same reads as `PM_INFO_1`), did not wrap, and the sleeps between
+  dated wake-ups (rows under 60 min apart are one wake-up) since the earlier read number as many as
+  the new cycles: `  estimate, paired in order (wake-up rows under 60 min apart are one wake-up):`,
+  then per cycle `    1 <cycle text>: about <start> → <end>` (`no later than` each end when the
+  times are upper bounds), `; out: F36, F51` for the fuses out at the sleep's start and `; then
+  <event>` for each fuse event inside it; otherwise one line `  not paired with wake-ups: N new
+  cycles, M sleeps between dated wake-ups` (or the wrap, or why no row is dated).
+- **`Battery`** (`STAT_Q_SOC_AKTUELL_WERT` and `STAT_UBATT_IBS_WERT` old → new with the difference;
+  the IBS voltage prints at most 3 decimals), then the charge counters and the engine-off average
+  ([Messages of `ediabas_changes`](#messages-of-ediabas_changes)).
+- **`Mileage`** (dash `KOMB60 STATUS_GWSZ_ANZEIGE` and the DME, on the dash scale with
+  `odometerOffsets`, else marked `(module's own scale; no odometerOffsets entry)`; the distance
+  driven, or `lower than the earlier read`).
+
+A job the previous session lacks is compared with the newest stored session before it that holds it
+(loaded only then), and that line adds ` (not read in the session of <previous session's start, to
+the minute>)`; a read missing on a side otherwise prints `not compared: <SGBD JOB> not read in this
+/ the previous / either session`, and for a fault or info memory read of a module a fuse out in the
+car log unpowered at that read, ` (F51 out since 2026-12-16, car log)`.
+
+### `ediabas_session_report`
+
+A stored car session as markdown. Engine request: none (reads the Mac's own session snapshots,
+`<dataDir>/sessions/`).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `session` | a session start in UTC as stored, e.g. `2026-12-01T09:05:07Z`; at most 40 characters | the newest | the session |
+| `save` | boolean | false | also save the report to the captures folder |
+
+**Returns** `# Bridge session <local start>`, a line naming the car sessions merged into it when the
+read was split by a pause (less than 6 h before it; their reads are shown too), `## Faults` (one
+`###` per ECU: the fault table in a fenced block, each code's stored detail under its row), `## Info
+memory`, `## Readings` (every other read in its usual view, in a fenced block; `KGM_60` block 3
+checked against the earlier block-3 read the Changes section compares it with, and block 1 dated
+from the session's own block 3 with the same check, so both sections give one quality for one
+counter) and `## Changes since <local time of the previous session>` (the text of
+`ediabas_changes`, or why there is none). No session stored says so.
+
+With `save: true` the result starts `Saved to <path>.` (first, so a report cut to the text budget
+keeps it; the file holds all of it): the file is `bridge-session-YYYY-MM-DD-HHmm.md` (the session
+start, local time) in the captures folder (`capturesDir` in `config.local.json`, default
+`<dataDir>/captures`), then `-2`, `-3` … when the name is taken; an existing file is never
+overwritten and the folder is created.
+
+**Errors and refusals.** A captures folder that cannot be created or written (permissions, a file in
+its place) is a `config_error` naming the folder and the failing path.
+
+### `ediabas_fault_history`
+
+One timeline per fault code across the hand-kept seed and the stored car sessions. Engine request:
+none (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the session snapshots).
+
+**Arguments.** At least one of `ecu` and `code`.
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `ecu` | SGBD name | none | the module; a read through its group counts by the variant that answered |
+| `code` | hex, 1 to 6 digits, `0x` optional | none | one fault code |
+| `includeInfoMemory` | boolean | false | also show the info memory (`IS_LESEN`) codes |
+
+**Returns** one timeline per fault code, oldest first: `date time | source | state | frequency |
+dash miles | note`. A row is hand-kept (the seed file) or a bridge car session; a session where the
+module's `FS_LESEN` read OKAY and the code was not in it says `not in memory at this read` (and,
+after a row in memory, `gone since <date>; cleared or self-healed — the read does not say which`); a
+session where the module was not read is no row, only the count `not read in N sessions`. With only
+`ecu`, one block for every code that module ever had; a module that was read but never had a fault
+prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<dates>)`, one never
+read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read
+through `D_MOTOR` counts for `N62_TUE`). The header of each code is `<ECU> <code> — <text>`: the
+text from the newest bridge read that had the code, else the seed note, else `(no text)`
+(`ediabas_fault_text` is not called). A bad seed file is named in the first line and not used.
+
+**Errors and refusals.** `invalid_arguments`: neither `ecu` nor `code`, or a `code` that is not hex.
+
+### `ediabas_module_check`
+
+The expected modules against the ones that answered. Engine request: none (reads the Mac's own
+files: the stored order, the copy `vehicleOrder.file` names, the session snapshots and
+`sweep.json`).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `session` | a session start as `ediabas_changes` takes it, at most 40 characters; blank is not given | see below | the read to check |
+
+The default is the sweep while it is not finished (not final) or while its newest session is in the
+newest stored read, else the newest session with the sessions of its read. The default for a sweep
+counts every car session the sweep read in.
+
+**Returns**, in order:
+
+1. What was checked: `Checked: sweep started <time> (sessions <times>)` or `Checked: car session
+   <time>`.
+2. The line for the vehicle order ([The vehicle order](#the-vehicle-order)): its source, written or
+   read time, chassis, type, option codes and how many are mapped (`Vehicle order read from the car
+   (CAS C_FA_LESEN) <time>: …` or `Vehicle order from the copied fa.trc (<path>), written <time>: …
+   It is a copy: it does not change when the car is recoded.`; the order read from the car is the
+   module's stream as EDIABAS returns it, decoded by BMW's `FA_STREAM2STRUCT`). When that order is
+   the one read from the car, `vehicleOrder.file` is set too and the two option-code sets differ,
+   `Vehicle order: the car's order and the copied fa.trc differ: +<codes only in the car's order>
+   -<codes only in the copy>` (information, not a warning; silent when they are equal; when the copy
+   cannot be read or is not a whole order, `Vehicle order: the copied fa.trc was not compared with
+   the car's order: {why}.`).
+3. The sections `Expected and answering`, `Expected but silent` (silent in the sweep only; the
+   snapshots hold no failures), `Expected, not read in this session`, `Answering but not expected`,
+   `expectedSilent`, `Option codes with no byOption entry`; an empty section is left out.
+4. One line per `optionChecks` entry in `config.local.json` (for example
+   `[{ "code": "322", "label": "Comfort Access" }]`): `$322 Comfort Access: in the vehicle order
+   (read from the car (CAS C_FA_LESEN) <time>)` (`copied fa.trc, written <time>` from the copy,
+   which can be stale after a recode) or `… not in the vehicle order (…)` (`not checked (no vehicle
+   order)` without one). The vehicle order is what was ordered: "not in the vehicle order" means not
+   ordered, not "not fitted", and the bridge never maps an option code to a meaning (the label is
+   the owner's).
+
+No vehicle order: `No vehicle order (<each source tried and why it gave none>): only "always"
+modules are expected.`, then what to do (with `vehicleOrder.ecu` set, read it from the car:
+`ediabas_job <ecu> C_FA_LESEN` with the ignition on; or set `vehicleOrder.file`), and checks the
+`always` modules only.
+
+**Errors and refusals.** A `session` that matches no stored session is `invalid_arguments`, listing
+the stored ones.
+
+### `ediabas_trend`
+
+A table of battery and wake-up values across the stored reads and the hand-kept rows. Engine
+request: none (reads the Mac's own files: the session snapshots, `<dataDir>/sessions/`, and
+`<dataDir>/trend-seed.json`).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `last` | integer, 1 to 30 | 10 | how many of the newest stored reads |
+| `save` | boolean | false | also save the table to the captures folder |
+
+**Returns** `Trend: N stored reads (M older not shown) and K hand-kept rows, oldest first.`, then a
+markdown table, one row per stored read (sessions less than 6 h apart merged, as `ediabas_changes`
+merges them) and one per seed row, oldest first, then one source line per column. A value not read
+prints `–`, never 0. The columns:
+
+| Column | What |
+|---|---|
+| `Date` | the date |
+| `Source` | `bridge <session start in UTC>` / `hand: <the seed's source>` |
+| `Car-on` | first → last stored read, local |
+| `Dash mi` | `KOMB60 STATUS_GWSZ_ANZEIGE`; an all-ones value is `no stamp` |
+| `Q SOC (Ah)` | `N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2` `STAT_Q_SOC_AKTUELL_WERT`, Ah in this module; bridge rows only |
+| `SOC % (hand)` | the seed's `soc`; hand rows only, never a module value |
+| `SOC fit` | `STAT_SOC_FIT_WERT`, % |
+| `Sleep (newest 3)` | `PM_INFO_1` completed-cycle codes, newest first; a `Sleep codes:` line under the table gives each code seen with the module's stored text |
+| `New cycles` | `PM_INFO_1` completed cycles new since the newest earlier bridge row that holds that read (the read before the first row, then older stored sessions), then the codes other than 0 with their counts, e.g. `2: 1× 80–200 mA`; the count alone, e.g. `2`, when every new cycle is code 0; `0`; `?` when either read is missing; `not compared` when either read has no completed-cycle values or the two have different counts; the not-countable text as `ediabas_changes` prints it, `N or more new cycles (the record repeats, so the count cannot be told)` or `more than 23 new cycles, or the record was reset` |
+| `Off-drain mA (calc)` | the engine-off average since the same earlier read, calculated by the bridge as in `ediabas_changes`, whole mA; `–` when it cannot be calculated, `?` with no earlier row holding the read; hand rows `–` in both |
+| `IBS V` | `STATUS_IBS_MESSWERTE` `STAT_UBATT_IBS_WERT` |
+| `Resting V` | hand rows only |
+| `Wake rows new` | `KGM_60` block 3 rows not in the previous bridge row's read, by module, `(buffer wrapped)` when rows are gone; `?` when either read is missing |
+| one per `trend.codes` entry | `present` / `stored` / `absent` / `not read`, else the module's own state phrase; an `info` code adds the frequency from its `IS_LESEN_DETAIL` (`config.local.json` `trend.codes`) |
+| `Notes` | bridge rows: the car log's events since the previous bridge row, without ids, `; ` between, cut at 200 characters with `…`; hand rows: the seed's note |
+
+The seed file is a JSON list of `{date: "YYYY-MM-DD", dashMi?, soc?, restingV?, ibsV?, note?,
+source}` (date and source required, numbers finite); a bad file is one line and the bridge rows
+still print. With older reads not shown, seed rows before the first shown read are left out. With
+`save: true` the text is also written to the captures folder as `bridge-trend-YYYY-MM-DD-HHmm.md`
+(now, local; `-2`, `-3` … never overwriting) and the result starts with `Saved to <path>.`
+
+<a id="car-log"></a>**Car log.** What the owner did to the car, dated: a fuse out or in, locked, a
+drive. The three tools read or write one file on the Mac, `<dataDir>/car-log.json`; nothing is sent
+to the car, no engine is started, and neither the job policy nor the pre-flight is involved. Every
+call is audited. The file and how the views use it: [The car log file](#the-car-log-file).
+
+### `car_log_add`
+
+Records one event.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `kind` | `fuse_out`, `fuse_in`, `locked`, `unlocked`, `drive`, `battery_registered`, `faults_cleared`, `charger_on`, `charger_off`, `note` | required | what was done |
+| `at` | ISO 8601 with a zone, `YYYY-MM-DD HH:MM` in the Mac's time, or `YYYY-MM-DD`; at most 40 characters | now | when |
+| `item` | `F` and 1–3 digits | none | the fuse kinds only, and required there |
+| `modules` | 0–8 SGBD names, each at most 64 characters | none | `fuse_out` only: the SGBDs the fuse powers |
+| `note` | at most 200 characters | none | required for `note` |
+
+**Returns** `Recorded: <event line>`, then the `Out now:` line.
+
+**Errors and refusals.** `invalid_arguments`: a time more than 5 minutes ahead (a date: after
+today), a local time that does not exist at a clock change (an ambiguous one takes the first), a
+fuse kind without `item`, `item` or `modules` on another kind. `config_error` when the file exists
+but is unusable or holds 2,000 events; the file is then left as it was.
+
+### `car_log_list`
+
+Lists the car log with the bridge's own sessions between the events.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `last` | integer, 1 to 200 | 30 | the newest events |
+| `since` | `YYYY-MM-DD`, the Mac's time | none | only events from this date on |
+
+**Returns** `Car log: N events, oldest first, …`, one line per event (`2026-12-16 12:46  fuse out
+F36 (PGS_65_2); drain test  [e7]`; a date-only event prints `2026-12-16 (time not given)`), and
+between them, from the oldest event shown on, the bridge's own cable sessions (first to last stored
+read of a session in `<dataDir>/sessions/`) and reader logs (`<dataDir>/obd-logs/`) as `2026-12-16
+13:00–13:10  bridge: cable session`; then the `Out now:` line (`Out now: F36 since 2026-12-16 12:46
+(PGS_65_2); F51 since 2026-12-16 (time not given) (DWA_E65).` or `No fuse is logged as out.`). An
+unusable file is named first and read as empty.
+
+### `car_log_remove`
+
+Marks one event removed.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `id` | at most 20 characters | required | as `car_log_list` prints it, e.g. `e7` |
+
+**Returns** `Removed: <event line>`, then the `Out now:` line. The event stays in the file with
+`removed` set and is used nowhere.
+
+**Errors and refusals.** An unknown or already removed id is `invalid_arguments`.
+
+<a id="obd-bluetooth-reader"></a>**OBD (Bluetooth reader).** An optional second way into the car: a
+Bluetooth ELM327 OBD-II reader in the car's OBD port, read either over the Mac's serial device for
+it (SPP) or over Bluetooth LE through the `obd-ble` helper (macOS only;
+[obd-ble/README.md](../obd-ble/README.md); it has not been run against the real reader). It reads
+generic OBD-II only (service 01 current data, 03/07 codes, 02 freeze frame, 09 VIN), and nothing of
+it goes through `ediabasd`, the K+DCAN cable or the job policy. The tools are registered only when
+the settings file has `obdReader` ([The `obdReader` setting](#the-obdreader-setting)). Each tool is
+an op of the recorder, `obdlogd` ([The OBD recorder](#the-obd-recorder)). Every `obd_*` tool is
+`readOnlyHint: true`; the five that talk to the reader (`obd_health`, `obd_read`, `obd_read_dtcs`,
+`obd_log_start`, `obd_log_stop`) have `idempotentHint: false`.
+
+### `obd_health`
+
+Checks the reader. Recorder op: `health`.
+
+**Arguments.** None.
+
+**Returns** the reader's path, ELM version (`ATI`), protocol (`ATDPN`), the voltage at the OBD port
+(`ATRV`; first a
+`WARNING: battery {v} V (ATRV, at the OBD port) is below {warnBelowVolts} V: keep this read short; there is no charger at the car.`
+line when it is below `battery.warnBelowVolts`), the modules answering `0100`, the supported PIDs by
+key and name (then the supported ones not in the bridge's table, by hex, and, when one of 06 to 09
+and 11 is not in the car's list,
+`PIDs the car does not list are still read when asked: on this car the engine answers 06 to 09 and 11 though its list omits them.`),
+the VIN (`09 02`) or "no answer", whether a log runs; the last line is always
+`Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.`
+
+### `obd_read`
+
+Reads PIDs once. Recorder op: `read`.
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `pids` | 1–12 keys such as `rpm`, `coolant`, or hex such as `0C` (each 1 to 16 letters, digits or `_`) | required | the PIDs |
+
+**Returns** the port voltage (`ATRV`) is read first: below `battery.warnBelowVolts` the answer
+starts with the same `WARNING: battery …` line as `obd_health`. Then one line per PID: name, key,
+hex, value and unit, or `NO DATA` (with why when the reader said something else, or nothing in
+time).
+
+**Errors and refusals.** An unknown PID is `invalid_arguments`. A PID that times out is `NO DATA`,
+not `obd_timeout`.
+
+### `obd_read_dtcs`
+
+Reads the MIL, the stored and pending codes and the freeze frame. Recorder op: `dtcs`.
+
+**Arguments.** None.
+
+**Returns** `ATRV` first, with the same warning line; the MIL (bit 7 of `01 01`'s first data byte)
+and the stored-code count; stored (`03`) and pending (`07`) codes per module; the freeze frame
+(`02`, frame 00): the code that stored it and the PIDs it answers (the first PID with no answer in
+time ends it, said in a line, so a silent reader is not asked the other PIDs). Codes only, no code
+text.
+
+### `obd_log_start`
+
+Starts a log. Recorder op: `logStart`.
+
+**Arguments.** `preset` or `pids`, not both.
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `preset` | `drive`, `warmup`, `trims`, `coldstart` | `drive` | a PID set; `coldstart` (key-on idle and warm-up): no `maxMinutes` means 10 |
+| `pids` | 1–12 keys or hex | none | your own PID list, weight 1 each |
+| `label` | ≤ 40 characters | the preset | a label for the session file name |
+| `maxMinutes` | integer, 1–600 | none | stop the log after this many minutes |
+
+**Returns** the session name, preset and label, each PID with its weight and an estimated rate (from
+5 requests a second, as the reader's own rate is not measured, said as an estimate), the voltage
+every 10 s, and how the log ends (`obd_log_stop`, the time limit, or 10 minutes with the engine
+off).
+
+**Errors and refusals.** `obd_busy` while a log runs. Both `preset` and `pids` is
+`invalid_arguments`.
+
+### `obd_log_status`
+
+The running log. Recorder op: `logStatus`. Never starts a recorder.
+
+**Arguments.** None.
+
+**Returns** the running log: session, preset, label, start, time so far, samples, gaps, each PID's
+rate and last value; else how the last one ended; with no recorder, "No OBD log is running (the OBD
+recorder is not running)."
+
+### `obd_log_stop`
+
+Stops the running log. Recorder op: `logStop`. Never starts a recorder.
+
+**Arguments.** None.
+
+**Returns** `OBD log stopped: {session} ({reason}).` and the session's summary; with no log running,
+`No OBD log was running, so nothing was stopped.` (then the last log's summary if the recorder ran
+one), or `No OBD log was running (the OBD recorder is not running), so nothing was stopped.`; every
+answer ends with
+`Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.`
+
+### `obd_log_list`
+
+The stored OBD logs. Recorder op: `logStatus` (only when a session has no end line, and only if a
+recorder answers).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `limit` | integer, 1–100 | 20 | at most this many sessions |
+
+**Returns** the sessions in `<dataDir>/obd-logs/`, newest first: name, label, preset, start, length,
+size, and `ended`, `recording now`, or `ended without an end line` (a recorder killed mid-log).
+
+### `obd_log_read`
+
+A stored log's summary. Recorder op: none (reads the file; `logStatus` only for a session with no
+end line).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `session` | 1 to 200 characters | required | a name as `obd_log_list` gives it; anything else, a path included, is `invalid_arguments` |
+| `from` | an offset such as `+06:30` or an ISO time, at most 40 characters | the log's start | window start |
+| `to` | as `from` | the log's end | window end |
+| `bucketSec` | integer, 1–86400 | about 20 buckets | bucket width in seconds |
+
+**Returns** the summary: a header, a per-PID table, events (thresholds, with the port voltage's low
+mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and
+min/mean/max per time bucket; for a `coldstart` log, after the events, `Cold start (readings
+only):` with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
+time to 80 °C (or the last value), and fuel trims per minute for both banks; "This log is still
+recording …" first when it is.
+
+**Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a
+file that is not an OBD log, a `from` or `to` that is neither an offset nor an ISO time, or a `to`
+before `from`.
+
+## Rules the server enforces
+
+### Policy first
+
+`ediabas_job`, `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_sweep`,
+`ediabas_census`, `ediabas_drain_read`, `ediabas_vehicle_status` (every reading) and
+`ediabas_describe` (its `ecu`, and `job` for shape only) are checked against `policy/policy.json`
+on the Mac before any request goes to the engine. A refusal never reaches the engine. If the policy
+file is missing or invalid (including unknown or duplicate keys, which the engine also refuses),
+every `ediabas_*` tool refuses with `policy_unavailable`. Each `ediabas_*` call also reads the
+engine's `health` first and refuses with `policy_mismatch` when the engine's policy file hash
+differs from this Mac's ([Before a request](#before-a-request)).
+
+### Before a request
+
+Each `ediabas_*` call that reads an SGBD file or the car first reads the engine's `health` and
+refuses with `policy_mismatch` when its policy hash differs from the Mac's or it reports none, then
+with `gate_mismatch` when the engine's frame gate is not built from this Mac's
+`policy/telegrams.json` (its `gate.list` is not the first 12 hex digits of the Mac's SHA-256,
+`gate.matches` is false, the engine reports no gate, or the Mac cannot read its own file). A tool
+that sends jobs also checks the latch, that the engine's state folder comes from `stateDir` in its
+config, that the latch can be kept on disk, that the engine reports what it sends and that this
+Mac's own telegram rule loaded (`checkEngineHealth` in `server/src/server.ts`). When the engine was
+started afresh for a request that runs a job (the first request, or after the engine exited), the
+same checks run once more on the new engine's `health` before its first job line is written. The
+checks feed the approvals watch, naming `reviewedJobs in ediabasd's config on this Mac`. `ediabasd`
+takes one request at a time and the server never resends one; if the engine exits or stops
+answering, the next call starts a fresh one.
+
+### The pre-flight
+
+After the policy and `health`, and before the job goes to the engine, every path that sends a job
+(`ediabas_job`, `ediabas_jobs`, `ediabas_watch` once before its first run, `ediabas_read_faults`,
+`ediabas_vehicle_status`, the drain read per step, and the sweep and census per module) judges the
+job's code, read from its SGBD file, with the Mac's copy of the telegram rule. The pre-flight's job
+code, value meanings, `ediabas_fault_text` and `ediabas_find_jobs` are the engine's `describeFile`
+too, so the pre-flight checks every job against the same telegram rule the engine's frame gate
+enforces, and refuses with `job_would_latch` before the gate would latch. A job whose code holds a
+request the gate would refuse is not sent (`job_would_latch`, under [Errors](#errors)); one it
+cannot read is sent as before. The verdict is cached per `ECU:JOB` in
+`<data dir>/preflight-cache.json`, dropped when the engine's name and version, the `telegrams.json`
+hash or the engine's Ecu folder changes; a verdict is also judged again when its SGBD file's content
+changes ([safety.md](safety.md#the-pre-flight-telegram-check)). `config.local.json`
+`preflightExceptions` lets a named job run after a `WARNING: pre-flight would block this (…);
+allowed by preflightExceptions: <reason>` line, and `"preflight": "warn"` lets every such job run
+after `WARNING: pre-flight: <detail>` (in a batch the line names the job). The two settings are
+`preflight` (`"enforce"`, the default, or `"warn"`) and `preflightExceptions`
+(`[{ "job": "ECU:JOB", "reason" }]`), read at start-up. Details:
+[safety.md](safety.md#the-pre-flight-telegram-check).
+
+### The vehicle order
+
 `ediabas_module_check`, `ediabas_sweep` and `ediabas_census` take the vehicle order from the order
 last read from the car when `vehicleOrder.ecu` is set (`C_FA_LESEN` on that module, by
 `ediabas_job` or at the start of a fresh sweep or census, decoded on this Mac and kept in
-`<data dir>/vehicle-order.json`), else from the copy `vehicleOrder.file` names; without either only
-`always` modules are expected.
+`<data dir>/vehicle-order.json`, used only while `vehicleOrder.ecu` is set), else from the copy
+`vehicleOrder.file` names on the Mac; without either only `always` modules are expected. The source
+and its written or read time are printed with every use. The copy says `copied fa.trc` and can be
+stale after a recode.
 
-**Retired settings.** `dotnetRoot` and `describeEnginePath` in `config.local.json` are each a
-start-up warning and are otherwise ignored, whatever their value (a relative one is not a config
-error):
-`{file}: dotnetRoot is no longer used: the engine is the Zig ediabasd, which needs no .NET runtime. Remove the key.` and
-`{file}: describeEnginePath is no longer used: the one engine (ediabasdPath) answers every request. Remove the key.`
-`EDIABASD_DESCRIBE_PATH`, when set and not blank, gives `EDIABASD_DESCRIBE_PATH is no longer used: the
-one engine (EDIABASD_PATH, else ediabasdPath) answers every request. Unset it.` The server still
-starts, with one engine, and passes the child no `DOTNET_ROOT`. A developer can run the .NET
-reference engine instead: `ediabasdPath` names `reference/reference-engine.sh`, which sets `DOTNET_ROOT`
-itself ([development.md](development.md#the-native-backend)).
+### The sweep
 
-| Tool | Arguments | Engine request | Returns |
-|---|---|---|---|
-| `bridge_health` | — | `ediabasd` `health` | `MCP server {version}, started {local time}; backend: native` (then a `WARNING` when the server files on disk are another version: Claude was not restarted after an update), the engine and libkline versions (`Engine: ediabasd-zig {version}, libkline …`), then, when the engine is not the default one (the .NET reference engine, `ediabasd-net`), `Note: the engine is {engine}, not the default ediabasd-zig: EDIABASD_PATH, else ediabasdPath in config.local.json, names it.` (information, not a warning), the engine pin (`Engine pin: matches (commit {commit}, pinned {time})`, `Engine pin: not pinned ({path} is not the checkout's build)`, or `WARNING: engine pin: the next start of the engine is refused: {why}` when the engine at the path does not match `engine-pin.json` or the checkout's build has no pin), the Ecu folder, the cable (`cable: free ({port}, latency {1ms\|16ms})`; `absent` says `the K+DCAN cable is not on this Mac. If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable. Only then, if the VM has it, untick it in UTM's USB menu so the Mac gets it back; if not, plug it in. Every read fails with [cable_not_found] until then.`; `locked`, `several`, `unsupported`); then `Frame gate: rule v{n}, list {12 hex}; Mac list {12 hex}.` with a `WARNING` that every `ediabas_*` tool refuses with `[gate_mismatch]` when the lists differ, the gate's own check fails or the engine reports no gate; `WARNING: LATCHED at {time}: the frame gate refused a {what} ({reason}) during {ecu} {job}, concept {c}, frame {hex}. Every job is refused until the owner runs "{ediabasdPath} --config {config} unlatch" in a terminal. Do not run it yourself. The latch file is {latchPath}.` once the gate has latched (a send libkline could not record reads `the cable layer could not record a send, so it refused it (not_recorded)` in place of `the frame gate refused a {what} ({reason})`; `{config}` is the config the server starts the engine with: `ediabasdConfig`, else the engines' default `$XDG_CONFIG_HOME/bimmer-bridge/config.json` or `~/.config/bimmer-bridge/config.json`; its `stateDir` decides the folder whose latch `unlatch` clears; parts the engine does not know are left out, the latch file too when the engine does not report it; a path the shell would split is in single quotes; the latch file's path is cut to 300 characters); `WARNING: this Mac holds a latch in memory ({why}); every job is refused until the MCP server restarts.` when the Mac latched the bridge but could not write the engine's latch file; `WARNING: {name} (pid {pid}) has the cable open. Close it before a session.` for each of the user's other processes the engine finds holding it (at most 5, then `WARNING: and N more programs have the cable open.`), or `WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable. Only then, if the VM has it, untick it in UTM's USB menu, and quit any other program on this Mac that may hold the cable. Then run bridge_health again; if this stays, restart Claude.` when the engine reports its holder lookup failed (`cable.holdersFailed`); when the engine is `ediabasd-zig` and its version is not the Mac server's (a build that failed or was skipped), `WARNING: the engine is {version} but this Mac server is {mac version}: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then quit Claude completely (Cmd+Q) and open it again.` (the .NET reference engine has its own version and gets no such line); the engine's policy version and hash against the Mac's, with `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), or restart Claude.` when they differ, or `WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.` when the engine reports none (and, when the policy file has one, `Policy revision: …`, the one line saying what changed in its content); then the checks around a send: `Second check: on (engine sent log v1).`, or `WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.`, and `WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load ({why}), so every car tool is refused. Put the file back as the checkout has it, then restart Claude.` (in place of the `Second check` line) when this Mac's rule did not load; then `Pre-flight: enforce` or `Pre-flight: warn (a job it says would latch is still sent, with a warning first)`, with `; no exceptions.` or `; N exception(s) (preflightExceptions in config.local.json).` (information, not a warning); `WARNING: ediabasd could not re-read its config ({problem}). The approved jobs below are the last good list; a removed approval is not applied until the file is valid.` when the engine's last re-read of its config failed (the problem is cut to 300 characters); and `Approved jobs: N pinned, M ignored.`, then each pinned entry on its own line (followed by ` — <note>` when `pinNotes` in `config.local.json` has one for its `ECU:JOB`; at most 20, each cut to 80 characters, then `... and N more`), and when M > 0 `M approval entries are ignored (unpinned, malformed or not upper case); ediabas_describe prints the pinned entry for each.` Engine text is cut to a bound per field, so the gate and latch warnings always fit. `bridge_health` answers even when the gate does not match, and feeds the approvals watch. A dev replay build (cable state `replay`) gets `WARNING: this engine is a replay build: its cable is a recording ({source}), not the car. Nothing it reads comes from the car. It must never be the installed engine.` in place of the cable line; `bridge_health` still answers; every `ediabas_*` tool that asks the engine then carries `REPLAY BUILD: this answer comes from a recording, not from the car.` (its first line, or after the error text, which keeps its leading `[code]`, on an error), and unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set, with any `capturesDir` in config.local.json inside `EDIABAS_DATA_DIR`, each of those tools refuses with `[config_error]` before sending anything, so a recording's reads never reach the owner's store or audit log (the refusal's own `[config_error]` line is still audited) |
-| `bridge_logs_list` | `root?` (0 state, 1 trace, 2 record), `glob?`, `since?` (ISO 8601), `limit?` (1–200) | `ediabasd` `health` (for `stateDir`, `traceDir`, `recordDir`); the Mac lists the files itself | `Log folders:` then `[0] state: {folder}`, `[1] trace: …`, `[2] record: …` (`not reported` when the engine reports no such folder: null, as for a folder not configured, or the .NET engine's state folder with a latch kept in memory; an empty string is shown the same way; `(not read: missing, not a folder, a link, or not a plain absolute path)` when it is not used), then path / size / modified, newest first. Only regular files directly in a folder with the engine's names: `audit.log`, `variants.json`, `latch.json` in the state folder, `*.trc` in the trace folder, `kline-*.jsonl` in the record folder; no subfolders, links, other files, the engine's config or the Mac's data folder. A reported folder is used only when it is an absolute path with no `.` or `..` and is a folder, not a link; it is never resolved against the server's working folder and `~` is not expanded. An engine whose `health` has no folder keys (one older than this server) is `config_error`: `The engine is older than this Mac server: this ediabasd does not report its folders, … rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q). Nothing was read.` |
-| `bridge_logs_read` | `path` (exactly as `bridge_logs_list` gave it), then `tailBytes?` (default 16384) or `offset?` + `length?`, `grep?` (a plain substring, case-insensitive, not a regular expression); at most 65536 bytes per call | `ediabasd` `health`; the Mac reads the file itself | header line (path, range, encoding `utf-8`, truncated), then a line saying the file's own text follows up to the line `[end of file text <tag>]`, the text, and that closing line; the tag is 32 random hex digits, new for each call, so text in the file cannot end the block or pass for the bridge's words. An answer the 60 000-character limit cuts has no closing line and ends with the `… cut at` line instead; a range with no text is the header and `(no text)`. A file of the trace or record folder holds every byte the car answered, the VIN among them, and is not masked: the answer starts with `NOTE: this file holds what the car answered, byte for byte, the VIN among it. Keep it in this conversation.` and a blank line; the state folder's files have no note. The note is decided by the folder the read itself used, not by looking at the folders again. With no folder reported at all, the answer is `invalid_arguments` saying so. The path's folder is compared as text with each folder as reported (doubled and trailing slashes dropped) and with its real path, never looked up on disk; any other spelling, a link, a subfolder, a file with more than one hard link or another name is `invalid_arguments` and nothing is read. Nothing is written, and nothing is sent to the car |
-| `ediabas_list_ecus` | `filter?` | `ecus` | names with type (`prg` / `grp`); at most 500 names, then "N more; use filter to narrow the list." |
-| `ediabas_describe` | `ecu`, `job?`, `filter?` (ignored with `job`), `namesOnly?` (job list only, and only with `fromFile: false`; sent as `comments=false`; otherwise ignored, and the answer says `(namesOnly applies only with fromFile: false)` on its second line), `fromFile?` (default true; false asks the engine's own `describe`), `table?` (needs `fromFile` (the default) and no `job`, else `invalid_arguments`; `filter` then matches any cell) | `describeFile`; with `fromFile: false`, `describe` | job list with description and whether each is runnable; or one job's description, arguments and results. By default the engine on this Mac reads the `.prg` itself (no cable, nothing sent; the same verdicts, every description read), adds the file's `ECU`/`REVISION`/`ECUCOMMENT` lines and table names, and with `table` returns that table's rows. Each job also shows what its code sends (`sends $22 ReadDataByCommonIdentifier (read)`; a send the analyser could not follow adds `; N other sends not determined`; a service in the code but not seen sent reads `(read; in the code, not seen sent)`, worst kind first; `sends nothing the code shows`; `sends: not determined from the code`; `sends: code not returned`), from the bridge's own analyser of the job's code; a `! ` before `sends` (`    ! sends …` in the list, `Sends: ! …` for one job) and a line ending `: more than a read` mark that the code shows a write, control, define or session service, whatever the verdict says. This is shown only: it changes no verdict, and a clean result is not a proof. A job refused by `deny.ecuJob` shows the reason from `policy/deny-reasons.json` (`not allowed (Mac policy rule deny.ecuJob: sends $31 2A (start routine); …)`; `ediabas_find_jobs` likewise). Every answer from the file starts with the line "(read from the SGBD file … by the engine on this Mac; nothing was sent to the car)", and the approval line names `reviewedJobs` in ediabasd's config. `fromFile: false` asks the engine's own `describe`, which sends nothing either and shows no sends lines; it is how a group file (`.grp`) is described, through the variant the car last resolved it to (`needs_car` until a job has run on it at the car). A group file asked for by the default path (no `table`) goes there by itself, with `(a group file: described through the variant the car last resolved it to; no sends lines)` as its second line; `table` on a group file is `sgbd_unreadable` saying a group file has no tables of its own. `table` with `job` or `fromFile: false` is `invalid_arguments` ("… Nothing was sent.") |
-| `ediabas_fault_text` | `lookups` (1-20 of `ecu`, `codes` (1-50 hex codes, `0x` optional, any case), `info?` (true: info memory, `IORTTEXTE`, instead of `FORTTEXTE`)) | `describeFile` (`table` `FORTTEXTE` or `IORTTEXTE`; one filtered read per code the table's first 500 rows lack) | The text of each code from the SGBD file: no EDIABAS, no cable, nothing sent to the car. Every ECU name is shape-checked before anything is sent. A code with no row in the asked table is looked up in the other table of the same file (`FORTTEXTE` for an info code, `IORTTEXTE` for a fault code), then in up to 5 other `.prg` files whose name starts with the SGBD's name up to the first `_` (`KGM*` for `KGM_60`); a text found that way is labelled `(from FORTTEXTE)` or `(from <sibling>.prg)`. Only then `(no text in KGM_60.prg; it is the only KGM SGBD in the Ecu folder)`, or `(no text in <each file tried>)`, or `(no text in X.prg)` when the Ecu folder could not be listed in full; a bad code is reported on its own line. A group file or unknown name tries up to 3 `.prg` files whose name contains it, each labelled `candidate for NAME; the car picks the variant`. One ECU's error prints in its place; the others still print. Each section's head says where the file was read: `(read from the SGBD file by the engine on this Mac; nothing sent to the car)` |
-| `ediabas_find_jobs` | `ecus` (1-10), `terms` (1-8 keywords of 2-40 characters, case-insensitive substrings; the SGBD's words are mostly German), `allowedOnly?` | `describeFile` with `detail: true`, one read per ECU; asked again without it on an engine from before `detail` | Per ECU, the jobs whose name, description, arguments or results contain a term, ranked by terms matched then name, at most 25 (`… N more; add a term or narrow ecus`). Each shows the Mac policy verdict (then the engine's if it differs), the description's first line, `args:` and up to 6 `matching results:`; then `ediabas_describe ECU job=<JOB> shows what a job sends.` `allowedOnly` hides refused jobs; needs-review stay, marked. An older engine: `results not searched: …`. Each ECU's first line ends `(read from the SGBD file; nothing sent to the car)`. No cable, nothing sent to the car. Every ECU name is shape-checked before anything is sent |
-| `ediabas_changes` | `session?` (a session start in UTC as stored, e.g. `2026-12-01T09:05:07Z`; default the newest) | — (reads the Mac's own session snapshots, `<dataDir>/sessions/`) | `Comparing the car session of <local start> with <local start>.`: the previous session is the newest that started at least 6 h earlier. Sessions that started less than 6 h before either one are the same read split by a pause: they are merged into it (the newest read of each job wins), the halves are never compared with each other, and that side reads `the read of <local start of the earliest> (N car sessions merged)`. With a car log (`<dataDir>/car-log.json`, any live event), a `Car log` section comes next: `between the reads of <earliest read compared> and <latest read of the later session>:` with each event (`car_log_list`'s line, id included) or `no event logged`, then `out at <earlier read>:` and `out at <later read>:`, each fuse out then (`F51 since 2026-12-16 (time not given) (DWA_E65)`) or `no fuse logged as out`; a fuse out at the later read whose module answered in the later session adds ` — but DWA_E65 answered in this session: log fuse_in if the fuse is back`. Then `Faults` and `Info memory` per ECU (`new`, `gone`, `still` with code and text; a still code's frequency when it changed: from the detail read when both sessions have one, else from the list read's `F_HFK`), `KGM wake-ups` (block 3 rows not in the earlier read, by module; block 1 new records by address), `Sleep cycles` (`N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1`: `N new (count exact: K cycles overlap)`, then one numbered line per new completed cycle, decoded by its leading code (a value the table has no code for prints as stored), newest first, then `totals:` per code, largest first; `0 new`, or why the count cannot be told), `Battery` (`STAT_Q_SOC_AKTUELL_WERT` and `STAT_UBATT_IBS_WERT` old → new with the difference; then `Charge counters, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (<earlier> → <later>):` with total charge, total discharge and discharge with the engine running, each old → new Ah with the difference, and `calculated: discharge with the engine off <Ah> over <h> between the reads = <mA> mA on average (the hours include any time the engine ran; counters from the DME, the division is the bridge's)`: the counters are the DME's, the subtraction and division the bridge's. No average, and a `not calculated: …` line saying why, when a counter was not read in one of the reads, a counter is lower than in the earlier read (a battery registration resets the counters), the reads are less than 6 h apart, or the engine-running counter rose more than total discharge (`not calculated: discharge with the engine running grew more than total discharge`)) and `Mileage` (dash `KOMB60 STATUS_GWSZ_ANZEIGE` and the DME, on the dash scale with `odometerOffsets`, else marked `(module's own scale; no odometerOffsets entry)`; the distance driven, or `lower than the earlier read`). Every line names the two reads it compares (local times, earlier first). A job the previous session lacks is compared with the newest stored session before it that holds it (loaded only then), and that line adds ` (not read in the session of <previous session's start, to the minute>)`; a read missing on a side otherwise prints `not compared: <SGBD JOB> not read in this / the previous / either session`, and for a fault or info memory read of a module a fuse out in the car log unpowered at that read, ` (F51 out since 2026-12-16, car log)`. A dated new wake-up row adds `; out: F36` for the fuses the car log has out at its time. Under the sleep cycles, when `KGM_60` block 3 was read on both sides (from the same reads as `PM_INFO_1`), did not wrap, and the sleeps between dated wake-ups (rows under 60 min apart are one wake-up) since the earlier read number as many as the new cycles: `  estimate, paired in order (wake-up rows under 60 min apart are one wake-up):`, then per cycle `    1 <cycle text>: about <start> → <end>` (`no later than` each end when the times are upper bounds), `; out: F36, F51` for the fuses out at the sleep's start and `; then <event>` for each fuse event inside it; otherwise one line `  not paired with wake-ups: N new cycles, M sleeps between dated wake-ups` (or the wrap, or why no row is dated). The IBS voltage prints at most 3 decimals. Fewer than two usable sessions says so. A new entry whose state in the module's own words is "has not occurred", and whose detail read in that session (if any) states no other state, prints `new entry, has not occurred: <code> <text>` in place of `new:`, and its section (`Faults` or `Info memory`) then ends with a note that the entry is new but the module does not say the fault has happened. Nothing sent to the car |
-| `ediabas_session_report` | `session?` (a session start in UTC as stored, e.g. `2026-12-01T09:05:07Z`; default the newest), `save?` | — (reads the Mac's own session snapshots, `<dataDir>/sessions/`) | A car session as markdown: `# Bridge session <local start>`, a line naming the car sessions merged into it when the read was split by a pause (less than 6 h before it; their reads are shown too), `## Faults` (one `###` per ECU: the fault table in a fenced block, each code's stored detail under its row), `## Info memory`, `## Readings` (every other read in its usual view, in a fenced block; `KGM_60` block 3 checked against the earlier block-3 read the Changes section compares it with, and block 1 dated from the session's own block 3 with the same check, so both sections give one quality for one counter) and `## Changes since <local time of the previous session>` (the text of `ediabas_changes`, or why there is none). With `save: true` the result starts `Saved to <path>.` (first, so a report cut to the text budget keeps it; the file holds all of it): the file is `bridge-session-YYYY-MM-DD-HHmm.md` (the session start, local time) in the captures folder (`capturesDir` in `config.local.json`, default `<dataDir>/captures`), then `-2`, `-3` … when the name is taken; an existing file is never overwritten and the folder is created. A captures folder that cannot be created or written (permissions, a file in its place) is a `config_error` naming the folder and the failing path. No session stored says so. Nothing sent to the car |
-| `ediabas_vehicle_status` | — | `jobs`: the four fixed readings, then a second `jobs` for the voltage sources | ignition (`UTILITY STATUS_ZUENDUNG`), the cable's supply (`UTILITY STATUS_UBATT`), the interface's KL30/KL15 voltages (`TMODE`), and any `voltageSources` configured on the Mac |
-| `ediabas_job` | `ecu`, `job`, `args?`, `results?`, `raw?`, `timeoutSeconds?` (1–60) | `job` | formatted result sets; the engine's JSON when `raw: true` (warnings and notes, such as the vehicle-order line after a `C_FA_LESEN` read on `vehicleOrder.ecu`, can precede or follow the JSON); a decoder failure that latches or ends a run for good (`frame_refused`, `ediabas_request_lost`, `job_timeout`, …) is not that line but the call's error, `[code] The vehicle order decoder (FA FA_STREAM2STRUCT), run after the CAS C_FA_LESEN read, failed: …`, with nothing stored |
-| `ediabas_jobs` | `jobs` (1–20 of `{ecu, job, args?, results?}`), `raw?`, `timeoutSeconds?` (1–60, for each job) | `jobs` | header "N of M ran.", then one block per job in request order; a failed job as `ECU JOB: [code] …`; with `raw: true`, warnings and notes can precede or follow the JSON |
-| `ediabas_watch` | `ecu`, `job`, `args?`, `results?`, `intervalSeconds?` (1–10, default 2), `durationSeconds?` (1–45, default 30) | `job`, once per run | the first read whole, then only the fields that changed, `+mm:ss FIELD old → new` (`set N` before the field when there are several result sets; `(none)` for a field that appears or goes), unchanged reads collapsed into `(N reads without change)`, then `Ran N times in S s.`. Runs start at 0, interval, 2·interval … (run start to run start, one at a time) while under the duration, at most 45 runs and 45 s. The first error ends it with `Stopped at +mm:ss: [code] …` after the lines it had; an error on the first run is the tool's error. A read whose job status is not `OKAY` (the first read included) is shown, then ends it with `Stopped at +mm:ss: job status <status>`; nothing more is sent. Each run sends `timeoutSeconds: 10`. Refuses (`invalid_arguments`, nothing sent) the stored-history jobs by name on any ECU (the `KGM_60` history blocks, `STATUS_SYSTEMCHECK_PM_INFO_1/2`; the `CAS` ring buffer logs as it happens and may be watched) and `TMODE`/`UTILITY`. Policy checked and `/health` read once; every run extends the car session; only the last read is saved to the session snapshot; a low battery in any read prints the warning once at the top |
-| `ediabas_read_faults` | `ecus` (1–20 names), `includeInfoMemory?`, `details?` | `jobs` | one fault table per ECU; with `details`, each fault's `FS_LESEN_DETAIL` under it, and with `includeInfoMemory` each info code's `IS_LESEN_DETAIL` |
-| `ediabas_sweep` | `details?`, `includeInfoMemory?`, `restart?`, `budgetSeconds?` (10–30, default 25) | `job`, one request per read | `FS_LESEN` of each module in the expected list (`expectedModules` in `config.local.json` with the option codes of the vehicle order: the order last read from the car when `vehicleOrder.ecu` is set, else the copy `vehicleOrder.file` names), one module at a time, never the whole-car job. When `vehicleOrder.ecu` is set, the first job of a fresh run (never a resumed call) is the vehicle order read: `C_FA_LESEN` on that module, only after the health check and in a car session, through the job policy and the pre-flight, then BMW's offline decoder `FA FA_STREAM2STRUCT` on this Mac; it prints `Vehicle order stored: …` or `Vehicle order not refreshed: <why>` (the run then goes on with the order it finds), and a final-class failure of that read (`frame_refused`, `cable_in_use`, `ediabas_request_lost`, `job_timeout`, …) ends the call as an error (`The sweep did not start: the vehicle order read (CAS C_FA_LESEN) failed: …`), nothing more sent, and stops the run for good as a final failure of the first voltage read does (the next call is refused, nothing sent, until `restart: true`); a final-class failure of the decoder's run is the same error, not a note (`The sweep did not start: the vehicle order decoder (FA FA_STREAM2STRUCT), run after the vehicle order read (CAS C_FA_LESEN), failed: …`). The order read is a car read like any other: its answer, `FAHRZEUGAUFTRAG` included, is in the car session's snapshot and so in `ediabas_session_report`'s readings, as when the owner reads it by hand. Like every job of the run, the read is not sent when it would take the car session past 10 min or the call past its budget (`Vehicle order not read from the car: <reason>.` and the `Stopped: …` line; no run is saved, so the next call starts fresh and reads the order first); an order already read from that module in this car session is used and not read again. A fresh start (not a resumed call) then prints where the vehicle order came from (the module check's line; without an order, what was tried and that only `always` modules are expected). One line per module (`CAS: 2 faults (A0B4 present, A0C1 stored)`, `CDC_E65: no faults`, `MPM_60: silent (no answer)`, or its `[code]`), then `Swept N of M (K left).` and `Stopped: …` or `Sweep finished: every module on the list is done.`, the battery readings and the car-session line; when every module is done, the module check. A module whose SGBD has no `FS_LESEN` job gets `<module>: no fault memory read: the SGBD has no FS_LESEN job` and is not counted as an error. A module that gives no answer is tried once more after the rest of the list (`<module>: second try: …`), unless it was also silent in the run this one replaced; a call that stops while second tries are owed names them (`Second try owed: …`) before its `Stopped: …` line. Call it again to continue; the stop rules are under "Rules the server enforces". Full fault tables are in `ediabas_session_report`. A module line counts an entry whose state in the module's own words is "has not occurred" apart from its faults (`M1: 1 fault (0x1111 present now); 1 entry that has not occurred (0x2222)`, `M2: no faults; 2 entries that have not occurred (0x3333, 0x4444)`); the run still stores its code with the module's faults. Starts only in a car session and refuses (nothing sent) without `battery.sweepStopBelowVolts` or `expectedModules` |
-| `ediabas_census` | `restart?`, `budgetSeconds?` (10–30, default 25) | `job`, one request per read | `IDENT` of each module in the same expected list as `ediabas_sweep` (`expectedModules` with the vehicle order's option codes), one module at a time; with `vehicleOrder.ecu` set, a fresh run first reads the vehicle order from the car, as the sweep does (a final-class failure of the read or its decoder ends the call as an error and stops the run for good; the read's answer, `FAHRZEUGAUFTRAG` included, is in the car session's snapshot and so in `ediabas_session_report`'s readings, as when the owner reads it by hand). A fresh start first prints where the vehicle order came from, as the sweep does. One line per module (`CAS: answered, ID_BMW_NR 6943832`, `MPM_60: no answer`, or its `[code]`), then `Census: N of M (K left).` and `Stopped: …` or `Census finished: every module on the list is done.`, the battery readings and the car-session line. A module whose SGBD has no `IDENT` job gets `<module>: no IDENT job in the SGBD` and is not counted as an error. A module that gives no answer is tried once more after the rest of the list (`<module>: second try: …`), unless it was also silent in the run this one replaced; a call that stops while second tries are owed names them (`Second try owed: …`) before its `Stopped: …` line. When every module is done: a table (module, `ID_BMW_NR`, `ID_HW_NR`, `ID_SW_NR*`, `ID_DATUM*`, `ID_LIEF*` as the SGBD names them, the other `ID_*` fields under `other:`, and `label <text> (<settings file>)` from `moduleLabels`, never compared, where the settings file is `config.local.json`, or in an installed bridge the name of the file `EDIABAS_LOCAL_CONFIG` names, whose full path follows the table once as `Labels from <path>.`), `Answered N of M expected modules; no answer: …`, then the changes since the previous stored census (`HKL_65_2 ID_BMW_NR 7188110 → 7188111`, `appeared: …`, `went silent: …`; the first census says `no earlier census stored`) and `Stored: <dataDir>/census/<finished-at>.json`. A module that does not answer is `no answer`, never reported as missing. Starts only in a car session and refuses (nothing sent) without `battery.sweepStopBelowVolts` or `expectedModules` |
-| `ediabas_drain_read` | `ecus?` (0–5 more module names for step 2; `N62_TUE` or `KGM_60` among them is not read twice), `budgetSeconds?` (10–30, default 25) | `jobs`, through `ediabas_jobs`' and `ediabas_read_faults`' own code | The standard drain read in up to three steps, each with the checks of the tool whose code it runs (policy, pre-flight, the telegram check, the silent list, the stores): 1) one request of `KGM_60` `STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1` and `_BLOCK_3` and `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1`, `_PM_INFO_2` and `STATUS_IBS_MESSWERTE`; 2) `ediabas_read_faults` with `details` on `N62_TUE` and `ecus`; 3) `ediabas_read_faults` with `includeInfoMemory` and `details` on `KGM_60` alone. A step is skipped when the current car session's stored reads already hold it (a read stored under the name asked for or the variant that answered: step 1 every job of its request; step 2 `FS_LESEN` of each module, step 3 `KGM_60` `FS_LESEN` and `IS_LESEN`, each fault list only with the stored `FS_LESEN_DETAIL`/`IS_LESEN_DETAIL` of every code `ediabas_read_faults` with `details` would ask for from it, fault details first and at most 20, so a list read without details, as a sweep reads it, does not count; a list with no fault needs none), or when this server has already run it to its end in this car session (remembered in the process, by car session; step 2 only with the same or fewer `ecus`). A step that ran but did not store a read is not run again in that car session; a step the client cancelled or that ended with a final-class error is not remembered, and the next call runs it again. After its first step a call starts another only when 12 s more (a step's worst case, from the read of 2026-11-30) still fits its budget. One line per step done in the call (`Step 1 done: … (5 of 5 read).`; the reads the step did not store on the next line, `Not stored in step 2: IHKA60:FS_LESEN ([ediabas_error]); it is not run again in this car session.`), then `Steps left: 2, 3. Call ediabas_drain_read again.`; when no step is left, first `Drain read complete (car session of <local start>).`, or, when a step run in this car session left reads unstored, `Drain read done, with reads missing (car session of <local start>).`; then this call's `Step N done: …` lines and warnings, then those `Not stored in step N: …` lines (on every such call), then `ediabas_changes`' text for this car session (or its text for nothing to compare) and `Full views: ediabas_session_report.` A step that throws (a policy refusal, `job_would_latch`, …) ends the call with that error, and its reads are not held. A refusal is not retried: report it and do not call again with the same `ecus`; the next call does a step again after a cancelled call or an error the user has dealt with. After a final-class error in a step (a latch, `cable_in_use`, `job_timeout`, `ediabas_request_lost`) no further step starts and the call ends `Stopped: step N ended with [code]. Do not call ediabas_drain_read again until the cause is dealt with …` (the step's `Not stored in step N: …` line above it then ends with the codes, without `the next call runs this step again`, which only a cancelled step's line says). Starts only in a car session: without one it refuses as the sweep does (`invalid_arguments`, nothing sent, no health request). A call with no step left sends nothing. A second call while one runs is `ediabas_busy` |
-| `ediabas_fault_history` | `ecu?`, `code?` (hex, `0x` optional), `includeInfoMemory?`; at least one of `ecu` and `code` | — (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the session snapshots) | One timeline per fault code, oldest first: `date time | source | state | frequency | dash miles | note`. A row is hand-kept (the seed file) or a bridge car session; a session where the module's `FS_LESEN` read OKAY and the code was not in it says `not in memory at this read` (and, after a row in memory, `gone since <date>; cleared or self-healed — the read does not say which`); a session where the module was not read is no row, only the count `not read in N sessions`. With only `ecu`, one block for every code that module ever had; a module that was read but never had a fault prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<dates>)`, one never read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read through `D_MOTOR` counts for `N62_TUE`). The header of each code is `<ECU> <code> — <text>`: the text from the newest bridge read that had the code, else the seed note, else `(no text)` (`ediabas_fault_text` is not called). A bad seed file is named in the first line and not used. Nothing sent to the car |
-| `ediabas_module_check` | `session?` (a session start as `ediabas_changes` takes it; blank is not given; default the sweep while it is not finished (not final) or while its newest session is in the newest stored read, else the newest session with the sessions of its read) | — (reads the Mac's own files: the stored order, the copy `vehicleOrder.file` names, the session snapshots and `sweep.json`) | The expected modules against the ones that answered: first what was checked (`Checked: sweep started <time> (sessions <times>)` or `Checked: car session <time>`), then the line for the vehicle order (the order last read from the car when `vehicleOrder.ecu` is set, else the copy `vehicleOrder.file` names): its source, written or read time, chassis, type, option codes and how many are mapped (`Vehicle order read from the car (CAS C_FA_LESEN) <time>: …` or `Vehicle order from the copied fa.trc (<path>), written <time>: … It is a copy: it does not change when the car is recoded.`; the order read from the car is the module's stream as EDIABAS returns it, decoded by BMW's `FA_STREAM2STRUCT`); when that order is the one read from the car, `vehicleOrder.file` is set too and the two option-code sets differ, `Vehicle order: the car's order and the copied fa.trc differ: +<codes only in the car's order> -<codes only in the copy>` (information, not a warning; silent when they are equal; when the copy cannot be read or is not a whole order, `Vehicle order: the copied fa.trc was not compared with the car's order: {why}.`), `Expected and answering`, `Expected but silent` (silent in the sweep only; the snapshots hold no failures), `Expected, not read in this session`, `Answering but not expected`, `expectedSilent`, `Option codes with no byOption entry`; an empty section is left out. Then one line per `optionChecks` entry in `config.local.json`: `$322 Comfort Access: in the vehicle order (read from the car (CAS C_FA_LESEN) <time>)` (`copied fa.trc, written <time>` from the copy) or `… not in the vehicle order (…)` (`not checked (no vehicle order)` without one). The vehicle order is what was ordered: "not in the vehicle order" means not ordered, not "not fitted", and the bridge never maps an option code to a meaning (the label is the owner's). The default for a sweep counts every car session the sweep read in. No vehicle order: `No vehicle order (<each source tried and why it gave none>): only "always" modules are expected.`, then what to do (with `vehicleOrder.ecu` set, read it from the car: `ediabas_job <ecu> C_FA_LESEN` with the ignition on; or set `vehicleOrder.file`), and checks the `always` modules only. Nothing sent to the car |
-| `ediabas_trend` | `last?` (1–30, default 10: how many of the newest stored reads), `save?` | — (reads the Mac's own files: the session snapshots, `<dataDir>/sessions/`, and `<dataDir>/trend-seed.json`) | `Trend: N stored reads (M older not shown) and K hand-kept rows, oldest first.`, then a markdown table, one row per stored read (sessions less than 6 h apart merged, as `ediabas_changes` merges them) and one per seed row, oldest first: `Date`, `Source` (`bridge <session start in UTC>` / `hand: <the seed's source>`), `Car-on` (first → last stored read, local), `Dash mi` (`KOMB60 STATUS_GWSZ_ANZEIGE`; an all-ones value is `no stamp`), `Q SOC (Ah)` (`N62_TUE STATUS_SYSTEMCHECK_PM_INFO_2` `STAT_Q_SOC_AKTUELL_WERT`, Ah in this module; bridge rows only), `SOC % (hand)` (the seed's `soc`; hand rows only, never a module value), `SOC fit` (`STAT_SOC_FIT_WERT`, %), `Sleep (newest 3)` (`PM_INFO_1` completed-cycle codes, newest first; a `Sleep codes:` line under the table gives each code seen with the module's stored text), `New cycles` (`PM_INFO_1` completed cycles new since the newest earlier bridge row that holds that read (the read before the first row, then older stored sessions), then the codes other than 0 with their counts, e.g. `2: 1× 80–200 mA`; the count alone, e.g. `2`, when every new cycle is code 0; `0`; `?` when either read is missing; `not compared` when either read has no completed-cycle values or the two have different counts; the not-countable text as `ediabas_changes` prints it, `N or more new cycles (the record repeats, so the count cannot be told)` or `more than 23 new cycles, or the record was reset`), `Off-drain mA (calc)` (the engine-off average since the same earlier read, calculated by the bridge as in `ediabas_changes`, whole mA; `–` when it cannot be calculated, `?` with no earlier row holding the read; hand rows `–` in both), `IBS V` (`STATUS_IBS_MESSWERTE` `STAT_UBATT_IBS_WERT`), `Resting V` (hand rows only), `Wake rows new` (`KGM_60` block 3 rows not in the previous bridge row's read, by module, `(buffer wrapped)` when rows are gone; `?` when either read is missing), one column per `config.local.json` `trend.codes` entry (`present` / `stored` / `absent` / `not read`, else the module's own state phrase; an `info` code adds the frequency from its `IS_LESEN_DETAIL`), `Notes` (bridge rows: the car log's events since the previous bridge row, without ids, `; ` between, cut at 200 characters with `…`; hand rows: the seed's note). A value not read prints `–`, never 0. Then one source line per column. The seed file is a JSON list of `{date: "YYYY-MM-DD", dashMi?, soc?, restingV?, ibsV?, note?, source}` (date and source required, numbers finite); a bad file is one line and the bridge rows still print. With older reads not shown, seed rows before the first shown read are left out. With `save: true` the text is also written to the captures folder as `bridge-trend-YYYY-MM-DD-HHmm.md` (now, local; `-2`, `-3` … never overwriting) and the result starts with `Saved to <path>.` Nothing sent to the car |
+`ediabas_sweep` sends `FS_LESEN` per module with `timeoutSeconds: 10`, one request at a time, never
+`FS_LESEN_FUNKTIONAL`. Every job is policy-checked first; a refused module is marked `error` with
+the refusal and skipped, and the others go on (unlike `ediabas_read_faults`). It needs a car session
+already running (a read from the car in the last 5 minutes, normally `ediabas_vehicle_status`),
+`battery.sweepStopBelowVolts`, a non-empty `expectedModules` and a data folder, or it refuses and
+sends nothing.
 
-## Car log
+**State and resume.** The state is `<data dir>/sweep.json`, written after every module. A call
+resumes a sweep that is not final, started under 12 h ago and has the same module list; a changed
+list from the same source of the vehicle order (the state keeps the source it started with) is
+refused (`invalid_arguments`, with what changed) until `restart: true`, and a resume whose order now
+comes from another source keeps the sweep's own list and says so (`the vehicle order's source
+changed since the sweep started (then: …; now: …)`); a sweep that stopped for good (final, not
+done) is refused, nothing sent, with its reason and time until `restart: true`; a done or older
+sweep starts a new one. Modules that were silent in the last sweep go last; `expectedSilent`
+modules are not sent. A module the car log has unpowered now (a `fuse_out` naming it, no later
+`fuse_in`) is still sent (the fuse may be back and not logged); when it does not answer its line
+reads `DWA_E65: silent (no answer), expected: F51 out since 2026-12-16 (car log)`. A settings entry
+for the same module wins.
 
-What the owner did to the car, dated: a fuse out or in, locked, a drive. The three tools read or
-write one file on the Mac, `<dataDir>/car-log.json`; nothing is sent to the car, no engine is
-started, and neither the job policy nor the pre-flight is involved. Every call is audited.
+**The start of a call**, in this order: the config checks and the refusal of a final stop (nothing
+sent), the health check (latch, policy hash, gate; nothing sent), then on a fresh run with
+`vehicleOrder.ecu` set and a car session open the one vehicle order read (`C_FA_LESEN`: policy,
+pre-flight, then the job with `timeoutSeconds: 10`; a would-latch verdict sends nothing and is a
+note; the 10 min car-session limit and the budget are checked first, as for every job, and when
+either would stop it the call ends there with `Vehicle order not read from the car: <reason>.` and
+the loop's `Stopped: …` line, saving no run, so the next call is still a fresh run and reads the
+order first; it is kept in the session snapshot and extends the session; a final-class failure
+stops the run for good, as on the first voltage read) and its offline decode (BMW's offline decoder
+`FA FA_STREAM2STRUCT` on this Mac, whose final-class failure does the same), then the expected list
+and the resume-or-start decision; without a car session nothing is sent and the call is refused as
+above. Never on a resumed call, and never twice in one car session: an order already read from that
+module in the current car session (by `ediabas_job` or an earlier call) is used, with the line
+`Vehicle order already read from the car in this car session (CAS C_FA_LESEN, <time>): not read again.`
+A refusal after the read went out (the first voltage read refused, say) says `Only the vehicle
+order read (CAS C_FA_LESEN) was sent.` in place of `Nothing was sent.`, and the order's lines follow
+it. The order read is a car read like any other: its answer, `FAHRZEUGAUFTRAG` included, is in the
+car session's snapshot and so in `ediabas_session_report`'s readings, as when the owner reads it by
+hand.
 
-| Tool | Arguments | Result |
-|---|---|---|
-| `car_log_add` | `kind` (`fuse_out`, `fuse_in`, `locked`, `unlocked`, `drive`, `battery_registered`, `faults_cleared`, `charger_on`, `charger_off`, `note`), `at?` (ISO 8601 with a zone, `YYYY-MM-DD HH:MM` in the Mac's time, or `YYYY-MM-DD`; default now), `item?` (the fuse kinds only, and required there: `F` and 1–3 digits), `modules?` (`fuse_out` only: 0–8 SGBD names the fuse powers), `note?` (at most 200 characters; required for `note`) | `Recorded: <event line>`, then the `Out now:` line. Refused (`invalid_arguments`): a time more than 5 minutes ahead (a date: after today), a local time that does not exist at a clock change (an ambiguous one takes the first), a fuse kind without `item`, `item` or `modules` on another kind. `config_error` when the file exists but is unusable or holds 2,000 events; the file is then left as it was |
-| `car_log_list` | `last?` (1–200, default 30: the newest events), `since?` (`YYYY-MM-DD`, the Mac's time) | `Car log: N events, oldest first, …`, one line per event (`2026-12-16 12:46  fuse out F36 (PGS_65_2); drain test  [e7]`; a date-only event prints `2026-12-16 (time not given)`), and between them, from the oldest event shown on, the bridge's own cable sessions (first to last stored read of a session in `<dataDir>/sessions/`) and reader logs (`<dataDir>/obd-logs/`) as `2026-12-16 13:00–13:10  bridge: cable session`; then the `Out now:` line (`Out now: F36 since 2026-12-16 12:46 (PGS_65_2); F51 since 2026-12-16 (time not given) (DWA_E65).` or `No fuse is logged as out.`). An unusable file is named first and read as empty |
-| `car_log_remove` | `id` (as `car_log_list` prints it, e.g. `e7`) | `Removed: <event line>`, then the `Out now:` line. The event stays in the file with `removed` set and is used nowhere; an unknown or already removed id is `invalid_arguments` |
+**The battery voltage** (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
+first module and after every 6 modules sent.
+
+**Stops**, checked before every request (each counted at its 10 s worst case against the budget,
+and at 30 s, with the engine's break and `ENDE` graces, against the car session):
+
+- the call's `budgetSeconds` is used, counted from the start of the call so the vehicle order read
+  and the health check count (call again);
+- the car session is at 10 min (ignition off; resume another day or after charging);
+- the voltage is below `battery.sweepStopBelowVolts`, or a later gate read fails;
+- a "not sent" error (`config_error`, `ediabas_busy`, `policy_mismatch`, `policy_unavailable`,
+  `cable_not_found`, `engine_unavailable`, `gate_mismatch`, `cable_unsupported`,
+  `cable_permission` and `variant_changed`), or the client's cancel (`cancelled`), pauses it
+  without marking the module.
+
+These stops are not final: call again. A **final** stop needs `restart: true` once the cause is
+dealt with: `telegram_not_allowed`, `telegram_check_unavailable`, `ediabas_unavailable`,
+`cable_in_use`, `ediabas_request_lost`, `job_timeout` and `frame_refused` (the bridge has latched),
+including on the first voltage read (any other failure of that read refuses the call and sends
+nothing more). After a stop nothing more is sent. A call while another `ediabas_sweep` call is still
+running (Claude Desktop gave up waiting and called again) is refused (`ediabas_busy`, nothing sent;
+the same while an `ediabas_census` call runs).
+
+**Module results.** `IFH-0009` marks the module `silent` and goes on, and the module gets one second
+try after the rest of the list (unless it was also silent in the run this one replaced); `SYS-0008`
+or `job_not_found` (the SGBD has no such job) marks it `no_job` and goes on; any other module error
+marks it `error` and goes on. With `details` and `includeInfoMemory` it also sends `IS_LESEN` right
+after `FS_LESEN` and then the detail jobs (`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for
+info codes); one cap of 20 details (fault details first) is shared by a module's fault and info
+details, and the rest are listed as not detailed. An `IS_LESEN` with no answer (`IFH-0009`) prints
+`no info memory (IS_LESEN not answered)`; any other `IS_LESEN` error prints its code and text in the
+module's line. Every read is saved to the session snapshot and extends the car session.
+
+### The census
+
+`ediabas_census` runs on the sweep's loop with the same rules: with `vehicleOrder.ecu` set, the
+vehicle order read (and its offline decode) of a fresh run first, as the sweep does, then the
+voltage gate before the first module and after every 6 modules, the pre-flight before every send,
+the budget, the 10 min car-session limit, the same stops and final codes (`restart: true`), state
+in `<data dir>/census.json` resumed as `sweep.json` is. To the modules it sends `IDENT` only (policy
+checked); an `expectedSilent` module is skipped (a car-log one is not: its `no answer` gets the
+log's reason, as in the sweep), a would-latch `IDENT` marks that module `[job_would_latch]` (not
+sent) and goes on, `IFH-0009` is `no answer` and gets one second try after the rest of the list
+(unless it was also silent in the run this one replaced), `SYS-0008` or `job_not_found` is `no IDENT
+job in the SGBD` (`no_job`). A sweep and a census never run at once: a call while either is running
+is refused (`ediabas_busy`, nothing sent). The finished census is saved to
+`<data dir>/census/<finished-at>.json` and compared with the newest one before it.
+
+### Files only
+
+`ediabas_fault_history`, `ediabas_trend`, `ediabas_module_check`, `ediabas_changes` and
+`ediabas_session_report` send nothing to the car.
+
+### Timeouts and one call at a time
+
+- Timeouts: 90 s for a request to the engine (its longest request, 80 s, and 10 s to spare;
+  [api.md](api.md#how-long-the-mac-waits)); past it the engine is stopped and a job request
+  is `ediabas_request_lost`.
+- EDIABAS calls (every `ediabas_*` tool) are sent to the engine one at a time, in the order they
+  were made. The timeout starts when a call is sent, not while it waits. A call that waits more
+  than 120 s behind another one is not sent (`ediabas_busy`). A second call of the same car tool
+  while one runs (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`,
+  `ediabas_watch`, `ediabas_drain_read`) is refused at once with `ediabas_busy`, nothing sent; so is
+  an `ediabas_sweep` or `ediabas_census` call while either of the two runs (one guard for both,
+  naming the one running).
+
+### Cancelling
+
+A call the client cancels (MCP `notifications/cancelled`) stops before its next request, the first
+included, never during one: a request already sent to the engine finishes and its result is kept,
+and nothing more is sent. `ediabas_sweep` and `ediabas_census` save the stop ("the client cancelled
+this call") once a run has started, and the next call goes on; a cancel before the vehicle order
+read of a fresh run ends the call with nothing sent or saved, so the next call starts fresh.
+`ediabas_read_faults` sends no later request (its items say so) and no detail request;
+`ediabas_watch` starts no further run (a cancel during its wait between runs takes effect when the
+wait ends, with nothing sent meanwhile).
+
+Every car tool is held to it at one place, just before a job line is written to the engine: after a
+cancel no job line of the call is written (code `cancelled`; "nothing was sent" when it was the
+call's first request, else that the requests before it ran), so `ediabas_job` sends nothing,
+`ediabas_jobs` sends no vehicle order decoder after its batch, and `ediabas_vehicle_status` no
+voltage-source request after its fixed readings. A request refused there (it was waiting in the
+queue, or for a fresh engine's health) reads exactly as the stop between requests: in a sweep or
+census its module stays to do and the stop is saved, and a vehicle order read not sent leaves the
+next call fresh. A call that answered after a cancel is audited `cancelled` (or with the
+final-class code its run ended in).
+
+### A lost request
+
+A failure after a request that runs a job may have reached the engine (it exited, stopped answering
+or answered in a form this server cannot read) is `ediabas_request_lost`, and the request is never
+sent a second time; the Mac latches the bridge then, as what reached the car is unknown
+(`frame_refused` under [Errors](#errors)).
+
+No tool retries a refusal.
+
+### Approvals changed
+
+Every `ediabas_*` call that asks the engine, and `bridge_health`, reads the engine's `health` first
+(if it fails, the tool fails as its own request would). The Mac server remembers the engine's
+`approvals.hash`; when it differs from the last one seen, the result starts with `[approvals
+changed] reviewedJobs in ediabasd's config on this Mac changed since <local time the old list was
+last seen>: added <entries, or none>; removed <entries, or none>; now <n> pinned. Only the owner
+should change it.` (on an error it follows the error's `[code]` text instead; at most 20 entries
+are shown in each list, each cut to 80 characters, then `... and N more`), and the Mac audit line
+gets the field `approvals_changed=1`. The engine re-reads its config before each request, so the
+first call after an edit is the one flagged. The first call after the server starts only sets the
+baseline.
+
+### Car session
+
+The results of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults` and
+`ediabas_vehicle_status` (errors too) end with "Car session: X min Y s since the first read from the
+car (aim to finish within 10 min)." The session starts at the first successful read from a module
+other than `TMODE` or `UTILITY`, and ends after 5 minutes without one. It measures time since that
+first read, not since the ignition was switched on. No line is printed when no session is running.
+With `battery.ignitionOnAmps` set the line adds an Ah estimate, and with `battery.warnBelowVolts`
+set `ediabas_vehicle_status`, `ediabas_job`, `ediabas_jobs` and `ediabas_watch` (once, for the
+lowest of its reads) start with a WARNING when a `STAT_BORDNETZSPANNUNG_WERT` or
+`STAT_UBATT_IBS_WERT` reading is below it.
+
+**Keep-awake.** While a session is open the Mac server holds `caffeinate -i` (no idle sleep; it
+cannot stop the lid closing), renewed by a read at most every 30 s (the new `caffeinate` starts
+before the old one is stopped) and ending with the session, up to 30 s early (a `caffeinate` that
+is missing or exits with an error is logged once). On Linux the server holds `systemd-inhibit
+--what=idle:sleep --mode=block` the same way, logged once in the same cases; it has not been run on
+a Linux machine. Three things about it are from memory and unconfirmed: what `idle:sleep` holds
+off, including whether a suspend the user asks for is refused while the hold is up (`caffeinate -i`
+does not refuse one), that stopping `systemd-inhibit` releases the hold, and whether closing the
+lid suspends the machine regardless of the hold (on the Mac it does, as said above). The Mac also
+needs to be on power and the Claude app open: see
+[at-the-car/README.md](at-the-car/README.md#at-the-car-ignition-still-off).
+
+### The car log file
 
 The file is a JSON list, written whole through a temporary file and a rename in the same folder:
 
@@ -139,16 +1224,16 @@ The file is a JSON list, written whole through a temporary file and a rename in 
 
 `id` is `e<n>`, one more than the highest ever used, and unique in the file; `at` is ISO 8601 UTC
 to the second, or with `day: true` (only the date was given) the date itself, `YYYY-MM-DD`, so it
-does not move if the Mac's time zone changes. A date-only event is placed at 12:00 of its date in the
-Mac's time, or at the time it was added when that is earlier (an event cannot happen after it is
-recorded), but never before the start of its date in the Mac's time (an `added` before it, from a
-time-zone change or a hand edit, places it at the start of its date). `added` is when it was recorded; `removed`, when set, is when `car_log_remove` removed
-it (both ISO 8601). A fuse is out from its newest live `fuse_out` while no later `fuse_in` of it is
-logged; its modules are those of its newest `fuse_out` that named any. Fuses out are listed by fuse
-number (F5, F36, F51), each fuse's modules by name. A file that is not valid JSON, not a list, has an
-entry that does not fit this shape, or uses an id twice is unusable: it is never overwritten, adding
-and removing are refused, and everything that reads the log reads it as empty (one warning in the
-server log).
+does not move if the Mac's time zone changes. A date-only event is placed at 12:00 of its date in
+the Mac's time, or at the time it was added when that is earlier (an event cannot happen after it
+is recorded), but never before the start of its date in the Mac's time (an `added` before it, from
+a time-zone change or a hand edit, places it at the start of its date). `added` is when it was
+recorded; `removed`, when set, is when `car_log_remove` removed it (both ISO 8601). A fuse is out
+from its newest live `fuse_out` while no later `fuse_in` of it is logged; its modules are those of
+its newest `fuse_out` that named any. Fuses out are listed by fuse number (F5, F36, F51), each
+fuse's modules by name. A file that is not valid JSON, not a list, has an entry that does not fit
+this shape, or uses an id twice is unusable: it is never overwritten, adding and removing are
+refused, and everything that reads the log reads it as empty (one warning in the server log).
 
 The views use the log (`server/src/carLogViews.ts`): `ediabas_read_faults`, `ediabas_jobs`,
 `ediabas_job`, `ediabas_vehicle_status`, `ediabas_sweep`, `ediabas_census`, `ediabas_drain_read` and
@@ -160,14 +1245,91 @@ the session report's changes) gains the `Car log` section, `ediabas_trend` its N
 wake-up row the fuses out at its time (`; out: F36`), in the block 3 and block 1 views, the session
 report and `ediabas_changes`. With no log, or an unusable one, every view prints as without it.
 
-## OBD (Bluetooth reader)
+### The OBD recorder
 
-An optional second way into the car: a Bluetooth ELM327 OBD-II reader in the car's OBD port, read
-either over the Mac's serial device for it (SPP) or over Bluetooth LE through the `obd-ble` helper
-(macOS only; [obd-ble/README.md](../obd-ble/README.md); not yet run against the real reader). It
-reads generic OBD-II only (service 01 current data, 03/07 codes, 02 freeze frame, 09 VIN), and
-nothing of it goes through `ediabasd`, the K+DCAN cable or the job policy. The tools are registered
-only when the settings file has `obdReader`, one of:
+`obdlogd` (`server/src/obdlogd.ts`) owns the reader: one per user, holding a lock on
+`<dataDir>/obd/obdlogd.lock` and listening on `<dataDir>/obd/obdlogd.sock` (mode 0600). Every
+`obd_*` call opens its own connection to it. `obd_health`, `obd_read`, `obd_read_dtcs` and
+`obd_log_start` start it (detached, so a log outlives Claude) when none answers; `obd_log_status`,
+`obd_log_stop`, `obd_log_list` and `obd_log_read` never start one (no recorder means no log is
+running). It is given the data folder, the reader, `policy/obd.json`, `battery.warnBelowVolts` and
+the audit log, and writes its own audit lines (`obdlogd:<op>`) beside the tools' own. It exits
+after five minutes with no log and no client. Session files are
+`<dataDir>/obd-logs/<session>.jsonl`.
+
+**Read-only.** Tools pass PID keys or numbers, never a line: the recorder builds each line from
+numbers, and every line written to the reader is judged by `policy/obd.json` inside the port's
+write, default deny. Service 04 (clear codes) and every service the policy does not list is
+`obd_line_refused`, never retried. Codes are given as codes only, with no code text.
+
+**The LE helper.** For `ble` the recorder is given the helper's path: `OBD_BLE_PATH` (absolute or
+`~/…`; another value is ignored with a start-up warning). Unset, it is this checkout's
+`obd-ble/out/obd-ble`; an install's launchers set it to `<prefix>/libexec/bimmer-bridge/obd-ble`
+when that file is there and the variable is unset. The helper's stdin and stdout are the byte link
+to the reader, its stderr one JSON event per line, and its exit code why it ended. The open waits
+for its `ready` event: the helper scans for up to 20 s, and the bridge stops it if `ready` has not
+come 3 s after that. One helper runs at a time: the recorder waits for a closed one to exit before
+it starts the next. `write` judges each line by `policy/obd.json` before it goes to the helper, as
+for `spp`. Output names the reader `<name> (Bluetooth LE)` where it gives the path for `spp`; a
+session file's header has `reader: {name, service, elm, transport: "bt-le"}` (`{path, elm,
+transport: "bt-spp"}` for `spp`). A reconnect's failed open is kept on the gap line (`lastError`),
+and the summary ends that gap's event with `; last open error: …`.
+
+**The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
+[--max-minutes N] | status | stop | list | summary <session>` (`server/dist/obdlog.js`; an
+install's `bin/bimmer-bridge-obdlog`) reads the same settings file and talks to the same recorder.
+It prints the same text as the tools; on failure the bracketed error on stderr and exit 1; a usage
+error exits 2.
+
+## Settings the server reads
+
+Where the settings file lives and every key (`config.local.json` in a checkout, `bridge.json` in an
+install): [install.md](install.md#the-bridges-settings). Below, "`config.local.json`" means
+whichever of the two the server reads. What install.md does not say:
+
+**Naming the file.** Every message that tells the user to set or fix a key names the file in use:
+`config.local.json`, or the path `EDIABAS_LOCAL_CONFIG` gave. Three labels printed beside a reading
+say "the settings file" instead (an odometer offset, a dash-scale stamp, a module expected to be
+silent). An installed bridge's launcher sets `EDIABAS_LOCAL_CONFIG` (when it is unset) to
+`bridge.json` in `$XDG_CONFIG_HOME/bimmer-bridge/` (else `~/.config/bimmer-bridge/`), beside the
+engine's `config.json`. A relative `EDIABAS_LOCAL_CONFIG` is not read, no engine is started and
+every `ediabas_*` tool and `bridge_health` answer `config_error`.
+
+**The engine's paths.** `EDIABASD_PATH` (else `ediabasdPath` in the settings file) names the engine:
+in a source checkout the default is `ediabasd/zig-out/bin/ediabasd`, which `scripts/update-mac.sh`
+builds and pins; an installed bridge's launcher sets `EDIABASD_PATH` to the `ediabasd` beside it.
+`ediabasdConfig` names the engine's config file (default `$XDG_CONFIG_HOME/bimmer-bridge/config.json`,
+else `~/.config/bimmer-bridge/config.json`). The engine's paths must be absolute or start with `~/`,
+as `capturesDir` must: a bare name would be looked up on the inherited `PATH` and a relative path
+resolved against the server's working directory. Such a path is a start-up warning, no engine is
+started (no default stands in for it), and `bridge_health` and every `ediabas_*` tool answer
+`config_error` naming the key until it is fixed.
+
+**Settings that ask for the VM are refused**
+([install.md](install.md#if-you-used-the-vm-backend)). `"backend": "vm"` (any letter case) or
+`EDIABAS_BACKEND=vm`, and a set `EDIABAS_AGENT_URL` with no backend named `native`, are each a
+start-up warning, and `bridge_health` and every `ediabas_*` tool answer `config_error` saying the
+setting asks for what was removed and to remove it; nothing is sent and no engine is started (the
+cable on this machine is never used in its place). `"backend": "native"` and
+`EDIABAS_BACKEND=native` are accepted; any other value is a `config_error`. The watch server's keys
+(`vmName`, `vmMac`, `agentPort`) and variables (`EDIABAS_AGENT_PORT`, `EDIABAS_AGENT_TOKEN`,
+`EDIABAS_VM_NAME`, `EDIABAS_VM_MAC`) are known and passed over in silence; none of them reaches the
+engine.
+
+**Retired settings.** `dotnetRoot` and `describeEnginePath` in `config.local.json` are each a
+start-up warning and are otherwise ignored, whatever their value (a relative one is not a config
+error):
+`{file}: dotnetRoot is no longer used: the engine is the Zig ediabasd, which needs no .NET runtime. Remove the key.` and
+`{file}: describeEnginePath is no longer used: the one engine (ediabasdPath) answers every request. Remove the key.`
+`EDIABASD_DESCRIBE_PATH`, when set and not blank, gives `EDIABASD_DESCRIBE_PATH is no longer used: the
+one engine (EDIABASD_PATH, else ediabasdPath) answers every request. Unset it.` The server still
+starts, with one engine, and passes the child no `DOTNET_ROOT`. A developer can run the .NET
+reference engine instead: `ediabasdPath` names `reference/reference-engine.sh`, which sets
+`DOTNET_ROOT` itself ([development.md](development.md#running-the-bridge-from-a-checkout)).
+
+### The `obdReader` setting
+
+One of:
 
 - `{"kind": "spp", "path": "/dev/cu.<reader>", "protocol"?: "3" | "4" | "5"}`: `path` absolute or
   starting with `~/`.
@@ -181,363 +1343,241 @@ only when the settings file has `obdReader`, one of:
 is not an object is a start-up warning and `obdReader` is ignored (no `obd_*` tools); an unknown
 key in it, or another `protocol`, is a warning and that key is ignored.
 
-**The LE helper.** For `ble` the recorder is given the helper's path: `OBD_BLE_PATH` (absolute
-or `~/…`; another value is ignored with a start-up warning). Unset, it is this checkout's
-`obd-ble/out/obd-ble`; an install's launchers set it to `<prefix>/libexec/bimmer-bridge/obd-ble`
-when that file is there and the variable is unset. The helper's stdin and stdout are the byte link
-to the reader, its stderr one JSON event per line, and its exit code why it ended. The open waits
-for its `ready` event: the helper scans for up to 20 s, and the bridge stops it if `ready` has not
-come 3 s after that. One helper runs at a time: the recorder waits for a closed one to exit before
-it starts the next. `write` judges each line by `policy/obd.json` before it goes to the helper, as
-for `spp`. Output names the reader `<name> (Bluetooth LE)` where it gives the path for `spp`; a
-session file's header has `reader: {name, service, elm, transport: "bt-le"}` (`{path, elm,
-transport: "bt-spp"}` for `spp`). A reconnect's failed open is kept on the gap line
-(`lastError`), and the summary ends that gap's event with `; last open error: …`.
-
-**The recorder.** `obdlogd` (`server/src/obdlogd.ts`) owns the reader: one per user, holding a
-lock on `<dataDir>/obd/obdlogd.lock` and listening on `<dataDir>/obd/obdlogd.sock` (mode 0600).
-Every `obd_*` call opens its own connection to it. `obd_health`, `obd_read`, `obd_read_dtcs` and
-`obd_log_start` start it (detached, so a log outlives Claude) when none answers; `obd_log_status`,
-`obd_log_stop`, `obd_log_list` and `obd_log_read` never start one (no recorder means no log is
-running). It is given the data folder, the reader, `policy/obd.json`, `battery.warnBelowVolts` and
-the audit log, and writes its own audit lines (`obdlogd:<op>`) beside the tools' own. It exits after
-five minutes with no log and no client. Session files are `<dataDir>/obd-logs/<session>.jsonl`.
-
-**Read-only.** Tools pass PID keys or numbers, never a line: the recorder builds each line from
-numbers, and every line written to the reader is judged by `policy/obd.json` inside the port's
-write, default deny. Service 04 (clear codes) and every service the policy does not list is
-`obd_line_refused`, never retried. Codes are given as codes only, with no code text.
-
-Every `obd_*` tool is `readOnlyHint: true`; the five that talk to the reader (`obd_health`,
-`obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`) have `idempotentHint: false`.
-
-| Tool | Arguments | Recorder op | Returns |
-|---|---|---|---|
-| `obd_health` | — | `health` | the reader's path, ELM version (`ATI`), protocol (`ATDPN`), the voltage at the OBD port (`ATRV`; first a `WARNING: battery {v} V (ATRV, at the OBD port) is below {warnBelowVolts} V: keep this read short; there is no charger at the car.` line when it is below `battery.warnBelowVolts`), the modules answering `0100`, the supported PIDs by key and name (then the supported ones not in the bridge's table, by hex, and, when one of 06 to 09 and 11 is not in the car's list, `PIDs the car does not list are still read when asked: on this car the engine answers 06 to 09 and 11 though its list omits them.`), the VIN (`09 02`) or "no answer", whether a log runs; the last line is always `Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.` |
-| `obd_read` | `pids` (1–12 keys such as `rpm`, `coolant`, or hex such as `0C`) | `read` | the port voltage (`ATRV`) is read first: below `battery.warnBelowVolts` the answer starts with the same `WARNING: battery …` line as `obd_health`. Then one line per PID: name, key, hex, value and unit, or `NO DATA` (with why when the reader said something else, or nothing in time) |
-| `obd_read_dtcs` | — | `dtcs` | `ATRV` first, with the same warning line; the MIL (bit 7 of `01 01`'s first data byte) and the stored-code count; stored (`03`) and pending (`07`) codes per module; the freeze frame (`02`, frame 00): the code that stored it and the PIDs it answers (the first PID with no answer in time ends it, said in a line, so a silent reader is not asked the other PIDs). Codes only, no code text |
-| `obd_log_start` | `preset?` (`drive` default, `warmup`, `trims`, `coldstart`: no `maxMinutes` means 10) or `pids?` (1–12, weight 1 each; not both), `label?` (≤ 40), `maxMinutes?` (1–600) | `logStart` | the session name, preset and label, each PID with its weight and an estimated rate (from 5 requests a second until stage 2 measures the reader, said as an estimate), the voltage every 10 s, and how the log ends (`obd_log_stop`, the time limit, or 10 minutes with the engine off). `obd_busy` while a log runs |
-| `obd_log_status` | — | `logStatus` | the running log: session, preset, label, start, time so far, samples, gaps, each PID's rate and last value; else how the last one ended; with no recorder, "No OBD log is running (the OBD recorder is not running)." |
-| `obd_log_stop` | — | `logStop` | `OBD log stopped: {session} ({reason}).` and the session's summary; with no log running, `No OBD log was running, so nothing was stopped.` (then the last log's summary if the recorder ran one), or `No OBD log was running (the OBD recorder is not running), so nothing was stopped.`; every answer ends with `Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.` |
-| `obd_log_list` | `limit?` (1–100, default 20) | `logStatus` (only when a session has no end line, and only if a recorder answers) | the sessions in `<dataDir>/obd-logs/`, newest first: name, label, preset, start, length, size, and `ended`, `recording now`, or `ended without an end line` (a recorder killed mid-log) |
-| `obd_log_read` | `session` (a name as `obd_log_list` gives it; anything else, a path included, is `invalid_arguments`), `from?`, `to?` (an offset such as `+06:30` or an ISO time), `bucketSec?` (1–86400) | — (reads the file; `logStatus` only for a session with no end line) | the summary: a header, a per-PID table, events (thresholds, with the port voltage's low mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and min/mean/max per time bucket; for a `coldstart` log, after the events, `Cold start (readings only):` with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the time to 80 °C (or the last value), and fuel trims per minute for both banks; "This log is still recording …" first when it is |
-
-**The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
-[--max-minutes N] | status | stop | list | summary <session>` (`server/dist/obdlog.js`; an install's
-`bin/bimmer-bridge-obdlog`) reads the same settings file and talks to the same recorder. It prints
-the same text as the tools; on failure the bracketed error on stderr and exit 1; a usage error exits 2.
-
-## Rules the server enforces
-- **Policy first.** `ediabas_job`, `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults`, `ediabas_sweep`, `ediabas_census`, `ediabas_drain_read`, `ediabas_vehicle_status`
-  (every reading) and `ediabas_describe` (its `ecu`, and `job` for shape only) are checked against `policy/policy.json` on the Mac
-  before any request goes to the engine. A refusal never reaches the engine. If the policy file is
-  missing or invalid (including unknown or duplicate keys, which the engine also refuses), every
-  `ediabas_*` tool refuses with `policy_unavailable`. Each `ediabas_*` call also reads the engine's
-  `health` first and refuses with `policy_mismatch` when the engine's policy file hash differs from
-  this Mac's (see "Before a request" above).
-- **Pre-flight (0.14.0).** After the policy and `health`, and before the job goes to the engine, every
-  path that sends a job (`ediabas_job`, `ediabas_jobs`, `ediabas_watch` once before its first run,
-  `ediabas_read_faults`, `ediabas_vehicle_status`, the drain read per step, and the sweep and census per module) judges the
-  job's code, read from its SGBD file, with the Mac's copy of the telegram rule. A job whose code
-  holds a request the gate would refuse is not sent (`job_would_latch`, under "Errors"); one it
-  cannot read is sent as before. The verdict is cached per `ECU:JOB` in
-  `<data dir>/preflight-cache.json`, dropped when the engine's name and version, the
-  `telegrams.json` hash or the engine's Ecu folder changes; a verdict is also judged again when its
-  SGBD file's content changes
-  ([safety.md](safety.md#the-pre-flight-telegram-check)). `config.local.json`
-  `preflightExceptions` lets a named job run after a `WARNING: pre-flight would block this (…);
-  allowed by preflightExceptions: <reason>` line, and
-  `"preflight": "warn"` lets every such job run after `WARNING: pre-flight: <detail>` (in a batch
-  the line names the job). Details: [safety.md](safety.md#the-pre-flight-telegram-check).
-- `ediabas_read_faults` sends `FS_LESEN` per ECU, plus `IS_LESEN` per ECU with
-  `includeInfoMemory`, 20 items per request at most (so at most two requests). Every item is
-  policy-checked before anything is sent; if any ECU is refused, the whole call is refused and
-  nothing is sent. `ediabas_jobs` works the same way: one refused job and nothing is sent.
-  With `details: true` it then sends one more request: `FS_LESEN_DETAIL` (`F_CODE` as the decimal
-  of `F_ORT_NR`) for each code an `FS_LESEN` that read `OKAY` returned, and, with
-  `includeInfoMemory`, `IS_LESEN_DETAIL` (the same decimal `F_CODE`) for each info code an
-  `IS_LESEN` returned. At most 20 details in all, fault details first in report order, then info
-  details (the rest are listed as "not detailed" or "info not detailed"); the policy is checked for
-  both detail jobs before anything is sent.
-  The conditions, frequency and mileage print under the fault or info row; a failed detail prints
-  its error there and the summary row stays. A detail with more than one environment set prints
-  each as "set i of n" with its own mileage and conditions; the sets are not called first or last
-  occurrence (the SGBD's own labels in `FS_LESEN_LANG` suggest it, but that is inferred). The
-  mileage says "module odometer, 8 km steps" for `N62_TUE` and `KGM_60`. If the second request of
-  the call fails as a whole (any code), its ECUs show that error and the detail request is not
-  sent: the answer ends "Details not read: a request of this call failed as a whole ([code]; …)".
-  A fault text that is the SGBD's default "unbekannter Fehlerort" prints `(no text in <SGBD>.prg)`
-  after it: the file has no row for that code.
-- **The sweep** (`ediabas_sweep`) sends `FS_LESEN` per module with `timeoutSeconds: 10`, one request
-  at a time, never `FS_LESEN_FUNKTIONAL`. Every job is policy-checked first; a refused module is
-  marked `error` with the refusal and skipped, and the others go on (unlike `ediabas_read_faults`).
-  It needs a car session already running (a read from the car in the last 5 minutes, normally
-  `ediabas_vehicle_status`), `battery.sweepStopBelowVolts`, a non-empty `expectedModules` and a
-  data folder, or it refuses and sends nothing. The state is `<data dir>/sweep.json`, written after
-  every module. A call resumes a sweep that is not final, started under 12 h ago and has the same
-  module list; a changed list from the same source of the vehicle order (the state keeps the source
-  it started with) is refused (`invalid_arguments`, with what changed) until `restart: true`, and a
-  resume whose order now comes from another source keeps the sweep's own list and says so
-  (`the vehicle order's source changed since the sweep started (then: …; now: …)`); a sweep that stopped for good (final, not done) is refused, nothing sent, with its reason and time until `restart: true`; a done or older sweep starts a new one. Modules that were silent in the
-  last sweep go last; `expectedSilent` modules are not sent. A module the car log has unpowered
-  now (a `fuse_out` naming it, no later `fuse_in`) is still sent (the fuse may be back and not
-  logged); when it does not answer its line reads `DWA_E65: silent (no answer), expected: F51 out
-  since 2026-12-16 (car log)`. A settings entry for the same module wins.
-  The start of a call, in this order: the config checks and the refusal of a final stop (nothing
-  sent), the health check (latch, policy hash, gate; nothing sent), then on a fresh run with
-  `vehicleOrder.ecu` set and a car session open the one vehicle order read (`C_FA_LESEN`: policy,
-  pre-flight, then the job with `timeoutSeconds: 10`; a would-latch verdict sends nothing and is a
-  note; the 10 min car-session limit and the budget are checked first, as for every job, and when
-  either would stop it the call ends there with `Vehicle order not read from the car: <reason>.` and
-  the loop's `Stopped: …` line, saving no run, so the next call is still a fresh run and reads the
-  order first; it is kept in the session snapshot and extends the session; a final-class failure
-  stops the run for good, as on the first voltage read) and its offline decode (whose final-class
-  failure does the same), then the
-  expected list and the resume-or-start decision; without a car session nothing is sent and the call
-  is refused as above. Never on a resumed call, and never twice in one car session: an order already
-  read from that module in the current car session (by `ediabas_job` or an earlier call) is used,
-  with the line `Vehicle order already read from the car in this car session (CAS C_FA_LESEN, <time>): not read again.`
-  A refusal after the read went out (the first voltage read refused, say) says `Only the vehicle
-  order read (CAS C_FA_LESEN) was sent.` in place of `Nothing was sent.`, and the order's lines follow it.
-  The battery voltage (`N62_TUE STATUS_IBS_MESSWERTE`, `STAT_UBATT_IBS_WERT`) is read before the
-  first module and after every 6 modules sent. Stops, checked before every request (each counted
-  at its 10 s worst case against the budget, and at 30 s, with the engine's break and `ENDE`
-  graces, against the car session): the call's `budgetSeconds` is used, counted from the start of the call so the vehicle order read and the health check count (call again); the car session is at
-  10 min (ignition off; resume another day or after charging); the voltage is below
-  `battery.sweepStopBelowVolts`, or a later gate read fails; a "not sent" error
-  (`config_error`, `ediabas_busy`, `policy_mismatch`, `policy_unavailable`, `cable_not_found`,
-  `engine_unavailable`, `gate_mismatch`, `cable_unsupported`, `cable_permission` and
-  `variant_changed`), or the client's cancel (`cancelled`), pauses it without marking the module. These stops are
-  not final: call again. A **final** stop needs `restart: true` once the cause is dealt with:
-  `telegram_not_allowed`, `telegram_check_unavailable`, `ediabas_unavailable`, `cable_in_use`,
-  `ediabas_request_lost`, `job_timeout` and `frame_refused` (the bridge has latched), including on the first voltage read (any other failure of
-  that read refuses the call and sends nothing more). After a stop nothing more is sent. A call while another `ediabas_sweep` call is still running (Claude Desktop gave up waiting and called again) is refused (`ediabas_busy`, nothing sent; the same while an `ediabas_census` call runs). `IFH-0009` marks the module
-  `silent` and goes on, and the module gets one second try after the rest of the list (unless it was also
-  silent in the run this one replaced); `SYS-0008` or `job_not_found` (the SGBD has no such job) marks it
-  `no_job` and goes on; any other module error marks it `error` and goes on. With `details`
-  and `includeInfoMemory` it also sends `IS_LESEN` right after `FS_LESEN` and then the detail jobs
-  (`FS_LESEN_DETAIL` for fault codes, `IS_LESEN_DETAIL` for info codes); one cap of 20 details
-  (fault details first) is shared by a module's fault and info details, and the rest are listed as
-  not detailed. An `IS_LESEN` with no answer (`IFH-0009`) prints `no info memory (IS_LESEN not
-  answered)`; any other `IS_LESEN` error prints its code and text in the module's line. Every read
-  is saved to the session snapshot and extends the car session.
-- **The census** (`ediabas_census`) runs on the sweep's loop with the same rules: with
-  `vehicleOrder.ecu` set, the vehicle order read (and its offline decode) of a fresh run first, as
-  the sweep does, then the voltage gate before the first module and after every 6 modules, the
-  pre-flight before every send, the budget, the 10 min car-session limit, the same stops and final
-  codes (`restart: true`), state in `<data dir>/census.json` resumed as `sweep.json` is. To the
-  modules it sends `IDENT` only (policy checked); an
-  `expectedSilent` module is skipped (a car-log one is not: its `no answer` gets the log's reason,
-  as in the sweep), a would-latch `IDENT` marks that module `[job_would_latch]`
-  (not sent) and goes on, `IFH-0009` is `no answer` and gets one second try after the rest of the list
-  (unless it was also silent in the run this one replaced), `SYS-0008` or `job_not_found` is
-  `no IDENT job in the SGBD` (`no_job`). A sweep and a census never run at once: a call
-  while either is running is refused (`ediabas_busy`, nothing sent). The finished census is
-  saved to `<data dir>/census/<finished-at>.json` and compared with the newest one before it.
-- **`ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`** send nothing to the car. The module
-  check reads the order last read from the car
-  (`<data dir>/vehicle-order.json`, used only while `vehicleOrder.ecu` is set), else the copy
-  `vehicleOrder.file` names on the Mac; the source and its written or read time are printed with every use.
-- **Config keys of 0.14.0** (`config.local.json` on the Mac, read at start-up; full shapes in
-  [install.md](install.md#the-bridges-settings)): `preflight` (`"enforce"`,
-  the default, or `"warn"`) and `preflightExceptions` (`[{ "job": "ECU:JOB", "reason" }]`) for the
-  pre-flight; `trend.codes` (the watched-code columns of `ediabas_trend`); `moduleLabels` (the
-  owner's label beside a module's ident in `ediabas_census`, never compared); `optionChecks`
-  (`[{ "code": "322", "label": "Comfort Access" }]`, answered by `ediabas_module_check` from
-  the vehicle order: the order last read from the car, or the copy `vehicleOrder.file` names, whose answer says `copied fa.trc`
-  and can be stale after a recode). The hand-kept rows of `ediabas_trend` are a file, `<data dir>/trend-seed.json`, not a
-  config key. A bad key is a start-up warning and the others still load.
-- Timeouts: 90 s for a request to the engine (its longest request, 80 s, and 10 s to spare;
-  [api.md](api.md#ediabasd-stdio-native-engine)); past it the engine is stopped and a job request
-  is `ediabas_request_lost`.
-- EDIABAS calls (every `ediabas_*` tool) are sent to the engine one at a time, in the order they
-  were made. The timeout starts when a call is sent, not while it waits. A call that waits
-  more than 120 s behind another one is not sent (`ediabas_busy`). A second call of the same car
-  tool while one runs (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`,
-  `ediabas_watch`, `ediabas_drain_read`) is refused at once with `ediabas_busy`, nothing sent; so is an `ediabas_sweep` or
-  `ediabas_census` call while either of the two runs (one guard for both, naming the one running).
-- A call the client cancels (MCP `notifications/cancelled`) stops before its next request, the
-  first included, never during one: a request already sent to the engine finishes and its result
-  is kept, and nothing more is sent. `ediabas_sweep` and `ediabas_census` save the stop ("the
-  client cancelled this call") once a run has started, and the next call goes on; a cancel before
-  the vehicle order read of a fresh run ends the call with nothing sent or saved, so the next call
-  starts fresh. `ediabas_read_faults` sends no later request (its items say so) and no detail
-  request; `ediabas_watch` starts no further run (a cancel during its wait between runs takes
-  effect when the wait ends, with nothing sent meanwhile). Every car tool is held to it at one
-  place, just before a job line is written to the engine: after a cancel no job line of the call
-  is written (code `cancelled`; "nothing was sent" when it was the call's first request, else that
-  the requests before it ran), so `ediabas_job` sends nothing, `ediabas_jobs` sends no vehicle
-  order decoder after its batch, and `ediabas_vehicle_status` no voltage-source request after its
-  fixed readings. A request refused there (it was waiting in the queue, or for a fresh engine's
-  health) reads exactly as the stop between requests: in a sweep or census its module stays to
-  do and the stop is saved, and a vehicle order read not sent leaves the next call fresh. A call
-  that answered after a cancel is audited `cancelled` (or with the final-class code its run ended
-  in).
-- A failure after a request that runs a job may have reached the engine (it exited, stopped
-  answering or answered in a form this server cannot read) is `ediabas_request_lost`, and the
-  request is never sent a second time; the Mac latches the bridge then, as what reached the car is
-  unknown (`frame_refused` below).
-- No tool retries a refusal.
-
 ## Output
-- Text from the engine and from the SGBD files has control characters removed and is length-capped before it is shown.
+
+The shared formatting rules. Where a rule names tools, it applies to those; a view of one job
+applies wherever that job's result is shown (`ediabas_job`, `ediabas_jobs` and the session report).
+
+- Text from the engine and from the SGBD files has control characters removed and is length-capped
+  before it is shown.
 - No result is longer than 60 000 characters. A longer one is cut at a line end, and a last line
   says how much was cut and how to narrow the call (for example "Use filter.").
-- **Fault tables:** one row per result set: code in hex (`F_ORT_NR`), text (`F_ORT_TEXT`),
-  the fault's state, frequency, logged conditions. The state comes from the module's own
-  `F_VORHANDEN` (present now / stored, or still debouncing), `F_READY` (test conditions met or
-  not yet met), `F_WARNUNG` (warning lamp) and `F_SYMPTOM` fields, each shown as English with its
-  number, e.g. `present now, stored (F_VORHANDEN 0x23) | test conditions met (F_READY 0x10)`. The
-  English is read from the module's TEXT, never the number: across the SGBDs the numbers mean
-  different things (0x21 is "stored, not present" in most and "present and stored" in some). A
-  text no rule knows, or one with a negation no rule reads ("nicht mehr vorhanden"), prints as the
-  module gave it, marked "not translated"; `ediabas_job` `FS_LESEN` with `raw: true` shows the
-  module's words. A note under the tables (and in `ediabas_session_report`) says so. `ediabas_changes` adds the state to its new/gone/still lines and prints
-  `still: <code> <text>; not present now, stored → present now, stored` when it changed. Field names differ between SGBDs, so known
-  names are mapped and every other field is passed through as `key=value`. An ECU with no
-  faults says so. A per-ECU error is shown in that ECU's place, with its `[code]`; the others
-  still print. An `IS_LESEN` that fails with `ediabas_error` after that ECU's `FS_LESEN` read shows "Info memory: not read (...). Many
-  modules have no info memory (no IS_LESEN job); ediabas_describe <ECU> shows whether this one has it."
-  Otherwise its error is shown like a fault memory error.
-- **Whole-car jobs:** the policy refuses `E60` `FS_LESEN_FUNKTIONAL` and `IDENT_FUNKTIONAL`
-  since 0.9.1 (EDIABAS follows their request with an empty telegram, which the gate refuses
-  and latches on; [safety.md](safety.md#the-job-policy-in-plain-words)). Their views below stay
-  for the recordings made before.
+- A job status matching `ERROR_ECU_*NOT_SUPPORTED*` is followed by a note that the module refused
+  the job (a negative response; not a bridge, cable or policy fault).
+
+### Fault tables
+
+One row per result set: code in hex (`F_ORT_NR`), text (`F_ORT_TEXT`), the fault's state,
+frequency, logged conditions. The state comes from the module's own `F_VORHANDEN` (present now /
+stored, or still debouncing), `F_READY` (test conditions met or not yet met), `F_WARNUNG` (warning
+lamp) and `F_SYMPTOM` fields, each shown as English with its number, e.g. `present now, stored
+(F_VORHANDEN 0x23) | test conditions met (F_READY 0x10)`. The English is read from the module's
+TEXT, never the number: across the SGBDs the numbers mean different things (0x21 is "stored, not
+present" in most and "present and stored" in some). A text no rule knows, or one with a negation no
+rule reads ("nicht mehr vorhanden"), prints as the module gave it, marked "not translated";
+`ediabas_job` `FS_LESEN` with `raw: true` shows the module's words. A note under the tables (and in
+`ediabas_session_report`) says so. `ediabas_changes` adds the state to its new/gone/still lines and
+prints `still: <code> <text>; not present now, stored → present now, stored` when it changed. Field
+names differ between SGBDs, so known names are mapped and every other field is passed through as
+`key=value`. An ECU with no faults says so. A per-ECU error is shown in that ECU's place, with its
+`[code]`; the others still print. An `IS_LESEN` that fails with `ediabas_error` after that ECU's
+`FS_LESEN` read shows "Info memory: not read (...). Many modules have no info memory (no IS_LESEN
+job); ediabas_describe <ECU> shows whether this one has it." Otherwise its error is shown like a
+fault memory error.
+
+**List vs detail.** When one read (a batch, a stored session) has both a code's list entry and its
+detail and they give different present/stored states, the list line gets `(the detail read says:
+<state>; the module sent status <xx> in the list and <yy> in the detail)`, in the read view, the
+session report and `ediabas_changes`. Neither is called wrong: the module sent both.
+
+### Whole-car jobs
+
+The policy refuses `E60` `FS_LESEN_FUNKTIONAL` and `IDENT_FUNKTIONAL` (EDIABAS follows their request
+with an empty telegram, which the gate refuses and latches on;
+[safety.md](safety.md#the-job-policy-in-plain-words)). Their views below remain for recordings of
+these jobs.
+
 - **`FS_LESEN_FUNKTIONAL` (whole-car faults):** `ediabas_job` on `E60` prints one line per module
   with faults (address, each code in hex and its state), then the modules that could not be read,
   then `Without faults: ...`. Each code carries its raw status byte, `(status byte 0x61)`, not
   decoded: `E60.PRG` does not describe it and modules code fault states differently, so the view
-  says that present/stored and test conditions come from `ediabas_read_faults` on the module;
-  `raw: true` shows every field. A result with no `F_ANZ` field
-  prints the generic view.
-- **`IDENT_FUNKTIONAL` (whole-car module list):** `ediabas_job` on `E60` prints `N modules answered, M did not.` and one line per module (address, SGBD, group, name, BMW number, date); `raw: true` shows every field.
-- **Battery jobs (`STATUS_SYSTEMCHECK_PM_INFO_1`, `STATUS_SYSTEMCHECK_PM_INFO_2`, `STATUS_IBS_MESSWERTE` on `N62_TUE`):** `ediabas_job` and `ediabas_jobs` print sections: `Battery:`, the five-day history, battery replacements (miles first), mileage history, charge balance, hours in charge bands, minutes in temperature bands, the closed-circuit current over the last 32 cycles (decoded with the SGBD's `STAT_RUHESTROM` table, earlier cycles grouped, the raw sequence shown), `Battery sensor:` and `Sensor error counters:` (non-zero ones by name, the zero ones counted). Every other field goes on an `other:` line. The names come from the SGBD file; no car result has been seen yet. A job status other than `OKAY` prints the generic view; `raw: true` shows every field.
-- **`KGM_60` history blocks (`STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`, `_2`, `_3`):** `ediabas_job` and `ediabas_jobs` print one table per block, found by the result names (when the engine reports the variant that answered, it must be `KGM_60`; a result without one is matched by job name). Block 3: a row per record (number, module name or names, diag id, CAN id, km on the dash scale in 8 km steps, relative time) and then `Wake-ups by module:`. Block 1: the causing address per record, with the module's name when block 3 is in the same call ("name from block 3"), else the address alone. Block 2: one row per record (wake-ups, total km, trip counts, relative time at start). Block 3 then names the row (or rows) with the highest relative time, `Highest rel. time (N): row 1 CAS, <km>. That is the most recent wake-up if the counter only counts up.` (an all-ones value, 0xFF to 0xFFFFFFFF, is a placeholder and never picked; a unit other than seconds is printed) Empty records and unused module slots are counted, not shown; only an all-0 or all-255 block 2 slot is unused. The relative time is the instrument cluster's seconds counter; the SGBD does not say what it counts from. System results print on their own line, and any field the view does not place goes on an `other:` line. `raw: true` shows every field.
-- **`CAS` `STATUS_ZVFH_RINGBUFFER` (lock, window and Comfort Access log):** the CAS's last 32 user actions, 2 bytes each, and `BUFFER_POINTER` ("points at the next entry to be written"). `CAS.PRG` has no table for the codes and the entries carry no time, so they are not decoded: the view lists `slot:entry` newest first (16 per line) and says how it placed the pointer. Below 32 it is read as an entry count (the line says the order is wrong if it counts bytes); 32 to 63, if even, is a byte offset; anything else, or a buffer that is not 32 entries, prints in buffer order. When either of the two reads compared has a pointer of 32 or more, both are read as byte offsets, so the pointer's move is always counted one way. Any `CAS*` variant is stored under the one key `CAS:STATUS_ZVFH_RINGBUFFER`. Compared with the **last stored read, even from the same car session** (a remote press with the ignition on adds an entry): changed slots carry `*`, then one of `No change since the read of <time>: … the CAS logged no new action between the two reads.`, `Since the read of <time>: N slots changed (…); the pointer moved N slots (0x03 → 0x05).`, `no entry changed; the pointer moved …` (new actions wrote the same codes), or `… The pointer is the same, so a full lap (32 or more actions) was logged.` The first read prints `Not compared with an earlier read: no earlier read stored`. `ediabas_watch` may watch it. Any other field goes on `other:`; `raw: true` shows every field.
-- **"New since the last car session".** The Mac keeps the last car read of each history job (`KGM_60` blocks 1 to 3, `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1` and `_2`, `CAS` `STATUS_ZVFH_RINGBUFFER`) in a small JSON file, `~/Library/Application Support/ediabas-bridge/last-reads.json` (`EDIABAS_HISTORY_FILE`; on Linux the default is `$XDG_DATA_HOME/ediabas-bridge/last-reads.json`, `~/.local/share/...` when that variable is not an absolute path, and `EDIABAS_DATA_DIR` does not move it on either system), keyed `SGBD:JOB`. Only a read with job status `OKAY` and result sets is stored; an error never clears it. Each key holds `previous` (the newest read from before the current car session) and `current` (the newest in it), so a re-run in the same session still compares with the read from an earlier session (the CAS ring buffer compares with `current`, the last read, instead: see above). Rows of the KGM blocks that were not in `previous` carry a `*` after their number, with the line `* not in the read of <time>` (every earlier-read time prints in the Mac's local time, `YYYY-MM-DD hh:mm:ss`, as `bridge_health` does; the file stores ISO 8601) (the (relative time, CAN id or address, km) of a row is its identity); the battery view says how many sleep cycles shifted in (see below). What is not compared, and the line the view prints (`Not compared with an earlier read: …`): a read trimmed with `results` (neither stored nor marked: "trimmed with results"); a job status other than `OKAY`, or none ("job status not reported as OKAY"); `OKAY` with no result sets ("no result sets returned"); no stored read from an earlier car session (the read seeds the store: "no read from an earlier car session stored"); a read that could not be written and has no earlier read ("the read could not be stored (see the server log)"; with an earlier read it is still compared); and a result without the fields the view compares. A `raw: true` read is stored and printed raw, not marked. A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that would drop its other keys; invalid JSON is replaced by the next read. The server always stores (a replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths are set; the `bridge_health` row). A second Mac server process that does use the store starts its own car session and can shift the stored earlier read: "new" can then be wrong. KGM block 2 record 0 is the open period: its counts grow during the day, so it shows as new on most reads.
-- **Session snapshots.** Every full car read of a car session is also saved in `<EDIABAS_DATA_DIR>/sessions/` (default `~/Library/Application Support/ediabas-bridge/sessions/`; on Linux `$XDG_DATA_HOME/ediabas-bridge/sessions/`, or `~/.local/share/...`), one JSON file per session named by its start time (`YYYY-MM-DDTHH-mm-ssZ.json`, UTC), holding the last read of each `ECU:JOB` (or `ECU:JOB:args`, so each `FS_LESEN_DETAIL` code is its own entry) with its time, the SGBD that answered and its result sets. Saved: job status `OKAY` from a module in the car, from `ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` (including the detail reads), `ediabas_vehicle_status` and `ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with `results`, errors. The first read that opens a car session is saved. A file that exists but cannot be read is never overwritten; a failed write only goes to the server log. A server with `EDIABAS_AGENT_URL` set saves nothing unless `EDIABAS_DATA_DIR` is also set.
-- **Battery view, comparison:** `PM_INFO_1` prints the sleep cycles new since the earlier read, found by aligning the 31 completed cycles (`VOR_1` … `VOR_31`) with today's; `AKTUELL` may be the cycle in progress and change without a cycle completing, so it is printed but not aligned. A count needs at least 8 of the 31 overlapping; a repeating or ambiguous record says "N or more new cycles"; no fit says "more than 23 new cycles, or the record was reset"; reads with a different number of completed cycles are not compared. `PM_INFO_2` is not marked: the view prints the previous read's time and its "now" values beside today's, and says why when it cannot (the reasons above).
-- A job status matching `ERROR_ECU_*NOT_SUPPORTED*` is followed by a note that the module refused the job (a negative response; not a bridge, cable or policy fault).
-- **Distances are miles first**, km in brackets: `100,000 mi (160,935 km)`. Miles are rounded down. A module whose own odometer differs from the dash (the DME and PGS read about 4,796 mi high) is listed in `config.local.json` `odometerOffsets`: its mileages then print dash first and the module's own scale beside it, and an `ediabas_jobs` batch holding both the dash and `PM_INFO_1` reads ends with the measured difference.
-- **No stamp and the dash scale (0.14.0).** A fault detail's `F_UW_KM` (or another `*_KM*`
-  environment value shown as a mileage) that is an all-ones value (65,535; 524,280 = 0xFFFF × 8;
-  655,350 = 0xFFFF × 10; 16,777,215 = 0xFFFFFF) prints `no stamp (raw <n> = all ones)` and is left
-  out of mileage comparisons and the fault history's miles. When the same read has the dash
-  mileage, a module stamp above the dash's current reading is labelled `(above the dash's current
-  <x> mi: not on the dash scale)`; a stamp at or below it is not labelled, since that proves
-  nothing. An `odometerOffsets` entry with `km: 0` declares a module dash-scale: its stamps print
-  `dash scale (the settings file)`. Nothing is learned automatically.
-- **Value meanings (0.14.0).** In `ediabas_job`, `ediabas_jobs`, `ediabas_watch` and the session
-  report, a numeric result whose description in the SGBD lists its values (`Gültige Werte:`,
-  `Werte:`, `Valid values:` with `n=text` pairs, or a `table NAME` the file holds) prints the
-  meaning beside the raw value: `KEY3=0 (= freigeschaltet; SGBD)`; a value the list does not have
-  prints `(not in the SGBD's list)`, never a neighbour's text. The German is printed as the SGBD
-  has it. Ten or more numbered results of one shape (`KEY1`…`KEY10`, `FBD01_UBAT_*`…`FBD10_UBAT_*`)
-  print as one small table, one row per slot, with the description once in the heading. Raw values
-  are never replaced; a meaning is only what the SGBD says. The descriptions come with the
-  pre-flight's file read (cached), plus one read per referenced table per server life.
-- **KGM block 3 wrap (0.14.0).** Block 3 is a ring of 26 rows. When the earlier read's used rows
-  (by row identity) are missing from the later one, the view (and `ediabas_changes`) adds
-  `buffer wrapped since the earlier read: <k> of its rows are gone (oldest first: …); rows written
-  and pushed out in between are lost too`; with none gone, a full later read in which every row is
-  new adds `every row is new: the buffer wrapped at least once; how many rows were lost is
-  unknown`. In the read view each new row's rel. time also carries `+N h of cluster time after the
-  newest earlier row`. These lines appear only when there are new rows.
-- **Wake-up row times.** No allowed job reads the cluster's counter now (checked in `KGM_60`,
-  `KOMB60`, `CAS`, `N62_TUE`), but block 3's newest row is the wake-up the read itself caused, so
-  a row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The
-  block 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as
-  `    about 2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own
-  time. When the newest row's counter advanced within 15 minutes of the clock since the earlier
-  stored read, times print as `about …` and the note under the table names the check (`Times: the
-  cluster's counter, anchored on the newest row as this read's own wake-up; checked against the
-  read of 2026-12-04 20:13: 2 min apart over 16.1 days.`); otherwise (no earlier read, a restart
-  in between, a larger gap) they print as `no later than …` and the note says why. The counter
-  restarts: going from the newest row to older ones, the first row with a higher counter than the
-  row before it and every older row print `–` ("Rows from row N on are older than a counter
-  restart and are not dated."), as do placeholder counters (0xFF…). Block 1 rows are dated from
-  the same call's block 3 anchor (no block 3 in the call: no column, and the note says so), only
-  when the row's km is at or above the oldest dated block 3 row's (a row with no km is not
-  dated), with the same check against block 3's earlier stored read, so both tables say `about`
-  or both say `no later than`. While the table has times, the `Highest rel. time` line is left
-  out (after a counter restart it can name an old row). A view given no read time prints no
-  times and keeps the `Highest rel. time` line. Desk evidence: between the stored reads of 2026-12-04
-  20:13:03Z and 2026-12-20 22:29:03Z the newest row's counter advanced 1,390,436 s against
-  1,390,560 s on the clock.
-- **List vs detail (0.14.0).** When one read (a batch, a stored session) has both a code's list
-  entry and its detail and they give different present/stored states, the list line gets `(the
-  detail read says: <state>; the module sent status <xx> in the list and <yy> in the detail)`, in
-  the read view, the session report and `ediabas_changes`. Neither is called wrong: the module
-  sent both.
-- <a id="ediabas_vehicle_status"></a>`ediabas_vehicle_status` reads `UTILITY STATUS_ZUENDUNG`,
-  `UTILITY STATUS_UBATT`, `TMODE LESE_SPANNUNG_KL30` and `TMODE LESE_SPANNUNG_KL15`, then each
-  `voltageSources` entry. Readings are labelled "Cable supply (UTILITY STATUS_UBATT; from the cable, not a battery reading)" and "Cable KL30 (TMODE LESE_SPANNUNG_KL30; from the cable, not a battery reading)". It sends two requests: the four fixed readings, then the voltage sources, because the engine's frame gate fails a whole request; a source the gate refuses (any `$30`/`$31` read not on `policy/telegrams.json`; `NVE_65 STATUS_BORDNETZSPANNUNG` is on it) shows `[frame_refused]` in its place and the other readings still print. The result ends with two notes: IGNITION_NOTE (`STAT_ZUENDUNG` and the cable's KL15 as seen with the ignition on at the car, 2026-11-23, and with no car connected, 2026-11-22; ignition off in the car is not recorded yet) and CABLE_NOTE (`STAT_UBATT` and the cable's KL30 read the same with and without the car, `STAT_UBATT=1` and KL30 `E02E0000`, so they show only that the cable is powered; only a module reading, a voltage source, shows the car's supply voltage). Voltage sources are car-specific
-  extra readings in the Mac's git-ignored `config.local.json`, e.g.
-  `"voltageSources": [ { "ecu": "NVE_65", "job": "STATUS_BORDNETZSPANNUNG" } ]` (the E60/E61
-  night-vision module's supply voltage); none by default, and the result then says "Voltage
-  sources: none configured (voltageSources in config.local.json on the Mac)." At most 16 entries,
-  each only `ecu` and `job`; a malformed entry is a start-up warning and is not used. An entry the
-  job policy refuses is a start-up `config error` in the server's log, and the tool then refuses
-  with `job_not_allowed` naming the entry, sending nothing, until it is fixed. The server reads
-  the file at start-up: restart Claude after changing it. It prints each reading's result fields
-  as returned (`key=value`); the field names are mapped to "ignition on/off" and volts once
-  Phase 6 has confirmed them. A failed reading shows its `[code]` in its place.
-- `ediabas_describe` with `namesOnly` adds the line "(names only: not screened, verdicts by
-  name)". With `job`, for a screened job (review is not `not_required`) it prints
-  `Description hash: <hash>` under the description, and when the job needs review also:
-  `To approve this job as it is described now, the user adds "ECU:JOB@<hash>" to reviewedJobs in ediabasd's config on this Mac (bridge_health shows the Ecu folder; the config is {config}). No restart needed.`
-  `{config}` is the config the server starts the engine with: `ediabasdConfig`, else `$XDG_CONFIG_HOME/bimmer-bridge/config.json` when `XDG_CONFIG_HOME` is an absolute path, else `~/.config/bimmer-bridge/config.json`.
-- **Approvals changed.** Every `ediabas_*` call that asks the engine, and `bridge_health`, reads the
-  engine's `health` first (if it fails, the tool fails as its own request would). The Mac server
-  remembers the engine's `approvals.hash`; when it differs from the last one seen, the result
-  starts with `[approvals changed] reviewedJobs in ediabasd's config on this Mac changed since
-  <local time the old list was last seen>: added <entries, or none>; removed <entries, or none>;
-  now <n> pinned. Only the owner should change it.` (on an error it
-  follows the error's `[code]` text instead; at most 20 entries are shown in each list, each cut to 80
-  characters, then `... and N more`), and the Mac audit line gets the field `approvals_changed=1`.
-  The engine re-reads its config before each request, so the first call after an edit is the one
-  flagged. The first call after the server starts only sets the baseline.
-- **Car session.** The results of `ediabas_job`, `ediabas_jobs`, `ediabas_watch`, `ediabas_read_faults` and
-  `ediabas_vehicle_status` (errors too) end with "Car session: X min Y s since the first read
-  from the car (aim to finish within 10 min)." The session starts at the first successful read
-  from a module other than `TMODE` or `UTILITY`, and ends after 5 minutes without one. It
-  measures time since that first read, not since the ignition was switched on. No line is
-  printed when no session is running. With `battery.ignitionOnAmps` set the line adds an Ah estimate, and with `battery.warnBelowVolts` set `ediabas_vehicle_status`, `ediabas_job`, `ediabas_jobs` and `ediabas_watch` (once, for the lowest of its reads) start with a WARNING when a `STAT_BORDNETZSPANNUNG_WERT` or `STAT_UBATT_IBS_WERT` reading is below it. While a session is open the Mac server holds `caffeinate -i`
-  (no idle sleep; it cannot stop the lid closing), renewed by a read at most every 30 s (the new
-  `caffeinate` starts before the old one is stopped) and ending with the session, up to 30 s early
-  (a `caffeinate` that is missing or exits with an error is logged once). On Linux the server
-  holds `systemd-inhibit --what=idle:sleep --mode=block` the same way, logged once in the same
-  cases (decision R3 of plan 9, never tried on a Linux machine: plan 9's bench was dropped on
-  2026-12-11). Three things about it are from memory and unconfirmed: what `idle:sleep` holds off, including whether a
-  suspend the user asks for is refused while the hold is up (`caffeinate -i` does not refuse one),
-  that stopping `systemd-inhibit` releases the hold, and whether closing the lid suspends the
-  machine regardless of the hold (on the Mac it does, as said above). The Mac also needs to be on power and the Claude app open: see [at-the-car/README.md](at-the-car/README.md#at-the-car-ignition-still-off).
+  says that present/stored and test conditions come from `ediabas_read_faults` on the module; `raw:
+  true` shows every field. A result with no `F_ANZ` field prints the generic view.
+- **`IDENT_FUNKTIONAL` (whole-car module list):** `ediabas_job` on `E60` prints `N modules answered,
+  M did not.` and one line per module (address, SGBD, group, name, BMW number, date); `raw: true`
+  shows every field.
+
+### Battery jobs
+
+`STATUS_SYSTEMCHECK_PM_INFO_1`, `STATUS_SYSTEMCHECK_PM_INFO_2`, `STATUS_IBS_MESSWERTE` on
+`N62_TUE`: `ediabas_job` and `ediabas_jobs` print sections: `Battery:`, the five-day history,
+battery replacements (miles first), mileage history, charge balance, hours in charge bands, minutes
+in temperature bands, the closed-circuit current over the last 32 cycles (decoded with the SGBD's
+`STAT_RUHESTROM` table, earlier cycles grouped, the raw sequence shown), `Battery sensor:` and
+`Sensor error counters:` (non-zero ones by name, the zero ones counted). Every other field goes on
+an `other:` line. The names come from the SGBD file. A job status other than `OKAY` prints the
+generic view; `raw: true` shows every field.
+
+**Comparison.** `PM_INFO_1` prints the sleep cycles new since the earlier read, found by aligning the
+31 completed cycles (`VOR_1` … `VOR_31`) with today's; `AKTUELL` may be the cycle in progress and
+change without a cycle completing, so it is printed but not aligned. A count needs at least 8 of
+the 31 overlapping; a repeating or ambiguous record says "N or more new cycles"; no fit says "more
+than 23 new cycles, or the record was reset"; reads with a different number of completed cycles
+are not compared. `PM_INFO_2` is not marked: the view prints the previous read's time and its "now"
+values beside today's, and says why when it cannot (the reasons under
+[New since the last car session](#new-since-the-last-car-session)).
+
+### `KGM_60` history blocks
+
+`STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1`, `_2`, `_3`: `ediabas_job` and `ediabas_jobs` print one
+table per block, found by the result names (when the engine reports the variant that answered, it
+must be `KGM_60`; a result without one is matched by job name). Block 3: a row per record (number,
+module name or names, diag id, CAN id, km on the dash scale in 8 km steps, relative time) and then
+`Wake-ups by module:`. Block 1: the causing address per record, with the module's name when block 3
+is in the same call ("name from block 3"), else the address alone. Block 2: one row per record
+(wake-ups, total km, trip counts, relative time at start). Block 3 then names the row (or rows)
+with the highest relative time, `Highest rel. time (N): row 1 CAS, <km>. That is the most recent
+wake-up if the counter only counts up.` (an all-ones value, 0xFF to 0xFFFFFFFF, is a placeholder
+and never picked; a unit other than seconds is printed) Empty records and unused module slots are
+counted, not shown; only an all-0 or all-255 block 2 slot is unused. The relative time is the
+instrument cluster's seconds counter; the SGBD does not say what it counts from. System results
+print on their own line, and any field the view does not place goes on an `other:` line. `raw:
+true` shows every field.
+
+**Block 3 wrap.** Block 3 is a ring of 26 rows. When the earlier read's used rows (by row identity)
+are missing from the later one, the view (and `ediabas_changes`) adds `buffer wrapped since the
+earlier read: <k> of its rows are gone (oldest first: …); rows written and pushed out in between
+are lost too`; with none gone, a full later read in which every row is new adds `every row is new:
+the buffer wrapped at least once; how many rows were lost is unknown`. In the read view each new
+row's rel. time also carries `+N h of cluster time after the newest earlier row`. These lines
+appear only when there are new rows.
+
+**Wake-up row times.** No allowed job reads the cluster's counter now (checked in `KGM_60`,
+`KOMB60`, `CAS`, `N62_TUE`), but block 3's newest row is the wake-up the read itself caused, so a
+row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The block
+3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as `    about
+2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own time. When the
+newest row's counter advanced within 15 minutes of the clock since the earlier stored read, times
+print as `about …` and the note under the table names the check (`Times: the cluster's counter,
+anchored on the newest row as this read's own wake-up; checked against the read of 2026-12-04
+20:13: 2 min apart over 16.1 days.`); otherwise (no earlier read, a restart in between, a larger
+gap) they print as `no later than …` and the note says why. The counter restarts: going from the
+newest row to older ones, the first row with a higher counter than the row before it and every
+older row print `–` ("Rows from row N on are older than a counter restart and are not dated."), as
+do placeholder counters (0xFF…). Block 1 rows are dated from the same call's block 3 anchor (no
+block 3 in the call: no column, and the note says so), only when the row's km is at or above the
+oldest dated block 3 row's (a row with no km is not dated), with the same check against block 3's
+earlier stored read, so both tables say `about` or both say `no later than`. While the table has
+times, the `Highest rel. time` line is left out (after a counter restart it can name an old row). A
+view given no read time prints no times and keeps the `Highest rel. time` line.
+
+### `CAS` `STATUS_ZVFH_RINGBUFFER`
+
+The lock, window and Comfort Access log: the CAS's last 32 user actions, 2 bytes each, and
+`BUFFER_POINTER` ("points at the next entry to be written"). `CAS.PRG` has no table for the codes
+and the entries carry no time, so they are not decoded: the view lists `slot:entry` newest first
+(16 per line) and says how it placed the pointer. Below 32 it is read as an entry count (the line
+says the order is wrong if it counts bytes); 32 to 63, if even, is a byte offset; anything else, or
+a buffer that is not 32 entries, prints in buffer order. When either of the two reads compared has
+a pointer of 32 or more, both are read as byte offsets, so the pointer's move is always counted one
+way. Any `CAS*` variant is stored under the one key `CAS:STATUS_ZVFH_RINGBUFFER`. Compared with the
+**last stored read, even from the same car session** (a remote press with the ignition on adds an
+entry): changed slots carry `*`, then one of `No change since the read of <time>: … the CAS logged
+no new action between the two reads.`, `Since the read of <time>: N slots changed (…); the pointer
+moved N slots (0x03 → 0x05).`, `no entry changed; the pointer moved …` (new actions wrote the same
+codes), or `… The pointer is the same, so a full lap (32 or more actions) was logged.` The first
+read prints `Not compared with an earlier read: no earlier read stored`. `ediabas_watch` may watch
+it. Any other field goes on `other:`; `raw: true` shows every field.
+
+### New since the last car session
+
+The Mac keeps the last car read of each history job (`KGM_60` blocks 1 to 3, `N62_TUE`
+`STATUS_SYSTEMCHECK_PM_INFO_1` and `_2`, `CAS` `STATUS_ZVFH_RINGBUFFER`) in a small JSON file,
+`~/Library/Application Support/ediabas-bridge/last-reads.json` (`EDIABAS_HISTORY_FILE`; on Linux
+the default is `$XDG_DATA_HOME/ediabas-bridge/last-reads.json`, `~/.local/share/...` when that
+variable is not an absolute path, and `EDIABAS_DATA_DIR` does not move it on either system), keyed
+`SGBD:JOB`. Only a read with job status `OKAY` and result sets is stored; an error never clears it.
+Each key holds `previous` (the newest read from before the current car session) and `current` (the
+newest in it), so a re-run in the same session still compares with the read from an earlier
+session (the CAS ring buffer compares with `current`, the last read, instead: see above). Rows of
+the KGM blocks that were not in `previous` carry a `*` after their number, with the line `* not in
+the read of <time>` (every earlier-read time prints in the Mac's local time, `YYYY-MM-DD hh:mm:ss`,
+as `bridge_health` does; the file stores ISO 8601) (the (relative time, CAN id or address, km) of a
+row is its identity); the battery view says how many sleep cycles shifted in.
+
+What is not compared, and the line the view prints (`Not compared with an earlier read: …`): a read
+trimmed with `results` (neither stored nor marked: "trimmed with results"); a job status other than
+`OKAY`, or none ("job status not reported as OKAY"); `OKAY` with no result sets ("no result sets
+returned"); no stored read from an earlier car session (the read seeds the store: "no read from an
+earlier car session stored"); a read that could not be written and has no earlier read ("the read
+could not be stored (see the server log)"; with an earlier read it is still compared); and a result
+without the fields the view compares. A `raw: true` read is stored and printed raw, not marked.
+
+A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that
+would drop its other keys; invalid JSON is replaced by the next read. The server always stores (a
+replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths are set; see
+[`bridge_health`](#bridge_health)). A second Mac server process that does use the store starts its
+own car session and can shift the stored earlier read: "new" can then be wrong. KGM block 2 record
+0 is the open period: its counts grow during the day, so it shows as new on most reads.
+
+### Session snapshots
+
+Every full car read of a car session is also saved in `<EDIABAS_DATA_DIR>/sessions/` (default
+`~/Library/Application Support/ediabas-bridge/sessions/`; on Linux
+`$XDG_DATA_HOME/ediabas-bridge/sessions/`, or `~/.local/share/...`), one JSON file per session named
+by its start time (`YYYY-MM-DDTHH-mm-ssZ.json`, UTC), holding the last read of each `ECU:JOB` (or
+`ECU:JOB:args`, so each `FS_LESEN_DETAIL` code is its own entry) with its time, the SGBD that
+answered and its result sets. Saved: job status `OKAY` from a module in the car, from
+`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` (including the detail reads),
+`ediabas_vehicle_status` and `ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with `results`,
+errors. The first read that opens a car session is saved. A file that exists but cannot be read is
+never overwritten; a failed write only goes to the server log.
+
+### Distances and mileage stamps
+
+**Distances are miles first**, km in brackets: `100,000 mi (160,935 km)`. Miles are rounded down. A
+module whose own odometer differs from the dash (the DME and PGS read about 4,796 mi high) is listed
+in `config.local.json` `odometerOffsets`: its mileages then print dash first and the module's own
+scale beside it, and an `ediabas_jobs` batch holding both the dash and `PM_INFO_1` reads ends with
+the measured difference.
+
+**No stamp and the dash scale.** A fault detail's `F_UW_KM` (or another `*_KM*` environment value
+shown as a mileage) that is an all-ones value (65,535; 524,280 = 0xFFFF × 8; 655,350 = 0xFFFF × 10;
+16,777,215 = 0xFFFFFF) prints `no stamp (raw <n> = all ones)` and is left out of mileage comparisons
+and the fault history's miles. When the same read has the dash mileage, a module stamp above the
+dash's current reading is labelled `(above the dash's current <x> mi: not on the dash scale)`; a
+stamp at or below it is not labelled, since that proves nothing. An `odometerOffsets` entry with
+`km: 0` declares a module dash-scale: its stamps print `dash scale (the settings file)`. Nothing is
+learned automatically.
+
+### Value meanings
+
+In `ediabas_job`, `ediabas_jobs`, `ediabas_watch` and the session report, a numeric result whose
+description in the SGBD lists its values (`Gültige Werte:`, `Werte:`, `Valid values:` with `n=text`
+pairs, or a `table NAME` the file holds) prints the meaning beside the raw value: `KEY3=0 (=
+freigeschaltet; SGBD)`; a value the list does not have prints `(not in the SGBD's list)`, never a
+neighbour's text. The German is printed as the SGBD has it. Ten or more numbered results of one
+shape (`KEY1`…`KEY10`, `FBD01_UBAT_*`…`FBD10_UBAT_*`) print as one small table, one row per slot,
+with the description once in the heading. Raw values are never replaced; a meaning is only what the
+SGBD says. The descriptions come with the pre-flight's file read (cached), plus one read per
+referenced table per server life.
 
 ## Errors
-A failed tool call returns `isError` and one message that says what happened and what to do.
-The message starts with the code in brackets, e.g. `[cable_in_use] Another program on this Mac
-holds the cable …`. Every message, a whole request's and each batch item's, is worded for the
-engine: it names `ediabasd`, the cable on this Mac and `bridge_health` (the one mention of UTM is
-for a cable the Windows VM still holds: `cable_not_found` and `bridge_health`'s cable lines). An
-error already described once (the second request of `ediabas_vehicle_status` failing as a whole,
-shown against each voltage source) is shown with that text, not described again. Messages that
-say what to rebuild say to rebuild or reinstall the bridge so the server and the engine come from
-the same build, and name `scripts/update-mac.sh` only as the way to do it from a source checkout; on an
-installed bridge the step is the update of the install ([install.md](install.md#updating)).
-"From" says who decides: the Mac server, or the engine (whose code the server passes on with its
-own text). Codes (also the audit outcome):
+
+A failed tool call returns `isError` and one message that says what happened and what to do. The
+message starts with the code in brackets, e.g. `[cable_in_use] Another program on this Mac holds
+the cable …`. Every message, a whole request's and each batch item's, is worded for the engine: it
+names `ediabasd`, the cable on this Mac and `bridge_health` (the one mention of UTM is for a cable
+the Windows VM still holds: `cable_not_found` and `bridge_health`'s cable lines). An error already
+described once (the second request of `ediabas_vehicle_status` failing as a whole, shown against
+each voltage source) is shown with that text, not described again. Messages that say what to
+rebuild say to rebuild or reinstall the bridge so the server and the engine come from the same
+build, and name `scripts/update-mac.sh` only as the way to do it from a source checkout; on an
+installed bridge the step is the update of the install ([install.md](install.md#updating)). "From"
+says who decides: the Mac server, or the engine (whose code the server passes on with its own
+text). Codes (also the audit outcome):
 
 | Code | From | Meaning for Claude |
 |---|---|---|
 | `ediabas_request_lost` | Mac | the engine exited, stopped answering or answered in a form this server cannot read during a request that runs a job (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, and the tools built on them), so the job may have run. It was not sent again, and the next call starts a fresh engine. The Mac also latches the bridge, as what reached the car is unknown: the message ends "This Mac has latched the bridge: every job is refused until the owner runs "{unlatch}" in a terminal." (or, when the latch could not be written, that it holds until the MCP server restarts). Run `bridge_health`; do not repeat the job unless the user asks |
-| `engine_unavailable` | Mac | the native engine (`ediabasd`) could not be started (the message gives its path), or exited or stopped answering during a request that cannot reach the car (`ediabas_list_ecus`, `ediabas_describe`, `bridge_health`); when it exited before answering, the message carries its last line on stderr (cut to 300 characters), so a config error says what was wrong. Nothing reached the car. The hint: "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout, an ediabasdPath of reference/reference-engine.sh runs the .NET reference engine"; do not retry in a loop. It is also the answer when the engine binary is not the one `scripts/update-mac.sh` pinned (`engine-pin.json`, [install.md](install.md#updating)): a pinned binary whose SHA-256 differs ("ediabasd at {path} is not the build scripts/update-mac.sh pinned: …"), or the checkout's Zig build (`ediabasd/zig-out/bin/ediabasd`) with no pin for it ("… is the checkout's build, which only scripts/update-mac.sh may pin, and there is no pin for it (…)"). No engine was started; the user runs `scripts/update-mac.sh` and restarts Claude. An installed bridge's engine is not pinned and is not checked so ([install.md](install.md#the-engine-pin)) |
+| `engine_unavailable` | Mac | the native engine (`ediabasd`) could not be started (the message gives its path), or exited or stopped answering during a request that cannot reach the car (`ediabas_list_ecus`, `ediabas_describe`, `bridge_health`); when it exited before answering, the message carries its last line on stderr (cut to 300 characters), so a config error says what was wrong. Nothing reached the car. Do not retry in a loop. Hint and the engine pin: [below](#engine_unavailable-in-full) |
 | `ediabas_busy` | Mac | another EDIABAS call on this Mac was still running after 120 s, or another call of the same car tool (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_watch`, `ediabas_drain_read`; for `ediabas_sweep` and `ediabas_census`, either of the two) was still running; this one was not sent. Wait for the other call's answer, then ask again once if the result is still needed |
 | `cancelled` | Mac | the MCP client cancelled the call before this request was written to the engine; it was not sent, and nothing after it was. The client has dropped the call, so the text is seen only in the audit log and in the items of a call that had already run part of its requests ("The requests before it ran.") |
 | `policy_unavailable` | Mac | the policy file could not be loaded; nothing is sent |
-| `policy_mismatch` | Mac | the engine's policy file differs from the Mac's (the engine embeds it when it is built); nothing was sent. The message ends "They must carry the same policy/policy.json: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q)." An engine that reports no policy hash (the Zig engine's built-in policy did not load) is refused the same way: "The engine ({engine} {version}) reports no job policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac (an engine whose built-in policy did not load reports none). Nothing was sent. Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q); do not retry." Do not look for another way |
+| `policy_mismatch` | Mac | the engine's policy file differs from the Mac's (the engine embeds it when it is built); nothing was sent. Do not look for another way. Messages: [below](#policy_mismatch-in-full) |
 | `gate_mismatch` | Mac | the engine's frame gate (libkline) is not built from this Mac's `policy/telegrams.json`, or does not report its allow-list; nothing was sent. The message ends "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry." |
-| `invalid_arguments` | Mac | arguments that cannot go together (`tailBytes` with `offset`/`length`, or only one of `offset` and `length`), or a call made at the wrong time (a sweep, census or drain read outside a car session); the message says why. Nothing is sent |
-| `bad_response`, `config_error`, `internal_error` | Mac; engine (`internal_error`) | `bad_response`: the engine answered a request that runs no job in a form this server cannot read (the two may be different versions). `internal_error`: a fault in the server itself, or the engine failed inside a request (below). `config_error` from `bridge_health` and every `ediabas_*` tool: a setting asks for the removed VM (`"backend": "vm"`, `EDIABAS_BACKEND=vm`, or `EDIABAS_AGENT_URL` with no backend named `native`; the message says to remove it, and to install release v0.15.0 to keep using the VM), `backend` or `EDIABAS_BACKEND` is neither `native` nor `vm`, `EDIABAS_LOCAL_CONFIG` is not an absolute path, or an engine path in `config.local.json` or the environment is not absolute (the message names the key and its value); no engine was started. The user fixes it and restarts Claude. `config_error` from a tool that sends jobs (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_watch`, `ediabas_sweep`, `ediabas_census`, `ediabas_drain_read`) can also mean the engine is older than the `stateDir` key (`health` has no `stateDirFrom`), which it would refuse as unknown (exit 78): `This engine ({engine} {version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. Tell the user to rebuild every engine that reads {config} (…), then add "stateDir": "{stateDir}" to {config} and restart Claude.` It can also mean the engine's state folder comes from its environment (`XDG_STATE_HOME`/`HOME`), not from `stateDir` in its config (`health` `stateDirFrom` is not `"config"`), so a terminal run with other settings would keep another latch for the same cable: `The engine's state folder ({stateDir}) comes from the environment, not from its config, … Tell the user to add "stateDir": "{stateDir}" to {config} and restart Claude (the engine reads stateDir only when it starts), then try again.` Nothing was sent; the other tools still answer, and a replay build is not refused for it. The same tools also answer `config_error` when the engine keeps its latch only in memory (`health` `latchPath` null: "The engine keeps its refusal latch only in memory …") or the latch folder cannot be written by this user ("The engine's latch folder {dir} cannot be written ({code}) … it is stateDir in {config}, and it must be a folder this user can write."), as a refusal could not outlast the engine; nothing was sent. The user adds the line and restarts Claude (the engine reads `stateDir` when it starts). The same tools answer `config_error` when the engine does not report what it sends (`health` has no `sentLog: 1`: one built before the engines returned their sent record, a replay build included), so this Mac cannot check it: `This engine ({engine} {version}) does not report what it sends, so this Mac cannot check it. Nothing was sent. Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude.` A `bad_response` never follows a job: when the engine answers a request that runs a job in a form this server cannot read, the job ran and the code is `ediabas_request_lost`, whose message says the two may be different versions. `ediabas_sweep` and `ediabas_census` answer `config_error` without `battery.sweepStopBelowVolts`, and a replay build is refused with it unless the rehearsal's own store is set (the `bridge_health` row). The engine can also answer `internal_error` itself when it fails inside a request; on a request that runs a job (`ediabas_job`, `ediabas_jobs`, and the job tools built on them) the message is `The native engine (ediabasd) failed while handling this request, so the job may have run on the car. The engine said: "…". It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine and cable.` |
+| `invalid_arguments` | Mac | the arguments were refused before anything was sent or read; the message says why. The causes: arguments that cannot go together (`tailBytes` with `offset`/`length`, or only one of `offset` and `length`; `table` with `job` or `fromFile: false`; `preset` with `pids`; neither `ecu` nor `code`); a value out of shape (a `bridge_logs_*` argument, a fault code that is not hex, an unknown OBD PID, an OBD log's `from`/`to`); a name that matches nothing stored (a `session`, a car log id, an OBD log); a file `bridge_logs_read` may not read; a job `ediabas_watch` does not watch; the car log's rules (a time ahead of now or that does not exist, a fuse kind without `item`, `item` or `modules` on another kind, an event already removed); and a call made at the wrong time (a sweep, census or drain read outside a car session; a sweep or census whose module list changed). Nothing is sent |
+| `bad_response`, `config_error`, `internal_error` | Mac; engine (`internal_error`) | `bad_response`: the engine answered a request that runs no job in a form this server cannot read (the two may be different versions). `internal_error`: a fault in the server itself, or the engine failed inside a request (below). `config_error`: a setting or the engine's state that the user fixes, then restarts Claude; no engine was started or nothing was sent. Every case: [below](#config_error-and-internal_error-in-full) |
 | `not_run` | engine | the engine did not start the job, or stopped it: the request's time budget ran out (time spent waiting behind another request counts), an earlier job did not stop after the break, or the request was abandoned. The message passes on the engine's reason. If the time limit was reached, ask again for that ECU on its own. Do not retry in a loop |
 | `job_not_allowed` | Mac or engine | refused by name under the job policy; the message names the rule. Do not look for another way |
 | `job_would_latch` | Mac | the pre-flight read the job's code from its SGBD file and found a request the engine's frame gate refuses (the message names each such job and what it sends); a refused telegram would latch the bridge until the owner clears it (`ediabasd unlatch`). Nothing was sent: in `ediabas_jobs`, `ediabas_read_faults` and `ediabas_vehicle_status` one such job refuses the whole call; `ediabas_sweep` and `ediabas_census` mark that module's line `[job_would_latch]` and go on. Never retry and never look for another way. A confirmed false alarm is the user's to allow: `preflightExceptions` (`[{"job": "ECU:JOB", "reason"}]`) or, as a last resort, `"preflight": "warn"` in `config.local.json`; the job then runs after a `WARNING: pre-flight …` line |
@@ -545,17 +1585,17 @@ own text). Codes (also the audit outcome):
 | `cable_in_use` | engine | another program on this Mac holds the cable (another `ediabasd` or `kline` session, or any process `bridge_health` lists), or the engine could not check which programs hold it (`bridge_health` warns); the message names it when it can. Ask the user to close it, then ask again once. Do not retry in a loop |
 | `ecu_not_found`, `job_not_found` | engine | use `ediabas_list_ecus` / `ediabas_describe`; never guess names. `job_not_found` comes from `ediabas_describe` only; a run of a job the SGBD lacks gives `ediabas_error`. `ecu_not_found` names the engine's Ecu folder, which `bridge_health` shows |
 | `table_not_found` | engine | `ediabas_describe` with `fromFile` and `table`: the SGBD file has no such table. A describe with `fromFile` and no `table` lists its tables |
-| `sgbd_unreadable` | engine | the engine could not read the SGBD file, or it is not an SGBD file of the layout the engine knows (the message gives the reason). Nothing was sent. `table` on a group file gives reason `group_file`: a group file has no tables of its own (a group file without `table` is described through the variant the car last resolved it to; see the `ediabas_describe` row) |
+| `sgbd_unreadable` | engine | the engine could not read the SGBD file, or it is not an SGBD file of the layout the engine knows (the message gives the reason). Nothing was sent. `table` on a group file gives reason `group_file`: a group file has no tables of its own (a group file without `table` is described through the variant the car last resolved it to; see [`ediabas_describe`](#ediabas_describe)) |
 | `cable_not_found` | engine | no K+DCAN cable is attached to this machine. The message first says: "If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable." Only then, if the VM has it, the user unticks it in UTM's USB menu so the Mac gets it back, or else plugs it in. `bridge_health` says `absent` until then. Do not retry until the user says it is connected |
 | `cable_unsupported`, `cable_permission` | engine | the serial device is not an FTDI FT232R (`0403:6001`), or it cannot be opened for lack of permission (on Linux, the udev rule in `kline/README.md`). Do not retry until the user has fixed it. |
-| `frame_refused` | engine or Mac | the cable layer's frame gate refused a telegram the telegram rule does not allow (a write, an actuation, or a `$30`/`$31` read not yet reviewed); the whole request failed and nothing more was sent, but earlier jobs in the request may have run (a send libkline could not log or record is refused too: the engine's `details.errorText` ends `(libkline: not_recorded)`, and its message starts "The cable layer could not record a send, so it refused it (not_recorded)."). The bridge is latched from then on: every job is refused until the owner runs `ediabasd unlatch` in a terminal; the message names the command and ends "Do not run it yourself." With `details.latched` true the bridge was already latched before this call: the message is the engine's (since when, and the unlatch command), then "Do not retry. Tell the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself." Do not look for another way. It also comes from the Mac itself, before anything is sent, when the bridge is latched (the engine's latch, or the Mac's own latch: it latches when a job is answered `frame_refused`, when the engine exits stuck, and when a job request is lost to the engine): "The bridge is latched since {at}: {why}. Every job is refused until the owner runs "{unlatch}" in a terminal. Nothing was sent. Do not retry. …"; when the Mac could not write its latch it holds it in memory until the MCP server restarts and says so in place of the unlatch command. The file tools (`ediabas_fault_text`, `ediabas_find_jobs`, `ediabas_list_ecus`, `ediabas_describe`) still answer |
-| `variant_changed` | engine | a job on a group file was screened against one variant, and the car now answers as another; the job was not run. For a single job (`ediabas_job`) the message is the engine's (the group, the new and the old variant), then "This is not a refusal: run the same call once more." In a batch it is one item's error and the other items are shown; the engine's "run the same call once more" is left out, and the item ends "This is not a refusal. The call's other jobs are not affected and are shown: do not send the whole call again. If this job's result is still needed, ask for it once more on its own (this ECU only)." |
+| `frame_refused` | engine or Mac | the cable layer's frame gate refused a telegram the telegram rule does not allow (a write, an actuation, or a `$30`/`$31` read not yet reviewed); the whole request failed and nothing more was sent, but earlier jobs in the request may have run. The bridge is latched from then on: every job is refused until the owner runs `ediabasd unlatch` in a terminal; the message names the command and ends "Do not run it yourself." Do not look for another way. The file tools (`ediabas_fault_text`, `ediabas_find_jobs`, `ediabas_list_ecus`, `ediabas_describe`) still answer. Every case: [below](#frame_refused-in-full) |
+| `variant_changed` | engine (the Mac rewords a batch item's message) | a job on a group file was screened against one variant, and the car now answers as another; the job was not run. For a single job (`ediabas_job`) the message is the engine's (the group, the new and the old variant), then "This is not a refusal: run the same call once more." In a batch it is one item's error and the other items are shown; the engine's "run the same call once more" is left out, and the item ends "This is not a refusal. The call's other jobs are not affected and are shown: do not send the whole call again. If this job's result is still needed, ask for it once more on its own (this ECU only)." |
 | `needs_car` | engine | `ediabas_describe` of a group file whose variant is not known yet; a job on it, with the ignition on, finds it. Ask the user first |
-| `ediabas_error` | engine | EDIABAS's own code and text, e.g. no response from the ECU. The hint depends on the code (the `IFH-`/`SYS-` name in the text, else the number: IFH 10–59, BIP 60–89, SYS 90–119, API 120–149, NET 150–249): 17 `IFH-0007`, 25 `IFH-0015`, 47 `IFH-0037`: battery voltage wrong or low, check the charger and stop reading; 19 `IFH-0009`: the cable works but the ECU did not answer (ignition off, the module not fitted, asleep or unpowered (fuse pulled or supply fault), or the SGBD does not match the module; no SGBDs tried at random); 20 `IFH-0010`: the ECU's answer was disturbed; 26 `IFH-0016` and 42 `IFH-0032`: the cable sees the ignition as off; 100 `SYS-0010`: the SGBD could not start, some files need the module to answer even to load. Any other code: the ECU often did not answer. The cable codes point at the cable on this Mac: 12 `IFH-0002`, the cable did not answer (check the OBD port and that it is plugged into the Mac; `bridge_health` shows it); 13 `IFH-0003` and the engine's echo mismatch 9007 `IFH-0003`, no valid echo of the request came back from the cable in time, or the send failed (check its switch is set to K-line, the ignition is on and the cable is seated at both ends; the first read after the cable is plugged in can fail this way with everything in order; the request may have reached the car, so tell the user and do not repeat it unless they ask); 16 `IFH-0006` and 48 `IFH-0038`, the cable did not accept the command (check it is plugged into the Mac and the OBD port, run `bridge_health`), otherwise the ECU did not answer. When the job finished but its results could not be read, the message says "The job finished but its results could not be read…", without the "ECU did not answer" hint. The message then says to ask the user whether the ignition is on ("ediabas_vehicle_status shows the car is awake only through a configured voltage source (its battery and KL30 readings come from the cable)") and before trying again, except for the cable, voltage and ignition codes (`IFH-0002`, `-0003`, `-0006`, `-0007`, `-0015`, `-0016`, `-0032`, `-0037`, `-0038`), which say only "Ask the user before trying again." (`ediabas_vehicle_status`'s battery and KL30 readings come from the cable and cannot settle them). On a job run (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`) a code that is not `IFH-` ends with "If the job name may be wrong, check it with ediabas_describe." (a wrong job name gives `SYS-0008`, never an `IFH-` code). A module listed in `expectedSilent` in `config.local.json` (`{"ecu", "reason"}`, e.g. a fuse pulled on purpose for a drain test) that answers `IFH-0009` prints `not answering, as expected: <reason> (expectedSilent in the settings file)` instead of this error, as normal text in `ediabas_read_faults`, `ediabas_jobs`, `ediabas_job` and a voltage source of `ediabas_vehicle_status`; any other code from that module is unchanged. |
-| `ediabas_unavailable` | engine | the engine could not start EDIABAS (the Ecu folder cannot be read, or initialisation failed; the message gives the reason and says to run `bridge_health` and check `ecuPath` in `ediabasd`'s config); with reason `no_interpreter`, the engine that answered runs no jobs: "The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. The user rebuilds or reinstalls the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restarts Claude (Cmd+Q). Tell the user; do not retry." Do not retry in a loop |
-| `telegram_not_allowed` | Mac; engine | this Mac's own check of what the engine says it sent (the answer's `sent`, judged with the Mac's copy of the telegram rule): "This Mac's own telegram check refused a frame the engine says it sent: {frame} under concept {concept} ({reason}). The job may have changed something on the car; its result is not shown. The bridge has stopped: every job is refused until the owner runs "{unlatch}" in a terminal. …". The request fails as a whole (a `jobs` batch too: no item's result is shown; a tool that sends several requests, such as `ediabas_read_faults` or `ediabas_vehicle_status`, keeps the earlier requests' checked results, shows this error in place of the rest and sends nothing more) and the Mac latches the bridge (`latch.json`, `what` `mac_check`), so every later car tool is `frame_refused` until the owner runs unlatch (in memory until the MCP server restarts when the file cannot be written; the message then says so). Never retry and never look for another way; tell the user exactly what was refused. No engine sends this code today; one that did is passed on the same way ("The engine refused what this job would send …") |
-| `telegram_check_unavailable` | engine; Mac | from the engine (reason `gate_mismatch`) the engine found that its libkline is not its own: the message is the engine's, then "Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then." It also comes from this Mac: after a `job` or `jobs` answer that gives no usable record of what the engine sent ("The engine did not say what it sent for this request ({why}), so this Mac could not check it; its result is not shown. The bridge has stopped: …"; `{why}` is `no record in its answer`, `the record is incomplete` or `the record cannot be read: …`; a whole record that lists no frame is not a finding, as a job that only reads the cable's lines writes none), the request fails as for `telegram_not_allowed` (earlier requests of the same call keep their checked results) and the Mac latches the bridge (`what` `mac`, `reason` `no_record`). When this Mac's check of the record fails and recording its latch fails part-way too, the text says so in place of "The bridge has stopped": "… its result is not shown. This Mac failed part-way while recording its own latch, so the latch may or may not be set. Do not send anything more to the car and do not retry: tell the user, and send nothing until bridge_health shows a latch or the user has restarted Claude (Cmd+Q). Do not run anything yourself." A job that went stuck answers with an incomplete record, so its `job_timeout` comes back as this code, and latched. Before anything is sent, every tool that sends jobs answers it, unlatched, when this Mac's own telegram rule (`policy/telegrams.json`) did not load: "This Mac's own telegram rule (policy/telegrams.json) did not load ({error}), so it could not check what the engine sends. Nothing was sent. …" |
-| `job_timeout` | engine | the job did not finish in time and was stopped; the ECU may not be answering. Ask the user before trying again. A job that went stuck (it did not stop after the break) comes back as `telegram_check_unavailable`, latched, as the engine cannot list what it sent then. The Zig engine answers a frame-gate refusal `frame_refused` unless the job never stops (D69, [api.md](api.md#ediabasd-stdio-native-engine)); the bridge is latched all the same, and `bridge_health` shows it |
+| `ediabas_error` | engine | EDIABAS's own code and text, e.g. no response from the ECU. The hint depends on the code: [below](#ediabas_error-in-full) |
+| `ediabas_unavailable` | engine | the engine could not start EDIABAS (the Ecu folder cannot be read, or initialisation failed; the message gives the reason and says to run `bridge_health` and check `ecuPath` in `ediabasd`'s config); with reason `no_interpreter` (an engine older than the Zig engine that runs jobs; today's engine never sends it), the engine that answered runs no jobs: "The engine that answered runs no jobs (no_interpreter): it is a Zig ediabasd built before it could run them. Nothing was sent. The user rebuilds or reinstalls the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restarts Claude (Cmd+Q). Tell the user; do not retry." Do not retry in a loop |
+| `telegram_not_allowed` | Mac; engine | this Mac's own check of what the engine says it sent refused a frame; the job's result is not shown, the request fails as a whole and the Mac latches the bridge. Never retry and never look for another way; tell the user exactly what was refused. Every case: [below](#telegram_not_allowed-and-telegram_check_unavailable-in-full) |
+| `telegram_check_unavailable` | engine; Mac | the engine found that its libkline is not its own (reason `gate_mismatch`), or this Mac had no usable record of what the engine sent (latched), or this Mac's own telegram rule did not load (unlatched, nothing sent). Every case: [below](#telegram_not_allowed-and-telegram_check_unavailable-in-full) |
+| `job_timeout` | engine | the job did not finish in time and was stopped; the ECU may not be answering. Ask the user before trying again. A job that went stuck (it did not stop after the break) comes back as `telegram_check_unavailable`, latched, as the engine cannot list what it sent then. The Zig engine answers a frame-gate refusal `frame_refused` unless the job never stops (D69, one of the numbered differences from the .NET reference engine: [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); [api.md](api.md#frame_refused)); the bridge is latched all the same, and `bridge_health` shows it |
 | `bad_request` | engine | the engine rejected the request as malformed (the message names the parameter when the engine does). Check the arguments; do not retry it unchanged |
 | `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened, or its link closed. Nothing more was sent. For `spp`: not opened within 5 s (paired but switched off, out of range or asleep, or another program has it open); the user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again. For `ble` the message starts `The OBD reader "<name>" (Bluetooth LE) cannot be used:` and gives the cause and its fix: not found within 20 s (plugged in and lit? close the phone's OBD app or turn the phone's Bluetooth off), Bluetooth not allowed for the app that started the bridge (System Settings > Privacy & Security > Bluetooth), Bluetooth off on this Mac, its LE side not the expected kind (with what the helper found), the helper not there or not accepting the bridge's arguments (build or rebuild it: `scripts/update-mac.sh`), or no answer from the helper within 23 s. Relay the fix; do not retry in a loop |
 | `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`): the user turns the ignition on (position 2, or the engine running) and asks again |
@@ -564,3 +1604,265 @@ own text). Codes (also the audit outcome):
 | `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Ask again once; if it keeps failing, the user restarts Claude |
 | `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out is `NO DATA` instead |
 | `obd_version_mismatch` | recorder | between the server and a recorder of another bridge version: the server replaces an idle one by itself; it does not reach a tool (a recording one is `obd_busy`) |
+
+### `engine_unavailable` in full
+
+The hint: "Rebuild or reinstall the bridge so the server and the engine come from the same build
+(from a source checkout: scripts/update-mac.sh), or check EDIABASD_PATH, else ediabasdPath in the
+settings file (config.local.json in a checkout, bridge.json in an install); in a source checkout,
+an ediabasdPath of reference/reference-engine.sh runs the .NET reference engine"; do not retry in a
+loop. It is also the answer when the engine binary is not the one `scripts/update-mac.sh` pinned
+(`engine-pin.json`, [install.md](install.md#updating)): a pinned binary whose SHA-256 differs
+("ediabasd at {path} is not the build scripts/update-mac.sh pinned: …"), or the checkout's Zig
+build (`ediabasd/zig-out/bin/ediabasd`) with no pin for it ("… is the checkout's build, which only
+scripts/update-mac.sh may pin, and there is no pin for it (…)"). No engine was started; the user
+runs `scripts/update-mac.sh` and restarts Claude. An installed bridge's engine is not pinned and is
+not checked so ([install.md](install.md#the-engine-pin)).
+
+### `policy_mismatch` in full
+
+The message ends "They must carry the same policy/policy.json: rebuild or reinstall the bridge so
+the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh)
+and restart Claude (Cmd+Q)." An engine that reports no policy hash (the Zig engine's built-in
+policy did not load) is refused the same way: "The engine ({engine} {version}) reports no job
+policy hash, so this Mac cannot check that it carries the same policy/policy.json as this Mac (an
+engine whose built-in policy did not load reports none). Nothing was sent. Tell the user to rebuild
+or reinstall the bridge so the server and the engine come from the same build (from a source
+checkout: scripts/update-mac.sh) and restart Claude (Cmd+Q); do not retry."
+
+### `config_error` and `internal_error` in full
+
+- **From `bridge_health` and every `ediabas_*` tool:** a setting asks for the removed VM
+  (`"backend": "vm"`, `EDIABAS_BACKEND=vm`, or `EDIABAS_AGENT_URL` with no backend named `native`;
+  the message says to remove it, and to install release v0.15.0 to keep using the VM), `backend` or
+  `EDIABAS_BACKEND` is neither `native` nor `vm`, `EDIABAS_LOCAL_CONFIG` is not an absolute path,
+  or an engine path in `config.local.json` or the environment is not absolute (the message names
+  the key and its value); no engine was started. The user fixes it and restarts Claude.
+- **From a tool that sends jobs** (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`,
+  `ediabas_vehicle_status`, `ediabas_watch`, `ediabas_sweep`, `ediabas_census`,
+  `ediabas_drain_read`), nothing sent in each case:
+  - the engine is older than the `stateDir` key (`health` has no `stateDirFrom`), which it would
+    refuse as unknown (exit 78): `This engine ({engine} {version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. Tell the user to rebuild every engine that reads {config} (…), then add "stateDir": "{stateDir}" to {config} and restart Claude.`
+  - the engine's state folder comes from its environment (`XDG_STATE_HOME`/`HOME`), not from
+    `stateDir` in its config (`health` `stateDirFrom` is not `"config"`), so a terminal run with
+    other settings would keep another latch for the same cable: `The engine's state folder ({stateDir}) comes from the environment, not from its config, … Tell the user to add "stateDir": "{stateDir}" to {config} and restart Claude (the engine reads stateDir only when it starts), then try again.`
+    The other tools still answer, and a replay build is not refused for it.
+  - the engine keeps its latch only in memory (`health` `latchPath` null: "The engine keeps its
+    refusal latch only in memory …") or the latch folder cannot be written by this user ("The
+    engine's latch folder {dir} cannot be written ({code}) … it is stateDir in {config}, and it
+    must be a folder this user can write."), as a refusal could not outlast the engine. The user
+    adds the line and restarts Claude (the engine reads `stateDir` when it starts).
+  - the engine does not report what it sends (`health` has no `sentLog: 1`: one built before the
+    engines returned their sent record, a replay build included), so this Mac cannot check it:
+    `This engine ({engine} {version}) does not report what it sends, so this Mac cannot check it. Nothing was sent. Tell the user to rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude.`
+- **Others:** `ediabas_sweep` and `ediabas_census` answer `config_error` without
+  `battery.sweepStopBelowVolts`, and a replay build is refused with it unless the rehearsal's own
+  store is set ([`bridge_health`](#bridge_health)); `ediabas_session_report` and `ediabas_trend`
+  when the captures folder cannot be written; `car_log_add` and `car_log_remove` when the car log
+  is unusable or full; `bridge_logs_list` and `bridge_logs_read` with an engine that does not
+  report its folders.
+- A `bad_response` never follows a job: when the engine answers a request that runs a job in a form
+  this server cannot read, the job ran and the code is `ediabas_request_lost`, whose message says
+  the two may be different versions.
+- **`internal_error` from the engine.** The engine can answer `internal_error` itself when it fails
+  inside a request; on a request that runs a job (`ediabas_job`, `ediabas_jobs`, and the job tools
+  built on them) the message is `The native engine (ediabasd) failed while handling this request, so the job may have run on the car. The engine said: "…". It was not sent again. Do not repeat it unless the user asks; run bridge_health to see the engine and cable.`
+
+### `frame_refused` in full
+
+A send libkline could not log or record is refused too: the engine's `details.errorText` ends
+`(libkline: not_recorded)`, and its message starts "The cable layer could not record a send, so it
+refused it (not_recorded)." With `details.latched` true the bridge was already latched before this
+call: the message is the engine's (since when, and the unlatch command), then "Do not retry. Tell
+the user; only they can clear it. bridge_health shows the exact command. Do not run it yourself."
+
+It also comes from the Mac itself, before anything is sent, when the bridge is latched (the
+engine's latch, or the Mac's own latch: it latches when a job is answered `frame_refused`, when the
+engine exits stuck, and when a job request is lost to the engine): "The bridge is latched since
+{at}: {why}. Every job is refused until the owner runs "{unlatch}" in a terminal. Nothing was sent.
+Do not retry. …"; when the Mac could not write its latch it holds it in memory until the MCP server
+restarts and says so in place of the unlatch command.
+
+### `telegram_not_allowed` and `telegram_check_unavailable` in full
+
+**`telegram_not_allowed`** is this Mac's own check of what the engine says it sent (the answer's
+`sent`, judged with the Mac's copy of the telegram rule): "This Mac's own telegram check refused a
+frame the engine says it sent: {frame} under concept {concept} ({reason}). The job may have changed
+something on the car; its result is not shown. The bridge has stopped: every job is refused until
+the owner runs "{unlatch}" in a terminal. …". The request fails as a whole (a `jobs` batch too: no
+item's result is shown; a tool that sends several requests, such as `ediabas_read_faults` or
+`ediabas_vehicle_status`, keeps the earlier requests' checked results, shows this error in place of
+the rest and sends nothing more) and the Mac latches the bridge (`latch.json`, `what` `mac_check`),
+so every later car tool is `frame_refused` until the owner runs unlatch (in memory until the MCP
+server restarts when the file cannot be written; the message then says so). No engine sends this
+code today; one that did is passed on the same way ("The engine refused what this job would send
+…").
+
+**`telegram_check_unavailable`** from the engine (reason `gate_mismatch`): the engine found that its
+libkline is not its own: the message is the engine's, then "Tell the user to rebuild or reinstall
+the bridge so the server and the engine come from the same build (from a source checkout:
+scripts/update-mac.sh) and restart Claude (Cmd+Q); nothing can be read until then."
+
+It also comes from this Mac: after a `job` or `jobs` answer that gives no usable record of what the
+engine sent ("The engine did not say what it sent for this request ({why}), so this Mac could not
+check it; its result is not shown. The bridge has stopped: …"; `{why}` is `no record in its
+answer`, `the record is incomplete` or `the record cannot be read: …`; a whole record that lists no
+frame is not a finding, as a job that only reads the cable's lines writes none), the request fails
+as for `telegram_not_allowed` (earlier requests of the same call keep their checked results) and
+the Mac latches the bridge (`what` `mac`, `reason` `no_record`). When this Mac's check of the record
+fails and recording its latch fails part-way too, the text says so in place of "The bridge has
+stopped": "… its result is not shown. This Mac failed part-way while recording its own latch, so
+the latch may or may not be set. Do not send anything more to the car and do not retry: tell the
+user, and send nothing until bridge_health shows a latch or the user has restarted Claude (Cmd+Q).
+Do not run anything yourself." A job that went stuck answers with an incomplete record, so its
+`job_timeout` comes back as this code, and latched. Before anything is sent, every tool that sends
+jobs answers it, unlatched, when this Mac's own telegram rule (`policy/telegrams.json`) did not
+load: "This Mac's own telegram rule (policy/telegrams.json) did not load ({error}), so it could not
+check what the engine sends. Nothing was sent. …"
+
+### `ediabas_error` in full
+
+The hint depends on the code (the `IFH-`/`SYS-` name in the text, else the number: IFH 10–59, BIP
+60–89, SYS 90–119, API 120–149, NET 150–249):
+
+- 17 `IFH-0007`, 25 `IFH-0015`, 47 `IFH-0037`: battery voltage wrong or low, check the charger and
+  stop reading.
+- 19 `IFH-0009`: the cable works but the ECU did not answer (ignition off, the module not fitted,
+  asleep or unpowered (fuse pulled or supply fault), or the SGBD does not match the module; no
+  SGBDs tried at random).
+- 20 `IFH-0010`: the ECU's answer was disturbed.
+- 26 `IFH-0016` and 42 `IFH-0032`: the cable sees the ignition as off.
+- 100 `SYS-0010`: the SGBD could not start, some files need the module to answer even to load.
+- Any other code: the ECU often did not answer.
+- The cable codes point at the cable on this Mac: 12 `IFH-0002`, the cable did not answer (check
+  the OBD port and that it is plugged into the Mac; `bridge_health` shows it); 13 `IFH-0003` and the
+  engine's echo mismatch 9007 `IFH-0003`, no valid echo of the request came back from the cable in
+  time, or the send failed (check its switch is set to K-line, the ignition is on and the cable is
+  seated at both ends; the first read after the cable is plugged in can fail this way with
+  everything in order; the request may have reached the car, so tell the user and do not repeat it
+  unless they ask); 16 `IFH-0006` and 48 `IFH-0038`, the cable did not accept the command (check it
+  is plugged into the Mac and the OBD port, run `bridge_health`), otherwise the ECU did not answer.
+
+When the job finished but its results could not be read, the message says "The job finished but
+its results could not be read…", without the "ECU did not answer" hint. The message then says to
+ask the user whether the ignition is on ("ediabas_vehicle_status shows the car is awake only
+through a configured voltage source (its battery and KL30 readings come from the cable)") and
+before trying again, except for the cable, voltage and ignition codes (`IFH-0002`, `-0003`,
+`-0006`, `-0007`, `-0015`, `-0016`, `-0032`, `-0037`, `-0038`), which say only "Ask the user before
+trying again." (`ediabas_vehicle_status`'s battery and KL30 readings come from the cable and cannot
+settle them). On a job run (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`,
+`ediabas_vehicle_status`) a code that is not `IFH-` ends with "If the job name may be wrong, check
+it with ediabas_describe." (a wrong job name gives `SYS-0008`, never an `IFH-` code).
+
+A module listed in `expectedSilent` in `config.local.json` (`{"ecu", "reason"}`, e.g. a fuse pulled
+on purpose for a drain test) that answers `IFH-0009` prints `not answering, as expected: <reason>
+(expectedSilent in the settings file)` instead of this error, as normal text in
+`ediabas_read_faults`, `ediabas_jobs`, `ediabas_job` and a voltage source of
+`ediabas_vehicle_status`; any other code from that module is unchanged.
+
+## Messages
+
+The exact text of the longer messages, word for word. `{…}` and `<…>` are filled in.
+
+### Messages of `bridge_health`
+
+| When | Text |
+|---|---|
+| the engine is not the default one | `Note: the engine is {engine}, not the default ediabasd-zig: EDIABASD_PATH, else ediabasdPath in config.local.json, names it.` |
+| the engine pin matches | `Engine pin: matches (commit {commit}, pinned {time})` |
+| an engine that is not the checkout's build | `Engine pin: not pinned ({path} is not the checkout's build)` |
+| the engine does not match `engine-pin.json`, or the checkout's build has no pin | `WARNING: engine pin: the next start of the engine is refused: {why}` |
+| the cable is free | `cable: free ({port}, latency {1ms\|16ms})` |
+| the cable is `absent` | `the K+DCAN cable is not on this Mac. If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable. Only then, if the VM has it, untick it in UTM's USB menu so the Mac gets it back; if not, plug it in. Every read fails with [cable_not_found] until then.` |
+| the gate has latched | `WARNING: LATCHED at {time}: the frame gate refused a {what} ({reason}) during {ecu} {job}, concept {c}, frame {hex}. Every job is refused until the owner runs "{ediabasdPath} --config {config} unlatch" in a terminal. Do not run it yourself. The latch file is {latchPath}.` |
+| … a send libkline could not record, in place of `the frame gate refused a {what} ({reason})` | `the cable layer could not record a send, so it refused it (not_recorded)` |
+| the Mac latched but could not write the engine's latch file | `WARNING: this Mac holds a latch in memory ({why}); every job is refused until the MCP server restarts.` |
+| another of the user's processes holds the cable | `WARNING: {name} (pid {pid}) has the cable open. Close it before a session.` |
+| more than 5 such processes | `WARNING: and N more programs have the cable open.` |
+| the holder lookup failed (`cable.holdersFailed`) | `WARNING: the engine could not check which programs have the cable open, so this Mac cannot say whether another program holds it, and a car read is refused with [cable_in_use] while that check fails. If the Windows VM may have the cable, first ask the user whether a tool there (WinKFP, NCS Expert) is flashing or coding with it: if so, or if the user is not sure, the cable and the VM are left alone until it has finished, as interrupting a flash can leave a module unusable. Only then, if the VM has it, untick it in UTM's USB menu, and quit any other program on this Mac that may hold the cable. Then run bridge_health again; if this stays, restart Claude.` |
+| the engine's version is not the server's | `WARNING: the engine is {version} but this Mac server is {mac version}: rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then quit Claude completely (Cmd+Q) and open it again.` |
+| the policy files differ | `WARNING: the engine's policy file is not the same file as this Mac's, so every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), or restart Claude.` |
+| the engine reports no policy hash | `WARNING: the engine reports no job policy hash, so this Mac cannot check that it carries the same policy file, and every ediabas_* tool refuses with [policy_mismatch]. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.` |
+| the engine does not report what it sends | `WARNING: the engine does not report what it sends (no sent log v1), so this Mac's second check cannot run and every car tool is refused. Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh), then restart Claude.` |
+| this Mac's telegram rule did not load | `WARNING: this Mac's own telegram rule (policy/telegrams.json) did not load ({why}), so every car tool is refused. Put the file back as the checkout has it, then restart Claude.` |
+| the engine's last re-read of its config failed | `WARNING: ediabasd could not re-read its config ({problem}). The approved jobs below are the last good list; a removed approval is not applied until the file is valid.` |
+| a replay build, in place of the cable line | `WARNING: this engine is a replay build: its cable is a recording ({source}), not the car. Nothing it reads comes from the car. It must never be the installed engine.` |
+
+In the latch warning, `{config}` is the config the server starts the engine with: `ediabasdConfig`,
+else the engines' default `$XDG_CONFIG_HOME/bimmer-bridge/config.json` or
+`~/.config/bimmer-bridge/config.json`; its `stateDir` decides the folder whose latch `unlatch`
+clears. Parts the engine does not know are left out, the latch file too when the engine does not
+report it; a path the shell would split is in single quotes; the latch file's path is cut to 300
+characters. `locked`, `several` and `unsupported` are the cable's other states.
+
+### Messages of `ediabas_sweep` and `ediabas_census`
+
+**The vehicle order read** (a fresh run with `vehicleOrder.ecu` set; [The sweep](#the-sweep)):
+
+- `Vehicle order stored: …` or `Vehicle order not refreshed: <why>` (the run then goes on with the
+  order it finds).
+- `Vehicle order not read from the car: <reason>.` and the `Stopped: …` line, when the read would
+  take the car session past 10 min or the call past its budget; no run is saved, so the next call
+  starts fresh and reads the order first.
+- A final-class failure of the read (`frame_refused`, `cable_in_use`, `ediabas_request_lost`,
+  `job_timeout`, …) ends the call as an error,
+  `The sweep did not start: the vehicle order read (CAS C_FA_LESEN) failed: …`, nothing more sent,
+  and stops the run for good as a final failure of the first voltage read does (the next call is
+  refused, nothing sent, until `restart: true`); a final-class failure of the decoder's run is the
+  same error, not a note:
+  `The sweep did not start: the vehicle order decoder (FA FA_STREAM2STRUCT), run after the vehicle order read (CAS C_FA_LESEN), failed: …`.
+- An order already read from that module in this car session is used and not read again. A fresh
+  start (not a resumed call) then prints where the vehicle order came from (the module check's
+  line; without an order, what was tried and that only `always` modules are expected).
+
+**The sweep's lines.** One line per module (`CAS: 2 faults (A0B4 present, A0C1 stored)`, `CDC_E65:
+no faults`, `MPM_60: silent (no answer)`, or its `[code]`), then `Swept N of M (K left).` and
+`Stopped: …` or `Sweep finished: every module on the list is done.` A module whose SGBD has no
+`FS_LESEN` job gets `<module>: no fault memory read: the SGBD has no FS_LESEN job` and is not
+counted as an error. A module line counts an entry whose state in the module's own words is "has
+not occurred" apart from its faults (`M1: 1 fault (0x1111 present now); 1 entry that has not
+occurred (0x2222)`, `M2: no faults; 2 entries that have not occurred (0x3333, 0x4444)`); the run
+still stores its code with the module's faults.
+
+**The census's lines.** One line per module (`CAS: answered, ID_BMW_NR 6943832`, `MPM_60: no
+answer`, or its `[code]`), then `Census: N of M (K left).` and `Stopped: …` or `Census finished:
+every module on the list is done.` A module whose SGBD has no `IDENT` job gets `<module>: no IDENT
+job in the SGBD` and is not counted as an error. When every module is done: a table (module,
+`ID_BMW_NR`, `ID_HW_NR`, `ID_SW_NR*`, `ID_DATUM*`, `ID_LIEF*` as the SGBD names them, the other
+`ID_*` fields under `other:`, and `label <text> (<settings file>)` from `moduleLabels`, never
+compared, where the settings file is `config.local.json`, or in an installed bridge the name of the
+file `EDIABAS_LOCAL_CONFIG` names, whose full path follows the table once as `Labels from
+<path>.`), `Answered N of M expected modules; no answer: …`, then the changes since the previous
+stored census (`HKL_65_2 ID_BMW_NR 7188110 → 7188111`, `appeared: …`, `went silent: …`; the first
+census says `no earlier census stored`) and `Stored: <dataDir>/census/<finished-at>.json`.
+
+**Second tries, both.** A module that gives no answer is tried once more after the rest of the list
+(`<module>: second try: …`), unless it was also silent in the run this one replaced; a call that
+stops while second tries are owed names them (`Second try owed: …`) before its `Stopped: …` line.
+
+### Messages of `ediabas_drain_read`
+
+- One line per step done in the call (`Step 1 done: … (5 of 5 read).`; the reads the step did not
+  store on the next line,
+  `Not stored in step 2: IHKA60:FS_LESEN ([ediabas_error]); it is not run again in this car session.`),
+  then `Steps left: 2, 3. Call ediabas_drain_read again.`
+- When no step is left, first `Drain read complete (car session of <local start>).`, or, when a step
+  run in this car session left reads unstored,
+  `Drain read done, with reads missing (car session of <local start>).`; then this call's `Step N
+  done: …` lines and warnings, then those `Not stored in step N: …` lines (on every such call).
+- After a final-class error in a step:
+  `Stopped: step N ended with [code]. Do not call ediabas_drain_read again until the cause is dealt with …`
+  (the step's `Not stored in step N: …` line above it then ends with the codes, without `the next
+  call runs this step again`, which only a cancelled step's line says).
+
+### Messages of `ediabas_changes`
+
+The charge counters, after the `Battery` values:
+`Charge counters, N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 (<earlier> → <later>):` with total charge,
+total discharge and discharge with the engine running, each old → new Ah with the difference, and
+`calculated: discharge with the engine off <Ah> over <h> between the reads = <mA> mA on average (the hours include any time the engine ran; counters from the DME, the division is the bridge's)`:
+the counters are the DME's, the subtraction and division the bridge's. No average, and a `not
+calculated: …` line saying why, when a counter was not read in one of the reads, a counter is lower
+than in the earlier read (a battery registration resets the counters), the reads are less than 6 h
+apart, or the engine-running counter rose more than total discharge
+(`not calculated: discharge with the engine running grew more than total discharge`).

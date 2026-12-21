@@ -16,7 +16,7 @@ and eight `obd_*` tools more when `obdReader` is set.
 
 **At the car.** One session, on 2026-12-20, with main as it was on 15 December (through the
 reader's stage 1): a cable session with a whole-car sweep, and the reader's first run
-([obd-checklist.md](docs/at-the-car/obd-checklist.md#the-first-run-2026-12-20)). So the holder
+([obd-checklist.md](docs/history/results/2026-12-20-obd-first-run.md#the-first-run-2026-12-20)). So the holder
 scan, the job wait, the gate's line check and the reader over Bluetooth Classic have been at the
 car once. Everything below that came after has not: the fixes from that session, the car log, the
 drain read, the dated wake-ups, the cold-start log, the later engine savings and everything over
@@ -124,7 +124,7 @@ spikes and research are under `docs/history/`. The npm scripts `typecheck:dev` a
    registers nothing itself. `engine-pin.json` stays at the repo root.
 2. Change the registered path from `<repo>/mac-mcp/dist/index.js` to `<repo>/server/dist/index.js`:
    in Claude Code (`claude mcp remove --scope user bimmer-bridge`, then the `claude mcp add` line in
-   [docs/development.md](docs/development.md#the-native-backend)) and in the desktop app's
+   [docs/development.md](docs/development.md#running-the-bridge-from-a-checkout)) and in the desktop app's
    `claude_desktop_config.json`. Then restart Claude.
 3. Delete the leftover git-ignored `mac-mcp/` folder: its old `dist/` would otherwise still start
    for a config that names it. `scripts/update-mac.sh` ends with a note while it is there. Other
@@ -221,7 +221,7 @@ below). The telegram rule (version 2) is unchanged.
    ([at-the-car.md](docs/at-the-car/README.md#before-going-to-the-car)): a new version empties it.
 5. Skills: run `skills/install.sh` again and upload the new `.skill` files on claude.ai.
 
-To use the native backend, see [development.md](docs/development.md#the-native-backend): the
+To use the native backend, see [development.md](docs/development.md#running-the-bridge-from-a-checkout): the
 engine's own config (`~/.config/bimmer-bridge/config.json`, strict JSON, with `ecuPath` and
 `stateDir`), and the cable on the Mac: first make sure nothing in the VM is flashing or coding with
 it (if something is, or you are not sure, leave the cable and the VM alone until it has finished),
@@ -230,9 +230,9 @@ then untick it in UTM so that the Mac has it.
 - **Native backend, the default.** With no `backend` key the `ediabas_*` tools go to
   `ediabasd`, a child process of the Mac server that reads the SGBD files and drives the K+DCAN
   cable itself. `"backend": "vm"` or `EDIABAS_BACKEND=vm` chooses the VM
-  ([tools.md](docs/tools.md), "Backends"). On native there are nineteen tools (plus eight
-  `obd_*` when `obdReader` is set): the sixteen `ediabas_*` tools and `bridge_health`,
-  `bridge_logs_list` and `bridge_logs_read` in place of the five `vm_*` tools. `bridge_health` is the first call of a session, as `vm_health` is on
+  ([tools.md](docs/tools.md), "Backends"). On native there are nineteen tools: the sixteen
+  `ediabas_*` tools and `bridge_health`, `bridge_logs_list` and `bridge_logs_read` in place of
+  the five `vm_*` tools. `bridge_health` is the first call of a session, as `vm_health` is on
   the VM. The log tools read the engine's audit log, traces and recordings; a trace or a
   recording starts with a note that it holds the VIN.
 - **The same telegram rule, enforced on the Mac.** The cable layer (`libkline`) has its own
@@ -318,7 +318,7 @@ trailing commas): otherwise the Zig engine exits 78 and `engine_unavailable` car
 Then quit Claude Desktop (Cmd+Q) and reopen it. `bridge_health` shows
 `Engine: ediabasd-zig`. `ediabas_describe` on native now shows what each job sends and reads
 the file's tables. The way back to the .NET engine is in
-[docs/development.md](docs/development.md#the-native-backend).
+[docs/development.md](docs/development.md#running-the-bridge-from-a-checkout).
 
 ## What changed in 0.14.0
 
@@ -522,7 +522,7 @@ line, restart Claude). The policy and the telegram rule are unchanged.
   the policy still apply. It also lists the file's tables, and `table` reads one (fault texts,
   environment conditions with units). It cannot read a group file (`sgbd_unreadable`). New
   errors: `sgbd_unreadable`, `table_not_found`.
-- [docs/sgbd/N62_TUE.md](docs/sgbd/N62_TUE.md): the DME's battery and power-management jobs and
+- [docs/sgbd/N62_TUE.md](docs/history/research/2026-11-29-n62-tue-sgbd.md): the DME's battery and power-management jobs and
   fault `2DED`'s environment conditions, read from the file.
 
 ## What changed in 0.7.1
