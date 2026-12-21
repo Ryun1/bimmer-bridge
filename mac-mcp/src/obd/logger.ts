@@ -15,7 +15,7 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
  *   else is an `error` line (`mismatch`, `no_data`, a status, `timeout`).
  * - The link is lost when a write or the port fails, or after 3 timeouts in a row: a `gap` line,
  *   then a new session through `deps.session()` with 1/2/4/8 s backoff (capped at 8); the gap
- *   line is written when the link is back (or the log ends).
+ *   line is written when the link is back (or the log ends), with `lastError` when an open failed.
  * - The wall clock jumping more than 5 s beyond the monotonic delta is a `gap` `mac slept`.
  * - Engine off: RPM 0 (read with every `ATRV` when the weights have no RPM), or no answer from the car (no data, bus errors, timeouts, no link) for
  *   `engineOffStopMs` → `end` `engine off`; with volts below `warnBelowVolts` for `lowVoltStopMs`
@@ -82,6 +82,8 @@ export const DEFAULT_ENGINE_OFF_STOP_MS = 600_000;
 const SLEEP_JUMP_MS = 5000;
 const TIMEOUTS_FOR_LOST = 3;
 const BACKOFF_CAP_MS = 8000;
+/** The longest `lastError` on a gap line. */
+const LAST_ERROR_MAX = 160;
 
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -369,6 +371,7 @@ export class Logger {
     for (const job of waiting) job.reject(reconnecting());
     let attempts = 0;
     let end: string | null = null;
+    let lastError: string | undefined;
     for (;;) {
       end = this.checkStop();
       if (end !== null) break;
@@ -378,11 +381,12 @@ export class Logger {
       try {
         this.session = await this.deps.session();
         break;
-      } catch {
-        // Try again after the next wait.
+      } catch (e) {
+        // Try again after the next wait; the gap line says why the last open failed.
+        lastError = cleanText(e instanceof Error ? e.message : String(e), LAST_ERROR_MAX);
       }
     }
-    this.gap(from, clock.now(), m0, clock.mono(), reason, attempts);
+    this.gap(from, clock.now(), m0, clock.mono(), reason, attempts, lastError);
     return end;
   }
 
@@ -409,7 +413,7 @@ export class Logger {
     this.append({ type: "error", t, m, pid, status });
   }
 
-  private gap(from: Date, to: Date, m0: number, m1: number, reason: string, attempts: number): void {
+  private gap(from: Date, to: Date, m0: number, m1: number, reason: string, attempts: number, lastError?: string): void {
     this.append({
       type: "gap",
       from: from.toISOString(),
@@ -418,6 +422,7 @@ export class Logger {
       m1: Math.round(m1 - this.startMono),
       reason,
       attempts,
+      ...(lastError === undefined ? {} : { lastError }),
     });
     this.gaps++;
   }

@@ -110,11 +110,22 @@ export class LineSplitter {
 /** The daemon's one command-line argument, JSON, written by the client from the server's `Config`. */
 export const DaemonConfigSchema = z.strictObject({
   dataDir: z.string().refine(isAbsolute, "must be an absolute path"),
-  reader: z.strictObject({
-    kind: z.literal("spp"),
-    path: z.string().refine(isAbsolute, "must be an absolute path"),
-    protocol: z.enum(["3", "4", "5"]).optional(),
-  }),
+  reader: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("spp"),
+      path: z.string().refine(isAbsolute, "must be an absolute path"),
+      protocol: z.enum(["3", "4", "5"]).optional(),
+    }),
+    // As config.ts reads obdReader for kind "ble", and the helper's absolute path.
+    z.strictObject({
+      kind: z.literal("ble"),
+      // eslint-disable-next-line no-control-regex
+      name: z.string().min(1).max(40).regex(/^[^\u0000-\u001f\u007f-\u009f]+$/, "must have no control characters"),
+      service: z.string().regex(/^(?:[0-9A-F]{4}|[0-9A-F]{8}|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})$/, "must be 4 or 8 hex digits or a UUID"),
+      helperPath: z.string().refine(isAbsolute, "must be an absolute path"),
+      protocol: z.enum(["3", "4", "5"]).optional(),
+    }),
+  ]),
   policyPath: z.string().refine(isAbsolute, "must be an absolute path"),
   warnBelowVolts: z.number().min(10).max(14).optional(),
   auditLogPath: z.string().refine(isAbsolute, "must be an absolute path").optional(),

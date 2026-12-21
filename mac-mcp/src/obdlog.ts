@@ -28,13 +28,10 @@ async function main(): Promise<number> {
     );
     return 1;
   }
-  if (config.obdReader.kind === "ble") {
-    process.stderr.write(`${errorText("config_error", `obdReader.kind "ble" (a Bluetooth LE reader) in ${config.settingsName} is not usable yet: nothing was sent. Use an "spp" reader for now.`)}\n`);
-    return 1;
-  }
   const actions = new ObdActions({
     dataDir: config.dataDir,
     reader: config.obdReader,
+    bleHelperPath: config.obdBleHelperPath,
     warnBelowVolts: config.battery.warnBelowVolts,
     auditLogPath: config.auditLogPath,
   });

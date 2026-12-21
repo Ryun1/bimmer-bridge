@@ -202,7 +202,7 @@ export interface Config {
   vehicleOrder: VehicleOrderSettings | undefined;
   /** The Bluetooth OBD-II reader (config.local.json only); absent when not set, and then no obd_* tool is registered. */
   obdReader?: ObdReaderSettings;
-  /** The obd-ble helper a `ble` reader is reached through: OBD_BLE_PATH when set (~/ expanded), else DEFAULT_OBD_BLE_PATH. */
+  /** The obd-ble helper a `ble` reader is reached through: OBD_BLE_PATH when set (~/ expanded; a relative one is ignored with a warning), else DEFAULT_OBD_BLE_PATH. */
   obdBleHelperPath: string;
 }
 
@@ -883,7 +883,13 @@ export function loadConfig(
   const capturesDir = local.capturesDir !== undefined ? expandHome(local.capturesDir, home) : join(dataDir, "captures");
   const vehicleOrderFile = local.vehicleOrder?.file === undefined ? undefined : expandHome(local.vehicleOrder.file, home);
   const obdReaderPath = local.obdReader?.kind === "spp" ? expandHome(local.obdReader.path, home) : undefined;
-  const obdBleEnv = nonEmpty(env.OBD_BLE_PATH);
+  // A relative helper path would be looked up on PATH or against the working directory, so another
+  // program could run as the helper: it is never started, and the repo's build stands in.
+  let obdBleEnv = nonEmpty(env.OBD_BLE_PATH);
+  if (obdBleEnv !== undefined && (!isAbsoluteOrHome(obdBleEnv) || obdBleEnv === "~")) {
+    warnings.push(`OBD_BLE_PATH must be an absolute path or start with ~/; it is ignored, and the obd-ble helper this repo builds (${DEFAULT_OBD_BLE_PATH}) is used.`);
+    obdBleEnv = undefined;
+  }
   const obdBleHelperPath = obdBleEnv !== undefined ? expandHome(obdBleEnv, home) : DEFAULT_OBD_BLE_PATH;
 
   // A HOME that is empty or relative would put every default folder, and any ~/ path, relative to

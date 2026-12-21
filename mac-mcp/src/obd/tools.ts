@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { ObdReaderSettings } from "../config.js";
+import { DEFAULT_OBD_BLE_PATH, type ObdReaderSettings } from "../config.js";
 import { BridgeError, cleanText, invalidArguments } from "../errors.js";
 import { ObdClient } from "./client.js";
 import {
@@ -36,8 +36,10 @@ import { listSessions, readSession, summarise } from "./summary.js";
 export interface ObdToolDeps {
   /** Config.dataDir: sessions in `<dataDir>/obd-logs`, the socket in `<dataDir>/obd`. */
   dataDir: string;
-  /** config.obdReader; only an "spp" reader can be used until the recorder knows the obd-ble helper. */
+  /** config.obdReader: a Bluetooth serial device (spp) or a Bluetooth LE reader (ble). */
   reader: ObdReaderSettings;
+  /** config.obdBleHelperPath: the obd-ble helper a ble reader is reached through (default DEFAULT_OBD_BLE_PATH). */
+  bleHelperPath?: string | undefined;
   /** battery.warnBelowVolts: the port-voltage warning, the logger's low-voltage rule and the summary's voltsLow. */
   warnBelowVolts?: number | undefined;
   /** Config.auditLogPath: obdlogd writes its own lines to the same audit log. */
@@ -81,12 +83,13 @@ export class ObdActions {
   daemonConfig(): DaemonConfig {
     const d = this.deps;
     const r = d.reader;
-    if (r.kind === "ble") {
-      throw new BridgeError("config_error", `obdReader.kind "ble" (a Bluetooth LE reader) is not usable yet: nothing was sent. Use an "spp" reader in the settings for now.`);
-    }
+    const protocol = r.protocol === undefined ? {} : { protocol: r.protocol };
     return {
       dataDir: d.dataDir,
-      reader: { kind: "spp", path: r.path, ...(r.protocol === undefined ? {} : { protocol: r.protocol }) },
+      reader:
+        r.kind === "spp"
+          ? { kind: "spp", path: r.path, ...protocol }
+          : { kind: "ble", name: r.name, service: r.service, helperPath: d.bleHelperPath ?? DEFAULT_OBD_BLE_PATH, ...protocol },
       policyPath: d.policyPath ?? defaultObdPolicyPath(),
       ...(d.warnBelowVolts === undefined ? {} : { warnBelowVolts: d.warnBelowVolts }),
       ...(d.auditLogPath === undefined ? {} : { auditLogPath: d.auditLogPath }),

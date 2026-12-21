@@ -324,6 +324,15 @@ describe("config.local.json", () => {
     expect(DEFAULT_OBD_BLE_PATH).toMatch(/\/obd-ble\/out\/obd-ble$/);
     expect(DEFAULT_OBD_BLE_PATH.startsWith("/")).toBe(true);
   });
+
+  it.each(["obd-ble", "./obd-ble/out/obd-ble", "~", "~x/obd-ble"])("obdBleHelperPath: OBD_BLE_PATH %j is never started: a warning, and the repo's build", (value) => {
+    const { config, warnings, fatal } = loadConfig({ OBD_BLE_PATH: value }, "/h", path);
+    expect(config.obdBleHelperPath).toBe(DEFAULT_OBD_BLE_PATH);
+    expect(warnings).toEqual([`OBD_BLE_PATH must be an absolute path or start with ~/; it is ignored, and the obd-ble helper this repo builds (${DEFAULT_OBD_BLE_PATH}) is used.`]);
+    expect(fatal).toBeUndefined();
+    // With a relative HOME, an ignored value is not named as one to set absolutely.
+    expect(loadConfig({ OBD_BLE_PATH: value, EDIABAS_DATA_DIR: "/d", EDIABAS_AUDIT_LOG: "/a", EDIABAS_HISTORY_FILE: "/hf", EDIABASD_PATH: "/e" }, "rel", path).fatal ?? "").not.toContain("OBD_BLE_PATH");
+  });
   it("vehicleOrder.file: a ~/ path is kept, expanded", () => {
     write({ vehicleOrder: { file: "~/car/fa.trc" } });
     const { config, warnings } = loadConfig({}, "/h", path);

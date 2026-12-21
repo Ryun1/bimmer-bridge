@@ -68,6 +68,7 @@ function rig(
   opts: LoggerOptions,
   elmOpts: (i: number) => FakeElmOptions = () => ({}),
   failConnects = 0,
+  failMessage = "fake: no link",
 ): Rig {
   const clock = new FakeClock();
   const elms: FakeElm[] = [];
@@ -86,7 +87,7 @@ function rig(
       },
       session: async () => {
         connects++;
-        if (connects > 1 && connects <= 1 + failConnects) throw new BridgeError("obd_reader_unavailable", "fake: no link");
+        if (connects > 1 && connects <= 1 + failConnects) throw new BridgeError("obd_reader_unavailable", failMessage);
         const i = elms.length;
         const script = scripts[Math.min(i, scripts.length - 1)];
         if (!script) throw new Error("no script");
@@ -241,6 +242,49 @@ describe("Logger", () => {
     await r.logger.run();
     expect(r.sleeps).toEqual([1000, 2000, 4000, 8000, 8000, 8000]);
     expect(ofType(r.lines(), "gap")).toEqual([expect.objectContaining({ attempts: 6 })]);
+  });
+
+  it("a reconnect whose opens failed puts the last failure's message on the gap line as lastError", async () => {
+    const r = rig(
+      [
+        (c, i) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 3 && i === 0) queueMicrotask(() => r.elms[0]?.drop());
+            return rpmReply(800);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 20_000 },
+      () => ({}),
+      2,
+      `The OBD reader "VEEPEAK" (Bluetooth LE) cannot be used: not found\nin the scan ${"x".repeat(300)}`,
+    );
+    await r.logger.run();
+    const gaps = ofType(r.lines(), "gap");
+    expect(gaps).toEqual([expect.objectContaining({ attempts: 3, lastError: expect.stringContaining("not found") })]);
+    const lastError = gaps[0]?.lastError as string;
+    expect(lastError.length).toBeLessThanOrEqual(160);
+    expect(lastError).not.toMatch(/[\u0000-\u001f]/);
+    expect(r.sleeps).toEqual([1000, 2000, 4000]);
+  });
+
+  it("a reconnect that succeeds at the first attempt writes no lastError", async () => {
+    const r = rig(
+      [
+        (c, i) => ({
+          "010C": costs(c, 160, (n) => {
+            if (n === 3 && i === 0) queueMicrotask(() => r.elms[0]?.drop());
+            return rpmReply(800);
+          }),
+        }),
+      ],
+      { weights: { rpm: 1 }, maxDurationMs: 5_000 },
+    );
+    await r.logger.run();
+    const gaps = ofType(r.lines(), "gap");
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ attempts: 1 });
+    expect(gaps[0]).not.toHaveProperty("lastError");
   });
 
   it("three timeouts in a row count as a lost link: gap, reconnect, not polling at timeout pace", async () => {

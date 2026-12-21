@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AuditEntry } from "../../src/audit.js";
 import { BridgeError } from "../../src/errors.js";
 import { callTimeoutMs, ObdClient } from "../../src/obd/client.js";
-import { startDaemon, type DaemonHandle, type DaemonOptions } from "../../src/obd/daemon.js";
+import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type DaemonReader } from "../../src/obd/daemon.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
-import { MAX_LINE_BYTES, obdDir, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
+import { MAX_LINE_BYTES, obdDir, parseDaemonConfig, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
 import { FakeElm, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
@@ -615,5 +615,90 @@ describe("ObdClient", () => {
     const { closed } = await fakeRecorder((s) => s.write("x".repeat(MAX_LINE_BYTES + 10)));
     await expect(ObdClient.connect({ dataDir: dir, spawnIfMissing: false })).rejects.toMatchObject({ code: "obd_no_daemon" });
     await expect(Promise.race([closed.then(() => "closed"), new Promise((r) => setTimeout(() => r("open"), 1000))])).resolves.toBe("closed");
+  });
+});
+
+describe("the reader kinds", () => {
+  const BLE: DaemonReader = { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/opt/x/obd-ble" };
+  const SPP: DaemonReader = { kind: "spp", path: "/dev/cu.FAKE-OBD" };
+
+  /** A daemon on `reader` whose opener records what it was given. */
+  async function readerDaemon(reader: DaemonReader): Promise<DaemonReader[]> {
+    const opened: DaemonReader[] = [];
+    await daemon({
+      reader,
+      openPort: async (r) => {
+        opened.push(r);
+        const e = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(e);
+        return e;
+      },
+    });
+    return opened;
+  }
+
+  it("readerLabel: the device path for spp, '<name> (Bluetooth LE)' for ble", () => {
+    expect(readerLabel(SPP)).toBe("/dev/cu.FAKE-OBD");
+    expect(readerLabel(BLE)).toBe("VEEPEAK (Bluetooth LE)");
+  });
+
+  it("openPort is given the reader object: the ble one for a ble reader, the spp one for spp", async () => {
+    const ble = await readerDaemon(BLE);
+    await (await client()).call("read", { pids: ["rpm"] });
+    expect(ble).toEqual([BLE]);
+    for (const c of clients.splice(0)) c.close();
+    for (const h of handles.splice(0)) await h.close();
+    const spp = await readerDaemon(SPP);
+    await (await client()).call("read", { pids: ["rpm"] });
+    expect(spp).toEqual([SPP]);
+  });
+
+  it("health on a ble reader names it '<name> (Bluetooth LE)'", async () => {
+    await readerDaemon(BLE);
+    const h = await (await client()).call<{ reader: string }>("health");
+    expect(h.reader).toBe("VEEPEAK (Bluetooth LE)");
+  });
+
+  it("a log on a ble reader writes a header reader of name, service, elm and transport bt-le", async () => {
+    await readerDaemon(BLE);
+    const c = await client();
+    const started = await c.call<{ session: string }>("logStart", { pids: ["rpm"], label: "ble" });
+    await c.call("logStop");
+    const header = sessionLines(started.session)[0] ?? {};
+    expect(header.reader).toEqual({ name: "VEEPEAK", service: "FFF0", elm: "ELM327 v1.5", transport: "bt-le" });
+    expect(JSON.stringify(header)).not.toContain("undefined");
+    expect(JSON.stringify(header)).not.toContain("/opt/x/obd-ble");
+  });
+
+  it("a log on an spp reader writes the header reader byte for byte as before", async () => {
+    await readerDaemon(SPP);
+    const c = await client();
+    const started = await c.call<{ session: string }>("logStart", { pids: ["rpm"], label: "spp" });
+    await c.call("logStop");
+    const first = readFileSync(join(dir, "obd-logs", `${started.session}.jsonl`), "utf8").split("\n")[0] ?? "";
+    expect(first).toContain(`"reader":{"path":"/dev/cu.FAKE-OBD","elm":"ELM327 v1.5","transport":"bt-spp"},"protocol":"kwp"`);
+  });
+
+  it("obdlogd's configuration takes a ble reader and refuses a reader that fits neither kind", () => {
+    const base = { dataDir: "/d", policyPath: "/p/obd.json" };
+    const parse = (reader: unknown) => parseDaemonConfig(JSON.stringify({ ...base, reader }));
+    expect(parse(BLE).reader).toEqual(BLE);
+    expect(parse({ ...BLE, protocol: "5" }).reader).toEqual({ ...BLE, protocol: "5" });
+    expect(parse(SPP).reader).toEqual(SPP);
+    for (const bad of [
+      { kind: "ble", name: "VEEPEAK", service: "FFF0" },
+      { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "obd-ble" },
+      { kind: "ble", name: "", service: "FFF0", helperPath: "/x" },
+      { kind: "ble", name: "A".repeat(41), service: "FFF0", helperPath: "/x" },
+      { kind: "ble", name: "VEE\nPEAK", service: "FFF0", helperPath: "/x" },
+      { kind: "ble", name: "VEEPEAK", service: "nonsense", helperPath: "/x" },
+      { kind: "ble", name: "VEEPEAK", service: "FFF0", helperPath: "/x", path: "/dev/cu.X" },
+      { kind: "spp", path: "/dev/cu.X", name: "VEEPEAK" },
+      { kind: "spp", name: "VEEPEAK", service: "FFF0", helperPath: "/x" },
+      { kind: "usb", path: "/dev/cu.X" },
+      { path: "/dev/cu.X" },
+    ]) {
+      expect(() => parse(bad), JSON.stringify(bad)).toThrow(/obdlogd's configuration is not valid: reader/);
+    }
   });
 });

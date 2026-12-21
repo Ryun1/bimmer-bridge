@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import type { AuditEntry } from "../audit.js";
 import { BridgeError, cleanText } from "../errors.js";
+import { openBlePort } from "./blePort.js";
 import { decodeDtcs, decodeVin, supportedPids } from "./decode.js";
 import { LogEndedError, Logger, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
@@ -36,17 +37,34 @@ export interface KeepAwakeHold {
   stop(): void;
 }
 
+/** The reader the daemon owns: a Bluetooth serial device, or a Bluetooth LE one reached through the obd-ble helper. */
+export type DaemonReader =
+  | { kind: "spp"; path: string; protocol?: string | undefined }
+  | { kind: "ble"; name: string; service: string; helperPath: string; protocol?: string | undefined };
+
+/** What output calls the reader: the device path for spp, `<name> (Bluetooth LE)` for ble. */
+export function readerLabel(reader: DaemonReader): string {
+  return reader.kind === "spp" ? reader.path : `${reader.name} (Bluetooth LE)`;
+}
+
+/** The default opener: `openSppPort` for spp, `openBlePort` (the obd-ble helper) for ble. Either judges every line by `policy`. */
+function openReader(reader: DaemonReader, policy: ObdPolicy): Promise<Port> {
+  return reader.kind === "spp"
+    ? openSppPort(reader.path, policy)
+    : openBlePort(policy, { helperPath: reader.helperPath, name: reader.name, service: reader.service });
+}
+
 export interface DaemonOptions {
   dataDir: string;
-  reader: { kind: "spp"; path: string; protocol?: string | undefined };
+  reader: DaemonReader;
   policy: ObdPolicy;
   warnBelowVolts?: number | undefined;
   /** Default 300 000 (5 min). */
   idleExitMs?: number | undefined;
   /** The daemon's own session (no log running) closes after this long without an op (default 60 000). */
   sessionIdleMs?: number | undefined;
-  /** Test seam: opens the reader (default `openSppPort(path, policy)`). */
-  openPort?: (path: string) => Promise<Port>;
+  /** Test seam: opens the reader (default `openSppPort(reader.path, policy)` for spp, `openBlePort(policy, …)` for ble). */
+  openPort?: (reader: DaemonReader) => Promise<Port>;
   audit?: (e: AuditEntry) => Promise<void>;
   /** Test seam: holds off idle sleep while recording (default `caffeinate -i -w <pid>` on macOS). */
   keepAwake?: () => KeepAwakeHold;
@@ -77,6 +95,11 @@ const FREEZE_KEYS = ["fuel_status", "load", "coolant", "stft_b1", "ltft_b1", "st
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : "internal_error");
+
+/** The log header's `reader`: the device path for spp (as before ble existed), the name and service for ble; never the helper's path. */
+function readerHeader(reader: DaemonReader, elm: string): Record<string, string> {
+  return reader.kind === "spp" ? { path: reader.path, elm, transport: "bt-spp" } : { name: reader.name, service: reader.service, elm, transport: "bt-le" };
+}
 
 /**
  * An ElmSession that closes the protocol (`ATPC`, so the ELM stops its keep-alives on the K-line
@@ -313,7 +336,7 @@ class Daemon implements DaemonHandle {
   private readonly server: Server;
   private readonly version: number;
   private readonly clients = new Set<Socket>();
-  private readonly openPort: (path: string) => Promise<Port>;
+  private readonly openPort: (reader: DaemonReader) => Promise<Port>;
   private readonly idleExitMs: number;
   private readonly sessionIdleMs: number;
   private own: Own | null = null;
@@ -334,7 +357,7 @@ class Daemon implements DaemonHandle {
     this.version = opts.protocolVersion ?? PROTOCOL_VERSION;
     this.idleExitMs = opts.idleExitMs ?? DEFAULT_IDLE_EXIT_MS;
     this.sessionIdleMs = opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
-    this.openPort = opts.openPort ?? ((path) => openSppPort(path, opts.policy));
+    this.openPort = opts.openPort ?? ((reader) => openReader(reader, opts.policy));
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve;
     });
@@ -559,7 +582,7 @@ class Daemon implements DaemonHandle {
   /** Opens the reader and runs `init()`; waits for an earlier session's close first. */
   private async openSession(): Promise<Own> {
     await this.settle();
-    const port = await this.openPort(this.opts.reader.path);
+    const port = await this.openPort(this.opts.reader);
     const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs);
     try {
       const info = await session.init();
@@ -754,7 +777,7 @@ class Daemon implements DaemonHandle {
       if (!(e instanceof BridgeError && e.code === "obd_timeout")) throw e;
     }
     return {
-      reader: this.opts.reader.path,
+      reader: readerLabel(this.opts.reader),
       elm: info.elm,
       protocol: info.protocol,
       dpn: info.dpn,
@@ -799,7 +822,7 @@ class Daemon implements DaemonHandle {
         started: now.toISOString(),
         label,
         preset,
-        reader: { path: this.opts.reader.path, elm: first.info.elm, transport: "bt-spp" },
+        reader: readerHeader(this.opts.reader, first.info.elm),
         protocol: first.info.protocol,
         dpn: first.info.dpn,
         pids: defs.map(({ def, weight }) => ({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, weight })),
