@@ -10,9 +10,10 @@
 # Usage: skills/install.sh [--dest <dir>] [--no-zip] [--no-link]
 #   --dest <dir>  where to link the skills (default: ~/.claude/skills)
 #   --no-zip      do not build the .skill files
+#   --no-link     do not link the skills into the Claude Code skills folder
 set -euo pipefail
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
 
 SKILLS_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 DEST="${HOME}/.claude/skills"

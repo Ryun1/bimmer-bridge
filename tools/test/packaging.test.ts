@@ -698,6 +698,108 @@ describe(".github/workflows/ci.yml: the obd-ble helper", () => {
   });
 });
 
+describe(".github/workflows/ci.yml: the reference and the parity harness", () => {
+  const ci = read(".github/workflows/ci.yml");
+  const native = ci.slice(ci.indexOf("\n  native:\n"), ci.indexOf("\n  watch:\n"));
+  const start = native.indexOf("- name: Reference and parity harness\n");
+  const next = native.indexOf("\n          - name:", start + 1);
+  const leg = start < 0 ? "" : native.slice(start, next < 0 ? undefined : next);
+  const suites: [string, string][] = [
+    ["reference/harness/coverage.Tests", "coverage"],
+    ["reference/harness/census.Tests", "census"],
+    ["reference/engine/EdiabasLib.Native.Tests", "native"],
+    ["reference/engine/Core.Tests", "core"],
+    ["reference/engine/ediabasd-net.Tests", "ediabasd-net"],
+  ];
+  it("is one leg, key parity, in place of the Reference and Parity harness legs", () => {
+    expect(native).toMatch(/- name: Reference and parity harness\n {12}key: parity\n/);
+    expect(native).not.toContain("key: engine");
+    expect(native).not.toMatch(/- name: (?:Reference|Parity harness)\n/);
+  });
+  it("runs in write mode from its first dotnet test", () => {
+    const write = leg.indexOf("export BIMMER_WRITE_FIXTURES=1\n");
+    expect(write).toBeGreaterThan(0);
+    expect(write).toBeLessThan(leg.indexOf("dotnet test "));
+  });
+  it("runs each of the five suites once, in order, each held to its skip pin", () => {
+    let at = 0;
+    for (const [path, suite] of suites) {
+      const run = `dotnet test ${path} 2>&1 | tee "$RUNNER_TEMP/${suite}.log"\n`;
+      const check = `scripts/check-skips.sh ${suite} macos < "$RUNNER_TEMP/${suite}.log"\n`;
+      expect(ci.split(`dotnet test ${path}`).length - 1, path).toBe(1);
+      // The check on the line after the run.
+      const r = leg.indexOf(`${run}              ${check}`);
+      expect(r, path).toBeGreaterThan(at);
+      at = r + run.length;
+    }
+    const golden = leg.indexOf("scripts/check-golden-rewrite.sh\n");
+    const rest = leg.indexOf("git diff --stat --exit-code --ignore-submodules=dirty HEAD -- . ':(exclude)policy'");
+    expect(golden).toBeGreaterThan(at);
+    expect(rest).toBeGreaterThan(golden);
+  });
+});
+
+describe(".github/workflows/ci.yml: the Zig cache", () => {
+  const ci = read(".github/workflows/ci.yml");
+  /** A job's text, from its line to the next job's. */
+  const job = (name: string) => {
+    const start = ci.indexOf(`\n  ${name}:\n`);
+    const next = ci.slice(start + 1).search(/\n {2}[\w-]+:\n/);
+    return start < 0 ? "" : ci.slice(start, next < 0 ? undefined : start + 1 + next);
+  };
+  /** A job's steps, each from its `- ` line to the next step's. */
+  const steps = (text: string) => {
+    const at = text.indexOf("\n    steps:\n");
+    return at < 0 ? [] : text.slice(at + "\n    steps:\n".length).split(/\n(?= {6}- )/);
+  };
+  const jobs: [string, string, string][] = [
+    // job, its key in the cache keys, the condition its Zig steps carry ("" for none)
+    ["mcp", "mcp", ""],
+    ["native", "${{ matrix.key }}", "matrix.key != 'obd-ble'"],
+  ];
+  it("is not restored or saved by setup-zig in any job", () => {
+    const setups = ci.split(/\n(?= {6}- )/).filter((s) => s.includes("mlugg/setup-zig@"));
+    expect(setups).toHaveLength(2);
+    for (const s of setups) {
+      expect(s).toMatch(/\n {8}with:\n(?: {10}.*\n?)*? {10}use-cache: false(\n|$)/);
+      expect(s).not.toContain("cache-key:");
+    }
+    expect(ci.match(/uses: actions\/cache\/restore@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(2);
+    expect(ci.match(/uses: actions\/cache\/save@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(2);
+  });
+  for (const [name, key, cond] of jobs) {
+    const all = steps(job(name));
+    const prefix = `zig-cache-\${{ runner.os }}-\${{ runner.arch }}-${key}-`;
+    const runKey = `${prefix}\${{ github.run_id }}-\${{ github.run_attempt }}`;
+    it(`${name}: restores the newest cache for its key directly after setup-zig`, () => {
+      const setup = all.findIndex((s) => s.includes("mlugg/setup-zig@"));
+      expect(setup).toBeGreaterThan(0);
+      const restore = all[setup + 1] ?? "";
+      expect(restore).toContain("uses: actions/cache/restore@v4\n");
+      expect(restore).toContain("path: .zig-cache\n");
+      expect(restore).toContain(`key: ${runKey}\n`);
+      expect(restore).toMatch(new RegExp(`restore-keys: ${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\n|$)`));
+      if (cond) expect(restore).toContain(cond);
+    });
+    it(`${name}: saves on main only, under its key, after clearing a cache over 2048 MiB`, () => {
+      const save = all.findIndex((s) => s.includes("uses: actions/cache/save@v4"));
+      expect(save).toBe(all.length - 1);
+      const clear = all[save - 1] ?? "";
+      for (const s of [all[save] ?? "", clear]) {
+        expect(s).toMatch(/\n {8}if: \$\{\{.*!cancelled\(\).*\}\}\n/);
+        expect(s).toContain("github.ref == 'refs/heads/main'");
+        if (cond) expect(s).toContain(cond);
+      }
+      expect(all[save]).toContain("path: .zig-cache\n");
+      expect(all[save]).toMatch(new RegExp(`key: ${runKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\n|$)`));
+      const mkdir = clear.indexOf("mkdir -p .zig-cache");
+      expect(mkdir).toBeGreaterThan(0);
+      expect(clear.indexOf("du -sm .zig-cache")).toBeGreaterThan(mkdir);
+      expect(clear).toContain("2048");
+    });
+  }
+});
+
 describe("NOTICE.md", () => {
   const notice = read("NOTICE.md");
   it("counts the runtime packages an install carries, by licence, as server/package-lock.json has them", () => {
@@ -783,7 +885,8 @@ describe("the actions every workflow uses", () => {
     }
   });
   it("pins the first-party actions/* by major version, as before", () => {
-    for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+@v\d+$/);
+    // A sub-action (actions/cache/restore) is pinned as its action is.
+    for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+(?:\/[\w.-]+)?@v\d+$/);
   });
   it("release.yml uses no action outside actions/* at all", () => {
     const all = uses(".github/workflows/release.yml");

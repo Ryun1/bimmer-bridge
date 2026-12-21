@@ -3,8 +3,8 @@
 *Recorded on a 2005 E61 550i: other cars' ECUs and jobs differ, so check yours with
 `ediabas_list_ecus` and `ediabas_describe`.*
 
-**Status: jobs were first run on the car on 2026-11-23** (Phase 6, ignition on; fixtures
-`dev/fixtures/nve-faults` and `dev/fixtures/battery`). Those are under "Entries (jobs run on the
+**Status: jobs were first run on the car on 2026-11-23** (ignition on; fixtures `nve-faults` and
+`battery`). Those are under "Entries (jobs run on the
 car)" below, with the values and `durationMs` the agent returned. The lists after them are what
 `ediabas_describe` returned at the desk on 2026-11-21/22, with the cable in the VM and not in
 the car: job names, descriptions from the SGBD, and the bridge's policy verdict; they say which
@@ -27,7 +27,12 @@ and a job name or result field remembered from another car can be wrong here. Us
 `ediabas_describe` shows as runnable, and check one job's arguments and results with
 `ediabas_describe` and `job` before running it.
 
-Entries are added in the same commit as the recorded session (fixtures) they came from.
+Entries are added in the same commit as the recorded session they came from.
+
+**Where the recorded results came from.** An entry's "fixture" names a recording of the session
+that was in the repo as `dev/fixtures/<name>`. The fixtures were removed from the repo in 0.16.0
+and are in git history only: fixture `battery` is at `87f25a3c^:dev/fixtures/battery`, and the
+same for `nve-faults` and `no-car`.
 
 ## Entry format (for a job run on the car)
 
@@ -49,14 +54,14 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **Result fields seen:** 44 sets: 43 modules, each with `ECU_ADR`, `ECU_GROBNAME`, `ECU_NAME`, `ECU_SGBD`, `ECU_GRUPPE`, `ID_SG_ADR`, `ID_BMW_NR`, `ID_HW_NR`, `ID_SW_NR_*`, `ID_DATUM*`, `ID_LIEF_*`, `SERIENNUMMER` and `JOB_STATUS`; plus one set with only `JOB_STATUS` and no module. The module list is in `ecu-map.md`. Not in the result: `MPM_60`, SINE (0x50).
 - **Policy verdict:** refused (`ecu_restricted`) since 0.9.1, as is `FS_LESEN_FUNKTIONAL`: EDIABAS follows the request with an empty telegram, which the gate refuses as malformed and latched the agent of the time (at the car, 2026-11-29; today it would latch the bridge). Read each module with `ediabas_read_faults` instead. Allowed when this entry was recorded.
 - **Typical duration:** 3925 ms.
-- **Confirmed:** 2026-11-23, recording `0029`, `dev/fixtures/battery`.
+- **Confirmed:** 2026-11-23, recording `0029`, fixture `battery`.
 
 ### `E60` `FS_LESEN_FUNKTIONAL`
 - **Purpose:** fault codes from every module in one call, numbers only.
 - **Arguments:** none (`FEHLER_GRUPPE` defaults to `AG`); `timeoutSeconds` 60 was passed.
 - **Result fields seen:** 45 sets; 15 modules reported faults (`F_ANZ` above 0), 24 codes in all, as `F_ORTi_NR` / `F_ARTi_NR`. `VVT` (0x1B) and `VVT2` (0x1E) answered `ERROR_ECU_SERVICE_NOT_SUPPORTED`; SINE (0x50) answered with one code but is not in `IDENT_FUNKTIONAL`. The code texts come from each module's own `FS_LESEN`.
 - **Typical duration:** 3964 ms.
-- **Confirmed:** 2026-11-23, recording `0031`, `dev/fixtures/battery`.
+- **Confirmed:** 2026-11-23, recording `0031`, fixture `battery`.
 
 ### `D_MOTOR` `IDENT`
 - **Purpose:** identification of the engine control; resolves the group to its SGBD.
@@ -96,7 +101,7 @@ All 2026-11-23, ignition on, cable in the car. Durations are the agent's `durati
 - **`STATUS_BORDNETZSPANNUNG`:** `STAT_BORDNETZSPANNUNG_WERT` 12 with `_EINH` `Volt` on 2026-11-23, 581 ms (recording `0022`). At the car on 2026-11-29 it read 12.4: 0.1 V steps and tracked the car's voltage (see "At the car, 2026-11-29").
 - **`FS_LESEN`:** one set with `F_VERSION` 2 and no `F_ORT_NR`: fault memory empty (404 ms in `0014`, 80 ms in `0020`).
 - **`IS_LESEN`:** the same shape: info memory empty (24 ms, `0014`).
-- **Confirmed:** 2026-11-23, `dev/fixtures/nve-faults`.
+- **Confirmed:** 2026-11-23, fixture `nve-faults`.
 
 ### At the car, 2026-11-29 (bridge 0.9.0)
 
@@ -402,14 +407,14 @@ Refused: `INITIALISIERUNG`, `ABS_RELAIS`, `INTERFACE`, `TIME_AND_DATE`, `OGW_CAN
 (`deny.substring:CODIER`). What `STAT_UBATT` and `STAT_ZUENDUNG` mean as numbers (units,
 values for on and off) is not declared; the values seen are below.
 
-**Run at the car, ignition on, 2026-11-23** (recording `0022`, `dev/fixtures/nve-faults`):
+**Run at the car, ignition on, 2026-11-23** (recording `0022`, fixture `nve-faults`):
 `STAT_ZUENDUNG=1`; `TMODE` `LESE_SPANNUNG_KL15` `E02E0000`. With no car (below): 0 and `00000000`.
 **Ignition off with the cable in the car is not recorded yet.** `STAT_UBATT` (1) and the KL30
 reading (`E02E0000`) were identical with and without the car: cable-side values. On 2026-11-29
 KL30 read `E02E0000` (12.000 V) with the car at 11.6, 12.4 and 12.5 V: it never tracks the car.
 
 **Run with no car connected** (rehearsal 2026-11-22, cable in the VM, not in the car; fixture
-`dev/fixtures/no-car`): `STATUS_ZUENDUNG` gave `STAT_ZUENDUNG=0`, `STATUS_UBATT` gave
+`no-car`): `STATUS_ZUENDUNG` gave `STAT_ZUENDUNG=0`, `STATUS_UBATT` gave
 `STAT_UBATT=1`, both `JOB_STATUS` `OKAY`. `TMODE` `LESE_SPANNUNG_KL30` gave `SPANNUNG`
 `E02E0000` (12000 read little-endian) and `LESE_SPANNUNG_KL15` `00000000`, with no job status.
 So `STAT_UBATT` and the KL30 reading come from the cable, not the car: they say nothing about
@@ -434,8 +439,8 @@ and not in the car. All runnable then; the two `E60` jobs are refused since 0.9.
 
 `FS_LESEN_FUNKTIONAL` declares fault codes and types as numbers only, with no text result:
 the texts come from each module's own `FS_LESEN` (through `ediabas_read_faults`). `IDENT_FUNKTIONAL`'s
-`SERIENNUMMER` and `C_FA_LESEN`'s `FAHRZEUGAUFTRAG` identify the car; the fixture scrubber
-replaces `SERIENNUMMER`, but check `FAHRZEUGAUFTRAG` by hand when reviewing fixtures.
+`SERIENNUMMER` and `C_FA_LESEN`'s `FAHRZEUGAUFTRAG` identify the car: check both by hand
+before a recording is shared.
 With `vehicleOrder.ecu` in the bridge's settings naming the module (`CAS` on the E61), a `C_FA_LESEN`
 read on it through `ediabas_job` or `ediabas_jobs` is decoded by the engine with BMW's offline
 `FA` `FA_STREAM2STRUCT` and the decoded order kept for `ediabas_module_check`, the sweep and the

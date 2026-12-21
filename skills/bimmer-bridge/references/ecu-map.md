@@ -4,7 +4,8 @@
 `ediabas_list_ecus` and `ediabas_describe`.*
 
 **Status: the modules below were confirmed from the car on 2026-11-23** by `E60`
-`IDENT_FUNKTIONAL` (recording `0029`, fixture `dev/fixtures/battery`): 43 modules answered
+`IDENT_FUNKTIONAL` (recording `0029`, fixture `battery`, removed from the repo in 0.16.0; in git history at
+`87f25a3c^:dev/fixtures/battery`): 43 modules answered
 with a name, SGBD, group and address. The older desk entries (2026-11-21/22, cable in the VM,
 not in the car) show only that a file exists in the VM and what `ediabas_describe` read from it.
 

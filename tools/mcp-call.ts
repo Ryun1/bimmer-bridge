@@ -18,8 +18,8 @@
  * with WARNING in any letter case, other than those starting exactly with an --allow-warning
  * text (which must itself start "WARNING:" and name a warning), and that names exactly the
  * --engine asked for: exactly one line, after leading white space, starts "Engine:", and it
- * starts "Engine: NAME " (the server's line, server/src/format.ts formatBridgeHealth; with
- * EDIABASD_PATH unset the server falls back to the .NET build, ruling P6-R10). The tool is given 120 s; a
+ * starts "Engine: NAME " (the server's line, server/src/format.ts formatBridgeHealth; an
+ * EDIABASD_PATH or ediabasdPath can name another engine than the one asked for). The tool is given 120 s; a
  * timeout or a lost server is reported (the read may have reached the car), with what
  * bridge_health said, and the tool is not called again.
  *

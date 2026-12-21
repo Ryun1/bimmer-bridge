@@ -3,16 +3,16 @@
 A second, small MCP server for Claude Code and the Claude desktop app, named `bimmer-vm-watch`.
 It only watches the Windows VM: it offers the five `vm_*` tools and nothing else. It reads no
 car, runs no EDIABAS job, has no job policy and never touches the cable. The bridge's own
-server runs its engine on this computer and offers no `vm_*` tools; this server is how watching mode (Claude reads a screenshot of INPA, the user presses the keys) and the
-VM's trace files are still available.
+server runs its engine on this computer and offers no `vm_*` tools; this server is how watching
+mode (Claude reads a screenshot of INPA, the user presses the keys) and the VM's trace files are
+available.
 
 Everything it does is read-only; it has no way to click, type or change anything in the VM.
 
 ## When to add it
 
 Add it when you want watching mode or the VM's trace files beside the bridge. The bridge has no
-`vm_*` tools of its own (`EDIABAS_BACKEND=vm` or `"backend": "vm"` now makes the bridge answer
-`config_error`; [docs/install.md](../../docs/install.md#if-you-used-the-vm-backend)).
+`vm_*` tools of its own.
 
 It needs the watch agent installed and running in the VM
 ([watch/agent/README.md](../agent/README.md#install-in-the-vm)), and the agent's token in
@@ -20,8 +20,7 @@ the Keychain on the Mac.
 
 ## Tools
 
-All read-only (`readOnlyHint: true`). The bridge has no `vm_*` tools; these are the five it had
-until 0.15.0, with the same names and arguments, and `vm_health` shows only the agent.
+All read-only (`readOnlyHint: true`). `vm_health` shows only the agent.
 
 | Tool | What it does |
 |---|---|
@@ -32,8 +31,8 @@ until 0.15.0, with the same names and arguments, and `vm_health` shows only the 
 | `vm_logs_read` | part of one of them (`tailBytes`, or `offset` and `length`; at most 65,536 bytes; `grep`). The file's text sits between an opening line and the line `[end of file text <tag>]`, with 32 random hex digits new for each call, so text in a file cannot end the block or pass for the server's own words |
 
 The server asks the agent for six paths, all with GET and no body: `/hello`, `/health`,
-`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([watch/agent/api.md](../agent/api.md)). It
-asks for none of the agent's EDIABAS paths.
+`/windows`, `/screen/capture`, `/logs` and `/logs/read` ([watch/agent/api.md](../agent/api.md)), the
+only paths the agent answers.
 
 ## What it shares with the bridge
 
@@ -105,8 +104,8 @@ npm test
 npm run build        # -> dist/index.js (executable, #!/usr/bin/env node)
 ```
 
-CI does not run these tests yet; run them by hand. The pre-push hook (`.githooks/pre-push`)
-runs the typecheck and the tests with the other quick suites.
+CI runs the typecheck and the tests in its "VM watch" job (`.github/workflows/ci.yml`). The
+pre-push hook (`.githooks/pre-push`) runs them too, with the other quick suites.
 
 What holds the package's boundary is the client's shape: one `fetch`, with the method GET
 written once, no body, six fixed paths, and the token sent only to an address that passed the
@@ -127,3 +126,10 @@ are `/usr/bin/security` (the token) and `/usr/bin/plutil` (the VM's MAC), throug
 `execFile`, with no shell. It does not catch code that builds a verb, a path, a module name or a
 program name at run time, so a change under `src/` still needs a reviewer. Because this README is
 scanned too, it names those things in words rather than by their paths.
+
+## Coming from 0.15.0 or before
+
+The five `vm_*` tools are the ones the bridge itself offered until 0.15.0, with the same names and
+arguments; the bridge no longer has them, and `EDIABAS_BACKEND=vm` or `"backend": "vm"` now makes
+the bridge answer `config_error` ([docs/install.md](../../docs/install.md#if-you-used-the-vm-backend)).
+Register this server to keep watching mode and the VM's trace files.

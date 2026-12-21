@@ -15,7 +15,8 @@ the VM); nothing here is a way around them.
 ## The tools and their risk
 
 Process names are from the VM discovery run of 2026-11-21 (the VM the bridge was built on); `vm_health` lists any of these
-except NCS Dummy as "BMW tools running", because the bridge treats them as holding the cable.
+except NCS Dummy as "BMW tools running", because the watch agent in the VM treats them as holding
+the cable (its `conflictProcesses` list).
 What each tool does and how risky it is, is general knowledge about these programs, not
 something recorded on a car.
 

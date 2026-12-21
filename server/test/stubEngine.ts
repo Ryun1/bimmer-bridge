@@ -1,6 +1,6 @@
 // A scripted stand-in for `ediabasd serve`, made in the test's own process, for driving the
 // ediabas_* tools through createAppServer and NativeClient. It speaks the stdio contract
-// (docs/api.md, "`ediabasd` stdio") and hands each request to a Responder table keyed by the HTTP
+// (docs/api.md, "Transport: `ediabasd` stdio") and hands each request to a Responder table keyed by the HTTP
 // method and path the VM agent used for it (its `/ediabas/*` routes, removed with the VM backend after
 // release 0.15.0: that release's docs/api.md has them; ROUTES below maps each stdio method), so the
 // tools' tests read as they did on the VM agent's stub. Every

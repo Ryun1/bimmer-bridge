@@ -1,6 +1,13 @@
-# reference/engine
+# reference/engine: the .NET reference engine
 
-This is the reference engine, not what the MCP server starts: the server starts the Zig
+The .NET reference engine, `ediabasd-net` (GPL-3.0): EdiabasLib, linked unmodified from the pinned
+submodule `third_party/ediabaslib`, on the Zig cable layer `kline/` (`libkline`), behind the
+service and policy of `reference/engine/Core`. It is what the Zig engine in `ediabasd/` was ported
+from, and the reference the parity harness (`reference/harness/`) compares the Zig engine
+against: the golden files in `policy/cases/golden/` hold its answers. It is not installed and not
+shipped in a release.
+
+It is not what the MCP server starts: the server starts the Zig
 `ediabasd` (`ediabasd/zig-out/bin/ediabasd`, built by `scripts/update-mac.sh`). To run this one from
 Claude instead, build it in Release (`dotnet build -c Release reference/engine/ediabasd-net`, below) and set
 `ediabasdPath` in `config.local.json` to `reference/reference-engine.sh` (an `EDIABASD_PATH` in the
@@ -8,21 +15,17 @@ server's environment overrides it): the script sets `DOTNET_ROOT` (its own value
 Homebrew's dotnet@10; started from Claude it is always Homebrew's, as the server passes none), and execs
 `reference/engine/ediabasd-net/bin/Release/net10.0/ediabasd` with the server's arguments; unbuilt, it exits 78
 and prints the build command. `bridge_health` then names it in a `Note:` line
-([docs/development.md](../../docs/development.md#the-native-backend)).
-
-The native engine, stage 1 (GPL-3.0): EdiabasLib, linked unmodified from the pinned submodule
-`third_party/ediabaslib`, on the Zig cable layer `kline/` (`libkline`), behind the service and
-policy of `reference/engine/Core`.
+([docs/development.md](../../docs/development.md#running-the-bridge-from-a-checkout)).
 
 | Project | What it is |
 |---|---|
-| `Core` | `EdiabasAgent.Core`, the EDIABAS service against an `IEdiabasApi`, the job policy (embeds `policy/policy.json` and `policy/telegrams.json`), the description screen, the SGBD file reader, result shaping, request parsing and the audit line format. It was the reference's half of the VM agent's library until 0.15.0; the watch agent in the VM keeps its own half under the same name, and nothing references both. Its tests, `Core.Tests`, write the shared case files in `policy/` and `policy/cases/golden/` that the Zig engine is held to |
+| `Core` | `EdiabasAgent.Core`, the EDIABAS service against an `IEdiabasApi`, the job policy (embeds `policy/policy.json` and `policy/telegrams.json`), the description screen, the SGBD file reader, result shaping, request parsing and the audit line format. The watch agent in the VM has its own library of the same name; nothing references both. Its tests, `Core.Tests`, write the shared case files in `policy/` and `policy/cases/golden/` that the Zig engine is held to |
 | `EdiabasLib.Native` | EdiabasLib's interpreter and `EdInterfaceObd`, with `KlineInterface` binding its transport to `libkline`; `OfflineInterface` and `CaptureInterface` open nothing |
-| `ediabasd-net` | `ediabasd`: the native `IEdiabasApi`, its config, the JSON-lines stdio front and the CLI (docs/api.md, "`ediabasd` stdio") |
+| `ediabasd-net` | `ediabasd`: `NativeEdiabasApi`, the `IEdiabasApi` over EdiabasLib, its config, the JSON-lines stdio front and the CLI (docs/api.md, "`ediabasd` stdio") |
 
-`ediabasd-net` is the reference for the Zig engine in `ediabasd/` (`ediabasd-zig`), a port of it
-that answers the same stdio lines and command line ([ediabasd/README.md](../../ediabasd/README.md)).
-The golden files in `policy/cases/golden/` hold this engine's answers, and the Zig engine is held to them.
+The Zig engine (`ediabasd-zig`) answers the same stdio lines and command line
+([ediabasd/README.md](../../ediabasd/README.md)); where it answers otherwise on purpose, the
+difference is numbered in [ediabasd/DIFFERENCES.md](../../ediabasd/DIFFERENCES.md).
 
 Building runs `zig build` in `kline/` (which runs libkline's tests first and installs nothing
 if one fails) and copies `libkline` beside the assembly (Zig 0.16; `/opt/homebrew/bin/zig` if
@@ -30,6 +33,10 @@ present, else `zig` on the PATH; override with `-p:ZigExe=…`). `libkline` is l
 beside the assembly: there is no `KLINE_LIB` override. At start `ediabasd` compares libkline's
 telegram rule version and allow-list hash with its own copy of `policy/telegrams.json`, and
 refuses every job when they differ (`gate_mismatch`), so build both from one checkout.
+
+Its tests and a describe, from the repo root (the .NET 10 SDK as
+[docs/development.md](../../docs/development.md#prerequisites) gives it; every other suite:
+[docs/development.md](../../docs/development.md#test-suites)):
 
 ```sh
 export DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec
@@ -49,8 +56,8 @@ unless you mean to read that car.
 
 `reference/harness/ediabasd-replay` is this engine on a libkline recording in place of the cable, for golden
 files and engine comparisons ([tools/README.md](../../tools/README.md#the-replay-builds-ediabasd-replay)).
-It is not a project of this folder and is never installed. Plan 5 gave `ediabasd-net` three
-seams that only it uses:
+It is not a project of this folder and is never installed. `ediabasd-net` has three seams that
+only it uses:
 
 - `NativeConfig.Load` takes a list of extra config keys (`devKeys`): the replay build's `replay`
   and `replayStrict`. With none, as `Program.Main` loads it, both are unknown keys and the

@@ -4,6 +4,13 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are `CHANGELOG.md` in the repo.
 `bridge_health` shows which version the MCP server and the engine run.
 
+- **0.17.0** (update the bridge; the job policy, version 8, is unchanged). New things to ask for:
+  log a drive with a Bluetooth OBD reader (`obd_*`, only with `obdReader` in the settings; a log
+  outlives Claude), including a 10-minute cold-start log (`preset: "coldstart"`); keep a dated car
+  log of what was done to the car, such as a fuse pulled (`car_log_add`, `car_log_list`,
+  `car_log_remove`); the daily drain read in one tool (`ediabas_drain_read`); and wake-up rows
+  with clock times (`about …`, `no later than …`) in the cluster's history.
+
 - **0.16.0** (update the Mac server only; the agent in the VM needs no update). One
   backend: the `ediabas_*` tools reach the car only through the engine (`ediabasd`) and the cable
   on the user's computer. The VM backend is removed: `"backend": "vm"`, `EDIABAS_BACKEND=vm` and
