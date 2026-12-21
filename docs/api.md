@@ -392,7 +392,10 @@ message saying why) when it was not started, or was stopped, because:
 least 1, read as `timeoutSeconds` is) bounds when an item may start: once the request has run that
 long, each item not yet started is `not_run` with the message `The request reached its 20 s start
 limit before this job started.` A job already running is not cut by it: its `timeoutSeconds` and
-the request's `maxJobTimeoutSeconds` apply as before. Only the Zig engine has it; the .NET
+the request's `maxJobTimeoutSeconds` apply as before. The limit is checked once per item, when
+the engine turns to it and before its policy verdict: an item let through then runs its
+description screen, a group's resolution at the car and the job under its own `timeoutSeconds`,
+and those may begin after the limit has passed. Only the Zig engine has it; the .NET
 reference refuses it as an unknown property, and on `job` it is an unknown property in both.
 
 `result`:
