@@ -126,6 +126,18 @@ async function until(cond: () => boolean | Promise<boolean>, ms = 3000): Promise
   }
 }
 
+/** What a TCP connect to 127.0.0.1:`port` gives: "connected" or the error's code. */
+function connectTo(host: string, port: number): Promise<string> {
+  return new Promise((resolve) => {
+    const s = createConnection(port, host);
+    s.on("connect", () => {
+      s.destroy();
+      resolve("connected");
+    });
+    s.on("error", (e: NodeJS.ErrnoException) => resolve(e.code ?? "error"));
+  });
+}
+
 const sessionLines = (name: string) =>
   readFileSync(join(dir, "obd-logs", `${name}.jsonl`), "utf8")
     .trim()
@@ -789,6 +801,160 @@ describe("one helper on the reader at a time", () => {
   });
 });
 
+describe("a log start in flight (issue #181)", () => {
+  /** A daemon whose first open waits for `letIn`: with a port, or with an error. */
+  async function heldDaemon(extra: Partial<DaemonOptions> = {}): Promise<{ h: DaemonHandle; opens: () => number; letIn: (e?: Error) => void }> {
+    let opens = 0;
+    let settle: (e?: Error) => void = () => {};
+    const held = new Promise<Error | undefined>((r) => {
+      settle = r;
+    });
+    const h = await daemon({
+      openPort: async () => {
+        opens++;
+        if (opens === 1) {
+          const failed = await held;
+          if (failed !== undefined) throw failed;
+        }
+        const e = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(e);
+        return e;
+      },
+      ...extra,
+    });
+    return { h, opens: () => opens, letIn: (e) => settle(e) };
+  }
+  const logFiles = () => (existsSync(join(dir, "obd-logs")) ? readdirSync(join(dir, "obd-logs")) : []);
+  /** The code a call rejects with (attached at once, so a rejection is never unhandled). */
+  const codeOfCall = (p: Promise<unknown>) => p.then(() => "ok", (e: unknown) => (e as BridgeError).code);
+  const outcomes = (tool: string) => audits.filter((e) => e.tool === tool).map((e) => e.outcome);
+
+  it("close() while the reader is opening for a log: the start is refused, no session file, the reader closed (ATPC), no keep-awake, the lock free", async () => {
+    const { h, opens, letIn } = await heldDaemon();
+    const start = codeOfCall((await client()).call("logStart", { pids: ["rpm"] }));
+    await until(() => opens() === 1);
+    const closed = h.close();
+    letIn();
+    await closed;
+    expect(await start).toBe("obd_no_daemon");
+    expect(outcomes("obdlogd:logStart")).toEqual(["obd_no_daemon"]);
+    expect(logFiles()).toEqual([]);
+    expect(awake).toEqual({ held: 0, started: 0 });
+    expect(elms).toHaveLength(1);
+    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+    expect((await daemon()).listening).toBe(true);
+  });
+
+  it("close() while the reader is opening, and the open fails: the close finishes, no session file, and the audit line holds the reader's error", async () => {
+    const { h, opens, letIn } = await heldDaemon();
+    await client().then((c) => void codeOfCall(c.call("logStart", { pids: ["rpm"] })));
+    await until(() => opens() === 1);
+    const closed = h.close();
+    letIn(new BridgeError("obd_reader_unavailable", "switched off"));
+    await closed;
+    expect(outcomes("obdlogd:logStart")).toEqual(["obd_reader_unavailable"]);
+    expect(logFiles()).toEqual([]);
+  });
+
+  it("a logStart and a read that arrive once the recorder is closing never open the reader", async () => {
+    const { h, opens, letIn } = await heldDaemon();
+    const c = await client();
+    void codeOfCall(c.call("logStart", { pids: ["rpm"] }));
+    await until(() => opens() === 1);
+    const closed = h.close();
+    const late = [codeOfCall(c.call("logStart", { pids: ["coolant"] })), codeOfCall(c.call("read", { pids: ["rpm"] }))];
+    // Both have reached the recorder: a status asked after them has been answered.
+    await c.call("logStatus");
+    letIn();
+    await closed;
+    expect(await Promise.all(late)).toEqual(["obd_no_daemon", "obd_no_daemon"]);
+    expect(opens()).toBe(1);
+    expect(logFiles()).toEqual([]);
+  });
+
+  it("close() while the live page is starting: no log, no session file, no listener left", async () => {
+    let started: Dashboard | null = null;
+    let go: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      go = r;
+    });
+    const h = await daemon({
+      dashboard: {},
+      startDashboard: async (o) => {
+        started = await Dashboard.start(o);
+        await gate;
+        return started;
+      },
+    });
+    const start = codeOfCall((await client()).call("logStart", { pids: ["rpm"] }));
+    await until(() => started !== null);
+    const closed = h.close();
+    go();
+    await closed;
+    expect(await start).toBe("obd_no_daemon");
+    expect(logFiles()).toEqual([]);
+    expect(awake.started).toBe(0);
+    expect(await connectTo("127.0.0.1", (started as Dashboard | null)?.port ?? 0)).toBe("ECONNREFUSED");
+  });
+
+  it("logStop while the reader is opening answers at once and cancels every start asked for; the next start works", async () => {
+    const { opens, letIn } = await heldDaemon();
+    const c = await client();
+    const starts = [codeOfCall(c.call("logStart", { pids: ["rpm"] })), codeOfCall(c.call("logStart", { pids: ["coolant"] }))];
+    await until(() => opens() === 1);
+    expect(await c.call("logStop")).toEqual({ stopped: false, starting: true });
+    // Stopped starts are no log on its way: another bridge version may replace this recorder.
+    expect(await rawCall({ v: 99, id: 1, op: "logStatus" })).toMatchObject({ code: "obd_version_mismatch", running: false });
+    expect(await c.call("logStop")).toEqual({ stopped: false });
+    letIn();
+    expect(await Promise.all(starts)).toEqual(["cancelled", "cancelled"]);
+    expect(await c.call<StatusResult>("logStatus")).toMatchObject({ running: false });
+    expect(opens()).toBe(1);
+    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+    expect(logFiles()).toEqual([]);
+    expect(awake.started).toBe(0);
+    expect(audits.filter((e) => e.tool === "obdlogd:logStop").map((e) => [e.outcome, e.job])).toEqual([["ok", "(starting)"]]);
+
+    const next = await c.call<{ session: string }>("logStart", { pids: ["rpm"] });
+    expect(await c.call("logStop")).toMatchObject({ stopped: true, session: next.session });
+  });
+
+  it("a stopped start answers cancelled even when the reader then fails to open", async () => {
+    const { opens, letIn } = await heldDaemon();
+    const c = await client();
+    const start = codeOfCall(c.call("logStart", { pids: ["rpm"] }));
+    await until(() => opens() === 1);
+    await c.call("logStop");
+    letIn(new BridgeError("obd_reader_unavailable", "switched off"));
+    expect(await start).toBe("cancelled");
+  });
+
+  it("logStop with a log running also cancels a start still waiting its turn", async () => {
+    await daemon();
+    const c = await client();
+    const first = await c.call<{ session: string }>("logStart", { pids: ["rpm"] });
+    // A read holds the queue, so the second start waits behind it while the stop is asked for.
+    const read = codeOfCall(c.call("read", { pids: ["rpm"] }));
+    const second = codeOfCall(c.call("logStart", { pids: ["coolant"] }));
+    expect(await c.call("logStop")).toMatchObject({ stopped: true, session: first.session });
+    expect(["cancelled", "obd_busy"]).toContain(await second);
+    await read;
+    expect(await c.call<StatusResult>("logStatus")).toMatchObject({ running: false, session: first.session });
+    expect(logFiles()).toHaveLength(1);
+  });
+
+  it("a start in flight counts as a log for another bridge version: running true, and its shutdown is obd_busy", async () => {
+    const { opens, letIn } = await heldDaemon();
+    const start = (await client()).call<{ session: string }>("logStart", { pids: ["rpm"] });
+    await until(() => opens() === 1);
+    expect(await rawCall({ v: 99, id: 1, op: "logStatus" })).toMatchObject({ ok: false, code: "obd_version_mismatch", running: true });
+    expect(await rawCall({ v: 99, id: 2, op: "shutdown" })).toMatchObject({ ok: false, code: "obd_busy" });
+    letIn();
+    expect((await start).session).toMatch(/-custom$/);
+    await (await client()).call("logStop");
+  });
+});
+
 describe("a ble reader end to end over the fake helper (the default opener, no openPort seam)", () => {
   let helperDir: string;
   let helper: string;
@@ -922,18 +1088,6 @@ describe("the live page (issue #45)", () => {
       viewers.push(req);
       req.on("error", reject);
       req.end();
-    });
-  }
-
-  /** What a TCP connect to 127.0.0.1:`port` gives: "connected" or the error's code. */
-  function connectTo(host: string, port: number): Promise<string> {
-    return new Promise((resolve) => {
-      const s = createConnection(port, host);
-      s.on("connect", () => {
-        s.destroy();
-        resolve("connected");
-      });
-      s.on("error", (e: NodeJS.ErrnoException) => resolve(e.code ?? "error"));
     });
   }
 

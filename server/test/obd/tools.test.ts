@@ -17,6 +17,7 @@ import {
   formatHealth,
   formatLogStart,
   formatLogStatus,
+  formatLogStop,
   STOP_UNPLUG_LINE,
   UNPLUG_LINE,
   type HealthResult,
@@ -446,6 +447,12 @@ describe("the tools against obdlogd on FakeElm", () => {
     await daemon();
     const { call } = await connect();
     expect((await call("obd_log_stop")).text).toBe(`No OBD log was running, so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`);
+  });
+
+  it("formatLogStop: a start that was still opening the reader was stopped before it recorded anything", () => {
+    expect(formatLogStop({ stopped: false, starting: true })).toBe(
+      `The OBD log was still starting (the reader was being opened), so it was stopped before it recorded anything.\n\n${STOP_UNPLUG_LINE}`,
+    );
   });
 
   it("obd_log_start coldstart asks the recorder for a 10-minute limit; an explicit maxMinutes wins; other presets keep none", async () => {

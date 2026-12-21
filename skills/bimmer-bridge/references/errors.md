@@ -239,8 +239,10 @@ on the path to the car.
   - the recorder is still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs`
     and `obd_health`): the reader is slow or stopped answering. Ask again shortly, once.
 - **`[obd_no_daemon]`**: the OBD recorder (`obdlogd`) did not start or stopped answering; the
-  message names its log, `<dataDir>/obd/obdlogd.log`. Ask again once; if it keeps failing, the
-  user restarts Claude.
+  message names its log, `<dataDir>/obd/obdlogd.log`. Or it was closing, and did not do what was
+  asked. Ask again once; if it keeps failing, the user restarts Claude.
+- **`[cancelled]`** from `obd_log_start`: `obd_log_stop` came while the reader was still being
+  opened, so no log was started. Not a fault; start it again only if the user wants one.
 - **`[obd_timeout]`**: the reader did not answer one line in time; nothing more was sent to it.
   Ask again once; if it keeps timing out, the car may have switched the bus off or the reader
   lost power: tell the user. (Inside `obd_read`, a PID that times out is `NO DATA` instead.)

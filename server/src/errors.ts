@@ -39,7 +39,8 @@ export const LOCAL_ERROR_CODES = [
   "telegram_not_allowed",
   "telegram_check_unavailable",
   "internal_error",
-  // The MCP client cancelled the call before a job line was written (server.ts, NativeClient beforeJobWrite).
+  // The MCP client cancelled the call before a job line was written (server.ts, NativeClient beforeJobWrite);
+  // or obd_log_stop ended a log start that was still opening the reader (obd/daemon.ts).
   "cancelled",
   // The Bluetooth OBD reader (src/obd/): the obd_* tools and the obdlogd recorder.
   "obd_reader_unavailable",

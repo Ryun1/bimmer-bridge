@@ -66,6 +66,16 @@ always leaves a row with no values, however short, so no line is drawn across it
 `ediabas_session_report` lists the OBD logs of the same day under `## OBD logs` when `obdReader` is
 set. All three read files only ([tools.md](docs/tools.md#obd_log_read), [obd.md](docs/obd.md#session-files)).
 
+**An OBD log that is still starting can be stopped** (issue #181). Opening the reader takes
+seconds, up to about 20 over Bluetooth LE, and until it was open nothing knew a log was on its
+way: a recorder told to close then started the log all the same and exited under it (a session
+file with no `end` line), and `obd_log_stop` answered that nothing was running, after which the log
+ran. Now a closing recorder refuses the start (`obd_no_daemon`), and `obd_log_stop` answers at once
+that the log was stopped before it recorded anything (the start answers `cancelled`); either way
+the reader is closed and no session file is left. A closing recorder also refuses reads that
+arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
+bridge ([tools.md](docs/tools.md#obd_log_stop)).
+
 ## What changed in 0.17.0
 
 The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job

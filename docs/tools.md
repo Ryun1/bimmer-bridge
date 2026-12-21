@@ -928,7 +928,8 @@ every 10 s, and how the log ends (`obd_log_stop`, the time limit, or 10 minutes 
 off). With the live page on, one more line gives its address
 ([the live page](#the-obd-recorder)).
 
-**Errors and refusals.** `obd_busy` while a log runs. Both `preset` and `pids` is
+**Errors and refusals.** `obd_busy` while a log runs. `cancelled` when `obd_log_stop` came while the
+reader was still being opened: no log was started and no session file is left. Both `preset` and `pids` is
 `invalid_arguments`.
 
 ### `obd_log_status`
@@ -950,8 +951,10 @@ Stops the running log. Recorder op: `logStop`. Never starts a recorder.
 
 **Returns** `OBD log stopped: {session} ({reason}).` and the session's summary; with no log running,
 `No OBD log was running, so nothing was stopped.` (then the last log's summary if the recorder ran
-one), or `No OBD log was running (the OBD recorder is not running), so nothing was stopped.`; every
-answer ends with
+one), or `No OBD log was running (the OBD recorder is not running), so nothing was stopped.`; for a log that
+was still starting, `The OBD log was still starting (the reader was being opened), so it was stopped
+before it recorded anything.`, at once, without waiting for the reader (the waiting `obd_log_start`
+answers `cancelled`); every answer ends with
 `Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.`
 
 ### `obd_log_list`
@@ -1748,7 +1751,7 @@ text). Codes (also the audit outcome):
 | `ediabas_request_lost` | Mac | the engine exited, stopped answering or answered in a form this server cannot read during a request that runs a job (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, and the tools built on them), so the job may have run. It was not sent again, and the next call starts a fresh engine. The Mac also latches the bridge, as what reached the car is unknown: the message ends "This Mac has latched the bridge: every job is refused until the owner runs "{unlatch}" in a terminal." (or, when the latch could not be written, that it holds until the MCP server restarts). Run `bridge_health`; do not repeat the job unless the user asks |
 | `engine_unavailable` | Mac | the native engine (`ediabasd`) could not be started (the message gives its path), or exited or stopped answering during a request that cannot reach the car (`ediabas_list_ecus`, `ediabas_describe`, `bridge_health`); when it exited before answering, the message carries its last line on stderr (cut to 300 characters), so a config error says what was wrong. Nothing reached the car. Do not retry in a loop. Hint and the engine pin: [below](#engine_unavailable-in-full) |
 | `ediabas_busy` | Mac | another EDIABAS call on this Mac was still running after 120 s, or another call of the same car tool (`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`, `ediabas_watch`, `ediabas_drain_read`; for `ediabas_sweep` and `ediabas_census`, either of the two) was still running; this one was not sent. Wait for the other call's answer, then ask again once if the result is still needed |
-| `cancelled` | Mac | the MCP client cancelled the call before this request was written to the engine; it was not sent, and nothing after it was. The client has dropped the call, so the text is seen only in the audit log and in the items of a call that had already run part of its requests ("The requests before it ran.") |
+| `cancelled` | Mac | the MCP client cancelled the call before this request was written to the engine; it was not sent, and nothing after it was. The client has dropped the call, so the text is seen only in the audit log and in the items of a call that had already run part of its requests ("The requests before it ran."). Also `obd_log_start`, from the recorder, when `obd_log_stop` ended it while the reader was still being opened: no log was started. Start it again only if the user wants one |
 | `policy_unavailable` | Mac | the policy file could not be loaded; nothing is sent |
 | `policy_mismatch` | Mac | the engine's policy file differs from the Mac's (the engine embeds it when it is built); nothing was sent. Do not look for another way. Messages: [below](#policy_mismatch-in-full) |
 | `gate_mismatch` | Mac | the engine's frame gate (libkline) is not built from this Mac's `policy/telegrams.json`, or does not report its allow-list; nothing was sent. The message ends "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry." |
@@ -1777,7 +1780,7 @@ text). Codes (also the audit outcome):
 | `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`): the user turns the ignition on (position 2, or the engine running) and asks again |
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
 | `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. Ask again shortly |
-| `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Ask again once; if it keeps failing, the user restarts Claude |
+| `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Or it was closing when the request came, and did not do it. Ask again once; if it keeps failing, the user restarts Claude |
 | `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out is `NO DATA` instead |
 | `obd_version_mismatch` | recorder | between the server and a recorder of another bridge version: the server replaces an idle one by itself; it does not reach a tool (a recording one is `obd_busy`) |
 
