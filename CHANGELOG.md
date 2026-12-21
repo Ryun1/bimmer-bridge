@@ -86,10 +86,12 @@ layout" below: they are the whole update.
 - **The sweep and the census send modules in groups.** Each module is still asked its own job, one
   module at a time, but up to six go to the engine as one `jobs` request, not one request each, so the cable is opened once per group. The request
   carries `startWithinSeconds`, so no module starts later than it could have alone under the time
-  budget and the car-session limit; a module not started stays to do. A later battery voltage read
-  rides as the last item of a group's request. A stop in the middle of a group keeps the answers
-  already read, except a module that still wanted its info memory or fault details, which is read
-  again on the next call. A group's request that fails whole with a code that stops the sweep marks
+  budget and the car-session limit; a module not started stays to do. The battery voltage is still
+  read at least every six modules, a later read riding as the last item of a request. A stop in the
+  middle of a group keeps the answers already read; a module whose own info memory or fault details
+  read hit the stop is marked with its note, as before, and a module handled after the stop that
+  still wanted those reads is read again on the next call (except under a time-budget stop in a
+  call that has marked nothing yet, where the first is kept, so each call makes progress). A group's request that fails whole with a code that stops the sweep marks
   none of its modules. This needs the Zig engine from the same version of the repo: an engine that
   does not know `startWithinSeconds` rejects the request whole with `bad_request`, which stops the
   sweep or census for good, marks nothing, and says to update the engine and the server together,
