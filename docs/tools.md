@@ -923,7 +923,8 @@ Starts a log. Recorder op: `logStart`.
 **Returns** the session name, preset and label, each PID with its weight and an estimated rate (from
 5 requests a second, as the reader's own rate is not measured, said as an estimate), the voltage
 every 10 s, and how the log ends (`obd_log_stop`, the time limit, or 10 minutes with the engine
-off).
+off). With the live page on, one more line gives its address
+([the live page](#the-obd-recorder)).
 
 **Errors and refusals.** `obd_busy` while a log runs. Both `preset` and `pids` is
 `invalid_arguments`.
@@ -936,7 +937,8 @@ The running log. Recorder op: `logStatus`. Never starts a recorder.
 
 **Returns** the running log: session, preset, label, start, time so far, samples, gaps, each PID's
 rate and last value; else how the last one ended; with no recorder, "No OBD log is running (the OBD
-recorder is not running)."
+recorder is not running)." While the live page is up, the running log's answer and the ended one's
+end with the line that gives its address ([the live page](#the-obd-recorder)).
 
 ### `obd_log_stop`
 
@@ -1368,10 +1370,10 @@ report and `ediabas_changes`. With no log, or an unusable one, every view prints
 `obd_*` call opens its own connection to it. `obd_health`, `obd_read`, `obd_read_dtcs` and
 `obd_log_start` start it (detached, so a log outlives Claude) when none answers; `obd_log_status`,
 `obd_log_stop`, `obd_log_list`, `obd_log_read` and `obd_log_compare` never start one (no recorder means no log is
-running). It is given the data folder, the reader, `policy/obd.json`, `battery.warnBelowVolts` and
-the audit log, and writes its own audit lines (`obdlogd:<op>`) beside the tools' own. It exits
-after five minutes with no log and no client. Session files are
-`<dataDir>/obd-logs/<session>.jsonl`.
+running). It is given the data folder, the reader, `policy/obd.json`, `battery.warnBelowVolts`, the
+audit log and whether to serve the live page (and on which port), and writes its own audit lines
+(`obdlogd:<op>`) beside the tools' own. It exits after five minutes with no log and no client.
+Session files are `<dataDir>/obd-logs/<session>.jsonl`.
 
 **Read-only.** Tools pass PID keys or numbers, never a line: the recorder builds each line from
 numbers, and every line written to the reader is judged by `policy/obd.json` inside the port's
@@ -1390,6 +1392,32 @@ for `spp`. Output names the reader `<name> (Bluetooth LE)` where it gives the pa
 session file's header has `reader: {name, service, elm, transport: "bt-le"}` (`{path, elm,
 transport: "bt-spp"}` for `spp`). A reconnect's failed open is kept on the gap line (`lastError`),
 and the summary ends that gap's event with `; last open error: …`.
+
+**The live page.** With `obdReader.dashboard` not `false` (the default), the recorder also serves
+a live page of the log on `http://127.0.0.1:<port>/`: `obdReader.dashboardPort` when it is set and
+free, else a free port. The listener starts at the recorder's first `logStart` (never for
+`health`, `read` or `dtcs`), after the reader is open and before the log begins, and stays up until
+the recorder exits. A listener that cannot start is a line in the recorder's log, and the log
+starts without it; the next `logStart` tries again. Each start is one audit line: tool
+`obdlogd:dashboard`, outcome `ok` (or the error's code), `job` `127.0.0.1:<port>`. The `logStart`
+and `logStatus` results carry `dashboardUrl` while the listener is up (after the log has ended
+too), and `obd_log_start` and `obd_log_status` then end with this line (only for an address of the
+form `http://127.0.0.1:<port>/`):
+
+```
+Live page, on this Mac only (for a passenger or a parked car, not for the driver to watch): http://127.0.0.1:<port>/
+```
+
+The page shows each of the log's PIDs, engine speed and the port voltage as a number, a dial where
+it has a scale, and a rolling chart, with the link's state, the gaps and the thresholds of
+`obd_log_read`'s summary. It is fed by a server-sent event stream (`/events`) of the lines the
+logger writes to the session file (`sample`; `readfail` for an `error` line; `gap`; `end`) and of
+the link's changes (`link`, with `up`, the recorder's time and the reason). The listener binds
+`127.0.0.1` only, answers `GET` only and reads no request body: nothing on the page or the stream
+can start, stop or change a log or send anything to the reader. A viewer does not keep the
+recorder up (the five-minute idle exit is unchanged), and a viewer's failure never fails, stalls
+or changes the log. With `"dashboard": false` there is no listener: the recorder listens on its
+Unix socket alone.
 
 **The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
 [--max-minutes N] | status | stop | list | summary <session> | compare <a> <b>` (`server/dist/obdlog.js`; an
@@ -1458,6 +1486,11 @@ One of:
 `name` or `service` with `spp`), `kind` `ble` anywhere but macOS, another `kind` or a value that
 is not an object is a start-up warning and `obdReader` is ignored (no `obd_*` tools); an unknown
 key in it, or another `protocol`, is a warning and that key is ignored.
+
+Both kinds also take `dashboard` (`true` or `false`, default `true`: the recorder serves its live
+page, in [the OBD recorder](#the-obd-recorder)) and `dashboardPort` (an integer, 1024 to 65535: the
+page's port, when it is free; unset, a free port). A value that breaks its rule is a start-up
+warning and that key is ignored, as for `protocol`.
 
 ## Output
 
