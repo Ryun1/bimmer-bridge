@@ -1,5 +1,5 @@
 import type { JobResult } from "./apiTypes.js";
-import { isNoAnswer, runModules, SWEEP_WORDS, type CarLoopPreflight, type ModuleRunResult, type Request } from "./carLoop.js";
+import { isNoAnswer, runModules, SWEEP_WORDS, type CarLoopDeps, type CarLoopPreflight, type ModuleRunResult, type Request } from "./carLoop.js";
 import { cleanText, errorText } from "./errors.js";
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, jobStatusText, plural, type ResultSet } from "./formatCommon.js";
@@ -28,6 +28,11 @@ export type SweepPreflight = CarLoopPreflight;
 export interface SweepDeps {
   /** Runs one job; throws BridgeError. The caller adds timeoutSeconds, onOk and onResult. */
   runJob: (req: Request) => Promise<JobResult>;
+  /**
+   * Runs a group's jobs as one jobs request (CarLoopDeps.runJobs): one item per request, in order;
+   * throws BridgeError for a whole-request failure. The caller adds timeoutSeconds, onOk and onResult.
+   */
+  runJobs: CarLoopDeps["runJobs"];
   /** null = allowed, else the rule that refuses it. */
   allowed: (req: Request) => string | null;
   /** The pre-flight of one job (ECU and job name; the arguments do not change it). Never throws. */

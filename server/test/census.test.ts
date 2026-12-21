@@ -6,6 +6,7 @@ import type { JobResult } from "../src/apiTypes.js";
 import { CensusStore, censusCall, censusRecord, formatCensus, identFields, type CensusDeps, type CensusRecord } from "../src/census.js";
 import { BridgeError } from "../src/errors.js";
 import type { SweepState } from "../src/sweepState.js";
+import { batchFrom } from "./fakeBatch.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -27,11 +28,11 @@ const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({
 function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<CensusDeps> & { step?: number; sessionAgoMs?: number | null } = {}) {
   const clock = { t: T0 };
   const calls: string[] = [];
+  const requests: string[][] = [];
   const saves: SweepState[] = [];
   const step = over.step ?? 1000;
   const sessionStart = over.sessionAgoMs === null ? null : T0 - (over.sessionAgoMs ?? 60_000);
-  const deps: CensusDeps = {
-    runJob: async (req) => {
+  const runJob: CensusDeps["runJob"] = async (req) => {
       const key = `${req.ecu}:${req.job}`;
       calls.push(key);
       clock.t += step;
@@ -42,7 +43,10 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
       if (ans) return ans;
       if (key === VOLT_KEY) return volts(12.5);
       return ident(req.ecu);
-    },
+  };
+  const deps: CensusDeps = {
+    runJob,
+    runJobs: batchFrom(runJob, () => clock.t, requests),
     allowed: () => null,
     preflight: async () => ({ verdict: "clear", detail: "", variant: "" }),
     now: () => clock.t,
@@ -53,7 +57,7 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
     stopBelowVolts: 11.8,
     ...over,
   };
-  return { deps, calls, saves, clock };
+  return { deps, calls, requests, saves, clock };
 }
 
 describe("censusCall", () => {
@@ -149,7 +153,9 @@ describe("censusCall", () => {
   it("a final error stops with census restart wording", async () => {
     const r = rig({ "M1:IDENT": err("job_timeout", "timed out") });
     const out = await censusCall(r.deps, fresh(), { budgetSeconds: 30 });
-    expect(r.calls).toEqual([VOLT_KEY, "M1:IDENT"]);
+    // M1 to M3 went as one jobs request; nothing was sent after it.
+    expect(r.requests).toEqual([["M1:IDENT", "M2:IDENT", "M3:IDENT"]]);
+    expect(r.calls).toEqual([VOLT_KEY, "M1:IDENT", "M2:IDENT", "M3:IDENT"]);
     expect(out.stop?.final).toBe(true);
     expect(out.lines.at(-1)).toMatch(/final: the census must be restarted \(restart: true\)/);
   });

@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
-import type { JobResult } from "../src/apiTypes.js";
+import type { BatchItem, JobResult } from "../src/apiTypes.js";
 import { BridgeError, engineAnswerUnreadable } from "../src/errors.js";
-import { createCarLoop, errorStop, guardedCarSend, modulesToRetry, type CarLoopDeps, type CarLoopOptions, type CarLoopPreflight } from "../src/carLoop.js";
+import {
+  createCarLoop,
+  errorStop,
+  guardedCarSend,
+  modulesToRetry,
+  runModules,
+  startWithinSeconds,
+  SWEEP_WORDS,
+  type CarLoopDeps,
+  type CarLoopOptions,
+  type CarLoopPreflight,
+  type ModuleRunDeps,
+  type ModuleRunSpec,
+} from "../src/carLoop.js";
 import type { SweepState } from "../src/sweepState.js";
+import { batchFrom } from "./fakeBatch.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -13,9 +27,9 @@ const clear = async (): Promise<CarLoopPreflight> => ({ verdict: "clear", detail
 function rig(over: Partial<CarLoopDeps> & { volt?: (n: number) => JobResult | BridgeError; sessionAgoMs?: number } = {}, opts: Partial<CarLoopOptions> = {}) {
   const clock = { t: T0 };
   const events: string[] = [];
+  const requests: string[][] = [];
   let voltN = 0;
-  const deps: CarLoopDeps = {
-    runJob: async (req) => {
+  const runJob: CarLoopDeps["runJob"] = async (req) => {
       const key = `${req.ecu}:${req.job}`;
       events.push(`send ${key}`);
       clock.t += 1000;
@@ -25,7 +39,10 @@ function rig(over: Partial<CarLoopDeps> & { volt?: (n: number) => JobResult | Br
         return a;
       }
       return { ecu: req.ecu, job: req.job, variant: null, jobStatus: "OKAY", sets: [{ JOB_STATUS: "OKAY" }] };
-    },
+  };
+  const deps: CarLoopDeps = {
+    runJob,
+    runJobs: batchFrom(runJob, () => clock.t, requests),
     allowed: () => null,
     preflight: async (q) => {
       events.push(`preflight ${q.ecu}:${q.job}`);
@@ -37,7 +54,7 @@ function rig(over: Partial<CarLoopDeps> & { volt?: (n: number) => JobResult | Br
     ...over,
   };
   const loop = createCarLoop(deps, { budgetSeconds: 30, startedAt: T0, jobTimeoutSeconds: 10, sessionLimitMs: 10 * 60_000, ...opts });
-  return { loop, clock, events };
+  return { loop, clock, events, requests, deps };
 }
 
 describe("createCarLoop", () => {
@@ -142,6 +159,9 @@ describe("guardedCarSend: one sequence for every car request (B18)", () => {
         clock.t += 1000;
         return { ecu: req.ecu, job: req.job, variant: null, jobStatus: "OKAY", sets: [{ JOB_STATUS: "OKAY" }] };
       },
+      runJobs: async () => {
+        throw new Error("not used");
+      },
       allowed: () => null,
       preflight: async (q) => {
         events.push(`preflight ${q.ecu}:${q.job}`);
@@ -227,5 +247,343 @@ describe("the car loop when the client cancels the call (B20)", () => {
     ac.abort();
     expect(await r.loop.send({ ecu: "M2", job: "FS_LESEN" })).toEqual({ stop: { reason: "the client cancelled this call", final: false, advice: "call ediabas_sweep again.", label: "cancelled" } });
     expect(r.events.filter((e) => e.startsWith("send"))).toEqual(["send M1:FS_LESEN"]);
+  });
+});
+
+describe("startWithinSeconds (D3)", () => {
+  const base = { startedAt: T0, budgetMs: 25_000, jobMs: 10_000, sessionStartedAt: T0 - 60_000, sessionLimitMs: 10 * 60_000, sessionJobMs: 30_000 };
+  it("is the budget left before the last job's worst case: budget 25 s, 2 s used, job 10 s gives 13", () => {
+    expect(startWithinSeconds(T0 + 2000, base)).toBe(13);
+  });
+  it("the car-session bound wins when it is smaller", () => {
+    // 600 s - (555.5 s + 2 s) - 30 s = 12.5 s left under the session limit, against 13 s under the budget.
+    expect(startWithinSeconds(T0 + 2000, { ...base, sessionStartedAt: T0 - 555_500 })).toBe(12);
+  });
+  it("is never under 1", () => {
+    expect(startWithinSeconds(T0 + 20_000, base)).toBe(1);
+    expect(startWithinSeconds(T0 + 15_500, base)).toBe(1);
+  });
+});
+
+describe("CarLoop.sendBatch", () => {
+  const item = (code: string, message: string, details: unknown = null, text?: string): BatchItem => ({ ok: false, result: null, error: { code, message, details, ...(text === undefined ? {} : { text }) } });
+  const okItem = (ecu: string): BatchItem => ({ ok: true, result: { ecu, job: "FS_LESEN", variant: null, jobStatus: "OKAY", sets: [] }, error: null });
+
+  it("runs every item's pre-flight first, leaves a would-latch item out of the request, and passes D3's start limit", async () => {
+    const seen: { reqs: string[]; within: number }[] = [];
+    const r = rig({
+      preflight: async (q) => (q.ecu === "M2" ? { verdict: "would_latch", detail: "sends $31 30", variant: "M2" } : clear()),
+      runJobs: async (reqs, o) => {
+        seen.push({ reqs: reqs.map((q) => q.ecu), within: o.startWithinSeconds });
+        return reqs.map((q) => okItem(q.ecu));
+      },
+    });
+    r.clock.t = T0 + 2000;
+    const out = await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }, { ecu: "M2", job: "FS_LESEN" }, { ecu: "M3", job: "FS_LESEN" }]);
+    // Budget 30 s, 2 s used, job 10 s: 18 s; the car session (60 s of 600 s, 30 s a job) leaves more.
+    expect(seen).toEqual([{ reqs: ["M1", "M3"], within: 18 }]);
+    expect(out).toMatchObject({ items: [{ result: { ecu: "M1" } }, { latched: "sends $31 30" }, { result: { ecu: "M3" } }] });
+    expect(r.loop.reads.map((x) => x.ecu)).toEqual(["M1", "M3"]);
+  });
+
+  it("with every item latched, sends nothing and returns the items", async () => {
+    let sent = 0;
+    const r = rig({ preflight: async () => ({ verdict: "would_latch", detail: "x", variant: "" }), runJobs: async () => (sent++, []) });
+    r.clock.t = T0 + 29_000; // past the budget: the check is not reached either
+    expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toEqual({ items: [{ latched: "x" }] });
+    expect(sent).toBe(0);
+  });
+
+  it("check()'s stop sends nothing", async () => {
+    const r = rig();
+    r.clock.t = T0 + 21_000;
+    expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toMatchObject({ stop: { reason: "time budget", final: false } });
+    expect(r.requests).toEqual([]);
+    expect(r.events).toEqual(["preflight M1:FS_LESEN"]);
+  });
+
+  it("a thrown cancelled is the cancel stop; another whole-request failure is its error, a final one recorded", async () => {
+    const cancelled = rig({ runJobs: async () => Promise.reject(new BridgeError("cancelled", "the client cancelled")) });
+    expect(await cancelled.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toEqual({ stop: { reason: "the client cancelled this call", final: false, advice: "call ediabas_sweep again.", label: "cancelled" } });
+    expect(cancelled.loop.firstFinalCode()).toBeNull();
+
+    const refused = rig({ runJobs: async () => Promise.reject(new BridgeError("frame_refused", "refused")) });
+    expect(await refused.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toMatchObject({ error: { code: "frame_refused" } });
+    expect(refused.loop.firstFinalCode()).toBe("frame_refused");
+  });
+
+  it("an item error becomes a BridgeError with its code, message (the worded text when there is one) and details; not_run becomes notRun", async () => {
+    const details = { errorCode: 16, errorText: "IFH-0006" };
+    const r = rig({ runJobs: async () => [item("ediabas_error", "m", details), item("cable_not_found", "raw", null, "worded"), item("not_run", "the start limit passed"), item("job_timeout", "timed out")] });
+    const out = await r.loop.sendBatch(["M1", "M2", "M3", "M4"].map((ecu) => ({ ecu, job: "FS_LESEN" })));
+    if (!("items" in out)) throw new Error("expected items");
+    const [a, b, c, d] = out.items;
+    expect(a).toHaveProperty("error");
+    if (!a || !("error" in a)) throw new Error("expected an error");
+    expect(a.error).toBeInstanceOf(BridgeError);
+    expect(a.error).toMatchObject({ code: "ediabas_error", message: "m", details });
+    expect(b).toMatchObject({ error: { code: "cable_not_found", message: "worded" } });
+    expect(c).toEqual({ notRun: "the start limit passed" });
+    expect(d).toMatchObject({ error: { code: "job_timeout" } });
+    expect(r.loop.firstFinalCode()).toBe("job_timeout");
+  });
+
+  it("an answer with a different number of items is ediabas_request_lost, final", async () => {
+    const r = rig({ runJobs: async () => [okItem("M1")] });
+    expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }, { ecu: "M2", job: "FS_LESEN" }])).toMatchObject({ error: { code: "ediabas_request_lost" } });
+    expect(r.loop.firstFinalCode()).toBe("ediabas_request_lost");
+  });
+});
+
+describe("runModules sends each group as one jobs request (D1, D2, D4, D5)", () => {
+  type Answer = JobResult | BridgeError;
+  const read = (ecu: string): JobResult => ({ ecu, job: "FS_LESEN", variant: null, jobStatus: "OKAY", sets: [{ JOB_STATUS: "OKAY" }] });
+  const noAnswer = () => {
+    const e = new BridgeError("ediabas_error", "EDIABAS reported error 19");
+    e.details = { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" };
+    return e;
+  };
+  const mods = (n: number) => Array.from({ length: n }, (_, i) => ({ ecu: `M${i + 1}`, why: ["always"] }));
+  const fresh = (n: number, over: Partial<SweepState> = {}): SweepState => ({ startedAt: new Date(T0).toISOString(), list: mods(n), sessions: [], done: {}, previousSilent: [], ...over });
+  const ms = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `M${from + i}:FS_LESEN`);
+
+  /** A fake car as sweep.test.ts's: `answers` by `ECU:JOB` (a function gets the call count); each job takes 1 s. `singles`: the requests of their own. */
+  function modRig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<ModuleRunDeps> = {}) {
+    const clock = { t: T0 };
+    const calls: string[] = [];
+    const singles: string[] = [];
+    const requests: string[][] = [];
+    const runJob = async (req: { ecu: string; job: string }): Promise<JobResult> => {
+      const key = `${req.ecu}:${req.job}`;
+      calls.push(key);
+      clock.t += 1000;
+      const a = answers[key];
+      const ans = typeof a === "function" ? a(calls.filter((c) => c === key).length) : a;
+      if (ans instanceof BridgeError) throw ans;
+      if (ans) return ans;
+      return key === VOLT_KEY ? volts(12.5) : read(req.ecu);
+    };
+    const deps: ModuleRunDeps = {
+      runJob: async (req) => (singles.push(`${req.ecu}:${req.job}`), runJob(req)),
+      runJobs: batchFrom(runJob, () => clock.t, requests),
+      allowed: () => null,
+      preflight: async () => clear(),
+      now: () => clock.t,
+      sessionStartedAt: () => T0 - 60_000,
+      sessionStart: () => new Date(T0 - 60_000).toISOString(),
+      store: { save: () => true },
+      expectedSilent: [],
+      stopBelowVolts: 11.8,
+      ...over,
+    };
+    return { deps, calls, singles, requests, clock };
+  }
+  /** A sweep-like spec whose read sends one more job (EXTRA) through the loop, as the sweep's IS_LESEN does. */
+  const spec = (over: Partial<ModuleRunSpec> = {}): ModuleRunSpec => ({
+    words: SWEEP_WORDS,
+    job: "FS_LESEN",
+    budgetSeconds: 30,
+    jobTimeoutSeconds: 10,
+    sessionLimitMs: 10 * 60_000,
+    noAnswerText: "silent (no answer)",
+    noJobText: "no FS_LESEN job",
+    onRead: async () => ({ text: "read", mark: {} }),
+    progress: (done, total) => `Swept ${done} of ${total} (${total - done} left).`,
+    finishedLine: "Sweep finished: every module on the list is done.",
+    ...over,
+  });
+  const extraRead: ModuleRunSpec["onRead"] = async (ecu, _r, ctx) => {
+    const out = await ctx.loop.send({ ecu, job: "EXTRA" });
+    if ("stop" in out) ctx.stop = out.stop;
+    return { text: "stop" in out ? `read; extra not read (${out.stop.label})` : "read; extra read", mark: {} };
+  };
+
+  it("(a) 14 modules: the first gate alone, then requests of 6, 6 and 2 modules, the first two ending with the voltage item", async () => {
+    const r = modRig();
+    const out = await runModules(r.deps, fresh(14), spec());
+    expect(r.singles).toEqual([VOLT_KEY]);
+    expect(r.requests).toEqual([[...ms(1, 6), VOLT_KEY], [...ms(7, 12), VOLT_KEY], ms(13, 14)]);
+    expect(out.finished).toBe(true);
+    expect(Object.keys(out.state.done)).toHaveLength(14);
+    expect(out.lines.filter((l) => l.startsWith("Battery (STAT_UBATT_IBS_WERT): 12.5 V at "))).toHaveLength(3);
+    expect(out.lines.slice(-2)).toEqual(["Swept 14 of 14 (0 left).", "Sweep finished: every module on the list is done."]);
+  });
+
+  it("(b) a silent group whose items past the start limit are not run: those stay to do, the stop is the time budget, not final", async () => {
+    const r = modRig({}, {
+      runJobs: async (reqs) => {
+        r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
+        return reqs.map((_q, i): BatchItem =>
+          i < 2
+            ? { ok: false, result: null, error: { code: "ediabas_error", message: "EDIABAS reported error 19", details: { errorCode: 19, errorText: "IFH-0009: NO RESPONSE FROM CONTROLUNIT" } } }
+            : { ok: false, result: null, error: { code: "not_run", message: "not started before the request's start limit", details: null } },
+        );
+      },
+    });
+    const out = await runModules(r.deps, fresh(6), spec());
+    expect(r.requests).toEqual([ms(1, 6)]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "silent" });
+    expect(out.state.done.M2).toMatchObject({ outcome: "silent" });
+    for (const m of ["M3", "M4", "M5", "M6"]) expect(out.state.done[m]).toBeUndefined();
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+    expect(out.state.stopped).toMatchObject({ reason: "time budget", final: false });
+    expect(out.lines).toContain("M1: silent (no answer)");
+    expect(out.lines.slice(-3)).toEqual(["Swept 2 of 6 (4 left).", "Second try owed: M1, M2.", "Stopped: time budget — call ediabas_sweep again."]);
+  });
+
+  it("(b) items past the start limit, by the engine's clock: the modules started are kept", async () => {
+    // 5 s a job, budget 25 s: the gate ends at 5 s, so items may start until 5 + 10 s (25 - 5 - 10).
+    const slow = modRig();
+    const step5 = async (req: { ecu: string; job: string }): Promise<JobResult> => {
+      slow.clock.t += 5000;
+      slow.calls.push(`${req.ecu}:${req.job}`);
+      return req.job === "STATUS_IBS_MESSWERTE" ? volts(12.5) : read(req.ecu);
+    };
+    slow.deps.runJob = step5;
+    slow.deps.runJobs = batchFrom(step5, () => slow.clock.t, slow.requests);
+    const out = await runModules(slow.deps, fresh(8), spec({ budgetSeconds: 25 }));
+    expect(slow.requests).toEqual([[...ms(1, 6), VOLT_KEY]]);
+    expect(slow.calls).toEqual([VOLT_KEY, ...ms(1, 3)]);
+    expect(Object.keys(out.state.done)).toEqual(["M1", "M2", "M3"]);
+    expect(out.stop).toEqual({ reason: "time budget", final: false });
+  });
+
+  it("(c) a low reading in a batch's voltage item: the group's six modules are marked, the stop names battery.sweepStopBelowVolts, nothing more is sent", async () => {
+    const r = modRig({ [VOLT_KEY]: (n) => volts(n === 1 ? 12.4 : 11.5) });
+    const out = await runModules(r.deps, fresh(8), spec({ onRead: extraRead }));
+    expect(r.singles).toEqual([VOLT_KEY]);
+    expect(r.requests).toEqual([[...ms(1, 6), VOLT_KEY]]);
+    expect(r.calls.filter((c) => c.endsWith(":EXTRA"))).toEqual([]);
+    expect(Object.keys(out.state.done)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6"]);
+    expect(out.lines).toContain("M1: read; extra not read (stopped)");
+    expect(out.stop?.final).toBe(false);
+    expect(out.stop?.reason).toContain("battery.sweepStopBelowVolts");
+    expect(out.lines.at(-1)).toBe("Stopped: battery 11.5 V is below 11.8 V (battery.sweepStopBelowVolts) — ignition off; resume another day or after charging.");
+  });
+
+  it("(c) a voltage item that fails or has no reading stops the same way: modules marked, nothing more sent", async () => {
+    const failing = modRig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : new BridgeError("ediabas_error", "boom")) });
+    const a = await runModules(failing.deps, fresh(8), spec({ onRead: extraRead }));
+    expect(failing.requests).toHaveLength(1);
+    expect(Object.keys(a.state.done)).toHaveLength(6);
+    expect(a.stop).toMatchObject({ final: false });
+    expect(a.stop?.reason).toContain("failed");
+
+    const empty = modRig({ [VOLT_KEY]: (n) => (n === 1 ? volts(12.4) : { ecu: "N62_TUE", job: "STATUS_IBS_MESSWERTE", variant: null, jobStatus: "OKAY", sets: [{}] }) });
+    const b = await runModules(empty.deps, fresh(8), spec({ onRead: extraRead }));
+    expect(empty.requests).toHaveLength(1);
+    expect(Object.keys(b.state.done)).toHaveLength(6);
+    expect(b.stop?.reason).toContain("gave no STAT_UBATT_IBS_WERT");
+    expect([...failing.calls, ...empty.calls].filter((c) => c.endsWith(":EXTRA"))).toEqual([]);
+  });
+
+  it("(c) a voltage read the policy refuses is left out of the request and stops after it, as the later gate does", async () => {
+    let gates = 0;
+    const r = modRig({}, { allowed: (q) => (q.job === "STATUS_IBS_MESSWERTE" && ++gates > 1 ? "R9" : null) });
+    const out = await runModules(r.deps, fresh(8), spec());
+    expect(r.requests).toEqual([ms(1, 6)]);
+    expect(Object.keys(out.state.done)).toHaveLength(6);
+    expect(out.stop).toMatchObject({ final: false });
+    expect(out.stop?.reason).toContain("R9");
+  });
+
+  it("(d) a batch refused whole by the frame gate: final stop, no module of the group marked, the final code set", async () => {
+    let sent = 0;
+    const r = modRig({}, { runJobs: async () => (sent++, Promise.reject(new BridgeError("frame_refused", "the engine's frame gate refused a telegram"))) });
+    const out = await runModules(r.deps, fresh(8), spec());
+    expect(sent).toBe(1);
+    expect(out.state.done).toEqual({});
+    expect(out.stop?.final).toBe(true);
+    expect(out.stop?.reason).toContain("(M1, M2, M3, M4, M5, M6 FS_LESEN)");
+    expect(out.state.stopped).toMatchObject({ final: true });
+    expect(out.finalCode).toBe("frame_refused");
+    expect(out.lines.at(-1)).toContain("final: the sweep must be restarted (restart: true) once the cause is dealt with.");
+  });
+
+  it("(d) a lost batch is final the same way; a not-sent one stops, not final, nothing marked", async () => {
+    const lost = modRig({}, { runJobs: async () => Promise.reject(new BridgeError("ediabas_request_lost", "lost")) });
+    const a = await runModules(lost.deps, fresh(3), spec());
+    expect(a.state.done).toEqual({});
+    expect(a.stop?.final).toBe(true);
+    expect(a.finalCode).toBe("ediabas_request_lost");
+
+    const busy = modRig({}, { runJobs: async () => Promise.reject(new BridgeError("ediabas_busy", "busy")) });
+    const b = await runModules(busy.deps, fresh(3), spec());
+    expect(b.state.done).toEqual({});
+    expect(b.stop?.final).toBe(false);
+    expect(b.stop?.reason).toContain("it did not reach the car");
+    expect(b.finalCode).toBeNull();
+  });
+
+  it("(e) an engine that does not know startWithinSeconds answers bad_request: the modules are marked error, one line names them, the loop goes on", async () => {
+    let sent = 0;
+    const r = modRig({}, { runJobs: async () => (sent++, Promise.reject(new BridgeError("bad_request", "unknown parameter: startWithinSeconds"))) });
+    const out = await runModules(r.deps, fresh(8), spec());
+    // The first request carried the voltage item, which was not read: the gate runs on its own before the second.
+    expect(sent).toBe(2);
+    expect(r.singles).toEqual([VOLT_KEY, VOLT_KEY]);
+    for (const m of mods(8)) expect(out.state.done[m.ecu]).toMatchObject({ outcome: "error", code: "bad_request" });
+    expect(out.lines).toContain("M1, M2, M3, M4, M5, M6: [bad_request] unknown parameter: startWithinSeconds");
+    expect(out.lines).toContain("M7, M8: [bad_request] unknown parameter: startWithinSeconds");
+    expect(out.finished).toBe(true);
+  });
+
+  it("(f) a module silent in its group gets its second try in a later request; one silent in the run this one replaced gets none", async () => {
+    const r = modRig({ "M2:FS_LESEN": (n) => (n === 1 ? noAnswer() : read("M2")) });
+    const out = await runModules(r.deps, fresh(3), spec());
+    expect(r.requests).toEqual([ms(1, 3), ["M2:FS_LESEN"]]);
+    expect(out.lines).toContain("M2: silent (no answer)");
+    expect(out.lines).toContain("M2: second try: read");
+    expect(out.state.done.M2).toMatchObject({ outcome: "read", tries: 2 });
+
+    const replaced = modRig({ "M2:FS_LESEN": noAnswer() });
+    const res = await runModules(replaced.deps, fresh(3, { previousSilent: ["M2"] }), spec());
+    expect(replaced.requests).toEqual([["M1:FS_LESEN", "M3:FS_LESEN", "M2:FS_LESEN"]]);
+    expect(res.state.done.M2!.tries).toBeUndefined();
+    expect(res.finished).toBe(true);
+  });
+
+  it("(f) a second try already owed when a group is composed puts the voltage item on that group", async () => {
+    const state = fresh(3, { done: { M3: { at: "x", outcome: "silent", code: "ediabas_error" } } });
+    const r = modRig();
+    await runModules(r.deps, state, spec());
+    expect(r.requests).toEqual([[...ms(1, 2), VOLT_KEY], ["M3:FS_LESEN"]]);
+  });
+
+  it("(g) an item job_timeout: that module error, the stop final, the modules after it as they were", async () => {
+    const r = modRig({ "M2:FS_LESEN": new BridgeError("job_timeout", "timed out") });
+    const out = await runModules(r.deps, fresh(3), spec());
+    expect(r.requests).toEqual([ms(1, 3)]);
+    expect(out.state.done.M1).toMatchObject({ outcome: "read" });
+    expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_timeout" });
+    expect(out.state.done.M3).toBeUndefined();
+    expect(out.stop?.final).toBe(true);
+    expect(out.finalCode).toBe("job_timeout");
+  });
+
+  it("(g) a final item later in the request makes the stop final even after an earlier not-sent one", async () => {
+    const r = modRig({ "M1:FS_LESEN": new BridgeError("cable_not_found", "no cable"), "M3:FS_LESEN": new BridgeError("job_timeout", "timed out") });
+    const out = await runModules(r.deps, fresh(3), spec());
+    expect(out.stop?.final).toBe(true);
+    expect(out.stop?.reason).toContain("job_timeout");
+    expect(out.state.done.M1).toBeUndefined();
+    expect(out.finalCode).toBe("job_timeout");
+  });
+
+  it("(h) a cancel between two requests: the second is not sent", async () => {
+    const ac = new AbortController();
+    const requests: string[][] = [];
+    const r = modRig({}, { signal: ac.signal });
+    const inner = r.deps.runJobs;
+    r.deps.runJobs = async (reqs, o) => {
+      requests.push(reqs.map((q) => q.ecu));
+      const items = await inner(reqs, o);
+      ac.abort();
+      return items;
+    };
+    const out = await runModules(r.deps, fresh(8), spec());
+    expect(requests).toEqual([["M1", "M2", "M3", "M4", "M5", "M6", "N62_TUE"]]);
+    expect(Object.keys(out.state.done)).toHaveLength(6);
+    expect(out.stop).toEqual({ reason: "the client cancelled this call", final: false });
   });
 });

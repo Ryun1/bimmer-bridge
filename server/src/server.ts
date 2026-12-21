@@ -1532,6 +1532,16 @@ export function buildServer(parts: ServerParts): McpServer {
       onResult(req, r);
       return r;
     },
+    runJobs: async (reqs, o) => {
+      const r = await ediabas.runJobs(reqs, SWEEP_JOB_TIMEOUT_SECONDS, o.startWithinSeconds);
+      r.items.forEach((it, i) => {
+        if (it.ok && it.result) {
+          onOk(reqs[i]!.ecu);
+          onResult(reqs[i]!, it.result);
+        }
+      });
+      return r.items;
+    },
     allowed: (req) => {
       const v = policy.evaluate(req);
       return v.allowed ? null : v.rule;

@@ -3,6 +3,7 @@ import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError } from "../src/errors.js";
 import { isNoAnswer, sweepCall, VOLTAGE_EVERY, type SweepDeps, type SweepOptions } from "../src/sweep.js";
 import type { SweepState } from "../src/sweepState.js";
+import { batchFrom } from "./fakeBatch.js";
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -29,7 +30,10 @@ const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: fal
 
 interface Rig {
   deps: SweepDeps;
+  /** Every job that ran, in order: the single requests and each batch item that was started. */
   calls: string[];
+  /** Each jobs request's items, as sent. */
+  requests: string[][];
   saves: SweepState[];
   clock: { t: number };
 }
@@ -41,11 +45,11 @@ interface Rig {
 function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<SweepDeps> & { step?: number; sessionAgoMs?: number | null } = {}): Rig {
   const clock = { t: T0 };
   const calls: string[] = [];
+  const requests: string[][] = [];
   const saves: SweepState[] = [];
   const step = over.step ?? 1000;
   const sessionStart = over.sessionAgoMs === null ? null : T0 - (over.sessionAgoMs ?? 60_000);
-  const deps: SweepDeps = {
-    runJob: async (req) => {
+  const runJob: SweepDeps["runJob"] = async (req) => {
       const key = `${req.ecu}:${req.job}${req.args === undefined ? "" : `:${req.args}`}`;
       calls.push(key);
       clock.t += step;
@@ -58,7 +62,10 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
       if (req.job === "FS_LESEN") return noFaults(req.ecu);
       if (req.job === "IS_LESEN") return result(req.ecu, "IS_LESEN", [{ JOB_STATUS: "OKAY" }]);
       return result(req.ecu, req.job, [{ JOB_STATUS: "OKAY" }]);
-    },
+  };
+  const deps: SweepDeps = {
+    runJob,
+    runJobs: batchFrom(runJob, () => clock.t, requests),
     allowed: () => null,
     preflight: async () => ({ verdict: "clear", detail: "", variant: "" }),
     now: () => clock.t,
@@ -69,7 +76,7 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
     stopBelowVolts: 11.8,
     ...over,
   };
-  return { deps, calls, saves, clock };
+  return { deps, calls, requests, saves, clock };
 }
 
 describe("sweepCall", () => {
@@ -159,7 +166,9 @@ describe("sweepCall", () => {
     it(`stops (not final) when a request did not reach the car: ${code}`, async () => {
       const r = rig({ "M2:FS_LESEN": err(code, "not sent") });
       const out = await sweepCall(r.deps, fresh(mods(4)), opts());
-      expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+      // M1 to M4 went as one jobs request; M3 and M4 after M2 stay to do, as when nothing was sent after M2.
+      expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M4:FS_LESEN"]);
+      expect(r.requests).toHaveLength(1);
       expect(out.state.done.M2).toBeUndefined();
       expect(out.stop?.final).toBe(false);
       expect(out.stop?.reason).toContain(code);
@@ -333,7 +342,8 @@ describe("sweepCall", () => {
   it("names no second try as owed after a final stop (only restart: true goes on)", async () => {
     const r = rig({ "M1:FS_LESEN": noAnswer(), "M2:FS_LESEN": err("job_timeout", "timed out") });
     const res = await sweepCall(r.deps, fresh(), opts());
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
+    expect(r.requests).toHaveLength(1);
     expect(res.stop?.final).toBe(true);
     expect(res.state.done.M1).toMatchObject({ outcome: "silent" });
     expect(res.lines.some((l) => l.startsWith("Second try owed:"))).toBe(false);
@@ -358,7 +368,10 @@ describe("sweepCall", () => {
     it(`each final error stops for good: ${code}`, async () => {
       const r = rig({ "M2:FS_LESEN": err(code, "bad") });
       const out = await sweepCall(r.deps, fresh(mods(5)), opts());
-      expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN"]);
+      // M1 to M5 went as one jobs request: nothing was sent after it, and the modules after M2 stay as they were.
+      expect(r.calls).toEqual([VOLT_KEY, ...Array.from({ length: 5 }, (_, i) => `M${i + 1}:FS_LESEN`)]);
+      expect(r.requests).toHaveLength(1);
+      expect(out.state.done.M3).toBeUndefined();
       expect(out.stop?.final).toBe(true);
       expect(out.state.stopped?.final).toBe(true);
       expect(out.state.done.M2).toMatchObject({ outcome: "error", code });
@@ -380,7 +393,8 @@ describe("sweepCall", () => {
   it("a final error on IS_LESEN stops for good after recording the module; nothing more is sent", async () => {
     const r = rig({ "M1:IS_LESEN": err("telegram_not_allowed", "latched") });
     const out = await sweepCall(r.deps, fresh(mods(3)), opts({ includeInfoMemory: true, details: true }));
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN"]);
+    // M1 to M3's FS_LESEN went as one jobs request before M1's IS_LESEN; nothing was sent after IS_LESEN.
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M1:IS_LESEN"]);
     expect(out.stop?.final).toBe(true);
     expect(out.state.stopped).toMatchObject({ final: true });
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
@@ -391,19 +405,19 @@ describe("sweepCall", () => {
   it("a final error in a detail read stops for good after recording the module", async () => {
     const r = rig({ "M1:FS_LESEN": faults("M1", fault(0xa0b4), fault(0xa0c1)), "M1:FS_LESEN_DETAIL:41140": err("cable_in_use", "busy") });
     const out = await sweepCall(r.deps, fresh(), opts({ details: true }));
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:FS_LESEN_DETAIL:41140"]);
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN", "M1:FS_LESEN_DETAIL:41140"]);
     expect(out.state.done.M1).toMatchObject({ outcome: "read", faults: ["0xA0B4", "0xA0C1"] });
     expect(out.stop?.final).toBe(true);
   });
 
-  it("not_run and other errors mark error and continue", async () => {
-    const r = rig({ "M1:FS_LESEN": err("not_run", "the job did not run"), "M2:FS_LESEN": err("job_not_allowed", "refused by the agent"), "M3:FS_LESEN": err("ediabas_error", "EDIABAS reported error 16", { errorCode: 16, errorText: "IFH-0006" }) });
+  // An item not_run is no longer marked error: it was not started, so its module stays to do (D4; the batch tests in carLoop.test.ts).
+  it("other errors mark error and continue", async () => {
+    const r = rig({ "M2:FS_LESEN": err("job_not_allowed", "refused by the agent"), "M3:FS_LESEN": err("ediabas_error", "EDIABAS reported error 16", { errorCode: 16, errorText: "IFH-0006" }) });
     const out = await sweepCall(r.deps, fresh(mods(4)), opts());
     expect(r.calls).toHaveLength(5);
-    expect(out.state.done.M1).toMatchObject({ outcome: "error", code: "not_run" });
     expect(out.state.done.M2).toMatchObject({ outcome: "error", code: "job_not_allowed" });
     expect(out.state.done.M3).toMatchObject({ outcome: "error", code: "ediabas_error" });
-    expect(out.lines).toContain("M1: [not_run] the job did not run");
+    expect(out.lines).toContain("M2: [job_not_allowed] refused by the agent");
     expect(out.finished).toBe(true);
   });
 
@@ -430,7 +444,9 @@ describe("sweepCall", () => {
     expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M3:FS_LESEN"]);
     const at = out.lines.indexOf("WARNING: pre-flight: M2 FS_LESEN sends $31");
     expect(at).toBeGreaterThan(0);
-    expect(out.lines[at + 1]).toBe("M2: no faults");
+    // The group's pre-flights run before its request: the warning comes before the group's module lines.
+    expect(at).toBeLessThan(out.lines.indexOf("M2: no faults"));
+    expect(out.lines.filter((l) => l.startsWith("WARNING:"))).toHaveLength(1);
   });
 
   it("sweep: a would-latch IS_LESEN or detail job is not sent; the module is still read", async () => {
@@ -517,8 +533,9 @@ describe("sweepCall", () => {
 
   it("with details, budget-checks each detail and lists the rest as not detailed (budget)", async () => {
     const r = rig({ "M1:FS_LESEN": faults("M1", fault(1), fault(2), fault(3)) }, { step: 5000 });
-    // 0 voltage, 5 FS_LESEN, 10 detail 1, 15 detail 2, at 20 the next would cross 25.
-    const out = await sweepCall(r.deps, fresh(mods(2)), opts({ details: true, budgetSeconds: 25 }));
+    // 0 voltage, 5 FS_LESEN, 10 detail 1, 15 detail 2, at 20 the next would cross 25. One module:
+    // a second one's FS_LESEN would go in M1's request, before M1's details.
+    const out = await sweepCall(r.deps, fresh(mods(1)), opts({ details: true, budgetSeconds: 25 }));
     expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:FS_LESEN_DETAIL:1", "M1:FS_LESEN_DETAIL:2"]);
     expect(out.lines.find((l) => l.startsWith("M1:"))).toContain("not detailed (budget): 0x0003");
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
@@ -536,7 +553,8 @@ describe("sweepCall", () => {
   it("with includeInfoMemory, reads IS_LESEN; no answer (IFH-0009) there is no info memory, not an error", async () => {
     const r = rig({ "M1:IS_LESEN": noAnswer() });
     const out = await sweepCall(r.deps, fresh(mods(2)), opts({ includeInfoMemory: true }));
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN", "M2:FS_LESEN", "M2:IS_LESEN"]);
+    // The group's FS_LESEN as one jobs request, then each module's IS_LESEN on its own.
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M1:IS_LESEN", "M2:IS_LESEN"]);
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
     expect(out.lines.find((l) => l.startsWith("M1:"))).toBe("M1: no faults; no info memory (IS_LESEN not answered)");
   });
@@ -544,7 +562,8 @@ describe("sweepCall", () => {
   it("with includeInfoMemory, any other ediabas_error from IS_LESEN prints its real text", async () => {
     const r = rig({ "M1:IS_LESEN": err("ediabas_error", "EDIABAS reported error 30", { errorCode: 30, errorText: "SYS-0005: OBJECT NOT FOUND" }) });
     const out = await sweepCall(r.deps, fresh(mods(2)), opts({ includeInfoMemory: true }));
-    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M1:IS_LESEN", "M2:FS_LESEN", "M2:IS_LESEN"]);
+    // The group's FS_LESEN as one jobs request, then each module's IS_LESEN on its own.
+    expect(r.calls).toEqual([VOLT_KEY, "M1:FS_LESEN", "M2:FS_LESEN", "M1:IS_LESEN", "M2:IS_LESEN"]);
     expect(out.state.done.M1).toMatchObject({ outcome: "read" });
     const line = out.lines.find((l) => l.startsWith("M1:"));
     expect(line).not.toContain("no info memory");

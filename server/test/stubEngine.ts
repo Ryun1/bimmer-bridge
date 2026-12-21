@@ -195,6 +195,34 @@ export function jobsResponder(o: { faults?: Record<string, number[]>; info?: Rec
   };
 }
 
+/**
+ * A jobs request of the sweep's or census's module loop (it carries `startWithinSeconds`), unless
+ * the test set its own jobs responder: each item answered by the job responder as the engine runs
+ * each item as a job (with the request's timeoutSeconds), an error reply an item error. With a
+ * clock (StubEngine.useClock), an item that would start past startWithinSeconds is not_run.
+ */
+function jobsByItem(job: Responder | undefined, params: Record<string, unknown>, now: (() => number) | undefined): Responder | undefined {
+  if (!job) return undefined;
+  return (r) => {
+    const items = (params.items ?? []) as Record<string, unknown>[];
+    const began = now?.();
+    const limitMs = Number(params.startWithinSeconds) * 1000;
+    return {
+      status: 200,
+      body: {
+        items: items.map((it) => {
+          // With the test's clock: an item that would start after the request's start limit is not run, as the engine does.
+          if (now && began !== undefined && now() - began > limitMs) return { ok: false, result: null, error: { code: "not_run", message: "not started before the request's start limit", details: null } };
+          const reply = job({ ...r, path: "/ediabas/job", body: { ...it, ...(params.timeoutSeconds === undefined ? {} : { timeoutSeconds: params.timeoutSeconds }) } });
+          const b = "body" in reply ? reply.body : null;
+          if (reply.status < 400) return { ok: true, result: b, error: null };
+          return { ok: false, result: null, error: (b as { error?: unknown } | null)?.error ?? { code: "bad_response", message: `status ${reply.status}` } };
+        }),
+      },
+    };
+  };
+}
+
 export function ecuOf(body: unknown): string {
   return String((body as { ecu?: unknown }).ecu ?? "");
 }
@@ -358,6 +386,8 @@ export interface StubEngine {
    * request timeout, 75 s, as createAppServer does not pass ediabasTimeoutMs on to the engine.
    */
   failNext(how: "exit" | "hang" | "stuck"): void;
+  /** The test's clock, by which a module-loop group's items past its startWithinSeconds come back not_run (the test's jobs move it). */
+  useClock(now: () => number): void;
   /** The engine's state folder: its health's stateDir, holding latchPath (latch.json), which its health reads as the engines do. */
   stateDir: string;
   latchPath: string;
@@ -425,6 +455,9 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
   mkdirSync(stateDir, { recursive: true });
   const ecuPath = o.ecuFolder ?? "/Users/test/ediabas-ecu/Ecu";
   let responders: Record<string, Responder> = { ...defaultResponders(), ...overrides };
+  // Whether the test set its own jobs responder: if not, a module-loop group is answered job by job (jobsByItem).
+  let ownJobs = "POST /ediabas/jobs" in overrides;
+  let clock: (() => number) | undefined;
   let failing: "exit" | "hang" | "stuck" | null = null;
   let before: ((r: StubRequest) => void | Promise<void>) | undefined;
   const requests: StubEngine["requests"] = [];
@@ -465,7 +498,7 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
         if (how !== "hang") setImmediate(() => exit(how === "stuck" ? 3 : 1, null));
         return;
       }
-      const responder = responders[`${route.method} ${route.path}`];
+      const responder = method === "jobs" && !ownJobs && params?.startWithinSeconds !== undefined ? jobsByItem(responders["POST /ediabas/job"], params, clock) : responders[`${route.method} ${route.path}`];
       const request: StubRequest = { method: route.method, path: route.path, query, body: route.method === "POST" ? params : null };
       void Promise.resolve(before?.(request)).then(() => {
         if (!responder) return write({ id, ok: false, error: { code: "not_found", message: "No such path." } });
@@ -495,12 +528,16 @@ export function startStubEngine(overrides: Record<string, Responder> = {}, healt
     latchPath: join(stateDir, "latch.json"),
     setResponders: (o) => {
       responders = { ...defaultResponders(), ...o };
+      ownJobs = "POST /ediabas/jobs" in o;
     },
     beforeAnswer: (fn) => {
       before = fn;
     },
     failNext: (how) => {
       failing = how;
+    },
+    useClock: (now) => {
+      clock = now;
     },
   };
 }
