@@ -8,6 +8,7 @@ import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
 const CUR = "2026-12-02T09:00:00Z";
 const PREV = "2026-11-29T10:00:00Z";
 const local = (iso: string) => localTime(new Date(iso));
+const NOT_OCCURRED_NOTE = '  "has not occurred" is the module\'s own state for an entry in its list: the entry is new, but the module does not say the fault has happened.';
 
 function read(ecu: string, job: string, sets: Record<string, unknown>[], at: string, args = ""): SnapshotRead {
   return { ecu, job, args, at, variant: null, sets };
@@ -103,6 +104,34 @@ describe("diffSessions", () => {
     expect(text).toContain("    still: 0x93CC Wake (present now, stored)");
     expect(text).toContain("    new: 0x2EF4 Thermostat (not present now, stored)");
     expect(text).toContain("    gone: 0xA3A0 Tele (present now, stored)");
+    // No entry that has not occurred: no note.
+    expect(text).not.toContain(NOT_OCCURRED_NOTE);
+  });
+
+  it("a new entry the module says has not occurred is not printed as new", () => {
+    const none = { F_VORHANDEN_NR: 0x00, F_VORHANDEN_TEXT: "Fehler bisher nicht aufgetreten" };
+    const prev = snap(PREV, [read("M1", "FS_LESEN", [fault(0x1111, "Old")], at(PREV, 1)), read("M1", "IS_LESEN", [], at(PREV, 2))]);
+    const cur = snap(CUR, [
+      read("M1", "FS_LESEN", [fault(0x1111, "Old"), fault(0x2222, "Quiet", none)], at(CUR, 1)),
+      read("M1", "IS_LESEN", [fault(0x3333, "Info quiet", none)], at(CUR, 2)),
+    ]);
+    const text = diffSessions(cur, prev, {});
+    const [, faultsPart, infoPart] = text.split("\n\n");
+    expect(faultsPart).toContain("    new entry, has not occurred: 0x2222 Quiet\n");
+    expect(faultsPart).not.toContain("    new: 0x2222");
+    expect(faultsPart!.split("\n").at(-1)).toBe(NOT_OCCURRED_NOTE);
+    expect(infoPart).toContain("    new entry, has not occurred: 0x3333 Info quiet\n");
+    expect(infoPart!.split("\n").at(-1)).toBe(NOT_OCCURRED_NOTE);
+  });
+
+  it("an entry that had not occurred and is present now is still, with its state change", () => {
+    const none = { F_VORHANDEN_NR: 0x00, F_VORHANDEN_TEXT: "Fehler bisher nicht aufgetreten" };
+    const now = { F_VORHANDEN_NR: 0x23, F_VORHANDEN_TEXT: "Fehler momentan vorhanden und bereits gespeichert" };
+    const prev = snap(PREV, [read("M1", "FS_LESEN", [fault(0x2222, "Quiet", none)], at(PREV, 1))]);
+    const cur = snap(CUR, [read("M1", "FS_LESEN", [fault(0x2222, "Quiet", now)], at(CUR, 1))]);
+    const text = diffSessions(cur, prev, {});
+    expect(text).toContain("    still: 0x2222 Quiet; has not occurred → present now, stored");
+    expect(text).not.toContain(NOT_OCCURRED_NOTE);
   });
 
   it("info frequency change", () => {
@@ -229,7 +258,8 @@ describe("list vs detail note in ediabas_changes (N14)", () => {
     const cur = snap(CUR, [read("KGM_60", "IS_LESEN", fx.list.sets, at(CUR, 1)), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, at(CUR, 2), "37965")]);
     expect(diffSessions(cur, prev, {})).toMatch(new RegExp(`    still: 0x944D .*${NOTE.replace(/[()]/g, "\\$&")}`));
     const prev2 = snap(PREV, [read("KGM_60", "IS_LESEN", [{ F_ORT_NR: 1, F_ORT_TEXT: "x" }], at(PREV, 1))]);
-    expect(diffSessions(cur, prev2, {})).toContain(`    new: 0x944D`);
+    // The list's state is "bisher nicht aufgetreten": a new entry that has not occurred, with the note.
+    expect(diffSessions(cur, prev2, {})).toContain(`    new entry, has not occurred: 0x944D`);
     expect(diffSessions(cur, prev2, {})).toContain(NOTE);
   });
 });

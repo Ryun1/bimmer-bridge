@@ -1,7 +1,7 @@
 import { completedCycleValues, cycleShiftText } from "./formatBattery.js";
 import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./formatEdiabas.js";
-import { faultStatus } from "./faultStatus.js";
+import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { addressNames, BLOCK3_CAPACITY, causerAddress, DATING_NOTE, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
@@ -155,12 +155,16 @@ function stateNote(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e:
 
 const freqText = (v: unknown): string => (v === -1 ? "not counted" : valueText(v, 20));
 
+/** The last line of a section that lists a new entry whose state is NOT_OCCURRED. */
+const NOT_OCCURRED_NOTE = `  "${NOT_OCCURRED}" is the module's own state for an entry in its list: the entry is new, but the module does not say the fault has happened.`;
+
 /** Per ECU: new, gone, still (code and text), a still code's frequency when it changed. */
 function memorySection(title: string, job: string, detailJob: string, cur: SessionSnapshot, prev: SessionSnapshot): string {
   const ecus = new Map<string, true>();
   for (const s of [cur, prev]) for (const r of Object.values(s.reads)) if (r.args === "" && r.job.toUpperCase() === job) ecus.set(r.ecu.toUpperCase(), true);
   if (!ecus.size) return `${title}\n  not compared: no ${job} read in either session`;
   const out = [title];
+  let notOccurred = false;
   for (const ecu of [...ecus.keys()].sort()) {
     const pair = pairOf(prev.reads[`${ecu}:${job}`], cur.reads[`${ecu}:${job}`], `${ecu} ${job}`);
     if (typeof pair === "string") {
@@ -172,7 +176,15 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
     const now = entries(pair.cur);
     const lines: string[] = [];
     const state = (e: Entry): string => (e.presence ? ` (${e.presence})` : "");
-    for (const e of now) if (!before.some((b) => b.id === e.id)) lines.push(`    new: ${e.id} ${e.text}${state(e)}${stateNote(cur, pair.cur, detailJob, e)}`);
+    for (const e of now) {
+      if (before.some((b) => b.id === e.id)) continue;
+      const note = stateNote(cur, pair.cur, detailJob, e);
+      // The module lists the entry but says it has not happened: new in the list, not a new fault.
+      if (e.presence === NOT_OCCURRED) {
+        notOccurred = true;
+        lines.push(`    new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}${note}`);
+      } else lines.push(`    new: ${e.id} ${e.text}${state(e)}${note}`);
+    }
     for (const b of before) if (!now.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}${state(b)}`);
     for (const e of now) {
       const b = before.find((x) => x.id === e.id);
@@ -195,6 +207,7 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
     }
     out.push(...(lines.length ? lines : ["    none stored in either read"]));
   }
+  if (notOccurred) out.push(NOT_OCCURRED_NOTE);
   return out.join("\n");
 }
 
