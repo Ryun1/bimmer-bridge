@@ -806,8 +806,8 @@ test "Device.init is the only function in device.zig that takes an OpenDeviceFn,
     // Its parameter list, read from the source (`deviceInitBreaks`); then mutations, each caught
     // for the reason it gives. With "open_device is named in device.zig and main.zig only", the
     // device is reached only through this constructor: a Device's fields have no defaults (but
-    // the tests' lookup seam, `void` outside a test build), so a struct literal elsewhere would
-    // have to name all three too.
+    // the tests' seams, `void` outside a test build, and the remembered holder answer with its
+    // lock, which start empty), so a struct literal elsewhere would have to name all three too.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
