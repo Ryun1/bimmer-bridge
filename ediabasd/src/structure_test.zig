@@ -636,14 +636,16 @@ test "no file of the engine names the field of libkline's session that holds the
     // else, and the word is refused in every file under src/, tests and comments too. Every direct
     // use, capture or literal has to spell it. That no other field or member of the session reaches
     // the port is libkline's own test (kline/src/core.zig). A name built from pieces needs @field or
-    // its like, and a field taken by its place needs std.meta or @typeInfo: `cableBreaks` holds
-    // those in the installed binary's files. Cannot see: the session's memory read through a cast.
+    // its like, and a field taken by its place needs std.meta, @typeInfo or a standard container:
+    // `cableBreaks` and `placeBreaks` hold those in the installed binary's files, but the
+    // container. Cannot see that one (std.MultiArrayList), nor the session's memory read through a
+    // cast.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const files = try readSources(a);
     if (try wordOutside(a, files, port_field, null)) |path| {
-        std.debug.print("{s} names the port of libkline's session ({s})\n", .{ path, port_field });
+        std.debug.print("{s} names the port of libkline's session ({s}): use the session's functions\n", .{ path, port_field });
         return error.TestUnexpectedResult;
     }
     // The word is the field's: session.zig has one field that names the port, and it is this one.
@@ -662,10 +664,11 @@ test "no file of the engine names the field of libkline's session that holds the
     }
 }
 
-/// What device.zig does with `open_fn` but declare it, set it from init's parameter and call it, or
-/// null. Where it is called, and after what: `deviceInitBreaks`.
+/// What device.zig does with `open_fn` but declare it, set it from init's parameter and call it once,
+/// as `self.open_fn(`, or null. That the one call is the open's, and after what: `deviceInitBreaks`.
 fn openFieldBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const toks = try tokensOf(a, text);
+    var calls: usize = 0;
     for (toks, 0..) |t, i| {
         if (t.tag == .string_literal and std.mem.indexOf(u8, try literal(a, tokenText(text, t)), open_field) != null) return "names open_fn in a string";
         if (t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(text, t)), open_field)) continue;
@@ -675,21 +678,26 @@ fn openFieldBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
         const set_from = i >= 3 and tokenRun(text, toks[i - 3 .. i + 1], &set) != null;
         // Its declarations: a field or a parameter, `open_fn: OpenDeviceFn`.
         const declared = toks[i + 1].tag == .colon and std.mem.eql(u8, tokenText(text, toks[i + 2]), "OpenDeviceFn");
-        if (!setting and !set_from and !declared and toks[i + 1].tag != .l_paren) return "uses open_fn as a value";
+        if (setting or set_from or declared) continue;
+        if (toks[i + 1].tag != .l_paren) return "uses open_fn as a value";
+        // init's parameter called by its bare name opens before the checks.
+        if (i < 3 or toks[i - 3].tag == .period or tokenRun(text, toks[i - 2 .. i + 1], &.{ "self", ".", open_field }) == null) return "calls open_fn other than as self.open_fn";
+        calls += 1;
     }
-    return null;
+    return if (calls > 1) "calls open_fn more than once" else null;
 }
 
 test "a Device's device open is named in device.zig only, and there only declared, set in init and called" {
     // Handed on as a value, or read off a `Device` by another file, it opens the cable before the
-    // latch, the gate's identity and the holder check. "Device.init is the only function …" holds
-    // that it is called once, after them.
+    // latch, the gate's identity and the holder check; so does init's parameter, called in init.
+    // So it is called once, as `self.open_fn(`; "Device.init is the only function …" holds that
+    // this call is the open's, after those checks.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const files = try readSources(a);
     if (try wordOutside(a, files, open_field, device_file)) |path| {
-        std.debug.print("{s} names the device open a Device holds ({s})\n", .{ path, open_field });
+        std.debug.print("{s} names the device open a Device holds ({s}): only device.zig opens the cable\n", .{ path, open_field });
         return error.TestUnexpectedResult;
     }
     const text = (sourceAt(files, device_file) orelse return error.TestUnexpectedResult).text;
@@ -713,6 +721,8 @@ test "a Device's device open is named in device.zig only, and there only declare
         .{ .add = "fn f(d: *Device) void { const o = d." ++ open_field ++ "; _ = o; }", .why = value },
         .{ .add = "fn f(d: *Device) void { const o = &d." ++ open_field ++ "; _ = o; }", .why = value },
         .{ .add = "fn f(d: *Device) void { d.other = .{ ." ++ open_field ++ " = d." ++ open_field ++ " }; }", .why = value },
+        .{ .add = "fn f(" ++ open_field ++ ": OpenDeviceFn, gpa: Allocator) void { if (!builtin.is_test) _ = " ++ open_field ++ "(gpa, \"/dev/none\", null, null, 1) catch {}; }", .why = "calls open_fn other than as self.open_fn" },
+        .{ .add = "fn f(self: *Device) void { _ = self." ++ open_field ++ "(self.gpa, \"/dev/none\", null, null, 1) catch {}; }", .why = "calls open_fn more than once" },
         .{ .add = "const n = \"open\\x5ffn\";", .why = "names open_fn in a string" },
     }) |m| {
         const why = try openFieldBreaks(a, try std.mem.concatWithSentinel(a, u8, &.{ text, "\n", m.add, "\n" }, 0)) orelse {
@@ -2152,9 +2162,7 @@ fn blockText(a: std.mem.Allocator, text: []const u8, toks: []const std.zig.Token
 /// re-review N1: gives @field a name that is not one string literal (but the two known
 /// exceptions, `field_name_exceptions`), so that a name built with `++` cannot hide; declares a
 /// name for `Front` (an alias or a re-export: `= Front;`, `= x.Front;`), but front.zig and
-/// cli.zig; names the front's, the cable's or the setup's types or fields in `@FieldType`. And
-/// takes a field by its place or by a built name: std.meta but `meta_members`, `@offsetOf`, a
-/// `@fieldParentPtr` whose name is not one string literal.
+/// cli.zig; names the front's, the cable's or the setup's types or fields in `@FieldType`.
 fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     const toks = try tokensOf(a, f.text);
     const mask = try testOnlyWide(a, f.path, f.text, toks);
@@ -2199,14 +2207,6 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
         }
         if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@typeInfo") and !knownLine(&type_info_exceptions, f, t))
             return "uses @typeInfo other than in the known read";
-        // A field taken by its place, or by a name built from pieces: a Session's port, a Device's
-        // open. std.meta only as the members the engine uses, none of which walks a type's fields.
-        if (t.tag == .identifier and i > 0 and toks[i - 1].tag == .period and std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "meta")) {
-            if (i + 2 >= toks.len or toks[i + 1].tag != .period or !named(&meta_members, try identName(a, tokenText(f.text, toks[i + 2])))) return "uses std.meta other than as a member on its list";
-        }
-        if (t.tag == .builtin and (std.mem.eql(u8, tokenText(f.text, t), "@offsetOf") or std.mem.eql(u8, tokenText(f.text, t), "@bitOffsetOf"))) return "takes a field's place in memory";
-        if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@fieldParentPtr") and
-            (i + 3 >= toks.len or toks[i + 2].tag != .string_literal or toks[i + 3].tag != .comma)) return "gives @fieldParentPtr a name that is not one string literal";
         if (t.tag == .builtin and std.mem.eql(u8, tokenText(f.text, t), "@FieldType")) {
             const args = try callArgs(a, toks, i + 1) orelse return "has a @FieldType this test cannot read";
             if (args.len != 2) return "has a @FieldType this test cannot read";
@@ -2234,9 +2234,6 @@ fn cableBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
     }
     return null;
 }
-
-/// What the installed files may name of std.meta, outside their tests.
-const meta_members = [_][]const u8{ "Child", "Int", "Tag", "stringToEnum" };
 
 /// The two @field reads outside tests whose name is not a string literal, each bound to its
 /// file and its whole line (fix round 1, M2): config.zig's read of each installed key into its
@@ -2523,6 +2520,66 @@ fn closureBreaks(a: std.mem.Allocator, files: []const Source) !?[]const u8 {
     return null;
 }
 
+/// What the installed files may name of std.meta, outside their tests: none walks a type's fields.
+const meta_members = [_][]const u8{ "Child", "Int", "Tag", "stringToEnum" };
+const meta_why = "uses std.meta other than as a member on its list (allowed: `meta_members` in structure_test.zig; " ++
+    "`eql` and `activeTag` walk no fields for the caller and may be added)";
+
+/// How an installed file takes a field, outside its tests, by its place or by a name built from
+/// pieces (a Session's port, a Device's open), or null: std.meta but `meta_members`, `@offsetOf`, a
+/// `@fieldParentPtr` whose name is not one string literal. `@field` and `@typeInfo`: `cableBreaks`.
+fn placeBreaks(a: std.mem.Allocator, f: Source) !?[]const u8 {
+    const toks = try tokensOf(a, f.text);
+    const mask = try testOnlyWide(a, f.path, f.text, toks);
+    for (toks, 0..) |t, i| {
+        if (mask[i]) continue;
+        const text = tokenText(f.text, t);
+        if (t.tag == .identifier and i > 0 and toks[i - 1].tag == .period and std.mem.eql(u8, try identName(a, text), "meta")) {
+            if (i + 2 >= toks.len or toks[i + 1].tag != .period or !named(&meta_members, try identName(a, tokenText(f.text, toks[i + 2])))) return meta_why;
+        }
+        if (t.tag != .builtin) continue;
+        if (std.mem.eql(u8, text, "@offsetOf") or std.mem.eql(u8, text, "@bitOffsetOf")) return "takes a field's place in memory";
+        if (std.mem.eql(u8, text, "@fieldParentPtr") and
+            (i + 3 >= toks.len or toks[i + 2].tag != .string_literal or toks[i + 3].tag != .comma)) return "gives @fieldParentPtr a name that is not one string literal";
+    }
+    return null;
+}
+
+test "no installed file takes a field by its place or by a built name: std.meta only as listed, no @offsetOf" {
+    // Every file main.zig reaches by non-test imports. Cannot see: a field taken by its place
+    // through a standard container (std.MultiArrayList).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    var found: usize = 0;
+    const seen = try installedClosure(a, files, &found);
+    var it = seen.keyIterator();
+    while (it.next()) |k| {
+        const f = sourceAt(files, k.*) orelse return error.TestUnexpectedResult;
+        if (try placeBreaks(a, f)) |why| {
+            found += 1;
+            std.debug.print("{s} {s}\n", .{ k.*, why });
+        }
+    }
+    try std.testing.expectEqual(0, found);
+    try std.testing.expect(seen.count() >= 40 and seen.contains("health.zig"));
+    const health_zig = sourceAt(files, "health.zig") orelse return error.TestUnexpectedResult;
+    for ([_]struct { add: []const u8, why: []const u8 }{
+        .{ .add = "pub fn f(s: anytype) void { _ = std.meta.fields(@TypeOf(s.*))[1].type; }", .why = meta_why },
+        .{ .add = "const m = std.meta; pub fn f(s: anytype) void { _ = m.fields(@TypeOf(s.*)); }", .why = meta_why },
+        .{ .add = "pub fn f(comptime T: type) usize { return @offsetOf(T, \"ungated_\" ++ \"device\"); }", .why = "takes a field's place in memory" },
+        .{ .add = "pub fn f(comptime T: type, p: anytype) *T { return @fieldParentPtr(\"open\" ++ \"_fn\", p); }", .why = "gives @fieldParentPtr a name that is not one string literal" },
+    }) |m| {
+        const text = try std.mem.concatWithSentinel(a, u8, &.{ health_zig.text, "\n", m.add, "\n" }, 0);
+        const why = try placeBreaks(a, .{ .path = "health.zig", .text = text, .decoded = text }) orelse {
+            std.debug.print("not caught: {s}\n", .{m.add});
+            return error.TestUnexpectedResult;
+        };
+        try std.testing.expectEqualStrings(m.why, why);
+    }
+}
+
 test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach interp and link only through service, and name testing only inside their tests" {
     // The three files by the rule above; then every file main.zig reaches by non-test imports,
     // transitively (`installedClosure`): none reaches dev/ or testing/, and interp/ and link/
@@ -2634,10 +2691,6 @@ test "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach in
         .{ .path = "config.zig", .to = head ++ " pub const t = @import(\"ediabasd\").testing;", .why = "names a folder of the engine module" },
         .{ .path = "latch.zig", .to = head ++ " pub const t = @import(\"" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter or the link other than through service/" },
         .{ .path = "cli.zig", .to = head ++ " pub const t = @import(\"dev/re" ++ "play_cable.zig\");", .why = "reaches the dev runner" },
-        .{ .path = "health.zig", .to = head ++ " pub fn f(s: anytype) void { _ = std.meta.fields(@TypeOf(s.*))[1].type; }", .why = "uses std.meta other than as a member on its list" },
-        .{ .path = "health.zig", .to = head ++ " const m = std.meta; pub fn f(s: anytype) void { _ = m.fields(@TypeOf(s.*)); }", .why = "uses std.meta other than as a member on its list" },
-        .{ .path = "health.zig", .to = head ++ " pub fn f(comptime T: type) usize { return @offsetOf(T, \"ungated_\" ++ \"device\"); }", .why = "takes a field's place in memory" },
-        .{ .path = "health.zig", .to = head ++ " pub fn f(comptime T: type, p: anytype) *T { return @fieldParentPtr(\"open\" ++ \"_fn\", p); }", .why = "gives @fieldParentPtr a name that is not one string literal" },
         .{ .path = "describe.zig", .to = head ++ " pub fn mk(c: anytype) void { c.opener = undefined; }", .why = "passes an opener on" },
         .{ .path = "describe.zig", .to = head ++ " pub fn mk(c: anytype) void { c.openFn = undefined; }", .why = "builds a Cable or an Opener" },
         .{ .path = "stdio.zig", .to = head ++ " pub fn mk(o: anytype) void { o.cable = undefined; }", .why = "passes a cable on" },

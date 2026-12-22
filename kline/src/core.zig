@@ -3,6 +3,8 @@
 //! `kline` (root.zig), which has no ungated way to the cable; its device opener alone also gets
 //! `kline_device` (device.zig), the device open.
 
+const std = @import("std");
+
 pub const sys = struct {
     pub const darwin = @import("sys/darwin.zig");
     pub const linux = @import("sys/linux.zig");
@@ -36,42 +38,84 @@ test {
     _ = sys.linux;
 }
 
-/// Whether a value of type T holds the port or hands it on: through pointers, fields, and a
-/// function's parameters and answer. A session is not looked into; its fields are read on their own.
-fn reachesPort(comptime T: type, comptime depth: usize) bool {
-    if (T == Port) return true;
-    if (T == Session or depth == 0) return false;
-    switch (@typeInfo(T)) {
-        .pointer => |p| return reachesPort(p.child, depth - 1),
-        .optional => |o| return reachesPort(o.child, depth - 1),
-        .array => |x| return reachesPort(x.child, depth - 1),
-        .error_union => |e| return reachesPort(e.payload, depth - 1),
-        .@"struct" => |s| {
-            inline for (s.fields) |f| if (reachesPort(f.type, depth - 1)) return true;
-            return false;
-        },
-        .@"union" => |u| {
-            inline for (u.fields) |f| if (reachesPort(f.type, depth - 1)) return true;
-            return false;
-        },
-        .@"fn" => |f| {
-            inline for (f.params) |p| if (p.type) |t| if (reachesPort(t, depth - 1)) return true;
-            return if (f.return_type) |t| reachesPort(t, depth - 1) else false;
-        },
-        else => return false,
+/// Whether type T leads to the port: through pointers, fields, a function's parameters and answer,
+/// and the public declarations of libkline's own types. Every type on the way is looked at once, so
+/// there is no depth to run out of; past the test's branch quota the walk is a compile error. A
+/// session is not looked into: its own fields and functions are each walked from. Cannot see an
+/// `*anyopaque` or a bare descriptor inside one of these types.
+fn reachesPort(comptime T: type) bool {
+    comptime {
+        var types: []const type = &.{T};
+        var i: usize = 0;
+        while (i < types.len) : (i += 1) {
+            const t = types[i];
+            if (t == Port) return true;
+            if (t == Session) continue;
+            var next: []const type = &.{};
+            switch (@typeInfo(t)) {
+                .pointer => |p| next = &.{p.child},
+                .optional => |o| next = &.{o.child},
+                .array => |x| next = &.{x.child},
+                .error_union => |e| next = &.{e.payload},
+                .@"struct" => |s| for (s.fields) |f| {
+                    next = next ++ .{f.type};
+                },
+                .@"union" => |u| for (u.fields) |f| {
+                    next = next ++ .{f.type};
+                },
+                .@"fn" => |f| {
+                    for (f.params) |p| if (p.type) |param| {
+                        next = next ++ .{param};
+                    };
+                    if (f.return_type) |answer| next = next ++ .{answer};
+                },
+                else => {},
+            }
+            if (isOurs(t)) for (declsOf(t)) |d| {
+                const D = @TypeOf(@field(t, d.name));
+                next = next ++ .{if (D == type) @field(t, d.name) else D};
+            };
+            for (next) |n| {
+                if (std.mem.indexOfScalar(type, types, n) == null) types = types ++ .{n};
+            }
+        }
+        return false;
     }
 }
 
+/// Whether t is declared in one of libkline's files, by the file its name starts with. The standard
+/// library's types are walked by their fields alone.
+fn isOurs(comptime t: type) bool {
+    for ([_][]const u8{ "cable_state.", "core.", "gate.", "holders.", "identity.", "port.", "recording.", "session.", "sys." }) |file| {
+        if (std.mem.startsWith(u8, @typeName(t), file)) return true;
+    }
+    return false;
+}
+
+fn declsOf(comptime t: type) []const std.builtin.Type.Declaration {
+    return switch (@typeInfo(t)) {
+        .@"struct", .@"union", .@"enum" => std.meta.declarations(t),
+        else => &.{},
+    };
+}
+
 test "a session's port is reached by the field ungated_device and by no other field or member" {
-    @setEvalBranchQuota(200_000);
-    const std = @import("std");
-    const depth = 6;
-    inline for (@typeInfo(Session).@"struct".fields) |f| {
-        const reaches = comptime reachesPort(f.type, depth);
-        try std.testing.expectEqual(comptime std.mem.eql(u8, f.name, "ungated_device"), reaches);
+    @setEvalBranchQuota(2_000_000);
+    // Its fields by name, as root.zig's test has its functions: a new one is a decision, made here.
+    // The walk cannot tell a bare descriptor or an `*anyopaque` that leads to the port.
+    const names = [_][]const u8{
+        "alloc",        "ungated_device",     "concept", "latched",    "refusal",       "last", "interbyte_ms", "line",
+        "line_concept", "cancelled",          "rec",     "rec_failed", "latency_label", "sent", "sent_bytes",   "max_frames",
+        "max_bytes",    "sent_since_receive",
+    };
+    const fields = @typeInfo(Session).@"struct".fields;
+    try std.testing.expectEqual(names.len, fields.len);
+    inline for (names, fields) |name, f| {
+        try std.testing.expectEqualStrings(name, f.name);
+        try std.testing.expectEqual(comptime std.mem.eql(u8, f.name, "ungated_device"), comptime reachesPort(f.type));
     }
     inline for (comptime std.meta.declarations(Session)) |d| {
-        try std.testing.expect(!comptime reachesPort(@TypeOf(@field(Session, d.name)), depth));
+        try std.testing.expect(!comptime reachesPort(@TypeOf(@field(Session, d.name))));
     }
     // What root.zig hands the engine beside the session.
     inline for (.{
@@ -79,9 +123,16 @@ test "a session's port is reached by the field ungated_device and by no other fi
         session.OpenError,               port.LineSettings,           port.Parity,
         cable_state.CableState,          @TypeOf(holders.list),       @TypeOf(session.reasonOf),
         @TypeOf(cable_state.cableState), @TypeOf(identity.findCable),
-    }) |T| try std.testing.expect(!comptime reachesPort(T, depth));
-    // The walk sees one: a pointer, a function that takes it, one that answers it.
-    try std.testing.expect(comptime reachesPort(*const Port, depth));
-    try std.testing.expect(comptime reachesPort(@TypeOf(Port.close), depth));
-    try std.testing.expect(comptime reachesPort(@TypeOf(Port.open), depth));
+    }) |T| try std.testing.expect(!comptime reachesPort(T));
+    // The walk sees one: a pointer, a function that takes it, one that answers it, one far down,
+    // and a public name for it in a type of libkline's.
+    try std.testing.expect(comptime reachesPort(*const Port));
+    try std.testing.expect(comptime reachesPort(@TypeOf(Port.close)));
+    try std.testing.expect(comptime reachesPort(@TypeOf(Port.open)));
+    try std.testing.expect(comptime reachesPort(?*const *const *const *const *const *const struct { p: [1]?*Port }));
+    const Named = struct {
+        pub const Wire = Port;
+    };
+    try std.testing.expect(comptime reachesPort(?*Named));
+    try std.testing.expect(comptime isOurs(recording.Writer) and isOurs(session.SentFrame) and isOurs(cable_state.CableState));
 }

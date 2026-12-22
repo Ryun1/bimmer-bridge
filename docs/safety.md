@@ -125,12 +125,14 @@ time (`ediabas_request_lost`), so a job cannot run twice because the engine was 
   A parameter block longer than 1,024 elements is refused with IFH-0041 before it is parsed or
   declared (`setCommParameter` in `ediabasd/src/link/live.zig`, `obd.max_comm_parameters`).
 - **The latch.** The first refusal latches the session, and every later send, concept, line
-  setting, DTR, RTS and break is refused without touching the port. The engine writes the refusal
-  to `latch.json` (`Latch.set`, `ediabasd/src/latch.zig`, from `EngineRunner.latchFrom` in
-  `ediabasd/src/service/engine_runner.zig`), and from then on refuses every `job` and `jobs`
-  before anything else (`ediabasd/src/front.zig`) and opens no device (`Device.openFn`,
-  `ediabasd/src/service/device.zig`) until the owner runs `ediabasd unlatch`
-  ([The latch](#the-latch)).
+  setting, DTR, RTS and break is refused without touching the port. That rests on the session's
+  `latched` field, which nothing but the session's own code should write (what the tests do not
+  see: [below](#the-installed-engine)). The engine writes the refusal to `latch.json` (`Latch.set`,
+  `ediabasd/src/latch.zig`, from `EngineRunner.latchFrom` in
+  `ediabasd/src/service/engine_runner.zig`), and from then on refuses every `job` and `jobs` before
+  anything else (`ediabasd/src/front.zig`) and opens no device (`Device.openFn`,
+  `ediabasd/src/service/device.zig`) until the owner runs `ediabasd unlatch` ([The
+  latch](#the-latch)).
 - **The gate's identity.** The engine refuses every job when libkline's rule is not its own
   (`gate_mismatch`, `ediabasd/src/front.zig`), and the Mac refuses every tool that asks the
   engine when the engine's gate is not built from the Mac's `policy/telegrams.json`
@@ -283,15 +285,24 @@ What enforces that:
   and called, never handed on. Zig has no private fields, so a `Session` still holds the port, in
   its field `ungated_device`, past the frame gate: no file of the engine, test or comment, may hold
   that word. libkline's own test (`kline/src/core.zig`) holds that no other field and no public
-  function of a session reaches the port. Only the link, the recording opener and
+  function of a session reaches the port, by its type. Only the link, the recording opener and
   `service/device.zig` name libkline's session, and the first two only a stated list of its
   members.
 - **A check of the compiled binaries' symbols** (`ediabasd/src/testing/symbols.zig`, and
   `ediabasd/src/main.zig` for the installed one): no device open is linked into the dev tools or
   the test binaries it reads, however it was reached.
 
-None of them sees a raw open of the device path through the operating system, written by hand, or a
-session's memory read through a pointer cast. Those two are left to review.
+What these do not see, each a deliberate edit of one of the engine's own files:
+
+- a raw open of the device path through the operating system, written by hand;
+- a session's memory read through a pointer cast;
+- a field taken by its place through a standard container, such as `std.MultiArrayList`;
+- an engine file that writes a session's own fields: `latched`, `concept`, `line`, `line_concept`.
+
+What still holds then: the gate judges every frame sent through the session, but not one written to
+the port itself, which the first three can reach. And a refusal the engine has recorded is already
+in `latch.json`, so the next request and the next open are refused, whatever the session's
+`latched` says. These edits are left to review.
 
 The same source tests hold that `main.zig` names nothing of the link, the interpreter, the dev
 builds or the test helpers, and gives the command line only the device's cable; the word replay

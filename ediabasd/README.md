@@ -394,15 +394,21 @@ These checks hold that:
   on named items of its core, and no file of it whole" holds `kline/src/root.zig` and `device.zig` to
   a list of items.
 - "no file of the engine names the field of libkline's session that holds the port"
-  (`src/structure_test.zig`): the word `ungated_device` is in no file under `src/`, in code, a string
-  or a comment. A test of libkline's (`kline/src/core.zig`) walks the types: no other field and no
-  public function of a session reaches the port. "front.zig, stdio.zig, …" (below) refuses, in the
-  installed binary's files, what would take the field without the word: `std.meta` but four listed
-  members, `@typeInfo` but its known line, `@offsetOf`, and `@field` or `@fieldParentPtr` with a name
-  that is not one string literal. None sees a session's memory read through a pointer cast.
+  (`src/structure_test.zig`): the word `ungated_device` is in no file under `src/`, in code, a
+  string or a comment. A test of libkline's (`kline/src/core.zig`) lists the session's fields and
+  walks the types: no other field and no public function of a session reaches the port.
+- "no installed file takes a field by its place or by a built name: …" (`src/structure_test.zig`)
+  refuses, in the installed binary's files, what would take that field without the word: `std.meta`
+  but four listed members, `@offsetOf`, and `@fieldParentPtr` with a name that is not one string
+  literal; "front.zig, stdio.zig, …" (below) does it for `@field` and `@typeInfo`. The tests do not
+  see a session's memory read through a pointer cast, a raw open through the operating system, a
+  field taken by its place through a standard container (`std.MultiArrayList`), or an engine file
+  that writes a session's own fields (`latched`, `concept`, `line`, `line_concept`). What still
+  holds then, and that these are left to review:
+  [docs/safety.md](../docs/safety.md#the-installed-engine).
 - "a Device's device open is named in device.zig only, and there only declared, set in init and
-  called" (`src/structure_test.zig`): `open_fn` is in no other file under `src/`, and is never a
-  value handed on.
+  called" (`src/structure_test.zig`): `open_fn` is in no other file under `src/`, is never a value
+  handed on, and is called once, as `self.open_fn(`.
 - "src/service/device.zig names libkline's device open once, as open_device, and calls neither" and
   "Device.init is the only function in device.zig that takes an OpenDeviceFn, and it also takes a
   latch, a gate identity and a holder check" (`src/structure_test.zig`) read the one file that has
