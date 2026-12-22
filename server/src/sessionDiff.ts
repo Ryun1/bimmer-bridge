@@ -7,7 +7,7 @@ import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./f
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { addressNames, BLOCK3_CAPACITY, causerAddress, moduleGroup, parseBlock, rowKey, wrapLines, type Rec } from "./formatHistory.js";
 import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import { asResult, detailOf, faultSetOf, isFrom, takenAt, VISIT_GAP_MS, type Reading, type Timeline, type Visit } from "./readings.js";
+import { asResult, detailOf, faultSetOf, groupsIn, isFrom, moduleName, newestOfEach, sameModule, takenAt, VISIT_GAP_MS, type Groups, type Named, type Reading, type Timeline, type Visit } from "./readings.js";
 import { dateBlock3, sleepsSince, whenText } from "./wakeDating.js";
 
 /**
@@ -18,29 +18,29 @@ import { dateBlock3, sleepsSince, whenText } from "./wakeDating.js";
 
 const local = (iso: string): string => localTime(new Date(iso));
 
+/** Why a session file is no session. */
+export const noRead = (start: string): string => `The session file of ${start} holds no read that can be used: it is empty, cut off or unreadable (see the server log).`;
+
 /**
- * The session to show (`chosen`, else the newest) and the newest stored session that started at
- * least VISIT_GAP_MS before it: the newest sessions of a visit and of the one before it. `sessions`
- * newest first.
+ * The visit to show (of the session `chosen`, else the newest) and the one before it, as the timeline
+ * has them, or in words why there is none. `cur` stands beside the error when only the earlier
+ * visit is missing.
  */
-export function pickPair(sessions: readonly { start: string }[], chosen?: string): { cur: string; prev: string } | { error: string } {
-  if (!sessions.length) return { error: "No car session is stored on this Mac yet: a session is stored when a read from a car module runs." };
-  const i = chosen === undefined ? 0 : sessions.findIndex((s) => s.start === chosen.trim());
-  if (i < 0) {
-    const list = sessions.slice(0, 10).map((s) => `${s.start} (${local(s.start)})`);
-    return { error: `No car session started at ${chosen}. Stored sessions, newest first: ${list.join(", ")}${sessions.length > 10 ? ", …" : ""}.` };
+export function pickPair(tl: Timeline, chosen?: string): { cur: Visit; prev: Visit } | { cur?: Visit; error: string } {
+  const start = chosen?.trim();
+  const newest = tl.newestVisit;
+  if (!newest) return { error: "No car session is stored on this Mac yet: a session is stored when a read from a car module runs." };
+  if (start !== undefined && tl.holds(start) !== "reads") {
+    if (tl.holds(start) === "nothing") return { error: noRead(start) };
+    const list = tl.sessions.slice(0, 10).map((s) => `${s.start} (${local(s.start)})`);
+    return { error: `No car session started at ${chosen}. Stored sessions, newest first: ${list.join(", ")}${tl.sessions.length > 10 ? ", …" : ""}.` };
   }
-  const cur = sessions[i]!.start;
-  const older = sessions.slice(i + 1);
-  if (!older.length) return { error: `Only one car session is stored${i === 0 ? "" : " before this one"} (${local(cur)}): there is nothing to compare it with.` };
-  const curMs = Date.parse(cur);
-  const j = older.findIndex((s) => curMs - Date.parse(s.start) >= VISIT_GAP_MS);
-  if (j < 0) {
-    return {
-      error: `No car session started at least 6 h before the session of ${local(cur)} (${plural(older.length, "session")} less than 6 h before it, part of the same read).`,
-    };
-  }
-  return { cur, prev: older[j]!.start };
+  const cur = start === undefined ? newest : tl.visit(start);
+  const prev = tl.previous(cur);
+  if (prev) return { cur, prev };
+  const older = tl.sessions.filter((s) => s.start < cur.start).length;
+  if (!older) return { cur, error: `Only one car session is stored${cur.start === newest.start ? "" : " before this one"} (${local(cur.start)}): there is nothing to compare it with.` };
+  return { cur, error: `No car session started at least 6 h before the session of ${local(cur.start)} (${plural(older, "session")} less than 6 h before it, part of the same read).` };
 }
 
 // ---------------------------------------------------------------------------
@@ -52,6 +52,8 @@ interface Compared {
   tl: Timeline;
   cur: Visit;
   prev: Visit;
+  /** The group names of both visits: which names are one module (readings.ts sameModule). */
+  groups: Groups;
 }
 
 interface Pair {
@@ -59,7 +61,9 @@ interface Pair {
   cur: Reading;
   /** `prev` is from a visit before the previous one, which lacks the read. */
   standIn: boolean;
-  /** ` (not read in the session of 2026-12-13 19:09)` for a stand-in, else nothing: for the line that names the reads. */
+  /** The group names of every visit looked at for `prev`. */
+  groups: Groups;
+  /** For the line that names the reads: ` (not read in the session of 2026-12-13 19:09)` for a stand-in, ` (the earlier read was answered by <SGBD>)` when it was another; else nothing. */
   note: string;
 }
 
@@ -67,14 +71,17 @@ interface Pair {
 const times = (prev: Reading, cur: Reading): string => `${takenAt(prev)} → ${takenAt(cur)}`;
 const span = (p: Pair): string => `(${times(p.prev, p.cur)})${p.note}`;
 
-/** The later visit's read of a module's job and the one it is compared with, or which side lacks it. */
-function pairOf(c: Compared, module: string, job: string): Pair | { missing: "either" | "this" | "the previous" } {
-  const cur = c.cur.latest(module, job);
-  if (!cur) return { missing: c.prev.latest(module, job) ? "this" : "either" };
-  const before = c.tl.before(c.cur, module, job);
+/** The later visit's read of a module's job (`who`: a read of the module, or its name) and the one it is compared with, or which side lacks it. */
+function pairOf(c: Compared, who: string | Named, job: string): Pair | { missing: "either" | "this" | "the previous" } {
+  const cur = c.cur.latest(who, job, "", c.groups);
+  if (!cur) return { missing: c.prev.latest(who, job, "", c.groups) ? "this" : "either" };
+  const before = c.tl.before(c.cur, cur, job);
   if (!before) return { missing: "the previous" };
-  const note = before.standIn ? ` (not read in the session of ${local(c.prev.sessions.at(-1) ?? c.prev.start).slice(0, 16)})` : "";
-  return { prev: before.reading, cur, standIn: before.standIn, note };
+  const { reading: prev, standIn, groups } = before;
+  const note =
+    (standIn ? ` (not read in the session of ${local(c.prev.sessions.at(-1) ?? c.prev.start).slice(0, 16)})` : "") +
+    (prev.variant !== null && cur.variant !== null && prev.module !== cur.module ? ` (the earlier read was answered by ${prev.module})` : "");
+  return { prev, cur, standIn, groups, note };
 }
 
 const notCompared = (module: string, job: string, missing: string): string => `  not compared: ${module} ${job} not read in ${missing} session`;
@@ -133,7 +140,7 @@ function frequencyIn(d: ReturnType<typeof detailOf>): { value: unknown; read: Re
  */
 function detailBefore(c: Compared, p: Pair, detailJob: string, code: number): ReturnType<typeof detailOf> {
   for (const v of p.standIn ? c.tl.earlier(c.cur) : [c.prev]) {
-    const d = detailOf(v, p.prev, detailJob, code);
+    const d = detailOf(v, p.prev, detailJob, code, p.groups);
     if (d) return d;
   }
   return undefined;
@@ -149,9 +156,9 @@ export const readBefore = (detail: Reading, list: Reading): boolean => detail.at
  * What the visit's own detail read of `e` says that its list read does not, or "" (leading space).
  * A detail read before the list is no disagreement: its state is given with its time.
  */
-function stateNote(v: Visit, list: Reading, detailJob: string, e: Entry): string {
+function stateNote(c: Compared, list: Reading, detailJob: string, e: Entry): string {
   if (e.code === undefined) return "";
-  const detail = detailOf(v, list, detailJob, e.code);
+  const detail = detailOf(c.cur, list, detailJob, e.code, c.groups);
   const lset = faultSetOf(list, e.code);
   if (!detail?.set || !lset) return "";
   const note = listDetailNote(lset, detail.set);
@@ -169,44 +176,42 @@ const NOT_OCCURRED_NOTE = `  "${NOT_OCCURRED}" is the module's own state for an 
  * `unpowered`: what the car log says of a module (its names) that one side did not read.
  */
 function memorySection(title: string, job: string, detailJob: string, c: Compared, unpowered: (names: string[], side: "this" | "the previous") => string): string {
-  /** Each module with every name it was asked by. */
-  const modules = new Map<string, Set<string>>();
-  for (const v of [c.cur, c.prev]) {
-    for (const r of v.readings()) {
-      if (r.args !== "" || r.job !== job) continue;
-      modules.set(r.module, (modules.get(r.module) ?? new Set([r.module])).add(r.asked));
-    }
-  }
-  if (!modules.size) return `${title}\n  not compared: no ${job} read in either session`;
+  const lists = (v: Visit) => v.readings().filter((r) => r.args === "" && r.job === job);
+  const now = lists(c.cur);
+  const then = lists(c.prev);
+  // Each module of the later visit, then those only the previous one has.
+  const modules = [...newestOfEach(now, c.groups), ...newestOfEach(then.filter((p) => !now.some((r) => sameModule(r, p, c.groups))), c.groups)].map((r) => ({ r, name: moduleName(r, c.groups) }));
+  if (!modules.length) return `${title}\n  not compared: no ${job} read in either session`;
   const out = [title];
   let notOccurred = false;
-  for (const [module, names] of [...modules].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const pair = pairOf(c, module, job);
+  for (const { r, name } of modules.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const pair = pairOf(c, r, job);
     if ("missing" in pair) {
-      out.push(notCompared(module, job, pair.missing) + (pair.missing === "either" ? "" : unpowered([...names], pair.missing)));
+      const names = new Set([r.module, ...[...now, ...then].filter((x) => sameModule(x, r, c.groups)).map((x) => x.asked)]);
+      out.push(notCompared(name, job, pair.missing) + (pair.missing === "either" ? "" : unpowered([...names], pair.missing)));
       continue;
     }
-    out.push(`  ${module} ${job} ${span(pair)}:`);
+    out.push(`  ${name} ${job} ${span(pair)}:`);
     const before = entries(pair.prev);
-    const now = entries(pair.cur);
+    const after = entries(pair.cur);
     const lines: string[] = [];
     const state = (e: Entry): string => (e.presence ? ` (${e.presence})` : "");
-    for (const e of now) {
+    for (const e of after) {
       if (before.some((b) => b.id === e.id)) continue;
-      const note = stateNote(c.cur, pair.cur, detailJob, e);
+      const note = stateNote(c, pair.cur, detailJob, e);
       // The module lists the entry but says it has not happened, and no detail read of the session, earlier or later, says otherwise: new in the list, not a new fault.
       if (e.presence === NOT_OCCURRED && note === "") {
         notOccurred = true;
         lines.push(`    new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}`);
       } else lines.push(`    new: ${e.id} ${e.text}${state(e)}${note}`);
     }
-    for (const b of before) if (!now.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}${state(b)}`);
-    for (const e of now) {
+    for (const b of before) if (!after.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}${state(b)}`);
+    for (const e of after) {
       const b = before.find((x) => x.id === e.id);
       if (!b) continue;
       // From the detail reads when both visits have one, else from the list reads.
       const dWas = b.code === undefined ? undefined : frequencyIn(detailBefore(c, pair, detailJob, b.code));
-      const dIs = e.code === undefined ? undefined : frequencyIn(detailOf(c.cur, pair.cur, detailJob, e.code));
+      const dIs = e.code === undefined ? undefined : frequencyIn(detailOf(c.cur, pair.cur, detailJob, e.code, c.groups));
       const fromDetail = dWas !== undefined && dIs !== undefined;
       const was = fromDetail ? dWas.value : b.freq;
       const is = fromDetail ? dIs.value : e.freq;
@@ -218,7 +223,7 @@ function memorySection(title: string, job: string, detailJob: string, c: Compare
         // A frequency from the detail reads names them.
         if (fromDetail) line += ` (${detailJob} ${times(dWas.read, dIs.read)})`;
       }
-      lines.push(line + stateNote(c.cur, pair.cur, detailJob, e));
+      lines.push(line + stateNote(c, pair.cur, detailJob, e));
     }
     out.push(...(lines.length ? lines : ["    none stored in either read"]));
   }
@@ -268,7 +273,7 @@ function wakeUpSection(c: Compared, log: CarEvent[]): string {
   if (typeof p1 === "string") out.push(p1);
   else {
     const fresh = newRecords(recordsOf(p1.prev), recordsOf(p1.cur));
-    const b3 = c.cur.latest(KGM, BLOCK_3);
+    const b3 = c.cur.latest(p1.cur, BLOCK_3, "", c.groups);
     const names = addressNames(b3 ? [asResult(b3)] : []);
     const byCauser = new Map<string, number>();
     for (const r of fresh) {
@@ -367,12 +372,11 @@ function readName(v: Visit): string {
 }
 
 /**
- * The earlier KGM_60 block-3 read diffVisits checks block 3 against; undefined when there is none.
- * The session report passes it to its block views, so one document gives one quality for one counter.
+ * The earlier block-3 read diffVisits checks the KGM's block 3 against, for the module `r` is of;
+ * undefined when there is none. The session report asks it for its block views, so one document
+ * gives one quality for one counter.
  */
-export function comparedBlock3(tl: Timeline, cur: Visit): Reading | undefined {
-  return tl.before(cur, KGM, BLOCK_3)?.reading;
-}
+export const comparedBlock3 = (tl: Timeline, cur: Visit, r: Reading): Reading | undefined => tl.before(cur, r, BLOCK_3)?.reading;
 
 /** The read times (ms) of the readings, finite only. */
 const readTimes = (reads: Reading[]): number[] => reads.map((r) => r.at).filter(Number.isFinite);
@@ -388,11 +392,11 @@ function comparedWith(c: Compared): Reading[] {
   return c.cur.readings().flatMap((r) => {
     const list = /^([FI]S_LESEN)_DETAIL$/.exec(r.job)?.[1];
     if (list === undefined && (r.args !== "" || !(r.job === "FS_LESEN" || r.job === "IS_LESEN" || sections.some(([m, jobs]) => isFrom(r, m) && jobs.includes(r.job))))) return [];
-    const before = c.tl.before(c.cur, r.module, r.job, r.args);
+    const before = c.tl.before(c.cur, r, r.job, r.args);
     if (!before) return [];
     // A detail read stands in only beside its list's stand-in (detailBefore).
     if (list !== undefined && before.standIn) {
-      const p = pairOf(c, r.module, list);
+      const p = pairOf(c, r, list);
       if ("missing" in p || !p.standIn) return [];
     }
     return [before.reading];
@@ -406,9 +410,9 @@ function comparedWith(c: Compared): Reading[] {
  * out at the dated rows. Throws when there is no visit before `cur`: pickPair says so in words.
  */
 export function diffVisits(tl: Timeline, cur: Visit, offsets: OdometerOffsets, log: CarEvent[] = []): string {
-  const prev = tl.earlier(cur)[0];
+  const prev = tl.previous(cur);
   if (!prev) throw new Error("no visit before this one");
-  const c: Compared = { tl, cur, prev };
+  const c: Compared = { tl, cur, prev, groups: groupsIn(cur.readings(), prev.readings()) };
   const curName = cur.sessions.length > 1 ? readName(cur) : `the car session of ${local(cur.start)}`;
   // From the earliest read any line compared with to the later visit's latest read; when no line
   // compares any, from the previous visit's own reads.

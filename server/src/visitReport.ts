@@ -2,7 +2,7 @@ import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, localTime, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { detailLines, faultCode, faultCodeOf, faultRow, findKey, isFaultSet, listDetailNote, type KmFormat } from "./formatEdiabas.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import { asResult, detailOf, takenAt, type Reading, type Visit } from "./readings.js";
+import { asResult, detailOf, moduleName, newestOfEach, takenAt, type Reading, type Visit } from "./readings.js";
 import { readBefore } from "./sessionDiff.js";
 import { saveNew } from "./sessionReport.js";
 import type { TrendRows } from "./trend.js";
@@ -81,13 +81,12 @@ const noFieldNames = (t: string): string => t.replace(/ \(F_[A-Z]+(?: 0x[0-9A-F]
 
 function memory(cur: Visit, job: string, detailJob: string, offsets: OdometerOffsets): VisitMemory | null {
   // One module can be read by its own name and through its group: its newest read counts.
-  const modules = new Set(cur.readings().flatMap((r) => (r.job === job && r.args === "" ? [r.module] : [])));
-  const reads = [...modules].map((m) => cur.latest(m, job)!);
+  const reads = newestOfEach(cur.readings().filter((r) => r.job === job && r.args === ""), cur.groups());
   if (reads.length === 0) return null;
   const out: VisitMemory = { modules: [], empty: [] };
   for (const r of reads) {
     const sgbd = r.variant ?? r.asked;
-    const name = cleanName(sgbd);
+    const name = moduleName({ asked: r.asked, module: sgbd }, cur.groups(), cleanName);
     const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.asked)?.name ?? sgbd;
     const fmt: KmFormat = (km) => mileageText(km, offsetEcu, offsets);
     // Each code once, as ediabas_changes lists them.
@@ -137,7 +136,7 @@ function briefMemory(lines: string[]): string[] {
   let unchanged = 0;
   let head: string | null = null;
   for (const l of lines) {
-    const module = /^ {2}(\S+) [FI]S_LESEN \((.+?) → .*:$/.exec(l);
+    const module = /^ {2}(\S+(?: \(asked as \S+\))?) [FI]S_LESEN \((.+?) → .*:$/.exec(l);
     if (module) {
       // A module the visit before did not read is compared with an older read: the reader has to know which.
       head = `  ${module[1]}${/\(not read in the session of /.test(l) ? ` (not read at the visit before; compared with ${module[2]})` : ""}`;
@@ -171,7 +170,7 @@ export function visitChanges(diff: string): { intro: string; sections: { title: 
     const [title = "", ...lines] = b.split("\n");
     // An event's id ("[e7]") is for car_log_remove only.
     if (title === CAR_LOG) carLog = lines.map((l) => l.replace(/ {2}\[e\d+\]$/, ""));
-    else if (lines.length > 0 && lines.every((l) => l.startsWith("  not compared: ") && !/^ {2}not compared: \S+ [FI]S_LESEN /.test(l))) skipped.push(title);
+    else if (lines.length > 0 && lines.every((l) => l.startsWith("  not compared: ") && !/^ {2}not compared: \S+(?: \(asked as \S+\))? [FI]S_LESEN /.test(l))) skipped.push(title);
     else sections.push({ title, lines: /^(Faults|Info memory)$/.test(title) ? briefMemory(lines) : lines });
   }
   if (skipped.length > 0) sections.push({ title: "Not compared", lines: [`  not read at one of the visits, or at both: ${skipped.join(", ")}`] });

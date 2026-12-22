@@ -606,11 +606,25 @@ only in a car session: without one it refuses as the sweep does (`invalid_argume
 no health request). A second call while one runs is `ediabas_busy`.
 
 **Stored reads (no car).** These read the Mac's own files and send nothing to the car. One model is
-behind all of them (`server/src/readings.ts`): a read belongs to the module whose SGBD answered, else
-to the name it was sent to, so a read through `D_MOTOR` and one of `N62_TUE` are the same module's;
-car sessions that started less than 6 h apart are one visit; the earlier read is the previous
-visit's, else the newest from a visit before that. The detail read of a code is found by the module
-and by the code in its own set, whatever name it was sent to.
+behind all of them (`server/src/readings.ts`), and behind the marks of
+[what is new](#new-since-the-last-visit):
+
+- **One module.** Two reads are of one module when they were sent to the same name, or when the same
+  SGBD answered both and at least one was sent to that SGBD's own name. So a read through `D_MOTOR`
+  and one of `N62_TUE` are the same module's. Two reads sent to two different groups never are,
+  whatever answered: a left and a right module can share an SGBD. Where a comparison holds two such
+  groups (`D_A` and `D_B`, both answered by `SAME`), each is headed `SAME (asked as D_A)`, and a read
+  sent to `SAME` itself, which could be either, is compared only with others sent to `SAME`. A group
+  that another SGBD answered at the earlier read is still one module (replaced since); the line says
+  `(the earlier read was answered by <SGBD>)`.
+- **One visit.** Car sessions that started less than 6 h apart are one visit; the earlier read is the
+  previous visit's, else the newest from a visit before that. A session file with no read that can
+  be used (empty or cut off by a full disk, or unreadable) is not a session: it is never shown,
+  counted or compared with, and named as `session` it is refused in words. When such a file is newer
+  than the session shown, `ediabas_changes`, the two reports and the module check say `Passed over: the
+  session file of <local start> holds no read that can be used.`
+- **Details.** The detail read of a code is found by the module and by the code in its own set,
+  whatever name it was sent to.
 
 ### `ediabas_changes`
 
@@ -636,7 +650,7 @@ earlier first). Fewer than two usable sessions says so. Then, in order:
   each fuse out then (`F51 since 2026-12-16 (time not given) (DWA_E65)`) or `no fuse logged as out`;
   a fuse out at the later read whose module answered in the later session adds ` — but DWA_E65
   answered in this session: log fuse_in if the fuse is back`.
-- **`Faults` and `Info memory`** per module, under the name of the SGBD that answered (`new`, `gone`, `still` with code and text; a still code's
+- **`Faults` and `Info memory`** per module, under the name of the SGBD that answered (with the name asked where two groups share it) (`new`, `gone`, `still` with code and text; a still code's
   frequency when it changed: from the detail read when both sessions have one, else from the list
   read's `F_HFK`). A detail read of the session that states another state than the list is quoted on
   the line: `(the detail read says: …)`, or, when it was read before the list, `(a detail read at
@@ -759,7 +773,7 @@ none (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the sto
 
 | Argument | Type and range | Default | Meaning |
 |---|---|---|---|
-| `ecu` | SGBD or group name | none | the module; a read through its group counts by the variant that answered |
+| `ecu` | SGBD or group name | none | the module: every read sent to the name or answered by it |
 | `code` | hex, 1 to 6 digits, `0x` optional | none | one fault code |
 | `includeInfoMemory` | boolean | false | also show the info memory (`IS_LESEN`) codes |
 
@@ -772,7 +786,9 @@ session where the module was not read is no row, only the count `not read in N s
 prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<dates>)`, one never
 read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read
 through `D_MOTOR` counts for `N62_TUE`), and a group name as `ecu` shows the modules that answered to
-it, after a line `D_MOTOR: answered by N62_TUE; the history is kept under that name.` The header of each code is `<ECU> <code> — <text>`: the
+it, after a line `D_MOTOR: answered by N62_TUE; the history is kept under that name.` Two groups that
+one SGBD answered have a block each ("One module", above `ediabas_changes`), and a row of a session where
+another SGBD answered the group ends `answered by <SGBD>`. The header of each code is `<ECU> <code> — <text>`: the
 text from the newest bridge read that had the code, else the seed note, else `(no text)`
 (`ediabas_fault_text` is not called). A frequency of -1 prints `not counted`. A bad seed file is
 named in the first line and not used.
@@ -1808,6 +1824,7 @@ read of each `ECU:JOB[:args]`. They are read as before and never written: one th
 or has another shape, or an entry the server does not recognise, stays as it is and is named once in
 the server log. A session can be in both kinds of file. An older server does not see the `.jsonl`
 files.
+
 ### Distances and mileage stamps
 
 **Distances are miles first**, km in brackets: `100,000 mi (160,935 km)`. Miles are rounded down. A

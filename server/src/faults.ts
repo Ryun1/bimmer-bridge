@@ -9,7 +9,7 @@ import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRS
 import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
 import type { CarEvent } from "./carLog.js";
 import { asResult, asStoredRead, isFrom, type Reading, type Timeline } from "./readings.js";
-import { startText } from "./sessionLog.js";
+import { sessionStartText } from "./carSession.js";
 import { MIN_ANCHOR_SPAN_MS } from "./wakeDating.js";
 
 /**
@@ -110,16 +110,21 @@ export function historyView(history: History | undefined, r: JobResult, o: ViewR
       const stored = history.timeline();
       const [module, job] = key.split(":") as [string, string];
       const full = (x: Reading) => x.sets.length > 0;
-      const before = (j: string) => stored.before({ start: startText(session) }, module, j, "", full)?.reading;
       const { kept } = o;
-      const previous = live ? stored.newest((x) => full(x) && historyKey(asResult(x), x.asked) === key && (kept === undefined || x.at < kept.at)) : before(job);
+      // Named as the key names it: every CAS variant's ring buffer is one job.
+      const who = { asked: o.ecu.toUpperCase(), module };
+      const before = (j: string) => stored.before({ start: sessionStartText(session) }, who, j, "", full)?.reading;
+      const keyOf = (x: Reading) => historyKey(asResult(x), x.asked);
+      const previous = live
+        ? stored.newest(who, (x) => full(x) && keyOf(x) === key && (kept === undefined || x.at < kept.at), (x) => ({ asked: x.asked, module: keyOf(x) === key ? module : x.module }))
+        : before(job);
       if (previous) ctx.previous = asStoredRead(previous);
       else ctx.notCompared = !kept ? NOT_COMPARED_UNSTORED : live ? NOT_COMPARED_NONE : NOT_COMPARED_FIRST;
       // The cluster's counter is checked against the newest read old enough to check it, whichever
       // visit it is from: a second read ten minutes later keeps the check. Without one, the earlier
       // visit's read stands, and the note says why it does not do.
       if (module === KGM && (job === BLOCK_1 || job === BLOCK_3)) {
-        const check = stored.newest((x) => x.job === BLOCK_3 && isFrom(x, KGM) && full(x) && x.at <= readAt - MIN_ANCHOR_SPAN_MS) ?? before(BLOCK_3);
+        const check = stored.newest(who, (x) => x.job === BLOCK_3 && full(x) && x.at <= readAt - MIN_ANCHOR_SPAN_MS) ?? before(BLOCK_3);
         if (check) ctx.block3Previous = asStoredRead(check);
       }
     }

@@ -188,7 +188,10 @@ describe("the visit report", () => {
     await session("2026-12-15T09:00:00Z", [block3]);
     const tl = timelineOf(new SessionLog(join(dir, "sessions")));
     // The visit before lacks it: the newest earlier one, as in the changes.
-    expect(storedVisit(tl, undefined, {}, [])).toMatchObject({ prevStart: "2026-12-13T19:00:00Z", block3Previous: { at: Date.parse("2026-12-01T09:00:00Z") } });
+    const v = storedVisit(tl, undefined, {}, []);
+    if ("none" in v) throw new Error(v.none);
+    expect(v.prevStart).toBe("2026-12-13T19:00:00Z");
+    expect(v.block3Previous!(v.cur.readings()[0]!)?.at).toBe(Date.parse("2026-12-01T09:00:00Z"));
     expect(storedVisit(tl, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });
   });
 

@@ -21,13 +21,6 @@ export interface SnapshotRead {
   sets: ResultSet[];
 }
 
-export interface SessionSnapshot {
-  /** The session's start, ISO 8601 to the second (`YYYY-MM-DDTHH:mm:ssZ`). */
-  start: string;
-  /** Keyed `ECU:JOB` or `ECU:JOB:args`, upper case, args trimmed. */
-  reads: Record<string, SnapshotRead>;
-}
-
 function isRead(v: unknown): v is SnapshotRead {
   if (!isObject(v)) return false;
   // Every view scans all reads of a session, so one that passes here must not break them.

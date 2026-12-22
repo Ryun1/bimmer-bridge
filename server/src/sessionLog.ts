@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { JobResult } from "./apiTypes.js";
+import { sessionStartText } from "./carSession.js";
 import { isObject, keptEntriesWarning, type ResultSet } from "./formatCommon.js";
 import { newestOf, readingOf, type Reading, type ReadStore } from "./readings.js";
 import { SnapshotFiles } from "./snapshotStore.js";
@@ -32,9 +33,6 @@ interface Line {
 }
 
 const FILE_NAME = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z\.jsonl?$/;
-
-/** A session start (ms) as the stores name it: `YYYY-MM-DDTHH:mm:ssZ`. */
-export const startText = (ms: number): string => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
 function isLine(v: unknown): v is Line {
   return (
@@ -70,7 +68,7 @@ export class SessionLog implements ReadStore {
    */
   record(sessionStart: number, req: { ecu: string; job: string; args?: string | undefined; results?: string | undefined }, r: JobResult): Reading | null {
     if (r.jobStatus !== "OKAY" || (req.results ?? "").trim() !== "") return null;
-    const start = startText(sessionStart);
+    const start = sessionStartText(sessionStart);
     const line: Line = {
       v: LINE_VERSION,
       at: new Date(this.time()).toISOString(),

@@ -5,8 +5,7 @@ import { localTime } from "../src/formatCommon.js";
 import { VISIT_GAP_MS } from "../src/readings.js";
 import { pickPair } from "../src/sessionDiff.js";
 import { allNew, BLOCK3_JOB, block3Sets, earlierRead } from "./kgmBlock3Fixture.js";
-import type { SessionSnapshot } from "../src/snapshotStore.js";
-import { changes, read, snap } from "./stored.js";
+import { changes, read, snap, timeline, type SessionSnapshot } from "./stored.js";
 
 const CUR = "2026-12-02T09:00:00Z";
 const PREV = "2026-11-29T10:00:00Z";
@@ -16,20 +15,26 @@ const NOT_OCCURRED_NOTE = '  "has not occurred" is the module\'s own state for a
 const fault = (code: number, text: string, extra: Record<string, unknown> = {}) => ({ F_ORT_NR: code, F_ORT_TEXT: text, ...extra });
 const at = (start: string, min: number) => new Date(Date.parse(start) + min * 60_000).toISOString();
 
+/** pickPair over sessions with these starts, each with one read: the starts it picks, or its error. */
+function picked(starts: string[], chosen?: string): { cur: string; prev: string } | { error: string } {
+  const p = pickPair(timeline(...starts.map((s) => snap(s, [read("CAS", "IDENT", [], s)]))), chosen);
+  return "error" in p ? { error: p.error } : { cur: p.cur.start, prev: p.prev.start };
+}
+
 describe("pickPair", () => {
   it("compares with the newest session that started at least 6 h earlier", () => {
     expect(VISIT_GAP_MS).toBe(6 * 3_600_000);
     // A drain read split by a pause: two sessions 10 min apart, then one 5 h earlier, then three days.
-    const sessions = [{ start: CUR }, { start: "2026-12-02T08:50:00Z" }, { start: "2026-12-02T04:00:00Z" }, { start: PREV }, { start: "2026-11-26T10:00:00Z" }];
-    expect(pickPair(sessions)).toEqual({ cur: CUR, prev: PREV });
-    expect(pickPair(sessions, "2026-12-02T08:50:00Z")).toEqual({ cur: "2026-12-02T08:50:00Z", prev: PREV });
+    const sessions = [CUR, "2026-12-02T08:50:00Z", "2026-12-02T04:00:00Z", PREV, "2026-11-26T10:00:00Z"];
+    expect(picked(sessions)).toEqual({ cur: CUR, prev: PREV });
+    expect(picked(sessions, "2026-12-02T08:50:00Z")).toEqual({ cur: "2026-12-02T08:50:00Z", prev: PREV });
     // Exactly 6 h is far enough.
-    expect(pickPair([{ start: CUR }, { start: "2026-12-02T03:00:00Z" }])).toEqual({ cur: CUR, prev: "2026-12-02T03:00:00Z" });
+    expect(picked([CUR, "2026-12-02T03:00:00Z"])).toEqual({ cur: CUR, prev: "2026-12-02T03:00:00Z" });
     // The previous visit split by a pause too.
-    const split = [{ start: CUR }, { start: PREV }, { start: "2026-11-29T09:40:00Z" }, { start: "2026-11-29T03:00:00Z" }];
-    expect(pickPair(split)).toEqual({ cur: CUR, prev: PREV });
+    expect(picked([CUR, PREV, "2026-11-29T09:40:00Z", "2026-11-29T03:00:00Z"])).toEqual({ cur: CUR, prev: PREV });
 
-    expect(changes(snap(CUR, []), snap(PREV, []), {}).split("\n")[0]).toBe(`Comparing the car session of ${local(CUR)} with ${local(PREV)}.`);
+    const one = (s: string) => snap(s, [read("CAS", "IDENT", [], s)]);
+    expect(changes(one(CUR), one(PREV), {}).split("\n")[0]).toBe(`Comparing the car session of ${local(CUR)} with ${local(PREV)}.`);
   });
 
   it("a read split by a pause is merged on each side, the halves never compared with each other", () => {
@@ -50,12 +55,12 @@ describe("pickPair", () => {
   });
 
   it("fewer than two usable sessions: says so", () => {
-    expect(pickPair([])).toEqual({ error: expect.stringMatching(/^No car session is stored/) });
-    expect(pickPair([{ start: CUR }])).toEqual({ error: expect.stringMatching(/^Only one car session is stored/) });
-    const near = pickPair([{ start: CUR }, { start: "2026-12-02T08:50:00Z" }]);
+    expect(picked([])).toEqual({ error: expect.stringMatching(/^No car session is stored/) });
+    expect(picked([CUR])).toEqual({ error: expect.stringMatching(/^Only one car session is stored/) });
+    const near = picked([CUR, "2026-12-02T08:50:00Z"]);
     expect("error" in near && near.error).toContain(`No car session started at least 6 h before the session of ${local(CUR)}`);
     expect("error" in near && near.error).toContain("(1 session less than 6 h before it, part of the same read).");
-    const unknown = pickPair([{ start: CUR }, { start: PREV }], "2026-01-01T00:00:00Z");
+    const unknown = picked([CUR, PREV], "2026-01-01T00:00:00Z");
     expect("error" in unknown && unknown.error).toContain("No car session started at 2026-01-01T00:00:00Z");
     expect("error" in unknown && unknown.error).toContain(`${CUR} (${local(CUR)})`);
   });

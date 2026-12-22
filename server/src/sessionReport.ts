@@ -26,12 +26,13 @@ const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
  * the time of that read (`block3ReadAt`: the two can be hours apart in one visit), with the same
  * check (`block3Previous`). Nothing for any other read.
  */
-function blockContext(v: Visit, r: Reading, block3Previous: Reading | undefined): Pick<ViewContext, "previous" | "batch" | "block3ReadAt" | "block3Previous"> {
+function blockContext(v: Visit, r: Reading, earlierBlock3: ((r: Reading) => Reading | undefined) | undefined): Pick<ViewContext, "previous" | "batch" | "block3ReadAt" | "block3Previous"> {
   if (r.args !== "" || !isFrom(r, KGM)) return {};
-  const previous = block3Previous ? asStoredRead(block3Previous) : undefined;
+  if (r.job !== BLOCK_1 && r.job !== BLOCK_3) return {};
+  const before = earlierBlock3?.(r);
+  const previous = before ? asStoredRead(before) : undefined;
   if (r.job === BLOCK_3) return previous ? { previous } : {};
-  if (r.job !== BLOCK_1) return {};
-  const own = v.latest(KGM, BLOCK_3);
+  const own = v.latest(r, BLOCK_3);
   return { ...(own ? { batch: [asResult(own)], block3ReadAt: own.at } : {}), ...(previous ? { block3Previous: previous } : {}) };
 }
 
@@ -79,8 +80,8 @@ const MISSING_NAMED = 5;
 /**
  * The visit as markdown. `diff` is the text of
  * ediabas_changes, or the reason there is none; it comes first, so a report cut to the text budget
- * keeps it. `prev` the start (ISO) of the visit it compares with, for the heading. `block3Previous`: the
- * earlier KGM_60 block-3 read the comparison checked block 3 against (sessionDiff comparedBlock3),
+ * keeps it. `prev` the start (ISO) of the visit it compares with, for the heading. `block3Previous`: gives, for
+ * a read of the KGM, the earlier block-3 read the comparison checked block 3 against (sessionDiff comparedBlock3),
  * so the Readings date blocks 1 and 3 with the same check as the Changes. `obdLogs`: the lines of
  * the day's OBD logs (obd/daySection.ts); empty, no section. `leftOut`: the reads (`<ECU> <JOB>`)
  * whose value meanings may be missing, since the report uses only what is cached.
@@ -92,7 +93,7 @@ export function sessionMarkdown(
   prev?: string,
   meanings?: ReadonlyMap<string, Map<string, Meaning>>,
   carLog: CarEvent[] = [],
-  block3Previous?: Reading,
+  block3Previous?: (r: Reading) => Reading | undefined,
   obdLogs: string[] = [],
   leftOut: string[] = [],
 ): string {

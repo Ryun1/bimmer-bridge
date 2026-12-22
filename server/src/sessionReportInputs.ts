@@ -38,31 +38,37 @@ export interface StoredVisit {
   why?: string;
   /** The start (ISO) of the visit compared with; undefined: none. */
   prevStart?: string;
-  /** The earlier KGM_60 block-3 read `diff` is checked against, for the views of blocks 1 and 3. */
-  block3Previous?: Reading;
+  /** The earlier block-3 read `diff` is checked against, for the views of blocks 1 and 3: of the module the read given is of. */
+  block3Previous?: (r: Reading) => Reading | undefined;
 }
 
-const unreadable = (start: string): string => `The session file of ${start} could not be read or holds no reads`;
+/** One line on the session files newer than every session, or none: a read may be missing from what is shown. */
+export function passedOverLine(tl: Timeline): string | null {
+  const files = tl.passedOver.map((s) => localTime(new Date(s)));
+  if (!files.length) return null;
+  return `Passed over: the session file${files.length > 1 ? "s" : ""} of ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""} hold${files.length > 1 ? "" : "s"} no read that can be used.`;
+}
+
+/** `text` with passedOverLine under its first line, when the newest session is shown. */
+export function withPassedOver(tl: Timeline, chosen: string | undefined, text: string): string {
+  const line = chosen === undefined ? passedOverLine(tl) : null;
+  if (line === null) return text;
+  const [head, ...rest] = text.split("\n");
+  return [head, line, ...rest].join("\n");
+}
 
 /** The visit of `session` (its start; default the newest), or `{ none }`: why there is none. */
 export function storedVisit(tl: Timeline, session: string | undefined, offsets: OdometerOffsets, events: CarEvent[]): StoredVisit | { none: string } {
-  const pair = pickPair(tl.sessions, session);
-  // pickPair also errors for a real session with nothing to compare.
-  const start = "cur" in pair ? pair.cur : tl.sessions.find((s) => s.start === (session ?? tl.sessions[0]?.start)?.trim())?.start;
-  if (start === undefined) return { none: "error" in pair ? pair.error : "No car session is stored on this Mac yet." };
-  const cur = tl.visit(start);
-  if (!cur.readings().length) return { none: `${unreadable(start)}.` };
+  const pair = pickPair(tl, session);
+  if (!pair.cur) return { none: "error" in pair ? pair.error : "" };
+  const { cur } = pair;
   if ("error" in pair) return { cur, diff: "No earlier visit is stored to compare with.", why: pair.error };
-  if (!tl.visit(pair.prev).readings().length) return { cur, diff: "The visit before this one could not be read, so nothing is compared.", why: `${unreadable(pair.prev)}; nothing to compare.` };
-  const block3Previous = comparedBlock3(tl, cur);
-  return { cur, prevStart: pair.prev, diff: diffVisits(tl, cur, offsets, events), ...(block3Previous ? { block3Previous } : {}) };
+  return { cur, prevStart: pair.prev.start, diff: diffVisits(tl, cur, offsets, events), block3Previous: (r) => comparedBlock3(tl, cur, r) };
 }
 
-/** What the trend shows of `visits` (newest first): the newest `last` that hold reads, oldest first, and what its first row compares with. */
-export function trendInputs(visits: Visit[], last: number): { shown: Visit[] } & Pick<TrendOptions, "before" | "olderReads"> {
-  const held = (v: Visit | undefined): v is Visit => v !== undefined && v.readings().length > 0;
-  const before = visits[last];
-  return { shown: visits.slice(0, last).filter(held).reverse(), before: held(before) ? before : undefined, olderReads: Math.max(0, visits.length - last) };
+/** What the trend shows of `visits` (newest first): the newest `last`, oldest first. */
+export function trendInputs(visits: Visit[], last: number): { shown: Visit[] } & Pick<TrendOptions, "olderReads"> {
+  return { shown: visits.slice(0, last).reverse(), olderReads: Math.max(0, visits.length - last) };
 }
 
 /** The trend's rows up to and with the visit of `start`: at most `last` stored visits, and no hand-kept row after it. */
@@ -80,8 +86,6 @@ export function trendUpTo(tl: Timeline, dataDir: string, start: string, last: nu
  */
 export function changesText(store: ReadStore, chosen: string | undefined, offsets: OdometerOffsets, events: CarEvent[]): string {
   const tl = timelineOf(store);
-  const pair = pickPair(tl.sessions, chosen);
-  if ("error" in pair) return pair.error;
-  for (const start of [pair.cur, pair.prev]) if (!tl.visit(start).readings().length) return `${unreadable(start)}; nothing to compare.`;
-  return diffVisits(tl, tl.visit(pair.cur), offsets, events);
+  const pair = pickPair(tl, chosen);
+  return withPassedOver(tl, chosen, "error" in pair ? pair.error : diffVisits(tl, pair.cur, offsets, events));
 }

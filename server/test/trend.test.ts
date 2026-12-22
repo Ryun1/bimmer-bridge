@@ -4,19 +4,18 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eventLine, type CarEvent } from "../src/carLog.js";
 import { localTime, valueText } from "../src/formatCommon.js";
-import type { SessionSnapshot } from "../src/snapshotStore.js";
 import { readTrendSeed, saveTrend, trendTable as tableOf, type TrendCode, type TrendOptions } from "../src/trend.js";
 import { earlierRead } from "./kgmBlock3Fixture.js";
-import { timeline } from "./stored.js";
+import { timeline, type SessionSnapshot } from "./stored.js";
 
 /** The stored car session of 2026-12-02 (the reads the trend uses, `_TEL_*` fields left out). */
 const session = (): SessionSnapshot => JSON.parse(readFileSync(new URL("./data/session-2026-12-02.json", import.meta.url), "utf8"));
 
-/** The table of these sessions, each a visit; `before` and `earlier` are stored too, and not shown. */
-function trendTable(shown: SessionSnapshot[], seed: Parameters<typeof tableOf>[2], codes: TrendCode[], offsets: Parameters<typeof tableOf>[4], o: Omit<TrendOptions, "before"> & { before?: SessionSnapshot; earlier?: SessionSnapshot[] } = {}): string {
-  const { before, earlier = [], ...opts } = o;
-  const t = timeline(...shown, ...(before ? [before] : []), ...earlier);
-  return tableOf(t, shown.map((s) => t.visit(s.start)), seed, codes, offsets, { ...opts, before: before && t.visit(before.start) });
+/** The table of these sessions, each a visit; the `earlier` ones are stored too, and not shown. */
+function trendTable(shown: SessionSnapshot[], seed: Parameters<typeof tableOf>[2], codes: TrendCode[], offsets: Parameters<typeof tableOf>[4], o: TrendOptions & { earlier?: SessionSnapshot[] } = {}): string {
+  const { earlier = [], ...opts } = o;
+  const t = timeline(...shown, ...earlier);
+  return tableOf(t, shown.map((s) => t.visit(s.start)), seed, codes, offsets, opts);
 }
 
 const CODES: TrendCode[] = [
@@ -169,7 +168,7 @@ describe("trendTable", () => {
       expect(cell(t, 1, "New cycles")).toBe("2: 1× 80–200 mA");
       expect(cell(t, 1, "Off-drain mA (calc)")).toBe("213");
       // The oldest shown row is compared with the read before it.
-      const one = trendTable([b], null, [], {}, { before: a, olderReads: 1 });
+      const one = trendTable([b], null, [], {}, { earlier: [a], olderReads: 1 });
       expect(cell(one, 0, "New cycles")).toBe("2: 1× 80–200 mA");
       expect(cell(one, 0, "Off-drain mA (calc)")).toBe("213");
       expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the newest earlier bridge row that holds the read/m);
@@ -192,7 +191,7 @@ describe("trendTable", () => {
       expect(cell(t, 2, "New cycles")).toBe("2: 1× 80–200 mA");
       expect(cell(t, 2, "Off-drain mA (calc)")).toBe("213");
       // Before the first shown row: the read before it, else the earlier reads.
-      const viaBefore = trendTable([b], null, [], {}, { before: none, earlier: [a] });
+      const viaBefore = trendTable([b], null, [], {}, { earlier: [none, a] });
       expect(cell(viaBefore, 0, "New cycles")).toBe("2: 1× 80–200 mA");
       expect(cell(viaBefore, 0, "Off-drain mA (calc)")).toBe("213");
       expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the newest earlier bridge row that holds the read/m);

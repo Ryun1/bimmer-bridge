@@ -3,7 +3,7 @@ import { BridgeError } from "./errors.js";
 import { findKey } from "./formatEdiabas.js";
 import { group, kmKeys, localTime, numberField, plural, type ResultSet } from "./formatCommon.js";
 import { isNoStamp, stampText, type OdometerOffsets } from "./mileage.js";
-import { detailOf, newestOf, type Reading, type Visit } from "./readings.js";
+import { detailOf, groupsIn, isFrom, moduleName, newestOfEach, sameModule, type Groups, type Named, type Reading, type Visit } from "./readings.js";
 import { entries, freqText } from "./sessionDiff.js";
 
 /**
@@ -92,8 +92,21 @@ interface Row {
   text: string;
 }
 
-/** The newest list read (`job`, no arguments) of the module `ecu` in a session; a read through its group is the module's. */
-const listOf = (s: Visit, ecu: string, job: string): Reading | undefined => newestOf(s.readings().filter((r) => r.job === job && r.args === "" && r.module === ecu));
+/** One module of the history: its newest read, or the name alone when only the seed has it. */
+type Module = Named & Partial<Pick<Reading, "variant">>;
+
+/** The stored sessions and the group names in all of them: which reads are one module (readings.ts sameModule). */
+interface Stored {
+  /** Oldest first. */
+  sessions: Visit[];
+  groups: Groups;
+}
+
+/** A hand-kept row as a read sent to the name it gives. */
+const seedName = (e: SeedEntry): Named => ({ asked: e.ecu, module: e.ecu });
+
+/** The newest list read (`job`, no arguments) of the module in a session. */
+const listOf = (all: Stored, s: Visit, m: Module, job: string): Reading | undefined => s.latest(m, job, "", all.groups);
 
 const hex = (code: number): string => code.toString(16).toUpperCase().padStart(4, "0");
 const day = (iso: string): string => localTime(new Date(iso)).slice(0, 10);
@@ -109,12 +122,12 @@ function detailValues(set: ResultSet | undefined): { freq?: unknown; km?: number
 /** The dash's reading in the same session (KOMB60 STATUS_GWSZ_ANZEIGE), when it was read. */
 const dashOf = (s: Visit): number | undefined => numberField(s.latest("KOMB60", "STATUS_GWSZ_ANZEIGE")?.sets ?? [], "STAT_GWSZ_ANZEIGE_WERT")?.value;
 
-/** The codes of `ecu` in the seed and in the sessions' list reads of `listJob`. */
-function codesOf(ecu: string, listJob: string, seed: SeedEntry[], sessions: Visit[]): Set<number> {
+/** The codes of the module in the seed and in the sessions' list reads of `listJob`. */
+function codesOf(m: Module, listJob: string, seed: SeedEntry[], all: Stored): Set<number> {
   const out = new Set<number>();
-  for (const e of seed) if (e.ecu === ecu) out.add(parseInt(e.code, 16));
-  for (const s of sessions) {
-    const r = listOf(s, ecu, listJob);
+  for (const e of seed) if (sameModule(m, seedName(e), all.groups)) out.add(parseInt(e.code, 16));
+  for (const s of all.sessions) {
+    const r = listOf(all, s, m, listJob);
     if (r) for (const e of entries(r)) if (e.code !== undefined) out.add(e.code);
   }
   return out;
@@ -122,11 +135,11 @@ function codesOf(ecu: string, listJob: string, seed: SeedEntry[], sessions: Visi
 
 /** The block of one code on one module: header, rows, and the not-read line. */
 function block(
-  ecu: string,
+  m: Module,
   code: number,
   jobs: { list: string; detail: string },
   seed: SeedEntry[],
-  sessions: Visit[],
+  all: Stored,
   offsets: OdometerOffsets,
 ): { lines: string[]; activity: string; } {
   const rows: Row[] = [];
@@ -134,7 +147,7 @@ function block(
   let text: string | undefined;
   let seedNote: string | undefined;
   for (const e of seed) {
-    if (e.ecu !== ecu || parseInt(e.code, 16) !== code) continue;
+    if (!sameModule(m, seedName(e), all.groups) || parseInt(e.code, 16) !== code) continue;
     const parts = [
       e.date,
       "hand-kept",
@@ -146,8 +159,8 @@ function block(
     if (e.note) seedNote = e.note;
     rows.push({ date: e.date, seed: true, inMemory: e.state === "present" || e.state === "stored", text: parts.join(" | ") });
   }
-  for (const s of sessions) {
-    const list = listOf(s, ecu, jobs.list);
+  for (const s of all.sessions) {
+    const list = listOf(all, s, m, jobs.list);
     if (!list) {
       notRead.push(day(s.start));
       continue;
@@ -155,20 +168,22 @@ function block(
     const entry = entries(list).find((x) => x.code === code);
     const when = localTime(new Date(s.start));
     const head = `${when.slice(0, 16)} | bridge session ${when}`;
+    // The group was answered by another SGBD then: a module replaced since.
+    const other = m.variant && list.variant !== null && list.module !== m.module ? ` | answered by ${list.module}` : "";
     if (!entry) {
-      rows.push({ date: day(s.start), seed: false, inMemory: false, text: `${head} | not in memory at this read | frequency — | —` });
+      rows.push({ date: day(s.start), seed: false, inMemory: false, text: `${head} | not in memory at this read | frequency — | —${other}` });
       continue;
     }
     text = entry.text;
-    const d = detailValues(detailOf(s, list, jobs.detail, code)?.set);
+    const d = detailValues(detailOf(s, list, jobs.detail, code, all.groups)?.set);
     const freq = d.freq ?? entry.freq;
     const present = entry.presence ?? "in memory";
-    const mileage = d.km !== undefined ? stampText(d.km, ecu, offsets, dashOf(s)) : "—";
-    rows.push({ date: day(s.start), seed: false, inMemory: true, text: `${head} | ${present} | frequency ${freq === undefined ? "—" : freqText(freq)} | ${mileage}` });
+    const mileage = d.km !== undefined ? stampText(d.km, list.module, offsets, dashOf(s)) : "—";
+    rows.push({ date: day(s.start), seed: false, inMemory: true, text: `${head} | ${present} | frequency ${freq === undefined ? "—" : freqText(freq)} | ${mileage}${other}` });
   }
   // Stable: a seed row sorts before a bridge row on the same date.
   rows.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : Number(b.seed) - Number(a.seed)));
-  const lines = [`${ecu} ${hex(code)} — ${text ?? seedNote ?? "(no text)"}`];
+  const lines = [`${moduleName(m, all.groups)} ${hex(code)} — ${text ?? seedNote ?? "(no text)"}`];
   let last: Row | undefined;
   for (const r of rows) {
     const gone = last?.inMemory && !r.inMemory && !r.seed;
@@ -180,45 +195,56 @@ function block(
   return { lines, activity: seen.length ? seen[seen.length - 1]! : "" };
 }
 
-/** The history of one memory (fault or info): one block per module (`ecus`, else every one) and code. */
-function memory(q: { ecus: string[] | undefined }, code: number | undefined, jobs: { list: string; detail: string }, seed: SeedEntry[], sessions: Visit[], offsets: OdometerOffsets): string[] {
-  const ecus = new Set<string>(q.ecus);
-  if (!q.ecus) {
-    for (const e of seed) if (parseInt(e.code, 16) === code) ecus.add(e.ecu);
-    for (const s of sessions)
-      for (const r of s.readings()) if (r.job === jobs.list && r.args === "") ecus.add(r.module);
-  }
-  const blocks: { lines: string[]; activity: string; ecu: string; code: number }[] = [];
-  for (const ecu of [...ecus].sort()) {
-    const codes = code !== undefined ? [code] : [...codesOf(ecu, jobs.list, seed, sessions)];
+/** The modules of `reads` and of the seed rows that name none of them. */
+function modulesIn(reads: Reading[], seed: SeedEntry[], groups: Groups): Module[] {
+  // A read whose variant is known says which SGBD's codes these are.
+  const known = newestOfEach(reads.filter((r) => r.variant !== null), groups);
+  const out: Module[] = [...known, ...newestOfEach(reads.filter((r) => r.variant === null && !known.some((k) => sameModule(k, r, groups))), groups)];
+  for (const e of seed) if (!out.some((m) => sameModule(m, seedName(e), groups))) out.push(seedName(e));
+  return out;
+}
+
+/** The history of one memory (fault or info): one block per module (`asked`, else every one) and code. */
+function memory(asked: Module[] | undefined, code: number | undefined, jobs: { list: string; detail: string }, seed: SeedEntry[], all: Stored, offsets: OdometerOffsets): string[] {
+  const modules = asked ?? modulesIn(all.sessions.flatMap((s) => s.readings().filter((r) => r.job === jobs.list && r.args === "")), seed.filter((e) => parseInt(e.code, 16) === code), all.groups);
+  const blocks: { lines: string[]; activity: string; name: string; code: number }[] = [];
+  for (const m of modules) {
+    const codes = code !== undefined ? [code] : [...codesOf(m, jobs.list, seed, all)];
     for (const c of codes) {
-      const b = block(ecu, c, jobs, seed, sessions, offsets);
+      const b = block(m, c, jobs, seed, all, offsets);
       // Searching by code only: a module that never had the code is not a block.
-      if (code !== undefined && !q.ecus && !b.activity) continue;
-      blocks.push({ ...b, ecu, code: c });
+      if (code !== undefined && !asked && !b.activity) continue;
+      blocks.push({ ...b, name: moduleName(m, all.groups), code: c });
     }
   }
-  blocks.sort((a, b) => (a.activity < b.activity ? 1 : a.activity > b.activity ? -1 : a.ecu === b.ecu ? a.code - b.code : a.ecu < b.ecu ? -1 : 1));
+  blocks.sort((a, b) => (a.activity < b.activity ? 1 : a.activity > b.activity ? -1 : a.name === b.name ? a.code - b.code : a.name < b.name ? -1 : 1));
   return blocks.flatMap((b, i) => (i ? ["", ...b.lines] : b.lines));
 }
 
-/** For a module with no fault history: how many sessions read its fault memory, and which did not. `sessions` oldest first. */
-function readCount(ecu: string, sessions: Visit[]): string {
-  const read = sessions.filter((s) => listOf(s, ecu, "FS_LESEN") !== undefined).length;
-  if (read === 0) return `${ecu}: not read in any stored session`;
-  const notRead = sessions.filter((s) => listOf(s, ecu, "FS_LESEN") === undefined).map((s) => day(s.start));
-  return `${ecu}: read in ${plural(read, "session")}, no faults stored${notRead.length ? `; not read in ${plural(notRead.length, "session")} (${notRead.join(", ")})` : ""}`;
+/** For a module with no fault history: how many sessions read its fault memory, and which did not. */
+function readCount(m: Module, all: Stored): string {
+  const name = moduleName(m, all.groups);
+  const notRead = all.sessions.filter((s) => listOf(all, s, m, "FS_LESEN") === undefined).map((s) => day(s.start));
+  const read = all.sessions.length - notRead.length;
+  if (read === 0) return `${name}: not read in any stored session`;
+  return `${name}: read in ${plural(read, "session")}, no faults stored${notRead.length ? `; not read in ${plural(notRead.length, "session")} (${notRead.join(", ")})` : ""}`;
 }
 
 /**
- * The modules whose history `ecu` asks for: those that answered reads sent to it as a group, and
- * `ecu` itself when a read or the seed has it, or when no module answered.
+ * The modules whose history the name `ecu` asks for: those with a read sent to it or answered by it,
+ * or `ecu` itself when only the seed, or nothing, has it. `answered`: the names their history is
+ * kept under, when `ecu` is a group.
  */
-function modulesOf(ecu: string, seed: SeedEntry[], sessions: Visit[]): { ecus: string[]; answered: string[] } {
-  const reads = sessions.flatMap((s) => s.readings());
-  const answered = [...new Set(reads.flatMap((r) => (r.asked === ecu && r.module !== ecu ? [r.module] : [])))].sort();
-  const own = !answered.length || reads.some((r) => r.module === ecu) || seed.some((e) => e.ecu === ecu);
-  return { ecus: [...answered, ...(own ? [ecu] : [])], answered };
+function modulesOf(ecu: string, seed: SeedEntry[], all: Stored): { modules: Module[]; answered: string[]; names: string[] } {
+  const reads = all.sessions.flatMap((s) => s.readings()).filter((r) => isFrom(r, ecu));
+  const modules = modulesIn(reads, seed.filter((e) => e.ecu === ecu), all.groups);
+  const through = reads.filter((r) => r.asked === ecu && r.module !== ecu);
+  const sorted = (names: string[]) => [...new Set(names)].sort();
+  return {
+    modules: modules.length ? modules : [{ asked: ecu, module: ecu }],
+    answered: sorted(through.map((r) => r.module)),
+    names: sorted(through.map((r) => moduleName(modules.find((m) => sameModule(m, r, all.groups))!, all.groups))),
+  };
 }
 
 /**
@@ -235,15 +261,17 @@ export function faultHistory(q: HistoryQuery, seed: ReturnType<typeof readSeed>,
   const out: string[] = [];
   if (seed && "error" in seed) out.push(`seed file not used: ${seedPath}: ${seed.error}`);
   const seedRows = seed && "entries" in seed ? seed.entries : [];
-  const ordered = [...sessions].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  const all: Stored = { sessions: [...sessions].sort((a, b) => Date.parse(a.start) - Date.parse(b.start)), groups: groupsIn(...sessions.map((s) => s.readings())) };
   const asked = q.ecu?.trim().toUpperCase();
-  const modules = asked ? modulesOf(asked, seedRows, ordered) : undefined;
-  if (modules?.answered.length) out.push(`${asked}: answered by ${modules.answered.join(", ")}; the history is kept under that name.`, "");
-  const query = { ecus: modules?.ecus };
-  const fault = memory(query, code, { list: "FS_LESEN", detail: "FS_LESEN_DETAIL" }, seedRows, ordered, offsets);
-  out.push(...(fault.length ? fault : code === undefined && modules ? modules.ecus.map((e) => readCount(e, ordered)) : ["No fault history found for this ecu/code in the seed file or the stored car sessions."]));
+  const found = asked ? modulesOf(asked, seedRows, all) : undefined;
+  if (found?.answered.length) {
+    const that = found.names.join() === found.answered.join() ? "that name" : found.names.join(", ");
+    out.push(`${asked}: answered by ${found.answered.join(", ")}; the history is kept under ${that}.`, "");
+  }
+  const fault = memory(found?.modules, code, { list: "FS_LESEN", detail: "FS_LESEN_DETAIL" }, seedRows, all, offsets);
+  out.push(...(fault.length ? fault : code === undefined && found ? found.modules.map((m) => readCount(m, all)) : ["No fault history found for this ecu/code in the seed file or the stored car sessions."]));
   if (q.includeInfoMemory) {
-    const info = memory(query, code, { list: "IS_LESEN", detail: "IS_LESEN_DETAIL" }, [], ordered, offsets);
+    const info = memory(found?.modules, code, { list: "IS_LESEN", detail: "IS_LESEN_DETAIL" }, [], all, offsets);
     out.push("", "info memory", ...(info.length ? info : ["  none found"]));
   }
   return out.join("\n");

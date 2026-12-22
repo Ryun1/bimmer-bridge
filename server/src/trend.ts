@@ -163,20 +163,21 @@ function offDrainCell(cur: Visit, a: Reading | undefined): string {
   return off ? String(off.mA) : NOT_READ;
 }
 
-/** Block 3 rows of `cur` not in `prev`, by module; `?` when either read is missing. */
-function wakeCell(cur: Visit, prev: Visit | undefined): string {
+/** Block 3 rows of `cur` not in the previous visit's read, by module; `?` when either read is missing (an older visit's does not stand in). */
+function wakeCell(tl: Timeline, cur: Visit): string {
   const b = cur.latest(KGM, BLOCK_3);
-  const a = prev ? prev.latest(KGM, BLOCK_3) : undefined;
+  const before = b && tl.before(cur, b, BLOCK_3);
+  const a = before && !before.standIn ? before.reading : undefined;
   if (!a || !b) return "?";
-  const before = parseBlock(asResult(a)).records;
+  const old = parseBlock(asResult(a)).records;
   const now = parseBlock(asResult(b)).records;
-  const keys = new Set(before.map(rowKey));
+  const keys = new Set(old.map(rowKey));
   const fresh = now.filter((r) => !keys.has(rowKey(r)));
   if (!fresh.length) return "0";
   const byModule = new Map<string, number>();
   for (const r of fresh) byModule.set(moduleGroup(r), (byModule.get(moduleGroup(r)) ?? 0) + 1);
   const counted = [...byModule.entries()].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(", ");
-  const wrapped = wrapLines(before, now, BLOCK3_CAPACITY).length ? " (buffer wrapped)" : "";
+  const wrapped = wrapLines(old, now, BLOCK3_CAPACITY).length ? " (buffer wrapped)" : "";
   return `${fresh.length}: ${counted}${wrapped}`;
 }
 
@@ -231,8 +232,6 @@ export interface TrendRow {
 }
 
 export interface TrendOptions {
-  /** The stored visit before the first of `reads`, for its wake-up rows; undefined when none. */
-  before?: Visit | undefined;
   /** Stored reads older than those shown; seed rows older than the first shown read are left out then. */
   olderReads?: number;
   /** The seed file's path, for its error line. */
@@ -301,12 +300,12 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
   const head = ["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "New cycles", "Off-drain mA (calc)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
   const rows: TrendRow[] = [];
   const sleepCodes = new Map<string, string>();
-  reads.forEach((s, i) => {
+  for (const s of reads) {
     const when = storedTime(s.start).slice(0, 16);
     // The newest visit before it that holds the read, a bridge row or not.
-    const pm1 = tl.before(s, DME, PM_INFO_1)?.reading;
-    const prevRow = i === 0 ? opts.before : reads[i - 1];
-    const notes = opts.carLog?.length && prevRow ? notesCell(opts.carLog, readEnd(prevRow), readEnd(s)) : "";
+    const pm1 = tl.before(s, s.latest(DME, PM_INFO_1) ?? DME, PM_INFO_1)?.reading;
+    const previous = tl.previous(s);
+    const notes = opts.carLog?.length && previous ? notesCell(opts.carLog, readEnd(previous), readEnd(s)) : "";
     rows.push({
       key: when,
       hand: false,
@@ -323,12 +322,12 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
         offDrainCell(s, pm1),
         valueCell(s, DME, IBS, "STAT_UBATT_IBS_WERT"),
         "",
-        wakeCell(s, prevRow),
+        wakeCell(tl, s),
         ...codes.map((c) => codeCell(s, c)),
         notes,
       ],
     });
-  });
+  }
   const firstDay = reads.length ? storedTime(reads[0]!.start).slice(0, 10) : "";
   const seedRows = seed && "rows" in seed ? seed.rows.filter((r) => !opts.olderReads || r.date >= firstDay) : [];
   for (const r of seedRows) {

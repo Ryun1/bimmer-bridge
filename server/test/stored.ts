@@ -3,7 +3,14 @@ import { readingOf, timelineOf, type Reading, type ReadStore, type Timeline, typ
 import type { CarEvent } from "../src/carLog.js";
 import type { OdometerOffsets } from "../src/mileage.js";
 import { diffVisits } from "../src/sessionDiff.js";
-import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
+import type { SnapshotRead } from "../src/snapshotStore.js";
+
+export interface SessionSnapshot {
+  /** The session's start, `YYYY-MM-DDTHH:mm:ssZ`. */
+  start: string;
+  /** Keyed `ECU:JOB` or `ECU:JOB:args`, as a `.json` session is. */
+  reads: Record<string, SnapshotRead>;
+}
 
 /** A stored read; `at` ISO 8601. */
 export function read(ecu: string, job: string, sets: Record<string, unknown>[], at: string, args = "", variant: string | null = null): SnapshotRead {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detailOf, sameVisit, timelineOf, VISIT_GAP_MS, type ReadStore } from "../src/readings.js";
+import { detailOf, sameVisit, timelineOf, VISIT_GAP_MS } from "../src/readings.js";
 import { read, snap, storeOf, timeline } from "./stored.js";
 
 const D1 = "2026-12-01T09:00:00Z";
@@ -37,12 +37,18 @@ describe("a visit", () => {
     expect(v.latest("D_MOTOR", "J")?.sets).toEqual([{ N: 2 }]);
   });
 
-  it("holds nothing when its newest session cannot be read, and leaves out another that cannot", () => {
-    const store = storeOf([snap(D2B, [read("A", "J", [], D2B)]), snap(D2, [read("B", "J", [], D2)])]);
-    const without = (lost: string): ReadStore => ({ sessions: store.sessions, readings: (s) => (s === lost ? null : store.readings(s)) });
-    const newest = timelineOf(without(D2B)).visits()[0]!;
-    expect([newest.start, newest.sessions, newest.readings()]).toEqual([D2B, [], []]);
-    expect(timelineOf(without(D2)).visits()[0]!.sessions).toEqual([D2B]);
+  it("a file with no usable read is no session, whichever it is of the visit", () => {
+    const store = storeOf([snap(D2B, [read("A", "J", [], D2B)]), snap(D2, [read("B", "J", [], D2)]), snap(D1, [read("C", "J", [], D1)])]);
+    const without = (...lost: string[]) => timelineOf({ sessions: store.sessions, readings: (s) => (lost.includes(s) ? null : store.readings(s)) });
+    const newest = without(D2B);
+    expect([newest.newestVisit!.start, newest.newestVisit!.sessions, newest.passedOver, starts([...newest.sessions])]).toEqual([D2, [D2], [D2B], [D2, D1]]);
+    expect([newest.holds(D2B), newest.holds(D2), newest.holds(D3)]).toEqual(["nothing", "reads", "no file"]);
+    expect(newest.previous({ start: D3 })!.start).toBe(D2);
+    expect(newest.before({ start: D3 }, "B", "J")).toMatchObject({ standIn: false });
+    const other = without(D2);
+    expect([other.newestVisit!.sessions, other.passedOver]).toEqual([[D2B], []]);
+    const none = without(D1, D2, D2B);
+    expect([none.newestVisit, none.passedOver, none.sessions, none.visits()]).toEqual([undefined, [D2B, D2, D1], [], []]);
   });
 });
 
@@ -57,9 +63,9 @@ describe("a timeline", () => {
   it("lists the visits newest first, and as they were at a session", () => {
     expect(starts(t.visits())).toEqual([D3, D2B, D1]);
     expect(starts(t.visits(D2))).toEqual([D2, D1]);
-    expect(starts(t.earlier({ start: D3 }))).toEqual([D2B, D1]);
+    expect(starts([...t.earlier({ start: D3 })])).toEqual([D2B, D1]);
     // A car session not stored yet has visits before it all the same.
-    expect(starts(t.earlier({ start: "2026-12-02T10:00:00Z" }))).toEqual([D1]);
+    expect(starts([...t.earlier({ start: "2026-12-02T10:00:00Z" })])).toEqual([D1]);
   });
 
   it("before: the previous visit's read by module, else an older one's, which stands in", () => {
@@ -70,23 +76,25 @@ describe("a timeline", () => {
     expect(t.before(v, "ACC2", "J")).toBeUndefined();
   });
 
+  const CAS = { asked: "CAS", module: "CAS" };
   it("newest: of every read, a repeat in one session included", () => {
     const r = timeline({ start: D1, reads: [read("CAS", "J", [{ N: 1 }], at(D1, 1)), read("CAS", "J", [{ N: 2 }], at(D1, 2)), read("CAS", "J", [{ N: 3 }], "no time")] });
-    expect(r.newest((x) => x.job === "J")?.sets).toEqual([{ N: 2 }]);
-    expect(r.newest((x) => x.at < Date.parse(at(D1, 2)))?.sets).toEqual([{ N: 1 }]);
-    expect(r.newest(() => false)).toBeUndefined();
+    expect(r.newest(CAS, (x) => x.job === "J")?.sets).toEqual([{ N: 2 }]);
+    expect(r.newest(CAS, (x) => x.at < Date.parse(at(D1, 2)))?.sets).toEqual([{ N: 1 }]);
+    expect(r.newest(CAS, () => false)).toBeUndefined();
   });
 
   it("loads a session once, and only when asked for", () => {
     const store = storeOf([snap(D3, [read("A", "J", [], D3)]), snap(D2, [read("A", "J", [], D2)]), snap(D1, [read("A", "J", [], D1)])]);
     const asked: string[] = [];
     const l = timelineOf({ sessions: store.sessions, readings: (s) => (asked.push(s), store.readings(s)) });
-    const v = l.visits()[0]!;
     expect(asked).toEqual([]);
+    const v = l.newestVisit!;
     l.before(v, "A", "J");
     l.before(v, "A", "J");
     v.readings();
-    expect(asked).toEqual([D2, D3]);
+    // D1 is never come to.
+    expect(asked).toEqual([D3, D2]);
   });
 });
 
