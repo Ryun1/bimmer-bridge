@@ -261,22 +261,43 @@ its tests and in the dev replay build `ediabasd-replay`, whose cable is a record
 `ediabasd/src/main.zig` gives the front the device's cable (`ediabasd/src/service/device.zig`),
 whose opener checks the latch, that the latch's folder can be written, the gate's identity, the
 port and the holders, in that order, before it opens the device; the front checks the latch and
-the gate's identity before the job service too. Tests in `ediabasd/src/structure_test.zig` and
-`ediabasd/src/main.zig` hold that: libkline's device open is named once, in `service/device.zig`,
-and that name only there and in `main.zig`, never in a test; `Device.init` is the only function
-there that takes the device function, and it takes the latch, the gate's identity and the holder
-check with it; `main.zig` names nothing of the link, the interpreter, the dev builds or the test
-helpers, and gives the command line only the device's cable; the word replay appears in no source
-file outside `link/`, `interp/`, `dev/` and `testing/`, so no switch in the installed binary can
-turn on a recording; and the compiled binary holds the device opener and no opener of a recording
-(a check of its symbols). No test opens the device: each is given a function that records its
-arguments. An installed engine refuses a config naming a recording (`replay`, an unknown key,
-exit 78). The dev replay build is installed only by `zig build replay`, into `zig-out/dev/`,
-never `zig-out/bin`; it refuses a state folder that is not its own, so a recording's refusal never
-latches the installed engine. The MCP server warns on it in `bridge_health`, marks every answer
-from it, and refuses every `ediabas_*` tool on it unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE`
-and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder
-(`server/src/engineHealth.ts`), so a recording's reads never reach the owner's store.
+the gate's identity before the job service too.
+
+What enforces that:
+
+- **The compiler: who can name the open.** libkline is three Zig modules over one set of files
+  (`kline/build.zig`). The engine is built on `kline`, which exports the gated session and neither
+  the port, the system calls nor the device open. The open is alone in `kline_device`, which
+  `ediabasd/build.zig` gives to `service/device.zig` only, and that file only to the installed
+  executable. In the engine module, the dev tools, the test helpers and every test, code that
+  names one of them does not compile. `zig build test` and every install compile, for each of
+  those modules, a file that names them all, and fail unless the compiler refuses each
+  (`refusedBuild`, `ediabasd/build.zig`).
+- **Tests that read the source** (`ediabasd/src/structure_test.zig`): what the compiler cannot
+  hold. `build.zig` gives those modules to nothing else. `service/device.zig` names the open once,
+  and `Device.init` is the only function there that takes the device function; it takes the latch,
+  the gate's identity and the holder check with it. Only the link, the recording opener and
+  `service/device.zig` name libkline's session, and the first two only a stated list of its
+  members: Zig has no private fields, so the session's `device` field still holds the port.
+- **A check of the compiled binaries' symbols** (`ediabasd/src/testing/symbols.zig`, and
+  `ediabasd/src/main.zig` for the installed one): no device open is linked into the dev tools or
+  the test binaries it reads, however it was reached.
+
+None of them sees a raw open of the device path through the operating system, written by hand.
+
+The same source tests hold that `main.zig` names nothing of the link, the interpreter, the dev
+builds or the test helpers, and gives the command line only the device's cable; the word replay
+appears in no source file outside `link/`, `interp/`, `dev/` and `testing/`, so no switch in the
+installed binary can turn on a recording; and the compiled binary holds the device opener and no
+opener of a recording (a check of its symbols). No test opens the device: each is given a function
+that records its arguments. An installed engine refuses a config naming a recording (`replay`, an
+unknown key, exit 78). The dev replay build is installed only by `zig build replay`, into
+`zig-out/dev/`, never `zig-out/bin`; it refuses a state folder that is not its own, so a
+recording's refusal never latches the installed engine. The MCP server warns on it in
+`bridge_health`, marks every answer from it, and refuses every `ediabas_*` tool on it unless
+`EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is
+inside the data folder (`server/src/engineHealth.ts`), so a recording's reads never reach the
+owner's store.
 
 **The engine pin.** In a checkout, `scripts/update-mac.sh` pins the one binary it builds,
 `ediabasd/zig-out/bin/ediabasd`, in `engine-pin.json` at the repo root (git-ignored, mode 0600: its
