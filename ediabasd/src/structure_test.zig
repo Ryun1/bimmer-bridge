@@ -1,17 +1,20 @@
-//! The structure tests: the roadmap's anti-goals, tested. Only src/service/device.zig names
-//! libkline's device open, and only the installed ediabasd (src/main.zig) is given it, through
-//! the one constructor that also takes the latch, the gate's identity and the holder check (plan
-//! 5, task 15); no test, dev tool or test helper can reach it. A recording is opened in place of
-//! the cable only by the opener under testing/; and nothing the installed ediabasd is built from
-//! reaches the dev tools or that opener.
+//! The structure tests: the roadmap's anti-goals, tested, where the compiler cannot hold them. That
+//! no test, dev tool or test helper can name libkline's port or its device open is the compiler's:
+//! their modules are not given them, and build.zig proves it (refusedBuild). Held here: that
+//! build.zig keeps those modules apart; that src/service/device.zig, which is given the open, hands
+//! it on once, to the one constructor that also takes the latch, the gate's identity and the holder
+//! check (plan 5, task 15); who names libkline's session, whose `device` field holds the port (Zig
+//! has no private fields); that a recording is opened in place of the cable only by the opener under
+//! testing/; and that nothing the installed ediabasd is built from reaches the dev tools or that
+//! opener.
 //!
 //! Each walks the real tree (src/ and the package around it), never a list of files, and fails on
 //! a file it cannot read, a symbolic link, or anything that is neither a file nor a folder. The
 //! words they look for are built from pieces, so that this file does not hold them itself. What a
 //! scan of the source cannot see (a name built at compile time, a type taken by reflection) is
 //! caught by the symbol check (src/testing/symbols.zig, and src/main.zig's own for the installed
-//! executable), which reads every binary the package builds: ediabasd, ediabasd-run and the four
-//! test binaries. What none of them can see is said in each test's comment, and here:
+//! executable), which reads every binary the package builds but the test binary of
+//! testing/job_cases.zig. What none of them can see is said in each test's comment, and here:
 //!
 //! - A raw open of a device node through the OS (`std.c.open`, `std.Io.Dir.openFile` on a /dev
 //!   path) in any file: the anti-goal is about libkline's openers, and an OS open is not one of
@@ -272,9 +275,10 @@ fn named(list: []const []const u8, name: []const u8) bool {
     return false;
 }
 
-/// The parts of libkline that open the cable, open or write a recording, and its raw system calls
-/// and pty helpers.
-const cable_parts = [_][]const u8{ "port", "session", "Port", "Session", "recording", "sys", "testing" };
+/// The parts of the engine's `kline` that lead to the cable: the session, whose fields hold the
+/// port and which opens a recording, and the recordings. The port itself, the system calls, the pty
+/// helpers and the device open are not in that module (build.zig proves that no name reaches them).
+const cable_parts = [_][]const u8{ "session", "Session", "recording" };
 
 /// The files that may name `cable_parts`: the link, and the recording opener under testing/.
 fn mayNameCable(f: Source) bool {
@@ -373,169 +377,83 @@ test "D1: only src/link/, src/testing/replay.zig and src/service/device.zig name
     try std.testing.expect(named_in_device >= 1);
 }
 
-/// Where libkline's device open is named in `f` (each needle's every place), as `Place`s.
-const Place = struct { path: []const u8, line: []const u8 };
-
-fn lineAt(text: []const u8, at: usize) []const u8 {
-    const start = if (std.mem.lastIndexOfScalar(u8, text[0..at], '\n')) |n| n + 1 else 0;
-    const end = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
-    return std.mem.trim(u8, text[start..end], " \t\r");
-}
-
-/// Every place a device-open needle is written in `files`, in the text as written and with its
-/// escaped identifiers decoded (a place found both ways counts once).
-fn deviceOpenPlaces(a: std.mem.Allocator, files: []const Source) ![]const Place {
-    var out: std.ArrayList(Place) = .empty;
-    for (files) |f| {
-        for (device_open_needles) |n| {
-            var lines: std.ArrayList([]const u8) = .empty;
-            const texts: []const []const u8 = if (f.decoded.ptr == f.text.ptr) &.{f.text} else &.{ f.text, f.decoded };
-            for (texts, 0..) |text, pass| {
-                const seen = lines.items.len;
-                var at: usize = 0;
-                while (std.mem.indexOfPos(u8, text, at, n)) |i| : (at = i + 1) {
-                    const line = lineAt(text, i);
-                    // The decoded pass adds only what the text as written did not show.
-                    if (pass == 1 and named(lines.items[0..seen], line)) continue;
-                    try lines.append(a, line);
-                }
-            }
-            for (lines.items) |line| try out.append(a, .{ .path = f.path, .line = line });
-        }
-    }
-    return out.items;
-}
-
-/// The one line that names libkline's device open.
-const open_device_line = "pub const " ++ open_device_name ++ ": OpenDeviceFn = kl" ++ "ine_device.open" ++ "Device;";
-
-test "libkline's device open is named once, in src/service/device.zig, as open_device" {
-    // Catches libkline's device open (both of its functions), the port's own open, and every C
-    // entry point of libkline that opens anything (the needles below), anywhere under src/ and in
-    // build.zig, whatever the file, written out (a comment too) or as an escaped identifier
-    // (`@"openDev\x69ce"` is decoded first), but for the one declaration in device.zig that binds
-    // it to `open_device`. How the files that may name the session are held further is the D1
-    // test's and the next one's; who may name `open_device`, the test after. Cannot see: a name
-    // built at compile time in a file that may use reflection, applied to a type reached through
-    // the link; the symbol check (src/testing/symbols.zig) holds every binary but the installed
-    // one to it, and src/main.zig's the installed one to its device opener.
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const src = try readSources(a);
-    const pkg = try readPackageZig(a);
-    try std.testing.expect(src.len + pkg.len >= 42);
-    const places = try std.mem.concat(a, Place, &.{ try deviceOpenPlaces(a, src), try deviceOpenPlaces(a, pkg) });
-    var found: usize = 0;
-    for (places) |p| {
-        if (std.mem.eql(u8, p.path, device_file) and std.mem.eql(u8, p.line, open_device_line)) continue;
-        found += 1;
-        std.debug.print("{s} names libkline's device open: {s}\n", .{ p.path, p.line });
-    }
-    try std.testing.expectEqual(0, found);
-    try std.testing.expectEqual(1, places.len);
-    // The scan sees a second naming, in device.zig or anywhere else, and an escaped one.
-    for ([_]struct { path: []const u8, add: []const u8 }{
-        .{ .path = device_file, .add = "\nconst again = kl" ++ "ine_device.open" ++ "Device;\n" },
-        .{ .path = device_file, .add = "\n// see session.open" ++ "Device\n" },
-        .{ .path = "front.zig", .add = "\nconst p = @\"Port\".open;\n" },
-        .{ .path = "health.zig", .add = "\nconst x = k.@\"open\\x44evice\";\n" },
-        .{ .path = "dev/run_main.zig", .add = "\nextern fn kline" ++ "_open() void;\n" },
-    }) |m| {
-        const files = try a.dupe(Source, src);
-        for (files) |*f| if (std.mem.eql(u8, f.path, m.path)) {
-            const text = try std.mem.concatWithSentinel(a, u8, &.{ f.text, m.add }, 0);
-            f.* = .{ .path = f.path, .text = text, .decoded = try decodedText(a, f.path, text) };
-        };
-        const more = try deviceOpenPlaces(a, files);
-        if (more.len != 2) {
-            std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.add });
-            return error.TestUnexpectedResult;
-        }
-    }
-}
-
-/// Where `open_device` is named in `f` outside code only its tests reach, and inside it: an
-/// identifier (escapes decoded), or a string literal holding the name (for @field).
-fn namingsOfTheOpen(a: std.mem.Allocator, f: Source) !struct { live: usize, in_tests: usize } {
-    const toks = try tokensOf(a, f.text);
-    const mask = try testOnlyWide(a, f.path, f.text, toks);
-    var live: usize = 0;
-    var in_tests: usize = 0;
-    for (toks, 0..) |t, i| {
-        const hit = switch (t.tag) {
-            .identifier => std.mem.eql(u8, try identName(a, tokenText(f.text, t)), open_device_name),
-            // This file's own strings (its test names, its reasons) are not read: what it
-            // compiles is held by the root test binary's symbol check.
-            .string_literal, .multiline_string_literal_line => !std.mem.eql(u8, f.path, "structure_test.zig") and std.mem.indexOf(u8, tokenText(f.text, t), open_device_name) != null,
-            else => false,
-        };
-        if (!hit) continue;
-        if (mask[i]) in_tests += 1 else live += 1;
-    }
-    return .{ .live = live, .in_tests = in_tests };
-}
-
-/// What the files do that breaks "open_device is named in device.zig and main.zig only, outside
-/// their tests", or null: a naming in any other .zig file (tests, dev/ and testing/ included);
-/// in device.zig, any but its one declaration; in main.zig, one inside its tests, or none
-/// outside them.
-fn namingBreaks(a: std.mem.Allocator, files: []const Source) !?[]const u8 {
-    var in_main: usize = 0;
-    for (files) |f| {
-        if (!f.isZig()) continue;
-        const n = try namingsOfTheOpen(a, f);
-        if (std.mem.eql(u8, f.path, device_file)) {
-            if (n.in_tests > 0) return "names open_device in device.zig's tests";
-            if (n.live != 1) return "names open_device in device.zig other than in its declaration";
-        } else if (std.mem.eql(u8, f.path, "main.zig")) {
-            if (n.in_tests > 0) return "names open_device in main.zig's tests";
-            in_main += n.live;
-        } else if (n.live + n.in_tests > 0) return "names open_device outside device.zig and main.zig";
-    }
-    if (in_main == 0) return "main.zig does not name open_device";
+/// What device.zig does that breaks "names libkline's device open once, as `open_device`, and that
+/// nowhere else", or null.
+fn openNamingBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
+    const toks = try tokensOf(a, text);
+    const module = "kl" ++ "ine_device";
+    if (tokenRuns(text, toks, &.{ "pub", "const", open_device_name, ":", "OpenDeviceFn", "=", module, ".", "open" ++ "Device", ";" }) != 1)
+        return "does not declare open_device as libkline's device open";
+    var of_module: usize = 0;
+    var of_open: usize = 0;
+    for (toks) |t| switch (t.tag) {
+        .identifier => {
+            const id = try identName(a, tokenText(text, t));
+            if (std.mem.eql(u8, id, module)) of_module += 1;
+            if (std.mem.eql(u8, id, open_device_name)) of_open += 1;
+        },
+        // The module's import is its one string.
+        .string_literal => if (std.mem.eql(u8, try literal(a, tokenText(text, t)), module)) {
+            of_module += 1;
+        },
+        else => {},
+    };
+    // `const m = @import("m");` and the declaration.
+    if (of_module != 3) return "names libkline's device open other than in open_device's declaration";
+    if (of_open != 1) return "names open_device other than in its declaration";
     return null;
 }
 
-test "open_device is named in device.zig and main.zig only: no test, and nothing under dev/ or testing/, can reach the device" {
-    // Every .zig file under src/: `open_device` as an identifier (escapes decoded) or inside a
-    // string literal (for @field) only in device.zig's declaration and in main.zig's code, never
-    // in a test block or in a declaration only tests reach (`testOnlyWide`). main.zig's own tests
-    // run the compiled binary as a child process, each on a request refused before any open
-    // (P5-F2: a port that names no device), and name nothing of it. Cannot see: the name built
-    // from pieces at compile time (`@field(d, "open_" ++ "dev" ++ "ice")`) or the function taken
-    // from the Session type by reflection; the symbol check (src/testing/symbols.zig) holds every
-    // test binary, the dev runner, the fixtures' writer and the dev build on a recording to
-    // holding no device open at all.
+test "src/service/device.zig names libkline's device open once, as open_device, and calls neither" {
+    // Who else may name them is the compiler's: no other module is given `kline_device`, only the
+    // installed executable is given `device`, and device.zig's own tests are built without the
+    // open (build.zig, `boundary`). What is left is this file, which has the open: outside the one
+    // declaration that main.zig hands to `Device.init`, it names it nowhere, so that nothing in it
+    // opens the cable but through a Device (the next test), and main.zig is handed no second name.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const files = try readSources(a);
-    if (try namingBreaks(a, files)) |why| {
-        std.debug.print("{s}\n", .{why});
+    const text = (sourceAt(try readSources(a), device_file) orelse return error.TestUnexpectedResult).text;
+    if (try openNamingBreaks(a, text)) |why| {
+        std.debug.print("{s} {s}\n", .{ device_file, why });
         return error.TestUnexpectedResult;
     }
-    const head = "const std = @import(\"std\");";
-    const M = struct { path: []const u8, from: []const u8 = head, to: []const u8, why: []const u8 };
-    for ([_]M{
-        .{ .path = "front.zig", .to = head ++ " test { _ = @import(\"service/device.zig\")." ++ open_device_name ++ "; }", .why = "names open_device outside device.zig and main.zig" },
-        .{ .path = "dev/run_main.zig", .to = head ++ " const o = @import(\"ediabasd\").service.device.@\"" ++ open_device_name ++ "\";", .why = "names open_device outside device.zig and main.zig" },
-        .{ .path = "testing/cable_rig.zig", .to = head ++ " const o = @field(@import(\"../service/device.zig\"), \"" ++ open_device_name ++ "\");", .why = "names open_device outside device.zig and main.zig" },
-        .{ .path = device_file, .to = head ++ " test { _ = " ++ open_device_name ++ "; }", .why = "names open_device in device.zig's tests" },
-        .{ .path = device_file, .to = head ++ " pub const again = " ++ open_device_name ++ ";", .why = "names open_device in device.zig other than in its declaration" },
-        .{ .path = "main.zig", .to = head ++ " test { _ = ediabasd.service.device." ++ open_device_name ++ "; }", .why = "names open_device in main.zig's tests" },
+    const module = "kl" ++ "ine_device";
+    const again = "names libkline's device open other than in open_device's declaration";
+    const elsewhere = "names open_device other than in its declaration";
+    for ([_]struct { add: []const u8, why: []const u8 }{
+        .{ .add = "\nconst again = " ++ module ++ ".open" ++ "Device;\n", .why = again },
+        .{ .add = "\nconst again = @import(\"" ++ module ++ "\").open" ++ "Device;\n", .why = again },
+        .{ .add = "\nconst again = @\"kline_dev\\x69ce\";\n", .why = again },
+        .{ .add = "\npub const again = " ++ open_device_name ++ ";\n", .why = elsewhere },
+        .{ .add = "\npub fn f() void { _ = @\"open_dev\\x69ce\"; }\n", .why = elsewhere },
+        .{ .add = "\ntest { _ = " ++ open_device_name ++ "; }\n", .why = elsewhere },
     }) |m| {
-        imports_say_why = false;
-        defer imports_say_why = true;
-        const why = try namingBreaks(a, try mutatedFiles(a, files, m.path, m.from, m.to)) orelse {
-            std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.to });
+        const why = try openNamingBreaks(a, try std.mem.concatWithSentinel(a, u8, &.{ text, m.add }, 0)) orelse {
+            std.debug.print("not caught: {s}\n", .{m.add});
             return error.TestUnexpectedResult;
         };
-        if (!std.mem.eql(u8, m.why, why)) {
-            std.debug.print("{s}: {s}: caught as \"{s}\", not \"{s}\"\n", .{ m.path, m.to, why, m.why });
-            return error.TestUnexpectedResult;
-        }
+        try std.testing.expectEqualStrings(m.why, why);
     }
+}
+
+test "nothing names libkline's C entry points that open" {
+    // An `extern fn` needs no module, so the compiler does not refuse one; it links only if
+    // libkline's C ABI is linked too, which build.zig's rules refuse. Every file under src/ and
+    // build.zig, in code or a comment.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const needle = "kline" ++ "_open";
+    var found: usize = 0;
+    for ([_][]const Source{ try readSources(a), try readPackageZig(a) }) |files| for (files) |f| {
+        if (!f.holds(needle)) continue;
+        found += 1;
+        std.debug.print("{s} names {s}\n", .{ f.path, needle });
+    };
+    try std.testing.expectEqual(0, found);
+    const text: [:0]const u8 = "extern fn @\"kline\\x5fopen\"() void;";
+    try std.testing.expect((Source{ .path = "x.zig", .text = text, .decoded = try decodedText(a, "x.zig", text) }).holds(needle));
 }
 
 test "front.zig holds no no_interpreter" {
@@ -730,8 +648,6 @@ test "Device.init is the only function in device.zig that takes an OpenDeviceFn,
     }
 }
 
-const device_open_needles = [_][]const u8{ "open" ++ "Device", "Port" ++ ".open", "kline" ++ "_open" };
-
 /// The pieces of each needle in src/main.zig's `device_opens` list, read from its source: main.zig
 /// cannot import src/testing/symbols.zig (main.zig names nothing of testing/, tests included),
 /// so it keeps its own copy, which this reads as written.
@@ -765,13 +681,10 @@ fn mainDeviceOpens(a: std.mem.Allocator, text: [:0]const u8) ![]const []const []
     }
 }
 
-test "the device-open needles are one list in three places: testing/symbols.zig, main.zig and this file" {
+test "the device-open needles are one list in two places: testing/symbols.zig and main.zig" {
     // The symbol check's needles (testing/symbols.zig's `device_opens`) are the list. main.zig's
-    // copy (for the installed executable, read whole) must hold the same pieces in the same order,
-    // and this file's source needles must be the same opens in the same order, each exactly the
-    // join of its symbol's last pieces as source spells the name: session.zig's open without
-    // `session.`, the port's open with its type, the C export whole. A needle added to one
-    // copy and not the others, or a source needle longer or shorter than that, fails here.
+    // copy (for the installed executable, read whole) must hold the same pieces in the same order. A
+    // needle added to one copy and not the other fails here.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -784,17 +697,6 @@ test "the device-open needles are one list in three places: testing/symbols.zig,
     for (list, in_main) |want, got| {
         try std.testing.expectEqual(want.len, got.len);
         for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
-    }
-    try std.testing.expectEqual(list.len, device_open_needles.len);
-    // Where in each symbol's pieces its source spelling starts.
-    const source_from = [_]usize{ 1, 1, 0 };
-    try std.testing.expectEqual(list.len, source_from.len);
-    for (list, source_from, device_open_needles) |pieces, from, source| {
-        const want = try std.mem.concat(a, u8, pieces[from..]);
-        if (!std.mem.eql(u8, want, source)) {
-            std.debug.print("the source needle \"{s}\" is not \"{s}\"\n", .{ source, want });
-            return error.TestUnexpectedResult;
-        }
     }
 }
 
@@ -1108,7 +1010,7 @@ test "src/link/ and src/testing/replay.zig name only the stated part of libkline
 }
 
 test "every open of libkline's session.zig is a device open or the replay open, each a needle" {
-    // Holds the needles above to libkline as it is: a new opener (say a device open under another
+    // Holds the symbol checks' needles (testing/symbols.zig) to libkline as it is: a new opener (say a device open under another
     // name) fails here until a test names it, so that nothing the link exports (its session type)
     // carries an open these tests do not look for (ruling P4-R10 e). The session's own opens are
     // the two of the replay; the two of the device are functions of the file, outside the type.
@@ -1142,7 +1044,7 @@ test "every open of libkline's session.zig is a device open or the replay open, 
 
 test "the replay open is named only in src/testing/replay.zig" {
     // Catches libkline's replay open (both of its functions) anywhere else under src/ or in
-    // build.zig (libkline's C entry point for it is the test above's). Cannot see a name built at compile
+    // build.zig (libkline's C entry point for it: "nothing names libkline's C entry points that open"). Cannot see a name built at compile
     // time (see the test above).
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
