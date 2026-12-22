@@ -4,13 +4,20 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eventLine, type CarEvent } from "../src/carLog.js";
 import { localTime, valueText } from "../src/formatCommon.js";
-import { mergeSessions, type MergedSnapshot } from "../src/sessionDiff.js";
 import type { SessionSnapshot } from "../src/snapshotStore.js";
-import { readTrendSeed, saveTrend, trendTable, type TrendCode } from "../src/trend.js";
+import { readTrendSeed, saveTrend, trendTable as tableOf, type TrendCode, type TrendOptions } from "../src/trend.js";
 import { earlierRead } from "./kgmBlock3Fixture.js";
+import { timeline } from "./stored.js";
 
 /** The stored car session of 2026-12-02 (the reads the trend uses, `_TEL_*` fields left out). */
 const session = (): SessionSnapshot => JSON.parse(readFileSync(new URL("./data/session-2026-12-02.json", import.meta.url), "utf8"));
+
+/** The table of these sessions, each a visit; `before` and `earlier` are stored too, and not shown. */
+function trendTable(shown: SessionSnapshot[], seed: Parameters<typeof tableOf>[2], codes: TrendCode[], offsets: Parameters<typeof tableOf>[4], o: Omit<TrendOptions, "before"> & { before?: SessionSnapshot; earlier?: SessionSnapshot[] } = {}): string {
+  const { before, earlier = [], ...opts } = o;
+  const t = timeline(...shown, ...(before ? [before] : []), ...earlier);
+  return tableOf(t, shown.map((s) => t.visit(s.start)), seed, codes, offsets, { ...opts, before: before && t.visit(before.start) });
+}
 
 const CODES: TrendCode[] = [
   { ecu: "N62_TUE", code: "2DED", label: "2DED" },
@@ -59,7 +66,7 @@ describe("readTrendSeed", () => {
 });
 
 describe("trendTable", () => {
-  const read = (): MergedSnapshot => mergeSessions([session()]);
+  const read = (): SessionSnapshot => session();
   const seed = () => ({ rows: [{ date: "2026-11-30", soc: 78, restingV: 12.4, note: "after a week parked", source: "owner's notes" }] });
 
   it("the columns, in order", () => {
@@ -126,7 +133,7 @@ describe("trendTable", () => {
     prev.start = "2026-11-28T10:00:00Z";
     const b3 = prev.reads["KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3"]!;
     b3.sets = earlierRead(b3.sets as Record<string, unknown>[], 2, false) as typeof b3.sets;
-    const t = trendTable([mergeSessions([prev]), mergeSessions([cur])], null, [], {});
+    const t = trendTable([prev, cur], null, [], {});
     expect(cell(t, 0, "Wake rows new")).toBe("?");
     expect(cell(t, 1, "Wake rows new")).toMatch(/^2: /);
   });
@@ -135,7 +142,7 @@ describe("trendTable", () => {
     const PM1 = "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1";
     const KEY = (i: number) => (i === 1 ? "STAT_RUHESTROM_VOR_1_ZYKLUS" : `STAT_RUHESTROM_VOR_${i}_ZYKLEN`);
     /** The 2026-12-02 session with its PM_INFO_1 cycles (VOR_1 … VOR_31) and charge counters set. */
-    function withPm1(start: string, at: string, cycles: unknown[], c: { charge: number; discharge: number; running: number }): MergedSnapshot {
+    function withPm1(start: string, at: string, cycles: unknown[], c: { charge: number; discharge: number; running: number }): SessionSnapshot {
       const s = session();
       s.start = start;
       const r = s.reads[PM1]!;
@@ -143,7 +150,7 @@ describe("trendTable", () => {
       const set = r.sets[0]!;
       cycles.forEach((v, i) => (set[KEY(i + 1)] = v));
       Object.assign(set, { STAT_BATTERIELADUNG_GESAMT_WERT: c.charge, STAT_BATTERIEENTLADUNG_GESAMT_WERT: c.discharge, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: c.running });
-      return mergeSessions([s]);
+      return s;
     }
     // 31 distinct stored values, newest first: only one shift fits.
     const older = Array.from({ length: 31 }, (_, i) => `${(i * 7) % 31} stored text`);
@@ -178,14 +185,14 @@ describe("trendTable", () => {
     });
 
     it("a row without the read compares with the newest earlier row that holds it (A, B without, C: C against A)", () => {
-      const none = mergeSessions([{ ...session(), start: "2026-12-13T19:09:51Z" }]);
+      const none = { ...session(), start: "2026-12-13T19:09:51Z" };
       delete none.reads[PM1];
       const t = trendTable([a, none, b], null, [], {});
       expect(cell(t, 1, "New cycles")).toBe("?");
       expect(cell(t, 2, "New cycles")).toBe("2: 1× 80–200 mA");
       expect(cell(t, 2, "Off-drain mA (calc)")).toBe("213");
       // Before the first shown row: the read before it, else the earlier reads.
-      const viaBefore = trendTable([b], null, [], {}, { before: none, earlier: (k) => a.reads[k] });
+      const viaBefore = trendTable([b], null, [], {}, { before: none, earlier: [a] });
       expect(cell(viaBefore, 0, "New cycles")).toBe("2: 1× 80–200 mA");
       expect(cell(viaBefore, 0, "Off-drain mA (calc)")).toBe("213");
       expect(t).toMatch(/^- New cycles: N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 completed sleep cycles new since the newest earlier bridge row that holds the read/m);
@@ -219,9 +226,9 @@ describe("trendTable", () => {
     it("off-drain is – when it cannot be calculated: a counter lower, reads under 6 h apart, the job not read", () => {
       const reset = withPm1("2026-12-20T22:25:00Z", "2026-12-20T22:29:03Z", older, { charge: 2, discharge: 1, running: 0.1 });
       expect(cell(trendTable([a, reset], null, [], {}), 1, "Off-drain mA (calc)")).toBe("–");
-      const soon = withPm1("2026-12-05T01:00:00Z", "2026-12-05T01:13:03Z", older, { charge: 840, discharge: 26, running: 0.9 });
+      const soon = withPm1("2026-12-05T02:11:00Z", "2026-12-05T02:12:03Z", older, { charge: 840, discharge: 26, running: 0.9 });
       expect(cell(trendTable([a, soon], null, [], {}), 1, "Off-drain mA (calc)")).toBe("–");
-      const none = mergeSessions([{ ...session(), start: "2026-12-20T22:25:00Z" }]);
+      const none = { ...session(), start: "2026-12-20T22:25:00Z" };
       delete none.reads[PM1];
       const t = trendTable([a, none], null, [], {});
       expect(cell(t, 1, "Off-drain mA (calc)")).toBe("–");
@@ -233,7 +240,7 @@ describe("trendTable", () => {
     const s = session();
     delete s.reads["N62_TUE:STATUS_IBS_MESSWERTE"];
     delete s.reads["N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_2"];
-    const t = trendTable([mergeSessions([s])], null, [], {});
+    const t = trendTable([s], null, [], {});
     expect(cell(t, 0, "IBS V")).toBe("–");
     expect(cell(t, 0, "Q SOC (Ah)")).toBe("–");
     expect(cell(t, 0, "SOC fit")).toBe("–");
@@ -242,16 +249,16 @@ describe("trendTable", () => {
   it("a blank (all-ones) dash value is no stamp, not a mileage", () => {
     const s = session();
     s.reads["KOMB60:STATUS_GWSZ_ANZEIGE"] = { ecu: "KOMB60", job: "STATUS_GWSZ_ANZEIGE", args: "", at: "2026-12-02T20:58:00Z", variant: "KOMB60", sets: [{ STAT_GWSZ_ANZEIGE_WERT: 655350, STAT_GWSZ_ANZEIGE_EINH: "km" }] };
-    expect(cell(trendTable([mergeSessions([s])], null, [], {}), 0, "Dash mi")).toBe("no stamp");
+    expect(cell(trendTable([s], null, [], {}), 0, "Dash mi")).toBe("no stamp");
     s.reads["KOMB60:STATUS_GWSZ_ANZEIGE"]!.sets = [{ STAT_GWSZ_ANZEIGE_WERT: 196909, STAT_GWSZ_ANZEIGE_EINH: "km" }];
-    expect(cell(trendTable([mergeSessions([s])], null, [], {}), 0, "Dash mi")).toBe("122,353");
+    expect(cell(trendTable([s], null, [], {}), 0, "Dash mi")).toBe("122,353");
   });
 
   it("footer: each sleep code seen, with its stored text", () => {
     const s = session();
     const p1 = s.reads["N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1"]!.sets[0]!;
     p1.STAT_RUHESTROM_VOR_2_ZYKLEN = "12 keine Ruhestromverletzung, Standverbraucher Sonstige aktiv";
-    const t = trendTable([mergeSessions([s])], null, [], {});
+    const t = trendTable([s], null, [], {});
     expect(cell(t, 0, "Sleep (newest 3)")).toBe("0 / 12 / 0");
     expect(t).toContain("Sleep codes: 0 = keine Ruhestromverletzung, keine Standverbraucher aktiv; 12 = keine Ruhestromverletzung, Standverbraucher Sonstige aktiv");
   });
@@ -259,13 +266,13 @@ describe("trendTable", () => {
   it("watched code states: debouncing is not stored; the module's own phrase otherwise; a code read through a group name counts", () => {
     const s = session();
     // 944D: "Fehler bisher nicht aufgetreten" in the 02/12 IS_LESEN.
-    const t = trendTable([mergeSessions([s])], null, [{ ecu: "KGM_60", code: "944D", info: true, label: "944D" }, { ecu: "N62_TUE", code: "2EF4", label: "2EF4" }], {});
+    const t = trendTable([s], null, [{ ecu: "KGM_60", code: "944D", info: true, label: "944D" }, { ecu: "N62_TUE", code: "2EF4", label: "2EF4" }], {});
     expect(cell(t, 0, "944D")).not.toBe("in memory");
     expect(cell(t, 0, "944D")).not.toBe("stored");
     expect(cell(t, 0, "2EF4")).toBe("present");
     const fs = s.reads["N62_TUE:FS_LESEN"]!;
     s.reads["N62_TUE:FS_LESEN"] = { ...fs, ecu: "D_MOTOR", variant: "N62_TUE" };
-    const g = trendTable([mergeSessions([s])], null, [{ ecu: "D_MOTOR", code: "29DD", label: "G" }], {});
+    const g = trendTable([s], null, [{ ecu: "D_MOTOR", code: "29DD", label: "G" }], {});
     expect(cell(g, 0, "G")).toBe("present");
   });
 

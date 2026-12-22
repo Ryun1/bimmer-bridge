@@ -1,11 +1,10 @@
-import type { JobResult } from "./apiTypes.js";
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, localTime, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { detailLines, faultCode, faultCodeOf, faultRow, findKey, isFaultSet, listDetailNote, type KmFormat } from "./formatEdiabas.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import { readBefore, type MergedSnapshot } from "./sessionDiff.js";
+import { asResult, detailOf, takenAt, type Reading, type Visit } from "./readings.js";
+import { readBefore } from "./sessionDiff.js";
 import { saveNew } from "./sessionReport.js";
-import type { SnapshotRead } from "./snapshotStore.js";
 import type { TrendRows } from "./trend.js";
 import { maskDeep, vinsIn } from "./vinMask.js";
 
@@ -60,7 +59,7 @@ export interface VisitReport {
 }
 
 export interface VisitInputs {
-  cur: MergedSnapshot;
+  cur: Visit;
   /** The text of ediabas_changes, or why there is none. */
   diff: string;
   /** The start (ISO) of the session compared with. */
@@ -79,23 +78,17 @@ export interface VisitInputs {
 const noTelegrams = (set: ResultSet): ResultSet => Object.fromEntries(Object.entries(set).filter(([k]) => !k.toUpperCase().startsWith("_TEL_")));
 /** `present now, stored (F_VORHANDEN 0x23)` without the field it comes from. */
 const noFieldNames = (t: string): string => t.replace(/ \(F_[A-Z]+(?: 0x[0-9A-F]+)?\)/g, "");
-const up = (s: string) => s.toUpperCase();
 
-function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: OdometerOffsets): VisitMemory | null {
+function memory(cur: Visit, job: string, detailJob: string, offsets: OdometerOffsets): VisitMemory | null {
   // One module can be read by its own name and through its group: its newest read counts.
-  const newest = new Map<string, SnapshotRead>();
-  for (const r of Object.values(cur.reads)) {
-    if (up(r.job) !== job || r.args !== "") continue;
-    const had = newest.get(up(r.variant ?? r.ecu));
-    if (!had || Date.parse(r.at) > Date.parse(had.at)) newest.set(up(r.variant ?? r.ecu), r);
-  }
-  const reads = [...newest.values()];
+  const modules = new Set(cur.readings().flatMap((r) => (r.job === job && r.args === "" ? [r.module] : [])));
+  const reads = [...modules].map((m) => cur.latest(m, job)!);
   if (reads.length === 0) return null;
   const out: VisitMemory = { modules: [], empty: [] };
   for (const r of reads) {
-    const sgbd = r.variant ?? r.ecu;
+    const sgbd = r.variant ?? r.asked;
     const name = cleanName(sgbd);
-    const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name ?? sgbd;
+    const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.asked)?.name ?? sgbd;
     const fmt: KmFormat = (km) => mileageText(km, offsetEcu, offsets);
     // Each code once, as ediabas_changes lists them.
     const seen = new Set<string>();
@@ -108,22 +101,16 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
       const code = faultCodeOf(set);
       const codeKey = findKey(set, "F_ORT_NR");
       const textKey = findKey(set, "F_ORT_TEXT");
-      // Under the name of the list's read, else under another name of the module (its group).
-      const detail =
-        code === undefined
-          ? undefined
-          : (cur.reads[`${up(r.ecu)}:${detailJob}:${code}`] ?? Object.values(cur.reads).find((d) => up(d.job) === detailJob && d.args === String(code) && up(d.variant ?? d.ecu) === up(sgbd)));
-      const detailSet = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
+      const { read: detail, set: detailSet } = (code === undefined ? undefined : detailOf(cur, r, detailJob, code)) ?? { read: undefined, set: undefined };
       const state = faultStatus(set).presence;
       // A detail read before the list can be of an earlier state: said, and not held against it.
       const older = detail !== undefined && readBefore(detail, r);
       const note = detailSet ? listDetailNote(set, detailSet) : null;
-      const result = (d: SnapshotRead): JobResult => ({ ecu: d.ecu, job: d.job, variant: d.variant, jobStatus: "OKAY", sets: d.sets.map(noTelegrams) });
       const all = [
         ...faultRow(set, 1, sgbd, fmt).slice(1),
         ...(note && !older ? [note] : []),
-        ...(detail && older ? [`its detail was read ${storedTime(detail.at)}, before this list${note && detailSet ? `, and says: ${faultStatus(detailSet).presence}` : ""}`] : []),
-        ...(detail ? detailLines({ ok: true, result: result(detail) }, sgbd, fmt) : []),
+        ...(detail && older ? [`its detail was read ${takenAt(detail)}, before this list${note && detailSet ? `, and says: ${faultStatus(detailSet).presence}` : ""}`] : []),
+        ...(detail ? detailLines({ ok: true, result: asResult({ ...detail, sets: detail.sets.map(noTelegrams) } satisfies Reading) }, sgbd, fmt) : []),
       ].map((l) => noFieldNames(l.trim()));
       // The state stands beside the text already.
       if (state !== undefined && all[0]?.startsWith(state)) all[0] = all[0].slice(state.length).replace(/^ \| /, "");
@@ -137,7 +124,7 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
         raw: all.filter((l) => l.startsWith("other: ")).map((l) => l.slice("other: ".length)),
       };
     }).filter(once);
-    if (faults.length > 0) out.modules.push({ name, readAt: storedTime(r.at), faults });
+    if (faults.length > 0) out.modules.push({ name, readAt: takenAt(r), faults });
     else out.empty.push(name);
   }
   return out;
@@ -236,13 +223,13 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 export function buildVisitReport(i: VisitInputs): VisitReport {
   const { cur } = i;
-  const reads = Object.values(cur.reads);
+  const reads = cur.readings();
   const read = memory(cur, "FS_LESEN", "FS_LESEN_DETAIL", i.offsets);
   const faults = read ?? { modules: [], empty: [] };
   const info = memory(cur, "IS_LESEN", "IS_LESEN_DETAIL", i.offsets);
   const { intro, sections, carLog } = visitChanges(i.diff);
 
-  const times = reads.map((r) => Date.parse(r.at)).filter(Number.isFinite);
+  const times = reads.map((r) => r.at).filter(Number.isFinite);
   const span = times.length === 0 ? storedTime(cur.start) : `${localTime(new Date(Math.min(...times))).slice(0, 16)} to ${localTime(new Date(Math.max(...times))).slice(0, 16)}`;
   const facts: [string, string][] = [["Read", span]];
   if (i.showVin) {

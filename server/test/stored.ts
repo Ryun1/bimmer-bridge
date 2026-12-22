@@ -1,5 +1,8 @@
 // Stored car sessions for the tests of the views, without files. Synthetic reads only.
 import { readingOf, timelineOf, type Reading, type ReadStore, type Timeline, type Visit } from "../src/readings.js";
+import type { CarEvent } from "../src/carLog.js";
+import type { OdometerOffsets } from "../src/mileage.js";
+import { diffVisits } from "../src/sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
 
 /** A stored read; `at` ISO 8601. */
@@ -26,3 +29,9 @@ export const timeline = (...sessions: Parameters<typeof storeOf>[0]): Timeline =
 
 /** One session alone, as a visit. A session with no read is one too. */
 export const visit = (s: SessionSnapshot): Visit => timeline(s).session(s.start);
+
+/** ediabas_changes' text for two sessions; `earlier`: older ones, for the reads `prev` lacks. */
+export const changes = (cur: SessionSnapshot, prev: SessionSnapshot, offsets: OdometerOffsets = {}, o: { carLog?: CarEvent[]; earlier?: SessionSnapshot[] } = {}): string => {
+  const t = timeline(cur, prev, ...(o.earlier ?? []));
+  return diffVisits(t, t.visit(cur.start), offsets, o.carLog);
+};

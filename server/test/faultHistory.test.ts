@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { faultHistory, readSeed, type SeedEntry } from "../src/faultHistory.js";
 import { localTime } from "../src/formatCommon.js";
-import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
+import type { Visit } from "../src/readings.js";
+import type { SnapshotRead } from "../src/snapshotStore.js";
+import { snap, visit } from "./stored.js";
 
 const dir = mkdtempSync(join(tmpdir(), "seed-"));
 const seedFile = (name: string, body: unknown): string => {
@@ -16,11 +18,7 @@ const entry = (over: Record<string, unknown> = {}) => ({ ecu: "N62_TUE", code: "
 
 const list = (ecu: string, variant: string | null, faults: Record<string, unknown>[]): SnapshotRead => ({ ecu, job: "FS_LESEN", args: "", at: "", variant, sets: faults });
 const fault = (code: number, over: Record<string, unknown> = {}) => ({ F_ORT_NR: code, F_ORT_TEXT: `text ${code}`, F_VORHANDEN_TEXT: "Fehler momentan vorhanden", F_HFK: 3, ...over });
-function session(start: string, reads: SnapshotRead[]): SessionSnapshot {
-  const out: SessionSnapshot["reads"] = {};
-  for (const r of reads) out[`${r.ecu}:${r.job}${r.args ? `:${r.args}` : ""}`] = { ...r, at: r.at || start };
-  return { start, reads: out };
-}
+const session = (start: string, reads: SnapshotRead[]): Visit => visit(snap(start, reads.map((r) => ({ ...r, at: r.at || start }))));
 const T1 = "2026-12-01T10:00:00Z";
 const T2 = "2026-12-02T10:00:00Z";
 const T3 = "2026-12-03T10:00:00Z";
@@ -174,5 +172,16 @@ describe("faultHistory", () => {
     expect(out).toContain(`bridge session ${when(T1)} | present now | frequency 3 | —`);
     expect(out).toContain("(above the dash's current 122,350 mi: not on the dash scale)");
     expect(out).not.toContain("524,280");
+  });
+
+  it("a group name shows the history of the module that answered, and names it", () => {
+    const s1 = session(T1, [list("D_MOTOR", "N62_TUE", [fault(0x9317)])]);
+    const s2 = session(T2, [list("N62_TUE", "N62_TUE", [])]);
+    const byGroup = faultHistory({ ecu: "d_motor", includeInfoMemory: false }, null, "p", [s1, s2], none);
+    expect(byGroup).toBe(`D_MOTOR: answered by N62_TUE; the history is kept under that name.\n\n${faultHistory({ ecu: "N62_TUE", includeInfoMemory: false }, null, "p", [s1, s2], none)}`);
+    expect(byGroup).toContain("N62_TUE 9317 — ");
+    // Two modules answered to the name: both are named.
+    const s3 = session(T3, [list("D_MOTOR", "ME9N62", [])]);
+    expect(faultHistory({ ecu: "D_MOTOR", includeInfoMemory: false }, null, "p", [s1, s3], none)).toMatch(/^D_MOTOR: answered by ME9N62, N62_TUE; /);
   });
 });

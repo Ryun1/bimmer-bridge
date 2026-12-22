@@ -1,5 +1,5 @@
 import type { JobResult } from "./apiTypes.js";
-import { formatKm, group, miles } from "./formatCommon.js";
+import { formatKm, group, miles, numberField } from "./formatCommon.js";
 
 /** Module odometer minus dash, in km, by upper-case SGBD name (config.local.json `odometerOffsets`). */
 export type OdometerOffsets = Record<string, { km: number; note?: string }>;
@@ -45,14 +45,6 @@ export function stampText(km: number, ecu: string | undefined, offsets: Odometer
   return formatKm(km);
 }
 
-/** The number a result set holds under `key` (any case), when it is finite. */
-function numberIn(r: JobResult, key: string): number | undefined {
-  for (const set of r.sets) {
-    for (const [k, v] of Object.entries(set)) if (k.toUpperCase() === key && typeof v === "number" && Number.isFinite(v)) return v;
-  }
-  return undefined;
-}
-
 const is = (r: JobResult, sgbd: string, job: string): boolean => r.job.toUpperCase() === job && [r.ecu, r.variant].some((n) => n?.toUpperCase() === sgbd);
 
 /**
@@ -61,8 +53,8 @@ const is = (r: JobResult, sgbd: string, job: string): boolean => r.job.toUpperCa
  * Reported only; never applied.
  */
 export function measuredOffsetLine(batch: JobResult[], offsets: OdometerOffsets): string | null {
-  const dash = batch.map((r) => (is(r, "KOMB60", "STATUS_GWSZ_ANZEIGE") ? numberIn(r, "STAT_GWSZ_ANZEIGE_WERT") : undefined)).find((v) => v !== undefined);
-  const dme = batch.map((r) => (is(r, "N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1") ? numberIn(r, "STAT_KM_STAND_AKTUELL_WERT") : undefined)).find((v) => v !== undefined);
+  const dash = batch.map((r) => (is(r, "KOMB60", "STATUS_GWSZ_ANZEIGE") ? numberField(r.sets, "STAT_GWSZ_ANZEIGE_WERT")?.value : undefined)).find((v) => v !== undefined);
+  const dme = batch.map((r) => (is(r, "N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1") ? numberField(r.sets, "STAT_KM_STAND_AKTUELL_WERT")?.value : undefined)).find((v) => v !== undefined);
   if (dash === undefined || dme === undefined) return null;
   const configured = offsetFor(offsets, "N62_TUE");
   return `Measured DME − dash in this read: ${group(dme - dash)} km${configured ? ` (configured ${group(configured.km)} km)` : ""}.`;

@@ -1,50 +1,38 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JobResult } from "./apiTypes.js";
 import { cleanName, localTime, storedTime, type ResultSet } from "./formatCommon.js";
-import { detailLines, faultCodeOf, formatFaultTable, isFaultSet, formatJobResult, hasOwnView, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
+import { detailLines, formatFaultTable, formatJobResult, hasOwnView, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
 import type { Meaning } from "./valueMeanings.js";
 import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import { readBefore, type MergedSnapshot } from "./sessionDiff.js";
-import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
+import { asResult, asStoredRead, detailOf, isFrom, takenAt, type Reading, type Visit } from "./readings.js";
+import { readBefore } from "./sessionDiff.js";
 import type { CarEvent } from "./carLog.js";
 import type { ViewContext } from "./historyStore.js";
 
 /**
- * ediabas_session_report: one stored car session (snapshotStore.ts) as markdown, optionally saved
+ * ediabas_session_report: one stored visit to the car (readings.ts) as markdown, optionally saved
  * to the captures folder. Reads only the Mac's own files; nothing is sent to the car. Every view
  * is the one the live tools print, built from the stored sets.
  */
 
-/** The stored read as the job result the formatters take (only OKAY reads are stored). */
-function asResult(r: SnapshotRead): JobResult {
-  return { ecu: r.ecu, job: r.job, variant: r.variant, jobStatus: "OKAY", sets: r.sets as ResultSet[] };
-}
-
-/** The stored read's time for the view (the KGM wake-up rows' times); none when `at` is not a time. */
-function readAtOf(r: SnapshotRead): { readAt?: number } {
-  const ms = Date.parse(r.at);
-  return Number.isFinite(ms) ? { readAt: ms } : {};
-}
-
+const KGM = "KGM_60";
 const BLOCK_1 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
 const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 
 /**
  * The KGM block views' context, as a live call gives it: block 3 is checked against the comparison's
- * earlier block-3 read (`previous`); block 1 is dated from the session's own block 3 (`batch`) and
- * the time of that read (`block3ReadAt`: the two can be hours apart in one session), with the same
+ * earlier block-3 read (`previous`); block 1 is dated from the visit's own block 3 (`batch`) and
+ * the time of that read (`block3ReadAt`: the two can be hours apart in one visit), with the same
  * check (`block3Previous`). Nothing for any other read.
  */
-function blockContext(s: SessionSnapshot, r: SnapshotRead, block3Previous: SnapshotRead | undefined): Pick<ViewContext, "previous" | "batch" | "block3ReadAt" | "block3Previous"> {
-  if (r.args !== "" || ![r.ecu, r.variant].some((n) => n?.toUpperCase() === "KGM_60")) return {};
-  const job = r.job.toUpperCase();
-  const previous = block3Previous ? { at: block3Previous.at, sets: block3Previous.sets as ResultSet[] } : undefined;
-  if (job === BLOCK_3) return previous ? { previous } : {};
-  if (job !== BLOCK_1) return {};
-  const own = s.reads[`${r.ecu}:${BLOCK_3}`];
-  return { ...(own ? { batch: [asResult(own)], block3ReadAt: Date.parse(own.at) } : {}), ...(previous ? { block3Previous: previous } : {}) };
+function blockContext(v: Visit, r: Reading, block3Previous: Reading | undefined): Pick<ViewContext, "previous" | "batch" | "block3ReadAt" | "block3Previous"> {
+  if (r.args !== "" || !isFrom(r, KGM)) return {};
+  const previous = block3Previous ? asStoredRead(block3Previous) : undefined;
+  if (r.job === BLOCK_3) return previous ? { previous } : {};
+  if (r.job !== BLOCK_1) return {};
+  const own = v.latest(KGM, BLOCK_3);
+  return { ...(own ? { batch: [asResult(own)], block3ReadAt: own.at } : {}), ...(previous ? { block3Previous: previous } : {}) };
 }
 
 /** A fenced block whose fence is longer than any run of backticks inside. */
@@ -55,33 +43,32 @@ function fenced(text: string): string[] {
 }
 
 /** Reads of `job` with no arguments, in the order they are stored. */
-const withJob = (s: SessionSnapshot, job: string): SnapshotRead[] => Object.values(s.reads).filter((r) => r.job === job && r.args === "");
+const withJob = (v: Visit, job: string): Reading[] => v.readings().filter((r) => r.job === job && r.args === "");
 
 /**
  * `### <ECU>`, when the table was read, and the fault table in a fenced block with each code's stored
  * detail under its row. A detail read before the table says so and is not held against it.
  */
-function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detailJob: string, offsets: OdometerOffsets): string[] {
-  const sgbd = r.variant ?? r.ecu;
-  const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name ?? sgbd;
+function memorySection(v: Visit, r: Reading, label: string, detailJob: string, offsets: OdometerOffsets): string[] {
+  const sgbd = r.variant ?? r.asked;
+  const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.asked)?.name ?? sgbd;
   const fmt: KmFormat = (km) => mileageText(km, offsetEcu, offsets);
-  const detailOf = (code: number): SnapshotRead | undefined => s.reads[`${r.ecu}:${detailJob}:${code}`];
   const detailFor = (code: number): string[] | undefined => {
-    const d = detailOf(code);
-    return d && detailLines({ ok: true, result: asResult(d) }, sgbd, fmt, readBefore(d, r) ? `read ${storedTime(d.at)}, before this table` : undefined);
+    const d = detailOf(v, r, detailJob, code)?.read;
+    return d && detailLines({ ok: true, result: asResult(d) }, sgbd, fmt, readBefore(d, r) ? `read ${takenAt(d)}, before this table` : undefined);
   };
   const detailSetFor = (code: number): ResultSet | undefined => {
-    const d = detailOf(code);
-    return d && !readBefore(d, r) ? d.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code) : undefined;
+    const d = detailOf(v, r, detailJob, code);
+    return d && !readBefore(d.read, r) ? d.set : undefined;
   };
-  return [`### ${cleanName(r.ecu)}${r.variant && r.variant !== r.ecu ? ` (variant ${cleanName(r.variant)})` : ""}`, "", `Read ${storedTime(r.at)}.`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt, detailSetFor).join("\n")), ""];
+  return [`### ${cleanName(r.asked)}${r.variant && r.variant !== r.asked ? ` (variant ${cleanName(r.variant)})` : ""}`, "", `Read ${takenAt(r)}.`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt, detailSetFor).join("\n")), ""];
 }
 
 /**
  * Whether a description or table that is not cached can cost `r` a value's meaning: its view shows
  * meanings and it has a number, in the RESULT named `result` when the missing table is that one's.
  */
-export function missesMeaning(r: SnapshotRead, result?: string): boolean {
+export function missesMeaning(r: Reading, result?: string): boolean {
   const isNumber = (v: unknown): boolean => typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v.trim()));
   return !hasOwnView(asResult(r)) && r.sets.some((s) => Object.entries(s).some(([k, v]) => (result === undefined || k.toUpperCase() === result.toUpperCase()) && isNumber(v)));
 }
@@ -90,33 +77,33 @@ export function missesMeaning(r: SnapshotRead, result?: string): boolean {
 const MISSING_NAMED = 5;
 
 /**
- * The session as markdown (merged with the sessions of its read, if any). `diff` is the text of
+ * The visit as markdown. `diff` is the text of
  * ediabas_changes, or the reason there is none; it comes first, so a report cut to the text budget
- * keeps it. `prev` the start (ISO) of the session it compares with, for the heading. `block3Previous`: the
+ * keeps it. `prev` the start (ISO) of the visit it compares with, for the heading. `block3Previous`: the
  * earlier KGM_60 block-3 read the comparison checked block 3 against (sessionDiff comparedBlock3),
  * so the Readings date blocks 1 and 3 with the same check as the Changes. `obdLogs`: the lines of
  * the day's OBD logs (obd/daySection.ts); empty, no section. `leftOut`: the reads (`<ECU> <JOB>`)
  * whose value meanings may be missing, since the report uses only what is cached.
  */
 export function sessionMarkdown(
-  cur: MergedSnapshot,
+  cur: Visit,
   diff: string | null,
   offsets: OdometerOffsets = {},
   prev?: string,
   meanings?: ReadonlyMap<string, Map<string, Meaning>>,
   carLog: CarEvent[] = [],
-  block3Previous?: SnapshotRead,
+  block3Previous?: Reading,
   obdLogs: string[] = [],
   leftOut: string[] = [],
 ): string {
   const out = [`# Bridge session ${storedTime(cur.start)}`, ""];
-  if (cur.merged && cur.merged.length > 1) {
-    const others = cur.merged.slice(1).reverse().map(storedTime).join(", ");
+  if (cur.sessions.length > 1) {
+    const others = cur.sessions.slice(1).reverse().map(storedTime).join(", ");
     out.push(`One read with the car sessions of ${others} (started less than 6 h before it): the newest read of each job is shown.`, "");
   }
   out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.", "");
   const tables = out.length;
-  const section = (title: string, reads: SnapshotRead[], label: string, detailJob: string, none: string) => {
+  const section = (title: string, reads: Reading[], label: string, detailJob: string, none: string) => {
     out.push(`## ${title}`, "");
     if (!reads.length) out.push(none, "");
     for (const r of reads) out.push(...memorySection(cur, r, label, detailJob, offsets));
@@ -130,13 +117,13 @@ export function sessionMarkdown(
     const more = leftOut.length - MISSING_NAMED;
     out.push(`Value meanings may be missing for ${leftOut.slice(0, MISSING_NAMED).map((n) => cleanName(n, 200)).join(", ")}${more > 0 ? ` and ${more} more` : ""}: this server has not read the SGBD's description or table for them, and this report asks the engine nothing. A live read of the job with ediabas_job (without raw) fetches them.`, "");
   }
-  const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
+  const others = cur.readings().filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
   if (!others.length) out.push("No other reads in this session.", "");
   for (const r of others) {
     out.push(
-      `### ${cleanName(r.ecu)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`,
+      `### ${cleanName(r.asked)} ${cleanName(r.job)}${r.args ? ` ${cleanName(r.args, 200)}` : ""}`,
       "",
-      ...fenced(formatJobResult(asResult(r), { offsets, ...readAtOf(r), ...blockContext(cur, r, block3Previous), ...(carLog.length ? { carLog } : {}), ...(meanings?.get(`${r.ecu}:${r.job}`) ? { meanings: meanings.get(`${r.ecu}:${r.job}`)! } : {}) })),
+      ...fenced(formatJobResult(asResult(r), { offsets, ...(Number.isFinite(r.at) ? { readAt: r.at } : {}), ...blockContext(cur, r, block3Previous), ...(carLog.length ? { carLog } : {}), ...(meanings?.get(`${r.asked}:${r.job}`) ? { meanings: meanings.get(`${r.asked}:${r.job}`)! } : {}) })),
       "",
     );
   }

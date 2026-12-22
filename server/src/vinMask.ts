@@ -1,4 +1,4 @@
-import type { SnapshotRead } from "./snapshotStore.js";
+import type { Reading } from "./readings.js";
 
 /**
  * Keeps the VIN out of a report made to be passed on (ediabas_visit_report). It removes too much
@@ -27,7 +27,7 @@ const hasDigit = (t: string) => /\d/.test(t);
 const fromHex = (t: string) => String.fromCharCode(...(t.replace(/0x/gi, "").replace(/[^0-9A-F]/gi, "").match(/../g) ?? []).map((b) => parseInt(b, 16)));
 
 /** The VINs (17 characters) and short VINs (7) in stored reads: any BMW VIN, and what a VIN field holds. Upper case. */
-export function vinsIn(reads: Iterable<SnapshotRead>): string[] {
+export function vinsIn(reads: Iterable<Pick<Reading, "sets">>): string[] {
   const out = new Set<string>();
   const add = (t: string) => {
     // Not a word ("GUELTIG") or a filler ("0000000").

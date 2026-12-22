@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { chargeBetween, chargeText, MIN_CHARGE_SPAN_MS } from "../src/chargeAccounting.js";
 import { cycleShiftText } from "../src/formatBattery.js";
-import type { SnapshotRead } from "../src/snapshotStore.js";
+import type { Reading } from "../src/readings.js";
+import { read as stored, reading } from "./stored.js";
 
 interface Counters {
   charge?: number;
@@ -12,12 +13,12 @@ interface Counters {
 }
 
 /** A stored N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 read with the three charge counters (Ah) given. */
-function read(at: string, c: Counters): SnapshotRead {
+function read(at: string, c: Counters): Reading {
   const set: Record<string, unknown> = c.registeredKm === null ? {} : { STAT_BATTERIETAUSCH_LETZTER_WERT: c.registeredKm ?? 204_000 };
   if (c.charge !== undefined) Object.assign(set, { STAT_BATTERIELADUNG_GESAMT_WERT: c.charge, STAT_BATTERIELADUNG_GESAMT_EINH: "Ah" });
   if (c.discharge !== undefined) Object.assign(set, { STAT_BATTERIEENTLADUNG_GESAMT_WERT: c.discharge, STAT_BATTERIEENTLADUNG_GESAMT_EINH: "Ah" });
   if (c.running !== undefined) Object.assign(set, { STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: c.running, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_EINH: "Ah" });
-  return { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1", args: "", at, variant: null, sets: [{}, set] };
+  return reading(at, stored("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{}, set], at));
 }
 
 // The owner's reads of 2026-12-04 and 2026-12-20.

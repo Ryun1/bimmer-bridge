@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DRAIN_MAX_EXTRA, runDrain, type DrainMemory } from "../drainRead.js";
+import { timelineOf } from "../readings.js";
 import { changesText } from "../sessionReportInputs.js";
 import { tool, type Tool } from "../toolDef.js";
 import { Name, type ToolDeps } from "./deps.js";
@@ -33,7 +34,7 @@ export function drainTool(d: ToolDeps): Tool {
           signal,
           now: d.now,
           sessionStart: () => d.session.startedAt(),
-          snapshots: d.snapshots,
+          stored: (session) => timelineOf(d.snapshots).session(session),
           history: d.history,
           expectedSilent: d.silentNow(),
           odometerOffsets: d.odometerOffsets,

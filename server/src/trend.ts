@@ -1,20 +1,19 @@
 import { readFileSync } from "node:fs";
-import type { JobResult } from "./apiTypes.js";
 import type { CarEvent } from "./carLog.js";
 import { notesCell } from "./carLogViews.js";
 import { chargeBetween } from "./chargeAccounting.js";
 import { completedCycleValues, cycleCode, cycleText, cycleTotals, newCycles } from "./formatBattery.js";
-import { group, localTime, miles, storedTime, valueText, type ResultSet } from "./formatCommon.js";
-import { faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
+import { group, localTime, miles, numberField, storedTime, valueText } from "./formatCommon.js";
+import { findKey } from "./formatEdiabas.js";
 import { BLOCK3_CAPACITY, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { isNoStamp, type OdometerOffsets } from "./mileage.js";
-import { entries, type MergedSnapshot } from "./sessionDiff.js";
+import { asResult, detailOf, type Reading, type Timeline, type Visit } from "./readings.js";
+import { entries } from "./sessionDiff.js";
 import { saveReport } from "./sessionReport.js";
-import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
 /**
- * ediabas_trend: chosen values across the stored reads (sessions merged as ediabas_changes merges
- * them), oldest first, with the owner's hand-kept rows (trend-seed.json) marked `hand`. Reads only
+ * ediabas_trend: chosen values across the stored visits (readings.ts; car sessions grouped as in
+ * ediabas_changes), oldest first, with the owner's hand-kept rows (trend-seed.json) marked `hand`. Reads only
  * the Mac's own files; nothing is sent to the car. Every value comes from a stored read or the seed
  * file, except `Off-drain mA (calc)`, calculated by the bridge from the DME's counters
  * (chargeAccounting.ts); a value that was not read prints `–`, never 0.
@@ -106,37 +105,20 @@ const IBS = "STATUS_IBS_MESSWERTE";
 const DASH = "STATUS_GWSZ_ANZEIGE";
 const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 
-/** The read of `job` (no args) from `sgbd`, by the requested name or the variant that answered. */
-function findRead(s: SessionSnapshot, sgbd: string, job: string): SnapshotRead | undefined {
-  return Object.values(s.reads).find((r) => r.args === "" && r.job.toUpperCase() === job && [r.ecu, r.variant].some((n) => n?.toUpperCase() === sgbd));
-}
-
-/** The first finite number under `key` (any case) and its `_EINH` unit. */
-function numberField(sets: ResultSet[], key: string): { value: number; unit: string } | undefined {
-  for (const set of sets) {
-    const k = findKey(set, key);
-    const v = k === undefined ? undefined : set[k];
-    if (typeof v !== "number" || !Number.isFinite(v)) continue;
-    const u = findKey(set, key.replace(/_WERT$/, "_EINH"));
-    return { value: v, unit: u !== undefined && typeof set[u] === "string" ? valueText(set[u], 10).trim() : "" };
-  }
-  return undefined;
-}
-
 /** A number without float noise (3 decimals at most). */
 const num = (n: number): string => String(Math.round(n * 1000) / 1000);
 const withUnit = (n: number, unit: string): string => (unit ? `${num(n)} ${unit}` : num(n));
 
 /** `<value> <unit>` of `field` in the session's read of `sgbd job`, or `–`. */
-function valueCell(s: SessionSnapshot, sgbd: string, job: string, field: string): string {
-  const r = findRead(s, sgbd, job);
+function valueCell(s: Visit, sgbd: string, job: string, field: string): string {
+  const r = s.latest(sgbd, job);
   const f = r ? numberField(r.sets, field) : undefined;
-  return f ? withUnit(f.value, f.unit) : NOT_READ;
+  return f ? withUnit(f.value, valueText(f.unit, 10)) : NOT_READ;
 }
 
 /** The dash's reading in miles (KOMB60 gives km), `no stamp` for an all-ones value, or `–`. */
-function dashCell(s: SessionSnapshot): string {
-  const r = findRead(s, "KOMB60", DASH);
+function dashCell(s: Visit): string {
+  const r = s.latest("KOMB60", DASH);
   const f = r ? numberField(r.sets, "STAT_GWSZ_ANZEIGE_WERT") : undefined;
   if (!f) return NOT_READ;
   if (isNoStamp(f.value)) return "no stamp";
@@ -144,8 +126,8 @@ function dashCell(s: SessionSnapshot): string {
 }
 
 /** The newest 3 completed-cycle codes; `seen` collects each code's stored text. */
-function sleepCell(s: SessionSnapshot, seen: Map<string, string>): string {
-  const r = findRead(s, DME, PM_INFO_1);
+function sleepCell(s: Visit, seen: Map<string, string>): string {
+  const r = s.latest(DME, PM_INFO_1);
   if (!r) return NOT_READ;
   const values = completedCycleValues(r.sets).slice(0, 3).map(cycleCode);
   for (const v of values) if (v.text !== undefined && !seen.has(v.code)) seen.set(v.code, v.text);
@@ -153,11 +135,11 @@ function sleepCell(s: SessionSnapshot, seen: Map<string, string>): string {
 }
 
 /**
- * The completed sleep cycles new since the earlier read `a` (earlierPm1): the count, then the codes
+ * The completed sleep cycles new since the earlier read `a` (the row's `pm1`): the count, then the codes
  * other than 0 (no violation, no standing consumer) with their counts; `?` when either read is missing.
  */
-function newCyclesCell(cur: SessionSnapshot, a: SnapshotRead | undefined): string {
-  const b = findRead(cur, DME, PM_INFO_1);
+function newCyclesCell(cur: Visit, a: Reading | undefined): string {
+  const b = cur.latest(DME, PM_INFO_1);
   if (!a || !b) return "?";
   const before = completedCycleValues(a.sets);
   const now = completedCycleValues(b.sets);
@@ -173,23 +155,21 @@ function newCyclesCell(cur: SessionSnapshot, a: SnapshotRead | undefined): strin
   return counted.length ? `${n.fresh.length}: ${counted.join(", ")}` : String(n.fresh.length);
 }
 
-/** The calculated engine-off average since the earlier read `a` (earlierPm1), whole mA; `?` without one, `–` when it cannot be calculated. */
-function offDrainCell(cur: SessionSnapshot, a: SnapshotRead | undefined): string {
+/** The calculated engine-off average since the earlier read `a` (the row's `pm1`), whole mA; `?` without one, `–` when it cannot be calculated. */
+function offDrainCell(cur: Visit, a: Reading | undefined): string {
   if (!a) return "?";
-  const b = findRead(cur, DME, PM_INFO_1);
+  const b = cur.latest(DME, PM_INFO_1);
   const off = a && b ? chargeBetween(a, b).off : undefined;
   return off ? String(off.mA) : NOT_READ;
 }
 
-const asJob = (r: SnapshotRead): JobResult => ({ ecu: r.ecu, job: r.job, jobStatus: "OKAY", variant: r.variant, systemResults: null, sets: r.sets });
-
 /** Block 3 rows of `cur` not in `prev`, by module; `?` when either read is missing. */
-function wakeCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined): string {
-  const b = findRead(cur, KGM, BLOCK_3);
-  const a = prev ? findRead(prev, KGM, BLOCK_3) : undefined;
+function wakeCell(cur: Visit, prev: Visit | undefined): string {
+  const b = cur.latest(KGM, BLOCK_3);
+  const a = prev ? prev.latest(KGM, BLOCK_3) : undefined;
   if (!a || !b) return "?";
-  const before = parseBlock(asJob(a)).records;
-  const now = parseBlock(asJob(b)).records;
+  const before = parseBlock(asResult(a)).records;
+  const now = parseBlock(asResult(b)).records;
   const keys = new Set(before.map(rowKey));
   const fresh = now.filter((r) => !keys.has(rowKey(r)));
   if (!fresh.length) return "0";
@@ -198,16 +178,6 @@ function wakeCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined): stri
   const counted = [...byModule.entries()].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(", ");
   const wrapped = wrapLines(before, now, BLOCK3_CAPACITY).length ? " (buffer wrapped)" : "";
   return `${fresh.length}: ${counted}${wrapped}`;
-}
-
-/** The newest read of `job` with `args` sent to `ecu` or answered by it (the variant). */
-function moduleRead(s: SessionSnapshot, ecu: string, job: string, args: string): SnapshotRead | undefined {
-  let found: SnapshotRead | undefined;
-  for (const r of Object.values(s.reads)) {
-    if (r.job.toUpperCase() !== job || r.args !== args || ![r.ecu, r.variant].some((n) => n?.toUpperCase() === ecu)) continue;
-    if (!found || Date.parse(r.at) > Date.parse(found.at)) found = r;
-  }
-  return found;
 }
 
 /**
@@ -222,16 +192,15 @@ function stateOf(p: string | undefined): string {
 }
 
 /** `present` / `stored` / `absent` / `not read`; an info code adds its detail read's frequency. */
-function codeCell(s: SessionSnapshot, c: TrendCode): string {
-  const list = moduleRead(s, c.ecu, c.info ? "IS_LESEN" : "FS_LESEN", "");
+function codeCell(s: Visit, c: TrendCode): string {
+  const list = s.latest(c.ecu, c.info ? "IS_LESEN" : "FS_LESEN");
   if (!list) return "not read";
   const code = parseInt(c.code, 16);
   const e = entries(list).find((x) => x.code === code);
   if (!e) return "absent";
   const state = stateOf(e.presence);
   if (!c.info) return state;
-  const detail = moduleRead(s, c.ecu, "IS_LESEN_DETAIL", String(code));
-  const set = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
+  const set = detailOf(s, list, "IS_LESEN_DETAIL", code)?.set;
   const k = set ? findKey(set, "F_HFK") : undefined;
   if (!set || k === undefined) return state;
   const f = set[k];
@@ -239,8 +208,8 @@ function codeCell(s: SessionSnapshot, c: TrendCode): string {
 }
 
 /** Local `HH:MM–HH:MM` of the first and last stored read (the date too when the last is on another day). */
-function carOn(s: SessionSnapshot): string {
-  const times = Object.values(s.reads).map((r) => Date.parse(r.at)).filter((t) => Number.isFinite(t));
+function carOn(s: Visit): string {
+  const times = s.readings().map((r) => r.at).filter((t) => Number.isFinite(t));
   if (!times.length) return NOT_READ;
   const a = localTime(new Date(Math.min(...times)));
   const b = localTime(new Date(Math.max(...times)));
@@ -262,21 +231,19 @@ export interface TrendRow {
 }
 
 export interface TrendOptions {
-  /** The stored read before the first of `reads`, for its wake-up rows; undefined when none. */
-  before?: MergedSnapshot | undefined;
+  /** The stored visit before the first of `reads`, for its wake-up rows; undefined when none. */
+  before?: Visit | undefined;
   /** Stored reads older than those shown; seed rows older than the first shown read are left out then. */
   olderReads?: number;
   /** The seed file's path, for its error line. */
   seedPath?: string;
-  /** The newest read of a key (as `reads` is keyed) from the stored sessions older than `before` (else the first row), newest first. */
-  earlier?: ((key: string) => SnapshotRead | undefined) | undefined;
   /** The car log's live events, for the Notes cell; none: the cell stays empty. */
   carLog?: CarEvent[];
 }
 
 /** The latest read's time of a stored read (ms), else its start. */
-function readEnd(s: SessionSnapshot): number {
-  const times = Object.values(s.reads).map((r) => Date.parse(r.at)).filter((t) => Number.isFinite(t));
+function readEnd(s: Visit): number {
+  const times = s.readings().map((r) => r.at).filter((t) => Number.isFinite(t));
   return times.length ? Math.max(...times) : Date.parse(s.start);
 }
 
@@ -294,8 +261,8 @@ export interface TrendRows {
  * The trend table, markdown: one row per read in `reads` (oldest first) and per seed row, oldest
  * first (a seed row before a bridge row on the same date), then one source line per column.
  */
-export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
-  const { head, rows, hand: handCount, sleepCodes } = trendRows(reads, seed, codes, opts);
+export function trendTable(tl: Timeline, reads: Visit[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
+  const { head, rows, hand: handCount, sleepCodes } = trendRows(tl, reads, seed, codes, opts);
   const out: string[] = [];
   const older = opts.olderReads ? ` (${opts.olderReads} older not shown)` : "";
   out.push(`Trend: ${reads.length} stored read${reads.length === 1 ? "" : "s"}${older} and ${handCount} hand-kept row${handCount === 1 ? "" : "s"}, oldest first. – = not read.`);
@@ -330,26 +297,14 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
 }
 
 /** The rows of trendTable, oldest first. */
-export function trendRows(reads: MergedSnapshot[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], opts: TrendOptions = {}): TrendRows {
+export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], opts: TrendOptions = {}): TrendRows {
   const head = ["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "New cycles", "Off-drain mA (calc)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
   const rows: TrendRow[] = [];
   const sleepCodes = new Map<string, string>();
-  /** PM_INFO_1 of the newest bridge row before row i that holds it, then `before`, then the earlier reads. */
-  const earlierPm1 = (i: number): SnapshotRead | undefined => {
-    for (let j = i - 1; j >= 0; j--) {
-      const r = findRead(reads[j]!, DME, PM_INFO_1);
-      if (r) return r;
-    }
-    const r = opts.before ? findRead(opts.before, DME, PM_INFO_1) : undefined;
-    if (r) return r;
-    try {
-      return opts.earlier?.(`${DME}:${PM_INFO_1}`);
-    } catch {
-      return undefined; // A store error leaves the cell as without it.
-    }
-  };
   reads.forEach((s, i) => {
     const when = storedTime(s.start).slice(0, 16);
+    // The newest visit before it that holds the read, a bridge row or not.
+    const pm1 = tl.before(s, DME, PM_INFO_1)?.reading;
     const prevRow = i === 0 ? opts.before : reads[i - 1];
     const notes = opts.carLog?.length && prevRow ? notesCell(opts.carLog, readEnd(prevRow), readEnd(s)) : "";
     rows.push({
@@ -364,11 +319,11 @@ export function trendRows(reads: MergedSnapshot[], seed: ReturnType<typeof readT
         "",
         valueCell(s, DME, PM_INFO_2, "STAT_SOC_FIT_WERT"),
         sleepCell(s, sleepCodes),
-        newCyclesCell(s, earlierPm1(i)),
-        offDrainCell(s, earlierPm1(i)),
+        newCyclesCell(s, pm1),
+        offDrainCell(s, pm1),
         valueCell(s, DME, IBS, "STAT_UBATT_IBS_WERT"),
         "",
-        wakeCell(s, i === 0 ? opts.before : reads[i - 1]),
+        wakeCell(s, prevRow),
         ...codes.map((c) => codeCell(s, c)),
         notes,
       ],

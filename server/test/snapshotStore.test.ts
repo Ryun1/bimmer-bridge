@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
 import { faultHistory } from "../src/faultHistory.js";
-import { findRead } from "../src/sessionDiff.js";
+import { timelineOf } from "../src/readings.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 
 let dir: string;
@@ -130,10 +130,10 @@ describe("SnapshotStore", () => {
     writeFileSync(file, JSON.stringify({ start: START, reads: { "CAS:FS_LESEN": odd, "N62_TUE:FS_LESEN": read("N62_TUE"), "KGM_60:FS_LESEN": noVariant } }));
     const logs: string[] = [];
     const store = new SnapshotStore(sessions, () => 5_000, (m) => logs.push(m));
-    const session = store.load(START)!;
-    expect(findRead(session, "N62_TUE", "FS_LESEN")?.ecu).toBe("N62_TUE");
-    expect(findRead(session, "KGM_60", "FS_LESEN")?.ecu).toBe("KGM_60");
-    expect(findRead(session, "CAS", "FS_LESEN")).toBeUndefined();
+    const session = timelineOf(store).session(START);
+    expect(session.latest("N62_TUE", "FS_LESEN")?.asked).toBe("N62_TUE");
+    expect(session.latest("KGM_60", "FS_LESEN")?.asked).toBe("KGM_60");
+    expect(session.latest("CAS", "FS_LESEN")).toBeUndefined();
     const text = faultHistory({ code: "9317", includeInfoMemory: false }, null, "p", [session], {});
     expect(text).toContain("N62_TUE 9317 — made up");
     expect(text).toContain("KGM_60 9317 — made up");

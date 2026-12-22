@@ -605,7 +605,12 @@ user has dealt with. After a final-class error in a step (a latch, `cable_in_use
 only in a car session: without one it refuses as the sweep does (`invalid_arguments`, nothing sent,
 no health request). A second call while one runs is `ediabas_busy`.
 
-**Stored reads (no car).** These read the Mac's own files and send nothing to the car.
+**Stored reads (no car).** These read the Mac's own files and send nothing to the car. One model is
+behind all of them (`server/src/readings.ts`): a read belongs to the module whose SGBD answered, else
+to the name it was sent to, so a read through `D_MOTOR` and one of `N62_TUE` are the same module's;
+car sessions that started less than 6 h apart are one visit; the earlier read is the previous
+visit's, else the newest from a visit before that. The detail read of a code is found by the module
+and by the code in its own set, whatever name it was sent to.
 
 ### `ediabas_changes`
 
@@ -631,7 +636,7 @@ earlier first). Fewer than two usable sessions says so. Then, in order:
   each fuse out then (`F51 since 2026-12-16 (time not given) (DWA_E65)`) or `no fuse logged as out`;
   a fuse out at the later read whose module answered in the later session adds ` — but DWA_E65
   answered in this session: log fuse_in if the fuse is back`.
-- **`Faults` and `Info memory`** per ECU (`new`, `gone`, `still` with code and text; a still code's
+- **`Faults` and `Info memory`** per module, under the name of the SGBD that answered (`new`, `gone`, `still` with code and text; a still code's
   frequency when it changed: from the detail read when both sessions have one, else from the list
   read's `F_HFK`). A detail read of the session that states another state than the list is quoted on
   the line: `(the detail read says: …)`, or, when it was read before the list, `(a detail read at
@@ -754,7 +759,7 @@ none (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the ses
 
 | Argument | Type and range | Default | Meaning |
 |---|---|---|---|
-| `ecu` | SGBD name | none | the module; a read through its group counts by the variant that answered |
+| `ecu` | SGBD or group name | none | the module; a read through its group counts by the variant that answered |
 | `code` | hex, 1 to 6 digits, `0x` optional | none | one fault code |
 | `includeInfoMemory` | boolean | false | also show the info memory (`IS_LESEN`) codes |
 
@@ -766,7 +771,8 @@ session where the module was not read is no row, only the count `not read in N s
 `ecu`, one block for every code that module ever had; a module that was read but never had a fault
 prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<dates>)`, one never
 read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read
-through `D_MOTOR` counts for `N62_TUE`). The header of each code is `<ECU> <code> — <text>`: the
+through `D_MOTOR` counts for `N62_TUE`), and a group name as `ecu` shows the modules that answered to
+it, after a line `D_MOTOR: answered by N62_TUE; the history is kept under that name.` The header of each code is `<ECU> <code> — <text>`: the
 text from the newest bridge read that had the code, else the seed note, else `(no text)`
 (`ediabas_fault_text` is not called). A frequency of -1 prints `not counted`. A bad seed file is
 named in the first line and not used.

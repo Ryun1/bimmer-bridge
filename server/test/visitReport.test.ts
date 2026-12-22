@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CarEvent } from "../src/carLog.js";
 import { visitLogs } from "../src/obd/visitLogs.js";
+import { timelineOf } from "../src/readings.js";
 import { storedVisit, trendUpTo, visitStore } from "../src/sessionReportInputs.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 import { buildVisitReport, saveVisitReport, visitChanges, visitReportNote, type VisitLog, type VisitReport } from "../src/visitReport.js";
@@ -33,14 +34,15 @@ function report(o: { session?: string; vin?: boolean; obdLogs?: VisitLog[] | str
   // As the tool does it (server.ts).
   const { store, vins } = visitStore(new SnapshotStore(join(dir, "sessions")), o.vin ?? false);
   const events = o.vin ? (o.events ?? []) : maskDeep(o.events ?? [], vins);
-  const visit = storedVisit(store, o.session, {}, events);
+  const tl = timelineOf(store);
+  const visit = storedVisit(tl, o.session, {}, events);
   if ("none" in visit) throw new Error(visit.none);
   return buildVisitReport({
     cur: visit.cur,
     diff: visit.diff,
     prev: visit.prevStart,
     offsets: {},
-    trend: trendUpTo(store, dir, visit.cur.start, 10, events),
+    trend: trendUpTo(tl, dir, visit.cur.start, 10, events),
     obdLogs: o.obdLogs ?? null,
     vins,
     showVin: o.vin ?? false,
@@ -184,10 +186,10 @@ describe("the visit report", () => {
     await session("2026-12-01T09:00:00Z", [block3]);
     await session("2026-12-13T19:00:00Z", [["CAS", "FS_LESEN", "", []]]);
     await session("2026-12-15T09:00:00Z", [block3]);
-    const store = new SnapshotStore(join(dir, "sessions"));
+    const tl = timelineOf(new SnapshotStore(join(dir, "sessions")));
     // The visit before lacks it: the newest earlier one, as in the changes.
-    expect(storedVisit(store, undefined, {}, [])).toMatchObject({ prevStart: "2026-12-13T19:00:00Z", block3Previous: { at: "2026-12-01T09:00:00Z" } });
-    expect(storedVisit(store, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });
+    expect(storedVisit(tl, undefined, {}, [])).toMatchObject({ prevStart: "2026-12-13T19:00:00Z", block3Previous: { at: Date.parse("2026-12-01T09:00:00Z") } });
+    expect(storedVisit(tl, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });
   });
 
   it("a module the visit before did not read: says what it is compared with, or why it is not", async () => {

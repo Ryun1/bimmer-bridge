@@ -1,6 +1,7 @@
 import type { JobResult } from "./apiTypes.js";
 import { localTime, type ResultSet } from "./formatCommon.js";
 import { faultCodeOf, isFaultSet } from "./formatEdiabas.js";
+import type { StoredRead } from "./historyStore.js";
 
 /**
  * The one model behind every view of stored reads: what a module answered and when (`Reading`),
@@ -61,6 +62,8 @@ export interface Visit {
 }
 
 export interface Timeline {
+  /** The stored car sessions, newest first. */
+  sessions: readonly { start: string }[];
   /** Newest first; with `upTo`, as they were at the session with that start. */
   visits(upTo?: string): Visit[];
   /** The visit that the stored session with this start ends. */
@@ -88,7 +91,7 @@ export function sameVisit(sessions: readonly { start: string }[], start: string)
 const after = (a: Reading, b: Reading): boolean => a.at > b.at || (Number.isNaN(b.at) && !Number.isNaN(a.at));
 
 /** The newest of `readings`; of two with one time, the first. */
-function newestOf(readings: Iterable<Reading>): Reading | undefined {
+export function newestOf(readings: Iterable<Reading>): Reading | undefined {
   let found: Reading | undefined;
   for (const r of readings) if (!found || after(r, found)) found = r;
   return found;
@@ -150,6 +153,7 @@ export function timelineOf(store: ReadStore): Timeline {
   };
 
   return {
+    sessions,
     visits: (upTo) => grouped(upTo === undefined ? sessions : sessions.filter((s) => s.start <= upTo)),
     visit: (start) => visitOf(sameVisit(sessions, start)),
     session: (start) => visitOf([start]),
@@ -193,5 +197,10 @@ export function detailOf(v: Pick<Visit, "readings">, list: Reading, detailJob: s
 /** The reading as the job result the formatters take. */
 export const asResult = (r: Reading): JobResult => ({ ecu: r.asked, job: r.job, variant: r.variant, jobStatus: "OKAY", sets: r.sets });
 
+const NO_TIME = "(time not known)";
+
 /** When it was taken, in the Mac's local time. */
-export const takenAt = (r: Pick<Reading, "at">): string => (Number.isFinite(r.at) ? localTime(new Date(r.at)) : "(time not known)");
+export const takenAt = (r: Pick<Reading, "at">): string => (Number.isFinite(r.at) ? localTime(new Date(r.at)) : NO_TIME);
+
+/** The reading as the earlier read a view compares with. */
+export const asStoredRead = (r: Reading): StoredRead => ({ at: Number.isFinite(r.at) ? new Date(r.at).toISOString() : NO_TIME, sets: r.sets });
