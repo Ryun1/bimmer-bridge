@@ -145,11 +145,11 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   was then the search's `STOPPED` and kept a log from reconnecting. The next lines wait
   and fail unsent (`reader_busy` in a log). Only 12 s after the unanswered line, the time a
   search is given, is the reader asked its name (`ATI`): an answer keeps the session, so one long search or
-  one lost prompt no longer costs a reconnect, and none (about 15 s) means it stopped answering.
+  one lost prompt no longer costs a reconnect, and none (about 18 s) means it stopped answering.
 - No request goes to a reader that may still be working on an earlier line, also not one a closed
   session left: a new session asks the reader its name (`ATI`) before anything but the reset, and
-  again after any answer that was not its line's (an empty one, or the banner of a reader that
-  restarted by itself, is not a request's). A reader written to while it works can lose the
+  again after any answer that was not its line's, in time or late (an empty one, or the banner of a
+  reader that restarted by itself, is not a request's), or anything it says between two lines. A reader written to while it works can lose the
   start of a line, and what is left of a request can be another one. Opening takes about half a
   second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`, and
   one that gives a name the bridge does not know as an ELM327's fails with that name in the message.

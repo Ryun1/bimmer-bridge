@@ -7,18 +7,22 @@ import { holdsData, parseReply, type Protocol, type Reply, type Status } from ".
  * One conversation with an ELM327 over a `Port`: write a line, collect everything up to the `>`
  * prompt, parse it. The pitfalls it handles are the transport spike's §5
  * (docs/history/spikes/2026-12-05-obd-reader-and-transport.md):
- * - the prompt can come in a chunk of its own (#8): replies are buffered until `>`;
+ * - the prompt can come in a chunk of its own (#8): text is kept until `>`;
  * - any character written while the ELM works aborts it with `STOPPED` (#3): one line at a time
  *   (an in-process FIFO), and after a timeout nothing is written "to unstick" it;
- * - a reply that comes after its timeout is owed: it is read and dropped, never handed to the next
- *   command. The next command waits (up to one timeout) for that late prompt first and, while a bus
- *   search may still run, then fails unsent. Once the time a search is given is over the prompt
- *   counts as lost and the session resyncs; no answer to that is a lost session (`lost`);
- * - a line is a request only as a whole: a reader that is written to while it works stops, and can
- *   drop the start of the line, and what is then left can be another request (of `0104`, `04`: clear
- *   codes), past the port's gate. So a request is written only when every line before it has had its
- *   own answer (`judge`), or after a resync, which writes `ATI` alone: no part of that is a request.
- *   A new session knows nothing of what the last one left running, so `init` starts with a resync;
+ * - a line is a request only as a whole: a reader that is written to while it works can drop the
+ *   start of the line, and what is then left can be another request (of `0104`, `04`: clear codes),
+ *   past the port's gate. So a request is written only while the session is `in step`: every line
+ *   before it has had its own answer;
+ * - a prompt ends a line in one place, `onPrompt`, with all the text before it, whenever it comes: in
+ *   time, late, or with no line open. Unless `judge` finds it the open line's own answer, the
+ *   session is out of step, and only `resync`, which writes `ATI` alone (no part of it is a
+ *   request), brings it back. A new session knows nothing of what the last one left running, so
+ *   `init` starts with a resync;
+ * - an answer that comes after its timeout is never handed to the next line. That one waits for it (up
+ *   to one timeout) and, while a bus search may still run, then fails unsent. Once the time a search
+ *   is given is over the prompt counts as lost and the session resyncs; no answer to that is a lost
+ *   session (`lost`);
  * - echo is on again after `ATZ` until `ATE0` (#9): the parser strips an echo of the sent line.
  */
 
@@ -43,15 +47,16 @@ export interface ElmInfo {
 /** In a resync the reader must say nothing more for this part of a timeout (500 ms of 3 s: no `AT` line needs the bus). */
 const QUIET_PART = 6;
 
-/** Whether a reply can be the answer to its line: `own`; `foreign`, another line's or a stopped one's; `unsure`, `?` or nothing for an `AT` line. */
+/** Whether a reply can be the answer to its line: `own`; `foreign`, another line's or a stopped one's; `unsure`, `?` or nothing for an `AT` line, or one whose answer is not known. */
 type Verdict = "own" | "unsure" | "foreign";
 
 /** The name an ELM327 or a clone of one gives itself. The car's reader: `ELM327 v2.2` (docs/history/results/2026-12-20-obd-first-run.md). */
 const READER_NAME = /ELM|OBD|\bv\d+\.\d/i;
 /** The lines a reader answers with `OK`. */
-const SETTING = /^AT(E|L|S|H|AT|SP|PC)[0-9A-C]?$/;
+const SETTING = /^AT((E|L|S|H|AT|SP)[0-9A-C]|PC|D|ST[0-9A-F]{2})$/;
 
 const names = (r: Reply): boolean => r.kind === "text" && READER_NAME.test(r.lines.join(" "));
+const saysNothing = (text: string): boolean => /^[\0\s]*$/.test(text);
 /** A name in one form, however the reader spaces it or breaks it into lines. */
 const plain = (lines: string) => lines.replace(/\s+/g, "").toUpperCase();
 
@@ -80,9 +85,10 @@ const REQUEST_ENDS: ReadonlySet<Status> = new Set([
  * The one place that says whether a reply is in step with its line. For a request it names what its
  * own answer can be, and all else is foreign, no text at all too: a reader that restarts by itself
  * prints its banner and a prompt, and may then run the request it had been sent meanwhile. `raw` is
- * the reply before it was parsed, which drops what is not a frame.
+ * the reply before it was parsed, which drops what is not a frame; `identity` is the reader's own
+ * name in its `plain` form, "" before it is known.
  */
-function judge(line: string, r: Reply, raw = ""): Verdict {
+function judge(line: string, r: Reply, raw: string, identity: string): Verdict {
   if (r.kind === "status") {
     if (!line.startsWith("AT") && !line.startsWith("ST")) return REQUEST_ENDS.has(r.status) ? "own" : "foreign";
     return r.status === "unknown_command" ? "unsure" : "foreign";
@@ -96,11 +102,14 @@ function judge(line: string, r: Reply, raw = ""): Verdict {
   }
   if (r.lines.length === 0) return "unsure";
   const first = r.lines[0] ?? "";
-  let own = true;
-  if (line === "ATZ" || line === "ATI") own = names(r);
+  let own: boolean;
+  if (line === "ATI" && identity !== "") own = plain(r.lines.join("")).includes(identity);
+  else if (line === "ATI" || line === "ATZ" || line === "ATWS") own = names(r);
   else if (line === "ATRV") own = parseVolts(first) !== null;
   else if (line === "ATDPN") own = /^A?[0-9A-C]$/i.test(first);
   else if (SETTING.test(line)) own = r.lines.some((l) => l.toUpperCase() === "OK");
+  // A line the session does not send itself: nothing here says what its answer looks like.
+  else return "unsure";
   return own ? "own" : "foreign";
 }
 
@@ -114,9 +123,22 @@ export class UnsentError extends BridgeError {
 const DEFAULT_TIMEOUT_MS = 3000;
 const DEFAULT_FIRST_TIMEOUT_MS = 12_000;
 
-interface Pending {
-  resolve: (raw: string) => void;
-  reject: (e: BridgeError) => void;
+/** A line that was written and has had no prompt yet. */
+interface OpenLine {
+  text: string;
+  /** When it was written (monotonic ms): its prompt is lost `firstTimeoutMs` after it. */
+  at: number;
+  /** An `unsure` answer is taken for its own: the line was asked again right after a resync. */
+  unsureIsOwn: boolean;
+  /** Its timeout is over, and nobody is given its answer. */
+  late: boolean;
+}
+
+/** What came before one prompt, judged against the line that was open. */
+interface Ended {
+  reply: Reply;
+  raw: string;
+  verdict: Verdict;
 }
 
 export class ElmSession {
@@ -124,18 +146,16 @@ export class ElmSession {
   private readonly firstTimeoutMs: number;
   private readonly spLine: string;
   private protocol: Protocol | null = null;
-  private buf = "";
-  private pending: Pending | null = null;
-  /** A command timed out: its `>` has not come yet, and everything up to it is dropped. */
-  private owed = false;
-  private owedWaiter: (() => void) | null = null;
-  /** When the last line was written (monotonic ms): an owed prompt is lost `firstTimeoutMs` after it. */
-  private writtenAt = 0;
-  /** The last reply was not its own line's: nothing but a resync is written next. */
-  private outOfStep = false;
-  /** `resync` is reading: what comes is kept also between two of its reads. */
-  private recovering = false;
-  private isLost = false;
+  /** All the reader has said since its last prompt. */
+  private text = "";
+  /** The line the next prompt ends; null: the reader has nothing to answer. */
+  private open: OpenLine | null = null;
+  /** `onPrompt` and `onData` alone take it out of step; `resync` alone brings it back, or finds it lost. */
+  private step: "in step" | "out of step" | "lost" = "in step";
+  /** The last prompt there was. */
+  private last: Ended | null = null;
+  /** Told of the next prompt, or (null) of the link's end. */
+  private waiter: ((e: Ended | null) => void) | null = null;
   /** `ATI`'s answer, from `init`, in its `plain` form. */
   private identity = "";
   /** What the reader called itself in a resync that failed, when that is a name, but not one of an ELM327. */
@@ -160,10 +180,10 @@ export class ElmSession {
    * at `ATDPN`, after it.
    */
   init(): Promise<ElmInfo> {
-    return this.enqueue(() => this.open());
+    return this.enqueue(() => this.setUp());
   }
 
-  private async open(): Promise<ElmInfo> {
+  private async setUp(): Promise<ElmInfo> {
     await this.settled("ATZ", this.firstTimeoutMs);
     // Also after a good banner: it can be that of an ATZ the last session left running. And of ATE0
     // `E0` can be left, a request, so not even that is written to a reader that may be busy.
@@ -186,16 +206,19 @@ export class ElmSession {
     return { elm, protocol: this.protocol, dpn };
   }
 
-  /** One of `init`'s lines: an answer that is not surely its own gets one resync and the line again, where `?` or nothing is then the reader's answer. */
+  /**
+   * One of `init`'s lines: an answer that is not surely its own gets one resync and the line again,
+   * where `?` or nothing is then the reader's answer. `ATZ` alone goes out whatever the reader is
+   * doing: it is no request, and no part of it is one.
+   */
   private async settled(line: string, timeoutMs: number = this.timeoutMs): Promise<Reply> {
-    if (this.outOfStep) await this.inStep();
-    const once = await this.exchange(line, timeoutMs);
-    if (judge(line, once) === "own") return once;
-    this.outOfStep = true;
+    if (line !== "ATZ" && this.step !== "in step") await this.inStep();
+    const once = await this.answered(line, timeoutMs);
+    if (once.verdict === "own") return once.reply;
     await this.inStep();
-    const again = await this.exchange(line, timeoutMs);
-    if (judge(line, again) === "foreign") throw this.notInStep();
-    return again;
+    const again = await this.answered(line, timeoutMs, true);
+    if (again.verdict === "foreign") throw this.notInStep();
+    return again.reply;
   }
 
   /** `init`'s resync: longer than in a session, as the reader may still be resetting. */
@@ -222,17 +245,17 @@ export class ElmSession {
 
   /** The reader has stopped answering: only a new session can tell more. Its owner closes it. */
   get lost(): boolean {
-    return this.isLost;
+    return this.step === "lost";
   }
 
-  /** A line's prompt has not come, or the last reply was not its line's: the reader may be working, so nothing is to be written. */
+  /** A line's prompt has not come in time, or the session is not in step: the reader may be working, so nothing is to be written. */
   get promptOwed(): boolean {
-    return this.owed || this.outOfStep;
+    return this.open?.late === true || this.step !== "in step";
   }
 
-  /** The longest a `send` with the ordinary timeout takes: the wait for an owed prompt, the resync, then its own. */
+  /** The longest a `send` with the ordinary timeout takes: the wait for an owed prompt, the resync (two timeouts), then its own. */
   get longestSendMs(): number {
-    return 3 * this.timeoutMs;
+    return 4 * this.timeoutMs;
   }
 
   /** `ATRV` as volts; null when the reader's answer is not a voltage. */
@@ -247,55 +270,54 @@ export class ElmSession {
     this.onClosed("closed");
   }
 
+  /** Writes `line` once the session is in step, and gives its reply. */
   private async exchange(line: string, timeoutMs: number): Promise<Reply> {
     if (this.closedWhy !== null) throw this.unavailable();
-    if (this.isLost) throw this.stoppedAnswering(line);
-    const searchLeft = this.owed ? this.writtenAt + this.firstTimeoutMs - performance.now() : 0;
-    if (this.owed && searchLeft > 0) await this.waitOwed(Math.min(this.timeoutMs, searchLeft));
-    if (this.closedWhy !== null) throw this.unavailable();
-    if (this.owed && searchLeft > this.timeoutMs) {
-      throw new UnsentError(
-        `The OBD reader is still working on an earlier line, so ${cleanText(line, 40)} was not sent (waited ${this.timeoutMs} ms). ` +
-          "Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power.",
-      );
-    }
-    if ((this.owed || this.outOfStep) && !(await this.resync(this.timeoutMs))) throw this.stoppedAnswering(line);
-    // Whatever came after the last prompt (stray output) is not this line's.
-    this.buf = "";
-    const raw = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending = null;
-        this.owed = true;
-        reject(
-          new BridgeError(
-            "obd_timeout",
-            `The OBD reader did not answer ${cleanText(line, 40)} within ${timeoutMs} ms. Nothing more was sent to it. ` +
-              "Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power.",
-          ),
+    if (this.step === "lost") throw this.stoppedAnswering(line);
+    if (this.open !== null) {
+      const searchLeft = this.open.at + this.firstTimeoutMs - performance.now();
+      if (searchLeft > 0) await this.nextPrompt(Math.min(this.timeoutMs, searchLeft));
+      if (this.open !== null && searchLeft > this.timeoutMs) {
+        throw new UnsentError(
+          `The OBD reader is still working on an earlier line, so ${cleanText(line, 40)} was not sent (waited ${this.timeoutMs} ms). ` +
+            "Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power.",
         );
-      }, timeoutMs);
-      this.pending = {
-        resolve: (r) => {
-          clearTimeout(timer);
-          resolve(r);
-        },
-        reject: (e) => {
-          clearTimeout(timer);
-          reject(e);
-        },
-      };
-      try {
-        this.port.write(line);
-        this.writtenAt = performance.now();
-      } catch (e) {
-        clearTimeout(timer);
-        this.pending = null;
-        reject(e);
       }
-    });
-    const reply = parseReply(line, raw, this.protocol);
-    this.outOfStep = judge(line, reply, raw) === "foreign";
-    return reply;
+    }
+    // A lost session cannot always be opened again (classic Bluetooth), so there is time for a second ATI.
+    if ((this.open !== null || this.step !== "in step") && !(await this.resync(2 * this.timeoutMs))) throw this.stoppedAnswering(line);
+    return (await this.answered(line, timeoutMs)).reply;
+  }
+
+  /** `write`, with no prompt in time as `[obd_timeout]`: the line then stays open. */
+  private async answered(line: string, timeoutMs: number, unsureIsOwn = false): Promise<Ended> {
+    const ended = await this.write(line, timeoutMs, unsureIsOwn);
+    if (ended !== null) return ended;
+    throw new BridgeError(
+      "obd_timeout",
+      `The OBD reader did not answer ${cleanText(line, 40)} within ${timeoutMs} ms. Nothing more was sent to it. ` +
+        "Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power.",
+    );
+  }
+
+  /** The one place a line is written: it is then the open one. Gives what ended it; null when no prompt comes within `ms`. */
+  private async write(text: string, ms: number, unsureIsOwn = false): Promise<Ended | null> {
+    if (this.closedWhy !== null) throw this.unavailable();
+    const before = this.open;
+    // The callers see to this; it is here so that no path can miss it.
+    if (text !== "ATI" && text !== "ATZ" && (before !== null || this.step !== "in step")) throw this.stoppedAnswering(text);
+    const line: OpenLine = { text, at: performance.now(), unsureIsOwn, late: false };
+    this.open = line;
+    try {
+      this.port.write(text);
+    } catch (e) {
+      this.open = before;
+      throw e;
+    }
+    // A port may hand over the answer inside its write.
+    const ended = this.open === line ? await this.nextPrompt(ms) : this.last;
+    if (ended === null) line.late = true;
+    return ended;
   }
 
   /**
@@ -306,82 +328,65 @@ export class ElmSession {
    * and the `ATI` is asked again once the reader is quiet. Each pause is twice the last: what was
    * left of a line can be a new reset or search, which an `ATI` too soon would only start again. The
    * name has to be followed by as long a quiet: a slow reader's name can be the last `ATI`'s.
+   * This is the one place that puts a session back in step.
    */
   private async resync(ms: number): Promise<boolean> {
     const until = performance.now() + ms;
     const left = () => until - performance.now();
-    const quietMs = this.timeoutMs / QUIET_PART;
-    let pauseMs = quietMs;
-    /** Reads until nothing has come for `forMs`; whether nothing came at all, for that whole time. */
-    const silence = async (forMs: number): Promise<boolean> => {
-      for (let none = true; left() > 0; ) {
-        const whole = left() >= forMs;
-        if ((await this.nextPrompt(Math.min(left(), forMs))) !== null) none = false;
-        // Text with no prompt yet is a reply on its way.
-        else if (this.buf.replace(/[\0\s]/g, "") === "") return none && whole;
-      }
-      return false;
-    };
+    let pauseMs = this.timeoutMs / QUIET_PART;
     let before = "";
     this.unknownName = null;
-    this.owed = false;
-    this.buf = "";
-    this.recovering = true;
-    try {
-      // After an answer that was not its line's, what is left of that line may be about to start.
-      if (this.outOfStep) await silence(quietMs);
-      while (left() > 0) {
-        this.buf = "";
-        this.port.write("ATI");
-        const first = await this.nextPrompt(Math.min(left(), this.timeoutMs));
-        if (first !== null && this.isName(first) && (await silence(pauseMs))) {
-          this.outOfStep = false;
-          this.unknownName = null;
-          return true;
-        }
-        // The same name twice running: that is what it is called, not another line's late answer.
-        const name = first === null ? "" : otherName(first);
-        this.unknownName = name !== "" && name === before ? name : null;
-        before = name;
-        await silence(pauseMs);
-        pauseMs *= 2;
+    // After an answer that was not its line's, what is left of that line may be about to start.
+    if (this.step === "out of step") await this.quiet(pauseMs, left());
+    this.step = "out of step";
+    while (left() > 0) {
+      const first = await this.write("ATI", Math.min(left(), this.timeoutMs));
+      const quiet = await this.quiet(pauseMs, left());
+      if (quiet && first?.verdict === "own" && this.last === first) {
+        this.unknownName = null;
+        this.step = "in step";
+        return true;
       }
-    } finally {
-      this.recovering = false;
+      // The same name twice running: that is what it is called, not another line's late answer.
+      const name = first === null ? "" : otherName(first.raw);
+      this.unknownName = name !== "" && name === before ? name : null;
+      before = name;
+      pauseMs *= 2;
     }
-    this.owed = true;
-    this.isLost = true;
+    this.step = "lost";
     return false;
   }
 
-  private isName(raw: string): boolean {
-    const r = parseReply("ATI", raw, null);
-    return r.kind === "text" && (this.identity === "" ? names(r) : plain(r.lines.join("")).includes(this.identity));
+  /**
+   * Waits until the reader has said nothing for `ms`; false when that takes over `limitMs`, or over a
+   * timeout more than `ms`: text whose prompt never comes must not use up the time for the next `ATI`.
+   */
+  private async quiet(ms: number, limitMs: number): Promise<boolean> {
+    const until = performance.now() + Math.min(limitMs, ms + this.timeoutMs);
+    for (;;) {
+      const left = until - performance.now();
+      if (left <= 0) return false;
+      const ended = await this.nextPrompt(Math.min(left, ms));
+      // Text with no prompt yet is a reply on its way.
+      if (ended === null && saysNothing(this.text)) return left >= ms;
+    }
   }
 
-  /** What comes up to the next `>`; null when none comes within `ms`. */
-  private nextPrompt(ms: number): Promise<string | null> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending = null;
-        resolve(null);
-      }, ms);
-      this.pending = {
-        resolve: (r) => {
-          clearTimeout(timer);
-          resolve(r);
-        },
-        reject: (e) => {
-          clearTimeout(timer);
-          reject(e);
-        },
+  /** What the next prompt ends; null when none comes within `ms`. */
+  private async nextPrompt(ms: number): Promise<Ended | null> {
+    const ended = await new Promise<Ended | null>((resolve) => {
+      const timer = setTimeout(() => this.waiter?.(null), ms);
+      this.waiter = (e) => {
+        clearTimeout(timer);
+        this.waiter = null;
+        resolve(e);
       };
-      this.deliver();
     });
+    if (this.closedWhy !== null) throw this.unavailable();
+    return ended;
   }
 
   private notInStep(): BridgeError {
-    this.outOfStep = true;
     if (this.unknownName !== null) {
       return new BridgeError(
         "obd_reader_unavailable",
@@ -403,54 +408,33 @@ export class ElmSession {
     );
   }
 
-  /** Waits for a timed-out command's late prompt, writing nothing; gives up after `ms`. */
-  private waitOwed(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.owedWaiter = null;
-        resolve();
-      }, ms);
-      this.owedWaiter = () => {
-        clearTimeout(timer);
-        this.owedWaiter = null;
-        resolve();
-      };
-    });
-  }
-
   private onData(chunk: Buffer): void {
-    let s = chunk.toString("latin1");
-    if (this.owed) {
-      const i = s.indexOf(">");
-      if (i < 0) return;
-      s = s.slice(i + 1);
-      this.owed = false;
-      this.owedWaiter?.();
-    }
-    // Output with no command waiting (unsolicited, or after a prompt) is dropped.
-    if (this.pending === null && !this.recovering) return;
-    this.buf += s;
-    this.deliver();
+    const parts = (this.text + chunk.toString("latin1")).split(">");
+    this.text = parts.pop() ?? "";
+    for (const raw of parts) this.onPrompt(raw);
+    // Nobody asked: the reader restarted, or is a line behind.
+    if (this.open === null && !saysNothing(this.text)) this.outOfStep();
   }
 
-  /** Hands what came up to a `>` to the one that waits for it. */
-  private deliver(): void {
-    const p = this.pending;
-    const i = this.buf.indexOf(">");
-    if (p === null || i < 0) return;
-    const raw = this.buf.slice(0, i);
-    this.buf = this.buf.slice(i + 1);
-    this.pending = null;
-    p.resolve(raw);
+  /** The one place a prompt ends a line. `raw` is all the reader said since the prompt before. */
+  private onPrompt(raw: string): void {
+    const line = this.open;
+    this.open = null;
+    const reply = parseReply(line?.text ?? "", raw, this.protocol);
+    const verdict = line === null ? "foreign" : judge(line.text, reply, raw, this.identity);
+    if (verdict === "foreign" || (verdict === "unsure" && line?.unsureIsOwn !== true)) this.outOfStep();
+    this.last = { reply, raw, verdict };
+    this.waiter?.(this.last);
+  }
+
+  private outOfStep(): void {
+    if (this.step === "in step") this.step = "out of step";
   }
 
   private onClosed(why: string): void {
     if (this.closedWhy !== null) return;
     this.closedWhy = why;
-    const p = this.pending;
-    this.pending = null;
-    p?.reject(this.unavailable());
-    this.owedWaiter?.();
+    this.waiter?.(null);
   }
 
   private unavailable(): BridgeError {

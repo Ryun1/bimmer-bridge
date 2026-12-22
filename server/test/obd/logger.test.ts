@@ -396,7 +396,7 @@ describe("Logger", () => {
     expect(new Set(status.slice(1))).toEqual(new Set(["reader_busy"]));
     expect(ofType(lines, "gap")).toEqual([expect.objectContaining({ reason: "reader stopped answering", attempts: 1 })]);
     expect(r.elms).toHaveLength(2);
-    expect(r.elms[0]?.written.slice(-2)).toEqual(["010C", "ATI"]);
+    expect(r.elms[0]?.written.slice(-3)).toEqual(["010C", "ATI", "ATI"]);
     expect(samplesOf(lines, "0C").length).toBeGreaterThan(3);
   });
 

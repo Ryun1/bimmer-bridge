@@ -1481,8 +1481,8 @@ Session files are `<dataDir>/obd-logs/<session>.jsonl`. A sample line is `{t, m,
 from before it have none. After a line times out, the next
 ones wait for its prompt and fail unsent, as a bus search can take over 10 s. Once 12 s have passed
 since it was written, the recorder asks the reader its name (`ATI`, as after any answer that was not
-its line's, and at the start of each session): with an answer the session goes
-on, and with none (about 15 s after the line) the reader has stopped answering. A log then writes a
+its line's, also a late one, after anything the reader says between two lines, and at the start of each session): with an answer the session goes
+on, and with none (about 18 s after the line) the reader has stopped answering. A log then writes a
 gap (`reader stopped answering`) and reconnects; with no log running the session is closed after the
 call, so the next one opens the reader afresh. In a log an unsent PID is an error line with status
 `reader_busy`, one the reader did not answer in time `timeout`. A client that finds the
