@@ -546,10 +546,9 @@ side's own: `watch/agent/build.sh`, `watch/deploy/serve.py` and CI's "VM watch" 
 
 ### The installed layout
 
-`scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH] [--engine-prefix DIR]` copies an
-already built tree into the first `DIR` (a new or empty folder) and builds nothing (the engine is
-`ediabasd/zig-out/bin/ediabasd`, or `bin/ediabasd` under `--engine-prefix`, which
-`scripts/release.sh` gives); the release tarball and the Homebrew formula use
+`scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH]` copies an
+already built tree into `DIR` (a new or empty folder) and builds nothing (the engine is
+`ediabasd/zig-out/bin/ediabasd`); the release tarball and the Homebrew formula use
 the same layout:
 
 ```
