@@ -357,6 +357,9 @@ written) unless every path it would derive from `HOME` is set absolutely.
   remove the old `<prefix>` and run the same `scripts/stage-install.sh` line as at install
   (`scripts/stage-install.sh` refuses a folder that is not empty).
 
+Stop a running OBD log first (`obd_log_stop`): the recorder goes on with the old version until its
+log has ended, and after an update that changed it a restarted Claude cannot stop it.
+
 `scripts/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips
 the pull; when the pull brought something, the script it brought does the rest), builds and pins
 the engine, then builds the server, last on purpose, so a failed engine build never leaves a new

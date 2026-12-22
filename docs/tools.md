@@ -1114,7 +1114,8 @@ end line).
 **Returns** the summary: a header, a per-PID table, events (thresholds, with the port voltage's low
 mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and
 min/mean/max per time bucket. Readings of a module other than the engine (`src` in the file) have a
-row and a bucket column of their own, `rpm/18` for module `18`'s `rpm`. For a `coldstart` log, after the events, `Cold start (readings
+row and a bucket column of their own, `rpm/18` for module `18`'s `rpm`; a log of 0.17.0 has no `src`,
+so there another module's value can stand among the engine's ([The OBD recorder](#the-obd-recorder)). For a `coldstart` log, after the events, `Cold start (readings
 only):` (then a `Modules:` line when another module's readings were left out or used) with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
 time to 80 °C (or the last value), and fuel trims per minute for both banks (the exact rules, what is cut and the 30-minute cap:
 [obd.md](obd.md#a-cold-start-log)); "This log is still recording …" first when it is.
@@ -1531,7 +1532,9 @@ audit log and whether to serve the live page (and on which port), and writes its
 (`obdlogd:<op>`) beside the tools' own. It exits after five minutes with no log and no client.
 Session files are `<dataDir>/obd-logs/<session>.jsonl`. A sample line is `{t, m, pid, v, lat}`, with
 `src` (the module's address, `"18"`) only when the value is not the engine module's (`12`); files
-from before it have none. After a line times out, the next
+from before it have none. Release 0.17.0 took the first module's answer and did not say whose it was,
+so in a log of 0.17.0 any value can be another module's (the gearbox's, say), and the summary, the
+series, `obd_log_compare`, the CSV and the reports take it for the engine's. After a line times out, the next
 ones wait for its prompt and fail unsent, as a bus search can take over 10 s. Once 12 s have passed
 since it was written, the recorder asks the reader its name (`ATI`, as after any answer that was not
 its line's, also a late one, after anything the reader says between two lines, and at the start of each session): with an answer the session goes
