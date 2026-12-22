@@ -85,8 +85,9 @@ time (`ediabas_request_lost`), so a job cannot run twice because the engine was 
   `server/src/policy.ts`), and refuses every tool that asks the engine with `policy_mismatch` when
   the engine's policy hash is not its own, or when the engine reports none (`checkEngineHealth`,
   `server/src/server.ts`; the compare is skipped when the Mac's own policy file has no hash, and
-  then every job tool already answers `policy_unavailable`). The five tools that read only the
-  bridge's stored sessions, `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`,
+  then every job tool already answers `policy_unavailable`). The six tools that read only the
+  bridge's stored files, `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`,
+  `ediabas_fault_history`,
   `ediabas_trend` and `ediabas_module_check`, never ask the engine.
 - **The cases.** Both suites run every case in `policy/cases/policy-cases.json` and
   `policy/cases/policy-parse-cases.json`; a policy change without a case change is a bug.

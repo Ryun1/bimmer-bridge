@@ -13,16 +13,20 @@ function day(iso: string): string | null {
   return Number.isNaN(d.getTime()) ? null : localTime(d).slice(0, 10);
 }
 
+/** The logs started on the local day of any of `starts`, oldest first. Throws when the folder cannot be read. */
+export function logsOfDays(dir: string, starts: string[]): SessionListing[] {
+  const days = new Set(starts.map(day).filter((d): d is string => d !== null));
+  return listSessions(dir).filter((l) => days.has(day(l.started) ?? "")).reverse();
+}
+
 /** One line per log started on the local day of any of `starts`, oldest first; none: no lines. */
 export function obdLogsSection(dir: string, starts: string[]): string[] {
-  const days = new Set(starts.map(day).filter((d): d is string => d !== null));
-  let logs: SessionListing[];
+  let shown: SessionListing[];
   try {
-    logs = listSessions(dir);
+    shown = logsOfDays(dir, starts);
   } catch (e) {
     return [`The OBD logs could not be read (${cleanText((e as NodeJS.ErrnoException).code ?? "error", 20)}).`];
   }
-  const shown = logs.filter((l) => days.has(day(l.started) ?? "")).reverse();
   if (shown.length === 0) return [];
   return [
     ...shown.map((l) => {
