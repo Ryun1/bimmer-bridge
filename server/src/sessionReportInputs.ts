@@ -59,8 +59,15 @@ export function visitStore(store: Sessions, showVin: boolean): { store: Sessions
     loaded.set(start, { start: s.start, reads: Object.fromEntries(reads) });
   }
   const vins = vinsIn([...loaded.values()].flatMap((s) => Object.values(s.reads)));
-  if (!showVin) for (const [k, s] of loaded) loaded.set(k, maskDeep(s, vins));
-  return { store: { sessions: () => store.sessions(), load: (start) => loaded.get(start) ?? null }, vins };
+  // Cleaned when asked for: a report shows a few of the sessions.
+  const clean = new Map<string, SessionSnapshot>();
+  const load = (start: string): SessionSnapshot | null => {
+    const s = clean.get(start) ?? loaded.get(start);
+    if (s === undefined) return null;
+    if (!clean.has(start)) clean.set(start, showVin ? s : maskDeep(s, vins));
+    return clean.get(start)!;
+  };
+  return { store: { sessions: () => store.sessions(), load }, vins };
 }
 
 /** A stored visit: the session with those of its read, and its comparison with the one before. */

@@ -10,7 +10,8 @@ const read = (set: Record<string, unknown>): SnapshotRead => ({ ecu: "CAS", job:
 describe("vinMask", () => {
   it("finds a VIN and a short VIN under a VIN field name only", () => {
     expect(vinsIn([read({ FG_NR: VIN.toLowerCase(), X: "ABCDEFG" }), read({ AIF_FG_NR: "EST1234", STAT_WERT: "1234567" })])).toEqual([VIN, "EST1234"]);
-    expect(vinsIn([read({ FG_NR: "" }), read({ FG_NR: null }), read({ VIN_STATUS: "GUELTIG" }), read({ FG_NR: "0000000" })])).toEqual([]);
+    expect(vinsIn([read({ FG_NR: "" }), read({ FG_NR: null }), read({ VIN_STATUS: "GUELTIG" }), read({ FG_NR: "0000000" }), read({ STAT_FINAL_TEIL: "6942345", STAT_FINGER_NR: "6942345" })])).toEqual([]);
+    expect(vinsIn([read({ FIN: "6942345" })])).toEqual(["6942345"]);
     // Under another name, with a check digit, or in a raw telegram.
     for (const set of [{ ID_NR: VIN }, { FG_NR: `${VIN}7` }, { _TEL_ANTWORT: `80F1${hex(VIN)}00` }]) expect(vinsIn([read(set)])).toEqual([VIN]);
   });
@@ -39,6 +40,12 @@ describe("vinMask", () => {
   it("leaves codes, times, km, telegram-free hex and long words alone", () => {
     const text = "0x93CC F_HEX_CODE=93CC61 2026-12-20 22:28:58 196,968 km 12345678901234567 Funktionsstoerungen Schraubwbelastungsgrenzen 02 41 34 16 95 64 7F BA 85 52 42 15 13 D5 68 A1 41 04";
     expect(maskVin(text, [VIN])).toBe(text);
+  });
+
+  it("a short VIN of digits only goes as it stands, and leaves numbers alone", () => {
+    expect(maskVin("Nr 1234567.", ["1234567"])).toBe(`Nr ${VIN_REMOVED}.`);
+    const numbers = "1 234 567 km, 12.34567 V, 123.4567";
+    expect(maskVin(numbers, ["1234567"])).toBe(numbers);
   });
 
   it("a very long value is no problem", () => {

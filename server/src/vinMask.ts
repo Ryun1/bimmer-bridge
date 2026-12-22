@@ -9,7 +9,7 @@ import type { SnapshotRead } from "./snapshotStore.js";
 export const VIN_REMOVED = "[VIN removed]";
 
 /** Result fields that hold the VIN or its last seven: FG_NR, AIF_FG_NR, FGNR17, FAHRGESTELLNUMMER, FAHRZEUG_IDENT_NR, VIN, FIN. */
-const VIN_FIELD = /(^|_)(VIN|FIN|FG_?NR|FAHRGESTELL|FAHRZEUG_?IDENT)[A-Z0-9]*(_|$)/i;
+const VIN_FIELD = /(^|_)(FIN|(VIN|FG_?NR|FAHRGESTELL|FAHRZEUG_?IDENT)[A-Z0-9]*)(_|$)/i;
 /** A VIN's characters: no I, O or Q. */
 const CH = "[A-HJ-NPR-Z0-9]";
 const VIN_17 = new RegExp(`(?<![A-Z0-9])${CH}{17}(?![A-Z0-9])`, "gi");
@@ -48,14 +48,30 @@ export function vinsIn(reads: Iterable<SnapshotRead>): string[] {
   return [...out];
 }
 
+/** One pattern per list of VINs: a store holds tens of thousands of strings. */
+const known = new WeakMap<readonly string[], RegExp | null>();
+function knownPattern(vins: readonly string[]): RegExp | null {
+  let re = known.get(vins);
+  if (re === undefined) {
+    const parts = new Set<string>();
+    for (const vin of vins) if (vin.length > 7) parts.add([...vin].join("[\\s.-]?")).add(hexBytes(vin));
+    for (const vin of vins) {
+      const short = vin.slice(-7);
+      // Seven digits with a dot or a space among them are a number ("123.4567").
+      parts.add(`(?<![A-Z0-9])${/[A-Z]/i.test(short) ? [...short].join("[\\s.-]?") : short}(?![A-Z0-9])`).add(hexBytes(short));
+    }
+    re = parts.size === 0 ? null : new RegExp([...parts].join("|"), "gi");
+    known.set(vins, re);
+  }
+  return re;
+}
+
 /** `text` without `vins`, their last seven characters, anything shaped like a VIN, and any of them as hex bytes. */
 export function maskVin(text: string, vins: readonly string[]): string {
-  let t = text;
-  for (const vin of vins) {
-    const short = vin.slice(-7);
-    if (vin.length > 7) t = t.replace(new RegExp(`${[...vin].join("[\\s.-]?")}|${hexBytes(vin)}`, "gi"), VIN_REMOVED);
-    t = t.replace(new RegExp(`(?<![A-Z0-9])${[...short].join("[\\s.-]?")}(?![A-Z0-9])|${hexBytes(short)}`, "gi"), VIN_REMOVED);
-  }
+  if (text.length < 7) return text;
+  const re = knownPattern(vins);
+  const t = re === null ? text : text.replace(re, VIN_REMOVED);
+  if (t.length < 17) return t;
   const shaped = (m: string) => (hasDigit(m) && /[A-Z]/i.test(m) ? VIN_REMOVED : m);
   return t.replace(BMW_HEX, (m) => (hasDigit(fromHex(m)) ? VIN_REMOVED : m)).replace(BMW_VIN, shaped).replace(VIN_17, shaped);
 }

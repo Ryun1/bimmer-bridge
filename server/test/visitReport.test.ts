@@ -126,7 +126,7 @@ describe("the visit report", () => {
     expect(html).toContain("[VIN removed]");
     expect(html).not.toMatch(/EST1234/i);
     expect(html).not.toContain(h.slice(-20));
-    expect(renderVisitReport(report({ vin: true }))).toContain(`<dt>VIN</dt><dd>not in the stored reads</dd>`.replace("not in the stored reads", VIN));
+    expect(renderVisitReport(report({ vin: true }))).toContain(`<dt>VIN</dt><dd>${VIN}</dd>`);
   });
 
   it("a VIN at a view's length limit is gone whole, and one known from another session only is found", async () => {
@@ -144,9 +144,12 @@ describe("the visit report", () => {
     await session("2026-12-15T09:00:00Z", [["KGM_60", "FS_LESEN", "", [fault(1, "a"), fault(1, "a")]]]);
     const file = join(dir, "sessions", "2026-12-15T09-00-00Z.json");
     const s = JSON.parse(await readFile(file, "utf8")) as { reads: Record<string, unknown> };
+    s.reads["KGM_60:FS_LESEN_DETAIL:1"] = { ecu: "KGM_60", job: "FS_LESEN_DETAIL", args: "1", at: "2026-12-15T09:00:00Z", variant: null, sets: [{ ...fault(1, "a"), F_HFK: 9 }] };
     s.reads["D_KGM:FS_LESEN"] = { ecu: "D_KGM", job: "FS_LESEN", args: "", at: "2026-12-15T09:01:00Z", variant: "KGM_60", sets: [fault(1, "a"), null] };
     await writeFile(file, JSON.stringify(s));
     expect(report().facts).toEqual(expect.arrayContaining([["Modules read for faults", "1"], ["Faults stored", "1 entry in 1 module: 1 present at the read"]]));
+    // Its detail was read under the other name.
+    expect(report().faults.modules[0]!.faults[0]!.lines.join()).toContain("frequency: 9");
   });
 
   it("the figures: not read is not none; an entry with no state, or one that has not occurred, is said", async () => {
@@ -167,9 +170,18 @@ describe("the visit report", () => {
     expect(only.sections).toEqual([{ title: "Faults", lines: ["  not compared: DWA FS_LESEN not read in this session (F51 out)"] }]);
   });
 
+  it("with two VINs in the store, a visit shows its own or none", async () => {
+    const other = VIN.replace("1234", "5678");
+    await session("2026-12-01T09:00:00Z", [["CAS", "FS_LESEN", "", []]]);
+    await session("2026-12-13T19:00:00Z", [["CAS", "C_FG_LESEN", "", [{ FG_NR: other }]]]);
+    await session("2026-12-15T09:00:00Z", [["CAS", "C_FG_LESEN", "", [{ FG_NR: VIN }]]]);
+    expect(report({ vin: true, session: "2026-12-13T19:00:00Z" }).facts).toContainEqual(["VIN", other]);
+    expect(report({ vin: true, session: "2026-12-01T09:00:00Z" }).facts).toContainEqual(["VIN", "not in this visit's reads"]);
+  });
+
   it("asked for the VIN with none stored: says so", async () => {
     await twoVisits();
-    expect(report({ vin: true }).facts).toContainEqual(["VIN", "not in the stored reads"]);
+    expect(report({ vin: true }).facts).toContainEqual(["VIN", "not in this visit's reads"]);
   });
 
   it("one visit with nothing stored, nothing to compare and no values: no crash, no empty table", async () => {

@@ -7,7 +7,7 @@ import type { MergedSnapshot } from "./sessionDiff.js";
 import { saveNew } from "./sessionReport.js";
 import type { SnapshotRead } from "./snapshotStore.js";
 import type { TrendRows } from "./trend.js";
-import { maskDeep } from "./vinMask.js";
+import { maskDeep, vinsIn } from "./vinMask.js";
 
 /**
  * ediabas_visit_report's content as plain data (docs/history/specs/2026-12-22-visit-report-design.md):
@@ -106,7 +106,11 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
       const code = faultCodeOf(set);
       const codeKey = findKey(set, "F_ORT_NR");
       const textKey = findKey(set, "F_ORT_TEXT");
-      const detail = code === undefined ? undefined : cur.reads[`${up(r.ecu)}:${detailJob}:${code}`];
+      // Under the name of the list's read, else under another name of the module (its group).
+      const detail =
+        code === undefined
+          ? undefined
+          : (cur.reads[`${up(r.ecu)}:${detailJob}:${code}`] ?? Object.values(cur.reads).find((d) => up(d.job) === detailJob && d.args === String(code) && up(d.variant ?? d.ecu) === up(sgbd)));
       const detailSet = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
       const state = faultStatus(set).presence;
       const note = detailSet ? listDetailNote(set, detailSet) : null;
@@ -233,8 +237,12 @@ export function buildVisitReport(i: VisitInputs): VisitReport {
   const times = reads.map((r) => Date.parse(r.at)).filter(Number.isFinite);
   const span = times.length === 0 ? storedTime(cur.start) : `${localTime(new Date(Math.min(...times))).slice(0, 16)} to ${localTime(new Date(Math.max(...times))).slice(0, 16)}`;
   const facts: [string, string][] = [["Read", span]];
-  const { vins } = i;
-  if (i.showVin) facts.push(["VIN", vins.find((v) => v.length === 17) ?? vins[0] ?? "not in the stored reads"]);
+  if (i.showVin) {
+    // This visit's own; another visit's only when the store knows no second one (it could be another car's).
+    const own = vinsIn(reads);
+    const all = i.vins.filter((v) => v.length === 17);
+    facts.push(["VIN", own.find((v) => v.length === 17) ?? (all.length === 1 ? all[0]! : (own[0] ?? "not in this visit's reads"))]);
+  }
   const row = i.trend.rows.filter((r) => !r.hand).at(-1);
   for (const [column, label, unit] of [["Dash mi", "Dash", " mi"], ["IBS V", "Battery sensor", ""]] as const) {
     const v = row?.cells[i.trend.head.indexOf(column)] ?? "";
@@ -255,7 +263,7 @@ export function buildVisitReport(i: VisitInputs): VisitReport {
     otherReads: reads.filter((r) => !/^[FI]S_LESEN(_DETAIL)?$/i.test(r.job)).length,
     made: localTime(i.now).slice(0, 16),
   };
-  return i.showVin ? report : maskDeep(report, vins);
+  return i.showVin ? report : maskDeep(report, i.vins);
 }
 
 /** Writes the file to `dir` as `bridge-visit-YYYY-MM-DD-HHmm.html` (`start` in local time), never over a file. Returns the path. */
