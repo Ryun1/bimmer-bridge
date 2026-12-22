@@ -13,6 +13,9 @@ token.txt
 config.local.json
 engine-pin.json
 
+# where scripts/update-mac.sh installs the server's packages before it swaps them in
+server/.npm-update/
+
 # never commit BMW proprietary files or VM discovery dumps
 *.prg
 *.grp
