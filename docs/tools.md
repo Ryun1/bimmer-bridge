@@ -1750,7 +1750,8 @@ neighbour's text. The German is printed as the SGBD has it. Ten or more numbered
 shape (`KEY1`…`KEY10`, `FBD01_UBAT_*`…`FBD10_UBAT_*`) print as one small table, one row per slot,
 with the description once in the heading. Raw values are never replaced; a meaning is only what the
 SGBD says. The descriptions come with the pre-flight's file read (cached), plus one read per
-referenced table per server life.
+referenced table per server life. The session report asks the engine nothing: a description or table
+not read yet by another tool gives no meaning there.
 
 ## Errors
 

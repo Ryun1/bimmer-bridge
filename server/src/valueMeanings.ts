@@ -122,7 +122,8 @@ type ReadTable = (name: string) => Promise<{ columns: string[]; rows: string[][]
  * The meanings of a job's results, by RESULT name, from the SGBD descriptions the pre-flight holds.
  * Never throws and never waits on anything but the agent's file reads: any failure (agent
  * unreachable, no results, a group name) gives an empty map, and the output is then as without
- * meanings. `cachedOnly` reads nothing for the results (a stored session's report).
+ * meanings. `cachedOnly` reads nothing for the results (a stored session's report);
+ * `readTable` must then read nothing either.
  */
 export async function meaningsFor(p: Pick<Preflight, "check" | "peek">, ecu: string, job: string, readTable: ReadTable, cachedOnly = false): Promise<Map<string, Meaning>> {
   const out = new Map<string, Meaning>();

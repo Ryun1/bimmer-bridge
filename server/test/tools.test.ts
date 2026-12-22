@@ -3604,6 +3604,29 @@ describe("value meanings through the tools", () => {
     expect(raw.text).not.toContain("SGBD)");
   });
 
+  it("ediabas_session_report asks the engine nothing: a table not read yet gives no meaning, one already read does", async () => {
+    const named: Responder = (r) => {
+      const table = r.query.get("table");
+      if (table) return { status: 200, body: { ecu: "NVE_65", file: "NVE_65.prg", source: "file", table, columns: ["WERT", "TEXT"], rowCount: 1, matched: 1, rows: [["1", "an"]], truncated: false } };
+      const d = describeFile(r);
+      if (!("body" in d) || !r.query.get("job")) return d;
+      return { ...d, body: { ...(d.body as object), results: [{ name: "STAT_MODE", type: "int", comment: "Beschreibung: Modus Gültige Werte: table TAB_MODE" }] } };
+    };
+    both(named, run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
+    const { call } = await connect();
+    // Raw: the pre-flight reads and keeps the description; no table is read.
+    await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
+    let before = agent.requests.length;
+    const cold = await call("ediabas_session_report");
+    expect(agent.requests.slice(before)).toEqual([]);
+    expect(cold.text).toContain("STAT_MODE=1");
+    expect(cold.text).not.toContain("SGBD)");
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" })).text).toContain("STAT_MODE=1 (= an; SGBD)");
+    before = agent.requests.length;
+    expect((await call("ediabas_session_report")).text).toContain("STAT_MODE=1 (= an; SGBD)");
+    expect(agent.requests.slice(before)).toEqual([]);
+  });
+
   it("a failing describe leaves ediabas_job output unchanged", async () => {
     both(() => agentErr(500, "internal", "boom"), run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
     const { call } = await connect();

@@ -97,6 +97,8 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - The session report puts `## Changes` first, so a report cut to the text budget keeps it, and gives
   each fault table's read time. A detail read before its table says so, and a different state in it
   is no longer called a disagreement, there or in `ediabas_changes`.
+- `ediabas_session_report` asks the engine nothing, as documented: it could read an SGBD table for a
+  value's meaning, and so start an engine or wait behind a running sweep.
 
 ## What changed in 0.17.0
 

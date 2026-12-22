@@ -600,11 +600,13 @@ export function buildServer(parts: ServerParts): McpServer {
   const checkJobs = (items: { ecu: string; job: string }[]): Promise<string[]> => preflightOrThrow(preflightOf(), preflightCfg, items, parts.log);
   // Value meanings (spec Part 4): from the SGBD descriptions the pre-flight holds; a table an SGBD
   // names is read once per ECU and table for the server's life. Any failure gives no meanings.
+  // `cachedOnly` (a stored session's report) asks the engine nothing: a table not read yet gives none.
   const tableCache = new Map<string, { columns: string[]; rows: string[][] }>();
-  const readTableOf = (ecu: string) => async (table: string): Promise<{ columns: string[]; rows: string[][] } | null> => {
+  const readTableOf = (ecu: string, cachedOnly: boolean) => async (table: string): Promise<{ columns: string[]; rows: string[][] } | null> => {
     const key = `${ecu.toUpperCase()}\u0000${table.toUpperCase()}`;
     const hit = tableCache.get(key);
     if (hit) return hit;
+    if (cachedOnly) return null;
     try {
       const t = await ediabas.describeFileTable({ ecu, table });
       const v = { columns: t.columns, rows: t.rows };
@@ -661,7 +663,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const line = await captureOrder({ run, store: orderStore, now: parts.now ?? Date.now }, vehicleOrderEcu, read);
     return { warnings, line };
   };
-  const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu), cachedOnly);
+  const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu, cachedOnly), cachedOnly);
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
 
   /** What checkEngineHealth compares an engine's health with, for the pre-flight below. */
