@@ -93,7 +93,7 @@ Every file is in `server/src/`.
 | drain read | `drainRead.ts`, `chargeAccounting.ts`, `wakeDating.ts` | `ediabas_drain_read`'s steps; the engine-off discharge between two reads of the DME's charge counters; clock times for `KGM_60`'s wake-up rows |
 | car log | `carLog.ts`, `carLogViews.ts` | the owner's dated events (`car_log_*`) in `car-log.json`, and the car log in the other views |
 | previous reads and snapshots | `historyStore.ts`, `snapshotStore.ts`, `formatHistory.ts`, `formatBattery.ts` | keeps the last car read of each history job and each car read's snapshot, so the views can mark what is new since an earlier car session |
-| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files |
+| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `sessionReportInputs.ts`, `visitReport.ts`, `visitReportHtml.ts`, `vinMask.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files |
 | SGBD desk lookups | `faultText.ts`, `findJobs.ts`, `valueMeanings.ts` | `ediabas_fault_text`, `ediabas_find_jobs`; value meanings quoted from an SGBD's result descriptions |
 | vehicle order | `vehicleOrder.ts`, `faTrc.ts`, `mileage.ts` | the vehicle order (FA), from the car or a copied `fa.trc`; module odometers against the dash (`odometerOffsets`) |
 | engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
@@ -168,7 +168,8 @@ sequenceDiagram
 Tools that read SGBD files (`ediabas_list_ecus`, `ediabas_describe`, `ediabas_fault_text`,
 `ediabas_find_jobs`) take steps 1 to 3 and answer through the engine from the Ecu folder, without
 opening the cable. The tools that read only the server's own stored sessions (`ediabas_changes`,
-`ediabas_session_report`, `ediabas_fault_history`, `ediabas_trend`, `ediabas_module_check`) take
+`ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend`,
+`ediabas_module_check`) take
 step 1 only: they never ask the engine.
 
 ## Where the policy is enforced
