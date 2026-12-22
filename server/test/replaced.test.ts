@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
+import type { CarEvent } from "../src/carLog.js";
 import { DRAIN_BATCH, runDrain, type DrainDeps } from "../src/drainRead.js";
 import { faultHistory } from "../src/faultHistory.js";
 import { runJobBatch } from "../src/faults.js";
@@ -149,6 +150,67 @@ describe("a replaced KGM", () => {
     expect(md).toContain(`not checked: ${why}`);
     expect(md).not.toMatch(/checked against the read|no earlier read to check/);
     expect(cells(table(s))["Wake rows new"]).toBe("other SGBD");
+  });
+});
+
+describe("a module replaced between two sessions of one visit", () => {
+  // V1: the old modules. V2 a: the old DME's detail and the old KGM's block 3; then both are replaced; V2 b, an hour later: the new ones.
+  const V2B = at(V2, 60);
+  const NOW = { F_VORHANDEN_NR: 0x23, F_VORHANDEN_TEXT: "Fehler momentan vorhanden" };
+  const fault = (extra: Record<string, unknown> = {}) => [{ F_ORT_NR: 7, F_ORT_TEXT: "Fault 7", ...NOW, ...extra }];
+  const list = (start: string, min: number, variant: string | null) => read("D_MOTOR", "FS_LESEN", fault(), at(start, min), "", variant);
+  const detail = (start: string, min: number, variant: string | null, hfk: number) => read("D_MOTOR", "FS_LESEN_DETAIL", fault({ F_HFK: hfk }), at(start, min), "7", variant);
+  const cause = (rel: number) => ({ STAT_VERURSACHER_1: 0x27, STAT_RELATIVZEIT_WERT_1: rel, STAT_KM_STAND_WERT_1: 197_000 });
+  const wake = { ...row(5000, 0x4e0), STAT_WECKER_SG_ANZAHL_1: 1, STAT_WECKER_SG_ID_1_1: 0x27, STAT_WECKER_SG_NAME_1_1: "PGS", STAT_KM_STAND_WERT_1: 197_000 };
+  const midswap: Stored = [
+    { start: V1, reads: [read("D_KGM", B1, [cause(400)], at(V1, 1), "", "KGM_OLD"), detail(V1, 2, "ME9_OLD", 31), list(V1, 30, "ME9_OLD")] },
+    { start: V2, reads: [detail(V2, 1, "ME9_OLD", 33), read("D_KGM", B3, [wake], at(V2, 2), "", "KGM_OLD")] },
+    { start: V2B, reads: [list(V2B, 1, "N62_TUE"), read("D_KGM", B1, [cause(900)], at(V2B, 2), "", "KGM_60")] },
+  ];
+  const report = (s: Stored) => {
+    const v = visitOf(s);
+    expect(v.cur.sessions).toHaveLength(2);
+    return sessionMarkdown(v.cur, v.diff, {}, v.prevStart, undefined, [], v.block3Previous);
+  };
+
+  it("the old module's detail is not shown under the new one's list", () => {
+    const md = report(midswap);
+    expect(md).toContain("### D_MOTOR (variant N62_TUE)");
+    expect(md).not.toMatch(/\b33\b|before this table/);
+    const v = visitOf(midswap);
+    const html = renderVisitReport(buildVisitReport({ cur: v.cur, diff: v.changes!, prev: v.prevStart, offsets: {}, trend: trendUpTo(timelineOf(storeOf(midswap)), "/nonexistent", V2B, 10, []), obdLogs: null, vins: [], showVin: false, now: new Date(V2B) }));
+    expect(html).toContain("Fault 7");
+    expect(html).not.toMatch(/F_HFK|frequency/i);
+  });
+
+  it("the new KGM's block 1 is not dated from the old one's block 3", () => {
+    const block1 = (s: Stored) => report(s).split(`### D_KGM ${B1}`)[1]!.split("\n### ")[0]!;
+    expect(block1(midswap)).toContain("Times: not dated: block 3 is not in this call");
+    expect(block1(midswap)).not.toMatch(/no later than|PGS/);
+    // The same reads with one KGM: block 3 dates it.
+    const one = midswap.map((s) => ({ ...s, reads: (s.reads as SnapshotRead[]).map((r) => (r.ecu === "D_KGM" ? { ...r, variant: "KGM_60" } : r)) }));
+    expect(block1(one)).toMatch(/\| no later than 2026-12-05 /);
+  });
+
+  it("a code's frequency is not worked out between the two, also when the engine did not name the list's SGBD", () => {
+    expect(changes(midswap)).toContain("    same code in both SGBDs: 0x0007 Fault 7 (present now)\n");
+    expect(changes(midswap)).not.toContain("frequency");
+    const unnamed: Stored = [
+      { start: V1, reads: [list(V1, 1, null), detail(V1, 2, "ME9_OLD", 31)] },
+      { start: V2, reads: [list(V2, 1, null)] },
+      { start: V2B, reads: [detail(V2B, 1, "N62_TUE", 2)] },
+    ];
+    expect(changes(unnamed)).toContain("    still: 0x0007 Fault 7 (present now)\n");
+    expect(changes(unnamed)).not.toContain("frequency");
+  });
+
+  it("the car log's span starts at the earliest read a line compares: the list, not the old detail or the old block 1", () => {
+    const ev = (id: string, min: number, item: string): CarEvent => ({ id, at: at(V1, min), day: false, kind: "fuse_out", item, modules: ["PGS_65_2"], added: at(V2, 0) });
+    const text = changesText(storeOf(midswap), undefined, {}, [ev("e1", 10, "F36"), ev("e2", 40, "F37")]);
+    const carLog = text.split("\n\n").find((b) => b.startsWith("Car log"))!;
+    // An event between the reads has a line; one before them only counts as out.
+    expect(carLog).toMatch(/fuse out F37/);
+    expect(carLog).not.toMatch(/fuse out F36/);
   });
 });
 
