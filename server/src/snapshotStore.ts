@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { JobResult } from "./apiTypes.js";
 import { isObject, keptEntriesWarning, type ResultSet } from "./formatCommon.js";
+import { readingOf, type Reading, type ReadStore } from "./readings.js";
 
 /**
  * The snapshot store: every full car read of a car session, one JSON file per session
@@ -48,7 +49,7 @@ function isRead(v: unknown): v is SnapshotRead {
   return typeof v.ecu === "string" && typeof v.job === "string" && typeof v.args === "string" && typeof v.at === "string" && Array.isArray(v.sets) && v.sets.every(isObject);
 }
 
-export class SnapshotStore {
+export class SnapshotStore implements ReadStore {
   private readonly dir: string;
   private readonly now: () => number;
   private readonly log: (m: string) => void;
@@ -128,6 +129,12 @@ export class SnapshotStore {
   load(start: string): SessionSnapshot | null {
     const { snapshot } = this.read(join(this.dir, fileName(start)), start);
     return Object.keys(snapshot.reads).length ? snapshot : null;
+  }
+
+  /** The session's reads as Readings (readings.ts); null when missing or unreadable. */
+  readings(start: string): Reading[] | null {
+    const s = this.load(start);
+    return s && Object.values(s.reads).map((r) => readingOf(start, { ...r, asked: r.ecu, variant: r.variant ?? null }));
   }
 
   /**
