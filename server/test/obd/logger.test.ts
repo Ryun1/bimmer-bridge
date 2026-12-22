@@ -6,7 +6,7 @@ import { BridgeError } from "../../src/errors.js";
 import { Logger, type LoggerObserver, type LoggerOptions } from "../../src/obd/logger.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { ElmSession } from "../../src/obd/session.js";
-import { SessionWriter, slugLabel } from "../../src/obd/sessionFile.js";
+import { SessionWriter, slugLabel, type SessionLine } from "../../src/obd/sessionFile.js";
 import { FakeElm, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
@@ -801,6 +801,34 @@ describe("Logger", () => {
       r.logger.stop("stopped by user");
       await run;
       expect(links).toEqual([[false, expect.stringContaining("bluetooth link lost")]]);
+    });
+
+    it("is told of the end even when the end line cannot be written, with the error's code and no file path", async () => {
+      const seen: SessionLine[] = [];
+      const links: boolean[] = [];
+      const r: Rig = rig(
+        [
+          (c) => ({
+            "010C": costs(c, 160, (n) => {
+              if (n === 3) {
+                r.writer.append = () => {
+                  throw Object.assign(new Error("ENOSPC: no space left on device, open '/data/someone/log.jsonl'"), { code: "ENOSPC" });
+                };
+              }
+              return rpmReply(800);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 }, maxDurationMs: 5_000 },
+        () => ({}),
+        0,
+        "fake: no link",
+        { line: (l) => seen.push(l), link: (up) => links.push(up) },
+      );
+      await expect(r.logger.run()).rejects.toThrow(/ENOSPC/);
+      expect(seen.at(-1)).toMatchObject({ type: "end", reason: "error (ENOSPC)", samples: 2 + samplesOf(r.lines(), "ATRV").length });
+      expect(ofType(r.lines(), "end")).toEqual([]);
+      expect(r.logger.status().running).toBe(false);
     });
 
     it("an observer that throws changes nothing: the same lines are written as with no observer", async () => {

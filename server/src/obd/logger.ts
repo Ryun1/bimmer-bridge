@@ -36,7 +36,7 @@ export interface LoggerClock {
  * the log: a throw from it is swallowed, so a logger with an observer behaves as one without.
  */
 export interface LoggerObserver {
-  /** Every line the logger appends to the session file, after it is written. */
+  /** Every line the logger appends to the session file, after it is written; the `end` line also when it could not be. */
   line(l: SessionLine): void;
   /** The link to the reader: false when it is lost (a reconnect begins), true when a new session is open. */
   link(up: boolean, reason?: string): void;
@@ -128,6 +128,11 @@ const reconnecting = () =>
   new BridgeError("obd_reader_unavailable", "The OBD log is reconnecting to the reader, so this read could not run. Ask again shortly.");
 
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : e instanceof Error ? e.message : String(e));
+/** Why a log failed: a system error by its code alone, since its message can hold a file's path and the live page shows the reason. */
+const failureOf = (e: unknown) => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : codeOf(e);
+};
 
 export class Logger {
   private readonly deps: LoggerDeps;
@@ -202,7 +207,7 @@ export class Logger {
     try {
       reason = await this.loop();
     } catch (e) {
-      this.finish(`error (${codeOf(e)})`);
+      this.finish(`error (${failureOf(e)})`);
       throw e;
     }
     this.finish(reason);
@@ -512,16 +517,19 @@ export class Logger {
     this.running = false;
     const { clock } = this.deps;
     this.endMono = clock.mono();
+    const end: SessionLine = {
+      type: "end",
+      t: clock.now().toISOString(),
+      m: Math.round(this.endMono - this.startMono),
+      reason,
+      samples: this.samples,
+      gaps: this.gaps,
+    };
     try {
-      this.append({
-        type: "end",
-        t: clock.now().toISOString(),
-        m: Math.round(this.endMono - this.startMono),
-        reason,
-        samples: this.samples,
-        gaps: this.gaps,
-      });
+      this.deps.writer.append(end);
     } finally {
+      // Told even when a full disk took no end line: the log is over, and a page must not go on saying it records.
+      this.observe((o) => o.line(end));
       this.deps.writer.close();
       try {
         this.session?.close();
