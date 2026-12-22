@@ -140,6 +140,14 @@ function readerHeader(reader: DaemonReader, elm: string): Record<string, string>
   return reader.kind === "spp" ? { path: reader.path, elm, transport: "bt-spp" } : { name: reader.name, service: reader.service, elm, transport: "bt-le" };
 }
 
+/** What a client of an earlier version is told (protocol.ts says why not `obd_version_mismatch`). It shows this as its own error. */
+function olderClient(running: boolean): string {
+  return (
+    "This Claude session still runs an earlier version of the bridge than the OBD recorder. Nothing was sent. The user needs to restart Claude (Claude Desktop, or this Claude Code session), then ask again." +
+    (running ? " An OBD log is running: it goes on, and can be stopped after the restart." : "")
+  );
+}
+
 interface LogRun extends RunningLog {
   readonly logger: Logger;
   path: string;
@@ -349,6 +357,11 @@ class Daemon implements DaemonHandle {
     }
     const id = typeof req.id === "number" && Number.isSafeInteger(req.id) ? req.id : 0;
     const op = typeof req.op === "string" && (OPS as readonly string[]).includes(req.op) ? (req.op as Op) : null;
+    const running = this.log !== null || this.reader.startPending;
+    if (typeof req.v === "number" && req.v < this.version && op !== "shutdown") {
+      this.reply(s, { v: this.version, id, ok: false, code: "obd_busy", message: olderClient(running) });
+      return;
+    }
     if (req.v !== this.version && op !== "shutdown") {
       this.reply(s, {
         v: this.version,
@@ -356,7 +369,7 @@ class Daemon implements DaemonHandle {
         ok: false,
         code: "obd_version_mismatch",
         message: `This OBD recorder speaks protocol ${this.version}, the request ${cleanText(String(req.v), 20)}.`,
-        running: this.log !== null || this.reader.startPending,
+        running,
       });
       return;
     }

@@ -7,7 +7,8 @@ import { daemonLogPath, LineSplitter, PROTOCOL_VERSION, socketPath, type DaemonC
 /**
  * A client of `obdlogd` (daemon.ts) over its Unix socket. `connect` starts the daemon when none
  * answers (detached, in its own session, so Desktop's process-group kill on quit does not reach it)
- * and replaces an idle daemon of another protocol version; a recording one is left alone.
+ * and replaces an idle daemon of an older protocol version; a recording one is left alone. A daemon of
+ * a newer version answers this client `obd_busy` (protocol.ts), which is passed on as it is.
  */
 
 export interface ObdClientOptions {
@@ -66,12 +67,13 @@ function stillBusy(op: string, timeoutMs: number): BridgeError {
   );
 }
 
-/** A recorder of another bridge version is recording: it is left alone. */
-function otherVersionRecording(): BridgeError {
+/** A recorder of an earlier bridge version is recording: it is left alone. Only a client of its own version can stop it, so a restarted session cannot. */
+function earlierVersionRecording(): BridgeError {
   return new BridgeError(
     "obd_busy",
-    "An OBD log started by another version of the bridge is still recording, and this version cannot talk to its recorder. Nothing was sent. " +
-      "It ends by itself when the engine has been off for 10 minutes (or at its time limit); ask again after that, or the user can stop it with the version that started it.",
+    "An OBD log is still recording in a recorder of an earlier version of the bridge, which this version cannot talk to. Nothing was sent. " +
+      "The log ends by itself at its time limit, or when the engine has been off for 10 minutes: ask again after that. " +
+      "To stop it sooner, the user can ask for obd_log_stop in a Claude session that was open before the update and has not been restarted.",
   );
 }
 
@@ -158,14 +160,14 @@ export class ObdClient {
         throw e;
       }
       if (hello === true) return client;
-      // A daemon of another protocol version.
+      // A daemon of an older protocol version.
       if (hello.running) {
         client.close();
-        throw otherVersionRecording();
+        throw earlierVersionRecording();
       }
       if (!opts.spawnIfMissing || replaced) {
         client.close();
-        throw noDaemon(opts.dataDir, "a recorder of another bridge version is running and could not be replaced");
+        throw noDaemon(opts.dataDir, "a recorder of an earlier bridge version is running and could not be replaced");
       }
       await client.shutdownOld();
       replaced = true;
@@ -201,18 +203,25 @@ export class ObdClient {
     throw new BridgeError(r.code, r.message);
   }
 
-  /** Asks an idle daemon of another version to exit and waits until it has (it releases its lock before it drops clients). */
+  /** Asks an idle daemon of an older version to exit and waits until it has (it releases its lock before it drops clients). One that drops this client in place of an answer has gone too: another client asked it first. */
   private async shutdownOld(): Promise<void> {
-    const r = await this.request(PROTOCOL_VERSION, "shutdown", undefined, OLD_DAEMON_EXIT_MS);
+    let r: Response;
+    try {
+      r = await this.request(PROTOCOL_VERSION, "shutdown", undefined, OLD_DAEMON_EXIT_MS);
+    } catch (e) {
+      if (this.dropped) return;
+      this.close();
+      throw e;
+    }
     if (!r.ok) {
       this.close();
-      if (r.code === "obd_busy") throw otherVersionRecording();
+      if (r.code === "obd_busy") throw earlierVersionRecording();
       throw new BridgeError(r.code, r.message);
     }
     const timer = new Promise<"late">((resolve) => setTimeout(() => resolve("late"), OLD_DAEMON_EXIT_MS).unref());
     const how = await Promise.race([this.closed.then(() => "closed" as const), timer]);
     this.close();
-    if (how === "late") throw noDaemon(this.dataDir, "a recorder of another bridge version did not exit");
+    if (how === "late") throw noDaemon(this.dataDir, "a recorder of an earlier bridge version did not exit");
   }
 
   /** `late`: the error when no answer came in time on a connection that is still open (default: not answering). */
