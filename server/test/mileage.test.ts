@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
 import { formatKm } from "../src/formatCommon.js";
-import { runJobBatch } from "../src/faults.js";
+import { runJobBatch as runJobBatchOf } from "../src/faults.js";
 import type { PolicyGuard } from "../src/policy.js";
 import { isNoStamp, measuredOffsetLine, mileageText, NO_STAMP_KM, stampText } from "../src/mileage.js";
+import { batchDeps, type BatchFakes } from "./fakeCar.js";
+
+const runJobBatch = (d: BatchFakes, ...rest: Parameters<typeof runJobBatchOf> extends [unknown, ...infer R] ? R : never) => runJobBatchOf(batchDeps(d), ...rest);
 
 const OFFSETS = { N62_TUE: { km: 7718, note: "DME ~4,796 mi high" } };
 

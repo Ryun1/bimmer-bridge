@@ -343,10 +343,15 @@ installs only the four rule files.
    [docs/tools.md](tools.md), and change the tool count there and in the first paragraph of
    [README.md](../README.md). `server/test/errorCodesDoc.test.ts` fails on a code the server can
    produce that `## Errors` does not list.
-2. Register it in `server/src/server.ts` (`server.registerTool`), with its code in its own file
-   under `server/src/` and any new error code in `server/src/errors.ts`.
+2. Define it with `tool({…})` (`server/src/toolDef.ts`) in the file of its kind under
+   `server/src/tools/`, and add a new group to the list in `buildServer` (`server/src/server.ts`).
+   Its `reach` decides what its handler gets: `local` nothing of the engine, `engine` the SGBD files,
+   `car` a `CarCall`. A job goes out only through that `CarCall`, after its `admit` or `admitEach`:
+   anything else does not compile. Code of any size goes in its own file under `server/src/`, and a
+   new error code in `server/src/errors.ts`.
 3. Test it in `server/test/` (`tools.test.ts` calls the tools; `server.test.ts` pins how many there
-   are), then run the MCP server's suite.
+   are; `toolsList.test.ts` holds the whole tools/list answer to `data/tools-list.json`, rewritten
+   with `npx vitest run test/toolsList.test.ts -u`), then run the MCP server's suite.
 4. Add it to `EXPECTED_TOOLS` in `scripts/check-staged-server.mjs`, which a release's staged server
    must list.
 5. Teach the skill: `skills/bimmer-bridge/SKILL.md` and the reference file it belongs in under

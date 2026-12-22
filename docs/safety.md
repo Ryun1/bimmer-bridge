@@ -30,7 +30,7 @@ refusal.
 flowchart TD
   Call["tool call from Claude"] --> L1
   L1["only read-only tools and methods exist<br/>rules 1, 2: server.ts, front.zig"] --> L2
-  L2["Mac job policy, engine checks<br/>rule 3: server/src/policy.ts, checkEngineHealth"] -- allowed --> L2a
+  L2["Mac job policy, engine checks<br/>rule 3: server/src/policy.ts, engineHealth.ts"] -- allowed --> L2a
   L2a["Mac pre-flight: the job's code against the telegram rule<br/>rule 3a: server/src/preflight.ts"] -- "clear or not checked" --> L3
   L3["engine job policy + description screen<br/>rule 3: ediabasd/src/policy.zig, screen.zig"] -- allowed --> L4
   L4["latch, latch folder, gate identity, cable holders<br/>rules 3a, 4: ediabasd/src/service/device.zig"] -- clear --> L5
@@ -54,7 +54,7 @@ not drawn.
 
 | # | Rule | Enforced in |
 |---|---|---|
-| 1 | No input route and no tool that is not a read | Every tool the MCP server registers is marked `readOnlyHint: true` except `car_log_add` and `car_log_remove` (`WRITES_CAR_LOG`, `server/src/server.ts`), which write only the car log file on the Mac (`<dataDir>/car-log.json`) and send nothing. The engine's methods are `ecus`, `describe`, `describeFile`, `job`, `jobs` and `health`, and `Front.dispatch` (`ediabasd/src/front.zig`) is the whole list; `unlatch` is a command line only (`ediabasd/src/cli.zig`, `unlatch`). `bridge_health` warns about this user's other processes that have the cable open (`kline/src/holders.zig` finds them). Any process of the owner's user (a shell, or a Claude Code session with a shell tool) is outside the bridge and goes around every rule here: it can remove `latch.json`, edit the config, or open the cable itself. Car sessions run in Claude Desktop, which has no shell |
+| 1 | No input route and no tool that is not a read | Every tool the MCP server registers is marked `readOnlyHint: true` except `car_log_add` and `car_log_remove` (`writes: true` in `server/src/tools/carLog.ts`), which write only the car log file on the Mac (`<dataDir>/car-log.json`) and send nothing. The engine's methods are `ecus`, `describe`, `describeFile`, `job`, `jobs` and `health`, and `Front.dispatch` (`ediabasd/src/front.zig`) is the whole list; `unlatch` is a command line only (`ediabasd/src/cli.zig`, `unlatch`). `bridge_health` warns about this user's other processes that have the cable open (`kline/src/holders.zig` finds them). Any process of the owner's user (a shell, or a Claude Code session with a shell tool) is outside the bridge and goes around every rule here: it can remove `latch.json`, edit the config, or open the cable itself. Car sessions run in Claude Desktop, which has no shell |
 | 2 | No writes to the car: no clearing, coding, programming, activations or adaptations | No method for a write (`Front.dispatch`, `ediabasd/src/front.zig`); the job policy refuses them by name (rule 3); the frame gate refuses write services by their bytes (rule 3a) |
 | 3 | Jobs are default-deny | `policy/policy.json`, built into the engine and applied to every job by `Policy.evaluate` (`ediabasd/src/policy.zig`), with the description screen and approvals; the Mac checks it first (`PolicyGuard.check`, `server/src/policy.ts`) and refuses an engine whose policy is not its own (`policy_mismatch`). In detail: [Rule 3 in code](#rule-3-in-code) |
 | 3a | What is sent is checked by its bytes, and the bridge stops after the first telegram the rule refuses | `policy/telegrams.json`, compiled into libkline: the frame gate judges every frame before a byte is written (`gate.check`, `kline/src/gate.zig`), and its first refusal latches the bridge until the owner runs `ediabasd unlatch`. The Mac's pre-flight judges a job's code before it is sent, and its second check judges what was sent. Telegram rule version 2. In detail: [Rule 3a in code](#rule-3a-in-code) |
@@ -84,11 +84,18 @@ time (`ediabas_request_lost`), so a job cannot run twice because the engine was 
 - **The Mac.** It checks the policy before it asks the engine anything (`PolicyGuard.check`,
   `server/src/policy.ts`), and refuses every tool that asks the engine with `policy_mismatch` when
   the engine's policy hash is not its own, or when the engine reports none (`checkEngineHealth`,
-  `server/src/server.ts`; the compare is skipped when the Mac's own policy file has no hash, and
+  `server/src/engineHealth.ts`; the compare is skipped when the Mac's own policy file has no hash, and
   then every job tool already answers `policy_unavailable`). The six tools that read only the
   bridge's stored files, `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`,
   `ediabas_fault_history`,
   `ediabas_trend` and `ediabas_module_check`, never ask the engine.
+- **No tool can leave the checks out.** A tool sends a job only through its call's `CarCall`
+  (`server/src/carCall.ts`), and `runJob` and `runJobs` take only an `Admitted` job, which only
+  `CarCall` makes, after the job policy, the engine's health and the pre-flight. Code that sends an
+  unchecked job does not compile, and a job another call admitted is refused as it runs. Only a
+  tool whose `reach` is `car` gets a `CarCall` (`server/src/toolDef.ts`). After a final-class error
+  a `CarCall` sends nothing more. `server/test/carCall.test.ts` holds the types to this, and that no
+  other file names the engine's job requests.
 - **The cases.** Both suites run every case in `policy/cases/policy-cases.json` and
   `policy/cases/policy-parse-cases.json`; a policy change without a case change is a bug.
 
@@ -127,7 +134,7 @@ time (`ediabas_request_lost`), so a job cannot run twice because the engine was 
   with the rule ported in `server/src/telegramRule.ts`) refuses a job whose code holds a request
   the rule refuses (`job_would_latch`, nothing sent; [below](#the-pre-flight-telegram-check)).
 - **After it**, the Mac's second check (`judgeSent`, `server/src/sentCheck.ts`, applied by
-  `sentChecker` in `server/src/server.ts`) judges every frame the engine reports having sent, and
+  `sentChecker` in `server/src/engineHealth.ts`) judges every frame the engine reports having sent, and
   latches on a refusal or a record it cannot read ([The second check](#the-second-check)).
 
 ### Rule 7 in code
@@ -189,7 +196,7 @@ The first refusal stops the bridge until the owner clears it.
   with `what` `"mac"`, never replacing a latch already there. If the file cannot be written the
   Mac holds the latch in memory until the MCP server restarts, and `bridge_health` warns of it.
 - **Checked before every job.** Before any car tool sends, `checkEngineHealth`
-  (`server/src/server.ts`) refuses with `frame_refused`, nothing sent, while the engine reports
+  (`server/src/engineHealth.ts`) refuses with `frame_refused`, nothing sent, while the engine reports
   a latch, while the Mac holds one in memory, or while a latch it wrote is still at a path the
   engine no longer reports (its `stateDir` changed since); with `config_error` when the engine
   reports no latch file, its state folder does not come from its config, or the latch folder
@@ -217,7 +224,7 @@ After every `job` and `jobs` answer, ok or not, the Mac judges each frame in the
 under the concept listed with it, with its own port of the telegram rule
 (`server/src/telegramRule.ts`, which shares no code with `gate/` or `kline/`, tested against
 every case in `policy/cases/telegram-cases.json`; `judgeSent` in `server/src/sentCheck.ts`, applied by
-`sentChecker` in `server/src/server.ts` before the answer becomes the call's result). libkline
+`sentChecker` in `server/src/engineHealth.ts` before the answer becomes the call's result). libkline
 logs every frame the gate accepts before a byte of it is written (`Session.sentFrames`,
 `kline/src/session.zig`), and a send that cannot be logged or recorded is not written.
 
@@ -264,7 +271,7 @@ never `zig-out/bin`; it refuses a state folder that is not its own, so a recordi
 latches the installed engine. The MCP server warns on it in `bridge_health`, marks every answer
 from it, and refuses every `ediabas_*` tool on it unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE`
 and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder
-(`server/src/server.ts`), so a recording's reads never reach the owner's store.
+(`server/src/engineHealth.ts`), so a recording's reads never reach the owner's store.
 
 **The engine pin.** In a checkout, `scripts/update-mac.sh` pins the one binary it builds,
 `ediabasd/zig-out/bin/ediabasd`, in `engine-pin.json` at the repo root (git-ignored, mode 0600: its

@@ -2,22 +2,22 @@ import { describe, expect, it } from "vitest";
 import type { BatchItem, JobResult } from "../src/apiTypes.js";
 import { BridgeError, engineAnswerUnreadable, engineError } from "../src/errors.js";
 import {
-  createCarLoop,
+  createCarLoop as createCarLoopOf,
   errorStop,
   guardedCarSend,
   modulesToRetry,
-  runModules,
+  runModules as runModulesOf,
   startWithinSeconds,
   SWEEP_WORDS,
-  type CarLoopDeps,
   type CarLoopOptions,
-  type CarLoopPreflight,
-  type ModuleRunDeps,
   type ModuleRunSpec,
 } from "../src/carLoop.js";
 import { StoppedAtWrite } from "../src/backend.js";
 import type { SweepState } from "../src/sweepState.js";
-import { batchFrom } from "./fakeBatch.js";
+import { batchFrom, loopDeps, type FakePreflight as CarLoopPreflight, type LoopFakes as CarLoopDeps, type RunFakes as ModuleRunDeps } from "./fakeBatch.js";
+
+const createCarLoop = (d: CarLoopDeps, ...rest: Parameters<typeof createCarLoopOf> extends [unknown, ...infer R] ? R : never) => createCarLoopOf(loopDeps(d), ...rest);
+const runModules = (d: ModuleRunDeps, ...rest: Parameters<typeof runModulesOf> extends [unknown, ...infer R] ? R : never) => runModulesOf(loopDeps(d), ...rest);
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -173,7 +173,7 @@ describe("guardedCarSend: one sequence for every car request (B18)", () => {
       stopBelowVolts: 11.8,
     };
     const loop = createCarLoop(deps, { budgetSeconds: 30, startedAt: T0, jobTimeoutSeconds: 10, sessionLimitMs: 10 * 60_000 });
-    const direct = (req: { ecu: string; job: string }) => guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check: loop.check, warn: () => {} }, req);
+    const direct = (req: { ecu: string; job: string }) => guardedCarSend({ car: loopDeps(deps).car, check: loop.check, warn: () => {}, timeoutSeconds: 10 }, req);
     return { loop, direct, clock, events };
   }
 

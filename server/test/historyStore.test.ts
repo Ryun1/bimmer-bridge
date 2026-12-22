@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BatchItem, JobResult } from "../src/apiTypes.js";
-import { runJobBatch } from "../src/faults.js";
+import { runJobBatch as runJobBatchOf } from "../src/faults.js";
 import * as formatEdiabas from "../src/formatEdiabas.js";
 import { comparesWithLastRead, HistoryStore, historyKey, isHistoryJobName } from "../src/historyStore.js";
 import { PolicyGuard } from "../src/policy.js";
+import { batchDeps, type BatchFakes } from "./fakeCar.js";
+
+const runJobBatch = (d: BatchFakes, ...rest: Parameters<typeof runJobBatchOf> extends [unknown, ...infer R] ? R : never) => runJobBatchOf(batchDeps(d), ...rest);
 
 let dir: string;
 let path: string;

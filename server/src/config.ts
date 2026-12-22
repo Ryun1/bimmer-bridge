@@ -158,7 +158,7 @@ export interface Config {
   capturesDir: string;
   /**
    * True when the engine's reads would go to the owner's own store, so a replay build is refused
-   * (server.ts REPLAY_OWNER_STORE): EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set,
+   * (engineHealth.ts): EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set,
    * config.local.json's capturesDir is outside EDIABAS_DATA_DIR (where ediabas_session_report and ediabas_trend save),
    * or EDIABAS_AUDIT_LOG is not set (each call's audit line would go to the owner's audit log).
    */

@@ -452,3 +452,22 @@ export class PolicyGuard {
     if (rule) throw jobNotAllowed(ecu, job ?? "", rule);
   }
 }
+
+/** Throws `job_not_allowed` naming every refused item; nothing is sent then. */
+export function checkAll(policy: PolicyGuard, items: readonly JobRequest[]): void {
+  const refused: { ecu: string; job: string; rule: string; reason?: string | undefined }[] = [];
+  for (const item of items) {
+    const v = policy.evaluate(item);
+    if (!v.allowed) refused.push({ ecu: item.ecu, job: item.job, rule: v.rule, reason: v.reason });
+  }
+  if (refused.length === 1) throw jobNotAllowed(refused[0]!.ecu, refused[0]!.job, refused[0]!.rule, refused[0]!.reason);
+  if (refused.length > 1) {
+    const list = refused.map((r) => `${cleanText(r.ecu, 80) || "(empty)"} ${cleanText(r.job, 80) || "(empty)"} (rule ${r.rule}${r.reason ? `: ${cleanText(r.reason, 300)}` : ""})`).join("; ");
+    const e = new BridgeError(
+      "job_not_allowed",
+      `Refused by the job policy: ${list}. Nothing was sent. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.`,
+    );
+    e.rule = refused[0]!.rule;
+    throw e;
+  }
+}

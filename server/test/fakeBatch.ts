@@ -1,9 +1,46 @@
 // A jobs request answered from a per-job fake, for the module loop's tests (carLoop, sweep,
 // census). Synthetic answers only; nothing is sent anywhere.
 import { StoppedAtWrite } from "../src/backend.js";
+import type { AtWrite } from "../src/backend.js";
 import type { BatchItem, JobResult } from "../src/apiTypes.js";
-import type { CarLoopDeps, Request } from "../src/carLoop.js";
+import type { CarLoopDeps, ModuleRunDeps, Request } from "../src/carLoop.js";
 import { BridgeError } from "../src/errors.js";
+import { fakeCar } from "./fakeCar.js";
+
+export interface FakePreflight {
+  verdict: "clear" | "would_latch" | "not_checked";
+  detail: string;
+  variant: string;
+  warning?: string;
+}
+
+/** What a loop test fakes of the car: the two sends, and the pre-flight of one job. */
+export interface CarFakes {
+  runJob: (req: Request, atWrite: AtWrite) => Promise<JobResult>;
+  runJobs: (reqs: Request[], o: { atWrite: AtWrite }) => Promise<BatchItem[]>;
+  preflight: (req: { ecu: string; job: string }) => Promise<FakePreflight>;
+}
+export type LoopFakes = Omit<CarLoopDeps, "car"> & CarFakes;
+export type RunFakes = Omit<ModuleRunDeps, "car"> & CarFakes;
+
+/** The loop's dependencies from a test's fakes, with a real CarCall over them; a fake replaced later is the one used. */
+export function loopDeps<T extends CarFakes>(f: T): T & Pick<CarLoopDeps, "car"> {
+  const noLimit: AtWrite = () => ({});
+  const car = fakeCar({
+    port: {
+      runJob: (b, atWrite) => f.runJob(asRequest(b), atWrite ?? noLimit),
+      runJobs: async (items, _t, atWrite) => ({ items: await f.runJobs(items.map(asRequest), { atWrite: atWrite ?? noLimit }) }),
+    },
+    guard: {
+      preflightOne: async (q) => {
+        const v = await f.preflight(q);
+        return v.verdict === "would_latch" ? { wouldLatch: v.detail } : { warning: v.warning ?? null };
+      },
+    },
+  });
+  return { ...f, car };
+}
+const asRequest = (b: { ecu: string; job: string; args?: string | undefined }): Request => ({ ecu: b.ecu, job: b.job, ...(b.args === undefined ? {} : { args: b.args }) });
 
 /**
  * Answers each item in order from `runJob`, as the engine does (ediabasd/src/service/service.zig
@@ -19,7 +56,7 @@ import { BridgeError } from "../src/errors.js";
  * Not modelled: a timed-out job whose break settled (the engine then goes on with the next item),
  * and a `frame_refused` from a job, which fails the whole request in the engine.
  */
-export function batchFrom(runJob: CarLoopDeps["runJob"], now: () => number, requests: string[][] = []): CarLoopDeps["runJobs"] {
+export function batchFrom(runJob: CarFakes["runJob"], now: () => number, requests: string[][] = []): CarFakes["runJobs"] {
   return async (reqs, o) => {
     const limits = o.atWrite();
     if ("stop" in limits) throw new StoppedAtWrite(limits.stop);

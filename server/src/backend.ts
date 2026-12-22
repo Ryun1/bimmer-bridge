@@ -1,7 +1,7 @@
 /**
  * What the server asks of the engine (NativeClient, `ediabasd serve` as a child process), in
  * docs/api.md's shapes, in two halves: `SgbdFiles` reads files and sends nothing; `JobPort` is the
- * only way to the car. Only carCall.ts and the server's wiring (server.ts) name `JobPort`.
+ * only way to the car. Only carCall.ts names `JobPort`; the wiring (server.ts) holds the whole engine.
  */
 import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
 

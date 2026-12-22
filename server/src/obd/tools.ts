@@ -266,7 +266,14 @@ export class ObdActions {
   }
 }
 
-/** server.ts's run(): the text budget, the error text and the audit line. */
+/** The closing line of a result cut to the text budget: how to narrow that tool's call (toolDef.ts `narrow`). */
+export const OBD_NARROW: Record<string, string> = {
+  obd_log_read: "Use from and to for a shorter window, or a larger bucketSec.",
+  obd_log_list: "Use a smaller limit.",
+  obd_read: "Ask for fewer PIDs.",
+};
+
+/** The call pipeline (callPipeline.ts): the text budget, the error text and the audit line. */
 export type ObdRun = (tool: string, body: () => Promise<string>, info?: { job?: string }) => Promise<CallToolResult>;
 
 const TALKS_TO_CAR = " It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.";

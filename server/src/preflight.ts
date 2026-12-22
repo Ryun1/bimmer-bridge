@@ -480,7 +480,7 @@ export async function safeCheck(p: Preflight, ecu: string, job: string, log: (m:
 export async function preflightOrThrow(
   p: Preflight,
   cfg: PreflightConfig,
-  items: { ecu: string; job: string }[],
+  items: readonly { ecu: string; job: string }[],
   log: (m: string) => void = () => {},
 ): Promise<string[]> {
   const seen = new Set<string>();

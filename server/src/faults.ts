@@ -1,18 +1,18 @@
 import type { Meaning } from "./valueMeanings.js";
 import { lowVoltageWarning } from "./batteryGuard.js";
 import type { BatchItem, JobResult, JobsResponse } from "./apiTypes.js";
-import type { EdiabasBackend } from "./backend.js";
+import { StoppedAtWrite, type AtWrite, type JobRequest } from "./backend.js";
+import type { Admitted, CarCall } from "./carCall.js";
 import { FINAL_CODES } from "./carLoop.js";
-import { BridgeError, cleanText, engineAnswerUnreadable, errorText, toBridgeError } from "./errors.js";
+import { type BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
 import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
-import { jobNotAllowed, type JobRequest, type PolicyGuard } from "./policy.js";
 import type { CarEvent } from "./carLog.js";
 
 /**
- * The tools that send POST /ediabas/jobs: ediabas_read_faults, ediabas_jobs and
- * ediabas_vehicle_status. Each checks every item against the policy before anything is sent,
+ * The tools that send several jobs as one request: ediabas_read_faults, ediabas_jobs and
+ * ediabas_vehicle_status. Each has every item admitted (CarCall.admit) before anything is sent,
  * and any refusal stops the whole call.
  */
 
@@ -23,20 +23,10 @@ export const BATCH_MAX = 20;
 export { MAX_DETAILS };
 
 export interface BatchDeps {
-  client: Pick<EdiabasBackend, "runJobs">;
-  policy: PolicyGuard;
-  /** Called with the ECU of each item that ran. */
-  onOk?: ((ecu: string) => void) | undefined;
-  /** Called with each item that ran (after `onOk`, so a first read's car session is already open). */
-  onResult?: ((req: JobRequest, r: JobResult) => void) | undefined;
-  /** Awaited once the policy has passed every item, before the first request. */
-  beforeSend?: (() => Promise<void>) | undefined;
-  /**
-   * The pre-flight telegram check of every job the call would send, awaited after `beforeSend`
-   * and before the first request: it throws `job_would_latch` (nothing sent) or returns the
-   * warning lines printed first. Default none.
-   */
-  preflight?: ((items: { ecu: string; job: string }[]) => Promise<string[]>) | undefined;
+  /** The call's way to the car: the checks before a request, and what follows it, are its own. */
+  car: Pick<CarCall, "admit" | "withArgs" | "runJobs">;
+  /** The limits of the call's first request, asked as it is written (SendOptions.atWrite); a stop throws StoppedAtWrite. Default none. */
+  atWrite?: AtWrite | undefined;
   /** The previous-read store and the current car session's start (null when none). */
   history?: History | undefined;
   /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
@@ -132,39 +122,6 @@ export function historyView(
 /** An item's outcome, or a whole-request error that stands in for it. */
 export type ItemOutcome = BatchItem | { error: string };
 
-/** Throws `job_not_allowed` naming every refused item; nothing is sent then. */
-export function checkAll(policy: PolicyGuard, items: JobRequest[]): void {
-  const refused: { ecu: string; job: string; rule: string; reason?: string | undefined }[] = [];
-  for (const item of items) {
-    const v = policy.evaluate(item);
-    if (!v.allowed) refused.push({ ecu: item.ecu, job: item.job, rule: v.rule, reason: v.reason });
-  }
-  if (refused.length === 1) throw jobNotAllowed(refused[0]!.ecu, refused[0]!.job, refused[0]!.rule, refused[0]!.reason);
-  if (refused.length > 1) {
-    const list = refused.map((r) => `${cleanText(r.ecu, 80) || "(empty)"} ${cleanText(r.job, 80) || "(empty)"} (rule ${r.rule}${r.reason ? `: ${cleanText(r.reason, 300)}` : ""})`).join("; ");
-    const e = new BridgeError(
-      "job_not_allowed",
-      `Refused by the job policy: ${list}. Nothing was sent. The bridge is read-only; do not look for another job, ECU or tool to do the same thing. Tell the user it was refused.`,
-    );
-    e.rule = refused[0]!.rule;
-    throw e;
-  }
-}
-
-/** One request; the agent must answer one item per item sent. */
-async function runChunk(deps: BatchDeps, chunk: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse> {
-  const r = await deps.client.runJobs(chunk, timeoutSeconds);
-  // NativeClient checks the count itself; this keeps any other backend to the same rule.
-  if (r.items.length !== chunk.length) throw engineAnswerUnreadable("jobs");
-  r.items.forEach((it, i) => {
-    if (it.ok && it.result) {
-      deps.onOk?.(chunk[i]!.ecu);
-      deps.onResult?.(chunk[i]!, it.result);
-    }
-  });
-  return r;
-}
-
 export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo: boolean, details = false): Promise<string> {
   const jobs = includeInfo ? ["FS_LESEN", "IS_LESEN"] : ["FS_LESEN"];
   // The same ECU twice (any case) is read once.
@@ -180,10 +137,8 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   // With details, a probe per ECU is checked (never sent) so a refusal of FS_LESEN_DETAIL or IS_LESEN_DETAIL stops
   // the call before anything is sent, not after the faults were read.
   const probes = details ? ecus.flatMap((ecu) => (includeInfo ? ["FS_LESEN_DETAIL", "IS_LESEN_DETAIL"] : ["FS_LESEN_DETAIL"]).map((job) => ({ ecu, job, args: "0" }))) : [];
-  checkAll(deps.policy, [...items, ...probes]);
-  await deps.beforeSend?.();
   // The probes stand for every detail job a later request may send (one verdict per ECU:JOB).
-  const warnings = (await deps.preflight?.([...items, ...probes])) ?? [];
+  const { jobs: admitted, warnings } = await deps.car.admit([...items, ...probes]);
 
   const results: ItemOutcome[] = [];
   let failure: BridgeError | null = null;
@@ -193,7 +148,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   /** The final-class code an item of a request ended with. */
   let finalCode: string | null = null;
   for (let start = 0; start < items.length; start += BATCH_MAX) {
-    const chunk = items.slice(start, start + BATCH_MAX);
+    const chunk = admitted.slice(start, Math.min(start + BATCH_MAX, items.length));
     if (finalCode !== null) {
       for (let i = 0; i < chunk.length; i++) results.push({ error: `not read: an earlier request of this call ended with [${finalCode}]; this one was not sent.` });
       continue;
@@ -205,12 +160,13 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
     }
     if (!failure) {
       try {
-        const got = (await runChunk(deps, chunk)).items;
+        const got = await deps.car.runJobs(chunk, start === 0 ? { atWrite: deps.atWrite } : {});
         for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
         results.push(...got);
         finalCode = finalCodeOf(got);
         continue;
       } catch (e) {
+        if (e instanceof StoppedAtWrite) throw e;
         const err = toBridgeError(e);
         // The client cancelled while this request waited to be written (NativeClient beforeJobWrite):
         // nothing of it was sent, the same as the check above.
@@ -254,26 +210,27 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
       { job: "FS_LESEN_DETAIL", codes: reports.map((r) => detailCodes(r.faults)) },
       ...(includeInfo ? [{ job: "IS_LESEN_DETAIL", codes: reports.map((r) => (r.info ? detailCodes(r.info) : [])) }] : []),
     ];
-    const items: JobRequest[] = [];
+    const probeOf = (ecu: string, job: string): Admitted => admitted[items.length + probes.findIndex((p) => p.ecu === ecu && p.job === job)]!;
+    const wanted: { ecu: string; job: string; code: number }[] = [];
     for (const k of kinds) {
       reports.forEach((r, i) => {
-        for (const code of k.codes[i]!) if (items.length < MAX_DETAILS) items.push({ ecu: r.ecu, job: k.job, args: String(code) });
+        for (const code of k.codes[i]!) if (wanted.length < MAX_DETAILS) wanted.push({ ecu: r.ecu, job: k.job, code });
       });
     }
     for (const k of kinds) {
       reports.forEach((r, i) => {
-        const n = items.filter((it) => it.ecu === r.ecu && it.job === k.job).length;
+        const n = wanted.filter((it) => it.ecu === r.ecu && it.job === k.job).length;
         const rest = k.codes[i]!.slice(n);
         if (!rest.length) return;
         if (k.job === "FS_LESEN_DETAIL") r.notDetailed = rest;
         else r.infoNotDetailed = rest;
       });
     }
-    if (items.length) {
-      checkAll(deps.policy, items);
+    if (wanted.length) {
+      const send = deps.car.withArgs(wanted.map((d) => ({ job: probeOf(d.ecu, d.job), args: String(d.code) })));
       let outcomes: ItemOutcome[] | null;
       try {
-        const got = (await runChunk(deps, items)).items;
+        const got = await deps.car.runJobs(send);
         for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
         outcomes = got;
       } catch (e) {
@@ -284,13 +241,13 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
           notSent = "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.";
         } else {
           deps.onError?.(err.code);
-          outcomes = items.map(() => ({ error: errorText(err.code, err.message) }));
+          outcomes = wanted.map(() => ({ error: errorText(err.code, err.message) }));
         }
       }
       if (outcomes !== null) {
-        const outcomeOf = new Map<JobRequest, ItemOutcome>(items.map((it, i) => [it, outcomes[i]!]));
+        const done = wanted.map((d, i) => ({ ...d, outcome: outcomes[i]! }));
         for (const r of reports) {
-          const pick = (job: string) => items.filter((it) => it.ecu === r.ecu && it.job === job).map((it) => ({ code: Number(it.args), outcome: outcomeOf.get(it)! }));
+          const pick = (job: string) => done.filter((d) => d.ecu === r.ecu && d.job === job).map((d) => ({ code: d.code, outcome: d.outcome }));
           const mine = pick("FS_LESEN_DETAIL");
           if (mine.length) r.details = mine;
           const info = pick("IS_LESEN_DETAIL");
@@ -303,15 +260,10 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   return [...warnings, text, ...(notSent ? [notSent] : [])].join("\n\n");
 }
 
-/**
- * 1 to BATCH_MAX items in one request: the policy on every item, then `beforeSend`, then the
- * pre-flight, then the request. `warnings` are the pre-flight's lines, printed first.
- */
+/** 1 to BATCH_MAX items in one request, once all are admitted. `warnings` are the pre-flight's lines, printed first. */
 export async function runBatch(deps: BatchDeps, items: JobRequest[], timeoutSeconds?: number): Promise<JobsResponse & { warnings: string[] }> {
-  checkAll(deps.policy, items);
-  await deps.beforeSend?.();
-  const warnings = (await deps.preflight?.(items)) ?? [];
-  return { ...(await runChunk(deps, items, timeoutSeconds)), warnings };
+  const { jobs, warnings } = await deps.car.admit(items);
+  return { items: await deps.car.runJobs(jobs, { timeoutSeconds, atWrite: deps.atWrite }), warnings };
 }
 
 /** ediabas_jobs: 1 to BATCH_MAX items in one request, printed in request order. */
@@ -319,7 +271,7 @@ export async function runJobBatch(
   deps: BatchDeps,
   items: JobRequest[],
   opts: { raw?: boolean | undefined; timeoutSeconds?: number | undefined } = {},
-): Promise<{ text: string; items: BatchItem[]; baselines: (StoredRead | undefined)[] }> {
+): Promise<{ text: string; warnings: string[]; items: BatchItem[]; baselines: (StoredRead | undefined)[] }> {
   const r = await runBatch(deps, items, opts.timeoutSeconds);
   const ran = r.items.filter((it) => it.ok && it.result).length;
   const batch = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
@@ -336,7 +288,7 @@ export async function runJobBatch(
   }));
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
   const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
-  return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
+  return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), warnings: r.warnings, items: r.items, baselines };
 }
 
 /**
@@ -354,11 +306,9 @@ export async function runVehicleSplit(deps: BatchDeps, sources: JobRequest[]): P
     { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" },
     { ecu: "TMODE", job: "LESE_SPANNUNG_KL15" },
   ];
-  checkAll(deps.policy, [...fixed, ...sources]);
-  await deps.beforeSend?.();
-  // Every job of both requests, before the first is sent: a would-latch source stops the call.
-  const warnings = (await deps.preflight?.([...fixed, ...sources])) ?? [];
-  const f = (await runChunk(deps, fixed)).items;
+  // Every job of both requests, before the first is sent: a refused or would-latch source stops the call.
+  const { jobs, warnings } = await deps.car.admit([...fixed, ...sources]);
+  const f = await deps.car.runJobs(jobs.slice(0, fixed.length));
   let s: BatchItem[] = [];
   const final = finalCodeOf(f);
   if (sources.length && final !== null) {
@@ -366,7 +316,7 @@ export async function runVehicleSplit(deps: BatchDeps, sources: JobRequest[]): P
     s = sources.map(() => ({ ok: false, result: null, error: { code: "not_run", message: text, text } }));
   } else if (sources.length) {
     try {
-      s = (await runChunk(deps, sources)).items;
+      s = await deps.car.runJobs(jobs.slice(fixed.length));
     } catch (e) {
       // The message is already the finished text for this backend: shown as it is, not described again.
       const err = toBridgeError(e);

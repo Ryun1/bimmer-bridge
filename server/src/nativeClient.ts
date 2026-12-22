@@ -159,14 +159,14 @@ export interface NativeClientOptions {
    * a kill included, with that child's newest health answer (asked then, when it has answered
    * none; no other request is added). A throw refuses the request: nothing is written, and the
    * next job on that child is checked again. The server passes the checks its own pre-flight
-   * applies to every health (server.ts checkEngineHealth), so a child replaced in the middle of a
+   * applies to every health (engineHealth.ts checkEngineHealth), so a child replaced in the middle of a
    * call runs no job its pre-flight would have refused.
    */
   onFreshChild?: ((h: NativeHealth) => void) | undefined;
   /**
    * Run just before every job or jobs line is written, after every other check. A throw refuses
    * the request: nothing is written. The server refuses here once the MCP client has cancelled the
-   * call (server.ts callCancelledCheck), so no car tool writes a job after a cancel; a request
+   * call (engineHealth.ts callCancelledCheck), so no car tool writes a job after a cancel; a request
    * already written always runs to its answer.
    */
   beforeJobWrite?: (() => void) | undefined;

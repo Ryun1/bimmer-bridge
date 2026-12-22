@@ -16,6 +16,11 @@ const INTERFACE_ECUS = new Set(["TMODE", "UTILITY"]);
  */
 const OFFLINE_DECODERS = new Set(["FA"]);
 
+/** A car-session start as SnapshotStore names its files: `YYYY-MM-DDTHH:mm:ssZ`. */
+export function sessionStartText(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+}
+
 function duration(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const min = Math.floor(total / 60);

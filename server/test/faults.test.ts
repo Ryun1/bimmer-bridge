@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/apiTypes.js";
 import { BridgeError, callCancelled, engineAnswerUnreadable, engineRequestLost } from "../src/errors.js";
-import { readFaults, runBatch, runVehicleSplit } from "../src/faults.js";
+import * as faults from "../src/faults.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
+import { batchDeps, type BatchFakes } from "./fakeCar.js";
+
+const readFaults = (d: BatchFakes, ecus: string[], info: boolean, details?: boolean) => faults.readFaults(batchDeps(d), ecus, info, details);
+const runBatch = (d: BatchFakes, items: JobRequest[], timeoutSeconds?: number) => faults.runBatch(batchDeps(d), items, timeoutSeconds);
+const runVehicleSplit = (d: BatchFakes, sources: JobRequest[]) => faults.runVehicleSplit(batchDeps(d), sources);
 
 const policy = PolicyGuard.load();
 

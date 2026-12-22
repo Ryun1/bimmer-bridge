@@ -76,7 +76,13 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 - **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
   the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
   sources are not sent. What was read is shown, and what was not sent is named
-  ([tools.md](docs/tools.md#ediabas_read_faults)).
+  ([tools.md](docs/tools.md#ediabas_read_faults)). `ediabas_jobs` no longer sends the vehicle order
+  decoder after such an error either.
+- **`ediabas_drain_read` judges its time as a request is written**, as the sweep does: a step that
+  waited behind another tool's request until its time was up is not sent.
+- **A tool cannot send a job unchecked.** The policy, the engine's health and the pre-flight are one
+  step now, and only what it returns can be sent: a tool that leaves it out does not compile
+  ([safety.md](docs/safety.md#rule-3-in-code)).
 
 **An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
 `bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,

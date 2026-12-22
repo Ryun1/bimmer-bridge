@@ -10,7 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DescribeFileJob, DescribeFileList, FileTable, JobResult, JobsResponse } from "../src/apiTypes.js";
-import type { EdiabasBackend, JobRequest } from "../src/backend.js";
+import { StoppedAtWrite, type AtWrite, type EdiabasBackend, type JobRequest } from "../src/backend.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { VIN_NOTE } from "../src/bridgeLogs.js";
 import { BridgeError, describeAgentError, engineError } from "../src/errors.js";
@@ -131,13 +131,22 @@ class StubBackend implements EdiabasBackend {
     if (this.fileError) throw this.fileError;
     return { ecu: q.ecu, file: `${q.ecu}.prg`, source: "file", table: q.table, columns: [], rowCount: 0, matched: 0, rows: [], truncated: false };
   }
-  async runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }) {
+  /** When set, called as a job request waits its turn (a test moves its clock); then the request's own limits are asked, as NativeClient does. */
+  waits: ((first: { ecu: string; job: string }) => void) | null = null;
+  private turn(first: { ecu: string; job: string }, atWrite?: AtWrite): void {
+    this.waits?.(first);
+    const limits = atWrite?.() ?? {};
+    if ("stop" in limits) throw new StoppedAtWrite(limits.stop);
+  }
+  async runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }, atWrite?: AtWrite) {
+    this.turn(body, atWrite);
     this.jobs.push(`${body.ecu} ${body.job}`);
     this.jobBodies.push({ ...body });
     if (this.jobAnswer) return this.jobAnswer(body);
     return jobResult(body.ecu, body.job, [{ STAT_WERT: 1 }]) as JobResult;
   }
-  async runJobs(items: JobRequest[]) {
+  async runJobs(items: JobRequest[], _timeoutSeconds?: number, atWrite?: AtWrite) {
+    this.turn(items[0]!, atWrite);
     this.batches.push(items.map((i) => ({ ecu: i.ecu, job: i.job })));
     return this.answer(items, this.batches.length);
   }
@@ -1270,6 +1279,23 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     expect(j.isError).toBe(true);
     expect(j.text).toMatch(/^\[frame_refused\] The vehicle order decoder \(FA FA_STREAM2STRUCT\)/);
     expect(JSON.parse(readFileSync(t.orderFile, "utf8"))).toEqual(earlier);
+  });
+
+  it("in ediabas_jobs, another item's final-class error keeps the decoder from being sent", async () => {
+    const t = await setup();
+    t.backend.answer = (items) => ({
+      items: items.map((i) =>
+        i.ecu === "CAS"
+          ? { ok: true, result: jobResult(i.ecu, i.job, READ_SETS(STREAM)) as JobResult }
+          : { ok: false, result: null, error: { code: "job_timeout", message: "synthetic", details: null } },
+      ),
+    });
+    const r = await t.call("ediabas_jobs", { jobs: [{ ecu: "CAS", job: "C_FA_LESEN" }, { ecu: "NVE_65", job: "IDENT" }] });
+    expect(t.backend.jobs).toEqual([]);
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("1 of 2 ran.");
+    expect(r.text).toContain("Vehicle order not stored: the decoder FA FA_STREAM2STRUCT did not run ([not_run] Not sent: an earlier request of this call ended with [job_timeout], so nothing more was sent.).");
+    expect(existsSync(t.orderFile)).toBe(false);
   });
 
   it("a policy that does not allow the decoder refuses it before anything is sent", async () => {
@@ -2881,5 +2907,39 @@ describe("the Mac's second check (C5): a frame its own rule refuses, or a job wi
     expect(backend.jobs).toEqual([]);
     expect(backend.batches).toEqual([]);
     expect(existsSync(join(STATE_DIR, "latch.json"))).toBe(false);
+  });
+});
+
+describe("a tool's own time limit is judged again as its request is written (it may have waited behind another tool's)", () => {
+  async function timed() {
+    const clock = { t: Date.parse("2026-12-20T10:00:00Z") };
+    const backend = new StubBackend();
+    const now = () => clock.t;
+    const dataDir = mkdtempSync(join(tmpdir(), "native-at-write-"));
+    DATA_DIRS.push(dataDir);
+    const c = await connect({ ediabas: backend, now, dataDir, snapshots: new SnapshotStore(join(dataDir, "sessions"), now) });
+    return { ...c, clock, backend };
+  }
+
+  it("ediabas_drain_read: a step that waited past the budget is not sent and is a step left", async () => {
+    const t = await timed();
+    await t.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    t.backend.waits = (first) => void (t.clock.t += first.job === "FS_LESEN" ? 20_000 : 0);
+    const r = await t.call("ediabas_drain_read", { budgetSeconds: 25 });
+    expect(t.backend.batches).toHaveLength(1);
+    expect(t.backend.batches[0]!.map((i) => i.ecu)).toEqual(["KGM_60", "KGM_60", "N62_TUE", "N62_TUE", "N62_TUE"]);
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Step 1 done: ");
+    expect(r.text).not.toContain("Step 2 done");
+    expect(r.text).toContain("Steps left: 2, 3. Call ediabas_drain_read again.");
+  });
+
+  it("ediabas_drain_read: the call's first step runs however long it waited", async () => {
+    const t = await timed();
+    await t.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    t.backend.waits = () => void (t.clock.t += 30_000);
+    const r = await t.call("ediabas_drain_read", { budgetSeconds: 25 });
+    expect(t.backend.batches).toHaveLength(1);
+    expect(r.text).toContain("Steps left: 2, 3.");
   });
 });
