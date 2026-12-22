@@ -451,6 +451,9 @@ describe("the tools against obdlogd on FakeElm", () => {
   });
 
   it("formatLogStop: a start that was still opening the reader was stopped before it recorded anything", () => {
+    expect(formatLogStop({ stopped: true, starting: true, session: "a", endReason: "engine off", summary: "S" })).toBe(
+      `OBD log stopped: a (engine off).\n\nA new OBD log was waiting to start after it: that one was stopped before it recorded anything.\n\nS\n\n${STOP_UNPLUG_LINE}`,
+    );
     expect(formatLogStop({ stopped: false, starting: true })).toBe(
       `The OBD log was still starting (the reader was being opened), so it was stopped before it recorded anything.\n\n${STOP_UNPLUG_LINE}`,
     );

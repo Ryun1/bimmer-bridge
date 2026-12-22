@@ -162,11 +162,21 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   session left: a new session asks the reader its name (`ATI`) before anything but the reset, and
   again after any answer that was not its line's, in time or late (an empty one, or the banner of a
   reader that restarted by itself, is not a request's), or anything it says between two lines. A reader written to while it works can lose the
-  start of a line, and what is left of a request can be another one. Opening takes about half a
+  start of a line, and what is left of a request can be another one. Opening takes about a
   second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`, and
   one that gives a name the bridge does not know as an ELM327's fails with that name in the message.
 - A call that meets a recorder on its way out starts a new one, and no longer fails with
   `obd_no_daemon` when the old one is gone within about 2 s.
+- `obd_log_start` goes on with the reader that is open, where it closed it and opened it again. Over the
+  Veepeak's Bluetooth serial port only the first open after a pairing carries data, so no log could
+  start after `obd_health` ([obd.md](docs/obd.md#pairing-the-veepeak-spp)). It asks the car first, so
+  with the ignition off since it still fails with `obd_bus_init_failed`.
+- `obd_log_stop` names a new log that was waiting for the stopped one to close, and was stopped too.
+- A reader that restarts by itself in a log, as a voltage dip while the engine is cranked can make it, is
+  set up again on the same link. The log notes a gap `reader restarted` and goes on; it logged
+  `no_data` for every PID until it ended.
+- Who holds the open reader is one value in the recorder with one function that changes it
+  ([architecture.md](docs/architecture.md#inside-the-mcp-server)); it was spread over six flags.
 - The live page says the log has ended when a full disk did not take its last line, and its counts
   are the whole log's when it is opened late in a long one.
 - The message for a call the recorder has not answered in time no longer says that nothing more was

@@ -84,7 +84,9 @@ At the car: reader in, cable out (never both). Ignition position 2 unless a step
 **L1. The probe.** Run the owner's short probe of the reader's LE side. The probe script is the
 owner's own and is not in this repo. It sends only `ATI` and `ATRV`, which the reader answers
 itself; nothing reaches the car. Copy its whole output, with the service and characteristics it
-found, the write type and the times. **If the reader does not connect over LE from this Mac,
+found, the write type and the times. Each `ATI` should be answered well within 0.5 s: the rule that
+no request goes to a busy reader rests on it ([safety.md](../safety.md)). If one takes longer, stop
+after this step and write the times down. **If the reader does not connect over LE from this Mac,
 stop here** and write down what the probe printed: the rest cannot run, and what remains is SPP
 with the pairing made again for each connection.
 
@@ -107,8 +109,10 @@ not allowed for the app that started the bridge": then allow it and ask again.
 | `[obd_timeout]` naming `ATZ` or the first request | the link came up but the first reply was late: write down the line; the timeouts may be too short for LE |
 | no `obd_*` tools in Claude | `obdReader` was not read: check the file, the key, and that Claude was restarted; the server's stderr says why ([install.md](../install.md#troubleshooting)) |
 
-**L3. A log.** Engine idling. Ask for `obd_log_start` (the default preset) and let it run a few
-minutes. Mid-log, pull the reader out, wait 10 seconds, put it back. Wait a minute, then ask for
+**L3. A log.** First with the ignition off, within a minute of an `obd_health` that worked: ask for
+`obd_log_start`; it should say that it found no car on the bus, and start nothing. Then, engine
+idling, ask for `obd_health` and right after it `obd_log_start` (the default preset): the log takes
+over the open reader, so it should start within a second or two. Let it run a few minutes. Mid-log, pull the reader out, wait 10 seconds, put it back. Wait a minute, then ask for
 `obd_log_stop` and copy the summary. Its gap line says how long the reader was gone, how many
 reconnects it took and, if an open failed, `last open error: …`.
 
@@ -135,9 +139,11 @@ Empty until the visit.
 | Service and characteristic UUIDs, and the write type (the `ready` line's values) | L1 | |
 | Scan-to-ready time | L1, L2 | |
 | First-reply time: are the `ATZ` and first-request timeouts long enough? | L1, L2 | |
+| `ATI`'s round trip over LE: always well under 0.5 s? | L1 | |
 | Does a second connection work with no pairing? | L2 | |
 | Does it connect again after a power cycle? | L3 | |
 | What the phone holding the link looks like (not found, or a failed connect) | L4 | |
 | Does Claude Desktop show the macOS Bluetooth prompt when the recorder starts the helper (no recorder from another app alive)? | L2 | |
-| Does a log start? | L3 | |
+| Does a log start say there is no car with the ignition off? | L3 | |
+| Does a log start, and at once after an `obd_health`? | L3 | |
 | The gap and the reconnect (length, attempts, last open error) | L3 | |

@@ -102,7 +102,15 @@ Every file is in `server/src/`.
 | engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
 | output | `format*.ts`, `faults.ts`, `faultStatus.ts`, `textBudget.ts` | fault tables (miles first) and a fault's state in the module's words, describe and battery views; one text budget on every result |
 | audit | `audit.ts` | one line per tool call ([below](#logs-and-audit)) |
-| OBD reader | `obd/` (`tools.ts`, `client.ts`, `protocol.ts`, `daemon.ts`, `policy.ts`, `port.ts`, `blePort.ts`, `bleRules.ts`, `session.ts`, `logger.ts`, `scheduler.ts`, `sessionFile.ts`, `pids.ts`, `presets.ts`, `decode.ts`, `reply.ts`, `summary.ts`, `series.ts`, `export.ts`, `compare.ts`, `daySection.ts`, `format.ts`, `cli.ts`, `dashboard.ts`, `dashboardPage.ts`, `dashboardMeta.ts`), `obdlogd.ts`, `obdlog.ts` | the `obd_*` tools, registered only when `obdReader` is set, and their client; the recorder and its socket protocol; the live page's listener, the page itself and its scales and thresholds; the line policy, judged again in each port's `write`; the serial and LE ports; the reader session, the log and its session file; the PID table and presets; the logger's command line |
+| OBD reader | `obd/` (`tools.ts`, `client.ts`, `protocol.ts`, `daemon.ts`, `lock.ts`, `readerOwner.ts`, `ops.ts`, `policy.ts`, `port.ts`, `blePort.ts`, `bleRules.ts`, `session.ts`, `logger.ts`, `scheduler.ts`, `sessionFile.ts`, `pids.ts`, `presets.ts`, `decode.ts`, `reply.ts`, `summary.ts`, `series.ts`, `export.ts`, `compare.ts`, `daySection.ts`, `format.ts`, `cli.ts`, `dashboard.ts`, `dashboardPage.ts`, `dashboardMeta.ts`), `obdlogd.ts`, `obdlog.ts` | the `obd_*` tools, registered only when `obdReader` is set, and their client; the recorder (its socket, audit and logs; its lock; the one owner of the open reader, below; the one-off reads) and its socket protocol; the live page's listener, the page itself and its scales and thresholds; the line policy, judged again in each port's `write`; the serial and LE ports; the reader session, the log and its session file; the PID table and presets; the logger's command line |
+
+**Who holds the OBD reader** is one value in the recorder (`obd/readerOwner.ts`), changed by one
+function: `idle` (released), `opening` (for a one-off read or for a log), `ready` (open, no log),
+`logging`, `closing`, and `shutdown`, which nothing leaves. A log start takes the reader over from
+`ready` as it is, without a second open. A stop, a shutdown or a closed port acts in every state: an
+open nobody wants any more goes to `closing` and is closed when it comes, and the next open waits
+until its port is released, so there is never a second session on the reader. While a log runs, a one-off
+read goes between two of its requests, and the log itself asks for a new link when its own is lost.
 
 ## The request path
 

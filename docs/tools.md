@@ -1046,8 +1046,13 @@ every 10 s, and how the log ends (`obd_log_stop`, the time limit, or 10 minutes 
 off). With the live page on, one more line gives its address
 ([the live page](#the-obd-recorder)).
 
-**Errors and refusals.** `obd_busy` while a log runs. `cancelled` when `obd_log_stop` came while the
-reader was still being opened: no log was started and no session file is left. Both `preset` and `pids` is
+When the reader is still open from a call in the last minute, the car is asked once (`0100`) before
+the log starts, as it is when the reader is opened: the ignition may be off since. With `NO DATA` it
+is asked once more, as a reader whose bus went quiet may only then try to open it again.
+
+**Errors and refusals.** `obd_busy` while a log runs. `obd_bus_init_failed` when no car answers, and
+`obd_timeout` when the open reader does not: nothing is recorded. `cancelled` when `obd_log_stop` came while the
+reader was still being opened or the car asked: no log was started and no session file is left. Both `preset` and `pids` is
 `invalid_arguments`.
 
 ### `obd_log_status`
@@ -1073,7 +1078,8 @@ Stops the running log. Recorder op: `logStop`. Never starts a recorder.
 one), or `No OBD log was running (the OBD recorder is not running), so nothing was stopped.`; for a log that
 was still starting, `The OBD log was still starting (the reader was being opened), so it was stopped
 before it recorded anything.`, at once, without waiting for the reader (the waiting `obd_log_start`
-answers `cancelled`); every answer ends with
+answers `cancelled`); when a new log was waiting for a stopped one to close, the first line and `A new OBD log was
+waiting to start after it: that one was stopped before it recorded anything.`; every answer ends with
 `Unplug the reader when you are done: it keeps the engine and gearbox modules answering with the key out.`
 
 ### `obd_log_list`
@@ -1530,7 +1536,14 @@ ones wait for its prompt and fail unsent, as a bus search can take over 10 s. On
 since it was written, the recorder asks the reader its name (`ATI`, as after any answer that was not
 its line's, also a late one, after anything the reader says between two lines, and at the start of each session): with an answer the session goes
 on, and with none (about 18 s after the line) the reader has stopped answering. A log then writes a
-gap (`reader stopped answering`) and reconnects; with no log running the session is closed after the
+gap (`reader stopped answering`) and reconnects. A reader that restarted by itself (a voltage dip while
+the engine is cranked) has lost its settings, which its echo shows: once it answers to its name it is
+given them again on the same link, with the protocol it had found, and asked its name once more, before the next request. A log
+notes that as a gap `reader restarted` with no attempts (the link was not opened again), from the
+first line that met the restart, and goes on. A reader that does not echo after a restart is not set
+up again: nothing it says can be read as data then, and the log has none until the 10 minutes
+without an answer from the car end it.
+A reader that takes none of its settings counts as one that stopped answering. With no log running the session is closed after the
 call, so the next one opens the reader afresh. In a log an unsent PID is an error line with status
 `reader_busy`, one the reader did not answer in time `timeout`. A client that finds the
 recorder on its way out starts a new one, trying again each second for up to 3 s.
@@ -1946,7 +1959,7 @@ text). Codes (also the audit outcome):
 | `job_timeout` | engine | the job did not finish in time and was stopped; the ECU may not be answering. Ask the user before trying again. A job that went stuck (it did not stop after the break) comes back as `telegram_check_unavailable`, latched, as the engine cannot list what it sent then. The Zig engine answers a frame-gate refusal `frame_refused` unless the job never stops (D69, one of the numbered differences from the .NET reference engine: [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); [api.md](api.md#frame_refused)); the bridge is latched all the same, and `bridge_health` shows it |
 | `bad_request` | engine | the engine rejected the request as malformed (the message names the parameter when the engine does). Check the arguments; do not retry it unchanged. In `ediabas_sweep` and `ediabas_census` a `jobs` request rejected whole is a final stop: the engine may be older than the server; update both together, then `restart: true` ([The sweep](#the-sweep)) |
 | `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened, or its link closed. Nothing more was sent. For `spp`: not opened within 5 s (paired but switched off, out of range or asleep, or another program has it open); the user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again. For `ble` the message starts `The OBD reader "<name>" (Bluetooth LE) cannot be used:` and gives the cause and its fix: not found within 20 s (plugged in and lit? close the phone's OBD app or turn the phone's Bluetooth off), Bluetooth not allowed for the app that started the bridge (System Settings > Privacy & Security > Bluetooth), Bluetooth off on this Mac, its LE side not the expected kind (with what the helper found), the helper not there or not accepting the bridge's arguments (in a checkout, build or rebuild it: `scripts/update-mac.sh`; an installed bridge is reinstalled, or for a source install staged again into an empty `<prefix>`: [obd.md](obd.md#bluetooth-le-ble)), or no answer from the helper within 23 s. For either kind, `The OBD reader's answers are out of step with what it is sent …`: the reader opened, but its answers did not match the lines; the user unplugs it and plugs it back in. `The OBD reader answered "<name>" to ATI …`: the reader works, but its name is not one the bridge knows as an ELM327's (`ELM`, `OBD` or a version number such as `v1.5` in it); unplugging does not help, it takes another reader. Relay the fix; do not retry in a loop |
-| `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`): the user turns the ignition on (position 2, or the engine running) and asks again |
+| `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`; for a log start on a reader that was open before, also `NO DATA` twice): the user turns the ignition on (position 2, or the engine running) and asks again |
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
 | `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. The recorder goes on with the call, so its lines may still be sent and a log being started may still start (`obd_log_status` says). Ask again shortly |
 | `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Or it was closing when the request came, and did not do it. Ask again once; if it keeps failing, the user restarts Claude |

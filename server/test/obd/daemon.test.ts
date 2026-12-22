@@ -14,7 +14,7 @@ import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type D
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import type { Port } from "../../src/obd/port.js";
 import { MAX_LINE_BYTES, obdDir, parseDaemonConfig, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
-import { FakeElm, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
+import { FakeElm, KWP_0100, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
 
@@ -323,7 +323,7 @@ describe("obdlogd", () => {
     expect(audits.filter((e) => e.tool === "obdlogd:read").map((e) => e.outcome)).toEqual(["ok", "ok"]);
   });
 
-  it("with no log, one-shot reads run on the daemon's own session; logStart closes it (ATPC) before the log opens its own", async () => {
+  it("with no log, one-shot reads run on the daemon's own session, and logStart takes it over: the reader is opened once", async () => {
     await daemon();
     const c = await client();
     const r = await c.call<{ values: { key: string; value: number | null }[] }>("read", { pids: ["rpm"] });
@@ -331,10 +331,88 @@ describe("obdlogd", () => {
     await c.call("read", { pids: ["coolant"] });
     expect(elms).toHaveLength(1);
     const started = await c.call<{ session: string }>("logStart", { preset: "warmup" });
-    expect(elms).toHaveLength(2);
-    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    expect(elms[0]?.written).not.toContain("ATPC");
     await c.call("logStop");
     expect(sessionLines(started.session)[0]).toMatchObject({ preset: "warmup" });
+    // The log ended with the reader released.
+    expect(elms).toHaveLength(1);
+    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+  });
+
+  it("a health read, then a log start: one open, one set-up, and the header names the reader as health did", async () => {
+    await daemon();
+    const c = await client();
+    const health = await c.call<{ elm: string; protocol: string; dpn: string }>("health");
+    const started = await c.call<{ session: string }>("logStart", { preset: "coldstart" });
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    await c.call("logStop");
+    expect(elms).toHaveLength(1);
+    expect(elms[0]?.written.filter((l) => l === "ATZ")).toHaveLength(1);
+    expect(sessionLines(started.session)[0]).toMatchObject({ reader: { elm: health.elm }, protocol: health.protocol, dpn: health.dpn });
+  });
+
+  describe("a log start on the open reader asks the car first", () => {
+    /** After a health read (`init` and it ask `0100` once each), `later` are the next answers to `0100`; none left: no answer. */
+    async function afterHealth(later: (string | null)[]) {
+      const h = await daemon({}, { ...SCRIPT, "0100": (n) => (n <= 2 ? KWP_0100 : (later[n - 3] ?? null)) });
+      const c = await client();
+      await c.call("health");
+      const from = elms[0]?.written.length ?? 0;
+      const start = (preset = "coldstart") =>
+        c.call<{ session: string }>("logStart", { preset }).then(
+          () => "ok",
+          (e: unknown) => (e as BridgeError).code,
+        );
+      return { h, c, start, asked: () => elms[0]?.written.slice(from) ?? [] };
+    }
+    const files = () => (existsSync(join(dir, "obd-logs")) ? readdirSync(join(dir, "obd-logs")) : []);
+
+    it.each(["coldstart", "drive"])("the ignition is off since the health read: %s is obd_bus_init_failed, no file, and the reader stays open for the next start", async (preset) => {
+      const { c, start, asked } = await afterHealth(["BUS INIT: ...ERROR", KWP_0100]);
+      expect(await start(preset)).toBe("obd_bus_init_failed");
+      expect(asked()).toEqual(["0100"]);
+      expect(files()).toEqual([]);
+      expect(awake.started).toBe(0);
+      expect(await start(preset)).toBe("ok");
+      await c.call("logStop");
+      expect(elms).toHaveLength(1);
+    });
+
+    it("NO DATA, then data: the log starts", async () => {
+      const { c, start, asked } = await afterHealth(["NO DATA", KWP_0100]);
+      expect(await start()).toBe("ok");
+      expect(asked().slice(0, 2)).toEqual(["0100", "0100"]);
+      await c.call("logStop");
+      expect(elms).toHaveLength(1);
+    });
+
+    it("a silent reader: the start passes its timeout on, and records nothing", async () => {
+      const { start, asked } = await afterHealth([]);
+      expect(await start()).toBe("obd_timeout");
+      expect(asked()).toEqual(["0100"]);
+      expect(files()).toEqual([]);
+      expect(elms).toHaveLength(1);
+    }, 20_000);
+
+    it.each(["logStop", "close"])("%s during the check: the start does not become a log", async (how) => {
+      const { h, c, start, asked } = await afterHealth([KWP_0100]);
+      const elm = elms[0] as FakeElm;
+      const push = elm.push.bind(elm);
+      const held: string[] = [];
+      elm.push = (text) => void held.push(text);
+      const started = start();
+      await until(() => asked().length === 1 && held.length === 2);
+      const ended = how === "close" ? h.close() : c.call("logStop").then((r) => expect(r).toEqual({ stopped: false, starting: true }));
+      if (how === "logStop") await ended;
+      elm.push = push;
+      for (const text of held) push(text);
+      expect(await started).toBe(how === "close" ? "obd_no_daemon" : "cancelled");
+      await ended;
+      expect(files()).toEqual([]);
+      expect(awake.started).toBe(0);
+      expect(elms).toHaveLength(1);
+    });
   });
 
   it("closes its own idle session with ATPC after sessionIdleMs", async () => {
@@ -1115,6 +1193,35 @@ describe("a log start in flight (issue #181)", () => {
     expect(logFiles()).toHaveLength(1);
   });
 
+  it("logStop while an ended log is closing, with a new start behind it, names both", async () => {
+    let release: () => void = () => {};
+    const released = new Promise<void>((r) => {
+      release = r;
+    });
+    await daemon({
+      openPort: async () => {
+        const e = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(e);
+        return Object.assign(e, { released });
+      },
+    });
+    const c = await client();
+    const first = await c.call<{ session: string }>("logStart", { pids: ["rpm"] });
+    // It ends by itself (stopped here), and its port is slow to be released.
+    const ending = c.call("logStop");
+    await until(() => elms[0]?.written.at(-1) === "ATPC");
+    const second = codeOfCall(c.call("logStart", { pids: ["coolant"] }));
+    // It has reached the recorder: a status asked after it has been answered.
+    await c.call("logStatus");
+    const stop = c.call("logStop");
+    await c.call("logStatus");
+    release();
+    expect(await ending).not.toHaveProperty("starting");
+    expect(await stop).toMatchObject({ stopped: true, starting: true, session: first.session });
+    expect(await second).toBe("cancelled");
+    expect(elms).toHaveLength(1);
+  });
+
   it("a start in flight counts as a log for another bridge version: running true, and its shutdown is obd_busy", async () => {
     const { opens, letIn } = await heldDaemon();
     const start = (await client()).call<{ session: string }>("logStart", { pids: ["rpm"] });
@@ -1124,6 +1231,74 @@ describe("a log start in flight (issue #181)", () => {
     letIn();
     expect((await start).session).toMatch(/-custom$/);
     await (await client()).call("logStop");
+  });
+});
+
+describe("a client that goes away changes nothing for the reader", () => {
+  /** A daemon whose opens wait for `letIn`, and whose readers are slow to close. */
+  async function slowDaemon(extra: Partial<DaemonOptions> = {}): Promise<{ opens: () => number; letIn: () => void }> {
+    let opens = 0;
+    let letIn: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      letIn = r;
+    });
+    await daemon({
+      openPort: async () => {
+        opens++;
+        await held;
+        const e = new FakeElm(SCRIPT, { delayMs: 1, delayFor: { ATPC: 200 } });
+        elms.push(e);
+        return e;
+      },
+      ...extra,
+    });
+    return { opens: () => opens, letIn };
+  }
+  const read = async () => (await (await client()).call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] })).values[0]?.value;
+  const leaves = (c: ObdClient, call: Promise<unknown>) => {
+    call.catch(() => {});
+    c.close();
+  };
+
+  it("while the reader opens for its read, and once it is open: the next client reads on the same session", async () => {
+    const { opens, letIn } = await slowDaemon();
+    const c = await client();
+    const call = c.call("read", { pids: ["rpm"] });
+    await until(() => opens() === 1);
+    leaves(c, call);
+    letIn();
+    expect(await read()).toBe(800);
+    expect(await read()).toBe(800);
+    expect(opens()).toBe(1);
+  });
+
+  it("while the reader opens for its log, and while that log runs: the log starts, and goes on", async () => {
+    const { opens, letIn } = await slowDaemon();
+    const c = await client();
+    const call = c.call("logStart", { pids: ["rpm"] });
+    await until(() => opens() === 1);
+    leaves(c, call);
+    letIn();
+    const other = await client();
+    await until(async () => (await other.call<StatusResult>("logStatus")).samples >= 3);
+    expect(await other.call("logStop")).toMatchObject({ stopped: true, endReason: "stopped by the user" });
+    expect(opens()).toBe(1);
+  });
+
+  it("while the reader closes: the next open waits for the close", async () => {
+    const { opens, letIn } = await slowDaemon({ sessionIdleMs: 20 });
+    letIn();
+    const c = await client();
+    await c.call("read", { pids: ["rpm"] });
+    await until(() => elms[0]?.written.at(-1) === "ATPC");
+    c.close();
+    let closed = false;
+    elms[0]?.onClose(() => (closed = true));
+    const next = read();
+    await new Promise((r) => setTimeout(r, 50));
+    expect([opens(), closed]).toEqual([1, false]);
+    expect(await next).toBe(800);
+    expect([opens(), closed]).toEqual([2, true]);
   });
 });
 

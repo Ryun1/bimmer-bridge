@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../src/errors.js";
-import { ElmSession, UnsentError } from "../../src/obd/session.js";
+import { ElmSession, UnsentError, type ElmSessionOptions } from "../../src/obd/session.js";
 import { FakeElm, KWP_0100, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 
 /** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
@@ -10,6 +10,13 @@ function kwp(data: number[]): string {
 }
 
 const INIT_LINES = ["ATZ", "ATI", "ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATSP0", "ATI", "0100", "ATDPN"];
+
+/** A session as `init` leaves it, without the lines `init` writes: a new one writes no request before it has made sure of the reader. */
+function used(port: FakeElm, opts?: ElmSessionOptions): ElmSession {
+  const s = new ElmSession(port, opts);
+  (s as unknown as { step: string }).step = "in step";
+  return s;
+}
 
 async function codeOf(p: Promise<unknown>): Promise<string> {
   try {
@@ -52,7 +59,7 @@ describe("ElmSession.init", () => {
     const elm = new FakeElm({}, { delayFor: { ATZ: 6000 } });
     const s = new ElmSession(elm);
     const init = s.init();
-    await vi.advanceTimersByTimeAsync(7000);
+    await vi.advanceTimersByTimeAsync(8000);
     await expect(init).resolves.toMatchObject({ elm: "ELM327 v1.5", protocol: "kwp" });
     expect(elm.written).toEqual(INIT_LINES);
   });
@@ -63,6 +70,21 @@ describe("ElmSession.init", () => {
     expect(await codeOf(s.init())).toBe("obd_bus_init_failed");
   });
 
+  it("the reader restarts as init asks its name: the banner has that name too, and 0100 does not go out on it", async () => {
+    vi.useFakeTimers();
+    const elm = new FakeElm({}, { delayMs: 40, linkMs: 5, cut: 2 });
+    const write = elm.write.bind(elm);
+    elm.write = (line) => {
+      if (line === "ATI" && elm.written.at(-1) === "ATSP0") elm.restart({ bootMs: 30, searchMs: 50 });
+      write(line);
+    };
+    const done = new ElmSession(elm).init().catch(() => {});
+    await vi.runAllTimersAsync();
+    await done;
+    expect(elm.written).toContain("0100");
+    expect(elm.overlapped).toEqual([]);
+  });
+
   it("after init, OBD replies are parsed with the protocol from ATDPN", async () => {
     const elm = new FakeElm({ "010C": kwp([0x41, 0x0c, 0x1a, 0xf8]) });
     const s = new ElmSession(elm, { timeoutMs: 200 });
@@ -71,10 +93,47 @@ describe("ElmSession.init", () => {
   });
 });
 
+describe("ElmSession.findCar", () => {
+  /** A session set up with the car there; `later` are the answers to `0100` after that. */
+  async function open(later: (string | null)[], opts: FakeElmOptions = {}) {
+    const elm = new FakeElm({ "0100": (n) => (n === 1 ? KWP_0100 : (later[n - 2] ?? null)) }, opts);
+    const s = new ElmSession(elm, { timeoutMs: 60, firstTimeoutMs: 200 });
+    await s.init();
+    const from = elm.written.length;
+    return { s, asked: () => elm.written.slice(from) };
+  }
+
+  it.each([
+    ["data", [KWP_0100], "resolved", 1],
+    ["data after a new bus search", [`SEARCHING...\r${KWP_0100}`], "resolved", 1],
+    ["BUS INIT error", ["BUS INIT: ...ERROR"], "obd_bus_init_failed", 1],
+    ["UNABLE TO CONNECT", ["UNABLE TO CONNECT"], "obd_bus_init_failed", 1],
+    ["NO DATA, then data", ["NO DATA", KWP_0100], "resolved", 2],
+    ["NO DATA, then BUS INIT error", ["NO DATA", "BUS INIT: ...ERROR"], "obd_bus_init_failed", 2],
+    ["NO DATA twice", ["NO DATA", "NO DATA"], "obd_bus_init_failed", 2],
+  ])("%s", async (_, later, code, asks) => {
+    const { s, asked } = await open(later);
+    expect(await codeOf(s.findCar())).toBe(code);
+    expect(asked()).toEqual(Array(asks).fill("0100"));
+    expect([s.lost, s.promptOwed]).toEqual([false, false]);
+  });
+
+  it("has the first timeout: a new bus search takes longer than a line", async () => {
+    const { s } = await open([KWP_0100], { delayFor: { "0100": 120 } });
+    expect(await codeOf(s.findCar())).toBe("resolved");
+  });
+
+  it("no answer is [obd_timeout], and nothing more is written", async () => {
+    const { s, asked } = await open([]);
+    expect(await codeOf(s.findCar())).toBe("obd_timeout");
+    expect(asked()).toEqual(["0100"]);
+  });
+});
+
 describe("ElmSession.send", () => {
   it("buffers to the prompt even when > comes in its own chunk", async () => {
     const elm = new FakeElm();
-    const s = new ElmSession(elm, { timeoutMs: 200 });
+    const s = used(elm, { timeoutMs: 200 });
     await expect(s.send("0100")).resolves.toEqual({
       kind: "frames",
       frames: [{ source: 0x10, bytes: [0x41, 0x00, 0xbe, 0x3e, 0xb8, 0x11] }],
@@ -85,13 +144,13 @@ describe("ElmSession.send", () => {
 
   it("an empty frames reply is passed through unchanged", async () => {
     const elm = new FakeElm({ "010C": "garbage line" });
-    const s = new ElmSession(elm, { timeoutMs: 200 });
+    const s = used(elm, { timeoutMs: 200 });
     await expect(s.send("010C")).resolves.toEqual({ kind: "frames", frames: [], searched: false });
   });
 
   it("a refused line is [obd_line_refused] from the port, and nothing is written", async () => {
     const elm = new FakeElm();
-    const s = new ElmSession(elm, { timeoutMs: 200 });
+    const s = used(elm, { timeoutMs: 200 });
     expect(await codeOf(s.send("04"))).toBe("obd_line_refused");
     expect(elm.written).toEqual([]);
     // The queue goes on after a refusal.
@@ -100,7 +159,7 @@ describe("ElmSession.send", () => {
 
   it("no reply is [obd_timeout], and nothing is written to unstick the reader", async () => {
     const elm = new FakeElm({}, { silentFor: ["010C"] });
-    const s = new ElmSession(elm, { timeoutMs: 30 });
+    const s = used(elm, { timeoutMs: 30 });
     const t0 = Date.now();
     expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
     // Generous: CI runners are loaded; the point is that it does not wait for a reply that never comes.
@@ -115,7 +174,7 @@ describe("ElmSession.send", () => {
       // The late prompt (300 ms) lands inside the next command's wait for it (200 to 400 ms), with 100 ms either side.
       { delayFor: { "010C": 300 } },
     );
-    const s = new ElmSession(late, { timeoutMs: 200 });
+    const s = used(late, { timeoutMs: 200 });
     expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
     // Sent straight after the timeout, while the reader is still working on 010C.
     const next = await s.send("010D");
@@ -126,7 +185,7 @@ describe("ElmSession.send", () => {
 
   it("a late reply that already arrived before the next command is dropped too", async () => {
     const late = new FakeElm({ "010C": kwp([0x41, 0x0c, 0x1a, 0xf8]) }, { delayFor: { "010C": 100 } });
-    const s = new ElmSession(late, { timeoutMs: 50 });
+    const s = used(late, { timeoutMs: 50 });
     expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
     await new Promise((r) => setTimeout(r, 250));
     await expect(s.send("ATI")).resolves.toEqual({ kind: "text", lines: ["ELM327 v1.5"] });
@@ -135,7 +194,7 @@ describe("ElmSession.send", () => {
 
   it("two concurrent sends are serialised: in order, never overlapping", async () => {
     const elm = new FakeElm({ ATI: "ELM327 v1.5", ATDP: "AUTO, ISO 14230-4 (KWP FAST)" }, { delayMs: 20 });
-    const s = new ElmSession(elm, { timeoutMs: 200 });
+    const s = used(elm, { timeoutMs: 200 });
     const [a, b] = await Promise.all([s.send("ATI"), s.send("ATDP")]);
     expect(a).toEqual({ kind: "text", lines: ["ELM327 v1.5"] });
     expect(b).toEqual({ kind: "text", lines: ["AUTO, ISO 14230-4 (KWP FAST)"] });
@@ -145,14 +204,14 @@ describe("ElmSession.send", () => {
 
   it("unsolicited output between commands is not read as the next reply", async () => {
     const elm = new FakeElm();
-    const s = new ElmSession(elm, { timeoutMs: 200 });
+    const s = used(elm, { timeoutMs: 200 });
     elm.push("LV RESET\r\r>");
     await expect(s.send("ATI")).resolves.toEqual({ kind: "text", lines: ["ELM327 v1.5"] });
   });
 
   it("a link that drops while a command waits is [obd_reader_unavailable] at once", async () => {
     const elm = new FakeElm({}, { silentFor: ["010C"] });
-    const s = new ElmSession(elm, { timeoutMs: 5000 });
+    const s = used(elm, { timeoutMs: 5000 });
     const p = s.send("010C");
     setTimeout(() => elm.drop(), 10);
     const t0 = Date.now();
@@ -162,9 +221,17 @@ describe("ElmSession.send", () => {
     expect(await codeOf(s.send("ATI"))).toBe("obd_reader_unavailable");
   });
 
+  it("a session that was not set up writes no request before the reader has given its name", async () => {
+    const elm = new FakeElm({ "010C": kwp([0x41, 0x0c, 0x1a, 0xf8]) });
+    const s = new ElmSession(elm, { timeoutMs: 60 });
+    expect(s.promptOwed).toBe(true);
+    await expect(s.send("010C")).resolves.toMatchObject({ kind: "frames", frames: [{ bytes: [0x41, 0x0c, 0x1a, 0xf8] }] });
+    expect(elm.written).toEqual(["ATI", "010C"]);
+  });
+
   it("close() closes the port and fails later sends", async () => {
     const elm = new FakeElm();
-    const s = new ElmSession(elm, { timeoutMs: 200 });
+    const s = used(elm, { timeoutMs: 200 });
     s.close();
     expect(await codeOf(s.send("ATI"))).toBe("obd_reader_unavailable");
     expect(elm.written).toEqual([]);
@@ -178,7 +245,7 @@ describe("ElmSession: a prompt that is owed", () => {
   function rig(opts: FakeElmOptions, script: Record<string, FakeReply> = SCRIPT) {
     vi.useFakeTimers();
     const elm = new FakeElm(script, opts);
-    const s = new ElmSession(elm);
+    const s = used(elm);
     const t0 = performance.now();
     /** Sends and gives the reply or the error, and the fake ms since the start when it came. */
     const send = async (line: string) => {
@@ -294,7 +361,7 @@ describe("ElmSession: in step with the reader", () => {
   it.each(cuts)("a new session on a reader still in the last one's search (cut $cut, after $cutDelayMs ms): no request until in step, then each answer is its own", async ({ cut, cutDelayMs }) => {
     vi.useFakeTimers();
     const elm = new FakeElm(SCRIPT, { delayMs: 5, delayFor: { "010C": (n) => (n === 1 ? 3_600_000 : 30) }, cut, cutDelayMs, linkMs: 5, worksOn: true });
-    const old = new ElmSession(elm);
+    const old = used(elm);
     expect(await settle(old.send("010C"))).toMatchObject({ code: "obd_timeout" });
     old.close();
     elm.relink();
@@ -325,7 +392,7 @@ describe("ElmSession: in step with the reader", () => {
     vi.useFakeTimers();
     // A lone CR runs the last line again, and that search never ends.
     const elm = new FakeElm(SCRIPT, { delayFor: { "010C": 3_600_000 }, cut: 3, linkMs: 5, worksOn: true });
-    const old = new ElmSession(elm);
+    const old = used(elm);
     await settle(old.send("010C"));
     old.close();
     elm.relink();
@@ -372,7 +439,7 @@ describe("ElmSession: in step with the reader", () => {
     ["?", "?"],
   ])("after a request got %s, the next one is written only after a resync", async (_, wrong) => {
     const elm = new FakeElm({ ...SCRIPT, "0104": (n) => (n === 1 ? wrong : PID(0x04, 0x40)) });
-    const s = new ElmSession(elm, { timeoutMs: 60 });
+    const s = used(elm, { timeoutMs: 60 });
     await s.send("0104");
     await s.send("0104");
     expect(elm.written).toEqual(["0104", "ATI", "0104"]);
@@ -389,7 +456,7 @@ describe("ElmSession: in step with the reader", () => {
     ["LV RESET", "LV RESET"],
   ])("a request that got %s has not had its answer: a resync comes before the next one", async (_, wrong) => {
     const elm = new FakeElm({ ...SCRIPT, "0104": (n) => (n === 1 ? wrong : PID(0x04, 0x40)) });
-    const s = new ElmSession(elm, { timeoutMs: 60 });
+    const s = used(elm, { timeoutMs: 60 });
     await s.send("0104");
     expect(s.promptOwed).toBe(true);
     await s.send("0104");
@@ -412,7 +479,7 @@ describe("ElmSession: in step with the reader", () => {
     ["CAN ERROR", "CAN ERROR"],
   ])("%s is a request's own answer: no resync", async (_, answer) => {
     const elm = new FakeElm({ "0104": answer });
-    const s = new ElmSession(elm, { timeoutMs: 60 });
+    const s = used(elm, { timeoutMs: 60 });
     for (let i = 0; i < 3; i++) await s.send("0104");
     expect(elm.written).toEqual(["0104", "0104", "0104"]);
   });
@@ -533,7 +600,7 @@ describe("ElmSession: in step with the reader", () => {
       for (const [late, written] of [["12.6V", ["ATRV", "0104"]], ["ELM327 v1.5", ["ATRV", "ATI", "0104"]]] as const) {
         vi.useFakeTimers();
         const elm = new FakeElm({ ...SCRIPT, ATRV: late }, { delayFor: { ATRV: 4000 } });
-        const s = new ElmSession(elm);
+        const s = used(elm);
         expect(await settle(s.send("ATRV"))).toMatchObject({ code: "obd_timeout" });
         await settle(s.send("0104"));
         expect(elm.written).toEqual(written);
@@ -557,7 +624,7 @@ describe("ElmSession: in step with the reader", () => {
     it("a second prompt in the same chunk as an answer belongs to no line", async () => {
       vi.useFakeTimers();
       const elm = new FakeElm({ ...SCRIPT, "0104": (n) => (n === 1 ? `${PID(0x04, 0x40)}\r\r>\r\rELM327 v1.5` : PID(0x04, 0x40)) });
-      const s = new ElmSession(elm);
+      const s = used(elm);
       await settle(s.send("0104"));
       await settle(s.send("0104"));
       expect(elm.written).toEqual(["0104", "ATI", "0104"]);
@@ -573,7 +640,7 @@ describe("ElmSession: in step with the reader", () => {
 
     it.each(["?", ""])("an AT line that got %j has not surely had its answer: no request before a resync", async (ATRV) => {
       const elm = new FakeElm({ ...SCRIPT, ATRV });
-      const s = new ElmSession(elm, { timeoutMs: 60 });
+      const s = used(elm, { timeoutMs: 60 });
       await expect(s.volts()).resolves.toBeNull();
       await s.send("0104");
       expect(elm.written).toEqual(["ATRV", "ATI", "0104"]);
@@ -582,7 +649,7 @@ describe("ElmSession: in step with the reader", () => {
     it("a resync in a session has two timeouts: a reader that hears only the second ATI keeps it", async () => {
       vi.useFakeTimers();
       const elm = new FakeElm({ ...SCRIPT, "0105": "STOPPED" }, { losePromptOf: ["ATI", 1] });
-      const s = new ElmSession(elm);
+      const s = used(elm);
       await settle(s.send("0105"));
       expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
       expect(elm.written).toEqual(["0105", "ATI", "ATI", "0104"]);
@@ -590,10 +657,149 @@ describe("ElmSession: in step with the reader", () => {
     });
   });
 
+  describe("a reader that has restarted and lost its settings", () => {
+    const SETTINGS = ["ATE0", "ATL0", "ATS1", "ATH1", "ATAT1"];
+    async function inUse(script: Record<string, FakeReply> = {}, opts: FakeElmOptions = {}) {
+      vi.useFakeTimers();
+      const elm = new FakeElm({ ...SCRIPT, ...script }, { delayMs: 5, linkMs: 5, cut: 2, ...opts });
+      const s = new ElmSession(elm);
+      expect(await settle(s.init())).toMatchObject({ protocol: "kwp" });
+      let again = 0;
+      s.onSetUpAgain = () => again++;
+      return { elm, s, from: elm.written.length, again: () => again };
+    }
+
+    it("is set up again on the same link, before the next request, with the protocol it had found", async () => {
+      const { elm, s, from, again } = await inUse();
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(from)).toEqual(["ATI", ...SETTINGS, "ATSP5", "ATI", "0104"]);
+      expect(again()).toBe(1);
+      expect(await settle(s.send("0105"))).toMatchObject({ frames: [{ bytes: [0x41, 0x05, 0x50] }] });
+      expect(elm.written.slice(from).at(-1)).toBe("0105");
+      expect(elm.written.slice(from)).toHaveLength(10);
+      safe(elm);
+    });
+
+    it("is noticed by its echo when nothing else it said arrived", async () => {
+      const { elm, s, from } = await inUse({ "0104": (n) => (n === 1 ? "NO DATA" : PID(0x04, 0x40)) });
+      const push = elm.push.bind(elm);
+      elm.push = () => {};
+      elm.restart({ bootMs: 10, searchMs: 10 });
+      await vi.advanceTimersByTimeAsync(50);
+      elm.push = push;
+      await settle(s.send("0104"));
+      expect(s.promptOwed).toBe(true);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(from)).toEqual(["0104", "ATI", ...SETTINGS, "ATSP5", "ATI", "0104"]);
+    });
+
+    it("restarts again while it is set up: from the start again, and no request before the end", async () => {
+      let elm: FakeElm | null = null;
+      let restarted = false;
+      const rig = await inUse({
+        ATS1: () => {
+          if (elm !== null && !restarted) {
+            restarted = true;
+            elm.restart({ bootMs: 200, searchMs: 50 });
+            return null;
+          }
+          return "OK";
+        },
+      });
+      elm = rig.elm;
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(rig.s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(-8)).toEqual([...SETTINGS, "ATSP5", "ATI", "0104"]);
+      expect(rig.again()).toBe(1);
+      safe(elm);
+    });
+
+    /** Restarted, and up again: the next send sets it up. */
+    async function restarted(elm: FakeElm): Promise<void> {
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+    }
+
+    it("a stray OK in the set-up leaves it a line behind: that shows at ATI, before any request", async () => {
+      let elm: FakeElm | null = null;
+      const rig = await inUse({ ATSP5: () => (elm?.push("OK\r\r>"), "OK") }, { delayFor: { ATSP5: 40 } });
+      elm = rig.elm;
+      await restarted(elm);
+      expect(await settle(rig.s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.overlapped).toEqual(["ATI"]);
+      safe(elm);
+    });
+
+    it("restarts as its set-up asks the name: the banner has that name too, and no request goes out on it", async () => {
+      const { elm, s, from } = await inUse({}, { delayFor: { ATI: 40 } });
+      const write = elm.write.bind(elm);
+      let armed = true;
+      elm.write = (line) => {
+        if (armed && line === "ATI" && elm.written.at(-1) === "ATSP5") {
+          armed = false;
+          elm.restart({ bootMs: 30, searchMs: 50 });
+        }
+        write(line);
+      };
+      await restarted(elm);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(armed).toBe(false);
+      expect(elm.overlapped).toEqual([]);
+      expect(elm.written.slice(from).filter((l) => l === "ATE0")).toHaveLength(2);
+    });
+
+    it("a setting it does not know (?) is let pass again", async () => {
+      const { elm, s } = await inUse({ ATAT1: "?" });
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(s.lost).toBe(false);
+    });
+
+    it("has no time left for all its settings in one send: the next send gives it the rest, and the link is kept", async () => {
+      // Slow only after the restart: each setting takes most of its second.
+      let slow = false;
+      const { elm, s, from, again } = await inUse({}, { delayFor: Object.fromEntries([...SETTINGS, "ATSP5", "ATI"].map((l) => [l, () => (slow ? 900 : 5)])) });
+      slow = true;
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(s.send("0104"))).toMatchObject({ code: "obd_timeout", message: expect.stringMatching(/restarted by itself.*0104 was not sent/) });
+      expect([s.lost, again()]).toEqual([false, 0]);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(from).filter((l) => l !== "ATI")).toEqual([...SETTINGS, "ATSP5", "0104"]);
+      expect(again()).toBe(1);
+    });
+
+    it("is closed before it has all its settings: ATPC goes out, and no more settings", async () => {
+      const { elm, s, from } = await inUse();
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      await settle(s.send("ATPC"));
+      expect(elm.written.slice(from)).toEqual(["ATI", "ATPC"]);
+    });
+
+    it("cannot be set up again: the session is lost once a send got no setting further, and no request was written", async () => {
+      const { elm, s, from, again } = await inUse({ ATH1: (n) => (n === 1 ? "OK" : "STOPPED") });
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      for (const lost of [false, true]) {
+        const t = performance.now();
+        expect(await settle(s.send("0104"))).toBeInstanceOf(UnsentError);
+        expect(performance.now() - t).toBeLessThanOrEqual(s.longestSendMs);
+        expect(s.lost).toBe(lost);
+      }
+      expect(again()).toBe(0);
+      expect(elm.written.slice(from).filter((l) => HEX.test(l))).toEqual([]);
+    });
+  });
+
   it("after a first ATI that failed, the name has to be followed by the longer pause too", async () => {
     vi.useFakeTimers();
     const elm = new FakeElm({ ...SCRIPT, "0105": "STOPPED", ATI: (n) => (n === 1 ? "?" : "ELM327 v1.5") });
-    const s = new ElmSession(elm);
+    const s = used(elm);
     await settle(s.send("0105"));
     const next = s.send("0104");
     while (elm.written.filter((l) => l === "ATI").length < 2) await vi.advanceTimersByTimeAsync(5);
@@ -622,7 +828,7 @@ describe("ElmSession: in step with the reader", () => {
   it("a send that has to resync more than once stays within longestSendMs", async () => {
     vi.useFakeTimers();
     const elm = new FakeElm(SCRIPT, { delayFor: { "010C": 3_600_000 }, cut: 1, cutDelayMs: 20, linkMs: 5 });
-    const s = new ElmSession(elm);
+    const s = used(elm);
     await settle(s.send("010C"));
     let longest = 0;
     for (let i = 0; i < 3; i++) {
@@ -644,7 +850,7 @@ describe("ElmSession.volts", () => {
     ["garbage", null],
   ])("ATRV %j → %j", async (text, volts) => {
     const elm = new FakeElm({ ATRV: text });
-    const s = new ElmSession(elm, { timeoutMs: 200 });
+    const s = used(elm, { timeoutMs: 200 });
     await expect(s.volts()).resolves.toBe(volts);
     expect(elm.written).toEqual(["ATRV"]);
   });
