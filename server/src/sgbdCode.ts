@@ -179,19 +179,40 @@ function readOperand(code: Buffer, pos: number, mode: number): [Operand, number]
   }
 }
 
-/** Opcodes 0x00-0x94 exist (EdiabasNet.OcList); anything above is not code. */
-const LAST_OPCODE = 0x94;
+/** The last opcode there is (EdiabasNet.OcList; the engine's run.zig). */
+const LAST_OPCODE = 0xb7;
+/**
+ * Opcodes reading stops at, as at one that does not exist: the plugin calls (plink, pcall, plinkv,
+ * pjtsr), which leave the job's own code, and xopen to xrecvex, which the engine does not run.
+ */
+const STOPS_READING = new Set([0x9f, 0xa0, 0xa2, 0xa9, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4]);
+/**
+ * jtsr and ret: a subroutine changes registers the code after its call keeps, and the replay does
+ * not go into one (the engine runs neither). Code with one is read on but is not followed.
+ */
+const SUBROUTINE = new Set([0x0c, 0x0d]);
 const MAX_STR = 4096;
 const OP = { move: 0x00, clear: 0x01, subb: 0x03, adds: 0x04, push: 0x1e, pop: 0x1f, scat: 0x21, scut: 0x22, spaste: 0x24, serase: 0x25, xsend: 0x2a, xsendf: 0x2b, xraw: 0x75, xsendr: 0x84 } as const;
+/**
+ * Opcodes whose first operand is a near address (EdiabasNet's Arg0IsNearAddress; the engine's
+ * run.zig): an imm32 there is relative to the next instruction. The jumps, and etag, which jumps
+ * over a result that was not asked for.
+ */
+const NEAR = new Set([0x0b, 0x0c, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x41, 0x47, 0x48, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f]);
+/** Opcodes the next instruction is never reached from: jump and eoj. */
+const NO_NEXT = new Set([0x0b, 0x1d]);
 /** Opcodes that never change their first operand: compares, jumps, results, push, sends that only read it. */
 const KEEPS_ARG0 = new Set([
   0x02, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1c, 0x1d, 0x1e, 0x20,
   0x2b, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3f, 0x41, 0x47, 0x48, 0x4b, 0x4c, 0x4d, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e,
   0x5f, 0x6a, 0x6b, 0x81, 0x82,
+  // ergsysi, iupdate, irange, iincpos, tabseeku, fcomp, ppush, ppushflt, ppushy, tabsetex, generr, waitex
+  0x95, 0x97, 0x98, 0x99, 0x9a, 0xa1, 0xa3, 0xa5, 0xa7, 0xaa, 0xac, 0xae,
 ]);
 
 /** String registers S0-S7 (0x1C-0x23) and S8-SF (0x2C-0x33). */
 const isStr = (r: number) => (r >= 0x1c && r <= 0x23) || (r >= 0x2c && r <= 0x33);
+const STR_REGISTERS = Array.from({ length: 256 }, (_, r) => r).filter(isStr);
 /**
  * Byte offset and width of a byte/int/long register in the one 32-byte file they share (EdiabasLib):
  * B0-BF 00-0F, B10-B1F 80-8F (bytes 16-31); I0-I7 10-17, I8-IF 90-97; L0-L3 18-1B, L4-L7 98-9B.
@@ -221,31 +242,95 @@ const noneKnown = (bytes: number[]): Str => ({ bytes, known: bytes.map(() => fal
  * cache saved under another version is dropped. Any change to what `analyseJob` returns for a
  * job's code (and so to a verdict) must bump it.
  */
-export const ANALYSER_VERSION = 1;
+export const ANALYSER_VERSION = 2;
 
-export interface JobAnalysis {
+/** What one replay of the code sees at its sends. */
+interface Sends {
   /** The request at each send, in code order. */
   sent: SentTelegram[];
-  /** Every request-shaped immediate string in the code, sent or not. */
-  constants: Telegram[];
   /** Sends whose request is not request-shaped (DS2) or whose service byte the replay could not follow. */
   unresolved: number;
 }
 
+export interface JobAnalysis extends Sends {
+  /** Every request-shaped immediate string in the code, sent or not. */
+  constants: Telegram[];
+  /**
+   * The same sends on every path: the replay again, with every register unknown at each jump
+   * target, since the jump may bring other values there. `sent` holds the values of the code read
+   * in order alone; only what stands here too may be taken as what is sent.
+   */
+  onEveryPath: Sends;
+  /**
+   * Every instruction that can be reached was read: there is code, it ends in one the next is
+   * never reached from (an eoj or a jump), every jump goes to an instruction that was read, and
+   * no subroutine is called.
+   */
+  followed: boolean;
+}
+
+interface Instruction {
+  pc: number;
+  op: number;
+  x: Operand;
+  y: Operand;
+}
+
+/** The code's instructions in order, up to the first that cannot be read; its jump targets; and `followed` (JobAnalysis). */
+function decodeJob(code: Buffer): { instructions: Instruction[]; targets: ReadonlySet<number>; followed: boolean } {
+  const instructions: Instruction[] = [];
+  const starts = new Set<number>();
+  const targets = new Set<number>();
+  let known = true;
+  let pc = 0;
+  while (pc + 2 <= code.length) {
+    const op = code[pc]!;
+    if (op > LAST_OPCODE || STOPS_READING.has(op)) break;
+    const a0 = readOperand(code, pc + 2, code[pc + 1]! >> 4);
+    if (!a0) break;
+    const a1 = readOperand(code, a0[1], code[pc + 1]! & 0x0f);
+    if (!a1) break;
+    starts.add(pc);
+    instructions.push({ pc, op, x: a0[0], y: a1[0] });
+    pc = a1[1];
+    if (SUBROUTINE.has(op)) known = false;
+    if (!NEAR.has(op)) continue;
+    // A target taken from a register is not known here.
+    if (a0[0].mode === M.Imm32) targets.add(pc + (a0[0].imm! | 0));
+    else known = false;
+  }
+  // Whether the instruction where reading stopped can be reached from the one before it: bytes
+  // after the last eoj (padding, the file's next part) are not the job's.
+  let reached = true;
+  for (const i of instructions) reached = (reached || targets.has(i.pc)) && !NO_NEXT.has(i.op);
+  return { instructions, targets, followed: known && !reached && [...targets].every((t) => starts.has(t)) };
+}
+
 /**
- * Replays a job's code in order (jumps not followed) to see the request at each send: string
+ * What a job's code sends: its code replayed in order, jumps not followed (`sent`), and again with
+ * nothing kept across a jump target (`onEveryPath`).
+ */
+export function analyseJob(code: Buffer): JobAnalysis {
+  const { instructions, targets, followed } = decodeJob(code);
+  const constants = instructions.flatMap(({ x, y }) => [x, y].flatMap((o) => (o.mode === M.ImmStr && looksLikeRequest(o.str!) ? [classifyService(o.str!)] : [])));
+  return { ...replay(instructions, new Set()), constants, onEveryPath: replay(instructions, targets), followed };
+}
+
+/**
+ * Replays instructions in order (jumps not followed) to see the request at each send: string
  * registers (each byte known or not), the shared byte/int/long register file, the stack,
  * `move`/`scat`/`clear` into whole or indexed strings, `spaste`/`serase`/`scut`, `adds`/`subb`
  * on known numbers, and the sends `xsend`/`xraw` (request in the second operand) and `xsendf`
- * (first). Anything else that may write a register makes it unknown. A send is `exact` when its
- * format byte and its service byte are known.
+ * (first). Anything else that may write a register makes it unknown, and at each address in
+ * `forgetAt` every register and the stack are. A send is `exact` when its format byte and its
+ * service byte are known.
  */
-export function analyseJob(code: Buffer): JobAnalysis {
+function replay(instructions: readonly Instruction[], forgetAt: ReadonlySet<number>): Sends {
   const file = new Uint8Array(32);
   const known = new Uint8Array(32);
   const S = new Map<number, Str>();
   const stack: (number | null)[] = [];
-  const out: JobAnalysis = { sent: [], constants: [], unresolved: 0 };
+  const out: Sends = { sent: [], unresolved: 0 };
 
   const getNum = (r: number): number | null => {
     const n = numReg(r);
@@ -383,17 +468,14 @@ export function analyseJob(code: Buffer): JobAnalysis {
     out.sent.push({ ...telegram, exact: v.known[0] === true, bytes: [...v.bytes], known: v.bytes.map((_, i) => v.known[i] === true), tailUnknown: v.tail === true });
   };
 
-  for (let pc = 0; pc + 2 <= code.length; ) {
-    const op = code[pc]!;
-    if (op > LAST_OPCODE) break;
-    const a0 = readOperand(code, pc + 2, code[pc + 1]! >> 4);
-    if (!a0) break;
-    const a1 = readOperand(code, a0[1], code[pc + 1]! & 0x0f);
-    if (!a1) break;
-    pc = a1[1];
-    const [x, y] = [a0[0], a1[0]];
-    for (const o of [x, y]) if (o.mode === M.ImmStr && looksLikeRequest(o.str!)) out.constants.push(classifyService(o.str!));
+  const forget = () => {
+    known.fill(0);
+    stack.length = 0;
+    for (const r of STR_REGISTERS) taint(r);
+  };
 
+  for (const { pc, op, x, y } of instructions) {
+    if (forgetAt.has(pc)) forget();
     if (op === OP.move) store(x, value(y));
     else if (op === OP.clear) {
       if (x.mode === M.RegS) S.set(x.r!, { bytes: [], known: [] });

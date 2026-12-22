@@ -11,6 +11,23 @@ export interface JobRequest {
   results?: string | undefined;
 }
 
+/**
+ * A job or jobs request's own limits, asked in the request's turn, just before its line is written:
+ * it may have waited minutes behind another tool's. The answer is the request's start limit now
+ * (`startWithinSeconds`, a whole number, at least 1; absent: none), or a stop: then nothing is written, and the
+ * call throws StoppedAtWrite with it.
+ */
+export type AtWrite<S = unknown> = () => { startWithinSeconds?: number | undefined } | { stop: S };
+
+/** A request its AtWrite stopped: nothing was written, so it is no failure of the engine's and no request lost. */
+export class StoppedAtWrite extends Error {
+  readonly stop: unknown;
+  constructor(stop: unknown) {
+    super("the caller's limits stopped this request before it was written");
+    this.stop = stop;
+  }
+}
+
 export interface EdiabasBackend {
   listEcus(filter?: string): Promise<EcuList>;
   describeJobs(q: { ecu: string; filter?: string | undefined; comments?: boolean | undefined }): Promise<DescribeList>;
@@ -21,11 +38,12 @@ export interface EdiabasBackend {
   describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob>;
   /** One table of the SGBD file, rows filtered by `filter` (any cell). */
   describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable>;
-  runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }): Promise<JobResult>;
+  /** One job. A job request has no start limit of its own: only `atWrite`'s stop counts. */
+  runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }, atWrite?: AtWrite): Promise<JobResult>;
   /**
-   * 1..20 items; the caller chunks. `timeoutSeconds` applies to each item. `startWithinSeconds`
-   * (a whole number, at least 1): no item starts later than this after the request began; one not
-   * started comes back `ok: false` with code `not_run`.
+   * 1..20 items; the caller chunks. `timeoutSeconds` applies to each item. With
+   * `atWrite`'s start limit no item starts later than that after the request began; one not started
+   * comes back `ok: false` with code `not_run`.
    */
-  runJobs(items: JobRequest[], timeoutSeconds?: number, startWithinSeconds?: number): Promise<JobsResponse>;
+  runJobs(items: JobRequest[], timeoutSeconds?: number, atWrite?: AtWrite): Promise<JobsResponse>;
 }
