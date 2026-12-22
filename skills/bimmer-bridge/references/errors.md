@@ -226,6 +226,12 @@ on the path to the car.
 
   The Bluetooth LE kind has not yet been tried with the real reader, so a failure there may be
   new: report the message as it is and do not guess past it.
+- **`[obd_reader_unavailable]` "The OBD reader's answers are out of step"**: the reader opened, but
+  its answers did not match what it was sent, so the bridge did not use it. The user unplugs the
+  reader, plugs it back in with the ignition on, then asks again.
+- **`[obd_reader_unavailable]` "The OBD reader answered "…" to ATI"**: the reader gave a name the
+  bridge does not know as an ELM327's. Unplugging it does not help: tell the user the name it gave,
+  and that the bridge needs an ELM327 reader.
 - **`[obd_reader_unavailable]` "The OBD log is reconnecting to the reader"**: a log is running
   and has lost the reader for now; it reconnects by itself. Ask again shortly.
 - **`[obd_bus_init_failed]`**: the reader answered but found no car on the bus
@@ -237,15 +243,17 @@ on the path to the car.
     ends by itself when the engine has been off for 10 minutes or at its time limit. Tell the
     user: ask again after that, or they stop it with the bridge version that started it;
   - the recorder is still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs`
-    and `obd_health`): the reader is slow or stopped answering. Ask again shortly, once.
+    and `obd_health`): the reader is slow or stopped answering. The recorder goes on with the call,
+    so a log being started may still start: check `obd_log_status`. Ask again shortly, once.
 - **`[obd_no_daemon]`**: the OBD recorder (`obdlogd`) did not start or stopped answering; the
   message names its log, `<dataDir>/obd/obdlogd.log`. Or it was closing, and did not do what was
   asked. Ask again once; if it keeps failing, the user restarts Claude.
 - **`[cancelled]`** from `obd_log_start`: `obd_log_stop` came while the reader was still being
   opened, so no log was started. Not a fault; start it again only if the user wants one.
-- **`[obd_timeout]`**: the reader did not answer one line in time; nothing more was sent to it.
+- **`[obd_timeout]`**: the reader did not answer one line in time; nothing more was sent to it. Or
+  it was still working on an earlier line, and this one was not sent (the message says which), or it has stopped answering.
   Ask again once; if it keeps timing out, the car may have switched the bus off or the reader
-  lost power: tell the user. (Inside `obd_read`, a PID that times out is `NO DATA` instead.)
+  lost power: tell the user. (Inside `obd_read`, a PID that times out or was not sent is `NO DATA` instead.)
 - **`[obd_line_refused]`**: the bridge's OBD line policy refuses the line (clearing codes, any
   service it does not list, a header command); nothing was sent. A refusal: never retry it or
   look for another way to send it.

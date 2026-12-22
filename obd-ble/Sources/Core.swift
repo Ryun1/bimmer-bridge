@@ -155,6 +155,22 @@ func chunks(_ line: [UInt8], size: Int) -> [[UInt8]] {
     return stride(from: 0, to: line.count, by: size).map { Array(line[$0..<min($0 + size, line.count)]) }
 }
 
+// MARK: - Write gate
+
+/// Whether a write without response may go now. CoreBluetooth's `canSendWriteWithoutResponse` can be
+/// false on a fresh connection until something has been written, and `peripheralIsReady` then never
+/// comes: so the first write is tried whatever it says, and every later one waits for room.
+struct WriteGate {
+    enum Answer { case go, goWithoutRoom, wait }
+    private var tried = false
+
+    mutating func ask(hasRoom: Bool) -> Answer {
+        guard hasRoom || !tried else { return .wait }
+        tried = true
+        return hasRoom ? .go : .goWithoutRoom
+    }
+}
+
 // MARK: - Events
 
 enum JSONValue { case text(String), number(Int) }
@@ -318,6 +334,16 @@ func runSelfTest() -> Bool {
     check("chunks: size 4",
           chunks(bytes("0123456789\r"), size: 4) == [bytes("0123"), bytes("4567"), bytes("89\r")])
     check("chunks: size 20 is one chunk", chunks(bytes("0123456789\r"), size: 20) == [bytes("0123456789\r")])
+
+    do {
+        var g = WriteGate()
+        check("write gate: the first write goes without room", g.ask(hasRoom: false) == .goWithoutRoom)
+        check("write gate: the second waits for room", g.ask(hasRoom: false) == .wait)
+        check("write gate: it goes once there is room", g.ask(hasRoom: true) == .go)
+        check("write gate: then waits again", g.ask(hasRoom: false) == .wait)
+        var h = WriteGate()
+        check("write gate: a first write with room uses up the free one", h.ask(hasRoom: true) == .go && h.ask(hasRoom: false) == .wait)
+    }
 
     check("json: event with escaped text",
           jsonEvent([("event", .text("end")), ("reason", .text("a \"b\"\\\n"))])

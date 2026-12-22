@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseReply } from "../../src/obd/reply.js";
+import { answers, ENGINE_MODULE, parseReply, preferEngine } from "../../src/obd/reply.js";
 
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 
@@ -207,5 +207,40 @@ describe("parseReply: statuses (spike §5 #12)", () => {
   });
   it("an empty OBD reply is no frames", () => {
     expect(parseReply("010D", "\r\r", "iso9141")).toEqual({ kind: "frames", frames: [], searched: false });
+  });
+});
+
+describe("answers: every module's answer keeps its source", () => {
+  // The car's own 0101 and 0120 replies (2026-12-20): the gearbox module 18 first, then the engine module 12.
+  const mil = parseReply("0101", "86 F1 18 41 01 00 04 00 00 D5\r86 F1 12 41 01 00 07 61 00 33\r\r", "kwp");
+
+  it("gives each matching answer with its source, in the order they came", () => {
+    expect(answers(mil, { service: 0x01, pid: 0x01 })).toEqual([
+      { source: 0x18, data: [0x00, 0x04, 0x00, 0x00] },
+      { source: 0x12, data: [0x00, 0x07, 0x61, 0x00] },
+    ]);
+  });
+
+  it("leaves out another PID, another service, a refusal and another frame number", () => {
+    expect(answers(mil, { service: 0x01, pid: 0x0c })).toEqual([]);
+    expect(answers(mil, { service: 0x02, pid: 0x01 })).toEqual([]);
+    const refused = parseReply("0140", "86 F1 18 41 40 40 00 00 00 50\r83 F1 12 7F 01 12 18\r\r", "kwp");
+    expect(answers(refused, { service: 0x01, pid: 0x40 })).toEqual([{ source: 0x18, data: [0x40, 0x00, 0x00, 0x00] }]);
+    const frames = parseReply("020200", [kwp(0x18, [0x42, 0x02, 0x01, 0x01, 0x71]), kwp(0x12, [0x42, 0x02, 0x00, 0x01, 0x28])].join("\r"), "kwp");
+    expect(answers(frames, { service: 0x02, pid: 0x02, frame: 0x00 })).toEqual([{ source: 0x12, data: [0x01, 0x28] }]);
+  });
+
+  it("a status or text reply has no answers", () => {
+    expect(answers(parseReply("0101", "NO DATA\r", "kwp"), { service: 0x01, pid: 0x01 })).toEqual([]);
+    expect(answers(parseReply("ATI", "ELM327 v2.2\r", "kwp"), { service: 0x01, pid: 0x01 })).toEqual([]);
+  });
+
+  it("preferEngine: the engine's answer when it gave one long enough, else the first that is", () => {
+    const gearbox = { source: 0x18, data: [1, 2] };
+    const engine = { source: ENGINE_MODULE, data: [3, 4] };
+    expect(preferEngine([gearbox, engine], 2)).toBe(engine);
+    expect(preferEngine([gearbox, { source: ENGINE_MODULE, data: [3] }], 2)).toBe(gearbox);
+    expect(preferEngine([gearbox], 2)).toBe(gearbox);
+    expect(preferEngine([], 1)).toBeUndefined();
   });
 });

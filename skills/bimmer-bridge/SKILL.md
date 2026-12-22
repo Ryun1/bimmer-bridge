@@ -401,7 +401,8 @@ protocol, the port voltage, the supported PIDs); `obd_read` (1–12 PIDs once), 
   `STATUS_` jobs, sweeps, the census) stays on the cable with `ediabas_*`, parked. The car has
   one OBD socket: the reader comes out before the cable goes in. Never suggest a splitter.
 - **Codes only.** `obd_read_dtcs` gives P-codes with no text: explain them yourself (generic
-  SAE meanings), say so, and for the BMW text read the DME on the cable.
+  SAE meanings), say so, and for the BMW text read the DME on the cable. It gives the warning light
+  and code count per module (`12` the engine, `18` the gearbox) and names the freeze frame's module.
 - **Two ways to the reader** (`obdReader.kind`): `spp`, the reader paired in macOS as a serial
   port, and `ble`, Bluetooth LE through a small helper (macOS only, **not yet tried with the
   real reader**: do not tell the user it works). With `ble` there is no pairing to do; the first

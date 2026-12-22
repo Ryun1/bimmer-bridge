@@ -25,19 +25,8 @@ const Instruction = operand.Instruction;
 /// The engine's parts these opcodes use: the config properties and the clock.
 pub const Ctx = struct { props: *props.Props, clock: clock.Clock };
 
-pub const mnemonics = [_][]const u8{ "cfgig", "cfgsg", "cfgis", "date", "time", "ticks", "wait", "waitex", "plink", "plinkv", "ppush", "ppop", "ppushflt", "ppopflt", "ppushy", "ppopy", "pjtsr" };
-
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
-/// The handler of each of `mnemonics`, in its order.
-const handlers = [_]Fn{ cfgig, cfgsg, cfgis, date, time, ticks, wait, waitex, plink, plinkv, ppush, ppop, ppushflt, ppopflt, ppushy, ppopy, pjtsr };
-
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
-    inline for (mnemonics, handlers) |name, h| {
-        if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
-    }
-    return error.NotPorted;
-}
+/// A handler of this file, as run.zig's opcode table names it.
+pub const Handler = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
 
 /// OpCfgig (EdOperations.cs:370): arg 0 must be a register; arg 1's string names the property,
 /// read as an SGBD reads it (Simulation hidden). A name with no value leaves the register as it
@@ -212,9 +201,9 @@ const Rig = struct {
         testing.allocator.destroy(r);
     }
 
-    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
+    /// Runs the instruction at m.pc as the run loop does: a core opcode, or one of this file's.
     fn step(r: *Rig) !void {
-        return r.t.stepHost(exec, r.ctx());
+        return r.t.stepHost(.env, r.ctx());
     }
 
     fn ctx(r: *Rig) Ctx {
@@ -224,33 +213,6 @@ const Rig = struct {
 
 fn str(comptime s: []const u8) best_asm.Arg {
     return .{ .imm_str = s ++ "\x00" };
-}
-
-test "exec: the 17 mnemonics are run.zig's host entries, each one ported" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    var a: best_asm.Asm = .init(arena.allocator());
-    _ = a.op("pjtsr", .{ .imm32 = 0 }, .none).op("move", .{ .reg_l = reg.L0 }, .{ .imm8 = 1 });
-    const r = try Rig.create(&a);
-    defer r.destroy();
-    try testing.expectEqual(mnemonics.len, handlers.len);
-    var found: usize = 0;
-    for (0..operand.opcode_count) |c| {
-        const op = run.opcode(@intCast(c)).?;
-        for (mnemonics) |n| {
-            if (std.mem.eql(u8, n, op.mnemonic)) {
-                try testing.expect(op.kind == .host);
-                found += 1;
-            }
-        }
-    }
-    try testing.expectEqual(17, found);
-    // Any other opcode is NotPorted here.
-    const move = run.opcode(0x00).?;
-    try testing.expectEqualStrings("move", move.mnemonic);
-    const i: Instruction = .{ .addr = 0, .next = 0, .opcode = 0x00, .a0 = .{}, .a1 = .{} };
-    try testing.expectError(error.NotPorted, exec(r.ctx(), &r.t.m, move, &i));
-    try r.step();
 }
 
 test "cfgsg: a missing name leaves the register as it was" {

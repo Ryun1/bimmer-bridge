@@ -23,20 +23,9 @@ const Operand = operand.Operand;
 /// The engine's part these opcodes use: the job's user files.
 pub const Ctx = struct { files: *files.Files };
 
-pub const mnemonics = [_][]const u8{ "fopen", "fclose", "fread", "freadln", "fseek", "fseekln", "ftell", "ftellln" };
-
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
-/// The handler of each of `mnemonics`, in its order.
-const handlers = [mnemonics.len]Fn{ fopen, fclose, fread, freadln, fseek, fseekln, ftell, ftellln };
-
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted. Canceled comes only from
-/// fopen (a cancel inside the open, handed on: the run loop ends the job as cancelled).
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
-    inline for (mnemonics, handlers) |name, h| {
-        if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
-    }
-    return error.NotPorted;
-}
+/// A handler of this file, as run.zig's opcode table names it. Canceled comes only
+/// from fopen (a cancel inside the open, handed on: the run loop ends the job as cancelled).
+pub const Handler = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
 
 /// `(int)arg.GetValueData(1)`.
 fn handle(m: *Machine, a: *const Operand) OpError!i64 {
@@ -222,9 +211,9 @@ const Rig = struct {
         try r.t.s(s, p);
     }
 
-    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
+    /// Runs the instruction at m.pc as the run loop does: a core opcode, or one of this file's.
     fn step(r: *Rig) !void {
-        return r.t.stepHost(exec, Ctx{ .files = &r.files });
+        return r.t.stepHost(.files, Ctx{ .files = &r.files });
     }
 
     fn openCount(r: *Rig) usize {
@@ -236,21 +225,6 @@ const Rig = struct {
 
 fn str(comptime s: []const u8) best_asm.Arg {
     return .{ .imm_str = s ++ "\x00" };
-}
-
-test "exec: the 8 mnemonics are run.zig's host entries, each one ported" {
-    try testing.expectEqual(mnemonics.len, handlers.len);
-    var found: usize = 0;
-    for (0..operand.opcode_count) |c| {
-        const op = run.opcode(@intCast(c)).?;
-        for (mnemonics) |n| {
-            if (std.mem.eql(u8, n, op.mnemonic)) {
-                try testing.expect(op.kind == .host);
-                found += 1;
-            }
-        }
-    }
-    try testing.expectEqual(8, found);
 }
 
 test "fopen: a file beside the SGBD opens; the register gets its handle and the flags are updated as for one byte" {

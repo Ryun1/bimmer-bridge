@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { seriesText } from "../../src/obd/series.js";
+import { chartSeries, seriesText } from "../../src/obd/series.js";
 import { isSample, readSession, type Session } from "../../src/obd/summary.js";
 import type { SessionLine } from "../../src/obd/sessionFile.js";
 import { DRIVE_FIXTURE } from "./driveFixture.js";
@@ -136,9 +136,32 @@ describe("seriesText", () => {
     expect(text).toMatch(/Gaps: 2026-12-15T09:05:0\S+, 26 s, /);
   });
 
+  it("a PID two modules answered is the engine's readings alone, and says what it left out; one only another module answered names it", () => {
+    const from = (sec: number, pid: string, v: number, src: string) => ({ ...rd(sec, pid, v), src });
+    const text = seriesText(session([rd(0, "0C", 800), from(1, "0C", 0, "18"), rd(2, "0C", 900), from(3, "0D", 50, "18"), from(4, "0D", 52, "18")]), { pids: ["rpm", "speed"], bucketSec: 10 });
+    expect(table(text)).toEqual(["time,offset_s,rpm,speed", `${at(0)},0,850,51`]);
+    expect(text).toContain("Modules: rpm: 1 reading of module 18 left out; speed: module 18's.");
+  });
+
+  it("no word of modules when every reading is the engine's, or for a PID not asked for", () => {
+    expect(seriesText(session([rd(0, "0C", 800), { ...rd(1, "0D", 5), src: "18" }]), { pids: ["rpm"] })).not.toMatch(/module/i);
+  });
+
   it("two hours at six readings a second with six PIDs stays small", () => {
     const pids = ["0C", "0D", "04", "11", "05", "0F"];
     const lines = Array.from({ length: 43_200 }, (_, i) => rd(i / 6, pids[i % 6] ?? "0C", 1234.567 + i));
     expect(seriesText(session(lines), { pids: ["rpm", "speed", "load", "throttle", "coolant", "iat"] }).length).toBeLessThan(8000);
+  });
+});
+
+describe("chartSeries", () => {
+  const from = (sec: number, pid: string, v: number, src: string) => ({ ...rd(sec, pid, v), src });
+
+  it("draws one module's readings per PID: the engine's, else another's, which its column names", () => {
+    const { columns, points } = chartSeries(session([from(0, "0C", 600, "18"), rd(0, "0C", 800), from(1, "05", 40, "18"), from(2, "05", 90, "29")]), ["05", "0C"], 3);
+    expect(columns.map((c) => c.name)).toEqual(["Coolant temperature (module 18, not the engine)", "Engine speed"]);
+    const drawn = (i: number) => points.map((p) => p.values[i]).filter((v) => v !== null);
+    expect(drawn(0)).toEqual([40]);
+    expect(drawn(1)).toEqual([800]);
   });
 });

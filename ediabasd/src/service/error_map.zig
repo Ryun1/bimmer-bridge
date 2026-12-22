@@ -5,7 +5,7 @@
 //! below hold this file to.
 
 const std = @import("std");
-const audit = @import("../audit.zig");
+const api = @import("../api.zig");
 const describe = @import("../describe.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -17,7 +17,7 @@ pub const native = struct {
     pub const not_ftdi = 9003;
     pub const permission = 9004;
     pub const gate_refused = 9005;
-    pub const needs_car = 9006;
+    pub const needs_car = describe.needs_car.number;
     pub const echo_mismatch = 9007;
     pub const variant_changed = 9008;
 };
@@ -27,22 +27,22 @@ pub const EngineError = struct { code: u32, text: []const u8 };
 
 /// A row of EdiabasErrorMap.Table: the answer's code (ApiErrors) and the message before the
 /// EDIABAS error.
-const Row = struct { code: u32, api: []const u8, message: []const u8 };
+const Row = struct { code: u32, api: api.Code, message: []const u8 };
 
 /// EdiabasErrorMap.Table, in its order. Every code not listed is answered as `ediabas_error`.
 const table = [_]Row{
     // Settled at the desk, 2026-11-21, cable unplugged: loading a real SGBD gives error 28,
     // "IFH-0018: INITIALIZATION ERROR".
-    .{ .code = 28, .api = "cable_not_found", .message = "EDIABAS could not initialise the interface; the cable is probably not connected to the VM." },
+    .{ .code = 28, .api = .cable_not_found, .message = "EDIABAS could not initialise the interface; the cable is probably not connected to the VM." },
     // The native engine's own codes (NativeErrorCodes): libkline gave the reason.
-    .{ .code = native.no_device, .api = "cable_not_found", .message = "No K+DCAN cable was found. Plug it in (on a Mac, detach it from the VM first)." },
-    .{ .code = native.locked, .api = "cable_in_use", .message = "Another program is using the cable. Close it and try again." },
-    .{ .code = native.not_ftdi, .api = "cable_unsupported", .message = "The serial device is not an FTDI FT232R K+DCAN cable (USB 0403:6001); only that cable is supported." },
-    .{ .code = native.permission, .api = "cable_permission", .message = "No permission to open the cable. On Linux, install the udev rule from kline/README.md and replug it." },
-    .{ .code = native.gate_refused, .api = "frame_refused", .message = "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request." },
-    .{ .code = native.needs_car, .api = "needs_car", .message = "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it." },
-    .{ .code = native.echo_mismatch, .api = "ediabas_error", .message = "No valid echo of the request came back from the cable in time (IFH-0003). Check the cable switch is on K-line, the ignition is on and the cable is seated at both ends; the first read after the cable is plugged in can fail this way with everything in order. The request was sent: tell the user, and do not repeat it unless the user asks." },
-    .{ .code = native.variant_changed, .api = "variant_changed", .message = "The group file resolved to another variant than the one its job was checked against; the job was not run." },
+    .{ .code = native.no_device, .api = .cable_not_found, .message = "No K+DCAN cable was found. Plug it in (on a Mac, detach it from the VM first)." },
+    .{ .code = native.locked, .api = .cable_in_use, .message = "Another program is using the cable. Close it and try again." },
+    .{ .code = native.not_ftdi, .api = .cable_unsupported, .message = "The serial device is not an FTDI FT232R K+DCAN cable (USB 0403:6001); only that cable is supported." },
+    .{ .code = native.permission, .api = .cable_permission, .message = "No permission to open the cable. On Linux, install the udev rule from kline/README.md and replug it." },
+    .{ .code = native.gate_refused, .api = .frame_refused, .message = "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request." },
+    .{ .code = native.needs_car, .api = .needs_car, .message = describe.needs_car.message },
+    .{ .code = native.echo_mismatch, .api = .ediabas_error, .message = "No valid echo of the request came back from the cable in time (IFH-0003). Check the cable switch is on K-line, the ignition is on and the cable is seated at both ends; the first read after the cable is plugged in can fail this way with everything in order. The request was sent: tell the user, and do not repeat it unless the user asks." },
+    .{ .code = native.variant_changed, .api = .variant_changed, .message = "The group file resolved to another variant than the one its job was checked against; the job was not run." },
 };
 
 /// Table.TryGetValue(code): the row for `code`, or null for any code the table does not hold.
@@ -62,17 +62,9 @@ fn lookup(code: u32) ?Row {
 /// does that), and is copied into `arena`, so the failure outlives the engine's buffer. It is
 /// not cut: its length is bounded by the caller (the engine's error text). Everything is
 /// allocated in `arena`: about twice the text's length plus the row's message.
-pub fn failure(arena: Allocator, e: EngineError) Allocator.Error!describe.Failure {
-    const text = try arena.dupe(u8, e.text);
-    const code, const message = if (lookup(e.code)) |row|
-        .{ row.api, try std.fmt.allocPrint(arena, "{s} (EDIABAS error {d}: {s})", .{ row.message, e.code, text }) }
-    else
-        .{ "ediabas_error", try std.fmt.allocPrint(arena, "EDIABAS reported error {d}: {s}", .{ e.code, text }) };
-    var details: std.json.ObjectMap = .empty;
-    try details.ensureTotalCapacity(arena, 2);
-    details.putAssumeCapacity("errorCode", .{ .integer = e.code });
-    details.putAssumeCapacity("errorText", .{ .string = text });
-    return .{ .code = code, .message = message, .details = .{ .object = details } };
+pub fn failure(arena: Allocator, e: EngineError) Allocator.Error!api.Failure {
+    const row = lookup(e.code) orelse return api.ediabasFailure(arena, .ediabas_error, null, e.code, e.text);
+    return api.ediabasFailure(arena, row.api, row.message, e.code, e.text);
 }
 
 // ---- tests -----------------------------------------------------------------------------------
@@ -143,7 +135,7 @@ test "failure: every case gives its code, message and details" {
         errdefer std.debug.print("error case {d}\n", .{e.code});
         const expect = try field(c, "expect");
         const got = try failure(a, e);
-        try testing.expectEqualStrings(try string(try field(expect, "code")), got.code);
+        try testing.expectEqualStrings(try string(try field(expect, "code")), api.text(got.code));
         try testing.expectEqualStrings(try string(try field(expect, "message")), got.message);
         const details = try field(expect, "details");
         if (details != .object) return error.NotAnObject;
@@ -176,19 +168,19 @@ test "failure: every case gives its code, message and details" {
 
     // A code the reference's int could not hold takes the default branch too.
     const top = try failure(a, .{ .code = std.math.maxInt(u32), .text = "T" });
-    try testing.expectEqualStrings("ediabas_error", top.code);
+    try testing.expectEqual(api.Code.ediabas_error, top.code);
     try testing.expectEqualStrings("EDIABAS reported error 4294967295: T", top.message);
     try expectDetails(std.math.maxInt(u32), "T", top.details);
 }
 
-test "every case's status is audit.status of its code" {
+test "every case's status is api.status of its code" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     for (try readCases(a)) |c| {
         const want = try integer(try field(try field(c, "expect"), "status"));
         const got = try failure(a, try given(c));
-        try testing.expectEqual(want, @as(i64, audit.status(got.code)));
+        try testing.expectEqual(want, @as(i64, api.status(got.code)));
     }
 }
 

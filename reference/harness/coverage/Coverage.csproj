@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- The Mac side of the M1 coverage comparison, and the comparator. Runs upstream's
-       coverage.bat job list (reference/harness/coverage/jobs.json) on upstream's test SGBDs, in place from
+       coverage.bat job list (policy/cases/jobs/jobs.json) on upstream's test SGBDs, in place from
        the submodule, through ediabasd's engine (EdiabasLib.Native). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>

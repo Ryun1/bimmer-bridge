@@ -201,7 +201,7 @@ pub const Props = struct {
     }
 
     /// Whether a failed transmission is repeated: false only when RetryComm is there and
-    /// StringToValue of it is 0 (EdInterfaceObd.cs:3653). For plan 4's interface.
+    /// StringToValue of it is 0 (EdInterfaceObd.cs:3653). The live interface asks.
     pub fn retryComm(self: *const Props) bool {
         const v = self.get("RetryComm", .api) orelse return true;
         return numbers.stringToValue(v).value != 0;

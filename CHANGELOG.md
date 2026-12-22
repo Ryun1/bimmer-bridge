@@ -10,7 +10,7 @@ link targets are updated, so links still resolve). For the current layout and st
 On main since 0.17.0; the version stays 0.17.0 until a release is made.
 
 **Fixes in the engine and the cable layer**, from a review of the whole repo
-([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D78, each to be confirmed). Not run at
+([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D79, each to be confirmed). Not run at
 the car.
 
 - A job the SGBD does not have answers `SYS-0008`, also when the job before it in the same request
@@ -19,6 +19,8 @@ the car.
   (D77).
 - `describe` of a group shows a job as refused when the policy refuses it for the group's variant,
   as the run does (D78).
+- After a job that does not stop, the engine's error says to restart Claude and that the bridge is
+  latched until `ediabasd unlatch`; it spoke of an agent and of restarting Windows (D79).
 - An engine that runs out of memory after a job that does not stop still writes the latch and
   exits 3.
 - The engine syncs `latch.json` to the disk when it refuses a telegram, once the file is in place, so a
@@ -134,6 +136,43 @@ the reader is closed and no session file is left. A closing recorder also refuse
 arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
 bridge ([tools.md](docs/tools.md#obd_log_stop)).
 
+**OBD reader and recorder fixes.** Tested at the desk with a fake reader; not yet run at the car.
+
+- `obd_read_dtcs` took the first module's answer, and on the E61 the gearbox answers before the
+  engine: it could say the warning light was off with it on, and that no freeze frame was stored when
+  the engine held one. It now gives the light (on when any module says so) and the code count per
+  module, and the freeze frame of the module that has one, by name. `obd_read` and a log's samples
+  are the engine's values when it answers; a sample only another module gave carries that module as
+  `src`, a new optional field of the session file ([tools.md](docs/tools.md#obd_read_dtcs)).
+- A log with readings of two modules never mixes them: `obd_log_read` gives another module's readings
+  rows of their own (`rpm/18`), its series, the cold-start tables and `obd_log_compare` use the
+  engine's when there are any and say what they left out, and the CSV export names the module in
+  `note`. A tile of the live page and `obd_log_status` show the engine's values, else one other
+  module's, named.
+- A log notices that the Mac slept (`mac slept` gap). It compared two clocks that both run on in
+  sleep on a Mac, so the sleep counted as time connected and lowered the rates.
+- A reader that has gone silent is opened afresh with no log running too, not only in a log. Until
+  now each call within a minute of the last met the same dead session.
+- A bus search longer than a line's timeout is no longer broken off by the next line, whose answer
+  was then the search's `STOPPED` and kept a log from reconnecting. The next lines wait
+  and fail unsent (`reader_busy` in a log). Only 12 s after the unanswered line, the time a
+  search is given, is the reader asked its name (`ATI`): an answer keeps the session, so one long search or
+  one lost prompt no longer costs a reconnect, and none (about 18 s) means it stopped answering.
+- No request goes to a reader that may still be working on an earlier line, also not one a closed
+  session left: a new session asks the reader its name (`ATI`) before anything but the reset, and
+  again after any answer that was not its line's, in time or late (an empty one, or the banner of a
+  reader that restarted by itself, is not a request's), or anything it says between two lines. A reader written to while it works can lose the
+  start of a line, and what is left of a request can be another one. Opening takes about half a
+  second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`, and
+  one that gives a name the bridge does not know as an ELM327's fails with that name in the message.
+- A call that meets a recorder on its way out starts a new one, and no longer fails with
+  `obd_no_daemon` when the old one is gone within about 2 s.
+- The live page says the log has ended when a full disk did not take its last line, and its counts
+  are the whole log's when it is opened late in a long one.
+- The message for a call the recorder has not answered in time no longer says that nothing more was
+  sent: the recorder goes on with the call.
+- The Bluetooth LE helper tries its first write even when macOS says there is no room for one, which
+  it may say until something has been written, and reports it (`forced-write`).
 **Fixes in the stored views.**
 
 - A wake-up row's time says `about …` only when the counter was checked against a read at least 6 h

@@ -39,6 +39,20 @@ describe("obdLogsSection", () => {
     ]);
   });
 
+  it("a log whose samples carry their module (src) is listed like any other", () => {
+    const started = local(15, 9);
+    writeFileSync(
+      join(dir, "src.jsonl"),
+      `${[
+        { type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "src", started, label: "x", preset: "drive" },
+        { t: started, m: 60_000, pid: "0C", v: 700, lat: 40, src: "18" },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n")}\n`,
+    );
+    expect(obdLogsSection(dir, [local(15, 12)])[0]).toBe("- src: label x, preset drive, started 2026-12-15 09:00:00, 01:00 long, no end line (still recording, or cut off)");
+  });
+
   it("a read split over midnight takes both days", () => {
     log("late", local(15, 23));
     log("early", local(16, 1));

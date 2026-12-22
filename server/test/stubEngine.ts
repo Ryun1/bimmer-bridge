@@ -216,7 +216,7 @@ function jobsByItem(job: Responder | undefined, params: Record<string, unknown>,
       body: {
         items: items.map((it) => {
           // After a job that timed out (taken as one that did not stop after its break) the engine starts nothing more.
-          if (poisoned) return { ok: false, result: null, error: { code: "not_run", message: "An earlier job did not stop after apiBreak; no further jobs are started.", details: null } };
+          if (poisoned) return { ok: false, result: null, error: { code: "not_run", message: "An earlier job did not stop after its break; no further jobs are started.", details: null } };
           // With the test's clock: an item turned to once the request's start limit is reached is not run (>=, as the engine compares).
           if (now && began !== undefined && now() - began >= limitMs) return { ok: false, result: null, error: { code: "not_run", message: "not started before the request's start limit", details: null } };
           const reply = job({ ...r, path: "/ediabas/job", body: { ...it, ...(params.timeoutSeconds === undefined ? {} : { timeoutSeconds: params.timeoutSeconds }) } });

@@ -421,7 +421,7 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   job whose module answers pending more than 4,096 times in one transmit gets the pending telegram
   as its answer where the reference would wait on.
 
-## The job service (D60 to D78)
+## The job service (D60 to D79)
 
 - D60 (proposed, to be confirmed by Ryan): a stdio request line is measured in bytes, at most
   65,536; the .NET engine measures it in UTF-16 units (`StdioServer.cs`, `line.Length`). A line of
@@ -720,3 +720,18 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   judged by that one. Held by the test named "README D78" (`describe.zig`). The cost if rejected:
   `describe` shows a job as runnable that the run then refuses. Kept wrongly: none known; the run
   refuses the job either way.
+- D79 (proposed, to be confirmed by Ryan; wording): a stuck engine says what it is and what to
+  do. Once a job has not stopped after its break, a later request's `ediabas_unavailable` names
+  this engine, a restart of Claude, and that the bridge is latched until the owner runs `ediabasd
+  unlatch`, which Claude is told not to run itself, in its message and in `details.reason` (which
+  the Mac server shows). The later items of the same `jobs` request are `not_run` with "An earlier
+  job did not stop after its break; no further jobs are started.", and the log lines speak of a
+  job broken off, left running, and nothing more started. The reference's texts
+  (`EdiabasService.StuckMessage`, `StuckReason`, and `RunItem`'s) tell of `apiBreak`, the VM's
+  agent, `api32.dll` and a restart of Windows, none of which is there. The code, the status, the
+  fields and what runs are unchanged. The golden file keeps the reference's texts, and
+  `service.zig`'s tests compare through the mapping `d79`; the words are pinned by "once stuck, a
+  further runJob or runJobs asks the runner for nothing". The cost if rejected: a user is told to
+  restart a Windows that has nothing to do with it. Kept wrongly: "latched" is true because the
+  MCP server writes the latch when the engine exits 3. An engine run by hand is not latched by a
+  stuck job alone, only by a refusal of the frame gate, and its text says so all the same.

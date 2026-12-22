@@ -76,9 +76,7 @@ pub const Followed = struct {
     /// The opcodes that ran under comparison, core or host.
     opcodes: std.StaticBitSet(256) = .initEmpty(),
     /// "results11: end of the trace", one per run whose trace ends inside a job (the reference
-    /// was closed there; the run is complete), and "results10: tabset" for a run stopped at an
-    /// opcode this engine does not run (not complete; none is left since the JobHost runs all 71
-    /// host opcodes).
+    /// was closed there; the run is complete).
     stopped_at: []const []const u8 = &.{},
     /// Every run followed, in the file's order; a run that ends in a mismatch is not in it.
     per_run: []const Run = &.{},
@@ -176,7 +174,7 @@ pub fn withFileOutside(a: Allocator, text: []const u8) ![]const u8 {
     return std.mem.replaceOwned(u8, a, replaced, present, ">000001F5: fopen I0: $FFFF, S1: \"<ECU>/fixture.txt\"\n");
 }
 
-/// Setup.requests from a job list (reference/harness/coverage/*.json): each run's own jobs, with the results
+/// Setup.requests from a job list (policy/cases/jobs/*.json): each run's own jobs, with the results
 /// part of their job strings ("" for none). Nothing else of the list is used here.
 pub fn requestsOf(arena: Allocator, runs: []const coverage_model.CoverageRun) ![]const RunRequests {
     const out = try arena.alloc(RunRequests, runs.len);
@@ -401,7 +399,6 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
         var engine: RunEngine = try .init(arena, setup, run_name, shared, fixed.clock());
         defer engine.close();
         var stopped: ?[]const u8 = null;
-        var complete = true;
         while (lines.peek()) |l| {
             if (std.mem.startsWith(u8, l, "run ")) break;
             _ = lines.next();
@@ -458,16 +455,6 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
                 },
             };
             f.steps += cmp.steps;
-            switch (ended.outcome) {
-                .not_ported => |np| {
-                    f.steps -= 1; // its ">" line was compared; the step is not
-                    stopped = if (run.opcode(np.opcode)) |op| op.mnemonic else "?";
-                    complete = false;
-                    continue;
-                },
-                .done, .raised, .failed, .step_limit, .cancelled => {},
-            }
-
             const got = try endText(arena, ended.outcome);
             const next = lines.peek() orelse {
                 stopped = "end of the trace";
@@ -492,7 +479,7 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
             }
         }
         if (stopped) |s| try stops.append(arena, try std.fmt.allocPrint(arena, "{s}: {s}", .{ run_name, s }));
-        if (complete) f.runs_complete += 1;
+        f.runs_complete += 1;
         try per_run.append(arena, .{ .name = run_name, .steps = f.steps - steps_before, .stopped_at = stopped });
         if (sink) |k| try k.endFn(k.ctx);
     }
@@ -502,7 +489,7 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
 /// One job string of a job list (reference/harness/coverage's JobString.Parse: coverage_model.parseJobString)
 /// as Engine.call takes it: the job's own SGBD if the string names one, else the run's; binary
 /// arguments before text ones, as Program.cs sets them. The slices are `spec`'s.
-/// The engine decides which jobs run: each run of `jobs` (a job list, reference/harness/coverage/*.json; a
+/// The engine decides which jobs run: each run of `jobs` (a job list, policy/cases/jobs/*.json; a
 /// run with "trace": false is left out, as TraceSteps.FromRuns leaves it out) is executed as
 /// `coverage run --trace` executes it (Program.cs's RunOne: a fresh engine and interface, the
 /// run's config, the tracing, then Engine.call for each job, then the engine closed as Dispose
@@ -707,7 +694,7 @@ fn endText(arena: Allocator, outcome: run.Outcome) ![]const u8 {
         else
             std.fmt.allocPrint(arena, "end error {d}", .{@intFromEnum(code)}),
         .failed => "end failed",
-        .not_ported, .step_limit => "(step limit)",
+        .step_limit => "(step limit)",
         .cancelled => "(cancelled)",
     };
 }
@@ -1623,14 +1610,14 @@ test "corpus a runs 118 opcodes under comparison" {
     for (corpus_a_opcodes) |n| {
         for (0..interp.operand.opcode_count) |c| {
             const op = run.opcode(@intCast(c)).?;
-            if (std.mem.eql(u8, op.mnemonic, n) and op.kind == .host) host += 1;
+            if (std.mem.eql(u8, op.mnemonic, n) and op.kind.onHost()) host += 1;
         }
     }
     try testing.expectEqual(26, host);
 }
 
 /// Corpus a followed with the engine deciding which jobs run: the job list it was traced
-/// from (reference/harness/coverage/jobs.json) on upstream's test SGBDs.
+/// from (policy/cases/jobs/jobs.json) on upstream's test SGBDs.
 pub fn followCorpusAJobs(a: Allocator) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();
@@ -1641,7 +1628,7 @@ pub fn followCorpusAJobs(a: Allocator) !Followed {
 }
 
 test "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident), 58,920 steps, every end line, no mismatch" {
-    // Each run of reference/harness/coverage/jobs.json run by Engine.call as Program.cs runs it, every job
+    // Each run of policy/cases/jobs/jobs.json run by Engine.call as Program.cs runs it, every job
     // line the engine's jobs wrote held to the steps file's, in its order, with every step and
     // every end line: 307 `end ok` and 116 `end error`, 423 (results11's TEST_CFG_FLAGS has
     // none: its cfgis "IfhTrace" closes the .NET trace inside it, and the run's 21 jobs after it
@@ -1664,7 +1651,7 @@ test "followJobs, corpus a: 424 job lines (128 init, 176 own, 119 exit, 1 ident)
     try f.expectOpcodes(&corpus_a_opcodes);
 }
 
-/// The tail (reference/harness/coverage/tail-jobs.json) followed on `interface`: its steps file and its opcodes.
+/// The tail (policy/cases/jobs/tail-jobs.json) followed on `interface`: its steps file and its opcodes.
 /// On replay, each run replays an empty recording, as the .NET trace was written.
 pub fn followTail(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
@@ -1676,7 +1663,7 @@ pub fn followTail(a: Allocator, interface: Interface) !Followed {
     return f;
 }
 
-/// The tail followed with the engine deciding which jobs run (reference/harness/coverage/tail-jobs.json).
+/// The tail followed with the engine deciding which jobs run (policy/cases/jobs/tail-jobs.json).
 pub fn followTailJobs(a: Allocator, interface: Interface) !Followed {
     var ecu: TestEcu = try .open(a);
     defer ecu.close();

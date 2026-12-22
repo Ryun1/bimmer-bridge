@@ -22,7 +22,9 @@ everything below still marked "to be checked at the car" is not known yet.
 - **Generic engine data only.** The reader speaks generic OBD-II (SAE J1979): current data
   (service 01), stored and pending codes (03, 07), the freeze frame (02) and vehicle information
   such as the VIN (09). On the E61 two modules answered on the first run: the engine module
-  (the DME, `12`) and the gearbox module (`18`).
+  (the DME, `12`) and the gearbox module (`18`). The gearbox answers first; a value is the
+  engine's when both give one. `12` is the engine's address on this car's K-line. On a car whose
+  engine has another address, that engine is shown as a module of its own, with its address.
 - **BMW work stays on the cable.** Fault memory in every module, `STATUS_` jobs, sweeps and the
   census are the `ediabas_*` tools over the K+DCAN cable, parked. The reader cannot carry BMW's
   own protocol, so it never replaces the cable.
@@ -167,7 +169,7 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 |---|---|
 | `obd_health` | first call: the reader, its protocol, the voltage at the port, which modules answer, the supported PIDs, the VIN if the car gives it, whether a log is running |
 | `obd_read` | one reading of 1–12 PIDs (`rpm`, `coolant`, or hex such as `0C`) |
-| `obd_read_dtcs` | the warning lamp (MIL), stored and pending codes, the freeze frame; codes only |
+| `obd_read_dtcs` | the warning lamp (MIL) and code count, in all and per module, stored and pending codes, the freeze frame and the module that holds it; codes only |
 | `obd_log_start` | starts a log: a preset (`drive`, the default; `warmup`; `trims`; `coldstart`) or a PID list, an optional label and time limit; gives the [live page](#the-live-page)'s address |
 | `obd_log_status` | the running log: time so far, samples, gaps, rates, last values, and the live page's address |
 | `obd_log_stop` | stops the log and returns its summary |
@@ -194,7 +196,7 @@ two copies of the MCP server and stops them when it quits, so the recorder is a 
 own. A tool or the CLI starts it when needed; it keeps a log going when Claude quits or a new chat
 starts, and exits after five minutes with no log and no client. While it records, it keeps the
 Mac from idle sleep. With the lid closed on battery the Mac still sleeps: the log then shows a
-gap (`mac slept`), and a Bluetooth drop shows as a gap while the recorder reconnects. Over LE
+gap (`mac slept`; a sleep of under about 30 s may not be noticed), and a Bluetooth drop shows as a gap while the recorder reconnects. Over LE
 each reconnect is a new scan of up to 20 s, so the gaps are longer; when an open failed, the
 summary's gap line ends with `; last open error: …`, the last failure's message.
 
@@ -238,9 +240,11 @@ fuel trim beyond ±15 % or a long-term one beyond ±10 %, the port voltage below
 `battery.warnBelowVolts` (else 12.2 V), the same thresholds as `obd_log_read`'s summary. They
 are for the eye only: nothing acts on them. A value with no reading for three of its own intervals
 (at least 5 s; 30 s while it has only one) is marked stale, so the port voltage, read every 10 s,
-is not stale between two readings. A tile counts its PID's failed readings and gives the last
-one's reason. A page opened after the start catches up on the log so far (up to its last 20 000
-lines).
+is not stale between two readings. A tile shows one module's
+values, the engine's once it answers, else those of the first module that did, which it names. It
+counts its PID's failed readings and gives the last one's reason; a PID that was not asked because
+the reader was still on an earlier line (`reader_busy`) is not one. A page opened after the start catches up on the log so far (up to its last 20 000
+lines; its counts are the whole log's).
 
 **Its address.** `obd_log_start` and `obd_log_status` end with a line that gives it (the CLI's
 `start` and `status` too):
@@ -314,7 +318,9 @@ One JSON-lines file per log in `obd-logs/` in the bridge's data folder
 (`~/Library/Application Support/ediabas-bridge/obd-logs/` on a Mac;
 `$XDG_DATA_HOME/ediabas-bridge/obd-logs/`, else `~/.local/share/ediabas-bridge/obd-logs/`, on
 Linux; under `EDIABAS_DATA_DIR` when it is set), named `<YYYY-MM-DDTHHMM>-<label>.jsonl` (UTC). Each sample has its wall-clock
-time and the time since the start; gaps, errors and the end are lines of their own. The header
+time and the time since the start, and the module's address (`src`) when the engine did not answer
+and another module did; gaps, errors (`timeout`: no answer in time; `reader_busy`: not asked, the reader
+was still on an earlier line) and the end are lines of their own. The header
 names the reader (its path, or for LE its name and service, with `transport` `bt-spp` or
 `bt-le`), its protocol, the preset and the PIDs. The header holds no VIN (`obd_health` shows
 it), and there is no location in the file. The recorder's socket, lock and own
@@ -323,7 +329,10 @@ log are in `obd/` in the same folder.
 The summary (`obd_log_stop`, `obd_log_read`, the CLI's `summary`) is what Claude reads: a header,
 one row per PID (count, rate, min, mean, max, last), events in time order (thresholds crossed,
 sudden steps, gaps, how the log ended) and min/mean/max per time bucket. Claude can file it with
-your own car notes and compare drives.
+your own car notes and compare drives. Readings of a module other than the engine are never mixed
+with the engine's: the summary gives them rows of their own (`rpm/18`), the CSV names the module in
+`note`, and a chart, the cold-start tables and a comparison use the engine's when there are any.
+A chart, the cold-start tables and a comparison say what they left out.
 
 **A chart.** Ask Claude to chart a log: `obd_log_read` with `pids` gives it up to six PIDs as a
 table, the mean per bucket, with an empty row wherever the log has a gap.

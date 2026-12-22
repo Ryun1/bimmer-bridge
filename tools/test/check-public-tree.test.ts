@@ -94,6 +94,7 @@ describe("check-public-tree.sh with one offender per rule", () => {
     // dev/ held tools/ and scripts/ (and reference/harness/, policy/cases/golden/) before: older commits.
     ["dev/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: dev\/ident\.json /],
     ["reference/harness/coverage/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: reference\/harness\/coverage\/ident\.json /],
+    ["policy/cases/jobs/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: policy\/cases\/jobs\/ident\.json /],
     ["policy/cases/golden/ident.json", '{"job": "IDENT", "ID_BMW_NR": "1234567"}\n', /^recording: policy\/cases\/golden\/ident\.json /],
     ["server/test/data/fg.json", '{"results": [{"FG_NR": "XXXXXXX"}]}\n', /^recording: server\/test\/data\/fg\.json /],
     // server/ was mac-mcp/ before: older commits.

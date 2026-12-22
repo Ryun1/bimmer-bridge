@@ -3,7 +3,7 @@
 //! here touch no hardware: iface_offline.zig (what the .NET engine runs with no cable,
 //! reference/engine/EdiabasLib.Native/OfflineInterface.cs) and iface_capture.zig (CaptureInterface.cs:
 //! connected in memory, it records what a job asks for). The third, link/live.zig, is the
-//! cable's (EdInterfaceObd over libkline), handed a recording in place of the cable in this plan.
+//! cable's (EdInterfaceObd over libkline).
 //!
 //! Upstream's `EdInterfaceClass == null` branches are not ported: an interface is never null here.
 //!

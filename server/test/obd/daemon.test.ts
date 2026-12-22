@@ -14,13 +14,13 @@ import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type D
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import type { Port } from "../../src/obd/port.js";
 import { MAX_LINE_BYTES, obdDir, parseDaemonConfig, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
-import { FakeElm, type FakeReply } from "./fakeElm.js";
+import { FakeElm, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
 
-/** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
+/** An ISO 14230-4 frame from the engine module (0x12), spaces on, checksum right. */
 function kwp(data: number[]): string {
-  const bytes = [0x80 | data.length, 0xf1, 0x10, ...data];
+  const bytes = [0x80 | data.length, 0xf1, 0x12, ...data];
   return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 }
 const RPM_800 = kwp([0x41, 0x0c, (800 * 4) >> 8, (800 * 4) & 0xff]);
@@ -382,8 +382,8 @@ describe("obdlogd", () => {
     }>("dtcs");
     expect(d.mil).toBe(true);
     expect(d.count).toBe(1);
-    expect(d.stored).toEqual([{ source: "10", codes: ["P0171"] }]);
-    expect(d.pending).toEqual([{ source: "10", codes: [] }]);
+    expect(d.stored).toEqual([{ source: "12", codes: ["P0171"] }]);
+    expect(d.pending).toEqual([{ source: "12", codes: [] }]);
     expect(d.freezeFrame.dtc).toBe("P0171");
     expect(d.freezeFrame.values.find((v) => v.key === "rpm")?.value).toBe(1500);
     expect(JSON.stringify(d)).not.toMatch(/lean|mixture/i);
@@ -405,6 +405,124 @@ describe("obdlogd", () => {
     expect(d.freezeFrame).toMatchObject({ dtc: "P0171", values: [], incomplete: true });
     const asked = (elms[0]?.written ?? []).filter((l) => /^02..00$/.test(l) && l !== "020200");
     expect(asked).toEqual(["020300"]);
+  });
+
+  describe("two modules answer, in the car's order: the gearbox (18), then the engine (12)", () => {
+    const from = (source: number, data: number[]) => {
+      const bytes = [0x80 | data.length, 0xf1, source, ...data];
+      return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    };
+    const both = (gearbox: number[], engine: number[]) => `${from(0x18, gearbox)}\r${from(0x12, engine)}`;
+    const TWO: Record<string, FakeReply> = {
+      "0100": both([0x41, 0x00, 0x80, 0x18, 0x00, 0x11], [0x41, 0x00, 0x98, 0x02, 0x20, 0x11]),
+      "0101": both([0x41, 0x01, 0x00, 0x04, 0x00, 0x00], [0x41, 0x01, 0x82, 0x07, 0x61, 0x00]),
+      "03": both([0x43, 0, 0, 0, 0, 0, 0], [0x43, 0x01, 0x28, 0x03, 0x00, 0, 0]),
+      "07": "NO DATA",
+      "020200": both([0x42, 0x02, 0x00, 0x00, 0x00], [0x42, 0x02, 0x00, 0x01, 0x28]),
+      "020C00": both([0x42, 0x0c, 0x00, 0x00, 0x00], [0x42, 0x0c, 0x00, 0x17, 0x70]),
+      // Only the gearbox answers this one: no value of the engine's freeze frame.
+      "020D00": from(0x18, [0x42, 0x0d, 0x00, 0x30]),
+      "010C": both([0x41, 0x0c, 0x00, 0x00], [0x41, 0x0c, 0x0b, 0xb8]),
+    };
+
+    interface Dtcs {
+      mil: boolean | null;
+      count: number | null;
+      modules?: { source: string; mil: boolean; count: number }[];
+      freezeFrame: { dtc: string | null; source?: string; values: { key: string; value: number | null }[] };
+    }
+
+    it("dtcs: the MIL is lit when any module says so, with each module's own; the freeze frame is the module's that has one", async () => {
+      await daemon({}, TWO);
+      const d = await (await client()).call<Dtcs>("dtcs");
+      expect(d).toMatchObject({
+        mil: true,
+        count: 2,
+        modules: [
+          { source: "18", mil: false, count: 0 },
+          { source: "12", mil: true, count: 2 },
+        ],
+      });
+      expect(d.freezeFrame).toMatchObject({ dtc: "P0128", source: "12" });
+      expect(d.freezeFrame.values.map((v) => [v.key, v.value])).toEqual([["rpm", 1500]]);
+    });
+
+    it("dtcs: no module with a freeze frame is none stored, and no answer to 01 01 is no MIL", async () => {
+      await daemon({}, { ...TWO, "0101": "NO DATA", "020200": both([0x42, 0x02, 0x00, 0x00, 0x00], [0x42, 0x02, 0x00, 0x00, 0x00]) });
+      const d = await (await client()).call<Dtcs>("dtcs");
+      expect(d).toMatchObject({ mil: null, count: null, modules: [], freezeFrame: { dtc: null, values: [] } });
+      expect("source" in d.freezeFrame).toBe(false);
+    });
+
+    it("read gives the engine's value, not the first module's", async () => {
+      await daemon({}, TWO);
+      const r = await (await client()).call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] });
+      expect(r.values[0]?.value).toBe(750);
+    });
+  });
+
+  it("a reader that stopped answering is closed (no ATPC written), so the next read opens afresh; what was not asked says so", async () => {
+    let dead = "";
+    await daemon({
+      lineTimeoutMs: 50,
+      firstTimeoutMs: 200,
+      openPort: async () => {
+        const opts: FakeElmOptions = { delayMs: 1 };
+        if (elms.length === 0) Object.defineProperty(opts, "dieOn", { get: () => dead });
+        const e = new FakeElm(SCRIPT, opts);
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    const read = () => c.call<{ values: { value: number | null; status?: string }[] }>("read", { pids: ["rpm"] });
+    expect((await read()).values[0]?.value).toBe(800);
+    dead = "ATRV";
+    // The voltage is the line that got no answer; the PID after it was never sent.
+    expect((await read()).values[0]).toMatchObject({ value: null, status: "reader_busy" });
+    for (let i = 0; i < 6 && elms.length === 1; i++) await read();
+    expect(elms).toHaveLength(2);
+    expect((await read()).values[0]?.value).toBe(800);
+    expect(elms[0]?.written).not.toContain("ATPC");
+    expect(elms[0]?.written.at(-1)).toBe("ATI");
+  });
+
+  it("a reader that stays out of step fails the open: the port is closed, and no request or ATPC was written", async () => {
+    let closed = 0;
+    await daemon({
+      lineTimeoutMs: 50,
+      firstTimeoutMs: 200,
+      openPort: async () => {
+        const e = new FakeElm({ ...SCRIPT, ATE0: "NO DATA" }, { delayMs: 1 });
+        e.onClose(() => closed++);
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    await expect(c.call("read", { pids: ["rpm"] })).rejects.toMatchObject({ code: "obd_reader_unavailable" });
+    expect(closed).toBe(1);
+    expect(elms[0]?.written.filter((l) => /^[0-9A-F]+$/.test(l) || l === "ATPC")).toEqual([]);
+  });
+
+  it.each([150, 230])("one bus search of %i ms (the search time is 200) keeps the recorder's session, and the next read gets its own value", async (ms) => {
+    await daemon({
+      lineTimeoutMs: 40,
+      firstTimeoutMs: 200,
+      openPort: async () => {
+        const e = new FakeElm(SCRIPT, { delayFor: { "010C": (n) => (n === 1 ? ms : 1) } });
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    const read = (pids: string[]) => c.call<{ values: { value: number | null; status?: string }[] }>("read", { pids });
+    expect((await read(["rpm", "coolant"])).values.map((v) => v.status)).toEqual(["timeout", "reader_busy"]);
+    let got: { value: number | null } | undefined;
+    for (let i = 0; i < 6 && got?.value == null; i++) got = (await read(["rpm"])).values[0];
+    expect(got?.value).toBe(800);
+    expect(elms).toHaveLength(1);
+    expect((elms[0]?.overlapped ?? []).filter((l) => l !== "ATI")).toEqual([]);
   });
 
   it("read and dtcs read the port voltage (ATRV) first, and return it", async () => {
@@ -535,6 +653,57 @@ describe("ObdClient", () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(2900);
   });
 
+  const SPAWNING = {
+    spawnIfMissing: true,
+    daemonConfig: { dataDir: "", reader: { kind: "spp" as const, path: "/dev/cu.FAKE-OBD" }, policyPath: defaultObdPolicyPath() },
+  };
+
+  it("meets a recorder on its way out (its socket gone, its lock still held): a new one is started once the lock is free", async () => {
+    let release: () => void = () => {};
+    const old = await daemon({
+      openPort: async () => {
+        const elm = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(elm);
+        return {
+          write: (l) => elm.write(l),
+          onData: (cb) => elm.onData(cb),
+          onClose: (cb) => elm.onClose(cb),
+          close: () => elm.close(),
+          released: new Promise<void>((r) => {
+            release = r;
+          }),
+        };
+      },
+    });
+    await (await client()).call("read", { pids: ["rpm"] });
+    const closing = old.close();
+    // Longer than a new recorder takes to find the lock held and exit.
+    setTimeout(() => release(), 800);
+    const c = await ObdClient.connect({ ...SPAWNING, dataDir: dir, spawn: () => void daemon() });
+    clients.push(c);
+    expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
+    await closing;
+  });
+
+  it("a recorder that drops the connection before it answers is on its way out too: another is started", async () => {
+    const { server } = await fakeRecorder((s) => {
+      server.close();
+      s.destroy();
+    });
+    let spawns = 0;
+    const c = await ObdClient.connect({
+      ...SPAWNING,
+      dataDir: dir,
+      spawn: () => {
+        spawns++;
+        void daemon();
+      },
+    });
+    clients.push(c);
+    expect(spawns).toBe(1);
+    expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
+  });
+
   it("replaces an idle daemon of another protocol version", async () => {
     const old = await daemon({ protocolVersion: 99 });
     let spawns = 0;
@@ -612,6 +781,9 @@ describe("ObdClient", () => {
     expect(e).toBeInstanceOf(BridgeError);
     expect(e).toMatchObject({ code: "obd_busy", message: expect.stringMatching(/still working on dtcs.*ask again shortly/i) });
     expect((e as Error).message).not.toMatch(/restart Claude/);
+    // The recorder goes on with the op it was given: nothing says otherwise.
+    expect((e as Error).message).not.toMatch(/nothing more was sent/i);
+    expect((e as Error).message).toMatch(/goes on with it/);
   });
 
   it("gives dtcs and health a longer wait than the other ops (their freeze frame and PID scan take many lines)", () => {
@@ -1014,7 +1186,7 @@ describe("a ble reader end to end over the fake helper (the default opener, no o
     const c = await client();
     const h = await c.call<{ reader: string; elm: string; protocol: string; volts: number }>("health");
     expect(h).toMatchObject({ reader: "scripted (Bluetooth LE)", elm: "ELM327 v1.5", protocol: "kwp", volts: 12.6 });
-    expect(recorded().startsWith("ATZ\rATE0\rATL0\rATS1\rATH1\rATAT1\rATSP0\rATI\r0100\rATDPN\r")).toBe(true);
+    expect(recorded().startsWith("ATZ\rATI\rATE0\rATL0\rATS1\rATH1\rATAT1\rATSP0\rATI\r0100\rATDPN\r")).toBe(true);
     // After sessionIdleMs the daemon closes its session: ATPC reaches the helper, then the helper goes.
     await until(() => recorded().endsWith("ATPC\r"), 10_000);
     await until(() => helperPids().length === 0, 10_000);

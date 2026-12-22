@@ -1,7 +1,7 @@
 //! The BEST/2 machine: EdiabasNet's registers (Register, StringData, EdiabasNet.cs:1527 to
 //! :1863), flags (Flags, :2161), stack, trap state and errors (SetError and RaiseError, :4140),
-//! ported 1:1, quirks included. Opcode handlers (tasks 8 to 12) read and write it through
-//! operand.zig; the run loop (task 8) owns the job's flow.
+//! ported 1:1, quirks included. Opcode handlers read and write it through operand.zig; the run
+//! loop owns the job's flow.
 //!
 //! Upstream's per-instance state, and where each piece lives here:
 //!
@@ -23,7 +23,8 @@
 //! _jobStd and _jobStdExit (set around the init, exit and ident jobs, :5466 to :5550) are `kind`;
 //! the argument set the job reads (ArgBinary, or ArgBinaryStd for a standard job) is `args`.
 //!
-//! Left to plan 3 (results, tables, files, the interface, config) and the run loop, not here:
+//! Not here, but with the part that uses it (host.zig's JobHost and engine.zig hold them):
+//! results.zig, tables.zig, files.zig, iface.zig, props.zig and the run loop have
 //! _resultDict, _resultSysDict, _resultSetsTemp, _resultSets, _resultsRequestDict,
 //! _resultJobStatus, _infoProgressRange/_infoProgressPos/_infoProgressText; _tableFs,
 //! _tableIndex, _tableRowIndex, _tableItemBuffer, _tableInfos, _tableInfosExt; _userFilesArray;
@@ -38,9 +39,8 @@ const container = @import("container.zig");
 const errors = @import("errors.zig");
 
 /// Raised: an EDIABAS error ended the job (Machine.raised holds it). Failed: any other upstream
-/// exception (Machine.failure holds its message). NotPorted: an opcode this engine does not run
-/// yet. WriteFailed: the trace writer failed.
-pub const OpError = error{ Raised, Failed, NotPorted, OutOfMemory, WriteFailed };
+/// exception (Machine.failure holds its message). WriteFailed: the trace writer failed.
+pub const OpError = error{ Raised, Failed, OutOfMemory, WriteFailed };
 pub const JobKind = enum { own, init, exit, ident };
 
 /// Upstream's Flags (EdiabasNet.cs:2161).

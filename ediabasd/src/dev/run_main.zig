@@ -65,7 +65,7 @@ const usage_text =
     \\  what this engine does (decision C, README D22). Prints a line per run ("NAME: N steps", or
     \\  "NAME: the trace ends inside a job, after N steps"), then the totals; at a mismatch, both
     \\  lines, and exit 1.
-    \\  --jobs FILE: the job list the steps file was traced from (reference/harness/coverage/*.json). The engine
+    \\  --jobs FILE: the job list the steps file was traced from (policy/cases/jobs/*.json). The engine
     \\  runs each run's jobs from it, with its config and results requests, and decides itself
     \\  which jobs run (INITIALISIERUNG, ENDE, IDENTIFIKATION, the virtual jobs); the file's job
     \\  and end lines are compared too, and their counts printed before the totals. Without it,
@@ -76,7 +76,7 @@ const usage_text =
     \\  `node tools/trace-diff.ts` against the .NET engine's (reference/harness/coverage run --trace). DIR, and each
     \\  trace file, must be outside --ecu DIR (real paths, links resolved, without ASCII case): exit 2
     \\  for DIR, before it is made; exit 1 for a trace file (a link in DIR into the Ecu folder).
-    \\run: runs a job list (default reference/harness/coverage/jobs.json) on the Zig engine over the SGBDs of --ecu DIR
+    \\run: runs a job list (default policy/cases/jobs/jobs.json) on the Zig engine over the SGBDs of --ecu DIR
     \\  (default upstream's test folder, where only its five test SGBDs may be named), a fresh engine
     \\  per run, and writes one JSON line per job to FILE, byte for byte as `reference/harness/coverage run` writes
     \\  the .NET engine's (compare them with `coverage compare A B --exact`). FILE is created, or
@@ -635,11 +635,8 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
     };
 
     for (f.per_run) |r| {
-        if (r.stopped_at) |at| {
-            if (std.mem.eql(u8, at, "end of the trace"))
-                try out.print("{s}: the trace ends inside a job, after {d} steps\n", .{ r.name, r.steps })
-            else
-                try out.print("{s}: stopped at {s} after {d} steps\n", .{ r.name, at, r.steps });
+        if (r.stopped_at != null) {
+            try out.print("{s}: the trace ends inside a job, after {d} steps\n", .{ r.name, r.steps });
         } else try out.print("{s}: {d} steps\n", .{ r.name, r.steps });
     }
     if (f.mismatch) |mm| {
@@ -1123,7 +1120,7 @@ test "ediabasd-run run, corpus a on offline: 217 records, each the same as cover
     defer c.deinit();
     const a = c.arena.allocator();
     const o = @import("cli_options");
-    // The defaults: reference/harness/coverage/jobs.json on upstream's test folder.
+    // The defaults: policy/cases/jobs/jobs.json on upstream's test folder.
     const r = try c.run(&.{ "run", "--out", "a.jsonl", "--interface", "offline" });
     try testing.expectEqualStrings("ediabasd-run: 217 jobs in 125 runs written to a.jsonl\n", r.stderr);
     try testing.expectEqualStrings("", r.stdout);
@@ -1811,7 +1808,7 @@ test "ediabasd-run run, corpus a on an empty replay: 217 records, each the same 
     defer c.deinit();
     const a = c.arena.allocator();
     const o = @import("cli_options");
-    // The defaults: reference/harness/coverage/jobs.json on upstream's test folder; no recording named, so
+    // The defaults: policy/cases/jobs/jobs.json on upstream's test folder; no recording named, so
     // every run replays an empty one (and no warning: the empty replay is not named).
     const r = try c.run(&.{ "run", "--out", "a.jsonl", "--interface", "replay" });
     try testing.expectEqualStrings("ediabasd-run: 217 jobs in 125 runs written to a.jsonl\n", r.stderr);

@@ -1004,6 +1004,8 @@ starts with the same `WARNING: battery …` line as `obd_health`. Then one line 
 hex, value and unit, or `NO DATA` (with why when the reader said something else, or nothing in
 time).
 
+When several modules answer a PID the value is the engine module's (`12`), else the first one's.
+
 **Errors and refusals.** An unknown PID is `invalid_arguments`. A PID that times out is `NO DATA`,
 not `obd_timeout`.
 
@@ -1013,11 +1015,17 @@ Reads the MIL, the stored and pending codes and the freeze frame. Recorder op: `
 
 **Arguments.** None.
 
-**Returns** `ATRV` first, with the same warning line; the MIL (bit 7 of `01 01`'s first data byte)
-and the stored-code count; stored (`03`) and pending (`07`) codes per module; the freeze frame
-(`02`, frame 00): the code that stored it and the PIDs it answers (the first PID with no answer in
-time ends it, said in a line, so a silent reader is not asked the other PIDs). Codes only, no code
-text.
+**Returns** `ATRV` first, with the same warning line; the MIL (bit 7 of `01 01`'s first data byte),
+on when any module says so, and the stored-code count, all modules' together; a line for each module
+that answered `01 01` with its own (`  module 12: on, 2 stored codes`); stored (`03`) and pending
+(`07`) codes per module; the freeze frame (`02`, frame 00), `Freeze frame (02, frame 00) of module
+12, stored with P0128:`: the module that holds one (the engine's, `12`, when more than one does), the
+code that stored it and the PIDs that module answers (the first PID with no answer in time ends it,
+said in a line, so a silent reader is not asked the other PIDs). Codes only, no code text.
+
+In the recorder's result, `mil` (true, false, or null with no answer) and `count` are the car's;
+`modules` (`[{source, mil, count}]`) and `freezeFrame.source` are optional: a recorder from an older
+version leaves them out, and gave the first module's answer only. The text then has no module lines.
 
 ### `obd_log_start`
 
@@ -1049,7 +1057,8 @@ The running log. Recorder op: `logStatus`. Never starts a recorder.
 **Arguments.** None.
 
 **Returns** the running log: session, preset, label, start, time so far, samples, gaps, each PID's
-rate and last value; else how the last one ended; with no recorder, "No OBD log is running (the OBD
+rate and last value (the engine's; until it gives one, the first other module's that did, marked
+`(module 18)`); else how the last one ended; with no recorder, "No OBD log is running (the OBD
 recorder is not running)." While the live page is up, the running log's answer and the ended one's
 end with the line that gives its address ([the live page](#the-obd-recorder)).
 
@@ -1098,8 +1107,9 @@ end line).
 
 **Returns** the summary: a header, a per-PID table, events (thresholds, with the port voltage's low
 mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and
-min/mean/max per time bucket; for a `coldstart` log, after the events, `Cold start (readings
-only):` with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
+min/mean/max per time bucket. Readings of a module other than the engine (`src` in the file) have a
+row and a bucket column of their own, `rpm/18` for module `18`'s `rpm`. For a `coldstart` log, after the events, `Cold start (readings
+only):` (then a `Modules:` line when another module's readings were left out or used) with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
 time to 80 °C (or the last value), and fuel trims per minute for both banks (the exact rules, what is cut and the 30-minute cap:
 [obd.md](obd.md#a-cold-start-log)); "This log is still recording …" first when it is.
 
@@ -1112,7 +1122,9 @@ value the PID's mean in the bucket to four significant figures (`fuel_status`, `
 the bucket it falls in and leaves a row with no values, however short it is, so no value mixes its
 two sides and no line is joined across it; over 30 s with no reading does the same. The first row,
 and the first after a gap, has the time of its first reading. After the Mac slept, `time` is the wall clock's and
-`offset_s` the monotonic one's, which stood still: give `from` and `to` as offsets then. No reading of any PID asked for: a line saying so and what the
+`offset_s` the monotonic one's, which may have stood still: give `from` and `to` as offsets then. A column holds one module's readings: the engine's
+when it has any in the window, else those of the module that answered first; a `Modules:` line then
+says whose they are and how many were left out. No reading of any PID asked for: a line saying so and what the
 window holds, no table.
 
 **Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a
@@ -1145,7 +1157,8 @@ when either log has no load. A cell with fewer than 10 samples in either log has
 place of the difference; a bank where only one log has the long-term trim has `n/a`, since that
 log's total is the short-term trim alone. Each short-term sample is joined to the nearest RPM and
 load within 5 s, fuel system status within 15 s, and coolant and long-term trim within 60 s,
-never across a gap. A log with no short-term trim: one line saying so and no table. "Log … is
+never across a gap. Each PID's readings are one module's: the engine's when the log has any, and an
+`a, modules:` or `b, modules:` line says what was left out. A log with no short-term trim: one line saying so and no table. "Log … is
 still recording; it is compared up to now." first when one is.
 
 **Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a
@@ -1510,7 +1523,17 @@ report and `ediabas_changes`. With no log, or an unusable one, every view prints
 running). It is given the data folder, the reader, `policy/obd.json`, `battery.warnBelowVolts`, the
 audit log and whether to serve the live page (and on which port), and writes its own audit lines
 (`obdlogd:<op>`) beside the tools' own. It exits after five minutes with no log and no client.
-Session files are `<dataDir>/obd-logs/<session>.jsonl`.
+Session files are `<dataDir>/obd-logs/<session>.jsonl`. A sample line is `{t, m, pid, v, lat}`, with
+`src` (the module's address, `"18"`) only when the value is not the engine module's (`12`); files
+from before it have none. After a line times out, the next
+ones wait for its prompt and fail unsent, as a bus search can take over 10 s. Once 12 s have passed
+since it was written, the recorder asks the reader its name (`ATI`, as after any answer that was not
+its line's, also a late one, after anything the reader says between two lines, and at the start of each session): with an answer the session goes
+on, and with none (about 18 s after the line) the reader has stopped answering. A log then writes a
+gap (`reader stopped answering`) and reconnects; with no log running the session is closed after the
+call, so the next one opens the reader afresh. In a log an unsent PID is an error line with status
+`reader_busy`, one the reader did not answer in time `timeout`. A client that finds the
+recorder on its way out starts a new one, trying again each second for up to 3 s.
 
 **Read-only.** Tools pass PID keys or numbers, never a line: the recorder builds each line from
 numbers, and every line written to the reader is judged by `policy/obd.json` inside the port's
@@ -1550,8 +1573,11 @@ Live page, on this Mac only (for a passenger or a parked car, not for the driver
 The page shows each of the log's PIDs, engine speed and the port voltage as a number, a dial where
 it has a scale, and a rolling chart, with the link's state, the gaps and the thresholds of
 `obd_log_read`'s summary. It is fed by a server-sent event stream (`/events`) of the lines the
-logger writes to the session file (`sample`; `readfail` for an `error` line; `gap`; `end`) and of
-the link's changes (`link`, with `up`, the recorder's time and the reason). The listener binds
+logger writes to the session file (`sample`; `readfail` for an `error` line; `gap`; `end`, which is
+sent even when a full disk did not take the line) and of
+the link's changes (`link`, with `up`, the recorder's time and the reason). A new viewer gets the
+log's last 20 000 events again; `hello`'s optional `before` counts the samples, gaps and failed
+readings before those, so the page's counts are the whole log's. The listener binds
 `127.0.0.1` only, answers `GET` only and never acts on a request body. It refuses a `Host` other
 than `127.0.0.1:<port>` or `localhost:<port>`, an `Origin` other than `http://127.0.0.1:<port>` or
 `http://localhost:<port>`, and a `Sec-Fetch-Site` other than `same-origin` or `none` unless the
@@ -1568,7 +1594,8 @@ unchanged), and a viewer's failure never fails, stalls or changes the log. With
 compare <a> <b>` (`server/dist/obdlog.js`; an install's `bin/bimmer-bridge-obdlog`) reads the same
 settings file and talks to the same recorder. `export` has no tool: it saves a log as CSV, one row
 per line of the log (`time`, `offset_s`, `pid`, `key`, `name`, `value`, `unit`, `note`; a failed
-reading, a gap and the end have a note and no value), as `<session>.csv` in the captures folder,
+reading, a gap and the end have a note and no value; a reading of a module other than the engine has
+`module 18` as its note), as `<session>.csv` in the captures folder,
 then `-2`, `-3` … when the name is taken, or as `--out` names it; a file that exists is never
 overwritten (`invalid_arguments`).
 It prints the same text as the tools; on failure the bracketed error on stderr and exit 1; a usage
@@ -1918,12 +1945,12 @@ text). Codes (also the audit outcome):
 | `telegram_check_unavailable` | engine; Mac | the engine found that its libkline is not its own (reason `gate_mismatch`), or this Mac had no usable record of what the engine sent (latched), or this Mac's own telegram rule did not load (unlatched, nothing sent). Every case: [below](#telegram_not_allowed-and-telegram_check_unavailable-in-full) |
 | `job_timeout` | engine | the job did not finish in time and was stopped; the ECU may not be answering. Ask the user before trying again. A job that went stuck (it did not stop after the break) comes back as `telegram_check_unavailable`, latched, as the engine cannot list what it sent then. The Zig engine answers a frame-gate refusal `frame_refused` unless the job never stops (D69, one of the numbered differences from the .NET reference engine: [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); [api.md](api.md#frame_refused)); the bridge is latched all the same, and `bridge_health` shows it |
 | `bad_request` | engine | the engine rejected the request as malformed (the message names the parameter when the engine does). Check the arguments; do not retry it unchanged. In `ediabas_sweep` and `ediabas_census` a `jobs` request rejected whole is a final stop: the engine may be older than the server; update both together, then `restart: true` ([The sweep](#the-sweep)) |
-| `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened, or its link closed. Nothing more was sent. For `spp`: not opened within 5 s (paired but switched off, out of range or asleep, or another program has it open); the user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again. For `ble` the message starts `The OBD reader "<name>" (Bluetooth LE) cannot be used:` and gives the cause and its fix: not found within 20 s (plugged in and lit? close the phone's OBD app or turn the phone's Bluetooth off), Bluetooth not allowed for the app that started the bridge (System Settings > Privacy & Security > Bluetooth), Bluetooth off on this Mac, its LE side not the expected kind (with what the helper found), the helper not there or not accepting the bridge's arguments (in a checkout, build or rebuild it: `scripts/update-mac.sh`; an installed bridge is reinstalled, or for a source install staged again into an empty `<prefix>`: [obd.md](obd.md#bluetooth-le-ble)), or no answer from the helper within 23 s. Relay the fix; do not retry in a loop |
+| `obd_reader_unavailable` | Mac (recorder) | the Bluetooth OBD reader could not be opened, or its link closed. Nothing more was sent. For `spp`: not opened within 5 s (paired but switched off, out of range or asleep, or another program has it open); the user turns the ignition on, keeps the Mac near the car and closes any other OBD app, then asks again. For `ble` the message starts `The OBD reader "<name>" (Bluetooth LE) cannot be used:` and gives the cause and its fix: not found within 20 s (plugged in and lit? close the phone's OBD app or turn the phone's Bluetooth off), Bluetooth not allowed for the app that started the bridge (System Settings > Privacy & Security > Bluetooth), Bluetooth off on this Mac, its LE side not the expected kind (with what the helper found), the helper not there or not accepting the bridge's arguments (in a checkout, build or rebuild it: `scripts/update-mac.sh`; an installed bridge is reinstalled, or for a source install staged again into an empty `<prefix>`: [obd.md](obd.md#bluetooth-le-ble)), or no answer from the helper within 23 s. For either kind, `The OBD reader's answers are out of step with what it is sent …`: the reader opened, but its answers did not match the lines; the user unplugs it and plugs it back in. `The OBD reader answered "<name>" to ATI …`: the reader works, but its name is not one the bridge knows as an ELM327's (`ELM`, `OBD` or a version number such as `v1.5` in it); unplugging does not help, it takes another reader. Relay the fix; do not retry in a loop |
 | `obd_bus_init_failed` | Mac (recorder) | the reader answered but found no car on the bus (`BUS INIT: ERROR`, `UNABLE TO CONNECT`): the user turns the ignition on (position 2, or the engine running) and asks again |
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
-| `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. Ask again shortly |
+| `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. The recorder goes on with the call, so its lines may still be sent and a log being started may still start (`obd_log_status` says). Ask again shortly |
 | `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Or it was closing when the request came, and did not do it. Ask again once; if it keeps failing, the user restarts Claude |
-| `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out is `NO DATA` instead |
+| `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Or it was still working on an earlier line (a bus search can take over 10 s), and this one was not sent; or it has stopped answering. Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out or was not sent is `NO DATA` instead, with which |
 | `obd_version_mismatch` | recorder | between the server and a recorder of another bridge version: the server replaces an idle one by itself; it does not reach a tool (a recording one is `obd_busy`) |
 
 ### `engine_unavailable` in full

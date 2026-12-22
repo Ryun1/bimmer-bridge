@@ -1,9 +1,23 @@
-import type { Frame, Protocol } from "./reply.js";
+import type { PidDef } from "./pids.js";
+import { answers, preferEngine, type Answer, type Frame, type Protocol, type Reply } from "./reply.js";
 
 /**
  * Decoders for the parsed frames: the supported-PID bitmap, DTCs, the VIN, the `ATRV` voltage and
  * the `ATDPN` protocol. Pitfalls: the transport spike's §5 #6, #7, #11, #13.
  */
+
+/** A PID's value from one module's answer, to three decimals. */
+export function pidValue(def: PidDef, a: Answer): number {
+  return Math.round(def.decode(a.data.slice(0, def.bytes)) * 1000) / 1000;
+}
+
+/** A service-01 PID's value and the module it is from (the engine's when it answered, else the first), or why there is none. */
+export function currentValue(def: PidDef, reply: Reply): { value: number; source: number } | { status: string } {
+  if (reply.kind === "status") return { status: reply.status };
+  if (reply.kind === "frames" && reply.frames.length === 0) return { status: "no_data" };
+  const a = preferEngine(answers(reply, { service: 0x01, pid: def.pid }), def.bytes);
+  return a === undefined ? { status: "mismatch" } : { value: pidValue(def, a), source: a.source };
+}
 
 /** PIDs set in a `41 <base>` bitmap: bit 7 of the first byte is `base + 1`. */
 export function supportedPids(base: number, bytes: number[]): number[] {
