@@ -3,31 +3,11 @@
 //! outside printable ASCII (0x20 to 0x7E) becomes `_`.
 
 const std = @import("std");
+const api = @import("api.zig");
 const Allocator = std.mem.Allocator;
 
 /// AuditLine.MaxFieldLength.
 const max_field_len = 512;
-
-/// The HTTP status for an error code, as ApiErrors.Status; 500 for anything unknown.
-pub fn status(code: []const u8) u16 {
-    const table = [_]struct { u16, []const []const u8 }{
-        .{ 400, &.{"bad_request"} },
-        .{ 401, &.{"unauthorized"} },
-        .{ 403, &.{ "forbidden", "job_not_allowed", "job_needs_review", "path_not_allowed", "frame_refused", "telegram_not_allowed" } },
-        .{ 404, &.{ "not_found", "ecu_not_found", "job_not_found", "table_not_found", "file_not_found", "window_not_found" } },
-        .{ 422, &.{"sgbd_unreadable"} },
-        .{ 405, &.{"method_not_allowed"} },
-        .{ 409, &.{ "cable_in_use", "window_minimized", "needs_car", "variant_changed" } },
-        .{ 502, &.{ "ediabas_error", "cable_not_found", "cable_unsupported", "cable_permission" } },
-        .{ 503, &.{ "ediabas_unavailable", "not_run", "desktop_unavailable", "capture_busy", "telegram_check_unavailable" } },
-        .{ 500, &.{"capture_failed"} },
-        .{ 504, &.{"job_timeout"} },
-    };
-    for (table) |row| {
-        for (row[1]) |c| if (std.mem.eql(u8, c, code)) return row[0];
-    }
-    return 500;
-}
 
 /// AuditLine.Neutralise, for a name quoted in a message: control characters, U+2028, U+2029 and
 /// format characters become `_`, everything else is kept, so the text is the reference's. .NET
@@ -71,12 +51,12 @@ fn isPrintable(b: u8) bool {
 /// The time is `unix_ms` (milliseconds since the Unix epoch) as UTC `yyyy-MM-ddTHH:mm:ss.fffZ`,
 /// held to the years 1970 to 9999. Each text field is neutralised (D7) and cut at 512 bytes with
 /// `...`; null or empty is `-`.
-pub fn formatLine(arena: Allocator, unix_ms: i64, origin: []const u8, method: []const u8, http_status: u16, error_code: ?[]const u8, duration_ms: u64, ecu: ?[]const u8, job: ?[]const u8, rule: ?[]const u8) Allocator.Error![]u8 {
+pub fn formatLine(arena: Allocator, unix_ms: i64, origin: []const u8, method: []const u8, http_status: u16, error_code: ?api.Code, duration_ms: u64, ecu: ?[]const u8, job: ?[]const u8, rule: ?[]const u8) Allocator.Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     try appendTime(arena, &out, unix_ms);
     for ([_]?[]const u8{ origin, method, method }) |field| try appendField(arena, &out, field);
     try out.print(arena, "\t{d}", .{http_status});
-    try appendField(arena, &out, error_code);
+    try appendField(arena, &out, if (error_code) |c| api.text(c) else null);
     try out.print(arena, "\t{d}", .{duration_ms});
     for ([_]?[]const u8{ ecu, job, rule }) |field| try appendField(arena, &out, field);
     // AuditLog writes no target and no telegram count.
@@ -158,7 +138,7 @@ const testing = std.testing;
 
 test "a line is the reference's twelve fields" {
     const a = testing.allocator;
-    const line = try formatLine(a, 1764583200123, "zig-stdio", "describe", 403, "job_not_allowed", 12, "NVE_65", "FS_LOESCHEN", "deny.substring:LOESCH");
+    const line = try formatLine(a, 1764583200123, "zig-stdio", "describe", 403, .job_not_allowed, 12, "NVE_65", "FS_LOESCHEN", "deny.substring:LOESCH");
     defer a.free(line);
     try testing.expectEqualStrings("2025-12-01T10:00:00.123Z\tzig-stdio\tdescribe\tdescribe\t403\tjob_not_allowed\t12\tNVE_65\tFS_LOESCHEN\tdeny.substring:LOESCH\t-\t-", line);
 }
@@ -169,7 +149,7 @@ test "null and empty fields are -, and the time is UTC with milliseconds" {
     defer a.free(line);
     try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\t-\tecus\tecus\t200\t-\t0\t-\t-\t-\t-\t-", line);
 
-    const leap = try formatLine(a, 1709251199999, "zig-cli", "jobs", 503, "ediabas_unavailable", 7, null, null, null);
+    const leap = try formatLine(a, 1709251199999, "zig-cli", "jobs", 503, .ediabas_unavailable, 7, null, null, null);
     defer a.free(leap);
     try testing.expectEqualStrings("2024-02-29T23:59:59.999Z\tzig-cli\tjobs\tjobs\t503\tediabas_unavailable\t7\t-\t-\t-\t-\t-", leap);
 }
@@ -203,51 +183,6 @@ test "a field is cut at 512 characters with ..." {
     const line = try formatLine(a, 0, "zig-stdio", "job", 200, null, 1, "J" ** 512, long, null);
     defer a.free(line);
     try testing.expectEqualStrings("1970-01-01T00:00:00.000Z\tzig-stdio\tjob\tjob\t200\t-\t1\t" ++ "J" ** 512 ++ "\t" ++ "J" ** 512 ++ "...\t-\t-\t-", line);
-}
-
-test "status is ApiErrors.Status" {
-    for ([_]struct { []const u8, u16 }{
-        .{ "bad_request", 400 },
-        .{ "unauthorized", 401 },
-        .{ "forbidden", 403 },
-        .{ "job_not_allowed", 403 },
-        .{ "job_needs_review", 403 },
-        .{ "path_not_allowed", 403 },
-        .{ "frame_refused", 403 },
-        .{ "telegram_not_allowed", 403 },
-        .{ "not_found", 404 },
-        .{ "ecu_not_found", 404 },
-        .{ "job_not_found", 404 },
-        .{ "table_not_found", 404 },
-        .{ "file_not_found", 404 },
-        .{ "window_not_found", 404 },
-        .{ "method_not_allowed", 405 },
-        .{ "cable_in_use", 409 },
-        .{ "window_minimized", 409 },
-        .{ "needs_car", 409 },
-        .{ "variant_changed", 409 },
-        .{ "sgbd_unreadable", 422 },
-        .{ "ediabas_error", 502 },
-        .{ "cable_not_found", 502 },
-        .{ "cable_unsupported", 502 },
-        .{ "cable_permission", 502 },
-        .{ "ediabas_unavailable", 503 },
-        .{ "not_run", 503 },
-        .{ "desktop_unavailable", 503 },
-        .{ "capture_busy", 503 },
-        .{ "telegram_check_unavailable", 503 },
-        .{ "capture_failed", 500 },
-        .{ "job_timeout", 504 },
-        .{ "internal_error", 500 },
-        .{ "Bad_Request", 500 },
-        .{ "", 500 },
-        .{ "anything", 500 },
-    }) |case| {
-        testing.expectEqual(case[1], status(case[0])) catch |e| {
-            std.debug.print("code: {s}\n", .{case[0]});
-            return e;
-        };
-    }
 }
 
 test "append creates the state directory 0700 and the file 0600, then adds lines" {

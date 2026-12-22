@@ -14,6 +14,7 @@
 const std = @import("std");
 const ediabasd = @import("ediabasd");
 const options = @import("job_cases_options");
+const api = ediabasd.api;
 const front_mod = ediabasd.front;
 const config = ediabasd.config;
 const stdio = ediabasd.stdio;
@@ -437,7 +438,7 @@ fn runCase(a: Allocator, c: Case) !Outcome {
             },
             .failure => |f| {
                 try answer.put(a, "ok", .{ .bool = false });
-                try answer.put(a, "error", try stdio.errorValue(a, f));
+                try answer.put(a, "error", try api.errorValue(a, f));
             },
         }
         // The answer as stdio writes it: every job and jobs answer ends with what it sent (S5),
@@ -914,7 +915,7 @@ test "stdio: a stuck job whose cable refused a write frame leaves the latch set 
     var ra: std.heap.ArenaAllocator = .init(testing.allocator);
     defer ra.deinit();
     const r = try fresh.handle(ra.allocator(), "job", null, "{\"ecu\": \"FIX_STUCK\", \"job\": \"STATUS_HAENGT\"}");
-    try testing.expectEqualStrings("frame_refused", r.body.failure.code);
+    try testing.expectEqual(api.Code.frame_refused, r.body.failure.code);
     try testing.expectEqual(0, fresh_cab.lives);
 }
 

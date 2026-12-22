@@ -24,7 +24,7 @@
 //! plus a few hundred bytes a member read.
 
 const std = @import("std");
-const describe = @import("../describe.zig");
+const api = @import("../api.zig");
 const win1252 = @import("../win1252.zig");
 const Allocator = std.mem.Allocator;
 
@@ -46,7 +46,7 @@ pub const JobsBody = struct { items: []const JobRequest, timeout_seconds: ?i32, 
 
 /// RequestParsing's Outcome: the parsed body, or the failure the front answers with.
 pub fn Parsed(comptime T: type) type {
-    return union(enum) { ok: T, bad: describe.Failure };
+    return union(enum) { ok: T, bad: api.Failure };
 }
 
 const job_keys = [_][]const u8{ "ecu", "job", "args", "results", "timeoutSeconds" };
@@ -60,7 +60,7 @@ const not_json = "The body is not valid JSON.";
 /// (Front.Handle's catch). It throws on a property name holding a lone surrogate escape: the
 /// name is read (JsonProperty.Name) before it is compared with the keys. The front also says
 /// the exception on stderr; that is the front's to do.
-pub const thrown: describe.Failure = .{ .code = "internal_error", .message = "ediabasd failed while handling the request; see its stderr.", .details = .null };
+pub const thrown: api.Failure = .{ .code = .internal_error, .message = "ediabasd failed while handling the request; see its stderr.", .details = .null };
 
 /// RequestParsing.ParseJob, over the body's bytes as they arrived. The strings of the result
 /// are the arena's, not slices of `body`.
@@ -123,7 +123,7 @@ const Units = struct { len: usize, bytes: [2]u8, count: usize };
 /// RequestParsing's checks, with its BadRequest exception as error.Bad and the failure kept.
 const Parser = struct {
     arena: Allocator,
-    failure: describe.Failure = thrown,
+    failure: api.Failure = thrown,
 
     const Error = error{ Bad, OutOfMemory };
 
@@ -265,9 +265,7 @@ const Parser = struct {
 
     /// RequestParsing.Bad(parameter, message), thrown.
     fn bad(p: *Parser, parameter: []const u8, message: []const u8) Error {
-        var details: std.json.ObjectMap = .empty;
-        details.put(p.arena, "parameter", .{ .string = parameter }) catch return error.OutOfMemory;
-        p.failure = .{ .code = "bad_request", .message = message, .details = .{ .object = details } };
+        p.failure = api.badRequest(p.arena, parameter, message) catch return error.OutOfMemory;
         return error.Bad;
     }
 
@@ -638,16 +636,16 @@ fn expectTimeout(want: Value, got: ?i32) !void {
 }
 
 /// `got` is the failure expect.error or expect.throws describes.
-fn expectFailure(expect: Value, got: describe.Failure) !void {
+fn expectFailure(expect: Value, got: api.Failure) !void {
     if (expect.object.get("throws")) |t| {
         try testing.expectEqualStrings("InvalidOperationException", try string(t));
-        try testing.expectEqualStrings("internal_error", got.code);
+        try testing.expectEqual(api.Code.internal_error, got.code);
         try testing.expectEqualStrings(thrown_message, got.message);
         return testing.expect(got.details == .null);
     }
     const e = try field(expect, "error");
     try testing.expectEqual(@as(i64, 400), (try field(e, "status")).integer);
-    try testing.expectEqualStrings(try string(try field(e, "code")), got.code);
+    try testing.expectEqualStrings(try string(try field(e, "code")), api.text(got.code));
     try testing.expectEqualStrings(try string(try field(e, "message")), got.message);
     const want_details = try field(e, "details");
     try testing.expectEqual(@as(usize, 1), want_details.object.count());
@@ -696,7 +694,7 @@ fn expectBad(parameter: []const u8, message: []const u8, r: anytype) !void {
     switch (r) {
         .ok => return error.ParsedButShouldNot,
         .bad => |f| {
-            try testing.expectEqualStrings("bad_request", f.code);
+            try testing.expectEqual(api.Code.bad_request, f.code);
             try testing.expectEqualStrings(message, f.message);
             try testing.expectEqualStrings(parameter, try string(try field(f.details, "parameter")));
         },

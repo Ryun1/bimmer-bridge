@@ -1,5 +1,6 @@
 //! ediabasd: the Zig engine's read-only layers.
 
+pub const api = @import("api.zig");
 pub const audit = @import("audit.zig");
 pub const cli = @import("cli.zig");
 pub const config = @import("config.zig");
@@ -2184,10 +2185,10 @@ fn callArgs(a: std.mem.Allocator, toks: []const std.zig.Token, open: usize) !?[]
     return null;
 }
 
-/// The files cli.zig may import outside its tests (task 11): the front and what it takes, and
-/// service/cable.zig for the Cable type its setup's function returns (R-nointerp,
-/// `cli_cable_files`).
-const cli_files = [_][]const u8{ "config.zig", "front.zig", "health.zig", "latch.zig", "stdio.zig", "service/cable.zig" };
+/// The files cli.zig may import outside its tests (task 11): the front and what it takes, the
+/// answer model (api.zig, which imports only std), and service/cable.zig for the Cable type its
+/// setup's function returns (R-nointerp, `cli_cable_files`).
+const cli_files = [_][]const u8{ "api.zig", "config.zig", "front.zig", "health.zig", "latch.zig", "stdio.zig", "service/cable.zig" };
 /// The builtins cli.zig may use outside its tests (task 11 fix round 1, S2): an allow-list, as
 /// main.zig's, so that no reflection, pointer cast, `@This` or `@export` is there to read.
 const cli_builtins = [_][]const u8{ "@import", "@errorName", "@as" };

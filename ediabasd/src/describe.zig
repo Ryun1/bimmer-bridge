@@ -13,26 +13,20 @@
 //! arena given.
 
 const std = @import("std");
+const api = @import("api.zig");
 const policy = @import("policy.zig");
 const screen = @import("screen.zig");
 const sgbd = @import("sgbd.zig");
 const ecu_folder = @import("ecu_folder.zig");
 const variants = @import("variants.zig");
 const win1252 = @import("win1252.zig");
-const error_map = @import("service/error_map.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
-
-/// An error answer: the code (docs/api.md "Errors"), the message, and the details object with
-/// the reference's field names.
-pub const Failure = struct { code: []const u8, message: []const u8, details: std.json.Value };
-
-pub fn Outcome(comptime T: type) type {
-    return union(enum) { ok: T, failure: Failure };
-}
-
-/// What the audit line needs; the service fills it as the reference's RequestAudit is filled.
-pub const Audit = struct { ecu: ?[]const u8 = null, job: ?[]const u8 = null, rule: ?[]const u8 = null };
+const Failure = api.Failure;
+const Outcome = api.Outcome;
+const Audit = api.Audit;
+const Field = api.Field;
+const object = api.object;
 
 /// Most table rows one answer carries (EdiabasService.MaxTableRows).
 pub const max_table_rows = 500;
@@ -52,7 +46,7 @@ pub const Service = struct {
     /// The .prg and .grp files of the Ecu folder whose name contains `filter`.
     pub fn ecus(self: *const Service, arena: Allocator, filter: ?[]const u8) !Outcome(Value) {
         const listing = try ecu_folder.list(self.io, arena, self.ecu_path, filter, ecu_folder.max_entries) orelse
-            return .{ .failure = try fail(arena, "ediabas_unavailable", "The Ecu folder cannot be read.", &.{.{ "reason", str("Ecu folder cannot be read") }}) };
+            return .{ .failure = try fail(arena, .ediabas_unavailable, "The Ecu folder cannot be read.", &.{.{ "reason", str("Ecu folder cannot be read") }}) };
         var files = std.json.Array.init(arena);
         for (listing.files) |f| try files.append(try object(arena, &.{ .{ "name", str(f.name) }, .{ "type", str(f.type) } }));
         return .{ .ok = try object(arena, &.{
@@ -281,7 +275,7 @@ pub const Service = struct {
         };
         const t = found orelse return .{ .failure = try fail(
             arena,
-            "table_not_found",
+            .table_not_found,
             try std.fmt.allocPrint(arena, "{s} has no table {s}. Its tables are listed by a describe of the file without job or table.", .{ opened.ecu, table }),
             &.{ .{ "ecu", str(opened.ecu) }, .{ "job", str(table) } },
         ) };
@@ -327,7 +321,7 @@ pub const Service = struct {
         if (std.mem.eql(u8, bytes.type, "grp")) {
             return .{ .failure = try fail(
                 arena,
-                "sgbd_unreadable",
+                .sgbd_unreadable,
                 try std.fmt.allocPrint(arena, "{s} is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (find it with ediabas_list_ecus).", .{upper}),
                 &.{ .{ "ecu", str(upper) }, .{ "reason", str("group_file") } },
             ) };
@@ -415,7 +409,7 @@ pub fn parseFile(arena: Allocator, ecu: []const u8, shown: []const u8, bytes: ec
 
 // ---- failures --------------------------------------------------------------------------------
 
-fn fail(arena: Allocator, code: []const u8, message: []const u8, details: []const Field) Allocator.Error!Failure {
+fn fail(arena: Allocator, code: api.Code, message: []const u8, details: []const Field) Allocator.Error!Failure {
     return .{ .code = code, .message = message, .details = try object(arena, details) };
 }
 
@@ -423,7 +417,7 @@ fn fail(arena: Allocator, code: []const u8, message: []const u8, details: []cons
 pub fn refused(arena: Allocator, ecu: ?[]const u8, job: ?[]const u8, rule: []const u8) Allocator.Error!Failure {
     return fail(
         arena,
-        "job_not_allowed",
+        .job_not_allowed,
         try std.fmt.allocPrint(arena, "The job policy refuses this job (rule {s}).", .{rule}),
         &.{ .{ "ecu", str(ecu orelse "") }, .{ "job", str(job orelse "") }, .{ "rule", str(rule) } },
     );
@@ -439,7 +433,7 @@ fn refuseShape(arena: Allocator, ecu: ?[]const u8, job: []const u8, rule: []cons
 pub fn unreadable(arena: Allocator, ecu: []const u8, why: []const u8) Allocator.Error!Failure {
     return fail(
         arena,
-        "sgbd_unreadable",
+        .sgbd_unreadable,
         try std.fmt.allocPrint(arena, "{s}'s SGBD file could not be read as one ({s}). Nothing was sent.", .{ ecu, why }),
         &.{ .{ "ecu", str(ecu) }, .{ "reason", str(why) } },
     );
@@ -449,7 +443,7 @@ pub fn unreadable(arena: Allocator, ecu: []const u8, why: []const u8) Allocator.
 pub fn ecuNotFound(arena: Allocator, ecu: []const u8) Allocator.Error!Failure {
     return fail(
         arena,
-        "ecu_not_found",
+        .ecu_not_found,
         try std.fmt.allocPrint(arena, "There is no {s}.prg or {s}.grp in the Ecu folder.", .{ ecu, ecu }),
         &.{.{ "ecu", str(ecu) }},
     );
@@ -458,7 +452,7 @@ pub fn ecuNotFound(arena: Allocator, ecu: []const u8) Allocator.Error!Failure {
 fn jobNotFound(arena: Allocator, ecu: []const u8, job: []const u8) Allocator.Error!Failure {
     return fail(
         arena,
-        "job_not_found",
+        .job_not_found,
         try std.fmt.allocPrint(arena, "{s} has no job {s}.", .{ ecu, job }),
         &.{ .{ "ecu", str(ecu) }, .{ "job", str(job) } },
     );
@@ -472,27 +466,24 @@ fn jobNotFound(arena: Allocator, ecu: []const u8, job: []const u8) Allocator.Err
 /// The reference's describe and screen read through those offline jobs; the group itself is in
 /// the folder, so ecu_not_found would name a file the caller never asked for.
 pub fn variantNotOpened(arena: Allocator) Allocator.Error!Failure {
-    return error_map.failure(arena, .{ .code = 90, .text = "SYS-0000: INTERNAL ERROR" });
+    return api.ediabasFailure(arena, .ediabas_error, null, 90, "SYS-0000: INTERNAL ERROR");
 }
 
-/// What the .NET engine answers for a group file whose variant it has not cached: its error
-/// 9006 through EdiabasErrorMap.Failure (service/error_map.zig, the one copy of its message).
+/// The error number and message for a group file whose variant is not known yet
+/// (NativeErrorCodes' NeedsCar and its row of EdiabasErrorMap.Table). The error map's row is this
+/// one too (service/error_map.zig).
+pub const needs_car = .{
+    .number = 9006,
+    .message = "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it.",
+};
+
+/// What the .NET engine answers for a group file whose variant it has not cached.
 fn needsCar(arena: Allocator, ecu: []const u8) Allocator.Error!Failure {
     const text = try std.fmt.allocPrint(arena, "{s} is a group file and its variant is not known yet (needs the car)", .{ecu});
-    return error_map.failure(arena, .{ .code = error_map.native.needs_car, .text = text });
+    return api.ediabasFailure(arena, .needs_car, needs_car.message, needs_car.number, text);
 }
 
 // ---- values ----------------------------------------------------------------------------------
-
-const Field = struct { []const u8, Value };
-
-/// A JSON object with `fields` in order.
-fn object(arena: Allocator, fields: []const Field) Allocator.Error!Value {
-    var map: std.json.ObjectMap = .empty;
-    try map.ensureTotalCapacity(arena, fields.len);
-    for (fields) |f| map.putAssumeCapacity(f[0], f[1]);
-    return .{ .object = map };
-}
 
 fn str(s: []const u8) Value {
     return .{ .string = s };
@@ -664,7 +655,7 @@ fn ok(o: Outcome(Value)) !Value {
     return switch (o) {
         .ok => |v| v,
         .failure => |f| {
-            std.debug.print("unexpected failure {s}: {s}\n", .{ f.code, f.message });
+            std.debug.print("unexpected failure {t}: {s}\n", .{ f.code, f.message });
             return error.UnexpectedFailure;
         },
     };
@@ -741,8 +732,8 @@ fn expectVerdict(allowed: bool, rule: []const u8, review: []const u8, job: Value
     try expectString(review, v, "review");
 }
 
-fn expectFailure(code: []const u8, message: []const u8, f: Failure) !void {
-    try testing.expectEqualStrings(code, f.code);
+fn expectFailure(code: api.Code, message: []const u8, f: Failure) !void {
+    try testing.expectEqual(code, f.code);
     try testing.expectEqualStrings(message, f.message);
 }
 
@@ -773,7 +764,7 @@ test "ecus: a folder that cannot be read is ediabas_unavailable" {
     var s = f.service();
     s.ecu_path = try std.fs.path.join(f.a(), &.{ f.root, "missing" });
     const refusal = try failed(try s.ecus(f.a(), null));
-    try expectFailure("ediabas_unavailable", "The Ecu folder cannot be read.", refusal);
+    try expectFailure(.ediabas_unavailable, "The Ecu folder cannot be read.", refusal);
     try expectKeys(&.{"reason"}, refusal.details);
     try expectString("Ecu folder cannot be read", refusal.details, "reason");
 }
@@ -889,13 +880,13 @@ test "describe: one job not in the file, or of the wrong shape" {
     const s = f.service();
     var audit: Audit = .{};
     const nope = try failed(try s.describe(f.a(), "TESTECU", "nope", null, true, &audit));
-    try expectFailure("job_not_found", "TESTECU has no job NOPE.", nope);
+    try expectFailure(.job_not_found, "TESTECU has no job NOPE.", nope);
     try expectKeys(&.{ "ecu", "job" }, nope.details);
     try expectString("NOPE", nope.details, "job");
 
     audit = .{};
     const shape = try failed(try s.describe(f.a(), "testecu", "FS LESEN", null, true, &audit));
-    try expectFailure("job_not_allowed", "The job policy refuses this job (rule shape.job).", shape);
+    try expectFailure(.job_not_allowed, "The job policy refuses this job (rule shape.job).", shape);
     try expectKeys(&.{ "ecu", "job", "rule" }, shape.details);
     try expectString("testecu", shape.details, "ecu");
     try expectString("FS LESEN", shape.details, "job");
@@ -912,7 +903,7 @@ test "describe: an ecu name of the wrong shape, or with no file" {
         for ([_]?[]const u8{ null, "INFO" }) |job| {
             var audit: Audit = .{};
             const refusal = try failed(try s.describe(f.a(), ecu, job, null, true, &audit));
-            try expectFailure("job_not_allowed", "The job policy refuses this job (rule shape.ecu).", refusal);
+            try expectFailure(.job_not_allowed, "The job policy refuses this job (rule shape.ecu).", refusal);
             try expectString(ecu orelse "", refusal.details, "ecu");
             try expectString(job orelse "_JOBS", refusal.details, "job");
             try testing.expectEqualStrings("shape.ecu", audit.rule.?);
@@ -921,11 +912,11 @@ test "describe: an ecu name of the wrong shape, or with no file" {
     }
     var audit: Audit = .{};
     const missing = try failed(try s.describe(f.a(), "nope", null, null, true, &audit));
-    try expectFailure("ecu_not_found", "There is no NOPE.prg or NOPE.grp in the Ecu folder.", missing);
+    try expectFailure(.ecu_not_found, "There is no NOPE.prg or NOPE.grp in the Ecu folder.", missing);
     try expectKeys(&.{"ecu"}, missing.details);
     try expectString("NOPE", missing.details, "ecu");
     try testing.expectEqualStrings("NOPE", audit.ecu.?);
-    try expectFailure("ecu_not_found", "There is no NOPE.prg or NOPE.grp in the Ecu folder.", try failed(try s.describe(f.a(), "nope", "INFO", null, true, &audit)));
+    try expectFailure(.ecu_not_found, "There is no NOPE.prg or NOPE.grp in the Ecu folder.", try failed(try s.describe(f.a(), "nope", "INFO", null, true, &audit)));
 }
 
 test "describe: a group file is described through the variant cache, else needs the car" {
@@ -938,7 +929,7 @@ test "describe: a group file is described through the variant cache, else needs 
 
     const needs = try failed(try s.describe(f.a(), "g", null, null, true, &audit));
     try expectFailure(
-        "needs_car",
+        .needs_car,
         "This is a group file: which variant it means is found only by asking the car. Run a job on it first, then describe it. (EDIABAS error 9006: G is a group file and its variant is not known yet (needs the car))",
         needs,
     );
@@ -953,12 +944,12 @@ test "describe: a group file is described through the variant cache, else needs 
     try f.cache("G", &sha256Hex(group), "V");
     for ([_]?[]const u8{ null, "INFO" }) |job| {
         const missing = try failed(try s.describe(f.a(), "G", job, null, true, &audit));
-        try expectFailure("ediabas_error", "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", missing);
+        try expectFailure(.ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", missing);
         try expectInt(90, missing.details, "errorCode");
         try expectString("SYS-0000: INTERNAL ERROR", missing.details, "errorText");
     }
     try f.file("V.grp", "a group named as the variant");
-    try expectFailure("ediabas_error", "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try failed(try s.describe(f.a(), "G", null, null, true, &audit)));
+    try expectFailure(.ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try failed(try s.describe(f.a(), "G", null, null, true, &audit)));
     try f.tmp.dir.deleteFile(testing.io, "ecu/V.grp");
 
     try f.file("V.prg", sample(f.a()));
@@ -972,7 +963,7 @@ test "describe: a group file is described through the variant cache, else needs 
 
     // The group changed by one byte: the cached entry no longer applies.
     try f.file("G.grp", "group file bytez");
-    try expectFailure("needs_car", needs.message, try failed(try s.describe(f.a(), "G", null, null, true, &audit)));
+    try expectFailure(.needs_car, needs.message, try failed(try s.describe(f.a(), "G", null, null, true, &audit)));
 }
 
 test "describe: a group whose cached variant has a hyphen in its name is described through it" {
@@ -1025,7 +1016,7 @@ test "describe: a file that does not parse is sgbd_unreadable" {
     const s = f.service();
     var audit: Audit = .{};
     const refusal = try failed(try s.describe(f.a(), "TWO", null, null, true, &audit));
-    try expectFailure("sgbd_unreadable", "TWO's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", refusal);
+    try expectFailure(.sgbd_unreadable, "TWO's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", refusal);
     try expectKeys(&.{ "ecu", "reason" }, refusal.details);
     try expectString("not an EDIABAS object file", refusal.details, "reason");
 }
@@ -1040,10 +1031,10 @@ test "a file over the SGBD size limit is sgbd_unreadable" {
     var audit: Audit = .{};
     const message = "BIG's SGBD file could not be read as one (the file is larger than 33554432 bytes). Nothing was sent.";
     const r1 = try failed(try s.describeFile(f.a(), "big", null, null, null, false, false, &audit));
-    try expectFailure("sgbd_unreadable", message, r1);
+    try expectFailure(.sgbd_unreadable, message, r1);
     try expectString("BIG", r1.details, "ecu");
     try expectString("the file is larger than 33554432 bytes", r1.details, "reason");
-    try expectFailure("sgbd_unreadable", message, try failed(try s.describe(f.a(), "big", null, null, true, &audit)));
+    try expectFailure(.sgbd_unreadable, message, try failed(try s.describe(f.a(), "big", null, null, true, &audit)));
 }
 
 test "two files whose names differ only by letter case are sgbd_unreadable, neither one described" {
@@ -1055,11 +1046,11 @@ test "two files whose names differ only by letter case are sgbd_unreadable, neit
     var audit: Audit = .{};
     const message = "TESTECU's SGBD file could not be read as one (two files in the Ecu folder have this name in different letter case). Nothing was sent.";
     const r = try failed(try s.describe(f.a(), "TESTECU", null, null, true, &audit));
-    try expectFailure("sgbd_unreadable", message, r);
+    try expectFailure(.sgbd_unreadable, message, r);
     try expectString("two files in the Ecu folder have this name in different letter case", r.details, "reason");
-    try expectFailure("sgbd_unreadable", message, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
-    try expectFailure("sgbd_unreadable", message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, false, &audit)));
-    try expectFailure("sgbd_unreadable", message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, true, &audit)));
+    try expectFailure(.sgbd_unreadable, message, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
+    try expectFailure(.sgbd_unreadable, message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, false, &audit)));
+    try expectFailure(.sgbd_unreadable, message, try failed(try s.describeFile(f.a(), "TestEcu", null, null, null, false, true, &audit)));
 }
 
 test "an Ecu folder that cannot be listed: describe says ecu_not_found, describeFile sgbd_unreadable" {
@@ -1071,18 +1062,18 @@ test "an Ecu folder that cannot be listed: describe says ecu_not_found, describe
     // EdiabasService.ReadJobList: _ecus.Exists is false when the folder cannot be listed.
     const not_found = "There is no TESTECU.prg or TESTECU.grp in the Ecu folder.";
     const list = try failed(try s.describe(f.a(), "testecu", null, null, true, &audit));
-    try expectFailure("ecu_not_found", not_found, list);
+    try expectFailure(.ecu_not_found, not_found, list);
     try expectKeys(&.{"ecu"}, list.details);
     try expectString("TESTECU", list.details, "ecu");
-    try expectFailure("ecu_not_found", not_found, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
+    try expectFailure(.ecu_not_found, not_found, try failed(try s.describe(f.a(), "testecu", "INFO", null, true, &audit)));
     // EdiabasService.OpenSgbd: an IOException is the file that could not be read.
     const unread = "TESTECU's SGBD file could not be read as one (the file could not be read). Nothing was sent.";
     const file = try failed(try s.describeFile(f.a(), "testecu", null, null, null, false, false, &audit));
-    try expectFailure("sgbd_unreadable", unread, file);
+    try expectFailure(.sgbd_unreadable, unread, file);
     try expectKeys(&.{ "ecu", "reason" }, file.details);
     try expectString("the file could not be read", file.details, "reason");
-    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", "INFO", null, null, false, false, &audit)));
-    try expectFailure("sgbd_unreadable", unread, try failed(try s.describeFile(f.a(), "testecu", null, "TEXTE", null, false, false, &audit)));
+    try expectFailure(.sgbd_unreadable, unread, try failed(try s.describeFile(f.a(), "testecu", "INFO", null, null, false, false, &audit)));
+    try expectFailure(.sgbd_unreadable, unread, try failed(try s.describeFile(f.a(), "testecu", null, "TEXTE", null, false, false, &audit)));
 }
 
 test "a policy that did not load refuses describe and describeFile with policy_unavailable, and reads no file" {
@@ -1108,7 +1099,7 @@ test "a policy that did not load refuses describe and describeFile with policy_u
         else
             try s.describe(f.a(), "TESTECU", c.job, null, true, &audit);
         const r = try failed(o);
-        try expectFailure("job_not_allowed", refusal, r);
+        try expectFailure(.job_not_allowed, refusal, r);
         try expectString("policy_unavailable", r.details, "rule");
         try testing.expectEqualStrings("policy_unavailable", audit.rule.?);
     }
@@ -1200,10 +1191,10 @@ test "describeFile: one job" {
     try expectVerdict(true, "allow.pattern", "needs_review", r);
     try testing.expectEqualStrings("STATUS_AKTIV", audit.job.?);
 
-    try expectFailure("job_not_found", "TESTECU has no job NOPE.", try failed(try s.describeFile(f.a(), "TESTECU", "nope", null, null, false, false, &audit)));
+    try expectFailure(.job_not_found, "TESTECU has no job NOPE.", try failed(try s.describeFile(f.a(), "TESTECU", "nope", null, null, false, false, &audit)));
     audit = .{};
     const shape = try failed(try s.describeFile(f.a(), "TESTECU", "A-B", null, null, false, false, &audit));
-    try expectFailure("job_not_allowed", "The job policy refuses this job (rule shape.job).", shape);
+    try expectFailure(.job_not_allowed, "The job policy refuses this job (rule shape.job).", shape);
     try testing.expectEqualStrings("shape.job", audit.rule.?);
 }
 
@@ -1234,7 +1225,7 @@ test "describeFile: a table" {
     try testing.expectEqualStrings("3", rows[1].array.items[0].string);
 
     const none = try failed(try s.describeFile(f.a(), "TESTECU", null, "NOPE", null, false, false, &audit));
-    try expectFailure("table_not_found", "TESTECU has no table NOPE. Its tables are listed by a describe of the file without job or table.", none);
+    try expectFailure(.table_not_found, "TESTECU has no table NOPE. Its tables are listed by a describe of the file without job or table.", none);
     try expectKeys(&.{ "ecu", "job" }, none.details);
     try expectString("NOPE", none.details, "job");
 }
@@ -1270,7 +1261,7 @@ test "describeFile: a group file and a file that is not an SGBD are sgbd_unreada
     var audit: Audit = .{};
     const group = try failed(try s.describeFile(f.a(), "g", null, null, null, false, false, &audit));
     try expectFailure(
-        "sgbd_unreadable",
+        .sgbd_unreadable,
         "G is a group file: which SGBD it stands for is chosen by the car when EDIABAS runs it. Describe the SGBD itself (find it with ediabas_list_ecus).",
         group,
     );
@@ -1279,10 +1270,10 @@ test "describeFile: a group file and a file that is not an SGBD are sgbd_unreada
     try expectString("group_file", group.details, "reason");
 
     const two = try failed(try s.describeFile(f.a(), "TWO", "INFO", null, null, false, false, &audit));
-    try expectFailure("sgbd_unreadable", "TWO's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", two);
+    try expectFailure(.sgbd_unreadable, "TWO's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", two);
     try expectString("not an EDIABAS object file", two.details, "reason");
 
-    try expectFailure("ecu_not_found", "There is no NOPE.prg or NOPE.grp in the Ecu folder.", try failed(try s.describeFile(f.a(), "nope", null, "T", null, false, false, &audit)));
+    try expectFailure(.ecu_not_found, "There is no NOPE.prg or NOPE.grp in the Ecu folder.", try failed(try s.describeFile(f.a(), "nope", null, "T", null, false, false, &audit)));
 }
 
 test "describeFile: the audit names the ecu as given when refused and upper-cased when allowed" {
@@ -1291,7 +1282,7 @@ test "describeFile: the audit names the ecu as given when refused and upper-case
     const s = f.service();
     var audit: Audit = .{};
     const refusal = try failed(try s.describeFile(f.a(), "e-60", null, "T", null, false, false, &audit));
-    try expectFailure("job_not_allowed", "The job policy refuses this job (rule shape.ecu).", refusal);
+    try expectFailure(.job_not_allowed, "The job policy refuses this job (rule shape.ecu).", refusal);
     try expectString("e-60", refusal.details, "ecu");
     try expectString("_TABLE", refusal.details, "job");
     try testing.expectEqualStrings("e-60", audit.ecu.?);

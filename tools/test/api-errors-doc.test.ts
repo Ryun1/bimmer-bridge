@@ -1,7 +1,6 @@
-// docs/api.md's "## Errors" table against the engine's source: every error code the engine's
-// source names as an answer's code is a row of the table, and every row's code is one the
-// engine's audit knows a status for (ediabasd/src/audit.zig). It reads files only.
-import { execFileSync } from "node:child_process";
+// docs/api.md's "## Errors" table against the engine's `Code` (ediabasd/src/api.zig): every code
+// the engine can give is a row of the table, and every row is a code of the engine. An answer's
+// code is a `Code`, never text, so the enum is all of them. It reads files only.
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,56 +19,38 @@ function documentedCodes(): string[] {
   return [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]!).filter((c) => c !== "code");
 }
 
-/** Every `.zig` file under ediabasd/src that git tracks. */
-function engineSources(): string[] {
-  return execFileSync("git", ["ls-files", "--", "ediabasd/src/*.zig"], { cwd: root, encoding: "utf8" })
+/** The members of `pub const Code = enum { … };` in ediabasd/src/api.zig. */
+function engineCodes(): string[] {
+  const text = read("ediabasd/src/api.zig");
+  const body = /^pub const Code = enum \{\n([\s\S]*?)^\};$/m.exec(text)?.[1];
+  if (body === undefined) throw new Error("ediabasd/src/api.zig has no `pub const Code = enum { … };`");
+  return body
     .split("\n")
-    .filter(Boolean);
-}
-
-/**
- * The codes the source gives an answer: `.code = "x"` (a failure), `.api = "x"` (the error map's
- * rows) and `const x = "x";` (a code held in a constant of its own name). A real code has an
- * underscore; a test's stand-in ("x") has none.
- */
-function sourceCodes(): string[] {
-  const found = new Set<string>();
-  for (const file of engineSources()) {
-    const text = read(file);
-    for (const m of text.matchAll(/\.(?:code|api) = "([a-z]+(?:_[a-z]+)+)"/g)) found.add(m[1]!);
-    for (const m of text.matchAll(/\bconst ([a-z]+(?:_[a-z]+)+) = "([a-z_]+)";/g)) if (m[1] === m[2]) found.add(m[1]!);
-  }
-  return [...found].sort();
-}
-
-/** The codes audit.zig's status table names (`.{ 403, &.{ "a", "b" } }`). */
-function auditCodes(): Set<string> {
-  const text = read("ediabasd/src/audit.zig");
-  const codes = new Set<string>();
-  for (const row of text.matchAll(/\.\{ \d{3}, &\.\{([^}]*)\} \}/g)) {
-    for (const m of row[1]!.matchAll(/"([a-z_]+)"/g)) codes.add(m[1]!);
-  }
-  return codes;
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("//"))
+    .map((line) => {
+      const m = /^([a-z]+(?:_[a-z]+)+),$/.exec(line);
+      if (!m) throw new Error(`a line of Code this test cannot read: ${line}`);
+      return m[1]!;
+    });
 }
 
 describe("docs/api.md lists the engine's error codes", () => {
   const documented = documentedCodes();
-  const audit = auditCodes();
+  const codes = engineCodes();
 
-  it("finds the table, the source's codes and the audit's", () => {
+  it("finds the table and the engine's codes, each code once", () => {
     expect(documented.length).toBeGreaterThan(15);
     expect(new Set(documented).size).toBe(documented.length);
-    expect(sourceCodes()).toContain("cable_in_use");
-    expect(sourceCodes()).toContain("job_needs_review");
-    expect(audit.has("job_timeout")).toBe(true);
+    expect(new Set(codes).size).toBe(codes.length);
+    expect(codes).toContain("cable_in_use");
   });
 
-  it.each(sourceCodes())("the source's %s is a row of the table", (code) => {
+  it.each(engineCodes())("the engine's %s is a row of the table", (code) => {
     expect(documented).toContain(code);
   });
 
-  // internal_error is the audit's fallback status (500), not a row of its table.
-  it.each(documentedCodes().filter((c) => c !== "internal_error"))("the table's %s is a code the audit has a status for", (code) => {
-    expect(audit.has(code)).toBe(true);
+  it.each(documentedCodes())("the table's %s is a code of the engine", (code) => {
+    expect(codes).toContain(code);
   });
 });

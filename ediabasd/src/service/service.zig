@@ -61,6 +61,7 @@
 const std = @import("std");
 const policy = @import("../policy.zig");
 const screen = @import("../screen.zig");
+const api = @import("../api.zig");
 const describe = @import("../describe.zig");
 /// The interpreter's clock, which the service and the front time requests on.
 pub const clock = @import("../interp/clock.zig");
@@ -71,7 +72,7 @@ const job_screen = @import("job_screen.zig");
 const runner = @import("runner.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
-const Failure = describe.Failure;
+const Failure = api.Failure;
 
 /// EdiabasService.PollIntervalMs: the longest wait between two reads of a job's state (README
 /// D74: the runner ends it early once the job has finished).
@@ -80,7 +81,7 @@ pub const poll_interval_ms = 50;
 pub const break_grace_ms = 10_000;
 
 /// One audit entry for one item of a batch (the reference's ItemAudit).
-pub const ItemAudit = struct { index: usize, error_code: ?[]const u8, duration_ms: u64, ecu: ?[]const u8, job: ?[]const u8, rule: ?[]const u8 };
+pub const ItemAudit = struct { index: usize, error_code: ?api.Code, duration_ms: u64, ecu: ?[]const u8, job: ?[]const u8, rule: ?[]const u8 };
 /// What the front writes to the audit log for a request (RequestAudit's Ecu, Job, Rule, Items).
 pub const Audit = struct { ecu: ?[]const u8 = null, job: ?[]const u8 = null, rule: ?[]const u8 = null, items: []const ItemAudit = &.{} };
 
@@ -96,13 +97,6 @@ pub const Options = struct {
     /// Where the reference's warnings (`_log.Warn`) go; none when null.
     log: ?*std.Io.Writer = null,
 };
-
-/// ApiErrors used here.
-const not_run = "not_run";
-const job_timeout = "job_timeout";
-const frame_refused = "frame_refused";
-const job_needs_review = "job_needs_review";
-const job_not_allowed = "job_not_allowed";
 
 /// EdiabasService.StuckReason and StuckMessage.
 const stuck_reason = "an earlier job did not stop after apiBreak; the agent must be restarted";
@@ -148,7 +142,7 @@ pub const Service = struct {
     /// RunJob (:226) and RunJobIn (:249).
     /// `noinline`: a canary of the installed executable's symbol check (src/main.zig), found
     /// by name, ReleaseSafe included.
-    pub noinline fn runJob(self: *Service, arena: Allocator, body: request.JobBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
+    pub noinline fn runJob(self: *Service, arena: Allocator, body: request.JobBody, audit: *Audit) Allocator.Error!api.Outcome(Value) {
         audit.ecu = body.request.ecu;
         audit.job = body.request.job;
         self.last_sent = .none;
@@ -159,7 +153,7 @@ pub const Service = struct {
         audit.ecu = run.ecu;
         audit.job = run.job;
         audit.rule = run.rule;
-        const outcome: describe.Outcome(Value) = if (run.whole) |whole| .{ .failure = whole } else run.item;
+        const outcome: api.Outcome(Value) = if (run.whole) |whole| .{ .failure = whole } else run.item;
         const answer = try endWith(&session, arena, outcome);
         self.last_sent = session.sent();
         return answer;
@@ -167,13 +161,11 @@ pub const Service = struct {
 
     /// RunJobs (:270): 1 to 20 items, run in one request; `{items, durationMs}`, or the
     /// failure of the whole request.
-    pub fn runJobs(self: *Service, arena: Allocator, body: request.JobsBody, audit: *Audit) Allocator.Error!describe.Outcome(Value) {
+    pub fn runJobs(self: *Service, arena: Allocator, body: request.JobsBody, audit: *Audit) Allocator.Error!api.Outcome(Value) {
         self.last_sent = .none;
         if (body.items.len < 1 or body.items.len > request.max_batch_items) {
-            var details: std.json.ObjectMap = .empty;
-            try details.put(arena, "parameter", .{ .string = "items" });
             const message = std.fmt.comptimePrint("items must hold 1 to {d} jobs.", .{request.max_batch_items});
-            return .{ .failure = .{ .code = "bad_request", .message = message, .details = .{ .object = details } } };
+            return .{ .failure = try api.badRequest(arena, "items", message) };
         }
 
         const start = self.nowMs();
@@ -188,7 +180,7 @@ pub const Service = struct {
 
     /// RunBatch (:759): the items in order, `{items, durationMs}`, or the failure of the whole
     /// request; the session is ended by the caller.
-    fn runBatch(self: *Service, session: *Session, arena: Allocator, body: request.JobsBody, audit: *Audit, start: i64) Allocator.Error!describe.Outcome(Value) {
+    fn runBatch(self: *Service, session: *Session, arena: Allocator, body: request.JobsBody, audit: *Audit, start: i64) Allocator.Error!api.Outcome(Value) {
         const timeout = self.effectiveTimeout(body.timeout_seconds);
 
         var items = std.json.Array.init(arena);
@@ -199,7 +191,7 @@ pub const Service = struct {
         for (body.items, 0..) |item, i| {
             const item_start = self.nowMs();
             const run = try self.runItem(session, arena, item, timeout, body.start_within_seconds);
-            const code: ?[]const u8 = if (run.whole) |w| w.code else switch (run.item) {
+            const code: ?api.Code = if (run.whole) |w| w.code else switch (run.item) {
                 .ok => null,
                 .failure => |f| f.code,
             };
@@ -217,7 +209,7 @@ pub const Service = struct {
 
     /// RunItem's answer: the item (a JobResult, or its failure), the names and rule for the
     /// audit, and the failure of the whole request when there is one.
-    const ItemRun = struct { item: describe.Outcome(Value), ecu: ?[]const u8, job: ?[]const u8, rule: ?[]const u8 = null, whole: ?Failure = null };
+    const ItemRun = struct { item: api.Outcome(Value), ecu: ?[]const u8, job: ?[]const u8, rule: ?[]const u8 = null, whole: ?Failure = null };
 
     /// RunItem (:779). `start_within` is a `jobs` request's `startWithinSeconds` (null for no
     /// limit, and for a `job`): the Zig engine's own, with no counterpart in RunItem.
@@ -254,8 +246,8 @@ pub const Service = struct {
             if (try self.screenItem(session, arena, source, ecu, job, req.args, timeout)) |screen_failure| {
                 // Native engine: the screen's own read (a group resolved at the car) sent a
                 // telegram the cable layer refused. As for the job itself, the whole request fails.
-                if (std.mem.eql(u8, screen_failure.code, frame_refused)) return wholeRequest(run, screen_failure);
-                return fail(run, screen_failure, if (std.mem.eql(u8, screen_failure.code, job_needs_review)) job_screen.screen_rule else null);
+                if (screen_failure.code == .frame_refused) return wholeRequest(run, screen_failure);
+                return fail(run, screen_failure, if (screen_failure.code == .job_needs_review) job_screen.screen_rule else null);
             }
         }
 
@@ -264,8 +256,8 @@ pub const Service = struct {
             .failure => |f| {
                 // Native engine: the cable layer refused a telegram this job tried to send. The
                 // whole request fails and nothing more is started, whatever the SGBD made of it.
-                if (std.mem.eql(u8, f.code, frame_refused)) return wholeRequest(run, f);
-                if (std.mem.eql(u8, f.code, job_not_allowed)) {
+                if (f.code == .frame_refused) return wholeRequest(run, f);
+                if (f.code == .job_not_allowed) {
                     if (self.options.runner.refused()) |r| return fail(run, f, try arena.dupe(u8, r.rule));
                 }
                 return fail(run, f, null);
@@ -331,7 +323,7 @@ pub const Service = struct {
     /// job_timeout. A job that ends in an error is EdiabasFailure; one that ends ready gives its
     /// results shaped into `arena` (null: they could not be read), or nothing for a group's
     /// resolution (`read_results` false). `job` names the job in messages.
-    fn execute(self: *Service, session: *Session, arena: Allocator, ecu: []const u8, job: []const u8, call: runner.Call, timeout_seconds: i32, read_results: bool) Allocator.Error!describe.Outcome(?shaping.Shaped) {
+    fn execute(self: *Service, session: *Session, arena: Allocator, ecu: []const u8, job: []const u8, call: runner.Call, timeout_seconds: i32, read_results: bool) Allocator.Error!api.Outcome(?shaping.Shaped) {
         // The request budget binds every job, not only the decision to start an item: no job may
         // run past it, so the whole request ends within maxJobTimeoutSeconds plus the grace.
         const budget_left_ms = session.budgetLeftMs();
@@ -362,7 +354,7 @@ pub const Service = struct {
                 var details: std.json.ObjectMap = .empty;
                 try details.put(arena, "timeoutSeconds", .{ .integer = timeout_seconds });
                 return .{ .failure = .{
-                    .code = job_timeout,
+                    .code = .job_timeout,
                     .message = try std.fmt.allocPrint(arena, "{s} was still running {s} and was stopped.", .{ job, why }),
                     .details = .{ .object = details },
                 } };
@@ -390,7 +382,7 @@ pub const Service = struct {
         details.putAssumeCapacity("errorCode", .{ .integer = e.code });
         details.putAssumeCapacity("errorText", .{ .string = text });
         details.putAssumeCapacity("resultsUnread", .{ .bool = true });
-        return .{ .code = "ediabas_error", .message = "The job finished but its results could not be read.", .details = .{ .object = details } };
+        return .{ .code = .ediabas_error, .message = "The job finished but its results could not be read.", .details = .{ .object = details } };
     }
 
     /// BreakAndSettle (:1176): cancel, then wait on the runner (at most 50 ms at a time, as
@@ -491,9 +483,7 @@ const Session = struct {
     fn ensureInit(self: *Session, arena: Allocator) Allocator.Error!?Failure {
         if (self.init_called or self.init_failure != null) return self.init_failure;
         if (self.service.is_stuck) {
-            var details: std.json.ObjectMap = .empty;
-            try details.put(arena, "reason", .{ .string = stuck_reason });
-            self.init_failure = .{ .code = "ediabas_unavailable", .message = stuck_message, .details = .{ .object = details } };
+            self.init_failure = .{ .code = .ediabas_unavailable, .message = stuck_message, .details = try api.object(arena, &.{.{ "reason", .{ .string = stuck_reason } }}) };
             return self.init_failure;
         }
         self.service.options.runner.begin();
@@ -536,10 +526,10 @@ const Session = struct {
 /// now only disposes the session (the VM's telegram check it ran after Dispose went with the
 /// agent's EDIABAS path), and the reference answers a refused ENDE as its job ends
 /// (src/testing/job_cases.zig).
-fn endWith(session: *Session, arena: Allocator, outcome: describe.Outcome(Value)) Allocator.Error!describe.Outcome(Value) {
+fn endWith(session: *Session, arena: Allocator, outcome: api.Outcome(Value)) Allocator.Error!api.Outcome(Value) {
     const refused = session.dispose() orelse return outcome;
     switch (outcome) {
-        .failure => |f| if (std.mem.eql(u8, f.code, frame_refused)) return outcome,
+        .failure => |f| if (f.code == .frame_refused) return outcome,
         .ok => {},
     }
     return .{ .failure = try error_map.failure(arena, refused) };
@@ -572,7 +562,7 @@ fn wholeRequest(run: Service.ItemRun, f: Failure) Service.ItemRun {
 
 /// ApiFailure.Of(ApiErrors.NotRun, message): no details.
 fn notRun(message: []const u8) Failure {
-    return .{ .code = not_run, .message = message, .details = .null };
+    return .{ .code = .not_run, .message = message, .details = .null };
 }
 
 fn optString(v: ?[]const u8) Value {
@@ -580,7 +570,7 @@ fn optString(v: ?[]const u8) Value {
 }
 
 /// BatchItem: `{ok, result, error}`, the error `{code, message, details}`.
-fn batchItem(arena: Allocator, item: describe.Outcome(Value)) Allocator.Error!Value {
+fn batchItem(arena: Allocator, item: api.Outcome(Value)) Allocator.Error!Value {
     var out: std.json.ObjectMap = .empty;
     try out.ensureTotalCapacity(arena, 3);
     switch (item) {
@@ -592,26 +582,15 @@ fn batchItem(arena: Allocator, item: describe.Outcome(Value)) Allocator.Error!Va
         .failure => |f| {
             out.putAssumeCapacity("ok", .{ .bool = false });
             out.putAssumeCapacity("result", .null);
-            out.putAssumeCapacity("error", try errorValue(arena, f));
+            out.putAssumeCapacity("error", try api.errorValue(arena, f));
         },
     }
     return .{ .object = out };
 }
 
-/// ApiError as written: `{code, message, details}`.
-pub fn errorValue(arena: Allocator, f: Failure) Allocator.Error!Value {
-    var e: std.json.ObjectMap = .empty;
-    try e.ensureTotalCapacity(arena, 3);
-    e.putAssumeCapacity("code", .{ .string = f.code });
-    e.putAssumeCapacity("message", .{ .string = f.message });
-    e.putAssumeCapacity("details", f.details);
-    return .{ .object = e };
-}
-
 // ---- tests -----------------------------------------------------------------------------------
 
 const testing = std.testing;
-const audit_log = @import("../audit.zig");
 const scripted_mod = @import("../testing/scripted_runner.zig");
 const Scripted = scripted_mod.Scripted;
 const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
@@ -738,7 +717,7 @@ fn jobRequest(item: Value) !request.JobRequest {
 
 /// The answer as the front writes it: `{ok, result}`, or `{ok, error}` with the error's HTTP
 /// status first.
-fn responseValue(a: Allocator, outcome: describe.Outcome(Value)) !Value {
+fn responseValue(a: Allocator, outcome: api.Outcome(Value)) !Value {
     var out: std.json.ObjectMap = .empty;
     switch (outcome) {
         .ok => |v| {
@@ -755,8 +734,8 @@ fn responseValue(a: Allocator, outcome: describe.Outcome(Value)) !Value {
 
 fn errorWithStatus(a: Allocator, f: Failure) !Value {
     var e: std.json.ObjectMap = .empty;
-    try e.put(a, "status", .{ .integer = audit_log.status(f.code) });
-    try e.put(a, "code", .{ .string = f.code });
+    try e.put(a, "status", .{ .integer = api.status(f.code) });
+    try e.put(a, "code", .{ .string = api.text(f.code) });
     try e.put(a, "message", .{ .string = f.message });
     try e.put(a, "details", f.details);
     return .{ .object = e };
@@ -795,7 +774,7 @@ fn runRequest(c: *Case, ra: Allocator, method: []const u8, req: Value) !Observed
         try o.put(ra, "ecu", optString(i.ecu));
         try o.put(ra, "job", optString(i.job));
         try o.put(ra, "rule", optString(i.rule));
-        try o.put(ra, "errorCode", optString(i.error_code));
+        try o.put(ra, "errorCode", optString(if (i.error_code) |code| api.text(code) else null));
         try o.put(ra, "durationMs", .{ .integer = @intCast(i.duration_ms) });
         try items.append(.{ .object = o });
     }
@@ -973,7 +952,7 @@ fn checkStartedIn(a: Allocator, refusals: *usize, ours_expect: Value, want: Valu
     }
     for (errors.items) |e| {
         const code = try string(try field(e, "code"));
-        if (!std.mem.eql(u8, code, "job_not_allowed") and !std.mem.eql(u8, code, job_needs_review)) continue;
+        if (!std.mem.eql(u8, code, "job_not_allowed") and !std.mem.eql(u8, code, "job_needs_review")) continue;
         refusals.* += 1;
         const details = try field(e, "details");
         const job = try std.fmt.allocPrint(a, "{s} {s}", .{ try string(try field(details, "ecu")), try string(try field(details, "job")) });
@@ -1219,7 +1198,7 @@ test "startWithinSeconds: no item starts once the request has run that long; a r
         try testing.expectEqual(2, b.scripted.started.items.len);
         try testing.expectEqual(3, audit.items.len);
         try testing.expectEqual(null, audit.items[0].error_code);
-        try testing.expectEqualStrings("not_run", audit.items[2].error_code.?);
+        try testing.expectEqual(api.Code.not_run, audit.items[2].error_code.?);
         try testing.expectEqualStrings("E1", audit.items[2].ecu.?);
         try testing.expectEqualStrings("IDENT", audit.items[2].job.?);
         try testing.expectEqual(1_006_000, fixed.mono_ms);
@@ -1289,7 +1268,7 @@ test "once stuck, a further runJob or runJobs asks the runner for nothing" {
     // first; the first item that would begin is ediabas_unavailable, for the whole request.
     var audit: Audit = .{};
     const job = (try c.service.runJob(a, .{ .request = .{ .ecu = "e1", .job = "ident" }, .timeout_seconds = null }, &audit)).failure;
-    try testing.expectEqualStrings("ediabas_unavailable", job.code);
+    try testing.expectEqual(api.Code.ediabas_unavailable, job.code);
     try testing.expectEqualStrings(stuck_message, job.message);
     try testing.expectEqualStrings(stuck_reason, job.details.object.get("reason").?.string);
     try testing.expectEqualStrings("E1", audit.ecu.?);
@@ -1299,11 +1278,11 @@ test "once stuck, a further runJob or runJobs asks the runner for nothing" {
     var batch_audit: Audit = .{};
     const items = [_]request.JobRequest{ .{ .ecu = "E1", .job = "FS_LOESCHEN" }, .{ .ecu = "NOPE", .job = "IDENT" }, .{ .ecu = "E1", .job = "IDENT" }, .{ .ecu = "E1", .job = "FS_LESEN" } };
     const batch = (try c.service.runJobs(a, .{ .items = &items, .timeout_seconds = null }, &batch_audit)).failure;
-    try testing.expectEqualStrings("ediabas_unavailable", batch.code);
+    try testing.expectEqual(api.Code.ediabas_unavailable, batch.code);
     try testing.expectEqual(3, batch_audit.items.len);
-    try testing.expectEqualStrings("job_not_allowed", batch_audit.items[0].error_code.?);
-    try testing.expectEqualStrings("ecu_not_found", batch_audit.items[1].error_code.?);
-    try testing.expectEqualStrings("ediabas_unavailable", batch_audit.items[2].error_code.?);
+    try testing.expectEqual(api.Code.job_not_allowed, batch_audit.items[0].error_code.?);
+    try testing.expectEqual(api.Code.ecu_not_found, batch_audit.items[1].error_code.?);
+    try testing.expectEqual(api.Code.ediabas_unavailable, batch_audit.items[2].error_code.?);
 
     try testing.expectEqual(calls, c.scripted.calls);
     try testing.expectEqual(elapsed, c.fixed.mono_ms);
@@ -1362,7 +1341,7 @@ test "D70: a job the runner refused for its group's variant is job_not_allowed w
 
     var audit: Audit = .{};
     const f = (try b.service.runJob(a, .{ .request = .{ .ecu = "e1", .job = "ident" }, .timeout_seconds = null }, &audit)).failure;
-    try testing.expectEqualStrings("job_not_allowed", f.code);
+    try testing.expectEqual(api.Code.job_not_allowed, f.code);
     try testing.expectEqualStrings("The job policy refuses this job (rule deny.ecuJob). (E1 is t on this car.)", f.message);
     try testing.expectEqualStrings("t", f.details.object.get("ecu").?.string);
     try testing.expectEqualStrings("IDENT", f.details.object.get("job").?.string);
@@ -1461,7 +1440,7 @@ test "two requests on one service each screen the SGBD as it is on disk at that 
     {
         var audit: Audit = .{};
         const refused = (try svc.runJob(request_arena.allocator(), .{ .request = .{ .ecu = "E1", .job = "STATUS_X" }, .timeout_seconds = null }, &audit)).failure;
-        try testing.expectEqualStrings(job_needs_review, refused.code);
+        try testing.expectEqual(api.Code.job_needs_review, refused.code);
         try testing.expectEqualStrings("The description of STATUS_X mentions: schreib. The user can approve it in the agent config.", refused.message);
         try testing.expectEqualStrings(job_screen.screen_rule, audit.rule.?);
         try testing.expectEqual(1, scripted.started.items.len);
@@ -1508,7 +1487,7 @@ test "an allocation that fails while a job or a group's resolution runs never le
             try testing.expect(b.scripted.ended <= b.scripted.begun);
             if (got) |outcome| {
                 try testing.expect(!failing.has_induced_failure);
-                try testing.expectEqualStrings(job_timeout, outcome.failure.code);
+                try testing.expectEqual(api.Code.job_timeout, outcome.failure.code);
                 try testing.expectEqual(1, b.scripted.breaks);
                 try testing.expectEqual(1, b.scripted.ended);
                 break;
@@ -1540,7 +1519,7 @@ test "a group still at the car after its resolution is screened as the group's o
 
     var audit: Audit = .{};
     const f = (try svc.runJob(sa, .{ .request = .{ .ecu = "G1", .job = "STATUS_X" }, .timeout_seconds = null }, &audit)).failure;
-    try testing.expectEqualStrings("sgbd_unreadable", f.code);
+    try testing.expectEqual(api.Code.sgbd_unreadable, f.code);
     try testing.expectEqualStrings("G1's SGBD file could not be read as one (a group file is not an SGBD; the screen reads its variant). Nothing was sent.", f.message);
     try testing.expectEqual(null, audit.rule);
     try testing.expectEqual(0, scripted.started.items.len);

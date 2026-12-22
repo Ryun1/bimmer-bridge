@@ -37,6 +37,7 @@
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
+const api = ediabasd.api;
 const best_asm = ediabasd.testing.best_asm;
 const Asm = best_asm.Asm;
 const reg = best_asm.reg;
@@ -2738,7 +2739,7 @@ test "every case on the refused-with-another-message list is refused by the refe
             try testing.expectEqualStrings("job_needs_review", run.response.object.get("error").?.object.get("code").?.string);
             const got = run.got orelse return error.TestUnexpectedResult;
             try testing.expect(got == .refuse);
-            try testing.expectEqualStrings("job_needs_review", got.refuse.code);
+            try testing.expectEqual(api.Code.job_needs_review, got.refuse.code);
         }
     }
 }
@@ -2790,7 +2791,7 @@ test "job-cases.json's screen: cases, through the job service's screen reading t
                         return e;
                     };
                     const want = run.response.object.get("error").?;
-                    try testing.expectEqualStrings(want.object.get("code").?.string, f.code);
+                    try testing.expectEqualStrings(want.object.get("code").?.string, api.text(f.code));
                     if (onRefusedList(case_name)) {
                         listed += 1;
                         continue;
