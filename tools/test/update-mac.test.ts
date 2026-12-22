@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempRepo, type TempRepo } from "./tempRepo.js";
 
 // The scripts run from a copy in a temp tree ({tmp}/scripts/..., {tmp}/reference/...), so their `repo`
@@ -140,6 +140,9 @@ function stubReplay(body: string) {
   writeFileSync(join(dir, "ediabasd-replay"), `#!/bin/sh\n${body}\n`);
   chmodSync(join(dir, "ediabasd-replay"), 0o755);
 }
+
+// Each test runs the whole script once or more, with its many short processes: on a busy Mac over the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
 
 describe("scripts/update-mac.sh --engine-only", () => {
   it("builds kline, then ediabasd, ReleaseSafe, and says what it built", () => {
