@@ -412,6 +412,10 @@ protocol, the port voltage, the supported PIDs); `obd_read` (1–12 PIDs once), 
 - **Before interpreting a drive,** call `obd_log_stop` (a running log) or `obd_log_read` (a
   finished one, a session name from `obd_log_list`) and work from that summary, not from
   `obd_log_status`'s last values. A session that "ended without an end line" was cut off: say so.
+- **A chart of a log:** `obd_log_read` with `pids` (1–6, such as `["rpm", "coolant"]`) gives a CSV
+  table, the mean per bucket, in place of the summary: draw it with `time` as x and a PID's column
+  as y. A row with no values is a gap (listed above the table): never join a line across it.
+  Read the summary first; the means hide short peaks.
 - **The live page:** when `obd_log_start` or `obd_log_status` ends with a `Live page` line, give
   the user that address (`http://127.0.0.1:<port>/`, opened in a browser on the same Mac); with
   no such line there is no page, so do not make one up. It is for a passenger or a parked car,

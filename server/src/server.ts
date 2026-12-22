@@ -51,6 +51,7 @@ import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence } from "./macLatch.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
+import { obdLogsSection } from "./obd/daySection.js";
 import { ObdActions, registerObdTools, type ObdToolDeps } from "./obd/tools.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, WATCH_RUN_TIMEOUT_SECONDS, watchJob } from "./watch.js";
 
@@ -1050,7 +1051,7 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "A car session as a markdown report",
       description:
-        "Renders a stored car session as markdown: faults per ECU with their details, info memory, every other read in its usual view, and what changed since the previous session. " +
+        "Renders a stored car session as markdown: faults per ECU with their details, info memory, every other read in its usual view, the OBD logs of the same day (with an OBD reader set), and what changed since the previous session. " +
         "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks a session (its start as ediabas_changes lists it; default the newest). " +
         "With `save: true` the report is also written to the captures folder as bridge-session-YYYY-MM-DD-HHmm.md (never overwriting an existing file) and the result starts with its path. Read-only.",
       inputSchema: {
@@ -1096,7 +1097,8 @@ export function buildServer(parts: ServerParts): McpServer {
             const m = await meaningsOf(r.ecu, r.job, true);
             if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
           }
-          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events, block3Previous);
+          const obdLogs = parts.obd === undefined ? [] : obdLogsSection(obdSessionsDir(parts.obd.dataDir), [start, ...(cur.merged ?? [])]);
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events, block3Previous, obdLogs);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
           const dir = parts.capturesDir;
@@ -2139,7 +2141,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     obd:
       config.obdReader === undefined
         ? undefined
-        : { dataDir: config.dataDir, reader: config.obdReader, bleHelperPath: config.obdBleHelperPath, warnBelowVolts: config.battery.warnBelowVolts, auditLogPath: config.auditLogPath, spawn: deps.spawnObdlogd },
+        : { dataDir: config.dataDir, capturesDir: config.capturesDir, reader: config.obdReader, bleHelperPath: config.obdBleHelperPath, warnBelowVolts: config.battery.warnBelowVolts, auditLogPath: config.auditLogPath, spawn: deps.spawnObdlogd },
   };
 
   // A config error (an engine path that is not absolute, a setting left over from the VM backend)

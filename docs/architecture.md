@@ -99,7 +99,7 @@ Every file is in `server/src/`.
 | engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
 | output | `format*.ts`, `faults.ts`, `faultStatus.ts`, `textBudget.ts` | fault tables (miles first) and a fault's state in the module's words, describe and battery views; one text budget on every result |
 | audit | `audit.ts` | one line per tool call ([below](#logs-and-audit)) |
-| OBD reader | `obd/` (`tools.ts`, `client.ts`, `protocol.ts`, `daemon.ts`, `policy.ts`, `port.ts`, `blePort.ts`, `bleRules.ts`, `session.ts`, `logger.ts`, `scheduler.ts`, `sessionFile.ts`, `pids.ts`, `presets.ts`, `decode.ts`, `reply.ts`, `summary.ts`, `format.ts`, `cli.ts`, `dashboard.ts`, `dashboardPage.ts`, `dashboardMeta.ts`), `obdlogd.ts`, `obdlog.ts` | the `obd_*` tools, registered only when `obdReader` is set, and their client; the recorder and its socket protocol; the live page's listener, the page itself and its scales and thresholds; the line policy, judged again in each port's `write`; the serial and LE ports; the reader session, the log and its session file; the PID table and presets; the logger's command line |
+| OBD reader | `obd/` (`tools.ts`, `client.ts`, `protocol.ts`, `daemon.ts`, `policy.ts`, `port.ts`, `blePort.ts`, `bleRules.ts`, `session.ts`, `logger.ts`, `scheduler.ts`, `sessionFile.ts`, `pids.ts`, `presets.ts`, `decode.ts`, `reply.ts`, `summary.ts`, `series.ts`, `export.ts`, `compare.ts`, `daySection.ts`, `format.ts`, `cli.ts`, `dashboard.ts`, `dashboardPage.ts`, `dashboardMeta.ts`), `obdlogd.ts`, `obdlog.ts` | the `obd_*` tools, registered only when `obdReader` is set, and their client; the recorder and its socket protocol; the live page's listener, the page itself and its scales and thresholds; the line policy, judged again in each port's `write`; the serial and LE ports; the reader session, the log and its session file; the PID table and presets; the logger's command line |
 
 ## The request path
 
@@ -237,7 +237,7 @@ What the MCP server and the OBD recorder write there (the tools that use each: [
 | `car-log.json` | `carLog.ts` (`car_log_add`, `car_log_remove`) | the owner's dated events: a fuse out or in, locked, a drive |
 | `sweep.json`, `census/` | `sweepState.ts`, `census.ts` | the sweep's state; the census records |
 | `vehicle-order.json` | `vehicleOrder.ts` | the vehicle order read from the car |
-| `captures/` | `sessionReport.ts`, `trend.ts` | saved reports (`save: true`); `capturesDir` moves it |
+| `captures/` | `sessionReport.ts`, `trend.ts`, `obd/tools.ts` | saved reports (`save: true`) and the OBD logs the CLI exports as CSV; `capturesDir` moves it |
 | `obd-logs/` | the recorder (`server/src/obd/sessionFile.ts`) | one session file per OBD log, `<session>.jsonl` |
 | `obd/` | the recorder (`server/src/obd/daemon.ts`) | `obdlogd.lock`, `obdlogd.sock` and the recorder's own log, `obdlogd.log` |
 

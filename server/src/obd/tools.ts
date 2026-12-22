@@ -1,11 +1,14 @@
-import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ObdReaderSettings } from "../config.js";
-import { BridgeError, cleanText, invalidArguments } from "../errors.js";
+import { BridgeError, cleanText, configError, invalidArguments } from "../errors.js";
+import { saveNew } from "../sessionReport.js";
 import { ObdClient } from "./client.js";
 import { compareSessions } from "./compare.js";
+import { sessionCsv } from "./export.js";
 import {
   formatDtcs,
   formatHealth,
@@ -25,6 +28,7 @@ import { DEFAULT_ENGINE_OFF_STOP_MS } from "./logger.js";
 import { defaultObdPolicyPath } from "./policy.js";
 import { COLDSTART_MAX_MINUTES, PRESET_NAMES, type PresetName } from "./presets.js";
 import { sessionsDir, type DaemonConfig } from "./protocol.js";
+import { MAX_SERIES_PIDS, seriesText } from "./series.js";
 import { listSessions, readSession, summarise, type Session, type SessionListing } from "./summary.js";
 
 /**
@@ -38,6 +42,8 @@ import { listSessions, readSession, summarise, type Session, type SessionListing
 export interface ObdToolDeps {
   /** Config.dataDir: sessions in `<dataDir>/obd-logs`, the socket in `<dataDir>/obd`. */
   dataDir: string;
+  /** Config.capturesDir: where the CLI's `export` saves a CSV. */
+  capturesDir: string;
   /** config.obdReader: a Bluetooth serial device (spp) or a Bluetooth LE reader (ble). */
   reader: ObdReaderSettings;
   /** config.obdBleHelperPath: the obd-ble helper a ble reader is reached through (required, so OBD_BLE_PATH is never dropped). */
@@ -72,9 +78,15 @@ export const LogReadInput = {
   session: z.string().min(1).max(200).describe("A session name exactly as obd_log_list gives it."),
   from: z.string().max(40).optional().describe("Window start: an offset from the log's start (+06:30, 1:02:00) or an ISO time."),
   to: z.string().max(40).optional().describe("Window end, as from."),
-  bucketSec: z.number().int().min(1).max(86_400).optional().describe("Bucket width in seconds (default about 20 buckets)."),
+  bucketSec: z.number().int().min(1).max(86_400).optional().describe("Bucket width in seconds (default about 20 buckets; with pids about 60)."),
+  pids: z
+    .array(PidName)
+    .min(1)
+    .max(MAX_SERIES_PIDS)
+    .optional()
+    .describe(`To chart a log: 1-${MAX_SERIES_PIDS} PIDs (keys, volts, or hex); the answer is then a CSV table of their mean per bucket in place of the summary.`),
 };
-export type LogReadArgs = { session: string; from?: string | undefined; to?: string | undefined; bucketSec?: number | undefined };
+export type LogReadArgs = { session: string; pids?: string[] | undefined; from?: string | undefined; to?: string | undefined; bucketSec?: number | undefined };
 
 export const LogCompareInput = {
   a: z.string().min(1).max(200).describe("The first session (the earlier or baseline log), a name exactly as obd_log_list gives it."),
@@ -195,15 +207,50 @@ export class ObdActions {
 
   async logRead(a: LogReadArgs): Promise<string> {
     const { listed, session } = this.listedSession(a.session);
-    const text = summarise(session, {
+    const window = {
       ...(a.from === undefined ? {} : { from: a.from }),
       ...(a.to === undefined ? {} : { to: a.to }),
       ...(a.bucketSec === undefined ? {} : { bucketSec: a.bucketSec }),
+    };
+    if (a.pids !== undefined) return seriesText(session, { pids: a.pids, ...window });
+    const text = summarise(session, {
+      ...window,
       ...(this.deps.warnBelowVolts === undefined ? {} : { thresholds: { voltsLow: this.deps.warnBelowVolts } }),
     });
     if (listed.ended) return text;
     const { running } = await this.recording();
     return running === listed.name ? `This log is still recording; the summary covers it up to now.\n\n${text}` : text;
+  }
+
+  /**
+   * The CLI's `export`: a listed session as CSV (export.ts), in the captures folder or at `out`; an
+   * existing file is never overwritten. Not a tool: a file is for a person at a terminal.
+   */
+  async logExport(a: { session: string; out?: string | undefined }): Promise<string> {
+    const { listed, session } = this.listedSession(a.session);
+    const csv = sessionCsv(session);
+    const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+    let path: string;
+    if (a.out === undefined) {
+      const dir = this.deps.capturesDir;
+      try {
+        path = saveNew(dir, listed.name, "csv", csv.text);
+      } catch (e) {
+        throw configError(`The CSV could not be saved in the captures folder ${dir} (capturesDir): ${cleanText((e as Error).message, 300)}. Fix the folder, or give --out.`);
+      }
+    } else {
+      path = resolve(a.out);
+      try {
+        writeFileSync(path, csv.text, { encoding: "utf8", flag: "wx" });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") throw invalidArguments(`${path} exists already; it was left as it is. Give another --out.`);
+        throw invalidArguments(`The CSV could not be written: ${cleanText((e as Error).message, 300)}.`);
+      }
+    }
+    const saved = `Saved to ${path} (${count(csv.readings, "reading")}, ${count(csv.gaps, "gap")}).`;
+    if (listed.ended) return saved;
+    const { running } = await this.recording();
+    return `${saved}\n${running === listed.name ? "This log is still recording; the file covers it up to now." : "This log has no end line: it may have been cut off."}`;
   }
 
   /** The fuel trims of two listed sessions by operating cell (compare.ts). Reads the two files; the recorder is asked only whether it is writing one that has no end line. */
@@ -327,7 +374,8 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
       title: "Summarise an OBD log",
       description:
         "Summarise one OBD log session by name (as obd_log_list gives it): a per-PID table, events (thresholds, steps, gaps, the end) and min/mean/max per time bucket, " +
-        "optionally for a window (from, to) and a bucket width. Reads files only; nothing is sent to the car. Read-only.",
+        "optionally for a window (from, to) and a bucket width. With pids, a CSV table of those PIDs over time to draw a chart from, in place of the summary: " +
+        "a time column, a column per PID, and a row with no values wherever there was a gap. Reads files only; nothing is sent to the car. Read-only.",
       inputSchema: LogReadInput,
       annotations: { title: "Summarise an OBD log", ...readOnly },
     },

@@ -221,6 +221,12 @@ interface LogRun {
   endReason: string | null;
 }
 
+/** A `logStart` that has been asked for and is not a log yet: waiting its turn, or opening the reader. */
+interface LogStart {
+  /** `logStop` ended it: it must not become a log. */
+  cancelled: boolean;
+}
+
 /** The lock: an flock taken by the open itself (macOS), or a pid file elsewhere (Linux CI; plan 9 dropped Linux as a target). */
 interface Lock {
   release(): void;
@@ -399,6 +405,8 @@ class Daemon implements DaemonHandle {
   private own: Own | null = null;
   private log: LogRun | null = null;
   private lastLog: LogRun | null = null;
+  /** The starts in flight: `logStop`, `shutdown` and a second bridge version see a log here before `log` is set. */
+  private readonly starts = new Set<LogStart>();
   private awake: KeepAwakeHold | null = null;
   private readonly closings = new Set<Promise<void>>();
   /** Reconnect opens of a log stopped while they were pending: each ends once its session (if any) has closed. */
@@ -532,7 +540,7 @@ class Daemon implements DaemonHandle {
         ok: false,
         code: "obd_version_mismatch",
         message: `This OBD recorder speaks protocol ${this.version}, the request ${cleanText(String(req.v), 20)}.`,
-        running: this.log !== null,
+        running: this.log !== null || this.startPending(),
       });
       return;
     }
@@ -583,6 +591,7 @@ class Daemon implements DaemonHandle {
         if (this.log !== null) {
           return Promise.reject(new BridgeError("obd_busy", `An OBD log is running (${this.log.session}); stop it before the recorder can exit.`));
         }
+        if (this.startPending()) return Promise.reject(new BridgeError("obd_busy", "An OBD log is starting; stop it before the recorder can exit."));
         return Promise.resolve({ exiting: true });
     }
   }
@@ -699,6 +708,16 @@ class Daemon implements DaemonHandle {
     return run;
   }
 
+  /** Whether a log is on its way (a start that `logStop` has already ended is not). */
+  private startPending(): boolean {
+    return [...this.starts].some((s) => !s.cancelled);
+  }
+
+  /** Refuses reader work once the recorder is closing: what it opened or started would outlive the close. */
+  private refuseIfClosing(): void {
+    if (this.closing !== null) throw new BridgeError("obd_no_daemon", "The OBD recorder (obdlogd) is closing, so this was not done. Ask again once: the next call starts a new recorder.");
+  }
+
   private async settle(): Promise<void> {
     while (this.closings.size > 0) await Promise.all([...this.closings]);
   }
@@ -736,7 +755,7 @@ class Daemon implements DaemonHandle {
   /**
    * Runs a one-shot op: through the logger while a log runs, else on the daemon's own session. A
    * log that has ended (its logger is done, `runLog` not yet) is no log: the op runs on the
-   * daemon's own session, which opens once the log's session has closed.
+   * daemon's own session, which opens once the log's session has closed. Refused once the recorder is closing.
    */
   private withReader<T>(fn: (s: ElmSession, info: ElmInfo) => Promise<T>): Promise<T> {
     return this.serial(async () => {
@@ -749,6 +768,7 @@ class Daemon implements DaemonHandle {
           if (!(e instanceof LogEndedError)) throw e;
         }
       }
+      this.refuseIfClosing();
       if (this.own === null) {
         const own = await this.openSession();
         own.port.onClose(() => {
@@ -925,6 +945,11 @@ class Daemon implements DaemonHandle {
     };
   }
 
+  /**
+   * Starts a log. Until it is one it is in `starts`, so a stop or a close that comes while the
+   * reader opens (seconds; a Bluetooth LE scan up to ~20) is not missed: `check` refuses it
+   * before and after each wait, and from the last `check` to `this.log = run` nothing is awaited.
+   */
   private async logStart(a: z.infer<typeof LogStartArgs>): Promise<unknown> {
     if (a.preset !== undefined && a.pids !== undefined) throw new BridgeError("invalid_arguments", "Give a preset or a PID list, not both.");
     const preset: PresetName | "custom" = a.pids !== undefined ? "custom" : (a.preset ?? "drive");
@@ -941,13 +966,34 @@ class Daemon implements DaemonHandle {
     for (const { def } of defs) line(this.opts.policy, { service: 0x01, pid: def.pid });
     const label = a.label ?? preset;
 
+    const start: LogStart = { cancelled: false };
+    const check = () => {
+      this.refuseIfClosing();
+      if (start.cancelled) throw new BridgeError("cancelled", "The log was stopped (obd_log_stop) before it had started: nothing was recorded.");
+    };
+    this.starts.add(start);
     return this.serial(async () => {
+      check();
       if (this.log !== null) {
         throw new BridgeError("obd_busy", `An OBD log is already running (${this.log.session}). Stop it first (obd_log_stop).`);
       }
       // Never two sessions on the port: the daemon's own one closes (ATPC) first.
       this.closeOwn();
-      const first = await this.openSession();
+      const first = await this.openSession().catch((e: unknown) => {
+        // A start the user stopped says so, whether or not the reader would have opened.
+        if (start.cancelled) check();
+        throw e;
+      });
+      try {
+        check();
+        // Before the session file: its wait must not fall between the last check and the log.
+        await this.ensureDashboard();
+        check();
+      } catch (e) {
+        first.session.close();
+        throw e;
+      }
+      const dash = this.dashboard;
       const now = new Date();
       const header = {
         started: now.toISOString(),
@@ -967,8 +1013,6 @@ class Daemon implements DaemonHandle {
         first.session.close();
         throw e;
       }
-      await this.ensureDashboard();
-      const dash = this.dashboard;
       let pending: GentleSession | null = first.session;
       const logger = new Logger(
         {
@@ -1040,7 +1084,7 @@ class Daemon implements DaemonHandle {
         estimatedRatePerSec: Object.fromEntries(defs.map(({ def, weight }) => [def.key, Math.round(((5 * weight) / total) * 100) / 100])),
         ...this.dashboardField(),
       };
-    });
+    }).finally(() => this.starts.delete(start));
   }
 
   /** Runs the logger to its end, then releases the reader and the keep-awake. Never rejects. */
@@ -1071,7 +1115,14 @@ class Daemon implements DaemonHandle {
   private async logStop(): Promise<unknown> {
     const run = this.log;
     const t0 = performance.now();
+    const starting = this.startPending();
+    for (const s of this.starts) s.cancelled = true;
     if (run === null) {
+      if (starting) {
+        // Answered at once: the start ends by itself when its open does, and closes what it opened.
+        await this.audit({ time: new Date(), tool: "obdlogd:logStop", outcome: "ok", durationMs: performance.now() - t0, job: "(starting)" });
+        return { stopped: false, starting: true };
+      }
       const last = this.lastLog;
       return last === null ? { stopped: false } : { stopped: false, session: last.session, endReason: last.endReason, summary: this.summary(last) };
     }
