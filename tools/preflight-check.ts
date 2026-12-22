@@ -172,7 +172,7 @@ async function check(mode: "regression" | "warm", config: Config, backend: Await
       log(`warning: audit log ${config.auditLogPath} not readable`);
     }
     const set = new Set(collectJobs(sessions, (last ?? {}) as Record<string, never>));
-    // The vehicle_status batch exactly as server.ts sends it.
+    // The vehicle_status batch exactly as ediabas_vehicle_status sends it.
     for (const b of vehicleBatch(config.voltageSources)) set.add(key(b.ecu, b.job));
     jobs = [...set].sort();
     auditOnly = collectAuditJobs(audit, jobs).sort();

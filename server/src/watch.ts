@@ -5,6 +5,7 @@
  * job status ends it.
  */
 import type { JobResult } from "./apiTypes.js";
+import { StoppedAtWrite, type AtWrite } from "./backend.js";
 import { errorText, toBridgeError } from "./errors.js";
 import { cleanName, formatKm, inlineValue, kmKeys, plural, type ResultSet } from "./formatCommon.js";
 import { formatJobResult } from "./formatEdiabas.js";
@@ -15,8 +16,8 @@ export const WATCH_MAX_RUNS = 45;
 export const WATCH_RUN_TIMEOUT_SECONDS = 10;
 
 export interface WatchDeps {
-  /** One run of the job; throws on any error. */
-  runOnce: () => Promise<JobResult>;
+  /** One run of the job, the watch's time (`atWrite`) asked as it is written; throws on any error, or StoppedAtWrite. */
+  runOnce: (atWrite: AtWrite) => Promise<JobResult>;
   sleep: (ms: number) => Promise<void>;
   /** The clock (ms). */
   now: () => number;
@@ -73,10 +74,16 @@ function cancelledAt(ms: number, runs: number): string {
   return `Stopped at ${stamp(ms)}: the client cancelled this call; nothing ${runs > 0 ? "more " : ""}was sent.`;
 }
 
+/** The stop line of a watch whose first run was still waiting when its time was up: nothing was sent. */
+function waitedOut(ms: number): string {
+  return `Stopped at ${stamp(ms)}: the watch's time was up while its first run waited behind another request; nothing was sent.`;
+}
+
 /**
  * Runs the job at t = 0, interval, 2·interval … (run start to run start; a run that takes longer
  * than the interval is followed at once, never overlapped) while t < duration and fewer than
- * WATCH_MAX_RUNS have run. The first read prints whole; later reads print only their changes,
+ * WATCH_MAX_RUNS have run. The duration is judged again as a run is written: one that waited behind
+ * another tool's request until the time was up is not sent. The first read prints whole; later reads print only their changes,
  * stamped `+mm:ss`, unchanged reads collapsed. The first error ends the watch with a stop line;
  * an error on the first run is thrown, as there is nothing to show. A read whose job status is
  * not OKAY is shown, then ends the watch with a stop line naming the status.
@@ -113,8 +120,17 @@ export async function watchJob(deps: WatchDeps, o: { intervalSeconds: number; du
     next = start + intervalMs;
     let r: JobResult;
     try {
-      r = await deps.runOnce();
+      r = await deps.runOnce((): ReturnType<AtWrite> => (deps.now() - t0 >= durationMs ? { stop: "the watch's time was up" } : {}));
     } catch (e) {
+      if (e instanceof StoppedAtWrite) {
+        runs--;
+        flush();
+        if (prev === null) {
+          stopped = waitedOut(deps.now() - t0);
+          lines.push(stopped);
+        }
+        break;
+      }
       // The client cancelled while this run's request waited to be written (NativeClient
       // beforeJobWrite): the run did not happen, the same stop as the check above.
       if (toBridgeError(e).code === "cancelled") {

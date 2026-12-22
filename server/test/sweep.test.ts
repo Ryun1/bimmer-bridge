@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError, engineError } from "../src/errors.js";
-import { isNoAnswer, sweepCall, VOLTAGE_EVERY, type SweepDeps, type SweepOptions } from "../src/sweep.js";
+import { isNoAnswer, sweepCall as sweepCallOf, VOLTAGE_EVERY, type SweepOptions } from "../src/sweep.js";
 import type { SweepState } from "../src/sweepState.js";
-import { batchFrom } from "./fakeBatch.js";
+import { batchFrom, loopDeps, type RunFakes } from "./fakeBatch.js";
+
+const sweepCall = (d: RunFakes, ...rest: Parameters<typeof sweepCallOf> extends [unknown, ...infer R] ? R : never) => sweepCallOf(loopDeps(d), ...rest);
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -32,7 +34,7 @@ const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({
 const opts = (over: Partial<SweepOptions> = {}): SweepOptions => ({ details: false, includeInfoMemory: false, budgetSeconds: 30, census: false, ...over });
 
 interface Rig {
-  deps: SweepDeps;
+  deps: RunFakes;
   /** Every job that ran, in order: the single requests and each batch item that was started. */
   calls: string[];
   /** Each jobs request's items, as sent. */
@@ -45,14 +47,14 @@ interface Rig {
  * A fake car: `answers` keyed by `ECU:JOB[:args]` (a function gets the call count); anything not
  * listed answers "no faults" (FS_LESEN) or 12.5 V (voltage). Each call advances the clock by `step` ms.
  */
-function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<SweepDeps> & { step?: number; sessionAgoMs?: number | null } = {}): Rig {
+function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<RunFakes> & { step?: number; sessionAgoMs?: number | null } = {}): Rig {
   const clock = { t: T0 };
   const calls: string[] = [];
   const requests: string[][] = [];
   const saves: SweepState[] = [];
   const step = over.step ?? 1000;
   const sessionStart = over.sessionAgoMs === null ? null : T0 - (over.sessionAgoMs ?? 60_000);
-  const runJob: SweepDeps["runJob"] = async (req) => {
+  const runJob: RunFakes["runJob"] = async (req) => {
       const key = `${req.ecu}:${req.job}${req.args === undefined ? "" : `:${req.args}`}`;
       calls.push(key);
       clock.t += step;
@@ -66,7 +68,7 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
       if (req.job === "IS_LESEN") return result(req.ecu, "IS_LESEN", [{ JOB_STATUS: "OKAY" }]);
       return result(req.ecu, req.job, [{ JOB_STATUS: "OKAY" }]);
   };
-  const deps: SweepDeps = {
+  const deps: RunFakes = {
     runJob,
     runJobs: batchFrom(runJob, () => clock.t, requests),
     allowed: () => null,
@@ -759,7 +761,7 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
     for (const [code, owed] of [["ediabas_error", false], ["ediabas_busy", true]] as const) {
       const r = rig();
       const inner = r.deps.runJobs;
-      const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+      const runJobs: RunFakes["runJobs"] = async (reqs, o) => {
         if (reqs.some((q) => q.job === "IDENT")) {
           r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
           throw err(code, "whole request failed");
@@ -784,7 +786,7 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
   it("a whole-request engine error of the FS_LESEN request prints one line per module, each ending with its IDENT text", async () => {
     const r = rig();
     const inner = r.deps.runJobs;
-    const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+    const runJobs: RunFakes["runJobs"] = async (reqs, o) => {
       if (reqs.some((q) => q.job === "FS_LESEN")) {
         r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
         throw err("ediabas_error", "whole request failed");
@@ -851,7 +853,7 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
   it("a bad_request on the IDENT request stops for good: the FS_LESEN marks stay, no ident, nothing more sent", async () => {
     const r = rig();
     const inner = r.deps.runJobs;
-    const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+    const runJobs: RunFakes["runJobs"] = async (reqs, o) => {
       if (reqs.some((q) => q.job === "IDENT")) {
         r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
         throw oldEngine();
@@ -892,7 +894,7 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
   it("a whole-request bad_request on an owed-read request: final stop, the owed reads stay owed, nothing marked", async () => {
     const done: SweepState["done"] = { M1: { at: "x", outcome: "read", variant: null, faults: [] }, M2: { at: "x", outcome: "read", variant: null, faults: [] } };
     const r = rig();
-    const runJobs: SweepDeps["runJobs"] = async (reqs) => {
+    const runJobs: RunFakes["runJobs"] = async (reqs) => {
       r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
       throw oldEngine();
     };
@@ -910,7 +912,7 @@ describe("sweepCall with census: true (IDENT in the same pass)", () => {
     const r = rig({}, { allowed: (q) => ((q.ecu === "M2" || q.ecu === "M5") && q.job === "FS_LESEN" ? "R1" : null) });
     const inner = r.deps.runJobs;
     let identRequests = 0;
-    const runJobs: SweepDeps["runJobs"] = async (reqs, o) => {
+    const runJobs: RunFakes["runJobs"] = async (reqs, o) => {
       if (reqs.some((q) => q.job === "IDENT") && ++identRequests === 2) {
         r.requests.push(reqs.map((q) => `${q.ecu}:${q.job}`));
         throw oldEngine();

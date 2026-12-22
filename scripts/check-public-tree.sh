@@ -59,6 +59,7 @@ TEST_USERS="test test-home me o t suite synthuser user"
 IFS= read -r -d '' allow_list <<'ALLOW' || true
 # ALLOW-BEGIN
 vin	value:WBASYNTH0TEST1234	the removed fixture scrubber's synthetic VIN, not a car's (tools/test/check-public-tree.test.ts; the publish plan; this list)
+recording	server/test/data/tools-list.json	the tools' own schemas, no recording: ediabas_visit_report has an argument named vin
 # ALLOW-END
 ALLOW
 

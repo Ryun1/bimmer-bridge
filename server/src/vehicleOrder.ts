@@ -183,9 +183,6 @@ export function orderLine(r: FaRead, mapped: number, settingsName = "config.loca
 /** The job that reads the vehicle order from the module vehicleOrder.ecu names. */
 export const ORDER_JOB = "C_FA_LESEN";
 
-/** How every captureOrder line that stores nothing begins. */
-export const NOT_STORED = "Vehicle order not stored: ";
-
 /** BMW's offline decoder: one job on this Mac's engine, nothing sent to the car (job policy 8). */
 export const DECODER = { ecu: "FA", job: "FA_STREAM2STRUCT", results: "JOB_STATUS;STANDARD_FA" } as const;
 
@@ -291,23 +288,31 @@ export function streamOf(r: JobResult): { stream: string } | { problem: string }
   return { stream };
 }
 
+/** What a decode gave: stored (its line), or why not (a whole clause, its full stop included). */
+export type OrderOutcome = { stored: true; line: string } | { stored: false; why: string };
+
+/** An outcome as the line to add to a tool's answer. */
+export const orderText = (o: OrderOutcome): string => (o.stored ? o.line : `Vehicle order not stored: ${o.why}`);
+
+export interface DecodeDeps {
+  run: (req: { ecu: string; job: string; args: string; results: string }) => Promise<JobResult>;
+  store: VehicleOrderStore;
+  now: () => number;
+}
+
 /**
  * Decodes `read` with one offline job and stores the order. `run` is the server's guarded job call
- * (policy, health check, pre-flight, engine). Returns the line to add to the answer. It throws only
+ * (policy, health check, pre-flight, engine). It throws only
  * the decoder run's own error when its code ends a run for good (FINAL_CODES: a latch, a lost or
  * timed-out job, the cable in use): from a job that sends nothing that is never a note (PE-R32).
  * Nothing is stored unless the read says BELEGT, the decoder says OKAY and the decoded order is
  * whole (a chassis, at least one option code, no text left unplaced). No line is built from the
  * stream, the decoder's argument or its answer.
  */
-export async function captureOrder(
-  d: { run: (req: { ecu: string; job: string; args: string; results: string }) => Promise<JobResult>; store: VehicleOrderStore; now: () => number },
-  ecu: string,
-  read: JobResult,
-): Promise<string> {
+export async function decodeOrder(d: DecodeDeps, ecu: string, read: JobResult): Promise<OrderOutcome> {
   const decoder = `the decoder ${DECODER.ecu} ${DECODER.job}`;
   let earlier = false;
-  const notStored = (why: string) => `${NOT_STORED}${why}.${earlier ? " The earlier one is kept." : ""}`;
+  const notStored = (why: string): OrderOutcome => ({ stored: false, why: `${why}.${earlier ? " The earlier one is kept." : ""}` });
   try {
     earlier = d.store.load() !== null;
     const s = streamOf(read);
@@ -328,14 +333,14 @@ export async function captureOrder(
     if (order === null || notWhole(order) !== null) return notStored("the decoder's answer was not understood");
     if (!d.store.save({ version: 1, ecu, readAt: new Date(d.now()).toISOString(), order })) return notStored("it could not be written to this Mac's store");
     const type = order.typeKey ? `, type ${order.typeKey}` : "";
-    return `Vehicle order stored: ${cleanText(order.chassis, 40)}${type}, ${order.options.length} option codes.`;
+    return { stored: true, line: `Vehicle order stored: ${cleanText(order.chassis, 40)}${type}, ${order.options.length} option codes.` };
   } catch (e) {
     if (e instanceof FinalDecoderFailure) throw e.error;
     return notStored("an internal error stopped it");
   }
 }
 
-/** Carries the decoder's final-class error past captureOrder's catch-all. */
+/** Carries the decoder's final-class error past decodeOrder's catch-all. */
 class FinalDecoderFailure {
   readonly error: BridgeError;
   constructor(error: BridgeError) {

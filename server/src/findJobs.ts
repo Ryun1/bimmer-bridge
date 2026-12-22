@@ -5,7 +5,7 @@
  */
 
 import type { AgentVerdict, DescribeFileList } from "./apiTypes.js";
-import type { EdiabasBackend } from "./backend.js";
+import type { SgbdFiles } from "./backend.js";
 import { BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { cleanName } from "./formatCommon.js";
 import type { PolicyGuard, Verdict } from "./policy.js";
@@ -20,7 +20,7 @@ const NOT_SEARCHED = "results not searched: this ediabasd's describeFile has no 
 const READ_FROM = "read from the SGBD file; nothing sent to the car";
 
 export interface FindJobsDeps {
-  client: Pick<EdiabasBackend, "describeFileJobs">;
+  client: Pick<SgbdFiles, "describeFileJobs">;
   policy: Pick<PolicyGuard, "checkShape" | "evaluate">;
 }
 

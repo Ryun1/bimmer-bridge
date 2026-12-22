@@ -3,11 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
-import { CensusStore, censusCall, censusRecord, formatCensus, identFields, sweepCensusRecord, type CensusDeps, type CensusRecord } from "../src/census.js";
+import { CensusStore, censusCall as censusCallOf, censusRecord, formatCensus, identFields, sweepCensusRecord, type CensusRecord } from "../src/census.js";
 import { BridgeError } from "../src/errors.js";
-import { sweepCall } from "../src/sweep.js";
+import { sweepCall as sweepCallOf } from "../src/sweep.js";
 import type { SweepState } from "../src/sweepState.js";
-import { batchFrom } from "./fakeBatch.js";
+import { batchFrom, loopDeps, type RunFakes } from "./fakeBatch.js";
+
+const censusCall = (d: RunFakes, ...rest: Parameters<typeof censusCallOf> extends [unknown, ...infer R] ? R : never) => censusCallOf(loopDeps(d), ...rest);
+const sweepCall = (d: RunFakes, ...rest: Parameters<typeof sweepCallOf> extends [unknown, ...infer R] ? R : never) => sweepCallOf(loopDeps(d), ...rest);
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -26,14 +29,14 @@ const noAnswer = () => err("ediabas_error", "EDIABAS reported error 19", { error
 const mods = (n: number) => Array.from({ length: n }, (_, i) => ({ ecu: `M${i + 1}`, why: ["always"] }));
 const fresh = (list = mods(3), over: Partial<SweepState> = {}): SweepState => ({ startedAt: new Date(T0).toISOString(), list, sessions: [], done: {}, previousSilent: [], ...over });
 
-function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<CensusDeps> & { step?: number; sessionAgoMs?: number | null } = {}) {
+function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, over: Partial<RunFakes> & { step?: number; sessionAgoMs?: number | null } = {}) {
   const clock = { t: T0 };
   const calls: string[] = [];
   const requests: string[][] = [];
   const saves: SweepState[] = [];
   const step = over.step ?? 1000;
   const sessionStart = over.sessionAgoMs === null ? null : T0 - (over.sessionAgoMs ?? 60_000);
-  const runJob: CensusDeps["runJob"] = async (req) => {
+  const runJob: RunFakes["runJob"] = async (req) => {
       const key = `${req.ecu}:${req.job}`;
       calls.push(key);
       clock.t += step;
@@ -45,7 +48,7 @@ function rig(answers: Record<string, Answer | ((n: number) => Answer)> = {}, ove
       if (key === VOLT_KEY) return volts(12.5);
       return ident(req.ecu);
   };
-  const deps: CensusDeps = {
+  const deps: RunFakes = {
     runJob,
     runJobs: batchFrom(runJob, () => clock.t, requests),
     allowed: () => null,

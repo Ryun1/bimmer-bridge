@@ -10,13 +10,16 @@ import {
   DECODER,
   ORDER_JOB,
   VehicleOrderStore,
-  captureOrder,
+  decodeOrder,
   orderLine,
+  orderText,
   orderWhere,
   readVehicleOrder,
   streamOf,
   type StoredOrder,
 } from "../src/vehicleOrder.js";
+
+const captureOrder = async (...a: Parameters<typeof decodeOrder>) => orderText(await decodeOrder(...a));
 
 // A made-up order: no file or value from a real car.
 const TEXT = "E99_#0101&AAAA%0B00*ZZ11$1AA$2BB";
