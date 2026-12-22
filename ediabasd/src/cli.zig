@@ -297,6 +297,7 @@ fn unlatch(io: std.Io, arena: Allocator, path: []const u8, out: *std.Io.Writer, 
 // ---- tests ---------------------------------------------------------------------------------
 
 const testing = std.testing;
+const dry_once_stuck = @import("testing/dry_once_stuck.zig");
 const scripted_runner = @import("testing/scripted_runner.zig");
 const cable_rig = @import("testing/cable_rig.zig");
 
@@ -400,7 +401,7 @@ test "answer: a stuck request that then runs out of memory still latches and giv
     defer tmp.cleanup();
     const t = try stuckFront(a, &tmp);
     defer t.front.deinit();
-    var dry: stdio.DryOnceStuck = .{ .front = t.front };
+    var dry: dry_once_stuck.DryOnceStuck = .{ .front = t.front };
     var out: std.Io.Writer.Allocating = .init(a);
     try testing.expectEqual(stdio.exit_stuck, try answer(dry.allocator(), t.front, "job", t.p, &out.writer));
     try testing.expect(dry.refused > 0);
