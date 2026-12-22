@@ -328,8 +328,9 @@ is a bug. If the file's meaning changes, raise its `version`, and update
 [policy/README.md](../policy/README.md).
 
 The shared case files are all in `policy/cases/` (the job policy's two, the telegram rule's two, the
-description screen's, the Windows-1252 table's and the OBD line policy's), and the parity
-harness's golden files are in `policy/cases/golden/`
+description screen's, the Windows-1252 table's and the OBD line policy's). The parity harness's job
+lists, which both engines run, are in `policy/cases/jobs/`, and its golden files in
+`policy/cases/golden/`
 ([policy/cases/golden/README.md](../policy/cases/golden/README.md)): their runner (`coverage run`,
 `compare`, `opcodes`), `census` and their tests are in `reference/harness/`
 ([reference/harness/README.md](../reference/harness/README.md)). A release

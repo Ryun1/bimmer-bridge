@@ -115,7 +115,7 @@ step "Checking the git tree"
 DIRTY_STOP=0
 # The tree is dirty if a tracked file anywhere has uncommitted changes, or if an untracked file
 # that .gitignore does not cover sits under a path the release reads: the Zig builds read policy/
-# (its cases/ and cases/golden/ too), gate/ and reference/harness/coverage, the stage and the archive take server/,
+# (its cases/, cases/golden/ and cases/jobs/ too) and gate/, the stage and the archive take server/,
 # policy/ and skills/ (and obd-ble/: the archive its sources, the stage on macOS its build), and the suites read
 # reference/, scripts/ and tools/. Untracked scratch elsewhere (notes under docs/, say) does
 # not count. Read-only git commands only, here and in the archive step.

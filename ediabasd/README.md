@@ -51,7 +51,7 @@ needs no submodule. The suite command passes `-Drequire_test_ecu=true`, as CI do
 missing folder fails those tests instead of skipping them
 (`git submodule update --init third_party/ediabaslib` fetches it).
 
-The test step embeds files of `policy/cases/golden/` and `reference/harness/coverage/jobs.json`, and the install
+The test step embeds files of `policy/cases/golden/` and `policy/cases/jobs/jobs.json`, and the install
 depends on the test step, so a plain `zig build` fails while a golden file and the counts the
 Zig tests pin disagree (see
 [Changing the job list](../policy/cases/golden/README.md#changing-the-job-list)).
@@ -512,7 +512,7 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   writes it. It prints a line per run, `results12: 23 steps` or
   `results11: the trace ends inside a job, after N steps` (its `TEST_CFG_FLAGS` closes the .NET
   trace), then `125 of 125 runs followed to their end, 58920 steps compared`. Steps are compared `>`
-  lines. With `--jobs FILE`, the job list the trace was made from (`reference/harness/coverage/jobs.json`,
+  lines. With `--jobs FILE`, the job list the trace was made from (`policy/cases/jobs/jobs.json`,
   `tail-jobs.json`, `fixture-jobs.json`), the engine (`ediabasd/src/interp/engine.zig`,
   `trace_follow.followJobs`) runs each run's jobs from the list, with the run's config and each
   job's results request and standard arguments, and itself decides which jobs run: INITIALISIERUNG,
@@ -552,21 +552,21 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
 
   ```sh
   R=ediabasd/zig-out/dev/ediabasd-run; U=third_party/ediabaslib/EdiabasLib/Test/Ecu
-  $R follow policy/cases/golden/trace-offline.txt.gz --ecu $U --jobs reference/harness/coverage/jobs.json            # 125 of 125, 58920
-  $R follow policy/cases/golden/trace-tail-offline.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json  # 2 of 2, 10991
-  $R follow policy/cases/golden/trace-tail-capture.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface capture  # 2 of 2, 20390
+  $R follow policy/cases/golden/trace-offline.txt.gz --ecu $U --jobs policy/cases/jobs/jobs.json            # 125 of 125, 58920
+  $R follow policy/cases/golden/trace-tail-offline.txt.gz --ecu $U --jobs policy/cases/jobs/tail-jobs.json  # 2 of 2, 10991
+  $R follow policy/cases/golden/trace-tail-capture.txt.gz --ecu $U --jobs policy/cases/jobs/tail-jobs.json --interface capture  # 2 of 2, 20390
   (cd ediabasd && zig build fixtures)
-  $R follow policy/cases/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json  # 4 of 4, 1827
-  $R follow policy/cases/golden/trace-fixtures-capture.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs.json --interface capture  # 4 of 4, 1840
-  $R follow policy/cases/golden/trace-tail-replay.txt.gz --ecu $U --jobs reference/harness/coverage/tail-jobs.json --interface replay  # 2 of 2, 30179
-  $R follow policy/cases/golden/trace-fixtures-replay.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs reference/harness/coverage/fixture-jobs-replay.json --interface replay  # 4 of 4, 1892
+  $R follow policy/cases/golden/trace-fixtures.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs policy/cases/jobs/fixture-jobs.json  # 4 of 4, 1827
+  $R follow policy/cases/golden/trace-fixtures-capture.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs policy/cases/jobs/fixture-jobs.json --interface capture  # 4 of 4, 1840
+  $R follow policy/cases/golden/trace-tail-replay.txt.gz --ecu $U --jobs policy/cases/jobs/tail-jobs.json --interface replay  # 2 of 2, 30179
+  $R follow policy/cases/golden/trace-fixtures-replay.txt.gz --ecu ediabasd/zig-out/fixtures/Ecu --jobs policy/cases/jobs/fixture-jobs-replay.json --interface replay  # 4 of 4, 1892
   ```
 
   The fixtures' counts are the file's but FILE_OUTSIDE's last three steps. `--interface replay`
   is the live interface (`ediabasd/src/link/live.zig`) over an empty libkline recording, made in
   `$TMPDIR` (else `/tmp`) and removed at the end, as the .NET traces were made.
 
-- `run`: `coverage run` on the Zig engine. It runs a job list (default `reference/harness/coverage/jobs.json`)
+- `run`: `coverage run` on the Zig engine. It runs a job list (default `policy/cases/jobs/jobs.json`)
   over the SGBDs of `--ecu DIR` (default upstream's test folder, where only its five test SGBDs
   may be named). Each run gets a fresh engine, one shared memory serves the whole process, and
   each job goes through `Engine.call`, the per-job sequence `follow --jobs` uses. It writes the
@@ -613,9 +613,9 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
   R=ediabasd/zig-out/dev/ediabasd-run
   $R run --out /tmp/a-zig.jsonl                                    # corpus a, offline
   $D run --project reference/harness/coverage -- compare policy/cases/golden/coverage-offline.jsonl /tmp/a-zig.jsonl --exact --labels net,zig   # 217 of 217
-  $R run --jobs reference/harness/coverage/tail-jobs.json --interface capture --out /tmp/t.jsonl --calls /tmp/t-calls.jsonl
+  $R run --jobs policy/cases/jobs/tail-jobs.json --interface capture --out /tmp/t.jsonl --calls /tmp/t-calls.jsonl
   cmp policy/cases/golden/tail-capture-calls.jsonl /tmp/t-calls.jsonl
-  $R run --jobs reference/harness/coverage/fixture-jobs.json --ecu ediabasd/zig-out/fixtures/Ecu --out /tmp/f.jsonl
+  $R run --jobs policy/cases/jobs/fixture-jobs.json --ecu ediabasd/zig-out/fixtures/Ecu --out /tmp/f.jsonl
   $D run --project reference/harness/coverage -- compare policy/cases/golden/fixtures-offline.jsonl /tmp/f.jsonl --exact --labels net,zig   # 50 of 51: FILE_OUTSIDE, D22
   $R run --out /tmp/a-replay.jsonl --interface replay              # corpus a on an empty replay
   $D run --project reference/harness/coverage -- compare policy/cases/golden/coverage-replay.jsonl /tmp/a-replay.jsonl --exact --labels net,zig   # 217 of 217
