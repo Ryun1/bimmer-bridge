@@ -329,7 +329,7 @@ export class ReaderOwner {
    * Gives the reader to a new log. `prepare` is awaited with the reader open; `begin` then makes the
    * log and starts it on the session it is given. A stop or a shutdown that comes before `begin`
    * (opening takes seconds) is not missed: it is looked for before and after each wait, and from the last
-   * look to the log nothing is awaited. A start that comes to nothing releases what it opened.
+   * look to the log nothing is awaited. A start that comes to nothing releases what it opened, and leaves open what was open before it.
    */
   startLog<T>(prepare: () => Promise<void>, begin: (reader: OpenReader) => { log: RunningLog; result: T }): Promise<T> {
     const start: LogStart = { cancelled: false };
@@ -343,8 +343,8 @@ export class ReaderOwner {
       if (this.state.name === "logging") {
         throw new BridgeError("obd_busy", `An OBD log is already running (${this.state.log?.session ?? "starting"}). Stop it first (obd_log_stop).`);
       }
-      // The log opens a session of its own.
-      this.transition({ type: "unused" });
+      // On classic Bluetooth only the first open after a pairing carries data: the log goes on with an open reader.
+      const wasOpen = this.state.name === "ready";
       const { link, open } = await this.reader("log").catch((e: unknown) => {
         // A start the user stopped says so, whether or not the reader would have opened.
         if (start.cancelled) check();
@@ -358,9 +358,11 @@ export class ReaderOwner {
         this.transition({ type: "begun", log });
         return result;
       } catch (e) {
-        this.transition({ type: "not begun", keep: false });
-        link.close();
-        await link.gone;
+        this.transition({ type: "not begun", keep: wasOpen });
+        if (!wasOpen) {
+          link.close();
+          await link.gone;
+        }
         throw e;
       }
     }).finally(() => this.starts.delete(start));

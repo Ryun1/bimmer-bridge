@@ -323,7 +323,7 @@ describe("obdlogd", () => {
     expect(audits.filter((e) => e.tool === "obdlogd:read").map((e) => e.outcome)).toEqual(["ok", "ok"]);
   });
 
-  it("with no log, one-shot reads run on the daemon's own session; logStart closes it (ATPC) before the log opens its own", async () => {
+  it("with no log, one-shot reads run on the daemon's own session, and logStart takes it over: the reader is opened once", async () => {
     await daemon();
     const c = await client();
     const r = await c.call<{ values: { key: string; value: number | null }[] }>("read", { pids: ["rpm"] });
@@ -331,10 +331,25 @@ describe("obdlogd", () => {
     await c.call("read", { pids: ["coolant"] });
     expect(elms).toHaveLength(1);
     const started = await c.call<{ session: string }>("logStart", { preset: "warmup" });
-    expect(elms).toHaveLength(2);
-    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    expect(elms[0]?.written).not.toContain("ATPC");
     await c.call("logStop");
     expect(sessionLines(started.session)[0]).toMatchObject({ preset: "warmup" });
+    // The log ended with the reader released.
+    expect(elms).toHaveLength(1);
+    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+  });
+
+  it("a health read, then a log start: one open, one set-up, and the header names the reader as health did", async () => {
+    await daemon();
+    const c = await client();
+    const health = await c.call<{ elm: string; protocol: string; dpn: string }>("health");
+    const started = await c.call<{ session: string }>("logStart", { preset: "coldstart" });
+    await until(async () => (await c.call<StatusResult>("logStatus")).samples >= 3);
+    await c.call("logStop");
+    expect(elms).toHaveLength(1);
+    expect(elms[0]?.written.filter((l) => l === "ATZ")).toHaveLength(1);
+    expect(sessionLines(started.session)[0]).toMatchObject({ reader: { elm: health.elm }, protocol: health.protocol, dpn: health.dpn });
   });
 
   it("closes its own idle session with ATPC after sessionIdleMs", async () => {

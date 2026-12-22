@@ -80,7 +80,8 @@ and paired again ([the record](history/results/2026-12-20-obd-first-run.md#the-f
 Until that is solved, each connection over SPP needs that pairing made again: in System Settings >
 Bluetooth, Forget `VEEPEAK`, wait for it under Nearby Devices, Connect with PIN `1234`, then make
 the one open (ask for `obd_health`) within a few seconds, and keep the calls less than a minute
-apart.
+apart. `obd_log_start` within that minute goes on with the open reader, where it used to close it and
+open it again; so a log after `obd_health` needs only the one open. Not yet run at the car.
 
 ## Bluetooth LE (`ble`)
 

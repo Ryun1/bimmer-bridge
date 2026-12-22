@@ -259,7 +259,7 @@ describe("ReaderOwner", () => {
     ["idle", "idle timer", "idle", "idle", 0, null],
     ["idle", "shutdown", "shutdown", "shutdown", 0, null],
     ["opening for a one-shot", "one-shot", "opening for a one-shot", "ready", 1, "ok"],
-    ["opening for a one-shot", "log start", "opening for a one-shot", "logging", 2, "ok"],
+    ["opening for a one-shot", "log start", "opening for a one-shot", "logging", 1, "ok"],
     ["opening for a one-shot", "stop", "opening for a one-shot", "ready", 1, "ok"],
     ["opening for a one-shot", "port closed", "opening for a one-shot", "idle", 1, "obd_reader_unavailable"],
     ["opening for a one-shot", "shutdown", "shutdown", "shutdown", 1, "ok"],
@@ -269,13 +269,13 @@ describe("ReaderOwner", () => {
     ["opening for a log", "port closed", "opening for a log", "idle", 1, "obd_reader_unavailable"],
     ["opening for a log", "shutdown", "shutdown", "shutdown", 1, "obd_no_daemon"],
     ["ready", "one-shot", "ready, in use", "ready", 1, "ok"],
-    ["ready", "log start", "closing", "logging", 2, "ok"],
+    ["ready", "log start", "logging", "logging", 1, "ok"],
     ["ready", "stop", "ready", "ready", 1, null],
     ["ready", "port closed", "closing", "idle", 1, null],
     ["ready", "idle timer", "closing", "idle", 1, null],
     ["ready", "shutdown", "shutdown", "shutdown", 1, null],
     ["ready, in use", "one-shot", "ready, in use", "ready", 1, "ok"],
-    ["ready, in use", "log start", "ready, in use", "logging", 2, "ok"],
+    ["ready, in use", "log start", "ready, in use", "logging", 1, "ok"],
     ["ready, in use", "stop", "ready, in use", "ready", 1, "ok"],
     ["ready, in use", "port closed", "closing", "idle", 1, "ok"],
     ["ready, in use", "shutdown", "shutdown", "shutdown", 1, "ok"],
@@ -325,6 +325,19 @@ describe("ReaderOwner", () => {
     expect(rig.opens).toBe(opens);
     expect(rig.mostAlive).toBeLessThanOrEqual(1);
     if (rest === "idle" || rest === "shutdown") expect(rig.alive).toBe(0);
+  });
+
+  it("a start that is stopped leaves the reader open when it was open before, for the next call or the unused time", async () => {
+    await rig.time.run(rig.oneShot());
+    const start = rig.startLog(500);
+    await pass(100);
+    expect(rig.at).toBe("logging");
+    rig.owner.stop("stopped");
+    expect(await rig.time.run(start)).toBe("cancelled");
+    expect(rig.at).toBe("ready");
+    await pass(60_100);
+    expect(rig.at).toBe("idle");
+    expect([rig.opens, rig.elms[0]?.written.at(-1)]).toEqual([1, "ATPC"]);
   });
 
   it("a log that ends while its link is down lets go of the reader: the next one-shot opens it", async () => {
