@@ -665,7 +665,7 @@ and `scripts/check-staged-server.mjs`.
 
 What stays the owner's:
 1. bump `VERSION` (and `server/`'s two files), merge that to `main`, run `scripts/release.sh` on that
-   commit of `main`, and push the tag `vX.Y.Z` on it when CI has passed there (the workflow refuses
+   commit of `main` in a worktree of its own ([Releasing](#releasing), step 4), and push the tag `vX.Y.Z` on it when CI has passed there (the workflow refuses
    a tag whose commit `main` never pointed at or CI did not pass on; that `scripts/release.sh` passed
    on it is not checked by anything but this order);
 2. read the draft the workflow made, write its notes from the release's section of
