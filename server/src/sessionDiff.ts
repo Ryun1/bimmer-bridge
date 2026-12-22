@@ -165,7 +165,7 @@ function stateNote(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e:
   return note ? ` ${note}` : "";
 }
 
-const freqText = (v: unknown): string => (v === -1 ? "not counted" : valueText(v, 20));
+export const freqText = (v: unknown): string => (v === -1 ? "not counted" : valueText(v, 20));
 
 /** The last line of a section that lists a new entry whose state is NOT_OCCURRED. */
 const NOT_OCCURRED_NOTE = `  "${NOT_OCCURRED}" is the module's own state for an entry in its list: the entry is new, but the module does not say the fault has happened.`;
