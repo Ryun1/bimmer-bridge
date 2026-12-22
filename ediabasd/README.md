@@ -62,14 +62,14 @@ Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
 -Drequire_test_ecu=true`, the build for the car and the release; CI builds and tests it too).
 ReleaseFast and ReleaseSmall are refused by `build.zig` (they remove the bounds and overflow
 checks of the frame gate and of every parser of file and cable bytes); `zig build run` runs the
-tests first, as an install does. The symbol checks (below) find functions by name in the symbol table,
-and ReleaseSafe inlines a function into its caller and drops its name: every function they look
+tests first, as an install does. The symbol checks (below) find functions by name in the symbol
+table, and ReleaseSafe inlines a function into its caller and drops its name: every function they look
 for, a needle (libkline's device and recording opens, its recording loader, the recording
 opener under `testing/`, the dev build's cable maker) or a canary (the device opener's open
 among them), is declared `noinline`, and "every function the symbol checks look for is
 noinline" (`src/structure_test.zig`) holds the needles' and the device opener's to it. Every
-libkline open of a device goes through `Port.open`, the one open of the device path and `noinline`, so a binary that links any device open holds its name. The
-needles that name a test helper or dev tool by its module (`scripted_runner`, `link_cases`, …)
+libkline open of a device goes through `Port.open`, the one open of the device path and
+`noinline`, so a binary that links any device open holds its name. The needles that name a test helper or dev tool by its module (`scripted_runner`, `link_cases`, …)
 name no `noinline` function, and a helper inlined whole would leave none of its names. The
 binaries must keep their symbol table: a stripped build fails the checks.
 
@@ -375,17 +375,23 @@ the same command line with another setup.
 These checks hold that:
 
 - The compiler: libkline is given to the engine as `kline`, which has no port, no system calls and
-  no device open; the open is alone in `kline_device`, given to the module of
-  `src/service/device.zig` only, and that module (`device`) to the installed executable only. Its
-  own tests are built without the open, `main.zig`'s without `device`. `zig build test` proves it
+  no device open; the open is alone in `kline_device`, given only to the module whose root is
+  `src/service/device.zig`, and that module (`device`) only to the installed executable's. Its own
+  tests are built without the open, `main.zig`'s without `device`. `zig build test` proves it
   (`refusedBuild` in `build.zig`): with the imports of each of the package's ten other modules it
   compiles a file that names every one of these, and requires the compiler to refuse each with the
-  error expected. It cannot see: code the compiler does not analyse, which is in no binary; and the
-  port a `kline.Session` holds in its `device` field, as Zig has no private fields (the tests of who
-  names the session, [above](#openers), and the symbol check).
+  error expected. It holds modules, not files: a file that `device.zig` imported by path would have
+  the open too (a test, below). It cannot see: code the compiler does not analyse, which is in no
+  binary; and the port a `kline.Session` holds in its `device` field, as Zig has no private fields
+  (the tests of who names the session, [above](#openers), and the symbol check).
 - "build.zig calls only the known build methods, …" (`src/structure_test.zig`) holds `build.zig` to
   that: the open taken once, for the opener; the opener given once, to the executable; no module
   missing from the proofs, and the tests waiting for them.
+- "libkline's device open is imported in device.zig only, the opener in main.zig only, and
+  device.zig's module is that one file" (`src/structure_test.zig`) reads every `.zig` file under
+  `src/`: `kline_device` is imported in `device.zig` and `device` in `main.zig`, nowhere else, and
+  `device.zig` imports no file and uses only listed builtins. "libkline's two published modules are
+  one file each over its core" holds the same of `kline/src/root.zig` and `device.zig`.
 - "src/service/device.zig names libkline's device open once, as open_device, and calls neither" and
   "Device.init is the only function in device.zig that takes an OpenDeviceFn, and it also takes a
   latch, a gate identity and a holder check" (`src/structure_test.zig`) read the one file that has

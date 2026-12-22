@@ -1,7 +1,7 @@
 //! kline_core: every file of the cable layer, as one module. Only kline/build.zig can import it (it
 //! is not published): the CLI, the C ABI and this folder's tests are built on it. The engine gets
-//! `kline` (root.zig), which has no ungated way to the cable, and one module of it `kline_device`
-//! (device.zig), the device open.
+//! `kline` (root.zig), which has no ungated way to the cable; its device opener alone also gets
+//! `kline_device` (device.zig), the device open.
 
 pub const sys = struct {
     pub const darwin = @import("sys/darwin.zig");

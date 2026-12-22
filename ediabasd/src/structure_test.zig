@@ -1,7 +1,8 @@
 //! The structure tests: the roadmap's anti-goals, tested, where the compiler cannot hold them. That
 //! no test, dev tool or test helper can name libkline's port or its device open is the compiler's:
 //! their modules are not given them, and build.zig proves it (refusedBuild). Held here: that
-//! build.zig keeps those modules apart; that src/service/device.zig, which is given the open, hands
+//! build.zig keeps those modules apart; that no file but src/service/device.zig imports the open, nor
+//! any but src/main.zig the opener (a module is every file its root imports); that device.zig hands
 //! it on once, to the one constructor that also takes the latch, the gate's identity and the holder
 //! check (plan 5, task 15); who names libkline's session, whose `device` field holds the port (Zig
 //! has no private fields); that a recording is opened in place of the cable only by the opener under
@@ -42,7 +43,7 @@ const Source = struct {
     decoded: []const u8,
 
     fn isZig(f: Source) bool {
-        return std.mem.endsWith(u8, f.path, ".zig");
+        return isZigName(f.path);
     }
 
     fn under(f: Source, folder: []const u8) bool {
@@ -54,6 +55,12 @@ const Source = struct {
         return std.mem.indexOf(u8, f.text, needle) != null or std.mem.indexOf(u8, f.decoded, needle) != null;
     }
 };
+
+/// Whether a file on disk is one Zig can import: without regard to letter case, as on macOS
+/// `x.ZIG` opens as `x.zig`.
+fn isZigName(name: []const u8) bool {
+    return std.ascii.endsWithIgnoreCase(name, ".zig");
+}
 
 /// The engine's package folder (ediabasd/) and its src/ folder.
 fn srcDir() []const u8 {
@@ -115,7 +122,7 @@ fn readPackageZig(a: std.mem.Allocator) ![]const Source {
             try walker.enter(io, entry);
             continue;
         }
-        if (!std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        if (!isZigName(entry.basename)) continue;
         if (!std.mem.eql(u8, entry.path, "build.zig")) {
             std.debug.print("{s}: a .zig file outside src/ other than build.zig\n", .{entry.path});
             return error.TestUnexpectedResult;
@@ -152,7 +159,7 @@ fn identName(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
 /// A .zig file's text with each `@"…"` identifier replaced by its name (comments and strings
 /// as they are); any other file's text unchanged.
 fn decodedText(a: std.mem.Allocator, path: []const u8, text: [:0]const u8) ![]const u8 {
-    if (!std.mem.endsWith(u8, path, ".zig")) return text;
+    if (!isZigName(path)) return text;
     var out: std.ArrayList(u8) = .empty;
     var at: usize = 0;
     for (try tokensOf(a, text)) |tok| {
@@ -186,7 +193,8 @@ const Imports = struct {
     }
 };
 
-/// The module names a source file may import. Any other is one these tests cannot see into.
+/// The module names a source file may import. Any other is one these tests cannot see into. Which
+/// file may import `device` and `kline_device`: `cableModuleBreaks`.
 const known_modules = [_][]const u8{ "std", "builtin", "kline", "ediabasd", "build_options", "cli_options", "job_cases_options", "device", "kline_device" };
 
 /// Off only while a test asks `importsOf` for a refusal it expects, so that a passing test prints
@@ -405,11 +413,13 @@ fn openNamingBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
 }
 
 test "src/service/device.zig names libkline's device open once, as open_device, and calls neither" {
-    // Who else may name them is the compiler's: no other module is given `kline_device`, only the
-    // installed executable is given `device`, and device.zig's own tests are built without the
-    // open (build.zig, `boundary`). What is left is this file, which has the open: outside the one
-    // declaration that main.zig hands to `Device.init`, it names it nowhere, so that nothing in it
-    // opens the cable but through a Device (the next test), and main.zig is handed no second name.
+    // That no other module can name them is the compiler's: none but device.zig's is given
+    // `kline_device`, only the installed executable's is given `device`, and device.zig's own tests
+    // are built without the open (build.zig, `boundary`). A module is a root file and every file it
+    // imports by path, so that device.zig's is device.zig alone is the next test's. This one reads
+    // that file: outside the one declaration that main.zig hands to `Device.init`, it names the open
+    // nowhere, so that nothing in it opens the cable but through a Device ("Device.init is the only
+    // function in device.zig …"), and main.zig is handed no second name.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -435,6 +445,110 @@ test "src/service/device.zig names libkline's device open once, as open_device, 
         };
         try std.testing.expectEqualStrings(m.why, why);
     }
+}
+
+/// What each `@import` of `text` names, a file or a module, tests included. One this cannot read
+/// (not a string literal) fails the test.
+fn importTargets(a: std.mem.Allocator, text: [:0]const u8) ![]const []const u8 {
+    const toks = try tokensOf(a, text);
+    var out: std.ArrayList([]const u8) = .empty;
+    for (toks, 0..) |t, i| {
+        if (t.tag != .builtin or !std.mem.eql(u8, tokenText(text, t), "@" ++ "import")) continue;
+        if (i + 3 >= toks.len or toks[i + 1].tag != .l_paren or toks[i + 2].tag != .string_literal or toks[i + 3].tag != .r_paren) return error.TestUnexpectedResult;
+        try out.append(a, try literal(a, tokenText(text, toks[i + 2])));
+    }
+    return out.items;
+}
+
+/// What device.zig may import: modules, and no file.
+const device_imports = [_][]const u8{ "std", "builtin", "ediabasd", "kline", "kl" ++ "ine_device" };
+/// The builtins device.zig may use, an allow-list: none that brings in a file (`@embedFile`,
+/// `@cImport`) or a symbol by name (`@extern`).
+const device_builtins = [_][]const u8{ "@import", "@alignCast", "@ptrCast", "@divFloor", "@memcpy", "@min" };
+
+/// What `files` do that lets a file other than device.zig have libkline's device open, or one other
+/// than main.zig have the opener, or null. build.zig gives a module to a root file, and the compiler
+/// to every file that root imports by path: which file names it is held here.
+fn cableModuleBreaks(a: std.mem.Allocator, files: []const Source) !?[]const u8 {
+    for (files) |f| {
+        if (!f.isZig()) continue;
+        const is_device = std.mem.eql(u8, f.path, device_file);
+        for (try importTargets(a, f.text)) |target| {
+            if (!is_device and std.mem.eql(u8, target, "kl" ++ "ine_device")) return "imports libkline's device open outside device.zig";
+            if (!std.mem.eql(u8, f.path, "main.zig") and std.mem.eql(u8, target, "device")) return "imports the device opener outside main.zig";
+            if (is_device and !named(&device_imports, target)) return "imports a file, or a module not on its list, in device.zig";
+        }
+        if (!is_device) continue;
+        for (try tokensOf(a, f.text)) |t| {
+            if (t.tag == .builtin and !named(&device_builtins, tokenText(f.text, t))) return "uses a builtin not on its list in device.zig";
+        }
+    }
+    return null;
+}
+
+test "libkline's device open is imported in device.zig only, the opener in main.zig only, and device.zig's module is that one file" {
+    // Every .zig file under src/, wherever it lies, tests included. Without these a file beside
+    // device.zig that device.zig imports has the open too, and can open the cable before the latch,
+    // the gate's identity and the holder check. Zig 0.16 brings a file into a module by `@import`
+    // only (`usingnamespace` is gone, and itself took an import).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const files = try readSources(a);
+    if (try cableModuleBreaks(a, files)) |why| {
+        std.debug.print("a file under src/ {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+    const module = "kl" ++ "ine_device";
+    const open_why = "imports libkline's device open outside device.zig";
+    const opener_why = "imports the device opener outside main.zig";
+    const file_why = "imports a file, or a module not on its list, in device.zig";
+    const builtin_why = "uses a builtin not on its list in device.zig";
+    // A new file of its own, or `add` at the end of one there is.
+    for ([_]struct { path: []const u8, add: []const u8, why: []const u8 }{
+        .{ .path = "service/reopen.zig", .add = "pub fn again() void { _ = @import(\"" ++ module ++ "\").open" ++ "Device; }\n", .why = open_why },
+        .{ .path = "service/REOPEN.ZIG", .add = "const k = @import(\"kline_dev\\x69ce\");\n", .why = open_why },
+        .{ .path = "testing/cable_rig.zig", .add = "\ntest { _ = @import(\"" ++ module ++ "\"); }\n", .why = open_why },
+        .{ .path = "main.zig", .add = "\nconst k = @import(\"" ++ module ++ "\");\n", .why = open_why },
+        .{ .path = "main_help.zig", .add = "pub const o = @import(\"device\").open_" ++ "device;\n", .why = opener_why },
+        .{ .path = device_file, .add = "\nconst d = @import(\"device\");\n", .why = opener_why },
+        .{ .path = device_file, .add = "\nconst reopen = @import(\"reopen.zig\");\n", .why = file_why },
+        .{ .path = device_file, .add = "\ntest { _ = @import(\"cable.zig\"); }\n", .why = file_why },
+        .{ .path = device_file, .add = "\nconst r = @import(\"root\");\n", .why = file_why },
+        .{ .path = device_file, .add = "\nconst t = @embedFile(\"reopen.zig\");\n", .why = builtin_why },
+        .{ .path = device_file, .add = "\nconst c = @cImport({});\n", .why = builtin_why },
+    }) |m| {
+        const old = sourceAt(files, m.path);
+        const text = try std.mem.concatWithSentinel(a, u8, &.{ if (old) |f| f.text else "", m.add }, 0);
+        const changed: Source = .{ .path = m.path, .text = text, .decoded = try decodedText(a, m.path, text) };
+        const more = try std.mem.concat(a, Source, &.{ files, &.{changed} });
+        const why = try cableModuleBreaks(a, more) orelse {
+            std.debug.print("not caught: {s}: {s}\n", .{ m.path, m.add });
+            return error.TestUnexpectedResult;
+        };
+        try std.testing.expectEqualStrings(m.why, why);
+    }
+}
+
+test "libkline's two published modules are one file each over its core" {
+    // kline/src/root.zig and device.zig: a file they import by path is in the module the engine is
+    // given, and could hand on the port or a second open under any name; no other test here reads
+    // it. (What they export, by name: their own tests.)
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "root.zig", "device.zig" }) |file| {
+        const path = try std.fs.path.join(a, &.{ try packageDir(), "..", "kline", "src", file });
+        const text = try std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, a, .unlimited, .of(u8), 0);
+        try std.testing.expect(try coreOnly(a, text));
+        try std.testing.expect(!try coreOnly(a, try std.mem.concatWithSentinel(a, u8, &.{ text, "\npub const recording = @import(\"leak.zig\");\n" }, 0)));
+    }
+}
+
+/// Whether `text` imports libkline's core and the standard library, and nothing else.
+fn coreOnly(a: std.mem.Allocator, text: [:0]const u8) !bool {
+    for (try importTargets(a, text)) |target| if (!named(&.{ "std", "kline_core" }, target)) return false;
+    return true;
 }
 
 test "nothing names libkline's C entry points that open" {
@@ -801,8 +915,8 @@ test "publicOpensNotNoinline finds a public open declared without noinline, what
     try std.testing.expectEqualStrings("openX", (try publicOpensNotNoinline(aa, "const S = struct {\n    pub inline fn openX() void {}\n};\n")).?);
 }
 
-/// What src/link/ and the recording opener under src/testing/ may name of libkline (`k.X` or `k.X.Y`, k being
-/// libkline's module however it is bound): the session type, the reasons and the refusal it
+/// What src/link/ and the recording opener under src/testing/ may name of libkline (`k.X` or
+/// `k.X.Y`, k being libkline's module however it is bound): the session type, the reasons and the refusal it
 /// answers with, what a recording is opened with, the line settings, and (in the recording opener
 /// only) the recording's open. Its recordings are not named there (ruling P4-R10 a); its port, its
 /// system calls and its pty helpers are not in the module at all (kline/src/root.zig).
@@ -1010,9 +1124,9 @@ test "src/link/ and src/testing/replay.zig name only the stated part of libkline
 }
 
 test "every open of libkline's session.zig is a device open or the replay open, each a needle" {
-    // Holds the symbol checks' needles (testing/symbols.zig) to libkline as it is: a new opener (say a device open under another
-    // name) fails here until a test names it, so that nothing the link exports (its session type)
-    // carries an open these tests do not look for (ruling P4-R10 e). The session's own opens are
+    // Holds the symbol checks' needles (testing/symbols.zig) to libkline as it is: a new opener (say
+    // a device open under another name) fails here until a test names it, so that nothing the link
+    // exports (its session type) carries an open these tests do not look for (ruling P4-R10 e). The session's own opens are
     // the two of the replay; the two of the device are functions of the file, outside the type.
     // The port's own open is a needle too (`Port`, a period, `open`), and the refused member
     // `.open`.
@@ -3417,7 +3531,7 @@ test "R-nointerp: no source file outside the interpreter, the dev runner and the
     var engine_seen: usize = 0;
     var found: usize = 0;
     next: while (try walker.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        if (entry.kind != .file or !isZigName(entry.basename)) continue;
         const helper = named(&testing_allowed, entry.path);
         const link_helper = named(&link_test_helpers, entry.path);
         const service_helper = named(&service_test_helpers, entry.path);

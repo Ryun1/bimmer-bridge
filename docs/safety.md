@@ -268,13 +268,15 @@ What enforces that:
 - **The compiler: who can name the open.** libkline is three Zig modules over one set of files
   (`kline/build.zig`). The engine is built on `kline`, which exports the gated session and neither
   the port, the system calls nor the device open. The open is alone in `kline_device`, which
-  `ediabasd/build.zig` gives to `service/device.zig` only, and that file only to the installed
-  executable. In the engine module, the dev tools, the test helpers and every test, code that
+  `ediabasd/build.zig` gives only to the module whose root is `service/device.zig`, and that module
+  only to the installed executable's. In the engine module, the dev tools, the test helpers and every test, code that
   names one of them does not compile. `zig build test` and every install compile, for each of
   those modules, a file that names them all, and fail unless the compiler refuses each
   (`refusedBuild`, `ediabasd/build.zig`).
 - **Tests that read the source** (`ediabasd/src/structure_test.zig`): what the compiler cannot
-  hold. `build.zig` gives those modules to nothing else. `service/device.zig` names the open once,
+  hold. `build.zig` gives those modules to nothing else. A module is its root file and every file
+  that imports, so: only `service/device.zig` imports the open, only `main.zig` imports the opener,
+  and `service/device.zig` imports no file. `service/device.zig` names the open once,
   and `Device.init` is the only function there that takes the device function; it takes the latch,
   the gate's identity and the holder check with it. Only the link, the recording opener and
   `service/device.zig` name libkline's session, and the first two only a stated list of its

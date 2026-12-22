@@ -260,7 +260,9 @@ pub fn build(b: *std.Build) void {
 
     // What no module but the device opener's can name: a file naming it, compiled with the very
     // imports of each module above, must fail to compile, with these errors and no other. A module
-    // of this package that is not in this list is one src/structure_test.zig does not know.
+    // of this package that is not in this list is one src/structure_test.zig does not know. Not in
+    // it: `device_mod`, which has the open by design; libkline does not publish `kline_core`, and
+    // src/structure_test.zig holds what device.zig imports.
     const boundary = [_]Boundary{
         .{ .name = "engine", .module = mod, .kline = true },
         .{ .name = "device-tests", .module = device_tests.root_module, .kline = true, .engine = true },
