@@ -680,33 +680,20 @@ describe("Formula/bimmer-bridge.rb", () => {
     expect(read("scripts/linux-suite.sh")).toContain("scripts/zig-pin.json");
   });
   it("builds the obd-ble helper on macOS only, after the Zig builds and before the stage", () => {
-    const at = formula.search(/^ {4}system "obd-ble\/build\.sh" if OS\.mac\? && File\.exist\?\("obd-ble\/build\.sh"\)$/m);
-    expect(at, 'system "obd-ble/build.sh" if OS.mac? && File.exist?("obd-ble/build.sh")').toBeGreaterThan(formula.indexOf('cd("ediabasd")'));
-    expect(at).toBeLessThan(formula.indexOf('system "bash", stage_script'));
+    const at = formula.search(/^ {4}system "obd-ble\/build\.sh" if OS\.mac\?$/m);
+    expect(at, 'system "obd-ble/build.sh" if OS.mac?').toBeGreaterThan(formula.indexOf('cd("ediabasd")'));
+    expect(at).toBeLessThan(formula.indexOf('system "bash", "scripts/stage-install.sh"'));
     expect(formula.match(/system "obd-ble\/build\.sh"/g)).toHaveLength(1);
   });
-  // The formula's url names the last release's archive until the next release, and an archive from
-  // before the helper has no obd-ble/: the build is skipped there rather than failing every install.
-  it("skips the helper's build when the archive has no obd-ble/build.sh", () => {
-    const line = formula.split("\n").find((l) => l.includes('system "obd-ble/build.sh"')) ?? "";
-    expect(line).toContain('File.exist?("obd-ble/build.sh")');
-  });
-  it("tests the installed helper's --version on macOS, when it is installed", () => {
+  it("tests the installed helper's --version on macOS", () => {
     const test = formula.slice(formula.indexOf("  test do"));
-    expect(test).toMatch(/^ {4}if OS\.mac\? && \(libexec\/"bimmer-bridge\/obd-ble"\)\.exist\?\n {6}assert_equal "obd-ble contract 1", shell_output\("#\{libexec\}\/bimmer-bridge\/obd-ble --version"\)\.strip\n {4}end$/m);
+    expect(test).toMatch(/^ {4}if OS\.mac\?\n {6}assert_equal "obd-ble contract 1", shell_output\("#\{libexec\}\/bimmer-bridge\/obd-ble --version"\)\.strip\n {4}end$/m);
   });
   it("stages with the prefix written in and Homebrew's node by its path", () => {
-    expect(formula).toMatch(/system "bash", stage_script, "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);
+    expect(formula).toMatch(/system "bash", "scripts\/stage-install\.sh", "--prefix", prefix, "--absolute",\s+"--node", Formula\["node"\]\.opt_bin\/"node"/);
   });
-  // The formula's url names release v0.16.0's archive (mac-mcp/, dev/stage-install.sh), CI's copy an
-  // archive of this commit (server/, scripts/stage-install.sh): it builds whichever layout it unpacks.
-  it("builds the server and stages from the new layout, and from release v0.16.0's when that is what it unpacked", () => {
-    expect(formula).toMatch(/^ {4}stage_script = File\.exist\?\("scripts\/stage-install\.sh"\) \? "scripts\/stage-install\.sh" : "dev\/stage-install\.sh"$/m);
-    expect(formula).toMatch(/^ {4}server_dir = File\.directory\?\("server"\) \? "server" : "mac-mcp"$/m);
-    expect(formula).toMatch(/^ {4}cd server_dir do$/m);
-    // No other stage call or cd names one layout's path alone.
-    expect(formula).not.toMatch(/system "bash", "[^"]*stage-install\.sh"/);
-    expect(formula).not.toMatch(/\bcd\(?\s*"(?:server|mac-mcp)"/);
+  it("builds the server in server/", () => {
+    expect(formula).toMatch(/^ {4}cd "server" do$/m);
   });
 });
 
