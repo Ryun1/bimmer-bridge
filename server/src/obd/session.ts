@@ -17,8 +17,8 @@ import { holdsData, parseReply, type Protocol, type Reply, type Status } from ".
  * - a prompt ends a line in one place, `onPrompt`, with all the text before it, whenever it comes: in
  *   time, late, or with no line open. Unless `judge` finds it the open line's own answer, the
  *   session is out of step, and only `resync`, which writes `ATI` alone (no part of it is a
- *   request), brings it back. A new session knows nothing of what the last one left running, so
- *   `init` starts with a resync;
+ *   request), brings it back. A new session knows nothing of what the last one left running, so it
+ *   starts out of step, and `init` with a resync;
  * - an answer that comes after its timeout is never handed to the next line. That one waits for it (up
  *   to one timeout) and, while a bus search may still run, then fails unsent. Once the time a search
  *   is given is over the prompt counts as lost and the session resyncs; no answer to that is a lost
@@ -150,8 +150,8 @@ export class ElmSession {
   private text = "";
   /** The line the next prompt ends; null: the reader has nothing to answer. */
   private open: OpenLine | null = null;
-  /** `onPrompt` and `onData` alone take it out of step; `resync` alone brings it back, or finds it lost. */
-  private step: "in step" | "out of step" | "lost" = "in step";
+  /** `new`: not yet in step. `onPrompt` and `onData` alone take it out of step; `resync` alone brings it in step, or finds it lost. */
+  private step: "new" | "in step" | "out of step" | "lost" = "new";
   /** The last prompt there was. */
   private last: Ended | null = null;
   /** Told of the next prompt, or (null) of the link's end. */
@@ -428,7 +428,7 @@ export class ElmSession {
   }
 
   private outOfStep(): void {
-    if (this.step === "in step") this.step = "out of step";
+    if (this.step !== "lost") this.step = "out of step";
   }
 
   private onClosed(why: string): void {
