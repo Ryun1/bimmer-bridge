@@ -12,6 +12,9 @@ import { VirtualTime } from "./virtualTime.js";
  */
 const open = (port: Port) => new ElmSession(port);
 
+/** The first 300, and four in which a set-up after a restart let a request out over a reader at work: a stray `OK` (6553, 8021), and a banner taken for the answer to `ATI` (5685, 9689). */
+const SEEDS = [...Array.from({ length: 300 }, (_, i) => i + 1), 6553, 8021, 5685, 9689];
+
 describe("ElmSession, fuzzed", () => {
   let time: VirtualTime;
   beforeEach(() => {
@@ -27,7 +30,7 @@ describe("ElmSession, fuzzed", () => {
 
   it("no request reaches a reader at work, whatever the reader does, and every answer is its own", async () => {
     let answers = 0;
-    for (let seed = 1; seed <= 300; seed++) {
+    for (const seed of SEEDS) {
       const r = await simulate(time, open, { seed });
       expect(r.unsafe, `seed ${seed}:\n${r.log.join("\n")}`).toEqual([]);
       expect(r.wrong, `seed ${seed}: answers of another PID`).toBe(0);

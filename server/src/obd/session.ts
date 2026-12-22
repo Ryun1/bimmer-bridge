@@ -25,7 +25,10 @@ import { echoes, holdsData, parseReply, type Protocol, type Reply, type Status }
  *   session (`lost`);
  * - echo is on again after `ATZ` until `ATE0` (#9): the parser strips an echo of the sent line. In a
  *   session in use an echo means that the reader has restarted by itself (a voltage dip while the
- *   engine is cranked) and has lost its settings: the resync is then followed by the same settings.
+ *   engine is cranked) and has lost its settings: the resync is then followed by the same settings;
+ * - every setting is answered `OK`, so a stray one among them leaves the session a line behind with
+ *   nothing to show it. Both set-ups therefore end with `ATI`, whose answer no setting gives, and
+ *   with a pause after it, as a reader that restarts gives the same name in its banner.
  */
 
 export interface ElmSessionOptions {
@@ -125,6 +128,9 @@ export class UnsentError extends BridgeError {
   }
 }
 
+/** The statuses that say the reader found no car, however often it is asked. */
+const NO_CAR: ReadonlySet<Status> = new Set(["bus_init_error", "unable_to_connect"]);
+
 /** The settings `init` makes, before the protocol's. */
 const SETTINGS = ["ATE0", "ATL0", "ATS1", "ATH1", "ATAT1"];
 /** The protocols policy/obd.json lets a session choose, as `ATDPN` names them (`A`: found by a search). */
@@ -169,7 +175,7 @@ export class ElmSession {
   private waiter: ((e: Ended | null) => void) | null = null;
   /** `init`'s `ATE0` was obeyed, so an echo is news. */
   private echoOff = false;
-  /** The settings a reader that has restarted has yet to be given again. */
+  /** What a reader that has restarted has yet to be sent again: its settings, then `ATI`. */
   private settingsDue: string[] = [];
   /** The settings this reader answered with `?` or nothing, twice. */
   private readonly unknownSettings = new Set<string>();
@@ -208,24 +214,47 @@ export class ElmSession {
     // `E0` can be left, a request, so not even that is written to a reader that may be busy.
     await this.inStep();
     for (const line of [...SETTINGS, this.spLine]) await this.settled(line);
-    const ati = await this.settled("ATI");
-    this.echoOff = this.last !== null && !echoes("ATI", this.last.raw);
-    const elm = ati.kind === "text" ? ati.lines.join(" ") : "";
+    // The settings' answers are all alike: the name, and a pause after it, before the first request.
+    this.step = "new";
+    await this.inStep();
+    const ati = this.last;
+    this.echoOff = ati !== null && !echoes("ATI", ati.raw);
+    const elm = ati?.reply.kind === "text" ? ati.reply.lines.join(" ") : "";
     this.identity = plain(elm);
-    const first = await this.exchange("0100", this.firstTimeoutMs);
-    if (first.kind === "status" && (first.status === "bus_init_error" || first.status === "unable_to_connect")) {
-      throw new BridgeError(
-        "obd_bus_init_failed",
-        `The OBD reader answered but found no car on the bus (${cleanText(first.text, 80)}). ` +
-          "The user needs to turn the ignition on (position 2, or the engine running) and ask again.",
-      );
-    }
+    await this.askCar();
     const dpnReply = await this.settled("ATDPN");
     const dpn = dpnReply.kind === "text" ? (dpnReply.lines[0] ?? "") : "";
     this.protocol = protocolFromDpn(dpn);
     const known = KNOWN_PROTOCOL.exec(dpn)?.[1];
     if (known !== undefined) this.spLine = `ATSP${known}`;
     return { elm, protocol: this.protocol, dpn };
+  }
+
+  /**
+   * Whether the car is still there, for a session that has been open a while: `[obd_bus_init_failed]`,
+   * as from `init`, when it is not. `NO DATA` is asked once more: a reader whose bus went quiet may
+   * only then try to open it again.
+   */
+  findCar(): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.answers(await this.askCar())) return;
+      const again = await this.askCar();
+      if (this.answers(again)) return;
+      if (again.kind === "status" && REQUEST_ENDS.has(again.status)) throw noCar(again.text);
+      throw this.notInStep();
+    });
+  }
+
+  /** The reply just had is the car's: its data, damaged or not. */
+  private answers(r: Reply): boolean {
+    return r.kind === "frames" && this.last?.verdict === "own";
+  }
+
+  /** `0100`, with the time for a bus search. */
+  private async askCar(): Promise<Reply> {
+    const r = await this.exchange("0100", this.firstTimeoutMs);
+    if (r.kind === "status" && NO_CAR.has(r.status)) throw noCar(r.text);
+    return r;
   }
 
   /**
@@ -368,7 +397,7 @@ export class ElmSession {
     }
   }
 
-  /** Gives the reader the settings that are due, up to one that does not get its own answer (a resync comes first, then that one again); how many it took. */
+  /** Sends the reader what is due, up to a line that does not get its own answer (a resync comes first, then that one again); how many it took. */
   private async setAgain(until: number): Promise<number> {
     let taken = 0;
     for (let line = this.settingsDue[0]; line !== undefined; line = this.settingsDue[0]) {
@@ -376,6 +405,8 @@ export class ElmSession {
       if (!this.timeForSetting(until)) return taken;
       const ended = await this.write(line, this.timeoutMs / SETTING_PART, this.unknownSettings.has(line));
       if (ended === null || this.step !== "in step") return taken;
+      // The name can be the banner of a reader that has restarted again, and is about to run this ATI.
+      if (line === "ATI" && !((await this.quiet(this.timeoutMs / QUIET_PART, until - performance.now())) && this.last === ended)) return taken;
       this.settingsDue.shift();
       taken++;
     }
@@ -383,8 +414,10 @@ export class ElmSession {
     return taken;
   }
 
+  /** Whether the next line that is due, `ATI` with its pause, can be done by `until`. */
   private timeForSetting(until: number): boolean {
-    return until - performance.now() >= this.timeoutMs / SETTING_PART;
+    const pauseMs = this.settingsDue[0] === "ATI" ? this.timeoutMs / QUIET_PART : 0;
+    return until - performance.now() >= this.timeoutMs / SETTING_PART + pauseMs;
   }
 
   /**
@@ -491,7 +524,7 @@ export class ElmSession {
     const verdict = line === null ? "foreign" : judge(line.text, reply, raw, this.identity);
     // Not `ATE0`'s own: the echo is still on when the reader reads it.
     if (line !== null && line.text !== "ATE0" && this.echoOff && echoes(line.text, raw)) {
-      this.settingsDue = [...SETTINGS, this.spLine];
+      this.settingsDue = [...SETTINGS, this.spLine, "ATI"];
       this.outOfStep();
     }
     if (verdict === "foreign" || (verdict === "unsure" && line?.unsureIsOwn !== true)) this.outOfStep();
@@ -516,4 +549,12 @@ export class ElmSession {
         "The user needs to check the reader is in the OBD port with the ignition on, then ask again.",
     );
   }
+}
+
+function noCar(answer: string): BridgeError {
+  return new BridgeError(
+    "obd_bus_init_failed",
+    `The OBD reader answered but found no car on the bus (${cleanText(answer, 80)}). ` +
+      "The user needs to turn the ignition on (position 2, or the engine running) and ask again.",
+  );
 }
