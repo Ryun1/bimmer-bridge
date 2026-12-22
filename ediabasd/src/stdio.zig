@@ -36,22 +36,27 @@ pub fn run(gpa: Allocator, front: *front_mod.Front, in: *std.Io.Reader, out: *st
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const answer = if (line.too_long)
-            Answer{ .id = .null, .response = try bad(a, std.fmt.comptimePrint("a request line must be at most {d} bytes.", .{max_line})) }
-        else
-            try handleLine(a, front, line.text);
-        // The stuck check comes before the write's error: an answer that cannot be written
-        // still leaves the latch backstop and exit 3 to a stuck request (sweep M14).
-        const written = write(a, out, answer);
+        // The stuck check comes before the line's error: an answer that cannot be made (no
+        // memory) or written still leaves the latch backstop and exit 3 to a stuck request.
+        const answered = answerLine(a, front, line, out);
         if (front.stuck()) {
             // StdioServer.cs:31-38.
             front.latchIfRefused();
             front.warn("a job did not stop after Break; exiting so a fresh ediabasd is started", .{});
             return exit_stuck;
         }
-        try written;
+        try answered;
     }
     return 0;
+}
+
+/// One line's answer, made and written.
+fn answerLine(arena: Allocator, front: *front_mod.Front, line: Line, out: *std.Io.Writer) !void {
+    const answer = if (line.too_long)
+        Answer{ .id = .null, .response = try bad(arena, std.fmt.comptimePrint("a request line must be at most {d} bytes.", .{max_line})) }
+    else
+        try handleLine(arena, front, line.text);
+    return write(arena, out, answer);
 }
 
 const Line = struct { text: []const u8, too_long: bool, blank: bool };
@@ -826,6 +831,43 @@ test "stdio: a stuck request whose answer cannot be written still latches and re
     try testing.expect(t.f.front.stuck());
     try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
     try testing.expect(std.mem.indexOf(u8, t.f.log.written(), "ediabasd: warning: a job did not stop after Break; exiting so a fresh ediabasd is started\n") != null);
+}
+
+/// The page allocator until `front` is stuck, then out of memory: what a request that left a
+/// stuck job meets when nothing more can be allocated.
+pub const DryOnceStuck = struct {
+    front: *front_mod.Front,
+    refused: usize = 0,
+
+    pub fn allocator(self: *DryOnceStuck) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = Allocator.noResize, .remap = Allocator.noRemap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *DryOnceStuck = @ptrCast(@alignCast(ctx));
+        if (self.front.stuck()) {
+            self.refused += 1;
+            return null;
+        }
+        return std.heap.page_allocator.rawAlloc(len, alignment, ra);
+    }
+
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        std.heap.page_allocator.rawFree(memory, alignment, ra);
+    }
+};
+
+test "stdio: a stuck request that then runs out of memory still latches and returns 3" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const t = try stuckFixture(&arena);
+    defer t.f.deinit();
+    var dry: DryOnceStuck = .{ .front = &t.f.front };
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"E1\", \"job\": \"IDENT\", \"timeoutSeconds\": 1}}\n");
+    var out: std.Io.Writer.Discarding = .init(&.{});
+    try testing.expectEqual(exit_stuck, try run(dry.allocator(), &t.f.front, &in, &out.writer));
+    try testing.expect(dry.refused > 0);
+    try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
 }
 
 test "stdio: an answer that cannot be written, with nothing stuck, ends the run with the write's error" {

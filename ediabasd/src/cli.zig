@@ -200,6 +200,18 @@ fn origin(arena: Allocator, setup: Setup, front_kind: []const u8) ![]const u8 {
 /// `job` request reaches the parser as the text of the params object built here, as
 /// `JsonDocument.Parse(p.ToJsonString())` hands the reference's front its params.
 pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.ObjectMap, out: *std.Io.Writer) !u8 {
+    // An answer that cannot be made (no memory) or printed still leaves the backstop and exit 3
+    // to a stuck request.
+    const code = printAnswer(arena, front, method, p, out);
+    if (front.stuck()) {
+        front.latchIfRefused();
+        return stdio.exit_stuck;
+    }
+    return code;
+}
+
+/// answer's request and its printing: 0 ok, 1 an error response.
+fn printAnswer(arena: Allocator, front: *Front, method: []const u8, p: std.json.ObjectMap, out: *std.Io.Writer) !u8 {
     const params: Value = .{ .object = p };
     const raw: ?[]const u8 = if (std.mem.eql(u8, method, "job")) blk: {
         var text: std.Io.Writer.Allocating = .init(arena);
@@ -221,14 +233,7 @@ pub fn answer(arena: Allocator, front: *Front, method: []const u8, p: std.json.O
         // Every job answer is an object; one that is not would hide `sent`.
         else => return error.AnswerNotAnObject,
     };
-    // An answer that cannot be printed still leaves the backstop and exit 3 to a stuck
-    // request (sweep M14).
-    const printed = printIndented(arena, out, body);
-    if (front.stuck()) {
-        front.latchIfRefused();
-        return stdio.exit_stuck;
-    }
-    try printed;
+    try printIndented(arena, out, body);
     return if (r.body == .ok) exit_ok else exit_error_response;
 }
 
@@ -384,6 +389,21 @@ test "answer: a stuck request whose answer cannot be written still latches and g
     var out: std.Io.Writer = .failing;
     try testing.expectEqual(stdio.exit_stuck, try answer(a, t.front, "job", t.p, &out));
     try testing.expect(t.front.stuck());
+    try testing.expectEqual(@as(?u32, 1), t.front.latch_backstops);
+}
+
+test "answer: a stuck request that then runs out of memory still latches and gives 3" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const t = try stuckFront(a, &tmp);
+    defer t.front.deinit();
+    var dry: stdio.DryOnceStuck = .{ .front = t.front };
+    var out: std.Io.Writer.Allocating = .init(a);
+    try testing.expectEqual(stdio.exit_stuck, try answer(dry.allocator(), t.front, "job", t.p, &out.writer));
+    try testing.expect(dry.refused > 0);
     try testing.expectEqual(@as(?u32, 1), t.front.latch_backstops);
 }
 
