@@ -419,9 +419,9 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   for (const x of samples) {
     const module = moduleOf(x);
     const id = `${x.pid} ${module ?? ""}`;
-    const s = byPid.get(id) ?? { pid: x.pid, module, list: [] };
-    s.list.push(x);
-    byPid.set(id, s);
+    const one = byPid.get(id) ?? { pid: x.pid, module, list: [] };
+    one.list.push(x);
+    byPid.set(id, one);
   }
   const infoOf = (pid: string, module: string | null): PidInfo => {
     const i = pidInfo(pid);
@@ -543,7 +543,11 @@ export interface ColdStart {
   to80: { sec: number } | { lastC: number; atSec: number } | null;
   /** Fuel-trim means per minute of the log's first 30 (minutes with no trim sample, or under 10 s of log, left out); null where that trim has no sample in the minute. */
   trims: { minute: number; stftB1: number | null; stftB2: number | null; ltftB1: number | null; ltftB2: number | null }[];
+  /** Of the PIDs above, whose readings these are when not the engine's, and how many were left out (`oneModulePerPid`). */
+  modules: string[];
 }
+
+const COLD_PIDS = new Set(["0C", "05", "06", "07", "08", "09"]);
 
 const IDLE_BUCKET_MS = 10_000;
 const IDLE_BUCKETS = 12;
@@ -573,7 +577,7 @@ function perMinute(list: SampleLine[], endM: number): Map<number, number> {
 
 /** The cold-start readings of a session's lines; null when the log has neither an rpm nor a coolant sample. */
 export function coldStart(lines: SessionLine[]): ColdStart | null {
-  const { kept } = oneModulePerPid(lines.filter(isSample).filter((l) => typeof l.pid === "string" && typeof l.v === "number" && Number.isFinite(l.v) && typeof l.m === "number"));
+  const { kept, notes } = oneModulePerPid(lines.filter(isSample).filter((l) => COLD_PIDS.has(l.pid) && typeof l.v === "number" && Number.isFinite(l.v) && typeof l.m === "number"));
   const by = (pid: string) => kept.filter((l) => l.pid === pid);
   const rpm = by("0C");
   const coolant = by("05");
@@ -616,7 +620,7 @@ export function coldStart(lines: SessionLine[]): ColdStart | null {
     ltftB1: t.ltftB1.get(minute) ?? null,
     ltftB2: t.ltftB2.get(minute) ?? null,
   }));
-  return { idle, coolant: coolantRows, to80, trims };
+  return { idle, coolant: coolantRows, to80, trims, modules: notes };
 }
 
 /** Columns: the first left-aligned, the rest right-aligned. */
@@ -632,6 +636,7 @@ const signed = (v: number) => (v > 0 ? `+${num(v)}` : num(v));
 function coldStartLines(c: ColdStart | null, long: boolean): string[] {
   if (c === null) return ["Cold start (readings only): no rpm or coolant sample in this log."];
   const out = ["Cold start (readings only):"];
+  if (c.modules.length > 0) out.push(`Modules: ${c.modules.join("; ")}.`);
   if (c.idle.length === 0) out.push("Idle speed: no rpm sample above 400 rpm in this log.");
   else {
     out.push("Idle speed (rpm) per 10 s for 2 minutes from the first sample above 400 rpm:");

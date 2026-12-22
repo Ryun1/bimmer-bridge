@@ -396,5 +396,9 @@ describe("readings of two modules", () => {
 
   it("the cold-start tables are the engine's readings alone", () => {
     expect(coldStart([rd(0, "05", 20), rd(1000, "05", 90, "18"), rd(2000, "05", 22)])).toMatchObject({ coolant: [{ mean: 21 }], to80: { lastC: 22 } });
+    const text = summarise({ ...session([rd(0, "05", 20), rd(1000, "05", 90, "18"), rd(2000, "05", 22), rd(3000, "0D", 5, "18")]), header: { type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "s", preset: "coldstart", started: "2026-12-15T09:00:00.000Z" } });
+    expect(text).toContain("Cold start (readings only):\nModules: coolant: 1 reading of module 18 left out.\n");
+    const alone = summarise({ ...session([rd(0, "05", 20)]), header: { type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "s", preset: "coldstart", started: "2026-12-15T09:00:00.000Z" } });
+    expect(alone).not.toContain("Modules:");
   });
 });
