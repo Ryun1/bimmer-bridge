@@ -450,6 +450,29 @@ describe("Logger", () => {
     expect(lastLine(lines)).toMatchObject({ type: "end", reason: "duration reached", gaps: 1 });
   });
 
+  it("a set-up that a later send finishes: the gap starts at the first send that met the restart", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(700)) })], { weights: { rpm: 1 }, voltsEverySec: 1000 }, () => ({}), 0, "", undefined, 100);
+    const run = r.logger.run();
+    await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(2));
+    // Up again after more than one send's time: the first send times out, others go unsent, a later one sets it up.
+    const before = r.logger.status().elapsedMs;
+    r.elms[0]?.restart({ bootMs: 350, searchMs: 1 });
+    const tick = setInterval(() => r.clock.advance(100), 100);
+    await vi.waitFor(() => expect(ofType(r.lines(), "gap")).toHaveLength(1), 5000);
+    clearInterval(tick);
+    r.logger.stop("done");
+    await run;
+    const lines = r.lines();
+    const gap = ofType(lines, "gap")[0] as { m0: number; m1: number };
+    const first = ofType(lines, "error")[0] as { m: number };
+    expect(ofType(lines, "gap")[0]).toMatchObject({ reason: "reader restarted" });
+    expect(ofType(lines, "error").length).toBeGreaterThan(1);
+    expect(gap.m0).toBeGreaterThanOrEqual(before - 200);
+    expect(gap.m0).toBeLessThan(first.m);
+    expect(gap.m1).toBeGreaterThan(first.m);
+    expect(r.elms).toHaveLength(1);
+  });
+
   it("a restart found by a one-shot is a gap too", async () => {
     const script = (c: FakeClock) => ({ "010C": costs(c, 160, rpmReply(700)), "0105": coolantReply(90) });
     const r = rig([script], { weights: { rpm: 1 }, maxDurationMs: 60_000 }, () => ({}), 0, "", undefined, 600);

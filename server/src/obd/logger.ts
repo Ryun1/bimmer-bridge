@@ -172,7 +172,9 @@ export class Logger {
   private seenMono = 0;
   /** Both clocks at the start of the send (or one-shot) under way, or when the reader was set up again in it. */
   private asked = { wall: 0, mono: 0 };
-  /** The reader restarted and was set up again: the time from the send that met it. */
+  /** Both clocks at the first send since the reader last answered in step (null: it does): where the gap of a restart starts, if that is what it was. */
+  private troubled: { wall: number; mono: number } | null = null;
+  /** The reader restarted and was set up again: the time from the first send that met it. */
   private restarted: { from: { wall: number; mono: number }; to: { wall: number; mono: number } } | null = null;
   private stopReason: string | null = null;
   private wakeStop: () => void = () => {};
@@ -289,9 +291,11 @@ export class Logger {
 
   private use(session: ElmSession): void {
     this.session = session;
+    this.troubled = null;
     session.onSetUpAgain = () => {
       const now = this.clocks();
-      this.restarted = { from: this.restarted?.from ?? this.asked, to: now };
+      this.restarted = { from: this.restarted?.from ?? this.troubled ?? this.asked, to: now };
+      this.troubled = null;
       // The line that waited for this is sent now.
       this.asked = now;
     };
@@ -301,7 +305,13 @@ export class Logger {
     return { wall: this.deps.clock.now().getTime(), mono: this.deps.clock.mono() };
   }
 
-  /** The gap of a restart, before the line of the request that met it. */
+  /** After each send: whether the reader is out of step with it, and since when. */
+  private noteTrouble(session: ElmSession, failed: boolean): void {
+    if (failed || session.promptOwed) this.troubled ??= this.asked;
+    else this.troubled = null;
+  }
+
+  /** The gap of a restart, before the line of the request that found the reader set up again. */
   private noteRestart(): void {
     const r = this.restarted;
     if (r === null) return;
@@ -354,8 +364,10 @@ export class Logger {
       ok = await fn(session);
     } catch (err) {
       this.noteRestart();
+      this.noteTrouble(session, true);
       return { err };
     }
+    this.noteTrouble(session, false);
     const { wall, mono } = this.asked;
     const lat = this.deps.clock.mono() - mono;
     this.noteRestart();
@@ -479,11 +491,15 @@ export class Logger {
       const job = this.oneShots.shift();
       if (!job) break;
       this.asked = this.clocks();
+      const { session } = this;
+      let failed = false;
       try {
-        job.resolve(await job.fn(this.session));
+        job.resolve(await job.fn(session));
       } catch (e) {
+        failed = true;
         job.reject(e);
       }
+      this.noteTrouble(session, failed);
       this.noteRestart();
     }
   }
