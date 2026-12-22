@@ -62,6 +62,22 @@ export interface DashboardOptions {
   heartbeatMs?: number | undefined;
 }
 
+/** One stored event: its message as sent, and what the counts need of it. */
+interface RingEntry {
+  text: string;
+  event: DashboardEvent;
+  data: object;
+}
+
+/** A log's events that have left the ring, counted: `hello`'s `before`, so a page that replays the ring still shows the whole log's counts. */
+interface Before {
+  samples: number;
+  gaps: number;
+  /** By pid: its failed readings and the last one's status. */
+  fails: Map<string, { n: number; last: string }>;
+}
+const nothingBefore = (): Before => ({ samples: 0, gaps: 0, fails: new Map() });
+
 const HOST = "127.0.0.1";
 /** The ring's size: about 80 minutes at 4 samples a second. A full replay must stay well under MAX_UNSENT_BYTES (20 000 events are about 1.6 MB today), or every new viewer is cut off. */
 const RING_MAX = 20_000;
@@ -126,8 +142,10 @@ export class Dashboard {
   /** The open event streams. */
   private readonly streams = new Set<ServerResponse>();
   /** The current log's events, already serialised; a circular buffer of at most RING_MAX. */
-  private ring: string[] = [];
+  private ring: RingEntry[] = [];
   private ringStart = 0;
+  /** The current log's events the ring no longer holds. */
+  private before = nothingBefore();
   /** The current log's `log` message, once a log has begun. */
   private logMessage: string | null = null;
   private running = false;
@@ -192,6 +210,7 @@ export class Dashboard {
       const text = message("log", meta);
       this.ring = [];
       this.ringStart = 0;
+      this.before = nothingBefore();
       this.logMessage = text;
       this.running = true;
       this.broadcast(text);
@@ -205,9 +224,10 @@ export class Dashboard {
     try {
       const text = message(event, data);
       if (this.ring.length < RING_MAX) {
-        this.ring.push(text);
+        this.ring.push({ text, event, data });
       } else {
-        this.ring[this.ringStart] = text;
+        this.countGone(this.ring[this.ringStart]);
+        this.ring[this.ringStart] = { text, event, data };
         this.ringStart = (this.ringStart + 1) % RING_MAX;
       }
       if (event === "end") this.running = false;
@@ -215,6 +235,22 @@ export class Dashboard {
     } catch (e) {
       this.logLine(`dashboard: ${String(event)} not sent (${describeError(e)})`);
     }
+  }
+
+  /** Counts an event that is leaving the ring. */
+  private countGone(e: RingEntry | undefined): void {
+    if (e?.event === "sample") this.before.samples++;
+    else if (e?.event === "gap") this.before.gaps++;
+    else if (e?.event === "readfail") {
+      const { pid, status } = e.data as { pid?: unknown; status?: unknown };
+      if (typeof pid === "string") this.before.fails.set(pid, { n: (this.before.fails.get(pid)?.n ?? 0) + 1, last: String(status) });
+    }
+  }
+
+  /** `hello`'s `before`: nothing while the ring still holds the whole log. */
+  private beforeField(): { before?: object } {
+    const { samples, gaps, fails } = this.before;
+    return samples + gaps + fails.size === 0 ? {} : { before: { samples, gaps, fails: Object.fromEntries(fails) } };
   }
 
   /** Ends every stream and connection and stops listening; a browser cannot hold it up. */
@@ -337,14 +373,14 @@ export class Dashboard {
       this.logLine(`dashboard: a stream failed (${describeError(e)})`);
     });
     this.streams.add(res);
-    let backlog = `retry: 2000\n\n${message("hello", { v: 1, running: this.running })}`;
+    let backlog = `retry: 2000\n\n${message("hello", { v: 1, running: this.running, ...this.beforeField() })}`;
     if (this.logMessage !== null) backlog += this.logMessage;
     this.send(res, backlog);
     // The ring in order, in chunks, each through the slow-viewer check.
     const n = this.ring.length;
     let chunk = "";
     for (let i = 0; i < n && this.streams.has(res); i++) {
-      chunk += this.ring[(this.ringStart + i) % n];
+      chunk += this.ring[(this.ringStart + i) % n]?.text ?? "";
       if (chunk.length >= 64 * 1024) {
         this.send(res, chunk);
         chunk = "";

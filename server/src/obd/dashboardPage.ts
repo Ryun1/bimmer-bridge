@@ -35,7 +35,7 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
 
   function newState() {
     return {
-      hello: false, running: false, log: null, order: [], pids: Object.create(null),
+      hello: false, before: null, running: false, log: null, order: [], pids: Object.create(null),
       gaps: [], openGap: null, link: true, linkReason: null, ended: null,
       samples: 0, gapCount: 0, req: { ms: [], start: 0 },
       anchorM: 0, anchorAt: 0, anchored: false
@@ -121,17 +121,30 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
       var h = newState();
       h.hello = true;
       h.running = !!(d && d.running);
+      h.before = d && d.before && typeof d.before === "object" ? d.before : null;
       return h;
     }
     if (!d || typeof d !== "object") return s;
     if (name === "log") {
-      var keep = { hello: s.hello };
+      // The log hello came with: its counts start from what the replay leaves out. A later log starts from zero.
+      var keep = { hello: s.hello, before: s.log ? null : s.before };
       s = newState();
       s.hello = keep.hello;
       s.running = true;
       s.log = d;
       var list = Array.isArray(d.pids) ? d.pids : [];
       for (var i = 0; i < list.length; i++) if (list[i] && typeof list[i].pid === "string") addPid(s, list[i]);
+      if (keep.before) {
+        s.samples = num(keep.before.samples, 0);
+        s.gapCount = num(keep.before.gaps, 0);
+        var fails = keep.before.fails && typeof keep.before.fails === "object" ? keep.before.fails : {};
+        Object.keys(fails).forEach(function (pid) {
+          var fp = pidOf(s, pid), x = fails[pid];
+          if (!fp || !x) return;
+          fp.fails = num(x.n, 0);
+          fp.lastFail = String(x.last);
+        });
+      }
       return s;
     }
     if (name === "sample") {

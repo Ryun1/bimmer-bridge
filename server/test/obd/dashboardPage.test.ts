@@ -153,6 +153,29 @@ describe("DASHBOARD_CORE: the reducer", () => {
   });
 });
 
+describe("DASHBOARD_CORE: a log longer than the replay", () => {
+  const before = { samples: 5000, gaps: 2, fails: { "05": { n: 3, last: "no_data" } } };
+
+  it("hello's before is what the replay leaves out: the counts start from it", () => {
+    const D = core();
+    let s = D.apply(D.newState(), "hello", { v: 1, running: true, before }, 0);
+    s = D.apply(s, "log", LOG, 0);
+    expect([s.samples, s.gapCount, s.pids["05"].fails, s.pids["05"].lastFail]).toEqual([5000, 2, 3, "no_data"]);
+    s = D.apply(s, "sample", sample("0C", 5_000_000, 800), 0);
+    s = D.apply(s, "readfail", { m: 5_000_100, pid: "05", status: "timeout" }, 0);
+    s = D.apply(s, "gap", { m0: 5_000_200, m1: 5_000_300, reason: "x" }, 0);
+    expect([s.samples, s.gapCount, s.pids["05"].fails, s.pids["05"].lastFail]).toEqual([5001, 3, 4, "timeout"]);
+  });
+
+  it("the next log on the same stream starts from zero", () => {
+    const D = core();
+    let s = D.apply(D.newState(), "hello", { v: 1, running: true, before }, 0);
+    s = D.apply(s, "log", LOG, 0);
+    s = D.apply(s, "log", { ...LOG, session: "next" }, 0);
+    expect([s.samples, s.gapCount, s.pids["05"].fails]).toEqual([0, 0, 0]);
+  });
+});
+
 describe("DASHBOARD_CORE: hostile pid names", () => {
   it("events for pids named __proto__, constructor or toString neither throw nor touch Object.prototype", () => {
     const D = core();
