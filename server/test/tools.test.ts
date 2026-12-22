@@ -2178,11 +2178,15 @@ describe("ediabas_sweep", () => {
     let other: Promise<{ isError?: boolean }> | null = null;
     agent.beforeAnswer((r) => {
       const b = r.body as { job?: string; items?: { ecu: string }[]; startWithinSeconds?: number };
+      const hold = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
       if (r.path === "/ediabas/job" && b.job === "STATUS_IBS_MESSWERTE" && other === null) {
-        // Asked while the run's voltage read is out: its batch is queued before the run's group.
+        // Asked while the run's voltage read is out: its health check is queued right behind that read.
         other = call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
-        return new Promise<void>((res) => setTimeout(res, 50));
+        return hold(100);
       }
+      // The run then reads the group's file for its pre-flight; while that is out the other tool's
+      // batch is queued, so the run's group comes after it.
+      if (r.path.startsWith("/ediabas/describe-file") && other !== null && batches.length === 0) return hold(100);
       if (r.path !== "/ediabas/jobs") return;
       batches.push({ ecus: b.items!.map((i) => i.ecu), at: (clock.t - NOW) / 1000, within: b.startWithinSeconds });
       // The other tool's request takes 60 s; the group's checks pass before it ends.
@@ -2196,7 +2200,8 @@ describe("ediabas_sweep", () => {
     const state = JSON.parse(await readFile(join(dataDir(), tool === "ediabas_sweep" ? "sweep.json" : "census.json"), "utf8")) as { done: object; stopped: object };
     expect(state.done).toEqual({});
     expect(state.stopped).toMatchObject({ reason: "time budget", final: false });
-    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\t${tool}\\tok\\t`));
+    // The two calls end together: either line may be the last.
+    expect((await auditLines()).join("\n")).toMatch(new RegExp(`\\t${tool}\\tok\\t`));
     // Not latched, not lost: the next call reads the module.
     await call(tool, { budgetSeconds: 25 });
     expect(batches[1]).toEqual({ ecus: ["CAS"], at: 60, within: 15 });
