@@ -2921,6 +2921,24 @@ describe("a tool's own time limit is judged again as its request is written (it 
     return { ...c, clock, backend };
   }
 
+  it("ediabas_watch: a first run that waited past the duration is not sent, and the answer says so", async () => {
+    const t = await timed();
+    t.backend.waits = () => void (t.clock.t += 40_000);
+    const r = await t.call("ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 5 });
+    expect(t.backend.jobs).toEqual([]);
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain("Stopped at +00:40: the watch's time was up while its first run waited behind another request; nothing was sent.\nRan 0 times in 40 s.");
+  });
+
+  it("ediabas_watch: a later run that waited past the duration is not sent, and the watch ends as its time was up", async () => {
+    const t = await timed();
+    t.backend.waits = () => void (t.clock.t += t.backend.jobs.length === 0 ? 900 : 40_000);
+    const r = await t.call("ediabas_watch", { ecu: "NVE_65", job: "IDENT", intervalSeconds: 1, durationSeconds: 5 });
+    expect(t.backend.jobs).toEqual(["NVE_65 IDENT"]);
+    expect(r.text).not.toContain("Stopped");
+    expect(r.text).toMatch(/Ran 1 time in \d+ s\./);
+  });
+
   it("ediabas_drain_read: a step that waited past the budget is not sent and is a step left", async () => {
     const t = await timed();
     await t.call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });

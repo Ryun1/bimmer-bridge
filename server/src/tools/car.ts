@@ -131,8 +131,8 @@ export function carTools(d: ToolDeps, meanings: LiveMeanings): Tool[] {
         const known = await meanings(a.ecu, a.job);
         const w = await watchJob(
           {
-            runOnce: async () => {
-              const r = await car.runJob(job, { timeoutSeconds: WATCH_RUN_TIMEOUT_SECONDS, store: false });
+            runOnce: async (atWrite) => {
+              const r = await car.runJob(job, { timeoutSeconds: WATCH_RUN_TIMEOUT_SECONDS, atWrite, store: false });
               reads.push(r);
               return r;
             },

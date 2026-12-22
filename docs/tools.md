@@ -434,7 +434,10 @@ N` before the field when there are several result sets; `(none)` for a field tha
 goes), unchanged reads collapsed into `(N reads without change)`, then `Ran N times in S s.`
 
 Runs start at 0, interval, 2·interval … (run start to run start, one at a time) while under the
-duration, at most 45 runs and 45 s. Each run sends `timeoutSeconds: 10`. Policy checked and
+duration, at most 45 runs and 45 s. The duration is judged again as a run is written to the engine:
+one that waited behind another tool's request until the time was up is not sent. If that was the
+first run, the answer is `Stopped at +mm:ss: the watch's time was up while its first run waited
+behind another request; nothing was sent.` Each run sends `timeoutSeconds: 10`. Policy checked and
 `/health` read once; the pre-flight runs once before its first run. Every run extends the car
 session; only the last read is saved to the session snapshot; a low battery in any read prints the
 warning once at the top.
