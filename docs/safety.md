@@ -419,8 +419,9 @@ terminal, and they do not pass all of them; on macOS, so can the OBD reader's LE
   folder (`Latch.set`, `ediabasd/src/latch.zig`). A power cut before the syncs end can still lose
   it, and so can one soon after the state folder itself was made, whose own name is not synced. A
   file the power cut left empty or cut short counts as a latch. A sync that fails is said on
-  stderr and the latch stands. The write before a stuck exit is not synced: the exit does not wait
-  for a disk that hangs.
+  stderr and the latch stands. The write before a stuck exit is not synced, so the exit does not
+  wait for a sync; a disk that hangs in a plain read or write can still hold it. The Mac server's
+  own latch is not synced either.
 - If the latch file cannot be written, the process stays latched from memory and says so on
   stderr; that latch lasts only as long as the process.
 - The pre-flight sees only what a job's code shows; a send it cannot read is `not_checked` and

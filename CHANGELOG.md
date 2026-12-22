@@ -21,8 +21,8 @@ the car.
   as the run does (D78).
 - An engine that runs out of memory after a job that does not stop still writes the latch and
   exits 3.
-- `latch.json` is synced to the disk once it is in place, so a power cut after a refusal is much
-  less likely to lose it.
+- The engine syncs `latch.json` to the disk when it refuses a telegram, once the file is in place, so a
+  power cut after a refusal is much less likely to lose it.
 - The health check cannot hang on a FIFO at the lock file's path in `/tmp`, and two checks at once
   no longer read each other as a session that holds the cable.
 - A long list of communication parameters is recorded whole; past about 90 values it was cut
