@@ -60,8 +60,8 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 
 **`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
-failed `npm ci`, typecheck, test or build now leaves the server's old packages in place, so the
-old server can still start.
+failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and
+old build in place, together, so the old server can still start.
 
 **Homebrew.** The formula on `main` changes only once a release is published, its address and
 checksum together, so `brew install` works while a release is being made.

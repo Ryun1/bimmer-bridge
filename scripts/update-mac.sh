@@ -11,7 +11,7 @@
 #      checks (needs swiftc, from the Xcode Command Line Tools);
 #   3. the Mac server: install, typecheck, test, build server/dist (skipped with --engine-only).
 #      The packages are installed in server/.npm-update/ (git-ignored) and swapped in when they are
-#      complete; if a later step fails, the old server/node_modules is put back;
+#      complete; if a later step fails, the old server/node_modules and server/dist are put back;
 #   4. prints the version the engine's `health` reports beside the Mac server's (server/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
@@ -42,6 +42,33 @@ for arg in "$@"; do
   esac
 done
 if [ "$engine" = 0 ] && [ "$server" = 0 ]; then usage; fi
+
+# The live server is server/dist with server/node_modules, and Claude may start it at any time: the two
+# are kept or replaced together. The server step moves the old ones into $work/previous, node_modules
+# before the checks (which need the new packages) and dist before the build. One rule covers every
+# failure: what is in $work/previous goes back, until the finished build renames that folder. The
+# step's EXIT trap does it, on Ctrl-C too; after a kill -9 the next run does it, before anything
+# else. Such a kill leaves, until that next run:
+#   in npm ci          the old server, whole
+#   in the checks      the old dist on the new packages (or on none, between the two renames)
+#   in the build       the new packages with no dist or a part of one
+#   after the build    the new server, whole; if $work/previous was not yet renamed, the old one is
+#                      put back all the same
+work="$repo/server/.npm-update"
+put_back_server() {
+  local part aside
+  [ -d "$work" ] || return 0
+  for part in node_modules dist; do
+    [ -e "$work/previous/$part" ] || continue
+    if [ -e "$repo/server/$part" ]; then
+      aside="$(mktemp -d "$work/aside.XXXXXX")"
+      mv "$repo/server/$part" "$aside/"
+    fi
+    mv "$work/previous/$part" "$repo/server/$part"
+  done
+  rm -rf "$work"
+}
+put_back_server
 
 if [ "$pull" = 1 ]; then
   if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
@@ -134,20 +161,7 @@ fi
 
 if [ "$server" = 1 ]; then
   cd "$repo/server"
-  # `npm ci` deletes node_modules before it fetches anything, and Claude may start the old
-  # server/dist at any time: so it runs in a folder of its own, and the live server is without its
-  # packages only between two renames. The old ones are kept until the new server is built.
-  work="$repo/server/.npm-update"
-  # Puts the old packages back while $work/previous still holds them, then clears the folder.
-  settle_modules() {
-    if [ -e "$work/previous/node_modules" ]; then
-      if [ -e node_modules ]; then mv node_modules "$work/failed"; fi
-      mv "$work/previous/node_modules" node_modules
-    fi
-    rm -rf "$work"
-  }
-  settle_modules # what a run that was killed left
-  trap settle_modules EXIT
+  trap put_back_server EXIT
   mkdir -p "$work/previous"
   cp package.json package-lock.json "$work/"
   (cd "$work" && npm ci)
@@ -155,14 +169,17 @@ if [ "$server" = 1 ]; then
     echo "update-mac.sh: npm ci left no $work/node_modules; server/node_modules is as it was." >&2
     exit 1
   fi
-  if [ -e node_modules ]; then mv node_modules "$work/previous/node_modules"; fi
+  mkdir -p node_modules # so that there is always one to put back, on a fresh clone an empty one
+  mv node_modules "$work/previous/node_modules"
   mv "$work/node_modules" node_modules
   npm run typecheck
   npm test
+  mkdir -p dist
+  mv dist "$work/previous/dist"
   npm run build
-  # Renamed before it is deleted: a run killed half way through the delete puts nothing back.
+  # The new server stands from this rename on.
   mv "$work/previous" "$work/replaced"
-  settle_modules
+  put_back_server # nothing to put back now: it clears the folder
   trap - EXIT
 
   echo

@@ -11,8 +11,10 @@ import { makeTempRepo, type TempRepo } from "./tempRepo.js";
 // prints $ZIG_VERSION for `version`, and for `build`: in ediabasd/ writes zig-out/bin/ediabasd
 // (unless $ZIG_NO_BINARY), then exits $ZIG_EXIT (default 0), or $ZIG_EXIT_EDIABASD there. A stub
 // `npm` logs "{dir}: npm {args}" to $NPM_LOG and builds nothing: `npm ci` first removes the
-// node_modules/ in its folder, as the real one does, then makes one that says it is new; the step
-// $NPM_FAIL names (ci, typecheck, test, build) fails. A stub `uname` prints
+// node_modules/ in its folder, as the real one does, then makes one that says it is new; the
+// other steps want that one there. `npm run build` writes into dist/ as tsc does, without clearing it.
+// The step $NPM_FAIL names (ci, typecheck, test, build) fails, the build after it has written; with
+// $NPM_SIGNAL the build then sends that signal to the script and to itself. A stub `uname` prints
 // $UNAME_S (Linux when unset), so the macOS-only step, the obd-ble helper, runs only where a test
 // asks for Darwin: there a stub obd-ble/test.sh logs "obd-ble: test.sh" to $ZIG_LOG (with the
 // OBD_BLE_BT_TESTS it was given, when that is not empty) and exits $OBD_BLE_EXIT (default 0). A stub
@@ -42,6 +44,11 @@ if [ "$1" = ci ]; then
 fi
 what="$1"
 if [ "$1" = run ]; then what="$2"; fi
+[ "$(cat node_modules/which)" = new ] || { echo "npm $what: not on the new packages" >&2; exit 1; }
+if [ "$what" = build ]; then
+  mkdir -p dist && echo new > dist/which
+  if [ -n "$NPM_SIGNAL" ]; then kill -"$NPM_SIGNAL" "$PPID"; kill -"$NPM_SIGNAL" $$; fi
+fi
 if [ "$NPM_FAIL" = "$what" ]; then exit 1; fi
 exit 0
 `;
@@ -248,29 +255,46 @@ describe("scripts/update-mac.sh --engine-only", () => {
   });
 });
 
-// Claude starts server/dist from this checkout, with server/node_modules: a run that fails must leave
-// both able to start, so the packages are installed beside the old ones and only then swapped in.
-describe("scripts/update-mac.sh and the live server's node_modules", () => {
-  const modules = () => join(tmp, "server", "node_modules");
-  const which = () => readFileSync(join(modules(), "which"), "utf8").trim();
-  const putOld = (dir: string) => {
+// Claude starts server/dist from this checkout, with server/node_modules: after a run that fails the two
+// must still be the old ones, together.
+describe("scripts/update-mac.sh and the live server's node_modules and dist", () => {
+  const server = (...path: string[]) => join(tmp, "server", ...path);
+  const put = (dir: string, which: string) => {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "which"), "old\n");
+    writeFileSync(join(dir, "which"), `${which}\n`);
   };
-  const leftovers = () => readdirSync(join(tmp, "server")).filter((f) => !["node_modules", "package.json", "package-lock.json"].includes(f));
+  /** What each of the two holds: "old", "new", "none" (not there) or "empty". */
+  const live = () =>
+    Object.fromEntries(
+      ["node_modules", "dist"].map((d) => [d, !existsSync(server(d)) ? "none" : existsSync(server(d, "which")) ? readFileSync(server(d, "which"), "utf8").trim() : "empty"]),
+    );
+  const both = (which: string) => ({ node_modules: which, dist: which });
+  const leftovers = () => readdirSync(server()).filter((f) => !["node_modules", "dist", "package.json", "package-lock.json"].includes(f));
+  const putOld = () => {
+    put(server("node_modules"), "old");
+    put(server("dist"), "old");
+  };
 
   it("installs in a folder of its own, then typechecks, tests and builds with the new packages, and leaves nothing behind", () => {
-    putOld(modules());
+    putOld();
+    writeFileSync(server("dist", "removed-source.js"), "stale\n");
     const r = run(["--no-pull", "--no-engine"], {});
     expect(r.status, r.stderr).toBe(0);
     expect(npmLog()).toEqual([".npm-update: npm ci", "server: npm run typecheck", "server: npm test", "server: npm run build"]);
-    expect(which()).toBe("new");
+    expect(live()).toEqual(both("new"));
+    expect(readdirSync(server("dist")), "a removed source's output is gone").toEqual(["which"]);
     expect(leftovers()).toEqual([]);
   }, RUN_SCRIPT_MS);
-  it("works on a fresh clone, with no node_modules yet", () => {
+  it("works on a fresh clone, with neither yet", () => {
     const r = run(["--no-pull", "--no-engine"], {});
     expect(r.status, r.stderr).toBe(0);
-    expect(which()).toBe("new");
+    expect(live()).toEqual(both("new"));
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it("a failed build on a fresh clone leaves no half of a server that looks built", () => {
+    const r = run(["--no-pull", "--no-engine"], { NPM_FAIL: "build" });
+    expect(r.status).not.toBe(0);
+    expect(live()).toEqual(both("empty"));
     expect(leftovers()).toEqual([]);
   }, RUN_SCRIPT_MS);
   it.each<[string, Record<string, string>]>([
@@ -278,29 +302,60 @@ describe("scripts/update-mac.sh and the live server's node_modules", () => {
     ["npm ci leaves no node_modules", { NPM_NO_MODULES: "1" }],
     ["the typecheck fails", { NPM_FAIL: "typecheck" }],
     ["a test fails", { NPM_FAIL: "test" }],
-    ["the build fails", { NPM_FAIL: "build" }],
-  ])("keeps the old packages when %s", (_what, env) => {
-    putOld(modules());
+    ["the build fails, having written into dist", { NPM_FAIL: "build" }],
+    ["the build is stopped by SIGINT", { NPM_SIGNAL: "INT" }],
+    ["the build is stopped by SIGTERM", { NPM_SIGNAL: "TERM" }],
+    ["the build is stopped by SIGHUP", { NPM_SIGNAL: "HUP" }],
+  ])("keeps the old packages and the old dist when %s", (_what, env) => {
+    putOld();
     const r = run(["--no-pull", "--no-engine"], env);
     expect(r.status).not.toBe(0);
-    expect(which()).toBe("old");
+    expect(live()).toEqual(both("old"));
     expect(leftovers()).toEqual([]);
     expect(r.stdout).not.toContain("Built:");
   }, RUN_SCRIPT_MS);
-  it("puts back the packages of a run that was killed between the two renames, even when this one fails", () => {
-    putOld(join(tmp, "server", ".npm-update", "previous", "node_modules"));
-    const r = run(["--no-pull", "--no-engine"], { NPM_FAIL: "ci" });
-    expect(r.status).not.toBe(0);
-    expect(which()).toBe("old");
+
+  // What SIGKILL leaves, where no trap runs, and the next run, which fails too.
+  it.each<[string, string[], Record<string, string>]>([
+    ["one whose npm ci fails", ["--no-pull", "--no-engine"], { NPM_FAIL: "ci" }],
+    ["one with --engine-only", ["--no-pull", "--engine-only"], {}],
+    ["one whose engine build fails", ["--no-pull"], { ZIG_EXIT: "1" }],
+  ])("after a SIGKILL in the build, the next run puts both back: %s", (_what, args, env) => {
+    putOld();
+    run(["--no-pull", "--no-engine"], { NPM_SIGNAL: "KILL" });
+    expect(live()).toEqual(both("new"));
+    run(args, { ZIG_VERSION: "0.16.0", ...env });
+    expect(live()).toEqual(both("old"));
     expect(leftovers()).toEqual([]);
   }, RUN_SCRIPT_MS);
-  it("does not put back packages a finished run was killed deleting", () => {
-    putOld(join(tmp, "server", ".npm-update", "replaced", "node_modules"));
-    mkdirSync(modules());
-    writeFileSync(join(modules(), "which"), "in use\n");
-    const r = run(["--no-pull", "--no-engine"], { NPM_FAIL: "ci" });
-    expect(r.status).not.toBe(0);
-    expect(which()).toBe("in use");
+  it.each<[string, () => void]>([
+    ["before the new packages were in", () => {
+      put(server("dist"), "old");
+      put(server(".npm-update", "previous", "node_modules"), "old");
+      put(server(".npm-update", "node_modules"), "new");
+    }],
+    ["before the build wrote anything", () => {
+      put(server("node_modules"), "new");
+      for (const d of ["node_modules", "dist"]) put(server(".npm-update", "previous", d), "old");
+    }],
+    ["half way through putting them back", () => {
+      put(server("node_modules"), "old");
+      put(server("dist"), "new");
+      put(server(".npm-update", "previous", "dist"), "old");
+    }],
+  ])("after a kill %s, the next run puts back what is missing", (_what, left) => {
+    left();
+    run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
+    expect(live()).toEqual(both("old"));
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it("after a kill while a finished run deleted the old ones, puts nothing back", () => {
+    for (const d of ["node_modules", "dist"]) {
+      put(server(d), "in use");
+      put(server(".npm-update", "replaced", d), "old");
+    }
+    run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
+    expect(live()).toEqual(both("in use"));
     expect(leftovers()).toEqual([]);
   }, RUN_SCRIPT_MS);
   it("installs in a git-ignored folder: an interrupted run does not make the tree dirty", () => {
@@ -326,7 +381,7 @@ describe("scripts/update-mac.sh after a pull", () => {
     for (const d of ["kline", "ediabasd"]) upstream.put(`${d}/README.md`, "stub\n");
     upstream.put("server/package.json", '{\n  "version": "1.2.3"\n}\n');
     upstream.put("server/package-lock.json", "{}\n");
-    upstream.put(".gitignore", "node_modules/\nzig-out/\nengine-pin.json\n.npm-update/\n");
+    upstream.put(".gitignore", "node_modules/\ndist/\nzig-out/\nengine-pin.json\n.npm-update/\n");
     upstream.git("add", "kline", "ediabasd", "server", ".gitignore");
     publish("first copy");
     clone = join(tmp, "clone");
