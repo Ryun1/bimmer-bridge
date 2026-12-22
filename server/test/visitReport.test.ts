@@ -145,7 +145,7 @@ describe("the visit report", () => {
     const file = join(dir, "sessions", "2026-12-15T09-00-00Z.json");
     const s = JSON.parse(await readFile(file, "utf8")) as { reads: Record<string, unknown> };
     s.reads["KGM_60:FS_LESEN_DETAIL:1"] = { ecu: "KGM_60", job: "FS_LESEN_DETAIL", args: "1", at: "2026-12-15T09:00:00Z", variant: null, sets: [{ ...fault(1, "a"), F_HFK: 9 }] };
-    s.reads["D_KGM:FS_LESEN"] = { ecu: "D_KGM", job: "FS_LESEN", args: "", at: "2026-12-15T09:01:00Z", variant: "KGM_60", sets: [fault(1, "a"), null] };
+    s.reads["D_KGM:FS_LESEN"] = { ecu: "D_KGM", job: "FS_LESEN", args: "", at: "2026-12-15T09:01:00Z", variant: "KGM_60", sets: [fault(1, "a")] };
     await writeFile(file, JSON.stringify(s));
     expect(report().facts).toEqual(expect.arrayContaining([["Modules read for faults", "1"], ["Faults stored", "1 entry in 1 module: 1 present at the read"]]));
     // Its detail was read under the other name.
@@ -157,6 +157,37 @@ describe("the visit report", () => {
     expect(report().facts).toContainEqual(["Faults stored", "not read at this visit"]);
     await session("2026-12-15T09:00:00Z", [["CAS", "FS_LESEN", "", [{ F_ORT_NR: 1, F_ORT_TEXT: "a" }, fault(2, "b", "Fehler bisher nicht aufgetreten")]]]);
     expect(report().facts.find(([k]) => k === "Faults stored")![1]).toMatch(/^2 entries in 1 module: 0 present at the read, .*1 with no state given$/);
+  });
+
+  it("a fault its detail read stated before the list denied it is not counted or listed as one that has not occurred", async () => {
+    await session("2026-12-01T09:00:00Z", [["KGM_60", "IS_LESEN", "", []], ["KGM_60", "FS_LESEN", "", []]]);
+    await session("2026-12-15T09:00:00Z", [["KGM_60", "FS_LESEN", "", [fault(1, "a", "Fehler bisher nicht aufgetreten"), fault(2, "b", "Fehler bisher nicht aufgetreten")]]]);
+    const file = join(dir, "sessions", "2026-12-15T09-00-00Z.json");
+    const s = JSON.parse(await readFile(file, "utf8")) as { reads: Record<string, unknown> };
+    const detail = (at: string) => ({ ecu: "KGM_60", job: "FS_LESEN_DETAIL", args: "1", at, variant: null, sets: [fault(1, "a", "Fehler momentan nicht vorhanden, aber gespeichert")] });
+    for (const at of ["2026-12-15T08:59:00Z", "2026-12-15T09:01:00Z"]) {
+      s.reads["KGM_60:FS_LESEN_DETAIL:1"] = detail(at);
+      await writeFile(file, JSON.stringify(s));
+      const r = report();
+      expect(r.facts).toContainEqual(["Faults stored", "2 entries in 1 module: 0 present at the read, 1 the module lists as not having occurred, 1 listed so though the detail read says otherwise"]);
+      const lines = r.changes.sections.find((x) => x.title === "Faults")!.lines.join("\n");
+      expect(lines).toMatch(/ {4}new: 0x0001 a .*says: not present now, stored/);
+      expect(lines).toContain("    new entry, has not occurred: 0x0002 b");
+      const own = r.faults.modules[0]!.faults[0]!.lines.join("\n");
+      if (at < "2026-12-15T09") expect(own).toMatch(/its detail was read 2026-12-15 \d\d:59:00, before this list, and says: not present now, stored/);
+      else expect(own).toContain("the detail read says: not present now, stored");
+    }
+  });
+
+  it("a stored visit gives the earlier block-3 read its changes were checked against, and why there are none", async () => {
+    const block3: Read = ["KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", "", [{ STAT_WECKER_CAN_ID_1: 0x4e0, STAT_RELATIVZEIT_BEGINN_WERT_1: 5000 }]];
+    await session("2026-12-01T09:00:00Z", [block3]);
+    await session("2026-12-13T19:00:00Z", [["CAS", "FS_LESEN", "", []]]);
+    await session("2026-12-15T09:00:00Z", [block3]);
+    const store = new SnapshotStore(join(dir, "sessions"));
+    // The visit before lacks it: the newest earlier one, as in the changes.
+    expect(storedVisit(store, undefined, {}, [])).toMatchObject({ prevStart: "2026-12-13T19:00:00Z", block3Previous: { at: "2026-12-01T09:00:00Z" } });
+    expect(storedVisit(store, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });
   });
 
   it("a module the visit before did not read: says what it is compared with, or why it is not", async () => {

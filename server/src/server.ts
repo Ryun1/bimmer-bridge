@@ -24,10 +24,10 @@ import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
 import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
-import { comparedBlock3, diffSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
+import { diffSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { missesMeaning, saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
-import { SnapshotStore, type SessionSnapshot, type SnapshotRead } from "./snapshotStore.js";
+import { SnapshotStore, type SessionSnapshot } from "./snapshotStore.js";
 import { CAR_EVENT_KINDS, CAR_LOG_FILE, CarLogStore, carLogList, eventLine, openLine, type BridgeSpan } from "./carLog.js";
 import { labelLogged, silentFor } from "./carLogViews.js";
 import { sessionsDir as obdSessionsDir } from "./obd/protocol.js";
@@ -1032,31 +1032,10 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_session_report",
         async () => {
           policy.require();
-          const store = parts.snapshots;
-          const sessions = store.sessions();
-          const pair = pickPair(sessions, a.session);
-          // pickPair also errors for a real session with nothing to compare; its text is the changes section then.
-          const known = "cur" in pair ? pair.cur : sessions.find((s) => s.start === (a.session ?? sessions[0]?.start)?.trim())?.start;
-          if (known === undefined) return "error" in pair ? pair.error : "No car session is stored on this Mac yet.";
-          const start = known;
-          // The sessions of the same read (less than 6 h before it) are part of the report.
-          const cur = loadRead(store, "cur" in pair ? pair.curRead : sameRead(sessions, start));
-          if (!cur) return `The session file of ${start} could not be read or holds no reads.`;
           const events = logEvents();
-          let diff: string;
-          let prevStart: string | undefined;
-          // The earlier block-3 read the comparison checks against, for the Readings' block views too.
-          let block3Previous: SnapshotRead | undefined;
-          if ("error" in pair) diff = pair.error;
-          else {
-            const prev = loadRead(store, pair.prevRead);
-            const earlier = earlierReads(store, sessions, pair.prevRead);
-            diff = prev ? diffSessions(cur, prev, odometerOffsets, { carLog: events, earlier }) : `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.`;
-            if (prev) {
-              prevStart = pair.prev;
-              block3Previous = comparedBlock3(cur, prev, earlier);
-            }
-          }
+          const visit = storedVisit(parts.snapshots, a.session, odometerOffsets, events);
+          if ("none" in visit) return visit.none;
+          const { cur } = visit;
           // Descriptions the pre-flight already holds only: a stored session reads nothing new.
           const meanings = new Map<string, Map<string, Meaning>>();
           const leftOut = new Set<string>();
@@ -1067,14 +1046,14 @@ export function buildServer(parts: ServerParts): McpServer {
             });
             if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
           }
-          const obdLogs = parts.obd === undefined ? [] : obdLogsSection(obdSessionsDir(parts.obd.dataDir), [start, ...(cur.merged ?? [])]);
-          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events, block3Previous, obdLogs, [...leftOut]);
+          const obdLogs = parts.obd === undefined ? [] : obdLogsSection(obdSessionsDir(parts.obd.dataDir), [cur.start, ...(cur.merged ?? [])]);
+          const text = sessionMarkdown(cur, visit.why ?? visit.diff, odometerOffsets, visit.prevStart, meanings, events, visit.block3Previous, obdLogs, [...leftOut]);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
           const dir = parts.capturesDir;
           let path: string;
           try {
-            path = saveReport(dir, new Date(start), text);
+            path = saveReport(dir, new Date(cur.start), text);
           } catch (e) {
             throw configError(
               `The report could not be saved in the captures folder ${dir} (capturesDir in ${settingsFile}): ${cleanText((e as Error).message, 300)}. ` +

@@ -701,15 +701,17 @@ log, `trend-seed.json` and, with `obdReader` set, the OBD logs; no recorder is a
 | `vin` | boolean | false | show the VIN, when a stored read holds it |
 
 **The file** is `bridge-visit-YYYY-MM-DD-HHmm.html` (the session start, local time) in the captures
-folder, then `-2`, `-3` … when the name is taken; never over a file. It opens offline in any browser:
-no script, no link, no image, and a content policy under which nothing is loaded. In order: the visit
-in figures; Faults and, when it was read, Info memory (each entry's code, the module's own text, its
-state, frequency, mileage, conditions and stored detail); the changes since the visit before (new,
-gone and changed entries; the unchanged ones as a count); the car log between the two; battery and
+folder, then `-2`, `-3` … when the name is taken; never over a file. It opens offline in any
+browser: no script, no link, no image, and a content policy under which nothing is loaded. In order:
+the visit in figures; Faults and, when it was read, Info memory (each entry's code, the module's own
+text, its state, frequency, mileage, conditions and stored detail; a detail read before the list
+says so, with its state when that differs, and an entry the list calls "has not occurred" but a
+detail read does not is counted apart in the figures); the changes since the visit before (new, gone
+and changed entries; the unchanged ones as a count); the car log between the two; battery and
 voltage over the last 10 stored reads up to this visit; and the OBD logs of the same local day (at
 most the newest 10), each with up to three charts and their values. A section with nothing to show
-says so or is left out. Other reads (idents, status jobs) are not in it; the file gives their number.
-Readings only: no verdict and no advice.
+says so or is left out. Other reads (idents, status jobs) are not in it; the file gives their
+number. Readings only: no verdict and no advice.
 
 **The VIN** is left out unless `vin: true`: raw telegrams are dropped, and every stored value, note
 and label loses a VIN that any stored session holds, its last seven characters, anything shaped like
