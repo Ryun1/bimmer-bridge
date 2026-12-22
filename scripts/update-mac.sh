@@ -94,13 +94,15 @@ take_lock() {
   fi
   # The run that held it was killed. Only the run that makes this folder may remove a dead lock, and
   # only while it is still that one: two runs could else each remove it, the second one the first's new
-  # lock.
+  # lock. No signal ends the run in these few steps: the folder would stay, and stop every later run.
+  trap '' INT TERM HUP
   if ! mkdir "$lock.takeover" 2>/dev/null; then lock_failed; fi
   taking_over=1
   if [ "$(readlink "$lock" || true)" = "$holder" ]; then rm -f "$lock"; fi
   if ! ln -sn "$$" "$lock" 2>/dev/null; then lock_failed; fi
   rmdir "$lock.takeover"
   taking_over=0
+  signals_end_the_run
 }
 # The one EXIT trap: the server first, then the lock, so no other run starts in between. Should putting
 # the server back fail, set -e ends the trap there; the next run takes over the lock and does it.
@@ -113,8 +115,12 @@ trap on_exit EXIT
 # With a trap of its own, a signal sent to this script alone waits for the running zig or npm to end;
 # without one bash exits at once, and that npm would write into the dist just put back, or beside
 # another run's.
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+signals_end_the_run() {
+  trap - INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+signals_end_the_run
 take_lock
 put_back_server
 

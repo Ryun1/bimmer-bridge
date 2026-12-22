@@ -481,6 +481,15 @@ describe("scripts/update-mac.sh, one at a time", () => {
     expect(lockFiles()).toEqual([]);
   }, RUN_SCRIPT_MS);
 
+  it("a signal in the middle of a takeover leaves nothing that would stop the next run", () => {
+    symlinkSync(String(spawnSync("true").pid), lock());
+    writeFileSync(join(bin, "mkdir"), '#!/bin/sh\n/bin/mkdir "$@" || exit\ncase "$1" in *.takeover) kill -TERM "$PPID" ;; esac\n');
+    chmodSync(join(bin, "mkdir"), 0o755);
+    const r = run(["--no-pull", "--no-engine"], {});
+    expect(lockFiles()).toEqual([]);
+    expect(r.status, r.stderr).toBe(0);
+  }, RUN_SCRIPT_MS);
+
   it("of several runs that find a killed run's lock at once, one goes on", async () => {
     run(["--no-pull", "--no-engine"], { NPM_SIGNAL: "KILL" });
     rmSync(npmLogPath());
