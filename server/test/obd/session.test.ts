@@ -171,6 +171,35 @@ describe("ElmSession.send", () => {
   });
 });
 
+describe("ElmSession: a line the reader is still working on", () => {
+  // A bus search longer than the line's timeout and the next line's wait for its prompt together.
+  const search = () => new FakeElm({ "010C": "SEARCHING...\rUNABLE TO CONNECT", "010D": kwp([0x41, 0x0d, 0x2a]) }, { delayFor: { "010C": 700 } });
+
+  it("nothing is written over it: the next line is [obd_timeout] and unsent, and no STOPPED comes back as its answer", async () => {
+    const elm = search();
+    const s = new ElmSession(elm, { timeoutMs: 100 });
+    expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
+    const e = await s.send("010D").catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: "obd_timeout", message: expect.stringMatching(/010D was not sent/) });
+    expect(elm.written).toEqual(["010C"]);
+    expect(elm.overlapped).toEqual([]);
+    expect(s.timeoutsInARow).toBe(2);
+  });
+
+  it("the late prompt frees it: dropped without resetting the count, and the next line gets its own answer", async () => {
+    const elm = search();
+    const s = new ElmSession(elm, { timeoutMs: 100 });
+    expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
+    expect(await codeOf(s.send("010D"))).toBe("obd_timeout");
+    await new Promise((r) => setTimeout(r, 900));
+    expect(s.timeoutsInARow).toBe(2);
+    await expect(s.send("010D")).resolves.toEqual({ kind: "frames", frames: [{ source: 0x10, bytes: [0x41, 0x0d, 0x2a] }], searched: false });
+    expect(s.timeoutsInARow).toBe(0);
+    expect(elm.written).toEqual(["010C", "010D"]);
+    expect(elm.overlapped).toEqual([]);
+  });
+});
+
 describe("ElmSession.volts", () => {
   it.each([
     ["12.6V", 12.6],

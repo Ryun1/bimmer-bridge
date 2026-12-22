@@ -17,7 +17,7 @@ import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
 import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
 import type { Reply } from "./reply.js";
-import { ElmSession, type ElmInfo } from "./session.js";
+import { ElmSession, TIMEOUTS_FOR_LOST, type ElmInfo } from "./session.js";
 import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
@@ -30,7 +30,8 @@ import { readSession, summarise } from "./summary.js";
  * It owns the reader: never two sessions on the port at once.
  * - While a log runs, one-shot ops (`read`, `dtcs`, `health`) go through `Logger.runOneShot`,
  *   between two logger requests. With no log, they run on the daemon's own session, opened on
- *   demand and closed (with `ATPC`) after `sessionIdleMs` without an op or before a log starts.
+ *   demand and closed (with `ATPC`) after `sessionIdleMs` without an op or before a log starts, or
+ *   (nothing written) after three timeouts in a row, so the next op opens the reader afresh.
  * - Lines are built from numbers by `buildRequest`; the socket never carries a line.
  * - `caffeinate -i -w <pid>` while recording; exits after `idleExitMs` with no log and no client.
  * - Audit: one line per log start, stop and end, one-shot op and refusal (`tool: "obdlogd:<op>"`).
@@ -151,7 +152,6 @@ function readerHeader(reader: DaemonReader, elm: string): Record<string, string>
  * session never meets the last one's helper on the reader.
  */
 class GentleSession extends ElmSession {
-  private lastTimedOut = false;
   private closing: Promise<void> | null = null;
   private readonly track: (p: Promise<void>) => void;
   private readonly link: Port;
@@ -167,23 +167,10 @@ class GentleSession extends ElmSession {
     return this.closing ?? Promise.resolve();
   }
 
-  override send(line: string, timeoutMs?: number): Promise<Reply> {
-    const p = timeoutMs === undefined ? super.send(line) : super.send(line, timeoutMs);
-    p.then(
-      () => {
-        this.lastTimedOut = false;
-      },
-      (e: unknown) => {
-        this.lastTimedOut = e instanceof BridgeError && e.code === "obd_timeout";
-      },
-    );
-    return p;
-  }
-
   override close(): void {
     if (this.closing !== null) return;
     const released = () => this.link.released ?? Promise.resolve();
-    if (this.lastTimedOut) {
+    if (this.timeoutsInARow > 0) {
       super.close();
       this.closing = released();
     } else {
@@ -780,7 +767,9 @@ class Daemon implements DaemonHandle {
       try {
         return await fn(own.session, own.info);
       } finally {
-        if (this.own === own) {
+        if (this.own === own && own.session.timeoutsInARow >= TIMEOUTS_FOR_LOST) {
+          this.closeOwn();
+        } else if (this.own === own) {
           if (this.sessionTimer !== null) clearTimeout(this.sessionTimer);
           this.sessionTimer = setTimeout(() => {
             this.sessionTimer = null;

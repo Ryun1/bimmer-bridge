@@ -398,7 +398,8 @@ describe("Logger", () => {
     const gaps = ofType(lines, "gap");
     expect(gaps).toEqual([expect.objectContaining({ reason: expect.stringContaining("3 timeouts"), attempts: 1 })]);
     expect(r.elms).toHaveLength(2);
-    expect(r.elms[0]?.written.filter((l) => l === "010C")).toHaveLength(3);
+    // Written once: while the reader owes that line's prompt, nothing is written over it.
+    expect(r.elms[0]?.written.filter((l) => l === "010C")).toHaveLength(1);
     expect(samplesOf(lines, "0C").length).toBeGreaterThan(3);
   });
 
@@ -541,6 +542,20 @@ describe("Logger", () => {
     expect(gaps).toHaveLength(1);
     expect(gaps[0]).toMatchObject({ reason: "mac slept", attempts: 0 });
     expect(Date.parse(gaps[0]?.to as string) - Date.parse(gaps[0]?.from as string)).toBeGreaterThanOrEqual(3_600_000);
+  });
+
+  it("a bus search longer than three timeouts reconnects: its late STOPPED is no answer and does not reset the count", async () => {
+    const r = rig(
+      [(c) => ({ "010C": costs(c, 160, rpmReply(700)) })],
+      { weights: { rpm: 1 }, maxDurationMs: 4_000 },
+      (i) => (i === 0 ? { delayFor: { "010C": 2000 } } : {}),
+    );
+    await r.logger.run();
+    const lines = r.lines();
+    expect(ofType(lines, "error").map((e) => e.status)).toEqual(["timeout", "timeout", "timeout"]);
+    expect(ofType(lines, "gap")).toEqual([expect.objectContaining({ reason: expect.stringContaining("3 timeouts") })]);
+    expect(r.elms).toHaveLength(2);
+    expect(r.elms[0]?.overlapped).toEqual([]);
   });
 
   it("a one-shot during logging gets its reply and runs between two logger requests", async () => {

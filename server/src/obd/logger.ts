@@ -3,7 +3,7 @@ import { pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy } from "./policy.js";
 import type { Reply } from "./reply.js";
 import { WeightedScheduler } from "./scheduler.js";
-import type { ElmSession } from "./session.js";
+import { TIMEOUTS_FOR_LOST, type ElmSession } from "./session.js";
 import type { SessionLine, SessionWriter } from "./sessionFile.js";
 
 /**
@@ -93,7 +93,6 @@ interface OneShot {
 export const DEFAULT_ENGINE_OFF_STOP_MS = 600_000;
 
 const SLEEP_JUMP_MS = 5000;
-const TIMEOUTS_FOR_LOST = 3;
 const BACKOFF_CAP_MS = 8000;
 /** The longest `lastError` on a gap line. */
 const LAST_ERROR_MAX = 160;
