@@ -657,6 +657,44 @@ describe("approval changes", () => {
     expect(r.text).toMatch(/^\[cable_in_use\] [^\n]+\n\n\[approvals changed\] reviewedJobs in ediabasd's config on this Mac changed since [^:]+:[^:]+:[^:]+: added D_MOTOR:IDENT@7b69322a754f; removed NVE_65:STATUS_X@b8ae0dd9d242; now 1 pinned\. Only the owner should change it\.\n\nCar session: /);
   });
 
+  it("a call that asks the engine's health more than once keeps the notice: the drain read's three steps show it once", async () => {
+    const t = Date.parse("2026-12-21T09:00:00Z");
+    override("GET /health", () => ({ status: 200, body: phase2Health({ approvals: approvals([], "aaaaaaaaaaaa") }) }));
+    const { call, auditLines } = await connect({ now: () => t, env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    agent.setResponders({
+      "GET /health": () => ({ status: 200, body: phase2Health({ approvals: approvals(["D_MOTOR:IDENT@7b69322a754f"], "bbbbbbbbbbbb") }) }),
+      "POST /ediabas/jobs": jobsResponder({ faults: { N62_TUE: [0x2ded], KGM_60: [] } }),
+    });
+    const r = await call("ediabas_drain_read");
+    expect(r.isError).toBeFalsy();
+    for (const step of [1, 2, 3]) expect(r.text).toContain(`Step ${step} done: `);
+    expect(r.text.startsWith("[approvals changed] ")).toBe(true);
+    expect(r.text.split("[approvals changed]")).toHaveLength(2);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tok\t.*\tapprovals_changed=1$/);
+  });
+
+  it("two changes seen in one call are both shown, and one seen first by the vehicle order decoder's health check is shown too", async () => {
+    let n = 0;
+    // The first job sets the baseline (a); the order read's own check sees b, its decoder's c.
+    const lists: [string, string[]][] = [["a", []], ["b", ["NVE_65:STATUS_X@b8ae0dd9d242"]], ["c", ["D_MOTOR:IDENT@7b69322a754f"]]];
+    orderCar({
+      health: () => {
+        const [hash, entries] = lists[Math.min(n++, 2)]!;
+        return { status: 200, body: phase2Health({ approvals: approvals(entries, hash) }) };
+      },
+    });
+    const { call, auditLines } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") }, vehicleOrderEcu: "CAS" });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(r.text).toContain("Vehicle order stored");
+    const notices = r.text.split("\n").filter((l) => l.startsWith("[approvals changed]"));
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toContain("added NVE_65:STATUS_X@b8ae0dd9d242; removed none");
+    expect(notices[1]).toContain("added D_MOTOR:IDENT@7b69322a754f; removed NVE_65:STATUS_X@b8ae0dd9d242");
+    expect((await auditLines()).at(-1)).toMatch(/\tapprovals_changed=1$/);
+  });
+
   it("flags an engine change between two ediabas_job calls, and the audit line says so", async () => {
     override("GET /health", () => ({ status: 200, body: phase2Health({ approvals: approvals(["NVE_65:STATUS_X@b8ae0dd9d242"], "aaaaaaaaaaaa") }) }));
     const { call, auditLines } = await connect();
@@ -2070,7 +2108,7 @@ describe("ediabas_watch", () => {
 const ORDER_STREAM = "A\u0081b\u00ff";
 const ORDER_DECODED = "E99_#0101*ZZ11%0B00&AAAA$1AA$2BB";
 /** Answers for a car whose CAS holds ORDER_STREAM and the offline decoder FA: `read` overrides C_FA_LESEN's answer, `decode` the decoder's, `onJob` runs on every job. */
-function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; onJob?: (b: { ecu: string; job: string }) => void; describeFile?: Responder } = {}): void {
+function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; onJob?: (b: { ecu: string; job: string }) => void; describeFile?: Responder; health?: Responder } = {}): void {
   agent.setResponders({
     "POST /ediabas/job": (r) => {
       const b = r.body as { ecu: string; job: string };
@@ -2081,6 +2119,7 @@ function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; o
       return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
     },
     ...(o.describeFile ? { "GET /ediabas/describe-file": o.describeFile } : {}),
+    ...(o.health ? { "GET /health": o.health } : {}),
   });
 }
 /** A describe-file answer whose code for `ecu:job` sends $31 30 (the telegram gate refuses it); every other job reads. */

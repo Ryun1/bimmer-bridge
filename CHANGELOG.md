@@ -58,6 +58,12 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
 ([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
 
+**Fixes in the server's checks around a send.**
+
+- **The approvals notice is not lost.** A call that reads the engine's `health` more than once (the
+  drain read, a vehicle order read with its decoder) could drop the `[approvals changed]` notice
+  and the audit line's `approvals_changed=1`. It now shows every change it saw, each once.
+
 ## What changed in 0.17.0
 
 The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job

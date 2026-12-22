@@ -1304,8 +1304,9 @@ last seen>: added <entries, or none>; removed <entries, or none>; now <n> pinned
 should change it.` (on an error it follows the error's `[code]` text instead; at most 20 entries
 are shown in each list, each cut to 80 characters, then `... and N more`), and the Mac audit line
 gets the field `approvals_changed=1`. The engine re-reads its config before each request, so the
-first call after an edit is the one flagged. The first call after the server starts only sets the
-baseline.
+first call after an edit is the one flagged. A call that reads `health` more than once (the drain
+read before each step, the vehicle order decoder) shows every change it saw, each once. The first
+call after the server starts only sets the baseline.
 
 ### Car session
 
