@@ -40,6 +40,11 @@ export function loopDeps<T extends CarFakes>(f: T): T & Pick<CarLoopDeps, "car">
   });
   return { ...f, car };
 }
+/** What a run returned, with the final-class code its CarCall noted. */
+export async function withFinalCode<D extends Pick<CarLoopDeps, "car">, R extends object>(deps: D, run: (deps: D) => Promise<R>): Promise<R & { finalCode: string | null }> {
+  const out = await run(deps);
+  return { ...out, finalCode: deps.car.finalCode() };
+}
 const asRequest = (b: { ecu: string; job: string; args?: string | undefined }): Request => ({ ecu: b.ecu, job: b.job, ...(b.args === undefined ? {} : { args: b.args }) });
 
 /**
