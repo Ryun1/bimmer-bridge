@@ -20,7 +20,7 @@ The job service's two files are the clearest case:
 ### What the Zig tests read
 
 The Zig engine's tests read `coverage-offline.jsonl`, `coverage-replay.jsonl` and
-`reference/harness/coverage/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
+`policy/cases/jobs/jobs.json` too (`ediabasd/src/testing/coverage_model.zig`): each record must read and
 write back byte for byte, and each pins its own count (217 records in each file; 217 jobs in 125
 runs in the job list). They read the rest of the files as well:
 
@@ -94,7 +94,7 @@ by `ConceptCensusTests.cs` (the filter `FullyQualifiedName~InitRowsTests`).
 
 ## Changing the job list
 
-Change `reference/harness/coverage/jobs.json` (corpus a) in this order. The same order holds for
+Change `policy/cases/jobs/jobs.json` (corpus a) in this order. The same order holds for
 the other two job lists:
 `tail-jobs.json`, whose counts are `GoldenTests.cs`' 24 records and calls lines,
 `TraceGoldenTests.cs`' `The_tail_*_trace_holds_*` and the Zig follower's tail pins; and
@@ -102,7 +102,7 @@ the other two job lists:
 gives the steps, since a new
 fixture run is usually a fixture change too.
 
-1. Edit `reference/harness/coverage/jobs.json`; in the same change update the job-list count in
+1. Edit `policy/cases/jobs/jobs.json`; in the same change update the job-list count in
    `coverage_model.zig` ("the job list names ...") and the counts `GoldenTests.cs` asserts before it
    writes (217 lines, 125 runs). The Zig record count still matches the old golden files, so
    `zig build fixtures` passes.
@@ -179,11 +179,11 @@ BMW file is kept here.
 
 ## The files
 
-- `coverage-offline.jsonl`: `reference/harness/coverage/jobs.json` (upstream's coverage jobs) run by
+- `coverage-offline.jsonl`: `policy/cases/jobs/jobs.json` (upstream's coverage jobs) run by
   `coverage run --interface offline`, one JSON record per job (217 jobs in 125 runs).
 - `coverage-replay.jsonl`: the same jobs on an empty libkline replay (`coverage run --interface
   replay`, no recording named), where an xconnect opens no device and every send fails.
-- `fixtures-offline.jsonl`: `reference/harness/coverage/fixture-jobs.json` run by `coverage run --interface
+- `fixtures-offline.jsonl`: `policy/cases/jobs/fixture-jobs.json` run by `coverage run --interface
   offline --ecu ediabasd/zig-out/fixtures/Ecu`: this repo's own hand-assembled fixture SGBDs, for
   the ops upstream's coverage jobs never run: `fix_core.prg` (the 22 core opcodes corpus a does not
   reach under comparison, and the quirks the roadmap names, in 13 jobs), `fix_files.prg` (the
@@ -209,7 +209,7 @@ BMW file is kept here.
   block gives, and its `IFACE_AWLEN` lines the signed words an even block gives (`0100FFFF` is
   `[1,-1]`). Written by `GoldenTests.cs`.
 - `tail-offline.jsonl`, `tail-capture.jsonl` and `tail-capture-calls.jsonl`:
-  `reference/harness/coverage/tail-jobs.json` on upstream's test SGBDs, on offline and on capture (24 records
+  `policy/cases/jobs/tail-jobs.json` on upstream's test SGBDs, on offline and on capture (24 records
   each): `results11_tail`, `results11`'s 21 jobs after `TEST_CFG_FLAGS` (which closes
   `results11`'s trace) on a fresh engine, and `group_twice`, the group `cmd_ident` resolved,
   another SGBD, then the group again (the group map stores the name the group was asked for by
@@ -225,7 +225,7 @@ BMW file is kept here.
   hold the Zig run loop to it, line by line. Written by `reference/harness/coverage.Tests/TraceGoldenTests.cs`.
   An `exit` job line names the file the `ENDE` closes (the trace's own line names the new file
   when the SGBD changed; `TraceSteps` takes the file the job before opened).
-- `trace-fixtures.txt.gz`: the same for `reference/harness/coverage/fixture-jobs.json` on the fixture SGBDs:
+- `trace-fixtures.txt.gz`: the same for `policy/cases/jobs/fixture-jobs.json` on the fixture SGBDs:
   four runs, `fix_core` (13 jobs, 1,289 `>` lines), `fix_files` (5 jobs, 46), `fix_host` (8
   jobs, 245) and `fix_iface` (28 jobs, 250), 1,830 `>` lines in all. `fix_clock` has
   `"trace": false` in the job list (a steps file holds no clock value): `coverage run --trace`
@@ -234,10 +234,10 @@ BMW file is kept here.
   `>` lines (`fix_iface` 263). With `trace-fixtures.txt.gz` it gives each of the 23 interface
   opcodes a `>` line on both interfaces. Written by `TraceGoldenTests.cs`.
 - `trace-tail-offline.txt.gz` and `trace-tail-capture.txt.gz`: the same for
-  `reference/harness/coverage/tail-jobs.json`: 2 runs each, 10,991 and 20,390 `>` lines (on capture
+  `policy/cases/jobs/tail-jobs.json`: 2 runs each, 10,991 and 20,390 `>` lines (on capture
   `TEST_IFACE_FLAGS` connects and runs on to its first `xsend`). Written by `TraceGoldenTests.cs`.
-- `tail-replay.jsonl` and `fixtures-replay.jsonl`: `reference/harness/coverage/tail-jobs.json` and
-  `reference/harness/coverage/fixture-jobs-replay.json` (on the fixture SGBDs) on an empty libkline replay
+- `tail-replay.jsonl` and `fixtures-replay.jsonl`: `policy/cases/jobs/tail-jobs.json` and
+  `policy/cases/jobs/fixture-jobs-replay.json` (on the fixture SGBDs) on an empty libkline replay
   (`coverage run --interface replay`), 24 and 53 records: the interface opcodes on EdiabasLib's own
   `EdInterfaceObd` over libkline, the live interface the Zig link layer ports. `cmd_test2`'s
   `TEST_IFACE_FLAGS` connects, sets BMW-FAST parameters and runs to its end (its two `xsend`s set

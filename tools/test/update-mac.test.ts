@@ -4,12 +4,18 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeTempRepo, type TempRepo } from "./tempRepo.js";
 
 // The scripts run from a copy in a temp tree ({tmp}/scripts/..., {tmp}/reference/...), so their `repo`
 // is the temp tree and nothing in the real checkout is built. A stub `zig` first on PATH logs "{dir}: {args}" to $ZIG_LOG,
 // prints $ZIG_VERSION for `version`, and for `build`: in ediabasd/ writes zig-out/bin/ediabasd
 // (unless $ZIG_NO_BINARY), then exits $ZIG_EXIT (default 0), or $ZIG_EXIT_EDIABASD there. A stub
-// `npm` does nothing, so a run with the Mac server builds nothing either. A stub `uname` prints
+// `npm` logs "{dir}: npm {args}" to $NPM_LOG and builds nothing: `npm ci` first removes the
+// node_modules/ in its folder, as the real one does, then makes one that says it is new; the
+// other steps want that one there. `npm run build` writes into dist/ as tsc does, without clearing it.
+// The step $NPM_FAIL names (ci, typecheck, test, build) fails, the build after it has written; with
+// $NPM_SIGNAL the build then sends that signal to the script and to itself; with $NPM_SIGNAL_SCRIPT
+// it sends it to the script alone, and writes into dist/ once more a second later. A stub `uname` prints
 // $UNAME_S (Linux when unset), so the macOS-only step, the obd-ble helper, runs only where a test
 // asks for Darwin: there a stub obd-ble/test.sh logs "obd-ble: test.sh" to $ZIG_LOG (with the
 // OBD_BLE_BT_TESTS it was given, when that is not empty) and exits $OBD_BLE_EXIT (default 0). A stub
@@ -28,7 +34,26 @@ if [ "$(basename "$PWD")" = ediabasd ]; then
 fi
 exit "\${ZIG_EXIT:-0}"
 `;
-const STUB_NPM = "#!/bin/sh\nexit 0\n";
+const STUB_NPM = `#!/bin/sh
+echo "$(basename "$PWD"): npm $*" >> "$NPM_LOG"
+if [ "$1" = ci ]; then
+  [ -f package.json ] && [ -f package-lock.json ] || { echo "npm ci: no package.json with its lockfile in $PWD" >&2; exit 1; }
+  rm -rf node_modules
+  if [ "$NPM_FAIL" = ci ]; then echo "npm error network" >&2; exit 1; fi
+  if [ -z "$NPM_NO_MODULES" ]; then mkdir node_modules && echo new > node_modules/which; fi
+  exit 0
+fi
+what="$1"
+if [ "$1" = run ]; then what="$2"; fi
+[ "$(cat node_modules/which)" = new ] || { echo "npm $what: not on the new packages" >&2; exit 1; }
+if [ "$what" = build ]; then
+  mkdir -p dist && echo new > dist/which
+  if [ -n "$NPM_SIGNAL" ]; then kill -"$NPM_SIGNAL" "$PPID"; kill -"$NPM_SIGNAL" $$; fi
+  if [ -n "$NPM_SIGNAL_SCRIPT" ]; then kill -"$NPM_SIGNAL_SCRIPT" "$PPID"; sleep 1; mkdir -p dist && echo new > dist/which; fi
+fi
+if [ "$NPM_FAIL" = "$what" ]; then exit 1; fi
+exit 0
+`;
 const STUB_UNAME = '#!/bin/sh\necho "${UNAME_S:-Linux}"\n';
 const STUB_OBD_BLE_TEST = `#!/bin/sh
 if [ -n "$OBD_BLE_BT_TESTS" ]; then echo "obd-ble: test.sh with OBD_BLE_BT_TESTS=$OBD_BLE_BT_TESTS" >> "$ZIG_LOG"; else echo "obd-ble: test.sh" >> "$ZIG_LOG"; fi
@@ -49,6 +74,8 @@ beforeEach(() => {
   for (const [dir, to, s] of [[scriptsDir, "scripts", "update-mac.sh"], [referenceDir, "reference", "reference-engine.sh"], [referenceDir, "reference", "reference-replay.sh"]] as const) {
     if (existsSync(join(dir, s))) copyFileSync(join(dir, s), join(tmp, to, s));
   }
+  writeFileSync(join(tmp, "server", "package.json"), '{\n  "name": "stub",\n  "version": "1.2.3"\n}\n');
+  writeFileSync(join(tmp, "server", "package-lock.json"), "{}\n");
   bin = join(tmp, "bin");
   writeFileSync(join(bin, "zig"), STUB_ZIG);
   chmodSync(join(bin, "zig"), 0o755);
@@ -69,6 +96,8 @@ afterEach(() => {
 });
 
 const zigLogPath = () => join(tmp, "zig.log");
+const npmLogPath = () => join(tmp, "npm.log");
+const npmLog = (): string[] => (existsSync(npmLogPath()) ? readFileSync(npmLogPath(), "utf8").split("\n").filter((l) => l !== "") : []);
 const pinPath = () => join(tmp, "engine-pin.json");
 
 // The engine-only calls never reach `version`'s log line in the expectations: only builds are compared.
@@ -83,7 +112,7 @@ function spawn(script: string, args: string[], env: Record<string, string>, path
   const r = spawnSync("bash", [join(tmp, script.startsWith("reference-") ? "reference" : "scripts", script), ...args], {
     encoding: "utf8",
     timeout: 20_000,
-    env: { HOME: tmp, PATH: path, ZIG_LOG: zigLogPath(), ...env },
+    env: { HOME: tmp, PATH: path, ZIG_LOG: zigLogPath(), NPM_LOG: npmLogPath(), ...env },
   });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
@@ -226,6 +255,179 @@ describe("scripts/update-mac.sh --engine-only", () => {
     expect(run(["--no-engine", "--engine-only"], {}).status).toBe(2);
     expect(run(["--fast"], {}).status).toBe(2);
   });
+});
+
+// Claude starts server/dist from this checkout, with server/node_modules: after a run that fails the two
+// must still be the old ones, together.
+describe("scripts/update-mac.sh and the live server's node_modules and dist", () => {
+  const server = (...path: string[]) => join(tmp, "server", ...path);
+  const put = (dir: string, which: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "which"), `${which}\n`);
+  };
+  /** What each of the two holds: "old", "new", "none" (not there) or "empty". */
+  const live = () =>
+    Object.fromEntries(
+      ["node_modules", "dist"].map((d) => [d, !existsSync(server(d)) ? "none" : existsSync(server(d, "which")) ? readFileSync(server(d, "which"), "utf8").trim() : "empty"]),
+    );
+  const both = (which: string) => ({ node_modules: which, dist: which });
+  const leftovers = () => readdirSync(server()).filter((f) => !["node_modules", "dist", "package.json", "package-lock.json"].includes(f));
+  const putOld = () => {
+    put(server("node_modules"), "old");
+    put(server("dist"), "old");
+  };
+
+  it("installs in a folder of its own, then typechecks, tests and builds with the new packages, and leaves nothing behind", () => {
+    putOld();
+    writeFileSync(server("dist", "removed-source.js"), "stale\n");
+    const r = run(["--no-pull", "--no-engine"], {});
+    expect(r.status, r.stderr).toBe(0);
+    expect(npmLog()).toEqual([".npm-update: npm ci", "server: npm run typecheck", "server: npm test", "server: npm run build"]);
+    expect(live()).toEqual(both("new"));
+    expect(readdirSync(server("dist")), "a removed source's output is gone").toEqual(["which"]);
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it("works on a fresh clone, with neither yet", () => {
+    const r = run(["--no-pull", "--no-engine"], {});
+    expect(r.status, r.stderr).toBe(0);
+    expect(live()).toEqual(both("new"));
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it("a failed build on a fresh clone leaves no half of a server that looks built", () => {
+    const r = run(["--no-pull", "--no-engine"], { NPM_FAIL: "build" });
+    expect(r.status).not.toBe(0);
+    expect(live()).toEqual(both("empty"));
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it.each<[string, Record<string, string>]>([
+    ["npm ci fails", { NPM_FAIL: "ci" }],
+    ["npm ci leaves no node_modules", { NPM_NO_MODULES: "1" }],
+    ["the typecheck fails", { NPM_FAIL: "typecheck" }],
+    ["a test fails", { NPM_FAIL: "test" }],
+    ["the build fails, having written into dist", { NPM_FAIL: "build" }],
+    ["the build is stopped by SIGINT", { NPM_SIGNAL: "INT" }],
+    ["the build is stopped by SIGTERM", { NPM_SIGNAL: "TERM" }],
+    ["the build is stopped by SIGHUP", { NPM_SIGNAL: "HUP" }],
+    // spawnSync returns when the build, which holds the output open, has ended too.
+    ["SIGTERM reaches the script alone, and the build writes on", { NPM_SIGNAL_SCRIPT: "TERM" }],
+    ["SIGHUP reaches the script alone, and the build writes on", { NPM_SIGNAL_SCRIPT: "HUP" }],
+  ])("keeps the old packages and the old dist when %s", (_what, env) => {
+    putOld();
+    const r = run(["--no-pull", "--no-engine"], env);
+    expect(r.status).not.toBe(0);
+    expect(live()).toEqual(both("old"));
+    expect(leftovers()).toEqual([]);
+    expect(r.stdout).not.toContain("Built:");
+  }, RUN_SCRIPT_MS);
+
+  // What SIGKILL leaves, where no trap runs, and the next run, which fails too.
+  it.each<[string, string[], Record<string, string>]>([
+    ["one whose npm ci fails", ["--no-pull", "--no-engine"], { NPM_FAIL: "ci" }],
+    ["one with --engine-only", ["--no-pull", "--engine-only"], {}],
+    ["one whose engine build fails", ["--no-pull"], { ZIG_EXIT: "1" }],
+  ])("after a SIGKILL in the build, the next run puts both back: %s", (_what, args, env) => {
+    putOld();
+    run(["--no-pull", "--no-engine"], { NPM_SIGNAL: "KILL" });
+    expect(live()).toEqual(both("new"));
+    run(args, { ZIG_VERSION: "0.16.0", ...env });
+    expect(live()).toEqual(both("old"));
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it.each<[string, () => void]>([
+    ["before the new packages were in", () => {
+      put(server("dist"), "old");
+      put(server(".npm-update", "previous", "node_modules"), "old");
+      put(server(".npm-update", "node_modules"), "new");
+    }],
+    ["before the build wrote anything", () => {
+      put(server("node_modules"), "new");
+      for (const d of ["node_modules", "dist"]) put(server(".npm-update", "previous", d), "old");
+    }],
+    ["half way through putting them back", () => {
+      put(server("node_modules"), "old");
+      put(server("dist"), "new");
+      put(server(".npm-update", "previous", "dist"), "old");
+    }],
+  ])("after a kill %s, the next run puts back what is missing", (_what, left) => {
+    left();
+    run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
+    expect(live()).toEqual(both("old"));
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it("after a kill while a finished run deleted the old ones, puts nothing back", () => {
+    for (const d of ["node_modules", "dist"]) {
+      put(server(d), "in use");
+      put(server(".npm-update", "replaced", d), "old");
+    }
+    run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
+    expect(live()).toEqual(both("in use"));
+    expect(leftovers()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+  it("installs in a git-ignored folder: an interrupted run does not make the tree dirty", () => {
+    const root = new URL("../../", import.meta.url).pathname;
+    const r = spawnSync("git", ["check-ignore", "server/.npm-update/package.json"], { cwd: root, encoding: "utf8" });
+    expect(r.stdout.trim()).toBe("server/.npm-update/package.json");
+  });
+});
+
+// bash goes on with the script it opened, so after a pull that brought a new update-mac.sh the rest
+// of the run must be the new one's.
+describe("scripts/update-mac.sh after a pull", () => {
+  let upstream: TempRepo;
+  let clone = "";
+  /** A commit upstream: this update-mac.sh with a line of its own at the end. */
+  const publish = (mark: string) => {
+    upstream.put("scripts/update-mac.sh", `${readFileSync(join(scriptsDir, "update-mac.sh"), "utf8")}\necho "${mark}: $*"\n`);
+    upstream.git("add", "scripts/update-mac.sh");
+    upstream.git("commit", "-q", "-m", mark);
+  };
+  beforeEach(() => {
+    upstream = makeTempRepo("update-mac-upstream-");
+    for (const d of ["kline", "ediabasd"]) upstream.put(`${d}/README.md`, "stub\n");
+    upstream.put("server/package.json", '{\n  "version": "1.2.3"\n}\n');
+    upstream.put("server/package-lock.json", "{}\n");
+    upstream.put(".gitignore", "node_modules/\ndist/\nzig-out/\nengine-pin.json\n.npm-update/\n");
+    upstream.git("add", "kline", "ediabasd", "server", ".gitignore");
+    publish("first copy");
+    clone = join(tmp, "clone");
+    upstream.git("clone", "-q", upstream.dir, clone);
+  });
+  afterEach(() => {
+    rmSync(upstream.dir, { recursive: true, force: true });
+  });
+  const update = (args: string[], env: Record<string, string> = {}) => {
+    const r = spawnSync("bash", [join(clone, "scripts", "update-mac.sh"), ...args], {
+      encoding: "utf8",
+      timeout: 20_000,
+      env: { ...upstream.env, HOME: tmp, PATH: `${bin}:/usr/bin:/bin`, ZIG_LOG: zigLogPath(), NPM_LOG: npmLogPath(), ZIG_VERSION: "0.16.0", ...env },
+    });
+    return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  };
+
+  it.each<[string[], string]>([
+    [[], "second copy: --no-pull"],
+    [["--no-engine"], "second copy: --no-pull --no-engine"],
+    [["--engine-only"], "second copy: --no-pull --engine-only"],
+  ])("that moved the checkout, runs the new copy once, with --no-pull and the same other flags (%j)", (args, last) => {
+    publish("second copy");
+    const r = update(args);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout.trimEnd().split("\n").slice(-1)).toEqual([last]);
+    expect(r.stdout).not.toContain("first copy");
+    // Each step ran once, not in both copies.
+    expect(zigLog()).toEqual(args.includes("--no-engine") ? [] : ["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe"]);
+    expect(npmLog().filter((l) => l.endsWith("npm ci"))).toHaveLength(args.includes("--engine-only") ? 0 : 1);
+  }, RUN_SCRIPT_MS);
+  it("that brought nothing, goes on in the same copy", () => {
+    const r = update(["--no-engine"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout.trimEnd().split("\n").slice(-1)).toEqual(["first copy: --no-engine"]);
+    expect(r.stdout).not.toContain("The pull moved this checkout");
+  }, RUN_SCRIPT_MS);
+  it("passes on the new copy's exit status", () => {
+    publish("second copy");
+    expect(update([], { ZIG_EXIT: "3" }).status).toBe(3);
+  }, RUN_SCRIPT_MS);
 });
 
 // The MCP server was in mac-mcp/ before the repo layout change; an older checkout keeps that folder

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NativeClient } from "../src/nativeClient.js";
 import { NOTICE_ENTRIES_MAX } from "../src/approvalWatch.js";
 import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
@@ -658,6 +659,44 @@ describe("approval changes", () => {
     expect(r.text).toMatch(/^\[cable_in_use\] [^\n]+\n\n\[approvals changed\] reviewedJobs in ediabasd's config on this Mac changed since [^:]+:[^:]+:[^:]+: added D_MOTOR:IDENT@7b69322a754f; removed NVE_65:STATUS_X@b8ae0dd9d242; now 1 pinned\. Only the owner should change it\.\n\nCar session: /);
   });
 
+  it("a call that asks the engine's health more than once keeps the notice: the drain read's three steps show it once", async () => {
+    const t = Date.parse("2026-12-21T09:00:00Z");
+    override("GET /health", () => ({ status: 200, body: phase2Health({ approvals: approvals([], "aaaaaaaaaaaa") }) }));
+    const { call, auditLines } = await connect({ now: () => t, env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    agent.setResponders({
+      "GET /health": () => ({ status: 200, body: phase2Health({ approvals: approvals(["D_MOTOR:IDENT@7b69322a754f"], "bbbbbbbbbbbb") }) }),
+      "POST /ediabas/jobs": jobsResponder({ faults: { N62_TUE: [0x2ded], KGM_60: [] } }),
+    });
+    const r = await call("ediabas_drain_read");
+    expect(r.isError).toBeFalsy();
+    for (const step of [1, 2, 3]) expect(r.text).toContain(`Step ${step} done: `);
+    expect(r.text.startsWith("[approvals changed] ")).toBe(true);
+    expect(r.text.split("[approvals changed]")).toHaveLength(2);
+    expect((await auditLines()).at(-1)).toMatch(/\tediabas_drain_read\tok\t.*\tapprovals_changed=1$/);
+  });
+
+  it("two changes seen in one call are both shown, and one seen first by the vehicle order decoder's health check is shown too", async () => {
+    let n = 0;
+    // The first job sets the baseline (a); the order read's own check sees b, its decoder's c.
+    const lists: [string, string[]][] = [["a", []], ["b", ["NVE_65:STATUS_X@b8ae0dd9d242"]], ["c", ["D_MOTOR:IDENT@7b69322a754f"]]];
+    orderCar({
+      health: () => {
+        const [hash, entries] = lists[Math.min(n++, 2)]!;
+        return { status: 200, body: phase2Health({ approvals: approvals(entries, hash) }) };
+      },
+    });
+    const { call, auditLines } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") }, vehicleOrderEcu: "CAS" });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    const r = await call("ediabas_job", { ecu: "CAS", job: "C_FA_LESEN" });
+    expect(r.text).toContain("Vehicle order stored");
+    const notices = r.text.split("\n").filter((l) => l.startsWith("[approvals changed]"));
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toContain("added NVE_65:STATUS_X@b8ae0dd9d242; removed none");
+    expect(notices[1]).toContain("added D_MOTOR:IDENT@7b69322a754f; removed NVE_65:STATUS_X@b8ae0dd9d242");
+    expect((await auditLines()).at(-1)).toMatch(/\tapprovals_changed=1$/);
+  });
+
   it("flags an engine change between two ediabas_job calls, and the audit line says so", async () => {
     override("GET /health", () => ({ status: 200, body: phase2Health({ approvals: approvals(["NVE_65:STATUS_X@b8ae0dd9d242"], "aaaaaaaaaaaa") }) }));
     const { call, auditLines } = await connect();
@@ -1236,7 +1275,7 @@ describe("ediabas_session_report", () => {
 
     const { call } = await connect({ env: withDir(), obdReader: { kind: "spp", path: "/dev/cu.FAKE-OBD" } });
     const r = await call("ediabas_session_report", { save: true });
-    expect(r.text).toMatch(/\n## OBD logs\n\n- same-day: label warm, preset warmup, started 2026-12-02 \d\d:30:00, 01:00 long, ended\n\nSummaries: obd_log_read\.\n\n## Changes/);
+    expect(r.text).toMatch(/\n## OBD logs\n\n- same-day: label warm, preset warmup, started 2026-12-02 \d\d:30:00, 01:00 long, ended\n\nSummaries: obd_log_read\.\n$/);
     expect(r.text).not.toContain("last-week");
     expect(agent.requests).toHaveLength(0);
   });
@@ -1303,7 +1342,7 @@ describe("ediabas_session_report", () => {
     expect(r.isError).toBeFalsy();
     const minute = (ms: number) => localTime(new Date(ms)).slice(0, 16);
     const t3 = Date.parse(T3);
-    const [readings, changes] = r.text.split(/\n## Changes since /);
+    const [changes, readings] = r.text.split(/\n## Readings\n/);
     const section = (job: string) => readings!.split(`### KGM_60 ${job}`)[1]!.split("\n### ")[0]!;
     expect(section(B3)).toMatch(new RegExp(`^\\| 1\\* \\| .* \\| about ${minute(t3)} \\|$`, "m"));
     expect(section(B1)).toMatch(new RegExp(`^\\| 1 \\| .* \\| about ${minute(t3 - 40_000)} \\|$`, "m"));
@@ -2116,7 +2155,7 @@ describe("ediabas_watch", () => {
 const ORDER_STREAM = "A\u0081b\u00ff";
 const ORDER_DECODED = "E99_#0101*ZZ11%0B00&AAAA$1AA$2BB";
 /** Answers for a car whose CAS holds ORDER_STREAM and the offline decoder FA: `read` overrides C_FA_LESEN's answer, `decode` the decoder's, `onJob` runs on every job. */
-function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; onJob?: (b: { ecu: string; job: string }) => void; describeFile?: Responder } = {}): void {
+function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; onJob?: (b: { ecu: string; job: string }) => void; describeFile?: Responder; health?: Responder } = {}): void {
   agent.setResponders({
     "POST /ediabas/job": (r) => {
       const b = r.body as { ecu: string; job: string };
@@ -2127,6 +2166,7 @@ function orderCar(o: { read?: () => Reply | null; decode?: () => Reply | null; o
       return { status: 200, body: jobResult(b.ecu, b.job, [{ JOB_STATUS: "OKAY" }]) };
     },
     ...(o.describeFile ? { "GET /ediabas/describe-file": o.describeFile } : {}),
+    ...(o.health ? { "GET /health": o.health } : {}),
   });
 }
 /** A describe-file answer whose code for `ecu:job` sends $31 30 (the telegram gate refuses it); every other job reads. */
@@ -2174,6 +2214,48 @@ describe("ediabas_sweep", () => {
     expect(r.text).toMatch(/^\[config_error\] battery\.sweepStopBelowVolts/);
     expect(agent.requests).toHaveLength(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tconfig_error\t/);
+  });
+
+  it.each(["ediabas_sweep", "ediabas_census"])("%s: a group that waited 60 s behind another tool's jobs is not sent late: its own budget stop, nothing marked, and the next call goes on", async (tool) => {
+    car();
+    const clock = { t: NOW };
+    const batches: { ecus: string[]; at: number; within: unknown }[] = [];
+    const { call, auditLines } = await connect({ now: () => clock.t, battery, env: withDir(), expectedModules: { always: ["CAS"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    // What was asked of the engine's client, each queued as it is asked.
+    const health = vi.spyOn(NativeClient.prototype, "health");
+    const jobs = vi.spyOn(NativeClient.prototype, "runJobs");
+    const asked = (spy: { mock: { calls: unknown[] } }, n: number) => vi.waitFor(() => expect(spy.mock.calls.length).toBeGreaterThanOrEqual(n), { timeout: 4000, interval: 5 });
+    let other: Promise<{ isError?: boolean }> | null = null;
+    agent.beforeAnswer((r) => {
+      const b = r.body as { job?: string; items?: { ecu: string }[]; startWithinSeconds?: number };
+      if (r.path === "/ediabas/job" && b.job === "STATUS_IBS_MESSWERTE" && other === null) {
+        // Asked while the run's voltage read is out: its health check is queued right behind that read.
+        const before = health.mock.calls.length;
+        other = call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+        return asked(health, before + 1);
+      }
+      // The run then reads the group's file for its pre-flight; while that is out the other tool's
+      // batch is queued, so the run's group comes after it.
+      if (r.path.startsWith("/ediabas/describe-file") && other !== null && batches.length === 0) return asked(jobs, 1);
+      if (r.path !== "/ediabas/jobs") return;
+      batches.push({ ecus: b.items!.map((i) => i.ecu), at: (clock.t - NOW) / 1000, within: b.startWithinSeconds });
+      // The other tool's request takes 60 s; the group's early check passed before: it is queued.
+      if (batches.length === 1) return asked(jobs, 2).then(() => void (clock.t += 60_000));
+    });
+    const r = await call(tool, { budgetSeconds: 25 });
+    expect((await other!).isError).toBeFalsy();
+    expect(batches).toEqual([{ ecus: ["NVE_65"], at: 0, within: undefined }]);
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain(`Stopped: time budget — call ${tool} again.`);
+    const state = JSON.parse(await readFile(join(dataDir(), tool === "ediabas_sweep" ? "sweep.json" : "census.json"), "utf8")) as { done: object; stopped: object };
+    expect(state.done).toEqual({});
+    expect(state.stopped).toMatchObject({ reason: "time budget", final: false });
+    // The two calls end together: either line may be the last.
+    expect((await auditLines()).join("\n")).toMatch(new RegExp(`\\t${tool}\\tok\\t`));
+    // Not latched, not lost: the next call reads the module.
+    await call(tool, { budgetSeconds: 25 });
+    expect(batches[1]).toEqual({ ecus: ["CAS"], at: 60, within: 15 });
   });
 
   it("an installed bridge's refusals name its settings file, not config.local.json", async () => {
@@ -3629,6 +3711,33 @@ describe("value meanings through the tools", () => {
     expect(r.text).toContain("STAT_MODE=1 (= an; SGBD)");
     const raw = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
     expect(raw.text).not.toContain("SGBD)");
+  });
+
+  it("ediabas_session_report asks the engine nothing: a table not read yet gives no meaning, one already read does", async () => {
+    const named: Responder = (r) => {
+      const table = r.query.get("table");
+      if (table) return { status: 200, body: { ecu: "NVE_65", file: "NVE_65.prg", source: "file", table, columns: ["WERT", "TEXT"], rowCount: 1, matched: 1, rows: [["1", "an"]], truncated: false } };
+      const d = describeFile(r);
+      if (!("body" in d) || !r.query.get("job")) return d;
+      return { ...d, body: { ...(d.body as object), results: [{ name: "STAT_MODE", type: "int", comment: "Beschreibung: Modus Gültige Werte: table TAB_MODE" }] } };
+    };
+    both(named, run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
+    const { call } = await connect();
+    const LEFT_OUT = "\n## Readings\n\nValue meanings may be missing for NVE_65 STATUS_TASTE: ";
+    // Raw: the pre-flight reads and keeps the description; no table is read.
+    await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
+    let before = agent.requests.length;
+    const cold = await call("ediabas_session_report");
+    expect(agent.requests.slice(before)).toEqual([]);
+    expect(cold.text).toContain("STAT_MODE=1");
+    expect(cold.text).not.toContain("SGBD)");
+    expect(cold.text).toContain(LEFT_OUT);
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" })).text).toContain("STAT_MODE=1 (= an; SGBD)");
+    before = agent.requests.length;
+    const warm = await call("ediabas_session_report");
+    expect(warm.text).toContain("STAT_MODE=1 (= an; SGBD)");
+    expect(warm.text).not.toContain("Value meanings may be missing");
+    expect(agent.requests.slice(before)).toEqual([]);
   });
 
   it("a failing describe leaves ediabas_job output unchanged", async () => {

@@ -6,9 +6,10 @@ import { localTime, storedTime } from "./formatCommon.js";
 
 /**
  * The car log: dated events the owner records (a fuse out or in, locked, a drive), one JSON list in
- * `<dataDir>/car-log.json`, written whole through a temporary file and a rename. Nothing here sends
- * anything to the car. A removed event stays in the file and is used nowhere. The functions below
- * the store derive state (which fuses are out at a time) from the live events.
+ * `<dataDir>/car-log.json`, written whole through a temporary file and a rename, and only while the
+ * file is still the one the change was made from (a second server process may write it). Nothing here
+ * sends anything to the car. A removed event stays in the file and is used nowhere. The functions
+ * below the store derive state (which fuses are out at a time) from the live events.
  */
 
 export const CAR_LOG_FILE = "car-log.json";
@@ -50,6 +51,8 @@ const MODULES_MAX = 8;
 const NOTE_MAX = 200;
 const AHEAD_MS = 5 * 60_000;
 const ID = /^e(\d+)$/;
+/** How often a change is made again when another process wrote the file meanwhile. */
+const WRITE_ATTEMPTS = 5;
 
 const p2 = (n: number) => String(n).padStart(2, "0");
 /** ISO 8601 UTC to the second. */
@@ -154,7 +157,8 @@ function entryProblem(v: unknown): string | null {
   return null;
 }
 
-type Loaded = { ok: true; events: CarEvent[] } | { ok: false; problem: string };
+/** `text`: the file as read; null when it is missing. */
+type Loaded = { ok: true; events: CarEvent[]; text: string | null } | { ok: false; problem: string };
 
 export class CarLogStore {
   private readonly path: string;
@@ -190,26 +194,25 @@ export class CarLogStore {
   add(n: NewCarEvent): CarEvent {
     const now = this.now();
     const e = this.build(n, now);
-    const all = this.loadForWrite();
-    if (all.length >= CAR_LOG_MAX) throw configError(`${this.path} holds ${CAR_LOG_MAX} events, the most it takes. Move it aside (the bridge starts a new one) and add the event again.`);
-    const next = all.reduce((max, x) => Math.max(max, Number(ID.exec(x.id)![1])), 0) + 1;
-    const event: CarEvent = { id: `e${next}`, ...e };
-    this.write([...all, event]);
-    return event;
+    return this.change((all) => {
+      if (all.length >= CAR_LOG_MAX) throw configError(`${this.path} holds ${CAR_LOG_MAX} events, the most it takes. Move it aside (the bridge starts a new one) and add the event again.`);
+      const next = all.reduce((max, x) => Math.max(max, Number(ID.exec(x.id)![1])), 0) + 1;
+      const event: CarEvent = { id: `e${next}`, ...e };
+      return { events: [...all, event], event };
+    });
   }
 
   /** Marks removed; throws invalidArguments for an unknown or already removed id. */
   remove(id: string): CarEvent {
-    const all = this.loadForWrite();
     const want = id.trim().toLowerCase();
-    const i = all.findIndex((x) => x.id === want);
     const shown = cleanText(id, 20);
-    if (i < 0) throw invalidArguments(`There is no car log event ${shown}. car_log_list shows the ids.`);
-    if (all[i]!.removed !== undefined) throw invalidArguments(`Car log event ${shown} is already removed (${storedTime(all[i]!.removed!)}).`);
-    const event: CarEvent = { ...all[i]!, removed: isoSecond(this.now()) };
-    all[i] = event;
-    this.write(all);
-    return event;
+    return this.change((all) => {
+      const old = all.find((x) => x.id === want);
+      if (!old) throw invalidArguments(`There is no car log event ${shown}. car_log_list shows the ids.`);
+      if (old.removed !== undefined) throw invalidArguments(`Car log event ${shown} is already removed (${storedTime(old.removed)}).`);
+      const event: CarEvent = { ...old, removed: isoSecond(this.now()) };
+      return { events: all.map((x) => (x === old ? event : x)), event };
+    });
   }
 
   private build(n: NewCarEvent, now: number): Omit<CarEvent, "id"> {
@@ -239,21 +242,29 @@ export class CarLogStore {
     };
   }
 
-  /** Every event in the file, removed ones included; [] when missing. Throws configError when unusable. */
-  private loadForWrite(): CarEvent[] {
-    const r = this.load();
-    if (!r.ok) throw configError(`${r.problem}. Nothing was written. Fix the file by hand or move it aside (the bridge then starts a new one).`);
-    return r.events;
+  /**
+   * Makes `edit`'s change to every event in the file (removed ones included; none when missing) and
+   * returns its event. When another process wrote the file meanwhile, the change is made again on
+   * what it wrote; after WRITE_ATTEMPTS it throws configError, as it does when the file is unusable.
+   */
+  private change(edit: (all: CarEvent[]) => { events: CarEvent[]; event: CarEvent }): CarEvent {
+    for (let i = 0; i < WRITE_ATTEMPTS; i++) {
+      const r = this.load();
+      if (!r.ok) throw configError(`${r.problem}. Nothing was written. Fix the file by hand or move it aside (the bridge then starts a new one).`);
+      const { events, event } = edit(r.events);
+      if (this.write(events, r.text)) return event;
+    }
+    throw configError(`The car log could not be written to ${this.path}: another program kept changing it (another bridge server?). Nothing was recorded. Try again.`);
   }
 
   private load(): Loaded {
-    let text: string;
+    let text: string | null;
     try {
-      text = readFileSync(this.path, "utf8");
+      text = this.readText();
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, events: [] };
       return { ok: false, problem: `${this.path} cannot be read (${cleanText((e as Error).message, 200)})` };
     }
+    if (text === null) return { ok: true, events: [], text };
     let data: unknown;
     try {
       data = JSON.parse(text);
@@ -269,17 +280,34 @@ export class CarLogStore {
       if (ids.has(id)) return { ok: false, problem: `${this.path} entry ${i}: id ${id} is used twice` };
       ids.add(id);
     }
-    return { ok: true, events: data as CarEvent[] };
+    return { ok: true, events: data as CarEvent[], text };
   }
 
-  private write(events: CarEvent[]): void {
+  /** The file's text; null when it is missing. Throws any other read error. */
+  private readText(): string | null {
+    try {
+      return readFileSync(this.path, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw e;
+    }
+  }
+
+  /** Replaces the file; false, with nothing replaced, when it no longer reads `was`. */
+  private write(events: CarEvent[], was: string | null): boolean {
     try {
       mkdirSync(dirname(this.path), { recursive: true });
       // Per write, so two server processes never rename each other's half-written file.
       const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
       try {
         writeFileSync(tmp, JSON.stringify(events, null, 2) + "\n", "utf8");
+        // Last thing before the rename: what another process wrote since the read would be lost.
+        if (this.readText() !== was) {
+          rmSync(tmp, { force: true });
+          return false;
+        }
         renameSync(tmp, this.path);
+        return true;
       } catch (e) {
         try {
           rmSync(tmp, { force: true });

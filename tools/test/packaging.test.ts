@@ -1,10 +1,10 @@
 // tools/test/packaging.test.ts
 // The release's packaging, as far as a pull request can run it: the scripts .github/workflows/
-// release.yml calls (scripts/check-release-tag.sh, scripts/make-source-archive.sh, scripts/make-tarball.sh's
+// release.yml calls (scripts/check-release-tag.sh, scripts/check-ci-passed.sh, scripts/make-source-archive.sh, scripts/make-tarball.sh's
 // refusals, scripts/write-sha256sums.sh), the formula copy CI installs (scripts/formula-for-archive.mjs),
 // and what release.yml, Formula/bimmer-bridge.rb and NOTICE.md must say. Scripts that need a git
 // repository run on a copy in one made by tempRepo.ts; everything else writes only under the
-// system temp folder. Nothing here builds, tags, uploads or runs brew or gh.
+// system temp folder. Nothing here builds, tags, uploads or runs brew or the real gh.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -492,6 +492,97 @@ describe("scripts/make-skill-files.sh: the .skill files a release uploads, one p
   });
 });
 
+describe("scripts/check-ci-passed.sh: the commit a release is made from has a successful CI run", () => {
+  const script = join(root, "scripts/check-ci-passed.sh");
+  let repo: TempRepo;
+  let head = "";
+  let bin = "";
+  type Run = { id: number; event: string; status: string; conclusion: string | null; head_sha: string };
+  const ciRun = (o: Partial<Run> = {}): Run => ({ id: 1, event: "push", status: "completed", conclusion: "success", head_sha: head, ...o });
+  const runs = (...list: Run[]) => ({ total_count: list.length, workflow_runs: list });
+  beforeEach(() => {
+    repo = makeTempRepo("ci-passed-");
+    repo.git("commit", "-q", "--allow-empty", "-m", "release");
+    head = repo.git("rev-parse", "HEAD");
+    // An annotated tag: its own object is not the commit the runs are listed by.
+    repo.git("tag", "-a", "-m", "the release", "v1.2.3");
+    bin = join(tmp, "bin");
+    mkdirSync(bin);
+    // The stub gh keeps its arguments, prints $GH_ANSWER and exits $GH_EXIT.
+    writeFileSync(join(bin, "gh"), '#!/bin/sh\necho "$*" >> "$GH_LOG"\nif [ "${GH_EXIT:-0}" != 0 ]; then echo "gh: HTTP 403" >&2; exit "$GH_EXIT"; fi\nprintf "%s" "$GH_ANSWER"\n');
+    chmodSync(join(bin, "gh"), 0o755);
+  });
+  afterEach(() => {
+    rmSync(repo.dir, { recursive: true, force: true });
+  });
+  const log = () => (existsSync(join(tmp, "gh.log")) ? readFileSync(join(tmp, "gh.log"), "utf8") : "");
+  /** The script on the scratch repository, with `answer` as what GitHub says. */
+  const check = (answer: unknown, env: Record<string, string> = {}, ref = "refs/tags/v1.2.3") => {
+    mkdirSync(join(repo.dir, "scripts"), { recursive: true });
+    copyFileSync(script, join(repo.dir, "scripts/check-ci-passed.sh"));
+    return run("bash", [join(repo.dir, "scripts/check-ci-passed.sh"), ref], {
+      env: {
+        ...repo.env,
+        PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        GITHUB_REPOSITORY: "owner/repo",
+        GH_LOG: join(tmp, "gh.log"),
+        GH_ANSWER: typeof answer === "string" ? answer : JSON.stringify(answer),
+        ...env,
+      },
+    });
+  };
+
+  it("passes on a successful push run, asking for ci.yml's runs of the tag's commit", () => {
+    const r = check(runs(ciRun({ id: 7 })));
+    expect(r.status, r.out).toBe(0);
+    expect(r.stdout).toContain("CI run 7");
+    expect(log().trim()).toBe(`api repos/owner/repo/actions/workflows/ci.yml/runs?head_sha=${head}&per_page=100`);
+  });
+  it("passes on a successful manual run beside a cancelled push run", () => {
+    const r = check(runs(ciRun({ id: 7, conclusion: "cancelled" }), ciRun({ id: 8, event: "workflow_dispatch" })));
+    expect(r.status, r.out).toBe(0);
+  });
+  it("a scheduled run neither stands in for the push's nor hides it", () => {
+    const failed = check(runs(ciRun({ id: 9, event: "schedule" }), ciRun({ id: 7, conclusion: "failure" })));
+    expect(failed.status, failed.out).toBe(1);
+    expect(failed.stderr).toContain("9 schedule success, 7 push failure");
+    const passed = check(runs(ciRun({ id: 9, event: "schedule", conclusion: "failure" }), ciRun({ id: 7 })));
+    expect(passed.status, passed.out).toBe(0);
+    expect(passed.stdout).toContain("CI run 7 (push)");
+  });
+  it.each<[string, Partial<Run>, string]>([
+    ["failed", { conclusion: "failure" }, "push failure"],
+    ["was cancelled", { conclusion: "cancelled" }, "push cancelled"],
+    ["is not finished", { status: "in_progress", conclusion: null }, "push in_progress"],
+    // A pull request's run can leave jobs out, and tests its merge into main, not this commit.
+    ["is a pull request's", { event: "pull_request" }, "pull_request success"],
+    // The weekly run is for finding drift: a release needs the push's run or a manual one.
+    ["is a scheduled one", { event: "schedule" }, "schedule success"],
+    ["is another commit's", { head_sha: "0".repeat(40) }, "none"],
+  ])("fails when the only run %s, saying what it found", (_what, o, found) => {
+    const r = check(runs(ciRun(o)));
+    expect(r.status, r.out).toBe(1);
+    expect(r.stderr).toContain(`commit ${head.slice(0, 12)} has no successful CI run`);
+    expect(r.stderr).toContain(found);
+  });
+  it("fails when there is no run, when gh fails and when its answer is not a list of runs", () => {
+    expect(check(runs()).status).toBe(1);
+    const refused = check(runs(ciRun()), { GH_EXIT: "1" });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("could not ask GitHub");
+    for (const bad of ["", "not json", "null", {}, { workflow_runs: null }]) {
+      const r = check(bad);
+      expect(r.status, JSON.stringify(bad)).toBe(1);
+      expect(r.stderr).toContain("is not a list of runs");
+    }
+  }, 30_000);
+  it("fails on a ref that is not in the checkout, and with no GITHUB_REPOSITORY, asking nothing", () => {
+    expect(check(runs(ciRun()), {}, "refs/tags/v9.9.9").status).toBe(1);
+    expect(check(runs(ciRun()), { GITHUB_REPOSITORY: "" }).status).toBe(1);
+    expect(log()).toBe("");
+  });
+});
+
 describe("scripts/formula-for-archive.mjs: the formula copy CI installs from a local archive", () => {
   const script = join(root, "scripts/formula-for-archive.mjs");
   it("points the copy's url at the archive by file:// and its sha256 at the archive's; nothing else changes", () => {
@@ -530,6 +621,22 @@ describe("Formula/bimmer-bridge.rb", () => {
     const header = formula.slice(0, formula.indexOf("class BimmerBridge"));
     if (sha === "0".repeat(64)) expect(header).toMatch(/^# No release .* exists yet: .*\n# and sha256 is all zeros/m);
     else expect(header).not.toMatch(/all zeros/);
+  });
+  // This repository is the tap, so main's formula is what `brew install` runs: a version bump leaves it
+  // on the last published release, and url and sha256 move together once the new one is published.
+  it("names a release no newer than VERSION, and is no part of the version bump in the release steps", () => {
+    const parts = (v: string) => v.trim().split(".").map(Number) as [number, number, number];
+    const a = parts(/\/v(\d+\.\d+\.\d+)\//.exec(formula)?.[1] ?? "");
+    const b = parts(read("VERSION"));
+    expect(a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).toBeLessThanOrEqual(0);
+    const dev = read("docs/development.md").replace(/\s+/g, " ");
+    expect(dev).not.toMatch(/the version in the formula's `url`/);
+    // In both lists of the release's steps.
+    expect(dev.match(/the formula's `url` and `sha256` together/g)).toHaveLength(2);
+    // The header names no version, which that commit would leave stale.
+    const header = formula.slice(0, formula.indexOf("class BimmerBridge"));
+    expect(header).toContain("a version bump changes neither");
+    expect(header).not.toMatch(/\d+\.\d+\.\d+/);
   });
   it("has a desc of at most 80 characters, and points its caveats at the opt_ paths, which survive an upgrade", () => {
     const desc = /^ {2}desc "([^"]*)"$/m.exec(formula)?.[1] ?? "";
@@ -637,6 +744,15 @@ describe(".github/workflows/release.yml", () => {
       expect(firstRun, name).toBe('scripts/check-release-tag.sh "$GITHUB_REF"');
     }
   });
+  it("asks whether CI passed on the tag's commit before anything is made, in the first job, which alone may read the runs", () => {
+    const first = job(jobNames[0] ?? "");
+    expect(first).toMatch(/permissions:\n\s+contents: read\n\s+actions: read\n/);
+    expect(yml.match(/actions: read/g)).toHaveLength(1);
+    const lines = [...first.matchAll(/^ {8}run: (.*)$/gm)].map((m) => m[1]);
+    expect(lines[1]).toBe('scripts/check-ci-passed.sh "$GITHUB_REF"');
+    // Every other job waits for the first, so none builds or drafts without it.
+    for (const name of jobNames.slice(1)) expect(job(name), name).toMatch(new RegExp(`^ {4}needs: \\[?${jobNames[0]}\\b`, "m"));
+  });
   it("checks out the whole history in every job, which the tag check's look at origin/main needs", () => {
     for (const name of jobNames) {
       const body = job(name);
@@ -647,7 +763,7 @@ describe(".github/workflows/release.yml", () => {
   it("creates a draft, never published and never over an existing release, with no secret but its own token", () => {
     expect(yml).toMatch(/gh release create [^\n]*--draft/);
     expect(yml).not.toMatch(/gh release (edit|upload|delete)|--draft=false|--latest|--clobber/);
-    expect([...yml.matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1])).toEqual(["GITHUB_TOKEN"]);
+    expect([...new Set([...yml.matchAll(/secrets\.([A-Za-z_]+)/g)].map((m) => m[1]))]).toEqual(["GITHUB_TOKEN"]);
   });
   it("builds the aarch64 tarball on ubuntu-24.04-arm, and gets its Zig from scripts/fetch-zig.sh", () => {
     expect(yml).toContain("ubuntu-24.04-arm");
@@ -690,6 +806,26 @@ describe(".github/workflows/release.yml", () => {
   });
 });
 
+describe(".github/workflows/ci.yml: when it runs", () => {
+  it("on a push to main, a pull request, by hand and once a week", () => {
+    const on = /^on:\n((?: .*\n)+)/m.exec(read(".github/workflows/ci.yml"))?.[1] ?? "";
+    expect(on).toContain("  push:\n    branches: [main]\n");
+    expect(on).toContain("  pull_request:\n");
+    expect(on).toContain("  workflow_dispatch:\n");
+    // One cron line: minute, hour, any day of the month, any month, one day of the week.
+    expect(on.match(/- cron: /g)).toHaveLength(1);
+    expect(on).toMatch(/ {2}schedule:\n(?: {4}#.*\n)* {4}- cron: "\d+ \d+ \* \* [0-6]"\n/);
+  });
+});
+
+describe(".github/workflows/ci.yml: which run a later push cancels", () => {
+  it("a pull request's only: a run on main has a group of its own, so it is neither cancelled nor dropped while it waits", () => {
+    const block = /^concurrency:\n((?: .*\n)+)/m.exec(read(".github/workflows/ci.yml"))?.[1] ?? "";
+    expect(block).toContain("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n");
+    expect(block).toContain("  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}\n");
+  });
+});
+
 describe(".github/workflows/ci.yml: the obd-ble helper", () => {
   const ci = read(".github/workflows/ci.yml");
   const native = ci.slice(ci.indexOf("\n  native:\n"), ci.indexOf("\n  watch:\n"));
@@ -726,14 +862,14 @@ describe(".github/workflows/ci.yml: the plan job", () => {
     expect(plan).toMatch(/\n {4}runs-on: ubuntu-latest\n/);
     expect(plan).toMatch(/- uses: actions\/checkout@v5\n {8}with:\n(?: {10}#.*\n)* {10}fetch-depth: 2\n/);
   });
-  it("lists the changed paths of a pull request only, and puts the script's two lines in its outputs", () => {
+  it("lists the changed paths of a pull request only, and puts the script's three lines in its outputs", () => {
     const listing = plan.indexOf("git diff --name-only --no-renames -z HEAD^1 HEAD");
     const ifPr = plan.indexOf('if [ "$GITHUB_EVENT_NAME" = pull_request ]; then\n');
     expect(ifPr).toBeGreaterThan(0);
     expect(listing).toBeGreaterThan(ifPr);
     expect(listing).toBeLessThan(plan.indexOf("\n          else\n", ifPr));
     expect(plan).toMatch(/node scripts\/ci-plan\.mjs "\$GITHUB_EVENT_NAME" [^\n]*\| tee -a "\$GITHUB_OUTPUT"\n/);
-    expect(plan).toMatch(/\n {4}outputs:\n {6}macos: \$\{\{ steps\.plan\.outputs\.macos \}\}\n {6}release_legs: \$\{\{ steps\.plan\.outputs\.release_legs \}\}\n/);
+    expect(plan).toMatch(/\n {4}outputs:\n {6}macos: \$\{\{ steps\.plan\.outputs\.macos \}\}\n {6}parity: \$\{\{ steps\.plan\.outputs\.parity \}\}\n {6}release_legs: \$\{\{ steps\.plan\.outputs\.release_legs \}\}\n/);
     expect(plan).toMatch(/\n {8}id: plan\n/);
   });
   it("gates the macOS jobs: native, watch and formula need it and run when it says macos", () => {
@@ -743,6 +879,9 @@ describe(".github/workflows/ci.yml: the plan job", () => {
       expect(text, name).toMatch(/\n {4}if: \$\{\{ needs\.plan\.outputs\.macos == 'true' \}\}\n/);
     }
   });
+  it("gates the parity job by its own output, under the name a pull request shows", () => {
+    expect(job("parity")).toMatch(/\n {4}name: Reference and parity harness\n {4}needs: plan\n {4}if: \$\{\{ needs\.plan\.outputs\.parity == 'true' \}\}\n/);
+  });
   it("does not hold up the Linux suites: mcp and zig-linux neither need it nor wait on it", () => {
     for (const name of ["mcp", "zig-linux"]) {
       const text = job(name);
@@ -751,19 +890,17 @@ describe(".github/workflows/ci.yml: the plan job", () => {
       expect(text, name).not.toMatch(/\n {4}if:/);
     }
   });
-  it("leaves three macOS jobs besides release, the five macOS runners a pull request takes with the native legs", () => {
-    expect(ci.match(/runs-on: macos-latest/g)).toHaveLength(3);
-    for (const name of ["native", "watch", "formula"]) expect(job(name), name).toContain("runs-on: macos-latest");
-    expect(job("native").match(/\n {10}- name: /g)).toHaveLength(3);
+  it("leaves four macOS jobs besides release, the five macOS runners a pull request takes at most with the native legs", () => {
+    expect(ci.match(/runs-on: macos-latest/g)).toHaveLength(4);
+    for (const name of ["native", "parity", "watch", "formula"]) expect(job(name), name).toContain("runs-on: macos-latest");
+    expect(job("native").match(/\n {10}- name: /g)).toHaveLength(2);
   });
 });
 
 describe(".github/workflows/ci.yml: the reference and the parity harness", () => {
   const ci = read(".github/workflows/ci.yml");
-  const native = ci.slice(ci.indexOf("\n  native:\n"), ci.indexOf("\n  watch:\n"));
-  const start = native.indexOf("- name: Reference and parity harness\n");
-  const next = native.indexOf("\n          - name:", start + 1);
-  const leg = start < 0 ? "" : native.slice(start, next < 0 ? undefined : next);
+  const start = ci.indexOf("\n  parity:\n");
+  const job = start < 0 ? "" : ci.slice(start, ci.indexOf("\n  watch:\n"));
   const suites: [string, string][] = [
     ["reference/harness/coverage.Tests", "coverage"],
     ["reference/harness/census.Tests", "census"],
@@ -771,15 +908,15 @@ describe(".github/workflows/ci.yml: the reference and the parity harness", () =>
     ["reference/engine/Core.Tests", "core"],
     ["reference/engine/ediabasd-net.Tests", "ediabasd-net"],
   ];
-  it("is one leg, key parity, in place of the Reference and Parity harness legs", () => {
-    expect(native).toMatch(/- name: Reference and parity harness\n {12}key: parity\n/);
-    expect(native).not.toContain("key: engine");
-    expect(native).not.toMatch(/- name: (?:Reference|Parity harness)\n/);
+  it("is a job of its own, so that a pull request can leave it out, and the native matrix runs no .NET", () => {
+    expect(job).toContain("uses: actions/setup-dotnet@v5\n");
+    const native = ci.slice(ci.indexOf("\n  native:\n"), start);
+    expect(native).not.toMatch(/dotnet|key: parity/);
   });
   it("runs in write mode from its first dotnet test", () => {
-    const write = leg.indexOf("export BIMMER_WRITE_FIXTURES=1\n");
+    const write = job.indexOf("export BIMMER_WRITE_FIXTURES=1\n");
     expect(write).toBeGreaterThan(0);
-    expect(write).toBeLessThan(leg.indexOf("dotnet test "));
+    expect(write).toBeLessThan(job.indexOf("dotnet test "));
   });
   it("runs each of the five suites once, in order, each held to its skip pin", () => {
     let at = 0;
@@ -788,12 +925,12 @@ describe(".github/workflows/ci.yml: the reference and the parity harness", () =>
       const check = `scripts/check-skips.sh ${suite} macos < "$RUNNER_TEMP/${suite}.log"\n`;
       expect(ci.split(`dotnet test ${path}`).length - 1, path).toBe(1);
       // The check on the line after the run.
-      const r = leg.indexOf(`${run}              ${check}`);
+      const r = job.indexOf(`${run}          ${check}`);
       expect(r, path).toBeGreaterThan(at);
       at = r + run.length;
     }
-    const golden = leg.indexOf("scripts/check-golden-rewrite.sh\n");
-    const rest = leg.indexOf("git diff --stat --exit-code --ignore-submodules=dirty HEAD -- . ':(exclude)policy'");
+    const golden = job.indexOf("scripts/check-golden-rewrite.sh\n");
+    const rest = job.indexOf("git diff --stat --exit-code --ignore-submodules=dirty HEAD -- . ':(exclude)policy'");
     expect(golden).toBeGreaterThan(at);
     expect(rest).toBeGreaterThan(golden);
   });
@@ -816,16 +953,17 @@ describe(".github/workflows/ci.yml: the Zig cache", () => {
     // job, its key in the cache keys, the condition its Zig steps carry ("" for none)
     ["mcp", "mcp", ""],
     ["native", "${{ matrix.key }}", ""],
+    ["parity", "parity", ""],
   ];
   it("is not restored or saved by setup-zig in any job", () => {
     const setups = ci.split(/\n(?= {6}- )/).filter((s) => s.includes("mlugg/setup-zig@"));
-    expect(setups).toHaveLength(2);
+    expect(setups).toHaveLength(3);
     for (const s of setups) {
       expect(s).toMatch(/\n {8}with:\n(?: {10}.*\n?)*? {10}use-cache: false(\n|$)/);
       expect(s).not.toContain("cache-key:");
     }
-    expect(ci.match(/uses: actions\/cache\/restore@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(2);
-    expect(ci.match(/uses: actions\/cache\/save@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(2);
+    expect(ci.match(/uses: actions\/cache\/restore@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(3);
+    expect(ci.match(/uses: actions\/cache\/save@v4\n {8}with:\n {10}path: \.zig-cache\n/g)).toHaveLength(3);
   });
   for (const [name, key, cond] of jobs) {
     const all = steps(job(name));

@@ -122,6 +122,15 @@ describe("PM_INFO_1", () => {
     expect(text).toContain("Hours in charge bands (0–20 … 80–100 %): 0–20 2, 80–100 900");
     expect(text).toContain("Minutes in temperature bands: KALT 15");
   });
+  it("prints a stored cycle's German text decoded, with the raw sequence as given", () => {
+    const quiet = "0 keine Ruhestromverletzung, keine Standverbraucher aktiv";
+    const other = "12 keine Ruhestromverletzung, Standverbraucher Sonstige aktiv";
+    const t = formatBatteryResult(result("STATUS_SYSTEMCHECK_PM_INFO_1", { STAT_BATTERIETAUSCH_LETZTER_WERT: 1, STAT_RUHESTROM_AKTUELL: quiet, STAT_RUHESTROM_VOR_1_ZYKLUS: other, STAT_RUHESTROM_VOR_2_ZYKLEN: quiet, STAT_RUHESTROM_VOR_3_ZYKLEN: other }));
+    expect(t).toContain("  now: no violation, no standing consumer\n");
+    expect(t).toContain("  3 earlier cycles: 2× no violation, other consumer; 1× no violation, no standing consumer\n");
+    expect(t).toContain(`  sequence (now first): ${quiet} ${other}`);
+  });
+
   it("decodes the closed-circuit current and groups the earlier cycles", () => {
     expect(text).toContain("Closed-circuit current, last 32 cycles (mode 2):");
     expect(text).toContain("  now: 80–200 mA, no standing consumer");

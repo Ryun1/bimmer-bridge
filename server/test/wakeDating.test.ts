@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { localTime } from "../src/formatCommon.js";
 import { parseBlock, type Rec } from "../src/formatHistory.js";
-import { ANCHOR_TOLERANCE_MS, dateBlock1, dateBlock3, sleepsSince, WAKE_CLUSTER_GAP_MS, whenText, type DatedRow } from "../src/wakeDating.js";
+import { ANCHOR_TOLERANCE_MS, dateBlock1, dateBlock3, MIN_ANCHOR_SPAN_MS, sleepsSince, WAKE_CLUSTER_GAP_MS, whenText, type DatedRow } from "../src/wakeDating.js";
 
 const B1 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
 const B3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
@@ -78,6 +78,28 @@ describe("dateBlock3", () => {
     // Just inside the tolerance is checked.
     const inside = READ_04 - (ANCHOR_TOLERANCE_MS - 124_000);
     expect(dateBlock3(now, READ_20, { records: then, readAt: inside }).quality).toBe("checked");
+  });
+
+  it("is upper-bound when the earlier read is less than 6 h before, however well the counter agrees", () => {
+    const HOUR = 3_600_000;
+    // A newer row 6 min on and a read 6 min on: they agree, and both could share one wrong anchor.
+    const soon = dateBlock3(block3([369860, 369500, 368945]), READ_04 + 6 * 60_000, { records: then, readAt: READ_04 });
+    expect(soon.quality).toBe("upper-bound");
+    expect(soon.note).toContain(`; not checked: the read of ${minute(READ_04)} is less than 6 h before this one; times are upper bounds ("no later than").`);
+    // One second short of 6 h, then 6 h.
+    expect(MIN_ANCHOR_SPAN_MS).toBe(6 * HOUR);
+    const at = (s: number) => dateBlock3(block3([369500 + s, 369500]), READ_04 + s * 1000, { records: then, readAt: READ_04 }).quality;
+    expect(at(6 * 3600 - 1)).toBe("upper-bound");
+    expect(at(6 * 3600)).toBe("checked");
+  });
+
+  it("is upper-bound when the newest row is the one the earlier read had", () => {
+    for (const hours of [0.1, 0.25, 7, 48]) {
+      const d = dateBlock3(then, READ_04 + hours * 3_600_000, { records: then, readAt: READ_04 });
+      expect(d.quality).toBe("upper-bound");
+      expect(d.note).toContain(`not checked: the newest row is the one the read of ${minute(READ_04)} had, so this read added none`);
+      expect(whenText(d.rows[0]!, d.quality)).toMatch(/^no later than /);
+    }
   });
 
   it("is upper-bound when the counter is lower than at the earlier read (a restart in between)", () => {

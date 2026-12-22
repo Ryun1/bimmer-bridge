@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { BridgeError } from "./errors.js";
 import { faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
-import { group, kmKeys, localTime, plural, valueText } from "./formatCommon.js";
+import { group, kmKeys, localTime, plural } from "./formatCommon.js";
 import { isNoStamp, stampText, type OdometerOffsets } from "./mileage.js";
-import { entries } from "./sessionDiff.js";
+import { entries, freqText } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
 /**
@@ -153,7 +153,7 @@ function block(
       e.date,
       "hand-kept",
       e.state ?? "—",
-      `frequency ${e.frequency ?? "—"}`,
+      `frequency ${e.frequency === undefined ? "—" : freqText(e.frequency)}`,
       e.dashMiles !== undefined ? `${group(e.dashMiles)} mi (hand-kept)` : "—",
     ];
     if (e.note) parts.push(e.note);
@@ -178,7 +178,7 @@ function block(
     const freq = d.freq ?? entry.freq;
     const present = entry.presence ?? "in memory";
     const mileage = d.km !== undefined ? stampText(d.km, ecu, offsets, dashOf(s)) : "—";
-    rows.push({ date: day(s.start), seed: false, inMemory: true, text: `${head} | ${present} | frequency ${freq === undefined ? "—" : valueText(freq, 20)} | ${mileage}` });
+    rows.push({ date: day(s.start), seed: false, inMemory: true, text: `${head} | ${present} | frequency ${freq === undefined ? "—" : freqText(freq)} | ${mileage}` });
   }
   // Stable: a seed row sorts before a bridge row on the same date.
   rows.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : Number(b.seed) - Number(a.seed)));

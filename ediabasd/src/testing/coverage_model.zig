@@ -1,5 +1,5 @@
 //! The coverage comparison's record model, as reference/harness/coverage/CoverageModel.cs has it: job strings,
-//! the job list (reference/harness/coverage/jobs.json), one JSONL record per job as `coverage run` writes it, and
+//! the job list (policy/cases/jobs/jobs.json), one JSONL record per job as `coverage run` writes it, and
 //! `coverage compare --exact`'s rule for two records. The Zig runner writes these records to be
 //! compared with the golden files policy/cases/golden/coverage-offline.jsonl and coverage-replay.jsonl.
 //!
@@ -407,7 +407,7 @@ fn sameFormatted(a: []const Formatted, b: []const Formatted) bool {
 // The job list
 
 pub const Setting = struct { name: []const u8, value: []const u8 };
-/// One run of reference/harness/coverage/jobs.json: a fresh engine on which its jobs run in order. formats are
+/// One run of policy/cases/jobs/jobs.json: a fresh engine on which its jobs run in order. formats are
 /// `NAME=FORMAT` entries, config the engine's settings, volatile the result names written as
 /// "<volatile>"; absent lists are empty. trace (default true) false: the run is executed and
 /// recorded, but not traced, so it is in no steps file (fix_clock, whose steps hold the clock).

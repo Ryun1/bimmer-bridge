@@ -1,5 +1,5 @@
-# Every test suite of docs/development.md ("Test suites"), on each push to main and each pull
-# request. No VM, no car and no BMW files: the suites run on fakes, replay recordings, the
+# Every test suite of docs/development.md ("Test suites"), on each push to main, each pull
+# request and once a week. No VM, no car and no BMW files: the suites run on fakes, replay recordings, the
 # fixture SGBDs and upstream's test SGBDs (the third_party/ediabaslib submodule): corpora a and f
 # only.
 #
@@ -12,11 +12,11 @@
 # The suites run as parallel jobs, so a run takes as long as its slowest job (the Homebrew
 # formula, about 7 minutes), not the sum of them.
 #
-# The plan job (scripts/ci-plan.mjs) says which jobs a change needs. A pull request takes five
-# macOS runners: the native job's three legs (Zig with the obd-ble helper, the Zig engine in
-# ReleaseSafe, the reference and parity harness), VM watch and the Homebrew formula. A pull request
-# that changes only docs takes none. The Release build's macOS leg runs on pushes to main and
-# manual runs only.
+# The plan job (scripts/ci-plan.mjs) says which jobs a change needs. A pull request takes at most
+# five macOS runners: the native job's two legs (Zig with the obd-ble helper, the Zig engine in
+# ReleaseSafe), the reference and parity harness, VM watch and the Homebrew formula. The parity
+# harness runs only when a file it reads changed; a pull request that changes only docs takes no
+# macOS runner. The Release build's macOS leg runs outside pull requests only.
 name: CI
 
 on:
@@ -24,13 +24,22 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Mondays, on main, every job: a pull request can leave the parity harness out, and a runner
+    # image, an SDK or a tool can change with no push. A release does not count this run
+    # (scripts/check-ci-passed.sh asks for a push's or a manual one).
+    - cron: "37 3 * * 1"
 
 permissions:
   contents: read
 
+# A later push to a pull request cancels its earlier run. A run on main always finishes, since a
+# release needs one that passed on its commit (scripts/check-ci-passed.sh): it has a group of its own,
+# because a run that waits in a shared group is dropped when a newer one comes, whatever
+# cancel-in-progress says.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   DOTNET_NOLOGO: "1"
@@ -47,8 +56,10 @@ jobs:
     # Which jobs this change needs. Only 5 macOS jobs run at once for the account, so they are the
     # ones a run waits for. A pull request that changes only docs (a path under docs/, or any .md
     # file) skips them: no suite that runs only on macOS reads a doc, and the suites that do run in
-    # "MCP server, dev tools", on Linux, in every run. A push to main and a manual run (Actions, CI,
-    # "Run workflow", on any branch) run everything. --no-renames, so a file moved into docs/ still
+    # "MCP server, dev tools", on Linux, in every run. The reference and parity harness job has an
+    # answer of its own: it runs only when a file it reads changed, or a path the script does not
+    # know. A push to main, a manual run (Actions, CI, "Run workflow", on any branch) and the weekly
+    # run run everything. --no-renames, so a file moved into docs/ still
     # counts under its old path. If this job fails, the jobs that need it are skipped and the run
     # is red.
     name: Plan
@@ -56,6 +67,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ steps.plan.outputs.macos }}
+      parity: ${{ steps.plan.outputs.parity }}
       release_legs: ${{ steps.plan.outputs.release_legs }}
     steps:
       - uses: actions/checkout@v5
@@ -170,8 +182,7 @@ jobs:
 
   native:
     # macOS, as on the dev Mac: libkline builds as a .dylib and the engine tests load it.
-    # The engine build compiles and tests kline itself, and the reference and parity harness
-    # job also runs `zig build fixtures` in ediabasd/, so these jobs cannot share build output;
+    # The engine build compiles and tests kline itself, so the legs cannot share build output;
     # they run side by side instead. Skipped on a pull request that changes only docs (the plan job).
     name: ${{ matrix.name }}
     needs: plan
@@ -203,39 +214,10 @@ jobs:
               (cd ediabasd && zig build test -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all) 2>&1 | tee "$RUNNER_TEMP/ediabasd.log"
               scripts/check-skips.sh ediabasd macos < "$RUNNER_TEMP/ediabasd.log"
               (cd ediabasd && zig build -Doptimize=ReleaseSafe -Drequire_test_ecu=true --summary all && test -x zig-out/bin/ediabasd)
-          - name: Reference and parity harness
-            key: parity
-            # The .NET reference engine (reference/engine/) and the parity harness
-            # (reference/harness/): the five suites, each run once, in write mode. Under
-            # BIMMER_WRITE_FIXTURES=1 a golden-backed test writes its file instead of comparing it,
-            # and scripts/check-golden-rewrite.sh then holds every file under policy/cases/golden
-            # and policy to the commit: a .gz by its unpacked text (another machine's zlib packs the
-            # same text into other bytes), every other file byte for byte, and no new file.
-            # health-folders.json and mac-latch.json are written by hand. A file a plain pass would
-            # find different is one the write pass changes, so this finds what a plain pass finds,
-            # in half the runs. The last line fails if a writer changed a tracked file anywhere
-            # else. Under BIMMER_WRITE_FIXTURES=1 the fixtures are built with
-            # -Dfixtures_untested=true, so this job does not run the Zig suite; the Zig jobs of the
-            # same run do. The plain pass still runs at the desk (scripts/release.sh).
-            run: |
-              export BIMMER_WRITE_FIXTURES=1
-              dotnet test reference/harness/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
-              scripts/check-skips.sh coverage macos < "$RUNNER_TEMP/coverage.log"
-              dotnet test reference/harness/census.Tests 2>&1 | tee "$RUNNER_TEMP/census.log"
-              scripts/check-skips.sh census macos < "$RUNNER_TEMP/census.log"
-              dotnet test reference/engine/EdiabasLib.Native.Tests 2>&1 | tee "$RUNNER_TEMP/native.log"
-              scripts/check-skips.sh native macos < "$RUNNER_TEMP/native.log"
-              dotnet test reference/engine/Core.Tests 2>&1 | tee "$RUNNER_TEMP/core.log"
-              scripts/check-skips.sh core macos < "$RUNNER_TEMP/core.log"
-              dotnet test reference/engine/ediabasd-net.Tests 2>&1 | tee "$RUNNER_TEMP/ediabasd-net.log"
-              scripts/check-skips.sh ediabasd-net macos < "$RUNNER_TEMP/ediabasd-net.log"
-              git status --short --untracked-files=all -- policy/cases/golden policy
-              scripts/check-golden-rewrite.sh
-              git diff --stat --exit-code --ignore-submodules=dirty HEAD -- . ':(exclude)policy'
     steps:
       - uses: actions/checkout@v5
         with:
-          # upstream's test SGBDs, which -Drequire_test_ecu=true and the engine tests read
+          # upstream's test SGBDs, which -Drequire_test_ecu=true reads
           submodules: true
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
         with:
@@ -253,15 +235,6 @@ jobs:
           path: .zig-cache
           key: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.key }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.key }}-
-      - if: ${{ !startsWith(matrix.key, 'zig') }}
-        uses: actions/setup-dotnet@v5
-        with:
-          global-json-file: global.json
-      - if: ${{ !startsWith(matrix.key, 'zig') }}
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ matrix.key }}-${{ hashFiles('**/*.csproj', 'reference/engine/Directory.Build.props', '!third_party/**') }}
       - name: Test
         run: |
           set -euo pipefail
@@ -269,7 +242,7 @@ jobs:
       - name: obd-ble helper
         # The OBD reader's Bluetooth LE helper (obd-ble/), macOS only: builds with the runner's
         # swiftc and checks --version, --self-test and a usage error, but not its Bluetooth checks:
-        # the runners have no Bluetooth. It needs neither Zig nor .NET. A step of the Zig leg, not a
+        # the runners have no Bluetooth. It needs no Zig. A step of the Zig leg, not a
         # job of its own, so it takes no macOS runner; !cancelled(), so a failing Zig test does not
         # hide its result.
         if: ${{ !cancelled() && matrix.key == 'zig' }}
@@ -291,6 +264,84 @@ jobs:
         with:
           path: .zig-cache
           key: zig-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  parity:
+    # The .NET reference engine (reference/engine/) and the parity harness
+    # (reference/harness/): the five suites, each run once, in write mode. Under
+    # BIMMER_WRITE_FIXTURES=1 a golden-backed test writes its file instead of comparing it,
+    # and scripts/check-golden-rewrite.sh then holds every file under policy/cases/golden
+    # and policy to the commit: a .gz by its unpacked text (another machine's zlib packs the
+    # same text into other bytes), every other file byte for byte, and no new file.
+    # health-folders.json and mac-latch.json are written by hand. A file a plain pass would
+    # find different is one the write pass changes, so this finds what a plain pass finds,
+    # in half the runs. The last line fails if a writer changed a tracked file anywhere
+    # else. Under BIMMER_WRITE_FIXTURES=1 the fixtures are built with
+    # -Dfixtures_untested=true, so this job does not run the Zig suite; the Zig jobs of the
+    # same run do. The plain pass still runs at the desk (scripts/release.sh).
+    # A job of its own, not a leg of native, so that a pull request that changes nothing it reads
+    # can leave it out (the plan job); it always runs on main, by hand and weekly.
+    name: Reference and parity harness
+    needs: plan
+    if: ${{ needs.plan.outputs.parity == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # upstream's test SGBDs and the library the reference is built on
+          submodules: true
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1 (the commit tag v2 named on 2026-12-14)
+        with:
+          version: 0.16.0
+          use-cache: false
+      # The Zig cache, as in the native job.
+      - name: Zig cache (restore)
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-parity-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: zig-cache-${{ runner.os }}-${{ runner.arch }}-parity-
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-parity-${{ hashFiles('**/*.csproj', 'reference/engine/Directory.Build.props', '!third_party/**') }}
+      - name: Test
+        run: |
+          set -euo pipefail
+          export BIMMER_WRITE_FIXTURES=1
+          dotnet test reference/harness/coverage.Tests 2>&1 | tee "$RUNNER_TEMP/coverage.log"
+          scripts/check-skips.sh coverage macos < "$RUNNER_TEMP/coverage.log"
+          dotnet test reference/harness/census.Tests 2>&1 | tee "$RUNNER_TEMP/census.log"
+          scripts/check-skips.sh census macos < "$RUNNER_TEMP/census.log"
+          dotnet test reference/engine/EdiabasLib.Native.Tests 2>&1 | tee "$RUNNER_TEMP/native.log"
+          scripts/check-skips.sh native macos < "$RUNNER_TEMP/native.log"
+          dotnet test reference/engine/Core.Tests 2>&1 | tee "$RUNNER_TEMP/core.log"
+          scripts/check-skips.sh core macos < "$RUNNER_TEMP/core.log"
+          dotnet test reference/engine/ediabasd-net.Tests 2>&1 | tee "$RUNNER_TEMP/ediabasd-net.log"
+          scripts/check-skips.sh ediabasd-net macos < "$RUNNER_TEMP/ediabasd-net.log"
+          git status --short --untracked-files=all -- policy/cases/golden policy
+          scripts/check-golden-rewrite.sh
+          git diff --stat --exit-code --ignore-submodules=dirty HEAD -- . ':(exclude)policy'
+      - name: Zig cache (cleared when over 2 GiB; main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          mkdir -p .zig-cache
+          mib="$(du -sm .zig-cache | cut -f1)"
+          echo "The Zig cache holds $mib MiB"
+          if [ "$mib" -gt 2048 ]; then
+            find .zig-cache -mindepth 1 -delete
+            echo "Over 2048 MiB: cleared, so an empty cache is saved and the next run starts over"
+          fi
+      - name: Zig cache (save; main only)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .zig-cache
+          key: zig-cache-${{ runner.os }}-${{ runner.arch }}-parity-${{ github.run_id }}-${{ github.run_attempt }}
 
   watch:
     # The watch side (watch/), which stays in this repo outside the release: bimmer-vm-watch
@@ -365,7 +416,7 @@ jobs:
     # also gets its own checked .sha256. The legs come from the plan job (scripts/ci-plan.mjs).
     # The two Linux legs are the x86_64 and the aarch64 (ubuntu-24.04-arm) tarballs a tag
     # releases, built here on every change so that a tag is not the first run on either runner.
-    # The macOS leg runs on pushes to main and manual runs only: its tarball is not released (the
+    # The macOS leg runs outside pull requests only: its tarball is not released (the
     # Homebrew formula builds from source), and the Homebrew job builds the same archive on macOS
     # in every run that has macOS jobs.
     name: Release build (${{ matrix.os }})

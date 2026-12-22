@@ -9,6 +9,27 @@ link targets are updated, so links still resolve). For the current layout and st
 
 On main since 0.17.0; the version stays 0.17.0 until a release is made.
 
+**Fixes in the engine and the cable layer**, from a review of the whole repo
+([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D78, each to be confirmed). Not run at
+the car.
+
+- A job the SGBD does not have answers `SYS-0008`, also when the job before it in the same request
+  left its errors masked; it could answer that job's results as its own (D76).
+- Setting `traceDir` no longer changes a job: an operand the trace could not read failed the job
+  (D77).
+- `describe` of a group shows a job as refused when the policy refuses it for the group's variant,
+  as the run does (D78).
+- An engine that runs out of memory after a job that does not stop still writes the latch and
+  exits 3.
+- The engine syncs `latch.json` to the disk when it refuses a telegram, once the file is in place, so a
+  power cut after a refusal is much less likely to lose it.
+- The health check cannot hang on a FIFO at the lock file's path in `/tmp`, and two checks at once
+  no longer read each other as a session that holds the cable.
+- A long list of communication parameters is recorded whole; past about 90 values it was cut
+  short with nothing said.
+- On Linux, a scan for programs holding the cable that runs out of descriptors or memory refuses
+  the cable, as on a Mac, instead of missing a holder.
+
 **The Zig engine's `jobs` takes `startWithinSeconds`**: once the request has run that long, no
 further item starts (each is `not_run`); a running job is not cut. The sweep and the census
 send it with each group of modules, below ([docs/api.md](docs/api.md#jobs); difference D75 in
@@ -57,6 +78,26 @@ false` turns it off (the Unix socket alone, as before), and `"dashboardPort"` fi
 changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-optional-obdreader)).
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
 ([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
+
+**Fixes in the server's checks around a send.**
+
+- **The approvals notice is not lost.** A call that reads the engine's `health` more than once (the
+  drain read, a vehicle order read with its decoder) could drop the `[approvals changed]` notice
+  and the audit line's `approvals_changed=1`. It now shows every change it saw, each once.
+- **The sweep and the census judge their limits as a request is written.** A request that waited
+  behind another tool's could go out after the call's time budget or the 10 min car-session limit
+  had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
+- **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
+  analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
+  the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
+  before, so it can now refuse a job for a send that comes after one. As before, each send is
+  judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
+  The saved verdicts are judged again once: warm the pre-flight cache at the desk
+  ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
+- **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
+  the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
+  sources are not sent. What was read is shown, and what was not sent is named
+  ([tools.md](docs/tools.md#ediabas_read_faults)).
 
 **An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
 `bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,
@@ -118,6 +159,37 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   sent: the recorder goes on with the call.
 - The Bluetooth LE helper tries its first write even when macOS says there is no room for one, which
   it may say until something has been written, and reports it (`forced-write`).
+**Fixes in the stored views.**
+
+- A wake-up row's time says `about …` only when the counter was checked against a read at least 6 h
+  earlier that had another newest row. Two reads minutes apart always agreed, so times could be
+  hours late and still be called checked; they now print `no later than …`, and the note says why.
+- `ediabas_changes` and `ediabas_trend` give no engine-off average when a battery was registered
+  between the two reads (the DME's last registration differs), and `ediabas_changes` says so. Before,
+  only a counter that had gone down showed a reset. Nor is there one when only one of the reads has
+  the registration.
+- The live battery view prints the closed-circuit cycles decoded, not in the DME's German, and
+  `ediabas_fault_history` prints a frequency of -1 as `not counted`, as the other views do.
+- An entry in a session file or in `last-reads.json` that the server does not recognise is kept when
+  the file is rewritten, and named once in the server log. It was dropped without a word.
+- The car log is not overwritten when a second server wrote it between this one's read and its
+  write: the change is made again on the new list, and after 5 tries it is refused with a message
+  ([tools.md](docs/tools.md#the-car-log-file)).
+- The session report dates the cluster's block 1 from the time block 3 was read, not block 1's own:
+  read hours apart, block 1's `no later than …` could be hours too early.
+- The session report puts `## Changes` first, so a report cut to the text budget keeps it, and gives
+  each fault table's read time. A detail read before its table says so, and a different state in it
+  is no longer called a disagreement; `ediabas_changes` quotes it with its time.
+- `ediabas_session_report` asks the engine nothing, as documented: it could read an SGBD table for a
+  value's meaning, and so start an engine or wait behind a running sweep. It names the reads whose
+  meanings may be missing for that reason.
+**`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
+with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
+failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and
+old build in place, together, so the old server can still start.
+
+**Homebrew.** The formula on `main` changes only once a release is published, its address and
+checksum together, so `brew install` works while a release is being made.
 
 ## What changed in 0.17.0
 

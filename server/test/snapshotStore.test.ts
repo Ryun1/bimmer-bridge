@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
+import { faultHistory } from "../src/faultHistory.js";
+import { findRead } from "../src/sessionDiff.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 
 let dir: string;
@@ -88,6 +90,57 @@ describe("SnapshotStore", () => {
     const bad = new SnapshotStore("/dev/null/x", Date.now, (m) => logs.push(m));
     expect(bad.record(T0, { ecu: "N62_TUE", job: "A" }, result([{ A: 1 }]))).toBe(false);
     expect(logs.length).toBeGreaterThan(0);
+  });
+
+  it("keeps what it does not recognise when it rewrites a file, uses none of it, and logs it once", () => {
+    const file = join(sessions, "2026-12-01T09-30-05Z.json");
+    mkdirSync(sessions, { recursive: true });
+    const known = { ecu: "N62_TUE", job: "A", args: "", at: "2026-12-01T09:30:05Z", variant: "N62_TUE", sets: [{ A: 1 }], outcome: "ok" };
+    const newer = { asked: "KGM_60", job: "B", readAt: 5, results: { B: 1 } };
+    writeFileSync(file, JSON.stringify({ version: 2, start: START, reads: { "N62_TUE:A": known, "KGM_60:B": newer, "X:Y": null } }));
+    const logs: string[] = [];
+    const store = new SnapshotStore(sessions, () => 5_000, (m) => logs.push(m));
+    expect(Object.keys(store.load(START)!.reads)).toEqual(["N62_TUE:A"]);
+    expect(store.record(T0, { ecu: "N62_TUE", job: "C" }, result([{ C: 1 }]))).toBe(true);
+    expect(store.record(T0, { ecu: "N62_TUE", job: "D" }, result([{ D: 1 }]))).toBe(true);
+    const saved = JSON.parse(readFileSync(file, "utf8")) as { version: number; start: string; reads: Record<string, unknown> };
+    expect(saved).toMatchObject({ version: 2, start: START });
+    expect(saved.reads["KGM_60:B"]).toEqual(newer);
+    expect(saved.reads["X:Y"]).toBeNull();
+    expect(saved.reads["N62_TUE:A"]).toEqual(known);
+    expect(Object.keys(saved.reads).sort()).toEqual(["KGM_60:B", "N62_TUE:A", "N62_TUE:C", "N62_TUE:D", "X:Y"]);
+    expect(Object.keys(store.load(START)!.reads).sort()).toEqual(["N62_TUE:A", "N62_TUE:C", "N62_TUE:D"]);
+    expect(logs).toEqual([`warning: ${file} holds 2 entries this server does not recognise (KGM_60:B, X:Y): kept in the file, not used.`]);
+    // A new read of the same key replaces it, as it replaces any earlier read of the session.
+    expect(store.record(T0, { ecu: "KGM_60", job: "B" }, result([{ B: 2 }]))).toBe(true);
+    expect(store.load(START)!.reads["KGM_60:B"]).toMatchObject({ sets: [{ B: 2 }] });
+  });
+
+  it.each([
+    ["a variant that is not text", { variant: { name: "CAS" } }],
+    ["a set that is null", { sets: [null] }],
+    ["a set that is a list", { sets: [[1]] }],
+  ])("%s is not recognised: the other modules' reads still show, and it stays in the file", (_what, change) => {
+    const file = join(sessions, "2026-12-01T09-30-05Z.json");
+    mkdirSync(sessions, { recursive: true });
+    const read = (ecu: string) => ({ ecu, job: "FS_LESEN", args: "", at: "2026-12-01T09:30:05Z", variant: ecu as unknown, sets: [{ F_ORT_NR: 0x9317, F_ORT_TEXT: "made up" }] as unknown[] });
+    const odd = { ...read("CAS"), ...change };
+    // The odd entry first: a lookup that scans the reads meets it before the others.
+    const { variant: _absent, ...noVariant } = read("KGM_60");
+    writeFileSync(file, JSON.stringify({ start: START, reads: { "CAS:FS_LESEN": odd, "N62_TUE:FS_LESEN": read("N62_TUE"), "KGM_60:FS_LESEN": noVariant } }));
+    const logs: string[] = [];
+    const store = new SnapshotStore(sessions, () => 5_000, (m) => logs.push(m));
+    const session = store.load(START)!;
+    expect(findRead(session, "N62_TUE", "FS_LESEN")?.ecu).toBe("N62_TUE");
+    expect(findRead(session, "KGM_60", "FS_LESEN")?.ecu).toBe("KGM_60");
+    expect(findRead(session, "CAS", "FS_LESEN")).toBeUndefined();
+    const text = faultHistory({ code: "9317", includeInfoMemory: false }, null, "p", [session], {});
+    expect(text).toContain("N62_TUE 9317 — made up");
+    expect(text).toContain("KGM_60 9317 — made up");
+    expect(text).not.toContain("CAS 9317");
+    expect(store.record(T0, { ecu: "N62_TUE", job: "C" }, result([{ C: 1 }]))).toBe(true);
+    expect((JSON.parse(readFileSync(file, "utf8")) as { reads: Record<string, unknown> }).reads["CAS:FS_LESEN"]).toEqual(odd);
+    expect(logs).toEqual([`warning: ${file} holds 1 entry this server does not recognise (CAS:FS_LESEN): kept in the file, not used.`]);
   });
 
   it("newestVariant: the variant of the newest read sent to the name, from the newest session that has one", () => {

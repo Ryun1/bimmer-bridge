@@ -184,8 +184,10 @@ that outlasts the handle and the process: [docs/safety.md "The latch"](../docs/s
   that ignored `ASYNC_LOW_LATENCY`) the label is `"unsupported"`, not the value asked. macOS
   cannot report it, so there the label is what was set.
 - **Cable state.** `kline_cable_state(path)` answers absent, free, locked (another session
-  holds it), not FTDI or I/O error from the USB identity and a try-lock of the lock file,
-  released at once. It never opens the tty and never creates the lock file.
+  holds it), not FTDI or I/O error from the USB identity and a shared try-lock of the lock file,
+  released at once, so two checks at once do not take each other for a session. Anything at the
+  lock path but a regular file with one link is an I/O error, answered at once. It never opens
+  the tty and never creates the lock file.
 - **Cable holders.** `kline_cable_holders(path, pids, cap)` lists the other processes that
   have the device open (on macOS one pass over every process's descriptors through libproc's
   `proc_pidinfo`/`proc_pidfdinfo`, matching each node's device and inode: a median of 9–13 ms

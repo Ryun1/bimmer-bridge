@@ -126,21 +126,22 @@ export const KM_STEP_8: ReadonlySet<string> = new Set(["N62_TUE", "KGM_60"]);
 /**
  * The lines printed under a fault row for its FS_LESEN_DETAIL outcome. An SGBD may return
  * several environment sets, each with its own mileage: every one from the first fault set
- * onward is shown, numbered when there is more than one.
+ * onward is shown, numbered when there is more than one. `when`: what to say of the read's time.
  */
-export function detailLines(outcome: BatchItem | { error: string }, ecu?: string, fmt: KmFormat = formatKm): string[] {
-  if (!("ok" in outcome)) return [`     detail: error: ${outcome.error}`];
-  if (!outcome.ok) return [`     detail: error: ${itemErrorText(outcome.error)}`];
-  if (!outcome.result) return ["     detail: no result returned"];
+export function detailLines(outcome: BatchItem | { error: string }, ecu?: string, fmt: KmFormat = formatKm, when?: string): string[] {
+  const head = `     detail${when ? ` (${when})` : ""}:`;
+  if (!("ok" in outcome)) return [`${head} error: ${outcome.error}`];
+  if (!outcome.ok) return [`${head} error: ${itemErrorText(outcome.error)}`];
+  if (!outcome.result) return [`${head} no result returned`];
   const sets = outcome.result.sets;
   const start = sets.findIndex(isFaultSet);
   const first = start < 0 ? undefined : sets[start];
-  if (!first) return [`     detail: no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
+  if (!first) return [`${head} no fault set returned (${jobStatusText(outcome.result.jobStatus)})`];
   // The first fault set always prints; a later set prints when it carries
   // any field beyond its job status, so no field is dropped.
   const envs = sets.slice(start).filter((set, i) => i === 0 || Object.keys(set).some((k) => k.toUpperCase() !== "JOB_STATUS" && !k.toUpperCase().startsWith("_TEL_")));
-  if (envs.length <= 1) return ["     detail:", ...faultRow(first, 1, ecu, fmt).slice(1).map((l) => `  ${l}`)];
-  const out = ["     detail:"];
+  if (envs.length <= 1) return [head, ...faultRow(first, 1, ecu, fmt).slice(1).map((l) => `  ${l}`)];
+  const out = [head];
   envs.forEach((set, i) => {
     out.push(`       set ${i + 1} of ${envs.length}:`);
     out.push(...faultRow(set, 1, ecu, fmt).slice(1).map((l) => `    ${l}`));
@@ -452,10 +453,16 @@ export function meaningLines(set: ResultSet, meanings: Map<string, Meaning>): st
   return lines;
 }
 
+const isFunctionalIdent = (r: JobResult): boolean => r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s);
+const isFunctionalFaults = (r: JobResult): boolean => r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s);
+
+/** Whether `formatJobResult` has a view of its own for `r`; only the plain view shows the SGBD's value meanings. */
+export const hasOwnView = (r: JobResult): boolean => [isFunctionalIdent, isFunctionalFaults, isBatteryResult, isHistoryResult, isRingBufferResult].some((is) => is(r));
+
 /** `ctx`: the stored read to compare with and the rest of the batch, for the history views (historyStore.ts). */
 export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
-  if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
-  if (r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s)) return formatFunctionalFaults(r);
+  if (isFunctionalIdent(r)) return formatFunctionalIdent(r);
+  if (isFunctionalFaults(r)) return formatFunctionalFaults(r);
   if (isBatteryResult(r)) return formatBatteryResult(r, ctx);
   if (isHistoryResult(r)) return formatHistoryResult(r, ctx);
   if (isRingBufferResult(r)) return formatRingBufferResult(r, ctx);

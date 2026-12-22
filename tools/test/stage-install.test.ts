@@ -503,6 +503,31 @@ describe("scripts/stage-install.sh", () => {
   });
 });
 
+describe("scripts/stage-install.sh --engine-prefix: an engine built somewhere else than ediabasd/zig-out", () => {
+  it("stages DIR/bin/ediabasd, and needs no ediabasd/zig-out", () => {
+    const built = join(tmp, "built engine");
+    mkdirSync(join(built, "bin"), { recursive: true });
+    writeFileSync(join(built, "bin", "ediabasd"), "#!/bin/sh\necho another ediabasd\n");
+    rmSync(join(tree, "ediabasd", "zig-out"), { recursive: true });
+    const r = stage(prefix, "--engine-prefix", built);
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(prefix, "bin", "ediabasd"), "utf8")).toBe("#!/bin/sh\necho another ediabasd\n");
+    expect(statSync(join(prefix, "bin", "ediabasd")).mode & 0o777).toBe(0o755);
+  }, STAGE_AND_RUN_MS);
+  it("stops, naming the file, when that folder has no engine, though ediabasd/zig-out has one", () => {
+    const r = stage(prefix, "--engine-prefix", join(tmp, "nothing"));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`not built, or missing: ${tmp}/nothing/bin/ediabasd`);
+    expect(existsSync(prefix)).toBe(false);
+  });
+  it("is a usage error with no folder, an empty one, or beside --check-only", () => {
+    expect(stage(prefix, "--engine-prefix").status).toBe(2);
+    expect(stage(prefix, "--engine-prefix", "").status).toBe(2);
+    const r = spawnSync("bash", [join(tree, "scripts", "stage-install.sh"), "--check-only", tree, "--engine-prefix", tmp], { encoding: "utf8", env: baseEnv() });
+    expect(r.status).toBe(2);
+  });
+});
+
 describe("scripts/stage-install.sh --check-only: what a release must not hold, defined once", () => {
   function treeWith(...files: string[]) {
     const dir = join(tmp, "checked");

@@ -9,6 +9,7 @@ import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StoppedAtWrite } from "../src/backend.js";
 import { BridgeError, MESSAGES, engineAnswerUnreadable, engineError, engineItemErrorText } from "../src/errors.js";
 import type { MacLatchEvent } from "../src/macLatch.js";
 import { CHILD_ENV_KEYS, NATIVE_REQUEST_TIMEOUT_MS, NativeClient, type SpawnFn } from "../src/nativeClient.js";
@@ -177,7 +178,7 @@ describe("NativeClient", () => {
   it("a jobs line carries startWithinSeconds only when it is given", async () => {
     const answer = { answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } };
     const c = client([answer, answer]);
-    await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, 7);
+    await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, () => ({ startWithinSeconds: 7 }));
     await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10);
     const params = readLog()
       .filter((e) => e.kind === "req")
@@ -190,7 +191,7 @@ describe("NativeClient", () => {
   it("a startWithinSeconds that is not a whole number of at least 1 is invalid_arguments, and nothing is written", async () => {
     const c = client([{ answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } }]);
     for (const bad of [0, -3, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, bad));
+      const e = await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, () => ({ startWithinSeconds: bad })));
       expect(e.code).toBe("invalid_arguments");
       expect(e.message).toContain("startWithinSeconds");
     }
@@ -954,6 +955,40 @@ describe("NativeClient beforeJobWrite (fix round 2: the client's cancel, checked
     expect((await rejection(c.runJobs([{ ecu: "NVE_65", job: "IDENT" }]))).code).toBe("cancelled");
     await c.health();
     expect(readLog().filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { method: string }).method)).toEqual(["job", "health"]);
+  });
+});
+
+describe("a job or jobs request's own limits (atWrite)", () => {
+  const params = () => readLog().filter((e) => e.kind === "req").map((e) => (JSON.parse(e.line!) as { params: Record<string, unknown> }).params);
+  const batch = { answer: { ok: true, result: { items: [{ ok: true, result: jobResult }] } } };
+
+  it("are asked in the request's turn, after the ones before it, and the start limit is the one given then", async () => {
+    const c = client([{ answer: { ok: true, result: jobResult } }, batch]);
+    let firstDone = false;
+    const asked: boolean[] = [];
+    const first = c.runJob({ ecu: "NVE_65", job: "IDENT" }).then(() => (firstDone = true));
+    await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, () => (asked.push(firstDone), { startWithinSeconds: firstDone ? 3 : 15 }));
+    await first;
+    expect(asked).toEqual([true]);
+    expect(params()[1]).toMatchObject({ startWithinSeconds: 3 });
+  });
+
+  it("a stop writes nothing: no latch, no lost request, no later hook; the next request runs", async () => {
+    const latched: MacLatchEvent[] = [];
+    let written = 0;
+    const c = client([batch], { onLatch: (e) => latched.push(e), beforeJobWrite: () => void written++ });
+    const stop = { reason: "time budget" };
+    for (const p of [c.runJob({ ecu: "NVE_65", job: "IDENT" }, () => ({ stop })), c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, () => ({ stop }))]) {
+      const e: unknown = await p.then(() => null, (x: unknown) => x);
+      expect(e).toBeInstanceOf(StoppedAtWrite);
+      expect((e as StoppedAtWrite).stop).toBe(stop);
+    }
+    expect(params()).toEqual([]);
+    expect(written).toBe(0);
+    await c.runJobs([{ ecu: "NVE_65", job: "IDENT" }], 10, () => ({ startWithinSeconds: 5 }));
+    expect(params()).toHaveLength(1);
+    c.close();
+    expect(latched).toEqual([]);
   });
 });
 
