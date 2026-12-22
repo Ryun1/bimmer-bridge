@@ -1,7 +1,7 @@
 # url and sha256 name the source archive of release v0.17.0, the sha256 from that release's
-# SHA256SUMS. A version bump changes url; sha256 follows in a commit after the release is
-# published, and between the two `brew install` stops at the download or its checksum, before any
-# build (docs/development.md, "The release workflow, the tarballs and the Homebrew formula").
+# SHA256SUMS. This repository is the tap, so a version bump changes neither: one commit on main
+# sets both once the new release is published, and until then `brew install` installs the release
+# before (docs/development.md, "The release workflow, the tarballs and the Homebrew formula").
 class BimmerBridge < Formula
   desc "Read-only BMW diagnostics: EDIABAS engine for a K+DCAN cable, as an MCP server"
   homepage "https://github.com/Ryun1/bimmer-bridge"

@@ -59,10 +59,9 @@ brew tap ryun1/bimmer-bridge https://github.com/Ryun1/bimmer-bridge
 brew install bimmer-bridge
 ```
 
-The formula on `main` names one release's source archive and its SHA-256, which a commit sets
-after that release is published. Between the release and that commit, `brew install` stops at
-the download or at the checksum, before anything is built: wait for the commit, or install from
-source (below).
+The formula on `main` names one release's source archive and its SHA-256, which one commit sets
+together after that release is published. Until that commit, `brew install` installs the release
+before it.
 
 The formula builds from the release's source archive with its own pinned Zig 0.16.0 (not
 Homebrew's `zig`), runs the cable layer's and the engine's tests first (it installs nothing if
@@ -358,8 +357,10 @@ written) unless every path it would derive from `HOME` is set absolutely.
   (`scripts/stage-install.sh` refuses a folder that is not empty).
 
 `scripts/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips
-the pull), builds and pins the engine, then builds the server, last on purpose, so a failed
-engine build never leaves a new server beside an old engine. `--no-engine` skips the engine (and
+the pull; when the pull brought something, the script it brought does the rest), builds and pins
+the engine, then builds the server, last on purpose, so a failed engine build never leaves a new server beside an old engine. The server's packages are installed in
+`server/.npm-update/` and swapped in when they are complete, and `server/node_modules` is put back
+as it was if a later step fails, so the old server can still start. `--no-engine` skips the engine (and
 on a Mac the LE helper) and leaves the pin as it is; `--engine-only` builds only the engine (and
 the helper); the two together are a usage error. With no `zig`, or one that is not 0.16.0, it
 stops before building anything. Coming from a checkout whose own server you ran, see
