@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CarEvent } from "../src/carLog.js";
 import { visitLogs } from "../src/obd/visitLogs.js";
+import { timelineOf } from "../src/readings.js";
 import { storedVisit, trendUpTo, visitStore } from "../src/sessionReportInputs.js";
-import { SnapshotStore } from "../src/snapshotStore.js";
+import { SessionLog } from "../src/sessionLog.js";
 import { buildVisitReport, saveVisitReport, visitChanges, visitReportNote, type VisitLog, type VisitReport } from "../src/visitReport.js";
 import { renderVisitReport } from "../src/visitReportHtml.js";
 import { maskDeep, maskVin } from "../src/vinMask.js";
@@ -31,16 +32,17 @@ const volts = (v: number): Read => ["N62_TUE", "STATUS_IBS_MESSWERTE", "", [{ ST
 
 function report(o: { session?: string; vin?: boolean; obdLogs?: VisitLog[] | string | null; events?: CarEvent[] } = {}): VisitReport {
   // As the tool does it (server.ts).
-  const { store, vins } = visitStore(new SnapshotStore(join(dir, "sessions")), o.vin ?? false);
+  const { store, vins } = visitStore(new SessionLog(join(dir, "sessions")), o.vin ?? false);
   const events = o.vin ? (o.events ?? []) : maskDeep(o.events ?? [], vins);
-  const visit = storedVisit(store, o.session, {}, events);
+  const tl = timelineOf(store);
+  const visit = storedVisit(tl, o.session, {}, events);
   if ("none" in visit) throw new Error(visit.none);
   return buildVisitReport({
     cur: visit.cur,
-    diff: visit.diff,
+    diff: visit.changes ?? visit.diff,
     prev: visit.prevStart,
     offsets: {},
-    trend: trendUpTo(store, dir, visit.cur.start, 10, events),
+    trend: trendUpTo(tl, dir, visit.cur.start, 10, events),
     obdLogs: o.obdLogs ?? null,
     vins,
     showVin: o.vin ?? false,
@@ -113,7 +115,7 @@ describe("the visit report", () => {
 
   it("a text it does not know is kept as it is", () => {
     expect(visitChanges("Only this.")).toEqual({ intro: "Only this.", sections: [], carLog: null });
-    expect(visitChanges("Intro\n\nMileage\n  Dash: 1 → 2").sections).toEqual([{ title: "Mileage", lines: ["  Dash: 1 → 2"] }]);
+    expect(visitChanges({ intro: "Intro", carLog: null, sections: [{ title: "Mileage", lines: ["  Dash: 1 → 2"] }] }).sections).toEqual([{ title: "Mileage", lines: ["  Dash: 1 → 2"] }]);
   });
 
   it("no VIN anywhere: from a detail, a note, a log label, another session's read or hex; shown when asked for", async () => {
@@ -184,10 +186,13 @@ describe("the visit report", () => {
     await session("2026-12-01T09:00:00Z", [block3]);
     await session("2026-12-13T19:00:00Z", [["CAS", "FS_LESEN", "", []]]);
     await session("2026-12-15T09:00:00Z", [block3]);
-    const store = new SnapshotStore(join(dir, "sessions"));
+    const tl = timelineOf(new SessionLog(join(dir, "sessions")));
     // The visit before lacks it: the newest earlier one, as in the changes.
-    expect(storedVisit(store, undefined, {}, [])).toMatchObject({ prevStart: "2026-12-13T19:00:00Z", block3Previous: { at: "2026-12-01T09:00:00Z" } });
-    expect(storedVisit(store, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });
+    const v = storedVisit(tl, undefined, {}, []);
+    if ("none" in v) throw new Error(v.none);
+    expect(v.prevStart).toBe("2026-12-13T19:00:00Z");
+    expect(v.block3Previous!(v.cur.readings()[0]!)).toMatchObject({ reading: { at: Date.parse("2026-12-01T09:00:00Z") } });
+    expect(storedVisit(tl, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });
   });
 
   it("a module the visit before did not read: says what it is compared with, or why it is not", async () => {
@@ -197,7 +202,8 @@ describe("the visit report", () => {
     const lines = report().changes.sections.find((s) => s.title === "Faults")!.lines;
     expect(lines).toContainEqual(expect.stringMatching(/^ {2}KGM_60 \(not read at the visit before; compared with 2026-12-01 \d\d:00:00\)$/));
     expect(lines).toContain("  not compared: CAS FS_LESEN not read in this session");
-    const only = visitChanges("I\n\nFaults\n  not compared: DWA FS_LESEN not read in this session (F51 out)");
+    const out = "  not compared: DWA FS_LESEN not read in this session (F51 out)";
+    const only = visitChanges({ intro: "I", carLog: null, sections: [{ title: "Faults", lines: [out], memory: { modules: [out] } }] });
     expect(only.sections).toEqual([{ title: "Faults", lines: ["  not compared: DWA FS_LESEN not read in this session (F51 out)"] }]);
   });
 

@@ -38,6 +38,12 @@ describe("sessionCsv", () => {
     });
   });
 
+  it("a reading of a module other than the engine says which in the note", () => {
+    const csv = sessionCsv(session([{ t: "2026-12-15T09:00:00.120Z", m: 120, pid: "0C", v: 640, lat: 40, src: "18" }]));
+    expect(csv.text).toContain("0.120,0C,rpm,Engine speed,640,rpm,module 18\n");
+    expect(csv.readings).toBe(1);
+  });
+
   it("quotes a comma, a quote and a line break, and a spreadsheet never gets a formula", () => {
     const { text } = sessionCsv(
       session([

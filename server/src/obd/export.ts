@@ -1,4 +1,4 @@
-import { gapLengthMs, isEnd, isError, isGap, isSample, pidInfo, type Session } from "./summary.js";
+import { gapLengthMs, isEnd, isError, isGap, isSample, moduleOf, pidInfo, type Session } from "./summary.js";
 
 /**
  * An OBD log as CSV for a spreadsheet (docs/history/specs/2026-12-21-obd-csv-series-design.md):
@@ -31,7 +31,8 @@ export function sessionCsv(s: Session): { text: string; readings: number; gaps: 
     if (isSample(l)) {
       const ok = typeof l.v === "number" && Number.isFinite(l.v);
       if (ok) readings++;
-      row(l.t, l.m, String(l.pid), ok ? String(l.v) : "", ok ? "" : "no usable value");
+      const module = moduleOf(l);
+      row(l.t, l.m, String(l.pid), ok ? String(l.v) : "", [...(ok ? [] : ["no usable value"]), ...(module === null ? [] : [`module ${module}`])].join(", "));
     } else if (isGap(l)) {
       gaps++;
       row(l.from, l.m0, null, "", `gap ${Math.round(gapLengthMs(l) / 1000)} s: ${l.reason}`);

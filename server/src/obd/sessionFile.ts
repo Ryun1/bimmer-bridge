@@ -25,6 +25,8 @@ export interface SampleLine {
   pid: string;
   v: number;
   lat: number;
+  /** The module that answered (`18`), when it was not the engine (reply.ts, `ENGINE_MODULE`); an older file has none. */
+  src?: string;
 }
 
 export interface GapLine {

@@ -1,20 +1,19 @@
 import { readFileSync } from "node:fs";
-import type { JobResult } from "./apiTypes.js";
 import type { CarEvent } from "./carLog.js";
 import { notesCell } from "./carLogViews.js";
 import { chargeBetween } from "./chargeAccounting.js";
 import { completedCycleValues, cycleCode, cycleText, cycleTotals, newCycles } from "./formatBattery.js";
-import { group, localTime, miles, storedTime, valueText, type ResultSet } from "./formatCommon.js";
-import { faultCodeOf, findKey, isFaultSet } from "./formatEdiabas.js";
+import { group, localTime, miles, numberField, storedTime, valueText } from "./formatCommon.js";
+import { findKey } from "./formatEdiabas.js";
 import { BLOCK3_CAPACITY, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { isNoStamp, type OdometerOffsets } from "./mileage.js";
-import { entries, type MergedSnapshot } from "./sessionDiff.js";
+import { asResult, detailOf, groupsOf, isReading, nameIn, type EarlierRead, type Groups, type Named, type Reading, type Timeline, type Visit } from "./readings.js";
+import { entries } from "./sessionDiff.js";
 import { saveReport } from "./sessionReport.js";
-import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 
 /**
- * ediabas_trend: chosen values across the stored reads (sessions merged as ediabas_changes merges
- * them), oldest first, with the owner's hand-kept rows (trend-seed.json) marked `hand`. Reads only
+ * ediabas_trend: chosen values across the stored visits (readings.ts; car sessions grouped as in
+ * ediabas_changes), oldest first, with the owner's hand-kept rows (trend-seed.json) marked `hand`. Reads only
  * the Mac's own files; nothing is sent to the car. Every value comes from a stored read or the seed
  * file, except `Off-drain mA (calc)`, calculated by the bridge from the DME's counters
  * (chargeAccounting.ts); a value that was not read prints `–`, never 0.
@@ -106,59 +105,83 @@ const IBS = "STATUS_IBS_MESSWERTE";
 const DASH = "STATUS_GWSZ_ANZEIGE";
 const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 
-/** The read of `job` (no args) from `sgbd`, by the requested name or the variant that answered. */
-function findRead(s: SessionSnapshot, sgbd: string, job: string): SnapshotRead | undefined {
-  return Object.values(s.reads).find((r) => r.args === "" && r.job.toUpperCase() === job && [r.ecu, r.variant].some((n) => n?.toUpperCase() === sgbd));
-}
-
-/** The first finite number under `key` (any case) and its `_EINH` unit. */
-function numberField(sets: ResultSet[], key: string): { value: number; unit: string } | undefined {
-  for (const set of sets) {
-    const k = findKey(set, key);
-    const v = k === undefined ? undefined : set[k];
-    if (typeof v !== "number" || !Number.isFinite(v)) continue;
-    const u = findKey(set, key.replace(/_WERT$/, "_EINH"));
-    return { value: v, unit: u !== undefined && typeof set[u] === "string" ? valueText(set[u], 10).trim() : "" };
-  }
-  return undefined;
-}
-
 /** A number without float noise (3 decimals at most). */
 const num = (n: number): string => String(Math.round(n * 1000) / 1000);
 const withUnit = (n: number, unit: string): string => (unit ? `${num(n)} ${unit}` : num(n));
 
+/** A cell of a module looked up by an SGBD's own name whose group names are told apart; the note under the table says why. */
+const TOLD_APART = "told apart";
+/** A cell worked out from an earlier read that another SGBD answered: the module was replaced. The note under the table says which. */
+const OTHER_SGBD = "other SGBD";
+
+/** One row's look-ups: by name, over the group names of every visit shown; `why` keeps the reason of a cell that does not answer, a sentence each. */
+interface Look {
+  tl: Timeline;
+  visit: Visit;
+  groups: Groups;
+  /** The group names of every stored visit: which module a group's name means. */
+  names: Groups;
+  why: Set<string>;
+}
+
+/** The visit's read, or the cell for want of one (`none`: when it was not read). `who`: a name of the table's own, or the one a trend code gives. */
+function look(l: Look, who: string | Named, job: string, none: string): Reading | string {
+  const f = l.visit.latest(who, job, "", l.groups);
+  if (isReading(f)) return f;
+  if (f) l.why.add(`${TOLD_APART}: ${typeof who === "string" ? f.what : f.why}.`);
+  return f ? TOLD_APART : none;
+}
+
+/** The earlier read of `sgbd job` that the row's is compared with, or `?`. `standsIn`: one from a visit before the previous one does too. */
+function earlierOf(l: Look, sgbd: string, job: string, standsIn: boolean): EarlierRead | string {
+  const own = l.visit.latest(sgbd, job, "", l.groups);
+  const f = l.tl.before(l.visit, isReading(own) ? own : { asked: sgbd, module: sgbd, variant: null }, job, { groups: l.groups });
+  if (!f) return "?";
+  if ("what" in f) {
+    l.why.add(`${TOLD_APART}: ${f.what}.`);
+    return TOLD_APART;
+  }
+  if (f.standIn && !standsIn) return "?";
+  if ("reading" in f) return f.reading;
+  l.why.add(`${OTHER_SGBD}: ${sgbd} not compared: ${f.why}.`);
+  return OTHER_SGBD;
+}
+
 /** `<value> <unit>` of `field` in the session's read of `sgbd job`, or `–`. */
-function valueCell(s: SessionSnapshot, sgbd: string, job: string, field: string): string {
-  const r = findRead(s, sgbd, job);
-  const f = r ? numberField(r.sets, field) : undefined;
-  return f ? withUnit(f.value, f.unit) : NOT_READ;
+function valueCell(l: Look, sgbd: string, job: string, field: string): string {
+  const r = look(l, sgbd, job, NOT_READ);
+  if (typeof r === "string") return r;
+  const f = numberField(r.sets, field);
+  return f ? withUnit(f.value, valueText(f.unit, 10)) : NOT_READ;
 }
 
 /** The dash's reading in miles (KOMB60 gives km), `no stamp` for an all-ones value, or `–`. */
-function dashCell(s: SessionSnapshot): string {
-  const r = findRead(s, "KOMB60", DASH);
-  const f = r ? numberField(r.sets, "STAT_GWSZ_ANZEIGE_WERT") : undefined;
+function dashCell(l: Look): string {
+  const r = look(l, "KOMB60", DASH, NOT_READ);
+  if (typeof r === "string") return r;
+  const f = numberField(r.sets, "STAT_GWSZ_ANZEIGE_WERT");
   if (!f) return NOT_READ;
   if (isNoStamp(f.value)) return "no stamp";
   return miles(f.value).replace(/ mi$/, "");
 }
 
 /** The newest 3 completed-cycle codes; `seen` collects each code's stored text. */
-function sleepCell(s: SessionSnapshot, seen: Map<string, string>): string {
-  const r = findRead(s, DME, PM_INFO_1);
-  if (!r) return NOT_READ;
+function sleepCell(l: Look, seen: Map<string, string>): string {
+  const r = look(l, DME, PM_INFO_1, NOT_READ);
+  if (typeof r === "string") return r;
   const values = completedCycleValues(r.sets).slice(0, 3).map(cycleCode);
   for (const v of values) if (v.text !== undefined && !seen.has(v.code)) seen.set(v.code, v.text);
   return values.length ? values.map((v) => v.code).join(" / ") : "no values";
 }
 
 /**
- * The completed sleep cycles new since the earlier read `a` (earlierPm1): the count, then the codes
+ * The completed sleep cycles new since the earlier read `a` (the row's `pm1`): the count, then the codes
  * other than 0 (no violation, no standing consumer) with their counts; `?` when either read is missing.
  */
-function newCyclesCell(cur: SessionSnapshot, a: SnapshotRead | undefined): string {
-  const b = findRead(cur, DME, PM_INFO_1);
-  if (!a || !b) return "?";
+function newCyclesCell(l: Look, a: EarlierRead | string): string {
+  const b = look(l, DME, PM_INFO_1, "?");
+  if (typeof b === "string") return b;
+  if (typeof a === "string") return a;
   const before = completedCycleValues(a.sets);
   const now = completedCycleValues(b.sets);
   if (!before.length || !now.length || before.length !== now.length) return "not compared";
@@ -173,41 +196,31 @@ function newCyclesCell(cur: SessionSnapshot, a: SnapshotRead | undefined): strin
   return counted.length ? `${n.fresh.length}: ${counted.join(", ")}` : String(n.fresh.length);
 }
 
-/** The calculated engine-off average since the earlier read `a` (earlierPm1), whole mA; `?` without one, `–` when it cannot be calculated. */
-function offDrainCell(cur: SessionSnapshot, a: SnapshotRead | undefined): string {
-  if (!a) return "?";
-  const b = findRead(cur, DME, PM_INFO_1);
-  const off = a && b ? chargeBetween(a, b).off : undefined;
+/** The calculated engine-off average since the earlier read `a` (the row's `pm1`), whole mA; `?` without one, `–` when it cannot be calculated. */
+function offDrainCell(l: Look, a: EarlierRead | string): string {
+  if (typeof a === "string") return a;
+  const b = look(l, DME, PM_INFO_1, NOT_READ);
+  if (typeof b === "string") return b;
+  const { off } = chargeBetween(a, b);
   return off ? String(off.mA) : NOT_READ;
 }
 
-const asJob = (r: SnapshotRead): JobResult => ({ ecu: r.ecu, job: r.job, jobStatus: "OKAY", variant: r.variant, systemResults: null, sets: r.sets });
-
-/** Block 3 rows of `cur` not in `prev`, by module; `?` when either read is missing. */
-function wakeCell(cur: SessionSnapshot, prev: SessionSnapshot | undefined): string {
-  const b = findRead(cur, KGM, BLOCK_3);
-  const a = prev ? findRead(prev, KGM, BLOCK_3) : undefined;
-  if (!a || !b) return "?";
-  const before = parseBlock(asJob(a)).records;
-  const now = parseBlock(asJob(b)).records;
-  const keys = new Set(before.map(rowKey));
+/** Block 3 rows of `cur` not in the previous visit's read, by module; `?` when either read is missing (an older visit's does not stand in). */
+function wakeCell(l: Look): string {
+  const b = look(l, KGM, BLOCK_3, "?");
+  if (typeof b === "string") return b;
+  const a = earlierOf(l, KGM, BLOCK_3, false);
+  if (typeof a === "string") return a;
+  const old = parseBlock(asResult(a)).records;
+  const now = parseBlock(asResult(b)).records;
+  const keys = new Set(old.map(rowKey));
   const fresh = now.filter((r) => !keys.has(rowKey(r)));
   if (!fresh.length) return "0";
   const byModule = new Map<string, number>();
   for (const r of fresh) byModule.set(moduleGroup(r), (byModule.get(moduleGroup(r)) ?? 0) + 1);
   const counted = [...byModule.entries()].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(", ");
-  const wrapped = wrapLines(before, now, BLOCK3_CAPACITY).length ? " (buffer wrapped)" : "";
+  const wrapped = wrapLines(old, now, BLOCK3_CAPACITY).length ? " (buffer wrapped)" : "";
   return `${fresh.length}: ${counted}${wrapped}`;
-}
-
-/** The newest read of `job` with `args` sent to `ecu` or answered by it (the variant). */
-function moduleRead(s: SessionSnapshot, ecu: string, job: string, args: string): SnapshotRead | undefined {
-  let found: SnapshotRead | undefined;
-  for (const r of Object.values(s.reads)) {
-    if (r.job.toUpperCase() !== job || r.args !== args || ![r.ecu, r.variant].some((n) => n?.toUpperCase() === ecu)) continue;
-    if (!found || Date.parse(r.at) > Date.parse(found.at)) found = r;
-  }
-  return found;
 }
 
 /**
@@ -222,16 +235,15 @@ function stateOf(p: string | undefined): string {
 }
 
 /** `present` / `stored` / `absent` / `not read`; an info code adds its detail read's frequency. */
-function codeCell(s: SessionSnapshot, c: TrendCode): string {
-  const list = moduleRead(s, c.ecu, c.info ? "IS_LESEN" : "FS_LESEN", "");
-  if (!list) return "not read";
+function codeCell(l: Look, c: TrendCode): string {
+  const list = look(l, nameIn(c.ecu.toUpperCase(), l.names), c.info ? "IS_LESEN" : "FS_LESEN", "not read");
+  if (typeof list === "string") return list;
   const code = parseInt(c.code, 16);
   const e = entries(list).find((x) => x.code === code);
   if (!e) return "absent";
   const state = stateOf(e.presence);
   if (!c.info) return state;
-  const detail = moduleRead(s, c.ecu, "IS_LESEN_DETAIL", String(code));
-  const set = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
+  const set = detailOf(l.visit, list, "IS_LESEN_DETAIL", code, l.groups)?.set;
   const k = set ? findKey(set, "F_HFK") : undefined;
   if (!set || k === undefined) return state;
   const f = set[k];
@@ -239,8 +251,8 @@ function codeCell(s: SessionSnapshot, c: TrendCode): string {
 }
 
 /** Local `HH:MM–HH:MM` of the first and last stored read (the date too when the last is on another day). */
-function carOn(s: SessionSnapshot): string {
-  const times = Object.values(s.reads).map((r) => Date.parse(r.at)).filter((t) => Number.isFinite(t));
+function carOn(s: Visit): string {
+  const times = s.readings().map((r) => r.at).filter((t) => Number.isFinite(t));
   if (!times.length) return NOT_READ;
   const a = localTime(new Date(Math.min(...times)));
   const b = localTime(new Date(Math.max(...times)));
@@ -262,21 +274,17 @@ export interface TrendRow {
 }
 
 export interface TrendOptions {
-  /** The stored read before the first of `reads`, for its wake-up rows; undefined when none. */
-  before?: MergedSnapshot | undefined;
   /** Stored reads older than those shown; seed rows older than the first shown read are left out then. */
   olderReads?: number;
   /** The seed file's path, for its error line. */
   seedPath?: string;
-  /** The newest read of a key (as `reads` is keyed) from the stored sessions older than `before` (else the first row), newest first. */
-  earlier?: ((key: string) => SnapshotRead | undefined) | undefined;
   /** The car log's live events, for the Notes cell; none: the cell stays empty. */
   carLog?: CarEvent[];
 }
 
 /** The latest read's time of a stored read (ms), else its start. */
-function readEnd(s: SessionSnapshot): number {
-  const times = Object.values(s.reads).map((r) => Date.parse(r.at)).filter((t) => Number.isFinite(t));
+function readEnd(s: Visit): number {
+  const times = s.readings().map((r) => r.at).filter((t) => Number.isFinite(t));
   return times.length ? Math.max(...times) : Date.parse(s.start);
 }
 
@@ -288,14 +296,16 @@ export interface TrendRows {
   hand: number;
   /** Each sleep code seen, with its stored text. */
   sleepCodes: Map<string, string>;
+  /** Why cells say `told apart` or `other SGBD`, a sentence each. */
+  cellNotes: string[];
 }
 
 /**
  * The trend table, markdown: one row per read in `reads` (oldest first) and per seed row, oldest
  * first (a seed row before a bridge row on the same date), then one source line per column.
  */
-export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
-  const { head, rows, hand: handCount, sleepCodes } = trendRows(reads, seed, codes, opts);
+export function trendTable(tl: Timeline, reads: Visit[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
+  const { head, rows, hand: handCount, sleepCodes, cellNotes } = trendRows(tl, reads, seed, codes, opts);
   const out: string[] = [];
   const older = opts.olderReads ? ` (${opts.olderReads} older not shown)` : "";
   out.push(`Trend: ${reads.length} stored read${reads.length === 1 ? "" : "s"}${older} and ${handCount} hand-kept row${handCount === 1 ? "" : "s"}, oldest first. – = not read.`);
@@ -308,6 +318,7 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
     const codes = [...sleepCodes.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
     out.push(`Sleep codes: ${codes.map(([k, t]) => `${k} = ${t}`).join("; ")} (the module's own text, as stored).`, "");
   }
+  for (const w of cellNotes) out.push(w, "");
   out.push("Sources:");
   out.push(
     "- Date: the car session's start (local); hand rows: the seed's date",
@@ -330,28 +341,21 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
 }
 
 /** The rows of trendTable, oldest first. */
-export function trendRows(reads: MergedSnapshot[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], opts: TrendOptions = {}): TrendRows {
+export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], opts: TrendOptions = {}): TrendRows {
   const head = ["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "New cycles", "Off-drain mA (calc)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
   const rows: TrendRow[] = [];
   const sleepCodes = new Map<string, string>();
-  /** PM_INFO_1 of the newest bridge row before row i that holds it, then `before`, then the earlier reads. */
-  const earlierPm1 = (i: number): SnapshotRead | undefined => {
-    for (let j = i - 1; j >= 0; j--) {
-      const r = findRead(reads[j]!, DME, PM_INFO_1);
-      if (r) return r;
-    }
-    const r = opts.before ? findRead(opts.before, DME, PM_INFO_1) : undefined;
-    if (r) return r;
-    try {
-      return opts.earlier?.(`${DME}:${PM_INFO_1}`);
-    } catch {
-      return undefined; // A store error leaves the cell as without it.
-    }
-  };
-  reads.forEach((s, i) => {
+  const groups = groupsOf(reads);
+  // Only a trend code gives a name that can be a group's.
+  const names = codes.length ? groupsOf(tl.visits()) : groups;
+  const why = new Set<string>();
+  for (const s of reads) {
     const when = storedTime(s.start).slice(0, 16);
-    const prevRow = i === 0 ? opts.before : reads[i - 1];
-    const notes = opts.carLog?.length && prevRow ? notesCell(opts.carLog, readEnd(prevRow), readEnd(s)) : "";
+    // The newest visit before it that holds the read, a bridge row or not.
+    const l: Look = { tl, visit: s, groups, names, why };
+    const pm1 = earlierOf(l, DME, PM_INFO_1, true);
+    const previous = tl.previous(s);
+    const notes = opts.carLog?.length && previous ? notesCell(opts.carLog, readEnd(previous), readEnd(s)) : "";
     rows.push({
       key: when,
       hand: false,
@@ -359,21 +363,21 @@ export function trendRows(reads: MergedSnapshot[], seed: ReturnType<typeof readT
         when,
         `bridge ${s.start}`,
         carOn(s),
-        dashCell(s),
-        valueCell(s, DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT"),
+        dashCell(l),
+        valueCell(l, DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT"),
         "",
-        valueCell(s, DME, PM_INFO_2, "STAT_SOC_FIT_WERT"),
-        sleepCell(s, sleepCodes),
-        newCyclesCell(s, earlierPm1(i)),
-        offDrainCell(s, earlierPm1(i)),
-        valueCell(s, DME, IBS, "STAT_UBATT_IBS_WERT"),
+        valueCell(l, DME, PM_INFO_2, "STAT_SOC_FIT_WERT"),
+        sleepCell(l, sleepCodes),
+        newCyclesCell(l, pm1),
+        offDrainCell(l, pm1),
+        valueCell(l, DME, IBS, "STAT_UBATT_IBS_WERT"),
         "",
-        wakeCell(s, i === 0 ? opts.before : reads[i - 1]),
-        ...codes.map((c) => codeCell(s, c)),
+        wakeCell(l),
+        ...codes.map((c) => codeCell(l, c)),
         notes,
       ],
     });
-  });
+  }
   const firstDay = reads.length ? storedTime(reads[0]!.start).slice(0, 10) : "";
   const seedRows = seed && "rows" in seed ? seed.rows.filter((r) => !opts.olderReads || r.date >= firstDay) : [];
   for (const r of seedRows) {
@@ -403,7 +407,7 @@ export function trendRows(reads: MergedSnapshot[], seed: ReturnType<typeof readT
   // Stable: a hand row sorts before a bridge row of the same date.
   rows.sort((a, b) => (a.key.slice(0, 10) !== b.key.slice(0, 10) ? (a.key < b.key ? -1 : 1) : a.hand !== b.hand ? Number(b.hand) - Number(a.hand) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
-  return { head, rows, hand: seedRows.length, sleepCodes };
+  return { head, rows, hand: seedRows.length, sleepCodes, cellNotes: [...why].sort() };
 }
 
 /** Writes the trend to `dir` as `bridge-trend-YYYY-MM-DD-HHmm.md` (local `at`), never overwriting. Returns the path. */

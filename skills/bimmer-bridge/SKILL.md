@@ -351,9 +351,9 @@ Never fill in a result that was not returned; say what could not be read and why
 - A module the user has said is unpowered (a fuse pulled on purpose) answers `IFH-0009`: report
   it as expected, with the module name, and do not ask for a retry. The text says the module
   may be unpowered; the bridge cannot tell that from a module that is off or asleep.
-- The `KGM_60` history views and the battery view mark what is **new since the last car session**
-  (`*` on a row; "N new" sleep cycles). The comparison is with the read from an earlier car
-  session, kept by the bridge; a read trimmed with `results` is not compared, a `raw: true` read is
+- The `KGM_60` history views and the battery view mark what is **new since the last visit**
+  (`*` on a row; "N new" sleep cycles). The comparison is with the stored read of an earlier visit
+  (car sessions less than 6 h apart are one visit); a read trimmed with `results` is not compared, a `raw: true` read is
   stored but not marked, and the view says when it did not compare. Say that it is a mark, not a
   cause. KGM block 2 record 0 is the open period, so it shows as new on most reads.
 - A fault text followed by `(no text in <SGBD>.prg)` means the SGBD has no text for that code
@@ -401,7 +401,8 @@ protocol, the port voltage, the supported PIDs); `obd_read` (1–12 PIDs once), 
   `STATUS_` jobs, sweeps, the census) stays on the cable with `ediabas_*`, parked. The car has
   one OBD socket: the reader comes out before the cable goes in. Never suggest a splitter.
 - **Codes only.** `obd_read_dtcs` gives P-codes with no text: explain them yourself (generic
-  SAE meanings), say so, and for the BMW text read the DME on the cable.
+  SAE meanings), say so, and for the BMW text read the DME on the cable. It gives the warning light
+  and code count per module (`12` the engine, `18` the gearbox) and names the freeze frame's module.
 - **Two ways to the reader** (`obdReader.kind`): `spp`, the reader paired in macOS as a serial
   port, and `ble`, Bluetooth LE through a small helper (macOS only, **not yet tried with the
   real reader**: do not tell the user it works). With `ble` there is no pairing to do; the first

@@ -8,10 +8,10 @@ import { moduleCheck } from "../moduleCheck.js";
 import { obdLogsSection } from "../obd/daySection.js";
 import { sessionsDir as obdSessionsDir } from "../obd/protocol.js";
 import { visitLogs } from "../obd/visitLogs.js";
-import { sameRead, type MergedSnapshot } from "../sessionDiff.js";
+import { noRead } from "../sessionDiff.js";
+import { timelineOf, type Reading } from "../readings.js";
 import { missesMeaning, saveReport, sessionMarkdown } from "../sessionReport.js";
-import { changesText, earlierReads, loadRead, loadSessions, storedVisit, trendUpTo, visitStore } from "../sessionReportInputs.js";
-import type { SessionSnapshot } from "../snapshotStore.js";
+import { changesText, storedVisit, trendInputs, trendUpTo, visitStore, withPassedOver } from "../sessionReportInputs.js";
 import { SweepStore } from "../sweepState.js";
 import { tool, type Tool } from "../toolDef.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable } from "../trend.js";
@@ -67,21 +67,22 @@ export function reportTools(d: ToolDeps, held: HeldMeanings): Tool[] {
       run: async (a) => {
         policy.require();
         const events = d.logEvents();
-        const visit = storedVisit(snapshots, a.session, odometerOffsets, events);
-        if ("none" in visit) return visit.none;
+        const tl = timelineOf(snapshots);
+        const visit = storedVisit(tl, a.session, odometerOffsets, events);
+        if ("none" in visit) return withPassedOver(tl, a.session, visit.none);
         const { cur } = visit;
         // Descriptions the pre-flight already holds only: a stored session reads nothing new.
         const meanings = new Map<string, Map<string, Meaning>>();
         const leftOut = new Set<string>();
-        for (const r of Object.values(cur.reads)) {
+        for (const r of cur.readings()) {
           if (/^[FI]S_LESEN/.test(r.job)) continue;
-          const m = await held(r.ecu, r.job, (result) => {
-            if (missesMeaning(r, result)) leftOut.add(`${r.ecu} ${r.job}`);
+          const m = await held(r.asked, r.job, (result) => {
+            if (missesMeaning(r, result)) leftOut.add(`${r.asked} ${r.job}`);
           });
-          if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
+          if (m.size) meanings.set(`${r.asked}:${r.job}`, m);
         }
-        const obdLogs = d.obdDataDir === undefined ? [] : obdLogsSection(obdSessionsDir(d.obdDataDir), [cur.start, ...(cur.merged ?? [])]);
-        const text = sessionMarkdown(cur, visit.why ?? visit.diff, odometerOffsets, visit.prevStart, meanings, events, visit.block3Previous, obdLogs, [...leftOut]);
+        const obdLogs = d.obdDataDir === undefined ? [] : obdLogsSection(obdSessionsDir(d.obdDataDir), cur.sessions);
+        const text = sessionMarkdown(cur, withPassedOver(tl, a.session, visit.why ?? visit.diff), odometerOffsets, visit.prevStart, meanings, events, visit.block3Previous, obdLogs, [...leftOut]);
         // First: a report over the text budget is cut at its tail, and the path must survive.
         if (!a.save) return text;
         let path: string;
@@ -115,16 +116,17 @@ export function reportTools(d: ToolDeps, held: HeldMeanings): Tool[] {
         const { store, vins } = visitStore(snapshots, a.vin === true);
         const mask = <T>(v: T): T => (a.vin === true ? v : maskDeep(v, vins));
         const events = mask(d.logEvents());
-        const visit = storedVisit(store, a.session, odometerOffsets, events);
-        if ("none" in visit) return visit.none;
+        const tl = timelineOf(store);
+        const visit = storedVisit(tl, a.session, odometerOffsets, events);
+        if ("none" in visit) return withPassedOver(tl, a.session, visit.none);
         const { cur } = visit;
         const report = buildVisitReport({
           cur,
-          diff: visit.diff,
+          diff: visit.changes ?? visit.diff,
           prev: visit.prevStart,
           offsets: odometerOffsets,
-          trend: trendUpTo(store, d.dataDir, cur.start, 10, events),
-          obdLogs: d.obdDataDir === undefined ? null : visitLogs(obdSessionsDir(d.obdDataDir), [cur.start, ...(cur.merged ?? [])], mask),
+          trend: trendUpTo(tl, d.dataDir, cur.start, 10, events),
+          obdLogs: d.obdDataDir === undefined ? null : visitLogs(obdSessionsDir(d.obdDataDir), cur.sessions, mask),
           vins,
           showVin: a.vin === true,
           now: new Date(d.now()),
@@ -138,7 +140,7 @@ export function reportTools(d: ToolDeps, held: HeldMeanings): Tool[] {
               "Fix capturesDir or the folder's permissions on the Mac.",
           );
         }
-        return `Saved to ${path}.\n\n${visitReportNote(report, a.vin === true)}`;
+        return withPassedOver(tl, a.session, `Saved to ${path}.\n\n${visitReportNote(report, a.vin === true)}`);
       },
     }),
   ];
@@ -167,8 +169,8 @@ export function historyTools(d: ToolDeps): Tool[] {
       run: async (a) => {
         if (!a.ecu?.trim() && !a.code?.trim()) throw invalidArguments("Give an ecu, a code, or both.");
         const seedPath = join(d.dataDir, SEED_FILE);
-        const sessions = loadSessions(store, store.sessions().map((s) => s.start));
-        return faultHistory({ ecu: a.ecu, code: a.code, includeInfoMemory: a.includeInfoMemory === true }, readSeed(seedPath), seedPath, sessions, odometerOffsets);
+        const tl = timelineOf(store);
+        return faultHistory({ ecu: a.ecu, code: a.code, includeInfoMemory: a.includeInfoMemory === true }, readSeed(seedPath), seedPath, tl, odometerOffsets);
       },
     }),
     tool({
@@ -188,24 +190,10 @@ export function historyTools(d: ToolDeps): Tool[] {
       audit: () => ({ job: "(trend)" }),
       run: async (a) => {
         policy.require();
-        // Group the sessions into reads, newest first: a session and those less than 6 h before it.
-        const sessions = store.sessions();
-        const groups: string[][] = [];
-        for (let rest = sessions; rest.length; ) {
-          const read = sameRead(rest, rest[0]!.start);
-          groups.push(read);
-          rest = rest.filter((x) => !read.includes(x.start));
-        }
-        const last = a.last ?? 10;
-        // One more than shown: the oldest shown row's wake-up rows compare with the read before it.
-        const loaded = groups.slice(0, last + 1).map((g) => loadRead(store, g));
-        const shown = loaded.slice(0, last).filter((x): x is MergedSnapshot => x !== null).reverse();
-        const before = loaded.length > last ? (loaded[last] ?? undefined) : undefined;
+        const tl = timelineOf(store);
+        const { shown, ...inputs } = trendInputs(tl.visits(), a.last ?? 10);
         const seedPath = join(d.dataDir, TREND_SEED_FILE);
-        // Past the read before the first row: the sessions older than it, for a job it lacks.
-        const oldest = groups[Math.min(last, groups.length - 1)];
-        const earlier = oldest ? earlierReads(store, sessions, oldest) : undefined;
-        const text = trendTable(shown, readTrendSeed(seedPath), d.trendCodes, odometerOffsets, { before, olderReads: Math.max(0, groups.length - last), seedPath, earlier, carLog: d.logEvents() });
+        const text = trendTable(tl, shown, readTrendSeed(seedPath), d.trendCodes, odometerOffsets, { ...inputs, seedPath, carLog: d.logEvents() });
         if (!a.save) return text;
         let path: string;
         try {
@@ -241,33 +229,34 @@ export function moduleCheckTool(d: ToolDeps): Tool {
     audit: () => ({ job: "(module check)" }),
     run: async (a) => {
       const given = a.session?.trim() || undefined;
-      const sessions = store.sessions();
-      // Without `session`: the sweep while it is not finished, or while its newest session is in the newest read.
+      const tl = timelineOf(store);
+      // Without `session`: the sweep while it is not finished, or while its newest session is in the newest visit.
       let sweep = given === undefined ? new SweepStore(join(d.dataDir, "sweep.json"), d.log).load() : null;
       if (sweep && sweep.stopped?.final === true) {
-        const newest = sessions[0] ? sameRead(sessions, sessions[0].start).map(Date.parse) : [];
+        const newest = (tl.newestVisit?.sessions ?? []).map(Date.parse);
         if (!sweep.sessions.some((st) => newest.includes(Date.parse(st)))) sweep = null;
       }
-      let snapshots: SessionSnapshot[] = [];
+      let readings: readonly Reading[] = [];
       let checked = "Checked: no stored car session";
       if (sweep) {
-        snapshots = loadSessions(store, sweep.sessions);
+        readings = sweep.sessions.flatMap((st) => store.readings(st) ?? []);
         checked = `Checked: sweep started ${storedTime(sweep.startedAt)} (sessions ${sweep.sessions.map(storedTime).join(", ") || "none yet"})`;
       } else {
-        const start = given ?? sessions[0]?.start;
+        const start = given ?? tl.newestVisit?.start;
         if (start !== undefined) {
-          if (!sessions.some((s) => s.start === start)) {
-            const list = sessions.slice(0, 10).map((s) => s.start);
-            throw invalidArguments(`No car session started at ${start}. Stored sessions, newest first: ${list.join(", ") || "none"}${sessions.length > 10 ? ", …" : ""}.`);
+          const holds = tl.holds(start);
+          if (holds === "nothing") throw invalidArguments(noRead(start));
+          if (holds === "no file") {
+            const list = tl.sessions.slice(0, 10).map((s) => s.start);
+            throw invalidArguments(`No car session started at ${start}. Stored sessions, newest first: ${list.join(", ") || "none"}${tl.sessions.length > 10 ? ", …" : ""}.`);
           }
-          const read = loadRead(store, sameRead(sessions, start));
-          if (read) snapshots = [read];
+          readings = tl.visit(start).readings();
           checked = `Checked: car session ${storedTime(start)}`;
         }
       }
       const fa = await readVehicleOrder({ store: d.order.store, ecu: d.order.ecu, file: d.vehicleOrderFile });
       const copiedOrder = await copiedOrderBeside(fa, { file: d.vehicleOrderFile });
-      return `${checked}\n${moduleCheck({ fa, cfg: d.expectedModules, snapshots, sweep, expectedSilent: d.silentNow(), optionChecks: d.optionChecks, copiedOrder, settingsName: settingsFile })}`;
+      return `${withPassedOver(tl, given, checked)}\n${moduleCheck({ fa, cfg: d.expectedModules, readings, sweep, expectedSilent: d.silentNow(), optionChecks: d.optionChecks, copiedOrder, settingsName: settingsFile })}`;
     },
   });
 }

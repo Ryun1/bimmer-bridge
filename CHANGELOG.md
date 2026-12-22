@@ -101,7 +101,8 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   sources are not sent. What was read is shown, and what was not sent is named
   ([tools.md](docs/tools.md#ediabas_read_faults)). `ediabas_jobs` no longer sends the vehicle order
   decoder after such an error either. An item the engine answers with neither a result nor an error
-  counts as `ediabas_request_lost`, as the sweep already took it.
+  counts as `ediabas_request_lost`, as the sweep already took it, and its line shows that error; it
+  said only "no result returned".
 - **`ediabas_watch` and `ediabas_drain_read` judge their time as a request is written**, as the sweep
   does: a run or a step that waited behind another tool's request until its time was up is not sent.
 - **A tool cannot send a job unchecked.** The policy, the engine's health and the pre-flight are one
@@ -135,6 +136,43 @@ the reader is closed and no session file is left. A closing recorder also refuse
 arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
 bridge ([tools.md](docs/tools.md#obd_log_stop)).
 
+**OBD reader and recorder fixes.** Tested at the desk with a fake reader; not yet run at the car.
+
+- `obd_read_dtcs` took the first module's answer, and on the E61 the gearbox answers before the
+  engine: it could say the warning light was off with it on, and that no freeze frame was stored when
+  the engine held one. It now gives the light (on when any module says so) and the code count per
+  module, and the freeze frame of the module that has one, by name. `obd_read` and a log's samples
+  are the engine's values when it answers; a sample only another module gave carries that module as
+  `src`, a new optional field of the session file ([tools.md](docs/tools.md#obd_read_dtcs)).
+- A log with readings of two modules never mixes them: `obd_log_read` gives another module's readings
+  rows of their own (`rpm/18`), its series, the cold-start tables and `obd_log_compare` use the
+  engine's when there are any and say what they left out, and the CSV export names the module in
+  `note`. A tile of the live page and `obd_log_status` show the engine's values, else one other
+  module's, named.
+- A log notices that the Mac slept (`mac slept` gap). It compared two clocks that both run on in
+  sleep on a Mac, so the sleep counted as time connected and lowered the rates.
+- A reader that has gone silent is opened afresh with no log running too, not only in a log. Until
+  now each call within a minute of the last met the same dead session.
+- A bus search longer than a line's timeout is no longer broken off by the next line, whose answer
+  was then the search's `STOPPED` and kept a log from reconnecting. The next lines wait
+  and fail unsent (`reader_busy` in a log). Only 12 s after the unanswered line, the time a
+  search is given, is the reader asked its name (`ATI`): an answer keeps the session, so one long search or
+  one lost prompt no longer costs a reconnect, and none (about 18 s) means it stopped answering.
+- No request goes to a reader that may still be working on an earlier line, also not one a closed
+  session left: a new session asks the reader its name (`ATI`) before anything but the reset, and
+  again after any answer that was not its line's, in time or late (an empty one, or the banner of a
+  reader that restarted by itself, is not a request's), or anything it says between two lines. A reader written to while it works can lose the
+  start of a line, and what is left of a request can be another one. Opening takes about half a
+  second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`, and
+  one that gives a name the bridge does not know as an ELM327's fails with that name in the message.
+- A call that meets a recorder on its way out starts a new one, and no longer fails with
+  `obd_no_daemon` when the old one is gone within about 2 s.
+- The live page says the log has ended when a full disk did not take its last line, and its counts
+  are the whole log's when it is opened late in a long one.
+- The message for a call the recorder has not answered in time no longer says that nothing more was
+  sent: the recorder goes on with the call.
+- The Bluetooth LE helper tries its first write even when macOS says there is no room for one, which
+  it may say until something has been written, and reports it (`forced-write`).
 **Fixes in the stored views.**
 
 - A wake-up row's time says `about …` only when the counter was checked against a read at least 6 h
@@ -146,8 +184,6 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   the registration.
 - The live battery view prints the closed-circuit cycles decoded, not in the DME's German, and
   `ediabas_fault_history` prints a frequency of -1 as `not counted`, as the other views do.
-- An entry in a session file or in `last-reads.json` that the server does not recognise is kept when
-  the file is rewritten, and named once in the server log. It was dropped without a word.
 - The car log is not overwritten when a second server wrote it between this one's read and its
   write: the change is made again on the new list, and after 5 tries it is refused with a message
   ([tools.md](docs/tools.md#the-car-log-file)).
@@ -159,6 +195,45 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - `ediabas_session_report` asks the engine nothing, as documented: it could read an SGBD table for a
   value's meaning, and so start an engine or wait behind a running sweep. It names the reads whose
   meanings may be missing for that reason.
+- A module read through its group (`D_MOTOR`) one day and by its own name (`N62_TUE`) the next is one
+  module in `ediabas_changes`, under its own name: it was two, each "not read" on one side or compared
+  with an older read. `ediabas_fault_history` with a group's name shows the module that answered and
+  says so; it said the group was never read.
+- A code's detail read is found whatever name of the module it was sent to, in the changes, the
+  reports and the frequencies. A list read through `D_KGM` with its details read from `KGM_60` was
+  shown without them, and an entry could be called "has not occurred" though its detail said it had.
+- Two groups that one SGBD answers are two modules (a left and a right one, say) in every view when
+  one visit sent the same job to both: each is headed with the SGBD and the name asked, and a look-up
+  by the SGBD's own name says that there are two. Otherwise they are two names of one module, compared
+  with both names given. The visit report and the fault history took them for one,
+  so a fault of the one could be missing, or shown with the other's details.
+- When another SGBD answers a module than at the earlier read, a code both hold is shown as `same code
+  in both SGBDs`, with no counts compared, and the fault history no longer calls the old codes
+  "cleared or self-healed". The visit report keeps the note that the module was replaced. Nothing is
+  subtracted between the two: no charge, engine-off drain, distance, new cycle or wake-up row, in any
+  view, which says `not compared: the earlier read was answered by <SGBD>`.
+- A session file with no usable read, left by a full disk or a crash, is not a session: it no longer
+  hides the good reads of its visit, or stands as the visit to compare with. A view that passed over
+  a newer one says so in one line ([tools.md](docs/tools.md#ediabas_changes)).
+
+**Every read of a car session is kept.** The server adds each car read as a line to
+`sessions/<start>.jsonl` and never changes a line, so a job read again in a session no longer
+replaces the earlier read, and two servers can store at once without losing one. The `.json` files of
+0.17.0 and earlier are still read, and never written: a file or an entry the server does not
+recognise stays as it is and is named once in the server log, where the next read used to replace
+it. An older server does not show the sessions stored from now on
+([tools.md](docs/tools.md#the-session-log)).
+
+**"New" in the read views means new since the last visit.** The marks in the `KGM_60` history and
+battery views compare with the read `ediabas_changes` compares with: the previous visit's, where car
+sessions less than 6 h apart are one visit. A read repeated after a pause of a few minutes compared
+with the read just before it and marked nothing. Wake-up rows are checked against the newest block 3
+read at least 6 h old, so that repeated read also keeps its `about …` times. The CAS ring buffer still
+compares with the last read. `last-reads.json`, a second copy of these reads, is no longer read or
+written and stays on the disk; `EDIABAS_HISTORY_FILE` is accepted, does nothing, and gives one
+warning at the start. A replay build now needs only `EDIABAS_DATA_DIR` and `EDIABAS_AUDIT_LOG` set
+([tools.md](docs/tools.md#new-since-the-last-visit)).
+
 **`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
 failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and

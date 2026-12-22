@@ -14,7 +14,7 @@ import type { EdiabasBackend } from "../../server/src/backend.ts";
 import { NativeClient, type SpawnFn } from "../../server/src/nativeClient.ts";
 import { PolicyGuard, fileSha256, type JobRequest } from "../../server/src/policy.ts";
 import { buildServer } from "../../server/src/server.ts";
-import { SnapshotStore } from "../../server/src/snapshotStore.ts";
+import { SessionLog } from "../../server/src/sessionLog.ts";
 import {
   checkExpected,
   compareJobResults,
@@ -673,7 +673,7 @@ describe("job lists", () => {
         telegramsSha256: telegrams,
         dataDir: dir,
         capturesDir: join(dir, "captures"),
-        snapshots: new SnapshotStore(join(dir, "sessions")),
+        snapshots: new SessionLog(join(dir, "sessions")),
       });
       const [clientT, serverT] = InMemoryTransport.createLinkedPair();
       const client = new Client({ name: "trip-e-test", version: "0.0.0" });

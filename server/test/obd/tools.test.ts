@@ -29,7 +29,7 @@ import { sessionsDir } from "../../src/obd/protocol.js";
 import { ObdActions, type ObdToolDeps } from "../../src/obd/tools.js";
 import { PolicyGuard } from "../../src/policy.js";
 import { buildServer, createAppServer } from "../../src/server.js";
-import { SnapshotStore } from "../../src/snapshotStore.js";
+import { SessionLog } from "../../src/sessionLog.js";
 import { FakeElm, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
@@ -46,6 +46,7 @@ const SCRIPT: Record<string, FakeReply> = {
   "010C": kwp([0x41, 0x0c, (800 * 4) >> 8, (800 * 4) & 0xff]),
   "0105": kwp([0x41, 0x05, 90 + 40]),
   "010F": "NO DATA",
+  "0111": "?",
   // MIL on (bit 7 of A), one stored code.
   "0101": kwp([0x41, 0x01, 0x81, 0x07, 0x65, 0x00]),
   "03": kwp([0x43, 0x01, 0x71, 0x00, 0x00, 0x00, 0x00]),
@@ -127,7 +128,7 @@ async function connect(obd: ObdToolDeps | null = obdDeps()) {
     },
     dataDir: dir,
     capturesDir: join(dir, "captures"),
-    snapshots: new SnapshotStore(join(dir, "sessions")),
+    snapshots: new SessionLog(join(dir, "sessions")),
     battery: { warnBelowVolts: 12.2 },
     obd: obd ?? undefined,
   });
@@ -286,7 +287,6 @@ describe("the tools against obdlogd on FakeElm", () => {
         "Engine speed (rpm, 0C): 800 rpm",
         "Coolant temperature (coolant, 05): 90 °C",
         "Intake air temperature (iat, 0F): NO DATA",
-        // Not scripted: FakeElm answers "?".
         "Throttle position (throttle, 11): NO DATA (reader: unknown command)",
       ].join("\n"),
     );
@@ -302,9 +302,10 @@ describe("the tools against obdlogd on FakeElm", () => {
     expect(r.text).toBe(
       [
         "MIL (check engine light): on; 1 stored code (01 01).",
+        "  module 10: on, 1 stored code",
         "Stored codes (03): P0171 (module 10)",
         "Pending codes (07): none",
-        "Freeze frame (02, frame 00), stored with P0171:",
+        "Freeze frame (02, frame 00) of module 10, stored with P0171:",
         "  Engine speed (rpm, 0C): 1500 rpm",
       ].join("\n"),
     );
@@ -399,7 +400,7 @@ describe("the tools against obdlogd on FakeElm", () => {
 
     const status = await call("obd_log_status");
     expect(status.text).toMatch(new RegExp(`^OBD log running: ${session} \\(preset custom, label desk\\), started .+ so far\\.$`, "m"));
-    expect(status.text).toMatch(/^ {2}rpm \(0C\) Engine speed: [\d.]+ a second, last 800 rpm at /m);
+    expect(status.text).toMatch(/^ {2}rpm \(0C\) Engine speed: [\d.]+ a second, last 800 rpm \(module 10\) at /m);
 
     expect((await call("obd_log_list")).text).toContain(`- ${session}: label desk, preset custom, started `);
     expect((await call("obd_log_list")).text).toMatch(/recording now$/m);

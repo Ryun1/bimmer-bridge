@@ -31,7 +31,7 @@
  *
  * --must-pass: the server answers an item that did not read (a fault read of an ECU that gave no
  * answer) inside a result that is not an error, as an indented "<label>: error: …" or
- * "<label>: no result returned" line (server/src/formatEdiabas.ts, itemSection); for
+ * (a 0.17.0 server) "<label>: no result returned" line (server/src/formatEdiabas.ts, itemSection); for
  * ediabas_vehicle_status, whose readings are not indented (formatVehicle), the same line at the
  * start of a line too (trip F, open point 8). With the flag,
  * such a line, or an answer with no text, makes the exit 4, after the result is printed and filed

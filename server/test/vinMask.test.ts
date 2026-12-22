@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { maskDeep, maskVin, VIN_REMOVED, vinsIn } from "../src/vinMask.js";
-import type { SnapshotRead } from "../src/snapshotStore.js";
 
 // Synthetic, no car's (the one scripts/check-public-tree.sh lets through).
 const VIN = "WBASYNTH0TEST1234";
 const hex = (t: string, sep = "") => [...t].map((c) => c.charCodeAt(0).toString(16).toUpperCase()).join(sep);
-const read = (set: Record<string, unknown>): SnapshotRead => ({ ecu: "CAS", job: "C_FG_LESEN", args: "", at: "2026-12-20T10:00:00Z", variant: null, sets: [set] });
+const read = (set: Record<string, unknown>) => ({ sets: [set] });
 
 describe("vinMask", () => {
   it("finds a VIN and a short VIN under a VIN field name only", () => {

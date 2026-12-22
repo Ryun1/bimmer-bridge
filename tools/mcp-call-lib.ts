@@ -101,7 +101,7 @@ export const UNINDENTED_ITEM_TOOLS: ReadonlySet<string> = new Set(["ediabas_vehi
  * The lines of a tool's answer where the server says an item did not read (ruling P6-R10): an
  * EDIABAS tool answers a failed item inside a result that is not an error, as an indented
  * `<label>: error: …` line (`[code] message`, or the text that stood in for the item), or
- * `<label>: no result returned` (server/src/formatEdiabas.ts, itemSection). For a tool in
+ * from a 0.17.0 server `<label>: no result returned` (server/src/formatEdiabas.ts, itemSection). For a tool in
  * UNINDENTED_ITEM_TOOLS the same line counts without its indent too; for every other tool only
  * the indented line does, as before.
  */

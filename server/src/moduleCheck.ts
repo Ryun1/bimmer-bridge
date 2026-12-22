@@ -1,6 +1,6 @@
 import type { ExpectedModules, OptionCheck } from "./config.js";
 import { expectedList, type ExpectedModule } from "./faTrc.js";
-import type { SessionSnapshot } from "./snapshotStore.js";
+import type { Reading } from "./readings.js";
 import type { SweepState } from "./sweepState.js";
 import type { VehicleOrder } from "./faTrc.js";
 import { cleanText } from "./errors.js";
@@ -9,7 +9,8 @@ import { orderLine, orderWhere, type FaRead } from "./vehicleOrder.js";
 export interface CheckInput {
   fa: FaRead;
   cfg: ExpectedModules | undefined;
-  snapshots: SessionSnapshot[];
+  /** The stored reads of the sessions checked. */
+  readings: readonly Reading[];
   sweep: SweepState | null;
   /** The settings' entries (left out of the check) and the car log's (`carLog`: checked, a silent one labelled). */
   expectedSilent: readonly { ecu: string; reason: string; carLog?: true }[];
@@ -76,7 +77,7 @@ export function moduleCheck(i: CheckInput): string {
     if (v) answeringNames.add(v);
     listedAs.set(v ?? e, [e, ...(v ? [v] : [])]);
   };
-  for (const s of i.snapshots) for (const r of Object.values(s.reads)) noteRead(r.ecu, r.variant);
+  for (const r of i.readings) noteRead(r.asked, r.variant);
   for (const [ecu, d] of Object.entries(i.sweep?.done ?? {})) if (d.outcome === "read") noteRead(ecu, d.variant);
 
   const answeringOnly = [...listedAs.keys()].sort();

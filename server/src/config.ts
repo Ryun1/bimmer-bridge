@@ -150,15 +150,13 @@ export interface ExpectedSilent {
 export interface Config {
   /** Absolute path of the Mac-side audit log. */
   auditLogPath: string;
-  /** Absolute path of the previous-read store (the last car read of each history job): EDIABAS_HISTORY_FILE, else the default folder's. */
-  historyPath: string;
-  /** Absolute path of the data directory (snapshots, sessions, captures): EDIABAS_DATA_DIR, else the default folder. */
+  /** Absolute path of the data directory (stored car sessions, captures, state files): EDIABAS_DATA_DIR, else the default folder. */
   dataDir: string;
   /** Where captures are stored: config.local.json `capturesDir`, else `<dataDir>/captures`. */
   capturesDir: string;
   /**
    * True when the engine's reads would go to the owner's own store, so a replay build is refused
-   * (engineHealth.ts): EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE is not set,
+   * (engineHealth.ts): EDIABAS_DATA_DIR is not set,
    * config.local.json's capturesDir is outside EDIABAS_DATA_DIR (where ediabas_session_report and ediabas_trend save),
    * or EDIABAS_AUDIT_LOG is not set (each call's audit line would go to the owner's audit log).
    */
@@ -862,9 +860,9 @@ export function loadConfig(
   if (settingsFile?.problem !== undefined && backendError === undefined) backendError = settingsFile.problem;
   if (backendError !== undefined) warnings.push(`${backendError} Every ediabas_* tool and bridge_health will report this until it is fixed.`);
 
-  const historyFile = nonEmpty(env.EDIABAS_HISTORY_FILE);
-  // The style's default folder, never EDIABAS_DATA_DIR.
-  const historyPath = historyFile !== undefined ? expandHome(historyFile, home) : join(defaults.dataDir, "last-reads.json");
+  if (nonEmpty(env.EDIABAS_HISTORY_FILE) !== undefined) {
+    warnings.push("EDIABAS_HISTORY_FILE is no longer used: the earlier read comes from the stored car sessions (EDIABAS_DATA_DIR). Unset it; the file it names is left as it is.");
+  }
 
   // The engine's paths must not depend on the working directory or PATH: a bare name is looked up
   // on the inherited PATH and a relative path resolved against this server's working directory,
@@ -912,7 +910,6 @@ export function loadConfig(
   const fatal = homeFatal(home, [
     ["EDIABAS_DATA_DIR", dataDir],
     ["EDIABAS_AUDIT_LOG", auditLogPath],
-    ["EDIABAS_HISTORY_FILE", historyPath],
     [fromLocal("capturesDir"), local.capturesDir === undefined ? undefined : capturesDir],
     [nonEmpty(env.EDIABASD_PATH) !== undefined ? "EDIABASD_PATH" : fromLocal("ediabasdPath"), ediabasdPath],
     // The engine's config: from config.local.json, else its default from XDG_CONFIG_HOME or HOME
@@ -927,14 +924,12 @@ export function loadConfig(
     ...(fatal === undefined ? {} : { fatal }),
     config: {
       auditLogPath,
-      historyPath,
       dataDir,
       capturesDir,
       // Every other file the server writes from the engine's answers (sessions, sweep and census
       // state, the pre-flight cache) is under dataDir; only the captures folder can be put elsewhere.
       // The audit log is the owner's unless EDIABAS_AUDIT_LOG names another.
       ownerStore:
-        historyFile === undefined ||
         dataDirEnv === undefined ||
         nonEmpty(env.EDIABAS_AUDIT_LOG) === undefined ||
         !isInside(capturesDir, dataDir),

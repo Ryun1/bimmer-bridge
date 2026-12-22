@@ -1,6 +1,6 @@
 import { lowVoltageWarning } from "./batteryGuard.js";
 import type { AgentErrorInfo, AgentVerdict, BatchItem, DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
-import { cleanText, describeAgentError, ediabasErrorId, engineItemErrorText, errorText } from "./errors.js";
+import { cleanText, describeAgentError, ediabasErrorId, engineAnswerUnreadable, engineItemErrorText, errorText } from "./errors.js";
 import { isNoStamp, stampText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import type { ViewContext } from "./historyStore.js";
 import { cleanName, fieldLines, kmKeys, fieldsInline, formatKm, jobHeader, jobStatusText, plural, valueText, type ResultSet } from "./formatCommon.js";
@@ -29,7 +29,11 @@ import { meaningText, type Meaning } from "./valueMeanings.js";
  * message, else code and the agent's message.
  */
 export function itemErrorText(err: AgentErrorInfo | null | undefined): string {
-  if (!err) return "failed (the engine gave no error)";
+  if (!err) {
+    // Neither a result nor an error: the call counts it as this error (carCall.ts runJobs), so it says so.
+    const lost = engineAnswerUnreadable("jobs");
+    return errorText(lost.code, lost.message);
+  }
   const code = cleanText(err.code, 64).replace(/[^A-Za-z0-9_.-]/g, "_") || "error";
   if (err.text !== undefined) return errorText(code, err.text);
   // Only the native engine sends it, and here it is one item of a batch: never "the same call again".
@@ -131,8 +135,7 @@ export const KM_STEP_8: ReadonlySet<string> = new Set(["N62_TUE", "KGM_60"]);
 export function detailLines(outcome: BatchItem | { error: string }, ecu?: string, fmt: KmFormat = formatKm, when?: string): string[] {
   const head = `     detail${when ? ` (${when})` : ""}:`;
   if (!("ok" in outcome)) return [`${head} error: ${outcome.error}`];
-  if (!outcome.ok) return [`${head} error: ${itemErrorText(outcome.error)}`];
-  if (!outcome.result) return [`${head} no result returned`];
+  if (!outcome.ok || !outcome.result) return [`${head} error: ${itemErrorText(outcome.error)}`];
   const sets = outcome.result.sets;
   const start = sets.findIndex(isFaultSet);
   const first = start < 0 ? undefined : sets[start];
@@ -338,7 +341,7 @@ function itemSection(item: BatchItem | { error: string }, label: string, ecu: st
         `  ${label}: not read ([ediabas_error] ${cleanText(item.error.message || "no details", 200)}). Many modules have no info memory (no IS_LESEN job); ediabas_describe ${cleanName(ecu)} shows whether this one has it.`,
       ];
     }
-    return [`  ${label}: ${item.ok ? "no result returned" : `error: ${itemErrorText(item.error)}`}`];
+    return [`  ${label}: error: ${itemErrorText(item.error)}`];
   }
   return [`  ${label}: error: ${item.error}`];
 }

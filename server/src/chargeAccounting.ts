@@ -1,6 +1,5 @@
-import { formatKm, valueText, type ResultSet } from "./formatCommon.js";
-import { findKey } from "./formatEdiabas.js";
-import type { SnapshotRead } from "./snapshotStore.js";
+import { formatKm, numberField } from "./formatCommon.js";
+import type { EarlierRead, Reading } from "./readings.js";
 
 /**
  * The charge counters of two stored `N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1` reads and the average
@@ -29,39 +28,27 @@ const COUNTERS = [
 /** The mileage of the newest battery registration, on the DME's own scale: a registration resets the counters. */
 const LAST_REGISTRATION = "STAT_BATTERIETAUSCH_LETZTER_WERT";
 
-/** The first finite number under `key` (any case) and its `_EINH` unit. */
-function counter(sets: ResultSet[], key: string): { value: number; unit: string } | undefined {
-  for (const set of sets) {
-    const k = findKey(set, key);
-    const v = k === undefined ? undefined : set[k];
-    if (typeof v !== "number" || !Number.isFinite(v)) continue;
-    const u = findKey(set, key.replace(/_WERT$/, "_EINH"));
-    return { value: v, unit: u !== undefined && typeof set[u] === "string" ? valueText(set[u], 20).trim() : "" };
-  }
-  return undefined;
-}
-
 /** A number without float noise (3 decimals at most). */
 const num = (n: number): string => String(Math.round(n * 1000) / 1000);
 const signed = (n: number): string => (Math.round(n * 1000) / 1000 > 0 ? `+${num(n)}` : num(n));
 
 /** `prev` and `cur` are the stored N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 reads. */
-export function chargeBetween(prev: SnapshotRead, cur: SnapshotRead): ChargeDelta {
+export function chargeBetween(prev: EarlierRead, cur: Reading): ChargeDelta {
   const lines: string[] = [];
   const deltas: number[] = [];
   let why: string | undefined;
   // A lower counter does not show every reset: soon after an earlier registration the counters are
   // small and can have passed their old values before the later read.
-  const regA = counter(prev.sets, LAST_REGISTRATION)?.value;
-  const regB = counter(cur.sets, LAST_REGISTRATION)?.value;
+  const regA = numberField(prev.sets, LAST_REGISTRATION)?.value;
+  const regB = numberField(cur.sets, LAST_REGISTRATION)?.value;
   if (regA !== undefined && regB !== undefined && regA !== regB) {
     why = `not calculated: a battery was registered between the reads, which resets the counters (the DME's last registration, on its own scale: ${formatKm(regA)}, then ${formatKm(regB)})`;
   } else if ((regA === undefined) !== (regB === undefined)) {
     why = `not calculated: the last battery registration was not read in the ${regA === undefined ? "earlier" : "later"} read`;
   }
   for (const [label, key] of COUNTERS) {
-    const a = counter(prev.sets, key);
-    const b = counter(cur.sets, key);
+    const a = numberField(prev.sets, key);
+    const b = numberField(cur.sets, key);
     if (!a || !b) {
       why ??= `not calculated: ${label} was not read in the ${a ? "later" : "earlier"} read`;
       continue;
@@ -75,7 +62,7 @@ export function chargeBetween(prev: SnapshotRead, cur: SnapshotRead): ChargeDelt
     const lower = COUNTERS.find((_, i) => deltas[i]! < 0);
     if (lower) why = `not calculated: ${lower[0]} is lower than in the earlier read (a battery registration resets the counters)`;
   }
-  const ms = Date.parse(cur.at) - Date.parse(prev.at);
+  const ms = cur.at - prev.at;
   if (!why && !(ms >= MIN_CHARGE_SPAN_MS)) why = "not calculated: the reads are less than 6 h apart";
   if (!why && deltas[2]! > deltas[1]!) why = "not calculated: discharge with the engine running grew more than total discharge";
   if (why) return { lines, why };

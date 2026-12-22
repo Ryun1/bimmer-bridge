@@ -39,9 +39,9 @@ class FakeClock {
 }
 
 const hex = (b: number) => b.toString(16).toUpperCase().padStart(2, "0");
-/** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
+/** An ISO 14230-4 frame from the engine module (0x12), spaces on, checksum right. */
 function kwp(data: number[]): string {
-  const bytes = [0x80 | data.length, 0xf1, 0x10, ...data];
+  const bytes = [0x80 | data.length, 0xf1, 0x12, ...data];
   return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map(hex).join(" ");
 }
 /** Deterministic noise in [-1, 1]. */

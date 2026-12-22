@@ -77,7 +77,7 @@ function scriptedReader(dropAfter010C) {
       const echoed = echo ? `${line}\r` : "";
       if (line === "ATZ") echo = true;
       if (line === "ATE0") echo = false;
-      const text = ELM_REPLIES[line] ?? (line.startsWith("AT") ? "OK" : "?");
+      const text = ELM_REPLIES[line] ?? (line.startsWith("AT") ? "OK" : "NO DATA");
       process.stdout.write(`${echoed}${text}\r\r`, "latin1", () => process.stdout.write(">"));
     }
   });

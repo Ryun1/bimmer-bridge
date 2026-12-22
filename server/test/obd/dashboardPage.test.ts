@@ -94,6 +94,36 @@ describe("DASHBOARD_CORE: the reducer", () => {
     expect(D.rates(s, "06", 1000)).toBe(0);
   });
 
+  it("a PID that was not asked (reader_busy) is no failed reading of it and no request", () => {
+    const D = core();
+    let s = started(D);
+    s = D.apply(s, "readfail", { t: "x", m: 1000, pid: "06", status: "reader_busy" }, 1000);
+    expect(s.pids["06"].fails).toBe(0);
+    expect(s.pids["06"].lastFail).toBeNull();
+    expect(D.rates(s, null, 1000)).toBe(0);
+    // The page's clock goes on.
+    expect(D.nowM(s, 1000)).toBe(1000);
+  });
+
+  it("a tile shows one module: the engine's values once it answers, and never another's after that", () => {
+    const D = core();
+    const from = (m: number, v: number, src: string) => ({ ...sample("0C", m, v), src });
+    const drawn = (s: { pids: Record<string, { vs: number[] }> }) => s.pids["0C"]?.vs;
+    let s = started(D);
+    s = D.apply(s, "sample", from(1000, 640, "18"), 1000);
+    s = D.apply(s, "sample", from(1100, 5, "19"), 1100);
+    expect(s.pids["0C"].last).toBe(640);
+    expect(s.pids["0C"].src).toBe("18");
+    s = D.apply(s, "sample", sample("0C", 2000, 750), 2000);
+    s = D.apply(s, "sample", from(3000, 641, "18"), 3000);
+    expect(s.pids["0C"].last).toBe(750);
+    expect(s.pids["0C"].lastM).toBe(2000);
+    expect(s.pids["0C"].src).toBeNull();
+    expect(drawn(s)).toEqual([750]);
+    // Each is still a sample of the log.
+    expect(s.samples).toBe(4);
+  });
+
   it("the status: recording, reconnecting with the reason, ended with the reason, not reachable", () => {
     const D = core();
     let s = started(D);
@@ -150,6 +180,29 @@ describe("DASHBOARD_CORE: the reducer", () => {
     const w = D.windowSeries(s, "05", 14_000, 60_000);
     expect(w.to).toBe(14_000);
     expect(w.gaps).toEqual([{ m0: 10_000, m1: 14_000, open: true }]);
+  });
+});
+
+describe("DASHBOARD_CORE: a log longer than the replay", () => {
+  const before = { samples: 5000, gaps: 2, fails: { "05": { n: 3, last: "no_data" } } };
+
+  it("hello's before is what the replay leaves out: the counts start from it", () => {
+    const D = core();
+    let s = D.apply(D.newState(), "hello", { v: 1, running: true, before }, 0);
+    s = D.apply(s, "log", LOG, 0);
+    expect([s.samples, s.gapCount, s.pids["05"].fails, s.pids["05"].lastFail]).toEqual([5000, 2, 3, "no_data"]);
+    s = D.apply(s, "sample", sample("0C", 5_000_000, 800), 0);
+    s = D.apply(s, "readfail", { m: 5_000_100, pid: "05", status: "timeout" }, 0);
+    s = D.apply(s, "gap", { m0: 5_000_200, m1: 5_000_300, reason: "x" }, 0);
+    expect([s.samples, s.gapCount, s.pids["05"].fails, s.pids["05"].lastFail]).toEqual([5001, 3, 4, "timeout"]);
+  });
+
+  it("the next log on the same stream starts from zero", () => {
+    const D = core();
+    let s = D.apply(D.newState(), "hello", { v: 1, running: true, before }, 0);
+    s = D.apply(s, "log", LOG, 0);
+    s = D.apply(s, "log", { ...LOG, session: "next" }, 0);
+    expect([s.samples, s.gapCount, s.pids["05"].fails]).toEqual([0, 0, 0]);
   });
 });
 

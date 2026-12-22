@@ -16,7 +16,6 @@ import { callCancelledCheck, checkEngineHealth, sentChecker, type EngineChecks }
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
 import { cleanText } from "./errors.js";
 import { enginePinLine } from "./format.js";
-import { HistoryStore } from "./historyStore.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { MacLatch, bridgeStoppedSentence, latchedRefusal, requestLostLatchedSentence } from "./macLatch.js";
 import type { OdometerOffsets } from "./mileage.js";
@@ -25,7 +24,8 @@ import { OBD_NARROW, ObdActions, registerObdTools, type ObdToolDeps } from "./ob
 import { createOrderCapture } from "./orderCapture.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import type { PreflightConfig } from "./preflight.js";
-import { SnapshotStore } from "./snapshotStore.js";
+import { timelineOf, type ReadStore } from "./readings.js";
+import { SessionLog } from "./sessionLog.js";
 import { TelegramRule } from "./telegramRule.js";
 import { READ_ONLY, registerTool, type ToolRuntime } from "./toolDef.js";
 import { carLogTools } from "./tools/carLog.js";
@@ -108,10 +108,8 @@ export interface ServerParts {
   engineChecks?: EngineChecks | undefined;
   /** Held awake while a car session is open; default none. */
   keepAwake?: KeepAwake | undefined;
-  /** The previous-read store for the history jobs; default none (nothing stored or compared). */
-  history?: HistoryStore | undefined;
   /** Where every full car read of a car session is saved (<dataDir>/sessions); always set, as config always names dataDir. */
-  snapshots: SnapshotStore;
+  snapshots: SessionLog;
   /** The owner's car log (<dataDir>/car-log.json); default one in dataDir. */
   carLog?: CarLogStore | undefined;
   /** Where ediabas_session_report and ediabas_trend save (config capturesDir); always set. */
@@ -146,8 +144,8 @@ export interface ServerParts {
   /** The data folder (EDIABAS_DATA_DIR, else the style's default): the sweep's state and the fault-history and trend seeds live here. */
   dataDir: string;
   /**
-   * Native: the reads would go to the owner's own store (EDIABAS_DATA_DIR or EDIABAS_HISTORY_FILE
-   * not set, a capturesDir outside EDIABAS_DATA_DIR, or EDIABAS_AUDIT_LOG not set), so every ediabas_* tool refuses an engine
+   * Native: the reads would go to the owner's own store (EDIABAS_DATA_DIR or EDIABAS_AUDIT_LOG
+   * not set, or a capturesDir outside EDIABAS_DATA_DIR), so every ediabas_* tool refuses an engine
    * that is a replay build; default false.
    */
   ownerStore?: boolean | undefined;
@@ -210,14 +208,15 @@ export function buildServer(parts: ServerParts): McpServer {
     fileHealth: (call) => guard.fileHealth(call),
     carCall: (call) => createCarCall({ port: ediabas, policy, guard, session, snapshots, keepAwake: parts.keepAwake }, call),
   };
+  const stored: ReadStore = { sessions: () => snapshots.sessions(), readings: (start) => snapshots.readings(start) };
   const deps: ToolDeps = {
     policy,
     log,
     now,
     settingsFile,
     session: { startedAt: () => session.startedAt(), isCarEcu: (ecu) => session.isCarEcu(ecu), isOfflineDecoder: (ecu) => session.isOfflineDecoder(ecu) },
-    snapshots,
-    history: parts.history && { store: parts.history, sessionStart: () => session.startedAt(), now, carLog: logEvents },
+    snapshots: stored,
+    history: { timeline: () => timelineOf(stored), sessionStart: () => session.startedAt(), now, carLog: logEvents },
     carLog,
     logEvents,
     expectedSilent,
@@ -317,8 +316,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     preflight: { mode: config.preflight, exceptions: config.preflightExceptions },
     telegramsSha256,
     keepAwake: deps.keepAwake,
-    history: new HistoryStore(config.historyPath, deps.now, log),
-    snapshots: new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log),
+    snapshots: new SessionLog(join(config.dataDir, "sessions"), deps.now, log),
     carLog: new CarLogStore(join(config.dataDir, CAR_LOG_FILE), deps.now, log),
     capturesDir: config.capturesDir,
     ownerStore: config.ownerStore,

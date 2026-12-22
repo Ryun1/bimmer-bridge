@@ -287,6 +287,15 @@ describe("compareSessions", () => {
     expect(text).not.toMatch(/NaN/);
   });
 
+  it("joins one module's readings only: the engine's, with what was left out said", () => {
+    const other = (pid: string, v: number) => Array.from({ length: 30 }, (_, i) => ({ ...sample(i * 1000 + 1, pid, v), src: "18" }) as SessionLine);
+    const plain = compareSessions(log("a", 30, idle(1, 0)), log("b", 30, idle(1, 0)));
+    const text = compareSessions(log("a", 30, idle(1, 0), { lines: [...other("0C", 3500), ...other("06", 25)] }), log("b", 30, idle(1, 0)));
+    expect(text).toMatch(/^a, modules: .*stft_b1: 30 readings of module 18 left out/m);
+    expect(bank(text, 1)).toEqual(bank(plain, 1));
+    expect(plain).not.toMatch(/modules/);
+  });
+
   it("compares a log with no end line up to its last line", () => {
     const running = log("a", 30, idle(1, 0));
     running.lines = running.lines.filter((l) => !("type" in l));

@@ -3,9 +3,9 @@ import type { JobResult } from "../src/apiTypes.js";
 import { BridgeError, engineError } from "../src/errors.js";
 import { isNoAnswer, sweepCall as sweepCallOf, VOLTAGE_EVERY, type SweepOptions } from "../src/sweep.js";
 import type { SweepState } from "../src/sweepState.js";
-import { batchFrom, loopDeps, type RunFakes } from "./fakeBatch.js";
+import { batchFrom, loopDeps, withFinalCode, type RunFakes } from "./fakeBatch.js";
 
-const sweepCall = (d: RunFakes, ...rest: Parameters<typeof sweepCallOf> extends [unknown, ...infer R] ? R : never) => sweepCallOf(loopDeps(d), ...rest);
+const sweepCall = (d: RunFakes, ...rest: Parameters<typeof sweepCallOf> extends [unknown, ...infer R] ? R : never) => withFinalCode(loopDeps(d), (deps) => sweepCallOf(deps, ...rest));
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";

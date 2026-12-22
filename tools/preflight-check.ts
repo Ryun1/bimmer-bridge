@@ -9,13 +9,13 @@
  * only `health` and `describeFile`, so it reads SGBD files and no cable is opened. A setting that
  * asks for the VM backend (removed after 0.15.0) is refused as the server refuses it.
  *
- * regression: every ECU:JOB seen OKAY (stored sessions, last-reads.json, the audit log) plus the
+ * regression: every ECU:JOB seen OKAY (the stored sessions, the audit log) plus the
  *   jobs ediabas_vehicle_status sends; prints the lines that are not `clear` and a count
  *   summary. Exits 1 on any would_latch: the pre-flight must never block a job that ran.
  * warm: the prg modules of skills/bimmer-bridge/references/ecu-map.md x FS_LESEN, IS_LESEN,
  *   FS_LESEN_DETAIL, IS_LESEN_DETAIL, IDENT, so the cache file is full before a car session.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { EdiabasBackend } from "../server/src/backend.ts";
@@ -24,33 +24,16 @@ import { vehicleBatch } from "../server/src/formatEdiabas.ts";
 import { NativeClient, type SpawnFn } from "../server/src/nativeClient.ts";
 import { fileSha256 } from "../server/src/policy.ts";
 import { createPreflight, nativeHealthStamp } from "../server/src/preflight.ts";
-import { SnapshotStore } from "../server/src/snapshotStore.ts";
+import type { Reading } from "../server/src/readings.ts";
+import { SessionLog } from "../server/src/sessionLog.ts";
 import { TelegramRule } from "../server/src/telegramRule.ts";
 
-interface SeenRead {
-  ecu?: string;
-  job?: string;
-  sets?: { JOB_STATUS?: unknown }[];
-}
-
-const okay = (sets: { JOB_STATUS?: unknown }[] | undefined): boolean => Array.isArray(sets) && sets.length > 0 && sets.every((s) => s?.JOB_STATUS === "OKAY");
+const okay = (sets: Reading["sets"]): boolean => sets.length > 0 && sets.every((s) => s.JOB_STATUS === "OKAY");
 const key = (ecu: string, job: string) => `${ecu.trim().toUpperCase()}:${job.trim().toUpperCase()}`;
 
-/**
- * Every `ECU:JOB` seen OKAY, upper-cased, once: sessions' `reads` entries whose sets are all
- * OKAY, and last-reads.json `ECU:JOB` keys whose current read is OKAY. These are the proof.
- */
-export function collectJobs(sessions: { reads?: Record<string, SeenRead | undefined> }[], lastReads: Record<string, { current?: { sets?: { JOB_STATUS?: unknown }[] } } | undefined>): string[] {
-  const out = new Set<string>();
-  for (const s of sessions) {
-    for (const r of Object.values(s.reads ?? {})) {
-      if (typeof r?.ecu === "string" && typeof r.job === "string" && okay(r.sets)) out.add(key(r.ecu, r.job));
-    }
-  }
-  for (const [k, v] of Object.entries(lastReads)) {
-    if (k.includes(":") && okay(v?.current?.sets)) out.add(k.toUpperCase());
-  }
-  return [...out];
+/** Every `ECU:JOB` of the stored reads whose sets are all OKAY, upper-cased, once. These are the proof. */
+export function collectJobs(reads: readonly Pick<Reading, "asked" | "job" | "sets">[]): string[] {
+  return [...new Set(reads.filter((r) => okay(r.sets)).map((r) => key(r.asked, r.job)))];
 }
 
 /**
@@ -98,14 +81,6 @@ export function ecuMapModules(markdown: string): string[] {
 }
 
 const WARM_JOBS = ["FS_LESEN", "IS_LESEN", "FS_LESEN_DETAIL", "IS_LESEN_DETAIL", "IDENT"];
-
-function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The engine, and the health its pre-flight cache is stamped with, as the MCP server stamps it:
@@ -155,23 +130,20 @@ async function check(mode: "regression" | "warm", config: Config, backend: Await
     return 2;
   }
   const dataDir = config.dataDir;
-  const snapshots = new SnapshotStore(join(dataDir, "sessions"), Date.now, log);
+  const snapshots = new SessionLog(join(dataDir, "sessions"), Date.now, log);
   // The pre-flight mode and exceptions of config.local.json are ignored: stricter than the server.
   const { preflight } = createPreflight({ client, snapshots, rule, dataDir, health, log });
 
   let jobs: string[];
   let auditOnly: string[] = [];
   if (mode === "regression") {
-    const sessionDir = join(dataDir, "sessions");
-    const sessions = readdirSync(sessionDir).filter((n) => n.endsWith(".json")).map((n) => readJson(join(sessionDir, n)) as { reads?: Record<string, SeenRead> } | null).filter((s) => s !== null);
-    const last = readJson(config.historyPath);
     let audit: string[] = [];
     try {
       audit = readFileSync(config.auditLogPath, "utf8").split("\n");
     } catch {
       log(`warning: audit log ${config.auditLogPath} not readable`);
     }
-    const set = new Set(collectJobs(sessions, (last ?? {}) as Record<string, never>));
+    const set = new Set(collectJobs(snapshots.sessions().flatMap((x) => snapshots.readings(x.start) ?? [])));
     // The vehicle_status batch exactly as ediabas_vehicle_status sends it.
     for (const b of vehicleBatch(config.voltageSources)) set.add(key(b.ecu, b.job));
     jobs = [...set].sort();

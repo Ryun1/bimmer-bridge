@@ -366,7 +366,9 @@ describe("failedItems: the server's lines for an item that did not read", () => 
   });
 
   it("finds an item that answered with no result", () => {
-    expect(failedItems(faultText({ ok: true, result: null, error: null }))).toEqual(["  Fault memory: no result returned"]);
+    expect(failedItems(faultText({ ok: true, result: null, error: null }))).toEqual([expect.stringMatching(/^ {2}Fault memory: error: \[ediabas_request_lost\] /)]);
+    // A 0.17.0 server's words for it.
+    expect(failedItems("CAS\n  Fault memory: no result returned")).toEqual(["  Fault memory: no result returned"]);
   });
 
   it("finds nothing in a read that read, with faults or without", () => {

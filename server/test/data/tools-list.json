@@ -1015,7 +1015,7 @@
   {
     "name": "obd_read_dtcs",
     "title": "Read OBD fault codes",
-    "description": "Read the OBD fault codes: the MIL (check engine light) and stored-code count (01 01), the stored (03) and pending (07) codes per module, and the freeze frame (02, frame 00) for the PIDs it holds. Codes only: no code text is given. Nothing is cleared. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
+    "description": "Read the OBD fault codes: the MIL (check engine light) and stored-code count (01 01), in all and per module, the stored (03) and pending (07) codes per module, and the freeze frame (02, frame 00) for the PIDs it holds, with the module it is from. Codes only: no code text is given. Nothing is cleared. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
     "inputSchema": {
       "type": "object",
       "properties": {}
