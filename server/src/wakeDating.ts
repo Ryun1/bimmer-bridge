@@ -1,5 +1,5 @@
 import { localTime } from "./formatCommon.js";
-import { kmOf, relOf, type Rec } from "./formatHistory.js";
+import { kmOf, relOf, rowKey, type Rec } from "./formatHistory.js";
 
 /**
  * Clock times for KGM_60's wake-up rows (design 2026-12-21 §4, §7). The cluster stamps each row
@@ -11,6 +11,11 @@ import { kmOf, relOf, type Rec } from "./formatHistory.js";
 
 /** The largest difference between the counter's and the clock's advance for the times to be "about". */
 export const ANCHOR_TOLERANCE_MS = 15 * 60_000;
+/**
+ * Reads less than this apart do not check each other: with the car awake over both, both share one
+ * wrong anchor and still agree to the minute.
+ */
+export const MIN_ANCHOR_SPAN_MS = 6 * 3_600_000;
 /** Rows less than this apart are one wake-up. */
 export const WAKE_CLUSTER_GAP_MS = 60 * 60_000;
 
@@ -47,7 +52,7 @@ export const upperText = (quality: Dating["quality"]): string => (quality === "c
 const minute = (ms: number): string => localTime(new Date(ms)).slice(0, 16);
 
 /** Why the anchor cannot be trusted as "about", or the check's result when it can. */
-function checkAnchor(rel1: number, readAt: number, check?: { records: Rec[]; readAt: number }): { ok: boolean; text: string } {
+function checkAnchor(records: Rec[], rel1: number, readAt: number, check?: { records: Rec[]; readAt: number }): { ok: boolean; text: string } {
   if (!check) return { ok: false, text: "not checked: no earlier read to check the counter against" };
   if (!Number.isFinite(check.readAt)) return { ok: false, text: "not checked: the earlier read's time is not known" };
   const then = minute(check.readAt);
@@ -57,6 +62,8 @@ function checkAnchor(rel1: number, readAt: number, check?: { records: Rec[]; rea
   if (clockS <= 0) return { ok: false, text: `not checked: the read of ${then} is not earlier than this one` };
   const relS = rel1 - relThen;
   if (relS < 0) return { ok: false, text: `the counter is lower than at the read of ${then}: it restarted in between` };
+  if (rowKey(records[0]!) === rowKey(check.records[0]!)) return { ok: false, text: `not checked: the newest row is the one the read of ${then} had, so this read added none` };
+  if (clockS * 1000 < MIN_ANCHOR_SPAN_MS) return { ok: false, text: `not checked: the read of ${then} is less than 6 h before this one` };
   const off = Math.abs(relS - clockS);
   const apart = `${Math.round(off / 60)} min apart over ${(clockS / 86_400).toFixed(1)} days`;
   if (off * 1000 > ANCHOR_TOLERANCE_MS) return { ok: false, text: `the check against the read of ${then} failed: ${apart} (more than ${ANCHOR_TOLERANCE_MS / 60_000} min)` };
@@ -95,7 +102,7 @@ export function dateBlock3(records: Rec[], readAt: number, check?: { records: Re
     last = rel;
     return { rec, at: readAt - (rel1 - rel) * 1000 };
   });
-  const c = checkAnchor(rel1, readAt, check);
+  const c = checkAnchor(records, rel1, readAt, check);
   const quality = c.ok ? "checked" : "upper-bound";
   let note = `${anchorHead()}; ${c.text}${upperText(quality)}.`;
   if (restartAt !== undefined) note += ` Rows from row ${restartAt} on are older than a counter restart and are not dated.`;

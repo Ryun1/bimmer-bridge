@@ -437,8 +437,9 @@ const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
 /**
  * The view's times (wakeDating.ts) for the records that hold data: block 3 from its own newest
  * row, block 1 from the same call's block 3 (`ctx.batch`); both checked against block 3's earlier
- * read (`ctx.previous`, `ctx.block3Previous`). `rows` is absent when block 1 has no block 3 to
- * anchor on.
+ * read (`ctx.previous`, `ctx.block3Previous`). Block 3's newest row is the wake-up of block 3's own
+ * read, so block 1 is dated from that read's time (`ctx.block3ReadAt`), not its own. `rows`
+ * is absent when block 1 has no block 3 to anchor on.
  */
 function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prevRecs: Rec[] | undefined): { rows?: Map<Rec, DatedRow>; quality: Dating["quality"]; note: string } {
   const byRec = (rows: DatedRow[]) => new Map(rows.map((x) => [x.rec, x]));
@@ -451,13 +452,16 @@ function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prev
   if (!b3) return { quality: "upper-bound", note: "Times: not dated: block 3 is not in this call (its newest row is the anchor)." };
   const p3 = ctx.block3Previous;
   const check = p3 ? { records: parseBlock({ ...b3, systemResults: null, sets: p3.sets }).records, readAt: Date.parse(p3.at) } : undefined;
-  const d3 = dateBlock3(parseBlock(b3).records, readAt, check);
+  const d3 = dateBlock3(parseBlock(b3).records, ctx.block3ReadAt ?? readAt, check);
   const rows = dateBlock1(own, d3);
   // Block 3 dated nothing (no row, no counter on its newest row, no read time): its own note says why.
   if (d3.check === undefined) return { rows: byRec(rows), quality: d3.quality, note: d3.note.replace(/^Times: /, "Times, from block 3: ") };
   const notes = [`${anchorHead("block 3's newest row")}; ${d3.check}${upperText(d3.quality)}.`];
   if (rows.some((x) => x.why === "mileage below the dated rows")) notes.push("Rows below the oldest dated block-3 row's km are not dated (they may be older than a counter restart).");
-  if (rows.some((x) => x.why === "restart")) notes.push("Rows with a counter above the anchor's are older than a counter restart and are not dated.");
+  if (rows.some((x) => x.why === "restart")) {
+    const early = ctx.block3ReadAt !== undefined && ctx.block3ReadAt < readAt;
+    notes.push(early ? "Rows with a counter above the anchor's are not dated: they are newer than block 3's read or older than a counter restart." : "Rows with a counter above the anchor's are older than a counter restart and are not dated.");
+  }
   if (rows.some((x) => x.why === "no counter")) notes.push("Rows without a counter (0xFF…) are not dated.");
   if (rows.some((x) => x.why === "no mileage")) notes.push("Rows without a km are not dated.");
   return { rows: byRec(rows), quality: d3.quality, note: notes.join(" ") };

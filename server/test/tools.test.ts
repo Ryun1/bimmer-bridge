@@ -1275,7 +1275,7 @@ describe("ediabas_session_report", () => {
 
     const { call } = await connect({ env: withDir(), obdReader: { kind: "spp", path: "/dev/cu.FAKE-OBD" } });
     const r = await call("ediabas_session_report", { save: true });
-    expect(r.text).toMatch(/\n## OBD logs\n\n- same-day: label warm, preset warmup, started 2026-12-02 \d\d:30:00, 01:00 long, ended\n\nSummaries: obd_log_read\.\n\n## Changes/);
+    expect(r.text).toMatch(/\n## OBD logs\n\n- same-day: label warm, preset warmup, started 2026-12-02 \d\d:30:00, 01:00 long, ended\n\nSummaries: obd_log_read\.\n$/);
     expect(r.text).not.toContain("last-week");
     expect(agent.requests).toHaveLength(0);
   });
@@ -1342,7 +1342,7 @@ describe("ediabas_session_report", () => {
     expect(r.isError).toBeFalsy();
     const minute = (ms: number) => localTime(new Date(ms)).slice(0, 16);
     const t3 = Date.parse(T3);
-    const [readings, changes] = r.text.split(/\n## Changes since /);
+    const [changes, readings] = r.text.split(/\n## Readings\n/);
     const section = (job: string) => readings!.split(`### KGM_60 ${job}`)[1]!.split("\n### ")[0]!;
     expect(section(B3)).toMatch(new RegExp(`^\\| 1\\* \\| .* \\| about ${minute(t3)} \\|$`, "m"));
     expect(section(B1)).toMatch(new RegExp(`^\\| 1 \\| .* \\| about ${minute(t3 - 40_000)} \\|$`, "m"));
@@ -3711,6 +3711,33 @@ describe("value meanings through the tools", () => {
     expect(r.text).toContain("STAT_MODE=1 (= an; SGBD)");
     const raw = await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
     expect(raw.text).not.toContain("SGBD)");
+  });
+
+  it("ediabas_session_report asks the engine nothing: a table not read yet gives no meaning, one already read does", async () => {
+    const named: Responder = (r) => {
+      const table = r.query.get("table");
+      if (table) return { status: 200, body: { ecu: "NVE_65", file: "NVE_65.prg", source: "file", table, columns: ["WERT", "TEXT"], rowCount: 1, matched: 1, rows: [["1", "an"]], truncated: false } };
+      const d = describeFile(r);
+      if (!("body" in d) || !r.query.get("job")) return d;
+      return { ...d, body: { ...(d.body as object), results: [{ name: "STAT_MODE", type: "int", comment: "Beschreibung: Modus Gültige Werte: table TAB_MODE" }] } };
+    };
+    both(named, run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
+    const { call } = await connect();
+    const LEFT_OUT = "\n## Readings\n\nValue meanings may be missing for NVE_65 STATUS_TASTE: ";
+    // Raw: the pre-flight reads and keeps the description; no table is read.
+    await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
+    let before = agent.requests.length;
+    const cold = await call("ediabas_session_report");
+    expect(agent.requests.slice(before)).toEqual([]);
+    expect(cold.text).toContain("STAT_MODE=1");
+    expect(cold.text).not.toContain("SGBD)");
+    expect(cold.text).toContain(LEFT_OUT);
+    expect((await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" })).text).toContain("STAT_MODE=1 (= an; SGBD)");
+    before = agent.requests.length;
+    const warm = await call("ediabas_session_report");
+    expect(warm.text).toContain("STAT_MODE=1 (= an; SGBD)");
+    expect(warm.text).not.toContain("Value meanings may be missing");
+    expect(agent.requests.slice(before)).toEqual([]);
   });
 
   it("a failing describe leaves ediabas_job output unchanged", async () => {

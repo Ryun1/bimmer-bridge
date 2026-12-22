@@ -124,6 +124,30 @@ the reader is closed and no session file is left. A closing recorder also refuse
 arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
 bridge ([tools.md](docs/tools.md#obd_log_stop)).
 
+**Fixes in the stored views.**
+
+- A wake-up row's time says `about …` only when the counter was checked against a read at least 6 h
+  earlier that had another newest row. Two reads minutes apart always agreed, so times could be
+  hours late and still be called checked; they now print `no later than …`, and the note says why.
+- `ediabas_changes` and `ediabas_trend` give no engine-off average when a battery was registered
+  between the two reads (the DME's last registration differs), and `ediabas_changes` says so. Before,
+  only a counter that had gone down showed a reset. Nor is there one when only one of the reads has
+  the registration.
+- The live battery view prints the closed-circuit cycles decoded, not in the DME's German, and
+  `ediabas_fault_history` prints a frequency of -1 as `not counted`, as the other views do.
+- An entry in a session file or in `last-reads.json` that the server does not recognise is kept when
+  the file is rewritten, and named once in the server log. It was dropped without a word.
+- The car log is not overwritten when a second server wrote it between this one's read and its
+  write: the change is made again on the new list, and after 5 tries it is refused with a message
+  ([tools.md](docs/tools.md#the-car-log-file)).
+- The session report dates the cluster's block 1 from the time block 3 was read, not block 1's own:
+  read hours apart, block 1's `no later than …` could be hours too early.
+- The session report puts `## Changes` first, so a report cut to the text budget keeps it, and gives
+  each fault table's read time. A detail read before its table says so, and a different state in it
+  is no longer called a disagreement; `ediabas_changes` quotes it with its time.
+- `ediabas_session_report` asks the engine nothing, as documented: it could read an SGBD table for a
+  value's meaning, and so start an engine or wait behind a running sweep. It names the reads whose
+  meanings may be missing for that reason.
 **`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
 failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and
