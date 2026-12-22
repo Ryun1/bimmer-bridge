@@ -182,7 +182,7 @@ describe("release.sh on a scratch copy, run to its end with every tool it calls 
     expect(r.out).not.toContain("built and tested");
   }, 30_000);
 
-  it("a failing make-tarball.sh fails the run: no summary, no checksum, and nothing left of an earlier run", () => {
+  it("a failing make-tarball.sh fails the run: no summary, no checksum, and nothing left of an earlier run or of this one", () => {
     const earlier = ["bimmer-bridge-1.2.3.tar.gz", "bimmer-bridge-1.2.3.tar.gz.sha256", "bimmer-bridge-1.2.3-linux-aarch64.tar.gz", "old.skill"];
     for (const f of [...earlier, "bimmer-bridge-1.2.2.tar.gz", "notes.txt"]) repo.put(`release/${f}`, "earlier");
     const r = release([], "0.16.0", { ...LINUX, TARBALL_FAILS: "1" });
@@ -190,9 +190,8 @@ describe("release.sh on a scratch copy, run to its end with every tool it calls 
     expect(r.out).toContain("FAILED: scripts/make-tarball.sh");
     expect(r.out).not.toMatch(/built and tested|Checks passed|SHA-256:/);
     expect(calls().join("\n")).not.toContain("make-skill-files");
-    // This run's archive, and what is not of this version's output.
-    expect(files()).toEqual(["bimmer-bridge-1.2.2.tar.gz", "bimmer-bridge-1.2.3.tar.gz", "notes.txt"]);
-    expect(readFileSync(inOut("bimmer-bridge-1.2.3.tar.gz"), "utf8")).not.toBe("earlier");
+    // Only what is not of this version's output.
+    expect(files()).toEqual(["bimmer-bridge-1.2.2.tar.gz", "notes.txt"]);
   }, 30_000);
 
   it("a failing suite leaves nothing of an earlier run either", () => {

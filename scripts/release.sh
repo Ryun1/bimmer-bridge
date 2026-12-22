@@ -202,10 +202,11 @@ if [ -n "$DIRTY" ]; then NOT_RELEASE="$NOT_RELEASE the git tree is not clean"; f
 OUT="release"
 if [ -n "$NOT_RELEASE" ]; then OUT="release/not-a-release"; fi
 ARCHIVE="$OUT/bimmer-bridge-$VERSION.tar.gz"
+remove_output() { run_line "rm -f $ARCHIVE $ARCHIVE.sha256 $OUT/bimmer-bridge-$VERSION-*.tar.gz $OUT/*.skill"; }
 if [ "$NO_BUILD" -eq 0 ]; then
   # First of all, so that a run that fails leaves no older file that reads as this run's.
   step "Removing what an earlier run left in $OUT/"
-  run_line "rm -f $ARCHIVE $ARCHIVE.sha256 $OUT/bimmer-bridge-$VERSION-*.tar.gz $OUT/*.skill"
+  remove_output
 fi
 
 # ------------------------------------------------------------------------------ suites
@@ -285,6 +286,9 @@ if [ "$NO_BUILD" -eq 0 ]; then
     run_line "OBD_BLE_BT_TESTS= obd-ble/test.sh"
   fi
 
+  # A run that fails in these steps leaves none of its files: an archive whose tarball failed would
+  # read as a release's.
+  if [ "$DRY_RUN" -eq 0 ]; then trap remove_output EXIT; fi
   # From here on only what .github/workflows/release.yml runs: what is checked here is what a tag ships.
   step "The source archive ($ARCHIVE)"
   run scripts/make-source-archive.sh --out "$OUT" || die "scripts/make-source-archive.sh"
@@ -304,6 +308,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
     [ -f "${SKILL_FILES[0]}" ] || die "scripts/make-skill-files.sh left no .skill file in $OUT"
     ARCHIVE_SHA="$(sha256 "$ARCHIVE")"
     printf '%s\n' "$ARCHIVE_SHA" > "$ARCHIVE.sha256"
+    trap - EXIT
   fi
 fi
 

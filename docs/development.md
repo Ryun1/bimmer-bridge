@@ -508,7 +508,8 @@ scripts/release.sh --allow-dirty   # go on with a tree that is not clean (not a 
    so what it checks is what a tag ships. They write into `release/`; a run that is not a release
    (`--no-reference`, a tree that is not clean) writes the same names into `release/not-a-release/`.
    What an earlier run left there of this version's archive and tarball, and every `.skill` file, is
-   removed before the suites, so a run that fails leaves no older file that reads as its own;
+   removed before the suites, so a run that fails leaves no older
+   file that reads as its own, and one that fails while it makes them leaves none of them;
 6. writes the source archive `bimmer-bridge-VERSION.tar.gz` with
    `scripts/make-source-archive.sh` (`git archive` of `HEAD`, under the folder
    `bimmer-bridge-VERSION/`). The root `.gitattributes` marks `export-ignore`
