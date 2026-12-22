@@ -660,7 +660,9 @@ read was split by a pause (less than 6 h before it; their reads are shown too), 
 memory`, `## Readings` (every other read in its usual view, in a fenced block; `KGM_60` block 3
 checked against the earlier block-3 read the Changes section compares it with, and block 1 dated
 from the session's own block 3 with the same check, so both sections give one quality for one
-counter) and `## Changes since <local time of the previous session>` (the text of
+counter), `## OBD logs` (only with `obdReader` set, and only when a log was started on the same
+local day as the session or one merged into it: a line per log, oldest first, with its name, label,
+preset, start, length and whether it has an end line; the recorder is not asked) and `## Changes since <local time of the previous session>` (the text of
 `ediabas_changes`, or why there is none). No session stored says so.
 
 With `save: true` the result starts `Saved to <path>.` (first, so a report cut to the text budget
@@ -989,7 +991,8 @@ end line).
 | `session` | 1 to 200 characters | required | a name as `obd_log_list` gives it; anything else, a path included, is `invalid_arguments` |
 | `from` | an offset such as `+06:30` or an ISO time, at most 40 characters | the log's start | window start |
 | `to` | as `from` | the log's end | window end |
-| `bucketSec` | integer, 1–86400 | about 20 buckets | bucket width in seconds |
+| `bucketSec` | integer, 1–86400 | about 20 buckets (with `pids`, about 60) | bucket width in seconds |
+| `pids` | 1–6 keys (`volts`: the port voltage) or hex | none | answer with these PIDs as a table to chart, in place of the summary |
 
 **Returns** the summary: a header, a per-PID table, events (thresholds, with the port voltage's low
 mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and
@@ -998,9 +1001,21 @@ only):` with idle speed per 10 s for 2 minutes, coolant per minute with its calc
 time to 80 °C (or the last value), and fuel trims per minute for both banks (the exact rules, what is cut and the 30-minute cap:
 [obd.md](obd.md#a-cold-start-log)); "This log is still recording …" first when it is.
 
+With `pids`, a series: the log and window, the bucket width, each column's name and unit, a PID with
+no reading in the window (left out of the table), the gaps with their start and length, and a line
+when the log has no end line; then a blank line and CSV with the columns `time` (the bucket's
+start, ISO 8601 UTC), `offset_s` (seconds from the log's start) and one per PID by its key, each
+value the PID's mean in the bucket to four significant figures (`fuel_status`, `o2_present` and
+`obd_standard` are codes: the last reading). An empty cell is a bucket with no reading. A gap splits
+the bucket it falls in and leaves a row with no values, however short it is, so no value mixes its
+two sides and no line is joined across it; over 30 s with no reading does the same. The first row,
+and the first after a gap, has the time of its first reading. After the Mac slept, `time` is the wall clock's and
+`offset_s` the monotonic one's, which stood still: give `from` and `to` as offsets then. No reading of any PID asked for: a line saying so and what the
+window holds, no table.
+
 **Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a
 file that is not an OBD log, a `from` or `to` that is neither an offset nor an ISO time, or a `to`
-before `from`.
+before `from`, or an unknown PID in `pids`.
 
 ### `obd_log_compare`
 
@@ -1445,8 +1460,13 @@ unchanged), and a viewer's failure never fails, stalls or changes the log. With
 `"dashboard": false` there is no listener: the recorder listens on its Unix socket alone.
 
 **The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
-[--max-minutes N] | status | stop | list | summary <session> | compare <a> <b>` (`server/dist/obdlog.js`; an
-install's `bin/bimmer-bridge-obdlog`) reads the same settings file and talks to the same recorder.
+[--max-minutes N] | status | stop | list | summary <session> | export <session> [--out FILE] |
+compare <a> <b>` (`server/dist/obdlog.js`; an install's `bin/bimmer-bridge-obdlog`) reads the same
+settings file and talks to the same recorder. `export` has no tool: it saves a log as CSV, one row
+per line of the log (`time`, `offset_s`, `pid`, `key`, `name`, `value`, `unit`, `note`; a failed
+reading, a gap and the end have a note and no value), as `<session>.csv` in the captures folder,
+then `-2`, `-3` … when the name is taken, or as `--out` names it; a file that exists is never
+overwritten (`invalid_arguments`).
 It prints the same text as the tools; on failure the bracketed error on stderr and exit 1; a usage
 error exits 2.
 

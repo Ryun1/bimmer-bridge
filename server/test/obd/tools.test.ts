@@ -1,6 +1,6 @@
 // The obd_* tools and the bimmer-bridge-obdlog CLI against obdlogd started in this process
 // (startDaemon with FakeElm as the reader): no real reader, and no detached daemon is ever spawned.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -106,6 +106,7 @@ async function daemon(
 function obdDeps(extra: Partial<ObdToolDeps> = {}): ObdToolDeps {
   return {
     dataDir: dir,
+    capturesDir: join(dir, "captures"),
     reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" },
     bleHelperPath: "/opt/x/obd-ble",
     warnBelowVolts: 12.2,
@@ -178,7 +179,7 @@ describe("registration", () => {
     const props = (name: string) => Object.keys(tools.find((t) => t.name === name)!.inputSchema.properties ?? {}).sort();
     expect(props("obd_read")).toEqual(["pids"]);
     expect(props("obd_log_start")).toEqual(["label", "maxMinutes", "pids", "preset"]);
-    expect(props("obd_log_read")).toEqual(["bucketSec", "from", "session", "to"]);
+    expect(props("obd_log_read")).toEqual(["bucketSec", "from", "pids", "session", "to"]);
     expect(props("obd_log_list")).toEqual(["limit"]);
     expect(props("obd_log_compare")).toEqual(["a", "b"]);
   });
@@ -758,5 +759,81 @@ describe("the log tools' descriptions", () => {
     expect(tools.find((t) => t.name === "obd_log_start")?.description).toContain("when the live page is on, its address");
     expect(tools.find((t) => t.name === "obd_log_status")?.description).toContain("the live page's address while the recorder serves it");
     await client.close();
+  });
+});
+
+describe("obd_log_read with pids: a series to chart", () => {
+  it("answers with the table in place of the summary, for a window and a bucket, and starts no recorder", async () => {
+    writeTrimLog("2026-12-15T0900-before", 4);
+    const { call } = await connect();
+    const r = await call("obd_log_read", { session: "2026-12-15T0900-before", pids: ["rpm", "stft_b1"], from: "+00:10", to: "+00:20", bucketSec: 5 });
+    expect(r.isError).toBe(false);
+    expect(r.text.split("\n\n")[1]).toBe(
+      ["time,offset_s,rpm,stft_b1", "2026-12-15T09:00:10.000Z,10,700,4", "2026-12-15T09:00:15.000Z,15,700,4", "2026-12-15T09:00:20.000Z,20,700,"].join("\n"),
+    );
+    expect(r.text).not.toContain("Events:");
+    expect(spawned).toEqual([]);
+  });
+
+  it("an unknown PID, too many PIDs and a path as the session are refused", async () => {
+    writeTrimLog("2026-12-15T0900-before", 4);
+    const { call } = await connect();
+    expect((await call("obd_log_read", { session: "2026-12-15T0900-before", pids: ["nope"] })).text).toMatch(/^\[invalid_arguments\] Unknown OBD PID "nope"/);
+    expect((await call("obd_log_read", { session: "2026-12-15T0900-before", pids: ["rpm", "load", "coolant", "iat", "maf", "speed", "timing"] })).isError).toBe(true);
+    expect((await call("obd_log_read", { session: "../x", pids: ["rpm"] })).text).toMatch(/^\[invalid_arguments\] No OBD log named /);
+  });
+});
+
+describe("the CLI's export", () => {
+  const run = async (...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runObdCli(argv, new ObdActions(obdDeps()), { out: (t) => void out.push(t), err: (t) => void err.push(t) });
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  const S = "2026-12-15T0900-before";
+
+  it("saves to the captures folder, then beside it as -2; the log is left as it was and no recorder is started", async () => {
+    writeTrimLog(S, 4, 2);
+    const log = readFileSync(join(sessionsDir(dir), `${S}.jsonl`), "utf8");
+    const a = await run("export", S);
+    expect(a).toEqual({ code: 0, err: "", out: `Saved to ${join(dir, "captures", `${S}.csv`)} (16 readings, 0 gaps).` });
+    expect((await run("export", S)).out).toContain(`${S}-2.csv (`);
+    expect(readdirSync(join(dir, "captures")).sort()).toEqual([`${S}-2.csv`, `${S}.csv`]);
+    expect(readFileSync(join(dir, "captures", `${S}.csv`), "utf8").split("\n")).toHaveLength(1 + 16 + 1 + 1);
+    expect(readFileSync(join(sessionsDir(dir), `${S}.jsonl`), "utf8")).toBe(log);
+    expect(spawned).toEqual([]);
+  });
+
+  it("--out names the file; one that exists is refused and left as it is; a folder that is not there is said", async () => {
+    writeTrimLog(S, 4, 2);
+    const file = join(dir, "mine.csv");
+    expect((await run("export", S, "--out", file)).out).toMatch(/^Saved to .*mine\.csv \(16 readings/);
+    writeFileSync(file, "my notes");
+    const again = await run("export", S, "--out", file);
+    expect(again.code).toBe(1);
+    expect(again.err).toMatch(/^\[invalid_arguments\] .*mine\.csv exists already; it was left as it is/);
+    expect(readFileSync(file, "utf8")).toBe("my notes");
+    expect((await run("export", S, "--out", join(dir, "nope", "x.csv"))).err).toMatch(/^\[invalid_arguments\] The CSV could not be written: ENOENT/);
+  });
+
+  it("a captures folder that cannot be made is a config_error naming it", async () => {
+    writeTrimLog(S, 4, 2);
+    writeFileSync(join(dir, "captures"), "not a folder");
+    expect((await run("export", S)).err).toMatch(/^\[config_error\] The CSV could not be saved in the captures folder .*captures \(capturesDir\): /);
+  });
+
+  it("a log with no end line says it may have been cut off", async () => {
+    writeTrimLog(S, 4, 2, false);
+    expect((await run("export", S)).out).toMatch(/\nThis log has no end line: it may have been cut off\.$/);
+  });
+
+  it("a path as the session is refused; no session, a bad option and --out with no file are usage errors", async () => {
+    expect((await run("export", "../x")).err).toMatch(/^\[invalid_arguments\] No OBD log named /);
+    for (const argv of [["export"], ["export", S, "--to", "x"], ["export", S, "--out"], ["export", S, "extra"], ["export", "--out", "x"]]) {
+      const r = await run(...argv);
+      expect(r.code, argv.join(" ")).toBe(2);
+      expect(r.err).toMatch(/export <session> \[--out FILE\]/);
+    }
   });
 });
