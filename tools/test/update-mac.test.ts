@@ -74,6 +74,7 @@ beforeEach(() => {
   for (const [dir, to, s] of [[scriptsDir, "scripts", "update-mac.sh"], [referenceDir, "reference", "reference-engine.sh"], [referenceDir, "reference", "reference-replay.sh"]] as const) {
     if (existsSync(join(dir, s))) copyFileSync(join(dir, s), join(tmp, to, s));
   }
+  copyFileSync(join(scriptsDir, "zig-pin.json"), join(tmp, "scripts", "zig-pin.json"));
   writeFileSync(join(tmp, "server", "package.json"), '{\n  "name": "stub",\n  "version": "1.2.3"\n}\n');
   writeFileSync(join(tmp, "server", "package-lock.json"), "{}\n");
   bin = join(tmp, "bin");
@@ -184,7 +185,7 @@ describe("scripts/update-mac.sh --engine-only", () => {
     const tools = join(tmp, "tools");
     mkdirSync(tools);
     const which = (c: string) => spawnSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).stdout.trim();
-    for (const c of ["bash", "dirname", "basename", "cut", "date", "mv", "mkdir"]) symlinkSync(which(c), join(tools, c));
+    for (const c of ["bash", "dirname", "basename", "cut", "date", "mv", "mkdir", "sed"]) symlinkSync(which(c), join(tools, c));
     symlinkSync(join(bin, "zig"), join(tools, "zig"));
     symlinkSync(join(bin, "uname"), join(tools, "uname"));
     const sha256sum = which("sha256sum");
@@ -217,6 +218,22 @@ describe("scripts/update-mac.sh --engine-only", () => {
     expect(r.stderr).toContain("update-mac.sh: zig is 0.15.2; the engine needs 0.16.0.");
     expect(zigLog()).toEqual([]);
   });
+  it("takes the version it needs from scripts/zig-pin.json, and stops when that has none or is not there", () => {
+    const pin = join(tmp, "scripts", "zig-pin.json");
+    writeFileSync(pin, readFileSync(pin, "utf8").replace('"version": "0.16.0"', '"version": "0.99.0"'));
+    const other = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
+    expect(other.status).toBe(1);
+    expect(other.stderr).toContain("update-mac.sh: zig is 0.16.0; the engine needs 0.99.0.");
+    writeFileSync(pin, "{}\n");
+    const none = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
+    rmSync(pin);
+    const missing = run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" });
+    for (const r of [none, missing]) {
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`update-mac.sh: could not read the Zig version from ${pin}`);
+    }
+    expect(zigLog()).toEqual([]);
+  }, RUN_SCRIPT_MS);
   it("no zig on PATH says how to get it, and names --no-engine", () => {
     const r = run(["--no-pull", "--engine-only"], {}, { path: "/usr/bin:/bin" });
     expect(r.status).toBe(1);
@@ -387,10 +404,11 @@ describe("scripts/update-mac.sh after a pull", () => {
   beforeEach(() => {
     upstream = makeTempRepo("update-mac-upstream-");
     for (const d of ["kline", "ediabasd"]) upstream.put(`${d}/README.md`, "stub\n");
+    upstream.put("scripts/zig-pin.json", readFileSync(join(scriptsDir, "zig-pin.json")));
     upstream.put("server/package.json", '{\n  "version": "1.2.3"\n}\n');
     upstream.put("server/package-lock.json", "{}\n");
     upstream.put(".gitignore", "node_modules/\ndist/\nzig-out/\nengine-pin.json\n.npm-update/\n");
-    upstream.git("add", "kline", "ediabasd", "server", ".gitignore");
+    upstream.git("add", "kline", "ediabasd", "server", "scripts", ".gitignore");
     publish("first copy");
     clone = join(tmp, "clone");
     upstream.git("clone", "-q", upstream.dir, clone);

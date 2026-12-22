@@ -32,7 +32,7 @@ Every file, one line each:
 | `check-skips.sh` | holds a suite's skipped count to its pin in `skips.json` |
 | `skips.json` | each suite's skip pins per OS, with each skip's site and reason |
 | `fetch-zig.sh` | fetches the pinned Zig and checks its SHA-256 (CI and the release workflow) |
-| `zig-pin.json` | the Zig version, tarball URLs and SHA-256 values every release build uses |
+| `zig-pin.json` | the Zig version, tarball URLs and SHA-256 values: the one place they are pinned |
 | `linux-suite.sh` | the Zig suites on Linux in a Docker container (below) |
 | `fuzz-progress.sh` | whether a fuzz run is stuck or slow, for `.github/workflows/fuzz.yml` (below) |
 

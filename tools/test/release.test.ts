@@ -29,6 +29,7 @@ beforeEach(() => {
   mkdirSync(join(repo.dir, "scripts"));
   copyFileSync(join(root, "scripts", "release.sh"), join(repo.dir, "scripts", "release.sh"));
   chmodSync(join(repo.dir, "scripts", "release.sh"), 0o755);
+  copyFileSync(join(root, "scripts", "zig-pin.json"), join(repo.dir, "scripts", "zig-pin.json"));
   versions("1.2.3");
   repo.put("kline/src/core.zig", 'pub const version = "0.1.0";\n');
   repo.git("add", "-A");
@@ -198,6 +199,22 @@ describe("release.sh --dry-run", () => {
     const r = release(["--dry-run"], "0.17.0");
     expect(r.status).toBe(1);
     expect(r.out).toContain("zig is 0.17.0; the release needs 0.16.0");
+  });
+
+  it("takes the Zig version from scripts/zig-pin.json, and stops, dry run or not, when that has none", () => {
+    const pin = readFileSync(join(repo.dir, "scripts/zig-pin.json"), "utf8");
+    repo.put("scripts/zig-pin.json", pin.replace('"version": "0.16.0"', '"version": "0.99.0"'));
+    repo.git("commit", "-q", "-am", "another pin");
+    const other = release(["--dry-run"]);
+    expect(other.status).toBe(1);
+    expect(other.out).toContain("zig is 0.16.0; the release needs 0.99.0");
+    repo.put("scripts/zig-pin.json", "{}\n");
+    repo.git("commit", "-q", "-am", "no pin");
+    for (const args of [["--dry-run"], []]) {
+      const r = release(args);
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("FAILED: could not read the Zig version from scripts/zig-pin.json");
+    }
   });
 
   it("a tree with uncommitted changes is a dry run that would stop", () => {

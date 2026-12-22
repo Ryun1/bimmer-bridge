@@ -1,5 +1,5 @@
 {
-  "_": "The Zig every build for a release uses, from https://ziglang.org/download/index.json (index[version][platform].tarball and .shasum, read 2026-12-14). scripts/fetch-zig.sh, scripts/linux-suite.sh and scripts/make-tarball.sh read it; Formula/bimmer-bridge.rb holds the same values (tools/test/packaging.test.ts checks).",
+  "_": "The Zig every build for a release uses, from https://ziglang.org/download/index.json (index[version][platform].tarball and .shasum, read 2026-12-14). scripts/fetch-zig.sh, scripts/linux-suite.sh and scripts/make-tarball.sh read it, and scripts/release.sh and scripts/update-mac.sh its version; Formula/bimmer-bridge.rb holds the same values, and the setup-zig steps of the workflows the same version (tools/test/packaging.test.ts checks).",
   "version": "0.16.0",
   "tarballs": {
     "aarch64-linux": {

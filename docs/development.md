@@ -405,18 +405,17 @@ own `VERSION` may match too: leave it). The places today:
 
 1. `scripts/zig-pin.json`: `version`, and each platform's tarball URL and SHA-256 from
    <https://ziglang.org/download/index.json>. `scripts/fetch-zig.sh`, `scripts/linux-suite.sh` and
-   `scripts/make-tarball.sh` read it.
+   `scripts/make-tarball.sh` read it, and `scripts/release.sh` and `scripts/update-mac.sh` its `version`.
 2. `Formula/bimmer-bridge.rb`: the Zig resource of each platform (URL and SHA-256, the same as
    `scripts/zig-pin.json`; `tools/test/packaging.test.ts` checks), the unpacked folder name and the
    version check in `install`.
-3. `scripts/release.sh` (`ZIG_WANTED`) and `scripts/update-mac.sh` (`zig_wanted`).
-4. `.github/workflows/ci.yml` (the two `mlugg/setup-zig` steps' `version`) and
-   `.github/workflows/fuzz.yml`.
-5. `minimum_zig_version` in `ediabasd/build.zig.zon`, `kline/build.zig.zon` and
+3. `.github/workflows/ci.yml` and `.github/workflows/fuzz.yml`: the `version` of each
+   `mlugg/setup-zig` step (`tools/test/packaging.test.ts` holds them equal to the pin).
+4. `minimum_zig_version` in `ediabasd/build.zig.zon`, `kline/build.zig.zon` and
    `gate/build.zig.zon`.
-6. The tests that give a stub `zig` the version: `tools/test/packaging.test.ts`,
+5. The tests that give a stub `zig` the version: `tools/test/packaging.test.ts`,
    `tools/test/release.test.ts`, `tools/test/update-mac.test.ts`.
-7. The docs that name the version (this file's Prerequisites, [install.md](install.md), the
+6. The docs that name the version (this file's Prerequisites, [install.md](install.md), the
    READMEs).
 
 Then run every suite: a test that starts or stops skipping under the new Zig fails its pin in
@@ -481,7 +480,7 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    cover under a release input: `VERSION`, `global.json`, `policy/`, `gate/`, `kline/`,
    `ediabasd/`, `server/`, `obd-ble/`, `scripts/`, `tools/`, `skills/` or `reference/`. The message names the untracked
    files;
-3. refuses any Zig but 0.16.0, naming the version it found: a newer Homebrew `zig` must not
+3. refuses any Zig but the one `scripts/zig-pin.json` names (0.16.0), naming the version it found: a newer Homebrew `zig` must not
    silently build a different engine. On a Mac, a run that builds also needs `swiftc`
    (`xcrun --find swiftc`), for the OBD reader's helper in step 5: without it the run stops here,
    before the suites, with xcrun's own error;
@@ -616,8 +615,9 @@ re-run the failed job. CI never cancels a run on `main` for a later push, only a
 Zig comes from `scripts/fetch-zig.sh DIR`, which downloads the tarball `scripts/zig-pin.json` names for
 the runner's platform from ziglang.org and checks its SHA-256 before unpacking it (a mismatch
 fails the job before anything is built). `scripts/zig-pin.json` is the one place Zig 0.16.0's URLs
-and SHA-256 values are pinned: `scripts/linux-suite.sh` and `scripts/make-tarball.sh` read it, and a dev
-test holds the formula's resources to it. Elsewhere in CI, `mlugg/setup-zig` is pinned to a full
+and SHA-256 values are pinned: `scripts/linux-suite.sh`, `scripts/make-tarball.sh`, `scripts/release.sh`
+and `scripts/update-mac.sh` read it, and a dev test holds the formula's resources and the workflows'
+versions to it. Elsewhere in CI, `mlugg/setup-zig` is pinned to a full
 commit SHA (the test refuses a tag for any action outside `actions/*`, in the workflows and in
 any composite action under `.github/actions/`). The jobs:
 1. the source archive (`scripts/make-source-archive.sh`) and the `.skill` files, one per skill

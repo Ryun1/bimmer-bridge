@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One command for a release (docs/development.md, "Releasing"): checks that the versions agree, the
-# tree is clean and Zig is 0.16.0, runs every suite with each skipped count held to its pin
+# tree is clean and Zig is the pinned one (scripts/zig-pin.json), runs every suite with each skipped count held to its pin
 # (scripts/check-skips.sh, scripts/skips.json), builds the engines in ReleaseSafe, on macOS the OBD
 # reader's Bluetooth LE helper (obd-ble/test.sh: built and checked, never its Bluetooth checks), the
 # MCP server and the skill files, lays them out under release/stage (scripts/stage-install.sh) and checks the staged
@@ -28,7 +28,6 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
-ZIG_WANTED="0.16.0"
 NO_BUILD=0
 NO_REFERENCE=0
 DRY_RUN=0
@@ -147,6 +146,8 @@ fi
 # ------------------------------------------------------------------------------ Zig
 # Homebrew's zig moves on; a newer one must not silently build a different engine.
 step "Checking Zig"
+ZIG_WANTED="$(sed -n 's/^  "version": "\([^"]*\)",$/\1/p' scripts/zig-pin.json || true)"
+[ -n "$ZIG_WANTED" ] || die "could not read the Zig version from scripts/zig-pin.json"
 ZIG_STOP=0
 if command -v zig >/dev/null 2>&1; then ZIG_FOUND="$(zig version 2>/dev/null || echo unknown)"; else ZIG_FOUND="not found"; fi
 if [ "$ZIG_FOUND" = "$ZIG_WANTED" ]; then

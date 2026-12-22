@@ -23,7 +23,6 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-zig_wanted="0.16.0"
 
 usage() {
   echo "usage: scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]" >&2
@@ -88,6 +87,14 @@ if [ "$pull" = 1 ]; then
 fi
 
 if [ "$engine" = 1 ]; then
+  # Read after the pull, which may have brought another. sed, not node: the script needs no node before
+  # the engine is built and pinned.
+  zig_pin="$repo/scripts/zig-pin.json"
+  zig_wanted="$(sed -n 's/^  "version": "\([^"]*\)",$/\1/p' "$zig_pin" || true)"
+  if [ -z "$zig_wanted" ]; then
+    echo "update-mac.sh: could not read the Zig version from $zig_pin; nothing was built." >&2
+    exit 1
+  fi
   if ! command -v zig >/dev/null 2>&1; then
     echo "update-mac.sh: zig not found. The engine needs Zig $zig_wanted exactly on PATH (https://ziglang.org/download/ keeps it), or pass --no-engine to rebuild only the Mac server." >&2
     exit 1
