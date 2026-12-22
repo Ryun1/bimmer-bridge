@@ -17,8 +17,8 @@
         { "at": "kline/src/sys/darwin.zig:170", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:227", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:264", "why": "macOS only: the libproc constants and structs against the macOS SDK headers" },
-        { "at": "kline/src/holders.zig:348", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
-        { "at": "kline/src/holders.zig:375", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
+        { "at": "kline/src/holders.zig:376", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
+        { "at": "kline/src/holders.zig:403", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
         { "at": "kline/src/port.zig:610", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
       ]
     }
@@ -65,8 +65,8 @@
         { "at": "kline/src/sys/darwin.zig:170", "why": "macOS only: the ioctl constants against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:227", "why": "macOS only: the termios and IOKit definitions against the macOS SDK headers" },
         { "at": "kline/src/sys/darwin.zig:264", "why": "macOS only: the libproc constants and structs against the macOS SDK headers" },
-        { "at": "kline/src/holders.zig:348", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
-        { "at": "kline/src/holders.zig:375", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
+        { "at": "kline/src/holders.zig:376", "why": "macOS only: the holder scan against libproc's proc_listpidspath on a pty" },
+        { "at": "kline/src/holders.zig:403", "why": "macOS only: the holder scan on a cu./tty. pair of nodes (the Linux lookup reads /proc and has no sibling node)" },
         { "at": "kline/src/port.zig:610", "why": "a Linux pty forces 8 data bits and no parity (pty_set_termios), so 7O1 cannot be read back; kline probe checks the framing on the cable" }
       ]
     }
