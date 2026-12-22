@@ -39,9 +39,13 @@
 //! every check replaces it. A busy answer, a check that could not answer, no port, a clock that cannot be
 //! read, another port, or an older answer is not reused: the open scans as before. The Device
 //! does not know which request asked the check; within a request the engine runner's check
-//! comes just before the first live job's open, and requests are served one at a time. A
-//! process that opens the cable in the window is still kept out by libkline's lock file and
-//! `TIOCEXCL` (rule 4 in docs/safety.md), which the open always takes.
+//! comes just before the first live job's open, and requests are served one at a time.
+//!
+//! A process that opens the cable between the last scan and the open is not seen by either.
+//! What the open always takes (rule 4 in docs/safety.md) keeps out only part of that: libkline's
+//! lock file stops another open through libkline, and `TIOCEXCL` refuses every open of the device
+//! after it is set, but takes nothing from a process that already has the device open, which
+//! then reads beside this one ("Limits, accepted" in docs/safety.md).
 //!
 //! Threads: an open runs on the job's worker, inside the link's connect; a close runs where
 //! the link disconnects, under the link's handle lock (link/obd.zig), and takes no lock of its

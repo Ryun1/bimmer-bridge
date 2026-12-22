@@ -12,7 +12,7 @@ module. `ediabasd-net` is `reference/engine/ediabasd-net`, the .NET reference en
 ported from, which runs the service in `reference/engine/Core` on EdiabasLib and
 libkline and is never installed. Both are called `ediabasd`, take the same command line and
 config, and share the state directory. Each way the engine differs from the reference has a
-number, D1 to D75, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
+number, D1 to D78, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
 them by number (D69, D70, …), and the ones a client can see are under
 [Differences from the .NET reference engine](#differences-from-the-net-reference-engine).
 
@@ -86,9 +86,12 @@ cut off (the key stays for the clients that read it).
 `review` is `not_required` (no screen applies), `passed`, `needs_review`, `reviewed` (a pinned
 `reviewedJobs` entry that matches the description), or `not_checked`
 (`comments: false`). A pin that does not match gives `needs_review`; a pin with
-`comments: false` gives `not_checked`. Describe gives the same answer a run would. `comment` is `null` when not fetched or
-absent. A job is runnable only when `allowed` is true and `review` is `not_required`,
-`passed` or `reviewed`.
+`comments: false` gives `not_checked`. `allowed` and `rule` are what a run would give; for a
+group they also count the rules for the variant the cache names (D78), and a car that names
+another variant is judged by that one when the job runs. `review` is what a run without `args`
+would give but for one case: a job whose description this engine and EdiabasLib read differently is refused by
+the run whatever `review` says (D61). `comment` is `null` when not fetched or absent. A job is
+runnable only when `allowed` is true and `review` is `not_required`, `passed` or `reviewed`.
 
 With `job` — one job. The job name passes shape rules only; describing a denied job is allowed.
 ```json
@@ -792,7 +795,7 @@ of `_JOBCOMMENTS`. Checked against seven of the E61's files, a group file among 
 ## Differences from the .NET reference engine
 
 Where the engine answers otherwise than the .NET reference. Each is a numbered difference (D1 to
-D75) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
+D78) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
 contract can see:
 - **D69, a refusal at the request's end.** A request at whose end the cable is latched by a
   frame-gate refusal, in its `ENDE` or in a job that ran out of time and stopped, is answered
@@ -802,6 +805,7 @@ contract can see:
   request's `ENDE` as the job ended; it latches all the same, and `health` shows it.
 - **D70, a group's variant.** The engine applies `deny.ecuJobs` and restricted ECUs to the
   variant a group resolves to; the .NET reference judges the requested name only.
+  `describe` of a group does the same with the cached variant (D78).
 - **D72, the Mac's latch** names the Mac in the `frame_refused` message
   ([A latch the Mac server writes](#a-latch-the-mac-server-writes)).
 - **Audit lines** give `zig-stdio` or `zig-cli` as the remote address, where the .NET engine
@@ -837,6 +841,10 @@ contract can see:
   abandoned before a job started.
 - **D75, `startWithinSeconds`.** `jobs` takes a start limit, after which no further item is
   started ([`jobs`](#jobs)). The .NET engine refuses the parameter as an unknown property.
+- **D76, a missing job after a job that masked errors.** The engine answers `SYS-0008`; the .NET
+  engine can answer the earlier job's results as the missing job's.
+- **D77, a trace changes no job.** The .NET engine with `traceDir` set can fail a job that runs
+  without it, when an operand cannot be read for the trace's text.
 - **`ENDE`'s time.** The engine gives `ENDE` the same 10 s grace as a job (D66); the .NET engine
   bounds a job the same way but not its `ENDE`.
 - **Stdio lines and threads**: a line is measured in bytes (D60), ill-formed UTF-8 is not a

@@ -16,6 +16,7 @@
 //! groups, and the arguments and the results request (set before the job, on `store`).
 
 const std = @import("std");
+const trace_mod = @import("trace.zig");
 const machine = @import("machine.zig");
 const operand = @import("operand.zig");
 const container = @import("container.zig");
@@ -105,6 +106,7 @@ pub const Run = struct {
     /// ones for the other kinds.
     args: []const u8 = "",
     trace: ?*std.Io.Writer = null,
+    trace_reads: trace_mod.Reads = .upstream,
     max_steps: ?u64 = null,
     /// AbortJobFunc: set, the job ends cancelled before its next instruction (run.Options.cancel).
     cancel: ?*const std.atomic.Value(bool) = null,
@@ -246,7 +248,7 @@ pub const JobHost = struct {
         errdefer self.endJob();
 
         // The cancel is checked on the clock's Io (Clock.io): the one a wait re-arms it on.
-        var outcome = try run.runJob(m, .{ .host = self.host(), .trace = r.trace, .max_steps = r.max_steps, .io = o.clock.io, .cancel = r.cancel });
+        var outcome = try run.runJob(m, .{ .host = self.host(), .trace = r.trace, .trace_reads = r.trace_reads, .max_steps = r.max_steps, .io = o.clock.io, .cancel = r.cancel });
         switch (outcome) {
             .done => self.store.newSet() catch |e| {
                 outcome = .{ .failed = switch (e) {

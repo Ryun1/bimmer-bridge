@@ -421,7 +421,7 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   job whose module answers pending more than 4,096 times in one transmit gets the pending telegram
   as its answer where the reference would wait on.
 
-## The job service (D60 to D75)
+## The job service (D60 to D78)
 
 - D60 (proposed, to be confirmed by Ryan): a stdio request line is measured in bytes, at most
   65,536; the .NET engine measures it in UTF-16 units (`StdioServer.cs`, `line.Length`). A line of
@@ -685,3 +685,38 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   startWithinSeconds is absent, null or a whole number of seconds"). The cost if
   rejected: a client that must bound a request's end sends one job per request, and pays one open
   of the cable for each. Kept wrongly: none known; a request without the parameter runs as before.
+- D76 (proposed, to be confirmed by Ryan; safety): a job the SGBD does not have is always
+  `SYS-0008`, and an SGBD newer than the engine reads always `BIP-0009`, whatever errors the job
+  before it masked. Upstream reports both through `SetError`, which honours the trap mask the
+  last job left (`settmr`; only the start of the next job clears it): masked, `ExecuteJob`
+  returns as if the job had run, and the caller reads the last job's results under the missing
+  job's name. The reference does the same. `Engine.executeNamed` (`src/interp/engine.zig`,
+  `notRun`) leaves the mask out for these two errors, for a caller's job and for a group's
+  `IDENTIFIKATION` (whose `VARIANTE` upstream would then take from the last job's results). A
+  re-entered `close()` whose reopened SGBD has no `ENDE` ignores the mask too: the close fails
+  where upstream's would not, with no effect on an answer. A missing `INITIALISIERUNG`
+  (upstream's recursive call), and every error raised while a job runs, keep upstream's trap. No
+  golden case drives it. Held by the tests named "README D76"
+  (`engine_runner.zig`, `engine.zig`) and "a missing job is SYS-0008" (`engine.zig`). The cost if
+  rejected: within one request, one job's values can be answered as another's. Kept wrongly: none
+  known; a request that names a missing job is told so.
+- D77 (proposed, to be confirmed by Ryan; safety): `traceDir` never changes a job. Upstream
+  builds each trace line by reading the operands as the opcode does, so an operand past the
+  string's limit sets `BIP-0001` from the trace alone: it ends the job, or, masked, leaves a trap
+  bit that `jt`, `jnt` and `eerr` read. The reference with `traceDir` set does the same. The
+  engine runner's sink asks for quiet reads (`trace.Reads`, `JobSink.reads`): the text shows such
+  an operand with no bytes (`{ }`), and one that cannot be read at all as `?`, with no `SetError`
+  line for either, and the machine's trap and error state stay the job's. The sinks that are held
+  to upstream's own trace (the golden follower, `ediabasd-run`) keep upstream's reads. Held by
+  the tests "traceDir changes no job" (`engine_runner.zig`) and "logStep, quiet" (`trace.zig`).
+  The cost if rejected: a job can fail, or answer otherwise, only because tracing is on. Kept
+  wrongly: `ifh.trc` lacks the `SetError` lines the reference's trace of the same job has.
+- D78 (proposed, to be confirmed by Ryan; safety): `describe` of a group judges each job by the
+  variant too, as a run does (D70): `deny.ecuJobs` and a restricted ECU's own list, for the
+  variant the cache names, after the group's own name has passed (`Service.onVariant`,
+  `src/describe.zig`). Such a job shows `allowed: false` with the rule and `review`
+  `not_required`. The reference judges the group's name only, in `describe` as in a run. It
+  covers the variant known when `describe` answers: a car that names another at the next run is
+  judged by that one. Held by the test named "README D78" (`describe.zig`). The cost if rejected:
+  `describe` shows a job as runnable that the run then refuses. Kept wrongly: none known; the run
+  refuses the job either way.
