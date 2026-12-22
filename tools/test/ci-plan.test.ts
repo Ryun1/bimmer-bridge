@@ -103,6 +103,8 @@ describe("scripts/ci-plan.mjs: which CI jobs a change needs", () => {
       "scripts/check-skips.sh",
       "scripts/skips.json",
       "scripts/check-golden-rewrite.sh",
+      // A reference test reads every project file in the repo.
+      "watch/agent/EdiabasAgent.Core/EdiabasAgent.Core.csproj",
     ]) {
       expect(plan("pull_request", [path]).parity, path).toBe("true");
       expect(plan("pull_request", ["server/src/config.ts", path, "docs/api.md"]).parity, path).toBe("true");

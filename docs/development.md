@@ -145,12 +145,15 @@ The reference and parity harness runs in a pull request only when a file it read
 aside: anything under `reference/`, `policy/`, `third_party/`, `kline/` or `gate/` (the reference
 runs on `libkline`), `global.json`, what writes the fixture SGBDs (`ediabasd/build.zig`,
 `build.zig.zon`, and `fixtures.zig`, `sgbd_builder.zig` and `best_asm.zig` in
-`ediabasd/src/testing/`), `.github/`, and the scripts it runs. `scripts/ci-plan.mjs` lists the
+`ediabasd/src/testing/`), any `.csproj` (a test reads them all), `.github/`, and the scripts it runs. `scripts/ci-plan.mjs` lists the
 folders it does not read, so a path the script does not know runs every job. A change elsewhere in
 `ediabasd/` is held to the committed golden files by the Zig suites.
 
 A push to `main`, a manual run and the weekly run (Mondays, on `main`) run every job. The weekly
-run does not count for a release ([The release workflow](#the-release-workflow-the-tarballs-and-the-homebrew-formula)). To run every job on any
+run does not count for a release ([The release workflow](#the-release-workflow-the-tarballs-and-the-homebrew-formula)).
+GitHub disables a workflow with a schedule in a public repository after 60 days without activity in
+it, and the push and pull request runs stop with it: turn it on again under Actions, CI, "Enable
+workflow". To run every job on any
 pull request, start CI by hand on its branch (Actions, CI, "Run workflow", or
 `gh workflow run ci.yml --ref BRANCH`). If the Plan job fails, the jobs that wait for it are
 skipped and the run is red.

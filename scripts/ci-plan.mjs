@@ -17,7 +17,7 @@
 //
 // The parity job compares the Zig engine's golden files with what the .NET reference writes today,
 // so it can only change its answer when a file it reads does. A pull request whose every changed
-// path is a doc or known not to be read by it (PARITY_NEVER_READS, less PARITY_READS) skips it. A
+// path is a doc or known not to be read by it (PARITY_NEVER_READS and its exceptions) skips it. A
 // path in neither list, such as a new top-level folder, runs it. Every other event runs it.
 //
 // Usage: node scripts/ci-plan.mjs EVENT < changed-paths
@@ -36,7 +36,8 @@ const isDoc = (path) => path.startsWith("docs/") || path.endsWith(".md");
 const pullRequest = event === "pull_request";
 const macos = !pullRequest || paths.length === 0 || !paths.every(isDoc);
 
-// Folders the parity job reads nothing of, but for the files in PARITY_READS.
+// Folders the parity job reads nothing of, but for the files in PARITY_READS and every project file
+// (.csproj): a test of the reference reads all of the repo's, watch/agent/'s too.
 const PARITY_NEVER_READS = ["ediabasd/", "Formula/", "obd-ble/", "scripts/", "server/", "skills/", "tools/", "watch/"];
 const PARITY_READS = new Set([
   // The fixture SGBDs both engines run: `zig build fixtures` and the files that make their bytes.
@@ -51,7 +52,7 @@ const PARITY_READS = new Set([
   "scripts/ci-plan.mjs",
   "scripts/skips.json",
 ]);
-const parityMayRead = (path) => PARITY_READS.has(path) || !(isDoc(path) || PARITY_NEVER_READS.some((dir) => path.startsWith(dir)));
+const parityMayRead = (path) => PARITY_READS.has(path) || path.endsWith(".csproj") || !(isDoc(path) || PARITY_NEVER_READS.some((dir) => path.startsWith(dir)));
 const parity = !pullRequest || paths.length === 0 || paths.some(parityMayRead);
 
 const linuxLegs = [
