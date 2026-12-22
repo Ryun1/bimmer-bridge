@@ -16,7 +16,9 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
  * - The link is lost when a write or the port fails, or after 3 timeouts in a row: a `gap` line,
  *   then a new session through `deps.session()` with 1/2/4/8 s backoff (capped at 8); the gap
  *   line is written when the link is back (or the log ends), with `lastError` when an open failed.
- * - The wall clock jumping more than 5 s beyond the monotonic delta is a `gap` `mac slept`.
+ * - A Mac that slept is a `gap` `mac slept`, on either kind of monotonic clock. One that stops in
+ *   sleep: the wall clock jumps more than 5 s beyond it. One that runs on (Node's on a Mac): a loop
+ *   turn takes over 5 s longer than its lines' timeouts allow; one-shots, which have no such limit, do not count.
  * - Engine off: RPM 0 (read with every `ATRV` when the weights have no RPM), or no answer from the car (no data, bus errors, timeouts, no link) for
  *   `engineOffStopMs` → `end` `engine off`; with volts below `warnBelowVolts` for `lowVoltStopMs`
  *   while the engine is off → `end` `engine off, low voltage`.
@@ -93,6 +95,8 @@ interface OneShot {
 export const DEFAULT_ENGINE_OFF_STOP_MS = 600_000;
 
 const SLEEP_JUMP_MS = 5000;
+/** The most lines one loop turn sends (one-shots aside): `ATRV`, then RPM when it is not in the weights. */
+const LINES_PER_TURN = 2;
 const BACKOFF_CAP_MS = 8000;
 /** The longest `lastError` on a gap line. */
 const LAST_ERROR_MAX = 160;
@@ -156,6 +160,9 @@ export class Logger {
   private quietSince: number | null = null;
   /** Monotonic ms since the voltage first read below `warnBelowVolts`. */
   private lowSince: number | null = null;
+  /** Both clocks when `noteSleep` last looked. */
+  private seenWall = 0;
+  private seenMono = 0;
   private stopReason: string | null = null;
   private wakeStop: () => void = () => {};
   private readonly stopped: Promise<void>;
@@ -240,21 +247,16 @@ export class Logger {
   private async loop(): Promise<string> {
     const { clock } = this.deps;
     let nextVolts = clock.mono();
-    let prevWall = clock.now().getTime();
-    let prevMono = clock.mono();
+    this.lookAtClocks();
     for (;;) {
+      // Before the stop rules: a sleep can run past one of them, and the file must say why.
+      this.noteSleep(this.longestTurnMs());
       const stop = this.checkStop();
       if (stop !== null) return stop;
 
-      const wall = clock.now().getTime();
       const mono = clock.mono();
-      if (wall - prevWall - (mono - prevMono) > SLEEP_JUMP_MS) {
-        this.gap(new Date(prevWall), new Date(wall), prevMono, mono, "mac slept", 0);
-      }
-      prevWall = wall;
-      prevMono = mono;
-
       await this.drainOneShots();
+      this.noteSleep(Infinity);
 
       let lost: string | null;
       if (mono >= nextVolts) {
@@ -265,11 +267,33 @@ export class Logger {
         lost = await this.readPid(this.scheduledRequest(this.scheduler.next()));
       }
       if (lost !== null) {
+        // The link may be lost because the Mac slept: the reconnect's gap starts after the sleep's.
+        this.noteSleep(this.longestTurnMs());
         const end = await this.reconnect(lost);
         if (end !== null) return end;
-        prevWall = clock.now().getTime();
-        prevMono = clock.mono();
+        this.lookAtClocks();
       }
+    }
+  }
+
+  private lookAtClocks(): void {
+    this.seenWall = this.deps.clock.now().getTime();
+    this.seenMono = this.deps.clock.mono();
+  }
+
+  /** The longest a turn's own lines can take, with slack for a busy Mac. */
+  private longestTurnMs(): number {
+    return LINES_PER_TURN * (this.session?.longestSendMs ?? 0) + SLEEP_JUMP_MS;
+  }
+
+  /** Writes a `mac slept` gap when the time since the last look is a sleep: longer than `limitMs`, or the wall clock ran on without the monotonic one. */
+  private noteSleep(limitMs: number): void {
+    const wall0 = this.seenWall;
+    const mono0 = this.seenMono;
+    this.lookAtClocks();
+    const passed = this.seenMono - mono0;
+    if (passed > limitMs || this.seenWall - wall0 - passed > SLEEP_JUMP_MS) {
+      this.gap(new Date(wall0), new Date(this.seenWall), mono0, this.seenMono, "mac slept", 0);
     }
   }
 

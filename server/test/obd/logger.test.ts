@@ -544,6 +544,77 @@ describe("Logger", () => {
     expect(Date.parse(gaps[0]?.to as string) - Date.parse(gaps[0]?.from as string)).toBeGreaterThanOrEqual(3_600_000);
   });
 
+  describe("a sleep the monotonic clock runs through (as Node's does on a Mac)", () => {
+    const HOUR = 3_600_000;
+
+    it("a loop turn far longer than its timeouts is a 'mac slept' gap over the whole sleep", async () => {
+      const r = rig(
+        [
+          (c) => ({
+            "010C": costs(c, 160, (n) => {
+              if (n === 4) c.advance(HOUR);
+              if (n === 8) r.logger.stop("stopped by user");
+              return rpmReply(750);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 } },
+      );
+      await r.logger.run();
+      const gaps = ofType(r.lines(), "gap");
+      expect(gaps).toEqual([expect.objectContaining({ reason: "mac slept", attempts: 0 })]);
+      expect((gaps[0]?.m1 as number) - (gaps[0]?.m0 as number)).toBeGreaterThanOrEqual(HOUR);
+      expect(Date.parse(gaps[0]?.to as string) - Date.parse(gaps[0]?.from as string)).toBeGreaterThanOrEqual(HOUR);
+    });
+
+    it("is noted before the link it cost: 'mac slept', then the reconnect's gap", async () => {
+      const r = rig(
+        [
+          (c, i) => ({
+            "010C": costs(c, 160, (n) => {
+              if (i === 0 && n === 4) {
+                c.advance(HOUR);
+                queueMicrotask(() => r.elms[0]?.drop());
+              }
+              if (i === 1 && n === 4) r.logger.stop("stopped by user");
+              return rpmReply(750);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 } },
+      );
+      await r.logger.run();
+      const gaps = ofType(r.lines(), "gap");
+      expect(gaps.map((g) => g.reason)).toEqual(["mac slept", expect.stringContaining("bluetooth link lost")]);
+      expect(gaps[1]?.m0).toBe(gaps[0]?.m1);
+    });
+
+    it("is noted before the time limit it ran past ends the log", async () => {
+      const r = rig(
+        [(c) => ({ "010C": costs(c, 160, (n) => (n === 4 ? (c.advance(HOUR), rpmReply(750)) : rpmReply(750))) })],
+        { weights: { rpm: 1 }, maxDurationMs: 60_000 },
+      );
+      await r.logger.run();
+      expect(ofType(r.lines(), "gap").map((g) => g.reason)).toEqual(["mac slept"]);
+      expect(lastLine(r.lines())).toMatchObject({ type: "end", reason: "duration reached", gaps: 1 });
+    });
+
+    it("a slow reply and a long one-shot are no sleep", async () => {
+      const r = rig(
+        [(c) => ({ "010C": costs(c, 160, (n) => (n === 4 ? (c.advance(4000), rpmReply(750)) : rpmReply(750))) })],
+        { weights: { rpm: 1 } },
+      );
+      const run = r.logger.run();
+      await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(5));
+      await r.logger.runOneShot(async () => r.clock.advance(120_000));
+      const after = r.logger.status().samples;
+      await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(after + 2));
+      r.logger.stop("stopped by user");
+      await run;
+      expect(ofType(r.lines(), "gap")).toEqual([]);
+    });
+  });
+
   it("a bus search longer than three timeouts reconnects: its late STOPPED is no answer and does not reset the count", async () => {
     const r = rig(
       [(c) => ({ "010C": costs(c, 160, rpmReply(700)) })],
