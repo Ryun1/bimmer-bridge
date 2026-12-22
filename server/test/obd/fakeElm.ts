@@ -2,8 +2,8 @@ import { BridgeError } from "../../src/errors.js";
 import { defaultObdPolicyPath, judgeLine, loadObdPolicy, type ObdPolicy } from "../../src/obd/policy.js";
 import type { Port } from "../../src/obd/port.js";
 
-/** A reply: the text the ELM prints for a line (no echo, no prompt), or a function of how many times the line has been sent (1 for the first). */
-export type FakeReply = string | ((n: number) => string);
+/** A reply: the text the ELM prints for a line (no echo, no prompt), or a function of how many times the line has been sent (1 for the first); null: it prints nothing, and is ready again. */
+export type FakeReply = string | ((n: number) => string | null);
 
 export interface FakeElmOptions {
   /** Delay before every reply, ms (default 0: the next macrotask). */
@@ -58,6 +58,10 @@ export class FakeElm implements Port {
   /** What it ran, in order: each line as it reached it, so a cut line is here as what was left of it. */
   readonly executed: string[] = [];
   private lastRun = "";
+  /** While it restarts: what arrives, run when it is up. */
+  private booting: string[] | null = null;
+  /** After a restart the first request searches the bus for this long, ms. */
+  private searchMs = 0;
   private readonly policy: ObdPolicy;
   private readonly counts = new Map<string, number>();
   private dataCbs: ((chunk: Buffer) => void)[] = [];
@@ -84,7 +88,31 @@ export class FakeElm implements Port {
     else setTimeout(() => this.arrive(line), this.opts.linkMs);
   }
 
+  /**
+   * It restarts by itself (a voltage dip): for `bootMs` it runs nothing, then it prints its banner and
+   * runs what has arrived. The banner's prompt comes `splitMs` after the banner; the first request then takes `searchMs`.
+   */
+  restart(o: { bootMs: number; splitMs?: number; searchMs: number }): void {
+    if (this.busy !== null) clearTimeout(this.busy);
+    this.busy = null;
+    this.booting = [];
+    this.searchMs = o.searchMs;
+    setTimeout(() => {
+      this.push("\r\rELM327 v1.5\r\r");
+      setTimeout(() => {
+        this.push(">");
+        const waiting = this.booting ?? [];
+        this.booting = null;
+        for (const line of waiting) this.arrive(line);
+      }, o.splitMs ?? 0);
+    }, o.bootMs);
+  }
+
   private arrive(line: string): void {
+    if (this.booting !== null) {
+      this.booting.push(line);
+      return;
+    }
     if (this.busy !== null) {
       // The real ELM: any character while it works stops it; the new line is not run.
       clearTimeout(this.busy);
@@ -118,8 +146,13 @@ export class FakeElm implements Port {
     if (this.dead || this.opts.silentFor?.includes(line)) return;
     if (this.opts.losePromptOf?.[0] === line && this.opts.losePromptOf[1] === n) return;
     const text = this.replyFor(line, n);
+    if (text === null) return;
     const own = this.opts.delayFor?.[line];
-    const delay = (typeof own === "function" ? own(n) : own) ?? this.opts.delayMs ?? 0;
+    let delay = (typeof own === "function" ? own(n) : own) ?? this.opts.delayMs ?? 0;
+    if (this.searchMs > 0 && /^[0-9A-F]+$/.test(line)) {
+      delay = this.searchMs;
+      this.searchMs = 0;
+    }
     // What is left of a cut line can start after the next line has: both are answered.
     const mine = setTimeout(() => {
       if (this.busy === mine) this.busy = null;
@@ -160,7 +193,7 @@ export class FakeElm implements Port {
     for (const cb of this.dataCbs) cb(Buffer.from(text, "latin1"));
   }
 
-  private replyFor(line: string, n: number): string {
+  private replyFor(line: string, n: number): string | null {
     const s = this.script[line];
     if (typeof s === "function") return s(n);
     if (typeof s === "string") return s;

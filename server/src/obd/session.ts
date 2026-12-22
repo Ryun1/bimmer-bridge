@@ -1,7 +1,7 @@
 import { BridgeError, cleanText } from "../errors.js";
 import { parseVolts, protocolFromDpn } from "./decode.js";
 import type { Port } from "./port.js";
-import { parseReply, type Protocol, type Reply } from "./reply.js";
+import { holdsData, parseReply, type Protocol, type Reply, type Status } from "./reply.js";
 
 /**
  * One conversation with an ELM327 over a `Port`: write a line, collect everything up to the `>`
@@ -55,21 +55,44 @@ const names = (r: Reply): boolean => r.kind === "text" && READER_NAME.test(r.lin
 /** A name in one form, however the reader spaces it or breaks it into lines. */
 const plain = (lines: string) => lines.replace(/\s+/g, "").toUpperCase();
 
-/** The one place that says whether a reply is in step with its line. */
-function judge(line: string, r: Reply): Verdict {
-  const at = line.startsWith("AT") || line.startsWith("ST");
+/** What a reply to `ATI` calls the reader when that is no ELM327's name; "" when it is one, or is no name at all but another line's answer. */
+function otherName(raw: string): string {
+  const r = parseReply("ATI", raw, null);
+  if (r.kind !== "text" || names(r)) return "";
+  const name = r.lines.join(" ");
+  return /^(OK|[0-9A-F\s]*)$/i.test(name) || parseVolts(name) !== null ? "" : name;
+}
+
+/** The statuses that end a request: what the reader says of the bus once it has run one. */
+const REQUEST_ENDS: ReadonlySet<Status> = new Set([
+  "no_data",
+  "bus_init_error",
+  "unable_to_connect",
+  "bus_busy",
+  "bus_error",
+  "fb_error",
+  "data_error",
+  "buffer_full",
+  "can_error",
+]);
+
+/**
+ * The one place that says whether a reply is in step with its line. For a request it names what its
+ * own answer can be, and all else is foreign, no text at all too: a reader that restarts by itself
+ * prints its banner and a prompt, and may then run the request it had been sent meanwhile. `raw` is
+ * the reply before it was parsed, which drops what is not a frame.
+ */
+function judge(line: string, r: Reply, raw = ""): Verdict {
   if (r.kind === "status") {
-    // Stopped, or restarted by itself: whatever it was doing, it did not run this line to its end.
-    if (r.status === "stopped" || r.status === "low_voltage_reset" || r.status === "activity_alert") return "foreign";
-    if (at) return r.status === "unknown_command" ? "unsure" : "foreign";
-    // `?` to a request: what reached the reader was not the request.
-    return r.status === "unknown_command" ? "foreign" : "own";
+    if (!line.startsWith("AT") && !line.startsWith("ST")) return REQUEST_ENDS.has(r.status) ? "own" : "foreign";
+    return r.status === "unknown_command" ? "unsure" : "foreign";
   }
   if (r.kind === "frames") {
     const service = Number.parseInt(line.slice(0, 2), 16);
     const pid = line.length > 2 ? Number.parseInt(line.slice(2, 4), 16) : null;
     const own = r.frames.some(({ bytes: b }) => (b[0] === 0x7f ? b[1] === service : b[0] === service + 0x40 && (pid === null || b[1] === pid)));
-    return own || r.frames.length === 0 ? "own" : "foreign";
+    // Data that failed the frame check (a bad checksum) is this request's answer, damaged.
+    return own || (r.frames.length === 0 && holdsData(raw)) ? "own" : "foreign";
   }
   if (r.lines.length === 0) return "unsure";
   const first = r.lines[0] ?? "";
@@ -115,6 +138,8 @@ export class ElmSession {
   private isLost = false;
   /** `ATI`'s answer, from `init`, in its `plain` form. */
   private identity = "";
+  /** What the reader called itself in a resync that failed, when that is a name, but not one of an ELM327. */
+  private unknownName: string | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private closedWhy: string | null = null;
   private readonly port: Port;
@@ -130,8 +155,9 @@ export class ElmSession {
 
   /**
    * Resets and sets up the ELM, lets it find the bus with `0100`, then reads the protocol. `ATZ` and
-   * `0100` get the first timeout. `[obd_reader_unavailable]`, with no request written, when the
-   * reader's answers cannot be brought in step with the lines.
+   * `0100` get the first timeout. `[obd_reader_unavailable]` when the reader's
+   * answers cannot be brought in step with the lines: before `0100`, so with no request written, or
+   * at `ATDPN`, after it.
    */
   init(): Promise<ElmInfo> {
     return this.enqueue(() => this.open());
@@ -268,7 +294,7 @@ export class ElmSession {
       }
     });
     const reply = parseReply(line, raw, this.protocol);
-    this.outOfStep = judge(line, reply) === "foreign";
+    this.outOfStep = judge(line, reply, raw) === "foreign";
     return reply;
   }
 
@@ -278,7 +304,8 @@ export class ElmSession {
    * thing the reader says to an `ATI` is its name and it then says nothing more for a while: another
    * line's late reply, `STOPPED` or the answer to what was left of a cut line all make that false,
    * and the `ATI` is asked again once the reader is quiet. Each pause is twice the last: what was
-   * left of a line can be a new reset or search, which an `ATI` too soon would only start again.
+   * left of a line can be a new reset or search, which an `ATI` too soon would only start again. The
+   * name has to be followed by as long a quiet: a slow reader's name can be the last `ATI`'s.
    */
   private async resync(ms: number): Promise<boolean> {
     const until = performance.now() + ms;
@@ -295,6 +322,8 @@ export class ElmSession {
       }
       return false;
     };
+    let before = "";
+    this.unknownName = null;
     this.owed = false;
     this.buf = "";
     this.recovering = true;
@@ -305,10 +334,15 @@ export class ElmSession {
         this.buf = "";
         this.port.write("ATI");
         const first = await this.nextPrompt(Math.min(left(), this.timeoutMs));
-        if (first !== null && this.isName(first) && (await silence(quietMs))) {
+        if (first !== null && this.isName(first) && (await silence(pauseMs))) {
           this.outOfStep = false;
+          this.unknownName = null;
           return true;
         }
+        // The same name twice running: that is what it is called, not another line's late answer.
+        const name = first === null ? "" : otherName(first);
+        this.unknownName = name !== "" && name === before ? name : null;
+        before = name;
         await silence(pauseMs);
         pauseMs *= 2;
       }
@@ -348,6 +382,13 @@ export class ElmSession {
 
   private notInStep(): BridgeError {
     this.outOfStep = true;
+    if (this.unknownName !== null) {
+      return new BridgeError(
+        "obd_reader_unavailable",
+        `The OBD reader answered "${cleanText(this.unknownName, 40)}" to ATI, the question for its name. The bridge does not know it as an ELM327, ` +
+          "so it was not used and the car was asked nothing more. The user needs an ELM327 reader, or one that says it is one.",
+      );
+    }
     return new BridgeError(
       "obd_reader_unavailable",
       "The OBD reader's answers are out of step with what it is sent, so it was not used and the car was asked nothing more. " +

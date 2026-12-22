@@ -129,6 +129,11 @@ export function parseReply(sent: string, raw: string, protocol: Protocol | null)
   return { kind: "frames", frames: parseFrames(kept, protocol), searched };
 }
 
+/** Whether a line of `raw` is hex data as long as the shortest K-line frame (five bytes): longer than any request's echo or an `AT` line's answer. */
+export function holdsData(raw: string): boolean {
+  return raw.split(/[\r\n]+/).some((l) => /^[0-9A-F]{10,}$/.test(compact(l.replace(/\0/g, "").trim().replace(SEARCHING, "").replace(BUS_INIT_OK, ""))));
+}
+
 function pairs(hex: string): number[] {
   const out: number[] = [];
   for (let i = 0; i + 1 < hex.length; i += 2) out.push(parseInt(hex.slice(i, i + 2), 16));

@@ -148,9 +148,11 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   one lost prompt no longer costs a reconnect, and none (about 15 s) means it stopped answering.
 - No request goes to a reader that may still be working on an earlier line, also not one a closed
   session left: a new session asks the reader its name (`ATI`) before anything but the reset, and
-  again after any answer that was not its line's. A reader written to while it works can lose the
+  again after any answer that was not its line's (an empty one, or the banner of a reader that
+  restarted by itself, is not a request's). A reader written to while it works can lose the
   start of a line, and what is left of a request can be another one. Opening takes about half a
-  second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`.
+  second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`, and
+  one that gives a name the bridge does not know as an ELM327's fails with that name in the message.
 - A call that meets a recorder on its way out starts a new one, and no longer fails with
   `obd_no_daemon` when the old one is gone within about 2 s.
 - The live page says the log has ended when a full disk did not take its last line, and its counts

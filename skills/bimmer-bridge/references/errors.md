@@ -229,6 +229,9 @@ on the path to the car.
 - **`[obd_reader_unavailable]` "The OBD reader's answers are out of step"**: the reader opened, but
   its answers did not match what it was sent, so the bridge did not use it. The user unplugs the
   reader, plugs it back in with the ignition on, then asks again.
+- **`[obd_reader_unavailable]` "The OBD reader answered "…" to ATI"**: the reader gave a name the
+  bridge does not know as an ELM327's. Unplugging it does not help: tell the user the name it gave,
+  and that the bridge needs an ELM327 reader.
 - **`[obd_reader_unavailable]` "The OBD log is reconnecting to the reader"**: a log is running
   and has lost the reader for now; it reconnects by itself. Ask again shortly.
 - **`[obd_bus_init_failed]`**: the reader answered but found no car on the bus
