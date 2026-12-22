@@ -166,6 +166,14 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   one that gives a name the bridge does not know as an ELM327's fails with that name in the message.
 - A call that meets a recorder on its way out starts a new one, and no longer fails with
   `obd_no_daemon` when the old one is gone within about 2 s.
+- `obd_log_start` goes on with the reader that is open, where it closed it and opened it again. Over the
+  Veepeak's Bluetooth serial port only the first open after a pairing carries data, so no log could
+  start after `obd_health` ([obd.md](docs/obd.md#pairing-the-veepeak-spp)).
+- A reader that restarts by itself in a log, as a voltage dip while the engine is cranked can make it, is
+  set up again on the same link. The log notes a gap `reader restarted` and goes on; it logged
+  `no_data` for every PID until it ended.
+- Who holds the open reader is one value in the recorder with one function that changes it
+  ([architecture.md](docs/architecture.md#inside-the-mcp-server)); it was spread over six flags.
 - The live page says the log has ended when a full disk did not take its last line, and its counts
   are the whole log's when it is opened late in a long one.
 - The message for a call the recorder has not answered in time no longer says that nothing more was
