@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, constants, ftruncateSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -9,16 +9,16 @@ import { BridgeError, cleanText } from "../errors.js";
 import { openBlePort } from "./blePort.js";
 import { Dashboard, type DashboardEvent, type DashboardOptions } from "./dashboard.js";
 import { dashboardPids } from "./dashboardMeta.js";
-import { currentValue, decodeDtcs, decodeVin, pidValue, supportedPids } from "./decode.js";
 import { Logger, type LoggerObserver, type LoggerStatus } from "./logger.js";
-import { PIDS, pidByKey, type PidDef } from "./pids.js";
-import { buildRequest, type ObdPolicy, type ObdRequest } from "./policy.js";
-import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
+import { takeLock, type Lock } from "./lock.js";
+import { hex2, line, pidDef, pidLines, readDtcs, readHealth, readPids } from "./ops.js";
+import { pidByKey, type PidDef } from "./pids.js";
+import type { ObdPolicy } from "./policy.js";
+import { openSppPort, type Port } from "./port.js";
 import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
 import { ReaderOwner, type RunningLog } from "./readerOwner.js";
-import { answers, preferEngine, sourceHex, type Reply } from "./reply.js";
-import { UnsentError, type ElmInfo, type ElmSession } from "./session.js";
+import type { ElmSession } from "./session.js";
 import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
@@ -114,10 +114,6 @@ const DEFAULT_SESSION_IDLE_MS = 60_000;
 const DASHBOARD_START_TIMEOUT_MS = 2000;
 const VOLTS_EVERY_SEC = 10;
 const MAX_PIDS = 12;
-/** The freeze-frame PIDs `dtcs` asks for after the DTC that stored the frame. */
-const FREEZE_KEYS = ["fuel_status", "load", "coolant", "stft_b1", "ltft_b1", "stft_b2", "ltft_b2", "map", "rpm", "speed", "timing", "iat", "maf", "throttle"];
-
-const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : "internal_error");
 
 /** A session file's line as the live page's event: an `error` line is `readfail` (never `error`); the `type` is dropped; the header is not sent. */
@@ -157,66 +153,6 @@ interface LogRun extends RunningLog {
   endReason: string | null;
 }
 
-/** The lock: an flock taken by the open itself (macOS), or a pid file elsewhere (Linux CI; plan 9 dropped Linux as a target). */
-interface Lock {
-  release(): void;
-}
-
-function takeLock(path: string): Lock | null {
-  if (process.platform === "darwin") {
-    let fd: number;
-    try {
-      fd = openSync(path, constants.O_RDWR | constants.O_CREAT | O_EXLOCK | constants.O_NONBLOCK, 0o600);
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (code === "EAGAIN" || code === "EWOULDBLOCK") return null;
-      throw e;
-    }
-    try {
-      ftruncateSync(fd, 0);
-      writeSync(fd, `${process.pid}\n`, 0);
-    } catch {
-      // Information only.
-    }
-    return { release: () => closeSync(fd) };
-  }
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-      writeSync(fd, `${process.pid}\n`);
-      closeSync(fd);
-      return {
-        release: () => {
-          try {
-            unlinkSync(path);
-          } catch {
-            // Gone already.
-          }
-        },
-      };
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      const pid = Number.parseInt(readFileSync(path, "utf8"), 10);
-      if (Number.isInteger(pid) && pid > 0 && alive(pid)) return null;
-      try {
-        unlinkSync(path); // A crashed daemon's.
-      } catch {
-        // Someone else removed it.
-      }
-    }
-  }
-  return null;
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 function caffeinate(): KeepAwakeHold {
   if (process.platform !== "darwin") return { stop: () => {} };
   const child = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
@@ -254,34 +190,6 @@ function parseArgs<T>(schema: z.ZodType<T>, op: string, args: unknown): T {
     throw new BridgeError("invalid_arguments", `Bad arguments for ${op}: ${first ? `${first.path.join(".") || "(root)"}: ${first.message}` : "invalid"}.`);
   }
   return r.data;
-}
-
-function pidDef(keyOrHex: string): PidDef {
-  const def = pidByKey(keyOrHex);
-  if (!def) throw new BridgeError("invalid_arguments", `Unknown OBD PID "${cleanText(keyOrHex, 20)}": use a key from the PID table (rpm, coolant, …) or its hex.`);
-  return def;
-}
-
-/** Builds a line from numbers; a refusal is `[obd_line_refused]` with its rule, nothing sent. */
-function line(policy: ObdPolicy, r: ObdRequest): string {
-  const built = buildRequest(policy, r);
-  if ("refused" in built) throw lineRefused(describe(r), built.refused);
-  return built.line;
-}
-
-function describe(r: ObdRequest): string {
-  const s = Number.isInteger(r.service) && r.service >= 0 && r.service <= 0xff ? hex2(r.service) : "??";
-  return `service ${s}${r.pid === undefined ? "" : ` PID ${Number.isInteger(r.pid) ? hex2(r.pid) : "??"}`}`;
-}
-
-/** `ATRV` at the start of an op (design §5.9): the port voltage, or null when the reader gave none in time. */
-async function opVolts(s: ElmSession): Promise<number | null> {
-  try {
-    return await s.volts();
-  } catch (e) {
-    if (e instanceof BridgeError && e.code === "obd_timeout") return null;
-    throw e;
-  }
 }
 
 export async function startDaemon(opts: DaemonOptions): Promise<DaemonHandle> {
@@ -488,12 +396,16 @@ class Daemon implements DaemonHandle {
       case "dtcs":
         return this.audited(op, undefined, () => {
           parseArgs(NoArgs, op, args);
-          return this.reader.oneShot((s, info) => this.dtcs(s, info));
+          return this.reader.oneShot((s, info) => readDtcs(this.opts.policy, s, info));
         });
       case "health":
         return this.audited(op, undefined, () => {
           parseArgs(NoArgs, op, args);
-          return this.reader.oneShot((s, info) => this.health(s, info));
+          return this.reader.oneShot(async (s, info) => ({
+            reader: readerLabel(this.opts.reader),
+            ...(await readHealth(this.opts.policy, s, info)),
+            log: this.log === null ? { running: false } : { running: true, session: this.log.session },
+          }));
         });
       case "shutdown":
         if (this.log !== null) {
@@ -607,7 +519,7 @@ class Daemon implements DaemonHandle {
     }, this.idleExitMs);
   }
 
-  // ---- ops ----
+  // ---- a one-shot read, and the log ----
 
   private async readOp(rawArgs: unknown): Promise<unknown> {
     const t0 = performance.now();
@@ -616,32 +528,9 @@ class Daemon implements DaemonHandle {
       args = parseArgs(ReadArgs, "read", rawArgs);
       const a = args;
       const service = a.service ?? 0x01;
-      const defs = a.pids.map(pidDef);
-      // Every line is built (and judged) before anything is sent: a refusal sends nothing.
-      const reqs = defs.map((def) => ({ def, line: line(this.opts.policy, { service, pid: def.pid }) }));
+      const lines = pidLines(this.opts.policy, a.pids, service);
       if (service !== 0x01) throw new BridgeError("invalid_arguments", "read reads service 01 (current data) only.");
-      const result = await this.reader.oneShot(async (s) => {
-        const volts = await opVolts(s);
-        const values = [];
-        for (const r of reqs) {
-          let v: { value: number } | { status: string };
-          try {
-            v = currentValue(r.def, await s.send(r.line));
-          } catch (e) {
-            if (e instanceof BridgeError && e.code === "obd_timeout") v = { status: e instanceof UnsentError ? "reader_busy" : "timeout" };
-            else throw e;
-          }
-          values.push({
-            pid: hex2(r.def.pid),
-            key: r.def.key,
-            name: r.def.name,
-            unit: r.def.unit,
-            value: "value" in v ? v.value : null,
-            ...("status" in v ? { status: v.status } : {}),
-          });
-        }
-        return { volts, values };
-      });
+      const result = await this.reader.oneShot((session) => readPids(session, lines));
       await this.auditRead(t0, "ok", a.pids, undefined);
       return result;
     } catch (e) {
@@ -659,108 +548,6 @@ class Daemon implements DaemonHandle {
       job: pids?.map((p) => cleanText(p, 16)).join(","),
       rule,
     });
-  }
-
-  private async dtcs(s: ElmSession, info: ElmInfo): Promise<unknown> {
-    const p = this.opts.policy;
-    const protocol = info.protocol ?? "kwp";
-    const frames = async (l: string) => {
-      const r = await s.send(l);
-      return r.kind === "frames" ? r.frames : [];
-    };
-    const perSource = (list: { source: number; codes: string[] }[]) => list.map((x) => ({ source: sourceHex(x.source), codes: x.codes }));
-
-    const volts = await opVolts(s);
-    const milDef = pidDef("dtc_count");
-    const mil = await s.send(line(p, { service: 0x01, pid: milDef.pid }));
-    // Bit 7 of the first byte is the module's MIL, the rest its stored-code count.
-    const modules = answers(mil, { service: 0x01, pid: milDef.pid }).flatMap(({ source, data: [a] }) =>
-      a === undefined ? [] : [{ source: sourceHex(source), mil: (a & 0x80) !== 0, count: a & 0x7f }],
-    );
-    const stored = perSource(decodeDtcs(await frames(line(p, { service: 0x03 })), protocol));
-    const pending = perSource(decodeDtcs(await frames(line(p, { service: 0x07 })), protocol));
-
-    // The freeze frame: PID 02 is the DTC that stored it; 0000 means that module has none.
-    const ffReply = await s.send(line(p, { service: 0x02, pid: 0x02, frame: 0x00 }));
-    const holders = answers(ffReply, { service: 0x02, pid: 0x02, frame: 0x00 }).filter(({ data: [hi, lo] }) => (hi ?? 0) !== 0 || (lo ?? 0) !== 0);
-    const ff = preferEngine(holders, 2);
-    let dtc: string | null = null;
-    const values: { pid: string; key: string; name: string; unit: string; value: number | null; status?: string }[] = [];
-    let incomplete = false;
-    if (ff) {
-      dtc = decodeDtcs([{ source: ff.source, bytes: [0x43, ...ff.data.slice(0, 2)] }], "kwp")[0]?.codes[0] ?? null;
-      for (const key of FREEZE_KEYS) {
-        const def = pidDef(key);
-        let reply: Reply;
-        try {
-          reply = await s.send(line(p, { service: 0x02, pid: def.pid, frame: 0x00 }));
-        } catch (e) {
-          // A reader that stopped answering is not asked the other PIDs: each would wait a timeout, and the call would outlast the client.
-          if (e instanceof BridgeError && e.code === "obd_timeout") {
-            incomplete = true;
-            break;
-          }
-          throw e;
-        }
-        // Only that module's: another's value is not from the moment this code was stored.
-        const a = answers(reply, { service: 0x02, pid: def.pid, frame: 0x00 }).find((x) => x.source === ff.source && x.data.length >= def.bytes);
-        if (a) values.push({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, value: pidValue(def, a) });
-      }
-    }
-    return {
-      volts,
-      mil: modules.length === 0 ? null : modules.some((m) => m.mil),
-      count: modules.length === 0 ? null : modules.reduce((n, m) => n + m.count, 0),
-      modules,
-      stored,
-      pending,
-      freezeFrame: { dtc, ...(ff ? { source: sourceHex(ff.source) } : {}), values, ...(incomplete ? { incomplete: true } : {}) },
-    };
-  }
-
-  private async health(s: ElmSession, info: ElmInfo): Promise<unknown> {
-    const p = this.opts.policy;
-    const volts = await s.volts();
-    const sources = new Set<number>();
-    const supported = new Set<number>();
-    // 0100, then 0120, 0140, … while the last PID of a bitmap says the next one is there.
-    for (let base = 0x00; base <= 0x40; base += 0x20) {
-      const r = await s.send(line(p, { service: 0x01, pid: base }));
-      if (r.kind !== "frames") break;
-      let next = false;
-      for (const f of r.frames) {
-        if (f.bytes[0] !== 0x41 || f.bytes[1] !== base || f.bytes.length < 6) continue;
-        sources.add(f.source);
-        for (const pid of supportedPids(base, f.bytes.slice(2, 6))) {
-          if (pid === base + 0x20) next = true;
-          else supported.add(pid);
-        }
-      }
-      if (!next) break;
-    }
-    let vin: string | null = null;
-    try {
-      const r = await s.send(line(p, { service: 0x09, pid: 0x02 }));
-      vin = r.kind === "frames" ? decodeVin(r.frames) : null;
-    } catch (e) {
-      if (!(e instanceof BridgeError && e.code === "obd_timeout")) throw e;
-    }
-    return {
-      reader: readerLabel(this.opts.reader),
-      elm: info.elm,
-      protocol: info.protocol,
-      dpn: info.dpn,
-      volts,
-      sources: [...sources].map(sourceHex),
-      supported: [...supported]
-        .sort((x, y) => x - y)
-        .map((pid) => {
-          const def = PIDS.find((d) => d.pid === pid);
-          return { pid: hex2(pid), key: def?.key ?? null, name: def?.name ?? null };
-        }),
-      vin,
-      log: this.log === null ? { running: false } : { running: true, session: this.log.session },
-    };
   }
 
   private async logStart(a: z.infer<typeof LogStartArgs>): Promise<unknown> {
