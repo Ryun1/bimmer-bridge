@@ -97,6 +97,9 @@ Where the contract above leaves a choice, the helper does this:
   came on in time: exit 3 while macOS permission is still not answered, otherwise exit 4.
 - Lines that arrive on stdin before `ready` pass the guard at once (any `dropped` event comes
   then) and are queued, then written once `ready`. Lines still queued when it stops are not sent.
+- The first write without response is tried even when CoreBluetooth says there is no room for one
+  (`canSendWriteWithoutResponse`): it can say so on a fresh connection until something has been
+  written. Every later write waits for room. Not yet run against the reader.
 - At most 64 lines wait in the queue. A line that passes the guard while 64 are waiting is
   dropped and reported as `dropped` with its length.
 - `SIGINT` is handled like `SIGTERM`: `end`, disconnect, exit 0.

@@ -56,6 +56,7 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     var lineGuard = LineGuard()
     var lines = LineQueue()           // passed the guard, waiting for ready or for room to write
     var chunkQueue: [[UInt8]] = []    // the line being written, split to the write size
+    var writeGate = WriteGate()       // for writes without response
     var awaitingResponse = false      // a write-with-response is in flight
 
     init(_ o: Options) {
@@ -123,7 +124,7 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 chunkQueue = chunks(line, size: writeBytes)
             }
             if writeType == .withoutResponse {
-                guard p.canSendWriteWithoutResponse else { return }  // peripheralIsReady resumes
+                guard writeGate.mayWrite(hasRoom: p.canSendWriteWithoutResponse) else { return }  // peripheralIsReady resumes
                 p.writeValue(Data(chunkQueue.removeFirst()), for: w, type: .withoutResponse)
             } else {
                 guard !awaitingResponse else { return }  // didWriteValueFor resumes
