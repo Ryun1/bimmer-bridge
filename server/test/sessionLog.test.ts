@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,7 +97,34 @@ describe("storing a read", () => {
     expect(logs[0]).not.toContain(VIN);
   });
 
-  it("two processes with one store: both have every line", () => {
+  it("two processes appending to one file at once: every line is there, whole", async () => {
+    const root = new URL("../..", import.meta.url);
+    const script = `
+      import { SessionLog } from ${JSON.stringify(new URL("server/src/sessionLog.ts", root).href)};
+      const log = new SessionLog(process.argv[1]);
+      process.stdin.once("data", () => {
+        let stored = 0;
+        for (let i = 0; i < 100; i++) if (log.record(${T0}, { ecu: process.argv[2], job: "J" + i }, { ecu: "", job: "", variant: null, jobStatus: "OKAY", sets: [{ A: i }] })) stored++;
+        console.log("stored " + stored);
+        process.exit();
+      });
+      console.log("ready");`;
+    const children = ["LEFT", "RIGHT"].map((ecu) => {
+      const child = spawn(process.execPath, ["--import", new URL("tools/ts-resolve.mjs", root).href, "--input-type=module", "-e", script, sessions, ecu]);
+      let out = "";
+      child.stdout.on("data", (d) => (out += String(d)));
+      return { child, ready: once(child.stdout, "data"), done: once(child, "close").then(() => out) };
+    });
+    await Promise.all(children.map((c) => c.ready));
+    for (const c of children) c.child.stdin.write("go\n");
+    expect(await Promise.all(children.map((c) => c.done))).toEqual(["ready\nstored 100\n", "ready\nstored 100\n"]);
+    const { store, logs } = open();
+    const read = store.readings(START)!;
+    for (const ecu of ["LEFT", "RIGHT"]) expect(read.filter((r) => r.asked === ecu).map((r) => r.job)).toEqual(Array.from({ length: 100 }, (_, i) => `J${i}`));
+    expect(logs).toEqual([]);
+  }, 30_000);
+
+  it("two stores on one folder: both have every line", () => {
     const a = open();
     const b = open();
     for (let i = 0; i < 20; i++) (i % 2 ? a : b).store.record(T0, { ecu: "CAS", job: `J${i}` }, result([{ A: "x".repeat(5_000) }]));
