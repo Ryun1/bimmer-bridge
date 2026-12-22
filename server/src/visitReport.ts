@@ -113,11 +113,14 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
           : (cur.reads[`${up(r.ecu)}:${detailJob}:${code}`] ?? Object.values(cur.reads).find((d) => up(d.job) === detailJob && d.args === String(code) && up(d.variant ?? d.ecu) === up(sgbd)));
       const detailSet = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
       const state = faultStatus(set).presence;
-      const note = detailSet ? listDetailNote(set, detailSet) : null;
+      // A detail read before the list can be of an earlier state: said, and not held against it.
+      const older = detail !== undefined && Date.parse(detail.at) < Date.parse(r.at);
+      const note = detailSet && !older ? listDetailNote(set, detailSet) : null;
       const result = (d: SnapshotRead): JobResult => ({ ecu: d.ecu, job: d.job, variant: d.variant, jobStatus: "OKAY", sets: d.sets.map(noTelegrams) });
       const all = [
         ...faultRow(set, 1, sgbd, fmt).slice(1),
         ...(note ? [note] : []),
+        ...(detail && older ? [`its detail was read ${storedTime(detail.at)}, before this list`] : []),
         ...(detail ? detailLines({ ok: true, result: result(detail) }, sgbd, fmt) : []),
       ].map((l) => noFieldNames(l.trim()));
       // The state stands beside the text already.

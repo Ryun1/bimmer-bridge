@@ -149,7 +149,7 @@ describe("the visit report", () => {
     await writeFile(file, JSON.stringify(s));
     expect(report().facts).toEqual(expect.arrayContaining([["Modules read for faults", "1"], ["Faults stored", "1 entry in 1 module: 1 present at the read"]]));
     // Its detail was read under the other name.
-    expect(report().faults.modules[0]!.faults[0]!.lines.join()).toContain("frequency: 9");
+    expect(report().faults.modules[0]!.faults[0]!.lines.join()).toMatch(/its detail was read 2026-12-15 \d\d:00:00, before this list.*frequency: 9/);
   });
 
   it("the figures: not read is not none; an entry with no state, or one that has not occurred, is said", async () => {

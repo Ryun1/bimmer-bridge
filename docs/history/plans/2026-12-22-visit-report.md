@@ -4,7 +4,7 @@
 
 **Spec:** `docs/history/specs/2026-12-22-visit-report-design.md`
 
-**Constraints:** files only, nothing sent; never over a file; no script and no network in the page; no verdict or advice; `sessionReport.ts` and the `ediabas_session_report` handler stay untouched until the stored-view fixes (task B2 of `2026-12-21-review-fixes-and-architecture.md`) are on main.
+**Constraints:** files only, nothing sent; never over a file; no script and no network in the page; no verdict or advice; `sessionReport.ts` and the `ediabas_session_report` handler stay untouched: the stored-view fixes (task B2 of `2026-12-21-review-fixes-and-architecture.md`) change them.
 
 ## Review focus
 
@@ -21,5 +21,5 @@
 - [x] **3. VIN mask** (`vinMask.ts`).
 - [x] **4. Report data** (`visitReport.ts`) and **5. HTML** (`visitReportHtml.ts`).
 - [x] **6. The tool**: contract in `docs/tools.md`, handler, tool counts, skill, CHANGELOG, architecture and safety docs.
-- [ ] **7. Shared inputs**: once B2 is on main, `ediabas_session_report` takes its session, comparison and block-3 read from `sessionReportInputs.ts`.
-- [ ] **8. Checks**: the suites; the file opened in a browser from the fixtures and from a real stored visit; a review by a fresh reader.
+- [ ] **7. Shared inputs** (done in the B2 pull request, which lands after this one): `ediabas_session_report` takes its session, comparison and block-3 read from `sessionReportInputs.ts`.
+- [x] **8. Checks**: the suites; the file opened in a browser from the fixtures and from a real stored visit; a review by a fresh reader.
