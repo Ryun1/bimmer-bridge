@@ -18,19 +18,21 @@ function run(args: string[], input = "") {
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
-function plan(event: string, paths: string[]): { macos: string; legs: { os: string; runner: string }[]; stdout: string } {
+function plan(event: string, paths: string[]): { macos: string; parity: string; legs: { os: string; runner: string }[]; stdout: string } {
   const r = run([event], paths.join("\0"));
   expect(r.status, r.stderr).toBe(0);
   const macos = /^macos=(.*)$/m.exec(r.stdout)?.[1] ?? "";
+  const parity = /^parity=(.*)$/m.exec(r.stdout)?.[1] ?? "";
   const legs = JSON.parse(/^release_legs=(.*)$/m.exec(r.stdout)?.[1] ?? "null");
-  return { macos, legs, stdout: r.stdout };
+  return { macos, parity, legs, stdout: r.stdout };
 }
 
 describe("scripts/ci-plan.mjs: which CI jobs a change needs", () => {
-  it("a push runs everything: the macOS jobs and all three Release build legs, macOS first", () => {
-    for (const [event, paths] of [["push", []], ["workflow_dispatch", []], ["push", ["docs/api.md"]]] as [string, string[]][]) {
+  it("a push, a manual and a scheduled run run everything: the macOS jobs, the parity job and all three Release build legs, macOS first", () => {
+    for (const [event, paths] of [["push", []], ["workflow_dispatch", []], ["schedule", []], ["push", ["docs/api.md"]], ["push", ["server/src/config.ts"]]] as [string, string[]][]) {
       const p = plan(event, paths);
       expect(p.macos, event).toBe("true");
+      expect(p.parity, event).toBe("true");
       expect(p.legs, event).toEqual([MACOS, LINUX, LINUX_ARM]);
     }
   });
@@ -41,7 +43,7 @@ describe("scripts/ci-plan.mjs: which CI jobs a change needs", () => {
   });
 
   it("every event keeps the two Linux legs a tag releases", () => {
-    for (const event of ["push", "pull_request", "workflow_dispatch"]) {
+    for (const event of ["push", "pull_request", "workflow_dispatch", "schedule"]) {
       const legs = plan(event, ["server/src/config.ts"]).legs;
       expect(legs, event).toContainEqual({ os: "Linux", runner: "ubuntu-latest" });
       expect(legs, event).toContainEqual({ os: "Linux aarch64", runner: "ubuntu-24.04-arm" });
@@ -77,9 +79,71 @@ describe("scripts/ci-plan.mjs: which CI jobs a change needs", () => {
     expect(plan("pull_request", ["docs/a\nserver/b.ts", "docs/é x.md"]).macos).toBe("false");
   });
 
-  it("prints two key=value lines and nothing else, the legs as one line of JSON", () => {
+  it("a pull request runs the parity job when a file it reads changed", () => {
+    for (const path of [
+      "reference/engine/Core/JobPolicy.cs",
+      "reference/harness/coverage/Coverage.csproj",
+      "policy/policy.json",
+      "policy/cases/jobs/jobs.json",
+      "policy/cases/golden/job-cases.json",
+      "third_party/ediabaslib",
+      "global.json",
+      // The fixture SGBDs: what writes them, and the build step.
+      "ediabasd/src/testing/fixtures.zig",
+      "ediabasd/src/testing/sgbd_builder.zig",
+      "ediabasd/src/testing/best_asm.zig",
+      "ediabasd/build.zig",
+      "ediabasd/build.zig.zon",
+      // The reference runs on libkline, whose gate is built from gate/.
+      "kline/src/session.zig",
+      "gate/src/root.zig",
+      // CI: the workflow and the scripts the job runs.
+      ".github/workflows/ci.yml",
+      "scripts/ci-plan.mjs",
+      "scripts/check-skips.sh",
+      "scripts/skips.json",
+      "scripts/check-golden-rewrite.sh",
+    ]) {
+      expect(plan("pull_request", [path]).parity, path).toBe("true");
+      expect(plan("pull_request", ["server/src/config.ts", path, "docs/api.md"]).parity, path).toBe("true");
+    }
+  });
+
+  it("a pull request that changes nothing the parity job reads skips it, and keeps the other macOS jobs", () => {
+    for (const path of [
+      "server/src/config.ts",
+      "tools/car-compare.ts",
+      "scripts/release.sh",
+      "skills/bimmer-bridge/evals/evals.json",
+      "watch/server/src/index.ts",
+      "obd-ble/build.sh",
+      "Formula/bimmer-bridge.rb",
+      "ediabasd/src/interp/engine.zig",
+      "ediabasd/src/testing/trace_follow.zig",
+    ]) {
+      const p = plan("pull_request", [path, "docs/api.md"]);
+      expect(p.parity, path).toBe("false");
+      expect(p.macos, path).toBe("true");
+    }
+  });
+
+  it("a doc does not run the parity job, wherever it is", () => {
+    for (const other of [[], ["server/src/config.ts"]]) {
+      expect(plan("pull_request", ["reference/README.md", "policy/README.md", "kline/README.md", "docs/api.md", ...other]).parity).toBe("false");
+    }
+  });
+
+  it("an unknown path, or no path, runs everything a pull request can", () => {
+    for (const paths of [["new-folder/a.zig"], ["VERSION"], [".gitattributes"], ["serverless/a.ts"], ["server"], ["docs/api.md", "x"], []]) {
+      const p = plan("pull_request", paths);
+      expect(p.macos, paths.join(" ")).toBe("true");
+      expect(p.parity, paths.join(" ")).toBe("true");
+    }
+  });
+
+  it("prints three key=value lines and nothing else, the legs as one line of JSON", () => {
     for (const [event, paths] of [["push", []], ["pull_request", ["docs/api.md"]], ["pull_request", ["VERSION"]]] as [string, string[]][]) {
-      expect(plan(event, paths).stdout).toMatch(/^macos=(true|false)\nrelease_legs=\[.*\]\n$/);
+      expect(plan(event, paths).stdout).toMatch(/^macos=(true|false)\nparity=(true|false)\nrelease_legs=\[.*\]\n$/);
     }
   });
 
