@@ -13,7 +13,7 @@ Every file, one line each:
 
 | File | What it does |
 |---|---|
-| `release.sh` | one command for a release: versions, a clean tree, every suite held to its skip pin, the ReleaseSafe builds, the stage, the staged health and server, the source archive (`--help`) |
+| `release.sh` | one command for a release: versions, a clean tree, every suite held to its skip pin, then the source archive, a tarball built from it and checked, and the skill files, with the three scripts the release workflow runs (`--help`) |
 | `update-mac.sh` | brings this Mac's bridge up to date: pull, the native engine and its pin (`engine-pin.json`), the MCP server |
 | `stage-install.sh` | lays an already built tree out under a prefix (the installed layout of a tarball and the formula), and checks a tree or a listing for what a release must not hold |
 | `make-source-archive.sh` | the source archive of a release: `git archive` of HEAD, refused if it holds what a release must not |

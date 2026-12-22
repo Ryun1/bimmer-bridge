@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 # One command for a release (docs/development.md, "Releasing"): checks that the versions agree, the
-# tree is clean and Zig is the pinned one (scripts/zig-pin.json), runs every suite with each skipped count held to its pin
-# (scripts/check-skips.sh, scripts/skips.json), builds the engines in ReleaseSafe, on macOS the OBD
-# reader's Bluetooth LE helper (obd-ble/test.sh: built and checked, never its Bluetooth checks), the
-# MCP server and the skill files, lays them out under release/stage (scripts/stage-install.sh) and checks the staged
-# engine's health, then writes the source archive release/bimmer-bridge-VERSION.tar.gz and its
-# SHA-256 (scripts/make-source-archive.sh, the script .github/workflows/release.yml makes the release's
-# own archive with, from a pushed tag). Stops at the first failure. It writes nothing outside
-# release/ and the build folders, and never pushes, tags, uploads or deploys anything.
+# tree is clean and Zig is the pinned one (scripts/zig-pin.json), runs every suite with each skipped
+# count held to its pin (scripts/check-skips.sh, scripts/skips.json) and, on macOS, checks the OBD
+# reader's Bluetooth LE helper (obd-ble/test.sh, never its Bluetooth checks). Then it makes the
+# release's files with the three scripts .github/workflows/release.yml makes them with, from a pushed
+# tag: the source archive (scripts/make-source-archive.sh), from that archive a tarball for this
+# machine, built and checked in a temp folder (scripts/make-tarball.sh), and the skill files
+# (scripts/make-skill-files.sh). They go into release/, or into release/not-a-release/ for a run that
+# is not a release. Stops at the first failure. In the checkout it writes only git-ignored files:
+# release/, server/node_modules, the suites' build folders (ediabasd/zig-out/dev/ among them, never the
+# engine in ediabasd/zig-out/bin/), obd-ble/out/ and skills/dist/. It never pushes, tags, uploads or
+# deploys anything.
 #
 #   scripts/release.sh                 everything
-#   scripts/release.sh --no-build      versions and suites only: no build, no stage, no archive
+#   scripts/release.sh --no-build      versions and suites only: no archive, no tarball, no skill files
 #   scripts/release.sh --no-reference  leave out the .NET reference's suites (not a release)
 #   scripts/release.sh --dry-run       check the versions, the git tree and Zig, print every step, run
 #                                      nothing else
-#   scripts/release.sh --allow-dirty   build although the git tree has uncommitted changes, or untracked
-#                                      files under a release input (not a release: the archive is HEAD's)
+#   scripts/release.sh --allow-dirty   go on although the git tree has uncommitted changes, or untracked
+#                                      files under a release input (not a release: the suites and the
+#                                      skill files hold them; the archive, and so the tarball, is HEAD)
 #
 # It runs from any folder: the repo is the parent of this script's folder.
 #
@@ -38,7 +42,7 @@ for arg in "$@"; do
     --no-reference) NO_REFERENCE=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -e/p' "$0" | sed -n 's/^# \{0,1\}//p'; exit 0 ;;
     *) echo "release.sh: unknown argument $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -114,10 +118,10 @@ step "Checking the git tree"
 DIRTY_STOP=0
 # The tree is dirty if a tracked file anywhere has uncommitted changes, or if an untracked file
 # that .gitignore does not cover sits under a path the release reads: the Zig builds read policy/
-# (its cases/, cases/golden/ and cases/jobs/ too) and gate/, the stage and the archive take server/,
-# policy/ and skills/ (and obd-ble/: the archive its sources, the stage on macOS its build), and the suites read
-# reference/, scripts/ and tools/. Untracked scratch elsewhere (notes under docs/, say) does
-# not count. Read-only git commands only, here and in the archive step.
+# (its cases/, cases/golden/ and cases/jobs/ too) and gate/, the skill files are made from skills/, the
+# helper's check builds obd-ble/, and the suites read server/, reference/, scripts/ and tools/.
+# Untracked scratch elsewhere (notes under docs/, say) does not count. Read-only git commands only,
+# here and in the archive step.
 RELEASE_INPUTS=(VERSION global.json policy gate kline ediabasd server obd-ble scripts tools skills reference)
 CHANGED="$(git status --porcelain --untracked-files=no)" || die "not a git checkout"
 UNTRACKED="$(git status --porcelain --untracked-files=normal -- "${RELEASE_INPUTS[@]}" | sed -n 's/^?? //p')" \
@@ -127,20 +131,20 @@ DIRTY_WHAT=""
 if [ -n "$CHANGED" ]; then DIRTY_WHAT="uncommitted changes (git status)"; fi
 if [ -n "$UNTRACKED" ]; then
   if [ -n "$DIRTY_WHAT" ]; then DIRTY_WHAT="$DIRTY_WHAT, and "; fi
-  DIRTY_WHAT="${DIRTY_WHAT}untracked files under the release inputs, which the build would pick up: $(printf '%s\n' "$UNTRACKED" | head -n 5 | paste -sd ' ' -)"
+  DIRTY_WHAT="${DIRTY_WHAT}untracked files under the release inputs, which the suites or the skill files would pick up: $(printf '%s\n' "$UNTRACKED" | head -n 5 | paste -sd ' ' -)"
   if [ "$(printf '%s\n' "$UNTRACKED" | grep -c '')" -gt 5 ]; then DIRTY_WHAT="$DIRTY_WHAT ..."; fi
 fi
 if [ -z "$DIRTY" ]; then
   echo "  clean at $(git rev-parse --short HEAD)"
 elif [ "$ALLOW_DIRTY" -eq 1 ]; then
   echo "  $DIRTY_WHAT"
-  echo "  --allow-dirty: the build and the stage hold these changes, the archive (HEAD) does not"
+  echo "  --allow-dirty: the suites and the skill files hold these changes; the archive, and so the tarball built from it, is HEAD without them"
 elif [ "$DRY_RUN" -eq 1 ]; then
   echo "  $DIRTY_WHAT"
   echo "  (dry run: a real run stops here; commit or delete them, or pass --allow-dirty)"
   DIRTY_STOP=1
 else
-  die "the git tree is not clean: $DIRTY_WHAT; commit or delete them, or pass --allow-dirty for a build that is not a release"
+  die "the git tree is not clean: $DIRTY_WHAT; commit or delete them, or pass --allow-dirty for a run that is not a release"
 fi
 
 # ------------------------------------------------------------------------------ Zig
@@ -164,9 +168,9 @@ else
 fi
 
 # ------------------------------------------------------------------------------ swiftc
-# macOS only, and only for a run that builds: the stage requires the OBD reader's Bluetooth LE
-# helper there (scripts/stage-install.sh), and obd-ble/build.sh builds it with swiftc. Checked here,
-# so a Mac without it stops before the suites and not at the build step after them. As xcrun finds
+# macOS only, and only for a run that builds: the tarball holds the OBD reader's Bluetooth LE helper
+# there, and obd-ble/build.sh builds it with swiftc. Checked here, so a Mac without it stops before
+# the suites and not at the step after them. As xcrun finds
 # it: /usr/bin/swiftc is a shim that is there without the Command Line Tools. xcrun's own words
 # follow the message: it also fails with Xcode there but its licence not accepted, and says so.
 SWIFTC_STOP=0
@@ -186,6 +190,22 @@ if [ "$PINS_OS" = macos ] && [ "$NO_BUILD" -eq 0 ]; then
       die "$SWIFTC_PROBLEM"
     fi
   fi
+fi
+
+# ------------------------------------------------------------------------------ where the files go
+NOT_RELEASE=""
+if [ "$NO_BUILD" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-build"; fi
+if [ "$NO_REFERENCE" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-reference"; fi
+if [ -n "$DIRTY" ]; then NOT_RELEASE="$NOT_RELEASE the git tree is not clean"; fi
+# A run that is not a release writes no file that looks like a release's. By folder, not by name:
+# scripts/make-tarball.sh takes only an archive named as a release's is.
+OUT="release"
+if [ -n "$NOT_RELEASE" ]; then OUT="release/not-a-release"; fi
+ARCHIVE="$OUT/bimmer-bridge-$VERSION.tar.gz"
+if [ "$NO_BUILD" -eq 0 ]; then
+  # First of all, so that a run that fails leaves no older file that reads as this run's.
+  step "Removing what an earlier run left in $OUT/"
+  run_line "rm -f $ARCHIVE $ARCHIVE.sha256 $OUT/bimmer-bridge-$VERSION-*.tar.gz $OUT/*.skill"
 fi
 
 # ------------------------------------------------------------------------------ suites
@@ -231,7 +251,7 @@ if [ "$NO_REFERENCE" -eq 0 ]; then
 fi
 
 step "MCP server and desk tools: typecheck and tests"
-# npm ci first, so the packages tested are the ones built and staged (package-lock.json's). No
+# npm ci first, so the packages tested are the ones the tarball's build installs (package-lock.json's). No
 # package's install script runs: the one package that has one is fsevents, a dev package that
 # ships its binary.
 run_line "(cd server && npm ci --ignore-scripts)"
@@ -245,7 +265,7 @@ run npm --prefix server run typecheck:tools
 # tools/test/mcp-session.test.ts runs the real MCP server on ediabasd's replay build and the fixture
 # SGBDs, and skips without them, which the tools pin (0) refuses: a clean worktree has neither, so
 # both are built first, as CI's "MCP server, dev tools" job does. Each install waits for every
-# ediabasd test; neither is staged (zig-out/dev/ and the fixtures are not release inputs).
+# ediabasd test; neither reaches the tarball, which is built elsewhere.
 run_line "(cd ediabasd && zig build replay fixtures -Drequire_test_ecu=true)"
 suite tools "npm --prefix server run test:tools"
 run scripts/check-no-bmw-files.sh
@@ -254,90 +274,36 @@ run scripts/check-public-tree.sh
 # mode (BIMMER_WRITE_FIXTURES=1), which this script does not do: CI's "Reference and parity harness"
 # job runs both.
 
-# ------------------------------------------------------------------------------ build
-NOT_RELEASE=""
-if [ "$NO_BUILD" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-build"; fi
-if [ "$NO_REFERENCE" -eq 1 ]; then NOT_RELEASE="$NOT_RELEASE --no-reference"; fi
-if [ -n "$DIRTY" ]; then NOT_RELEASE="$NOT_RELEASE the git tree is not clean"; fi
-# A run that is not a release writes no file named like one.
-ARCHIVE="release/bimmer-bridge-$VERSION$([ -n "$NOT_RELEASE" ] && echo '-not-a-release' || true).tar.gz"
-STAGE="release/stage"
-ENGINE="release/engine"
-HEALTH_DIR="release/health"
+# ------------------------------------------------------------------------------ the release's files
 if [ "$NO_BUILD" -eq 0 ]; then
-  step "Building the engines in ReleaseSafe (each runs its tests first and installs nothing if one fails)"
-  run_line "(cd kline && zig build -Doptimize=ReleaseSafe)"
-  # Not into ediabasd/zig-out: a checkout whose own server Claude runs has that engine pinned
-  # (engine-pin.json, scripts/update-mac.sh), and another build there makes the server refuse it.
-  run rm -rf "$ENGINE"
-  run_line "(cd ediabasd && zig build -Doptimize=ReleaseSafe --prefix ../$ENGINE)"
-
-  # macOS only: there the stage requires obd-ble/out/obd-ble (on Linux there is no helper).
-  # obd-ble/test.sh builds it (obd-ble/build.sh) and checks it against its contract with no reader
-  # present. OBD_BLE_BT_TESTS is emptied on the line itself, so the script's two Bluetooth checks
-  # never run in a release, whatever the caller's environment holds.
+  # macOS only (on Linux there is no helper). make-tarball.sh builds the helper but does not hold it to
+  # its contract; obd-ble/test.sh does, with no reader present. OBD_BLE_BT_TESTS is emptied on the
+  # line itself, so the script's two Bluetooth checks never run in a release, whatever the caller's
+  # environment holds.
   if [ "$PINS_OS" = macos ]; then
-    step "Building and checking the OBD reader's Bluetooth LE helper (obd-ble/out/obd-ble; macOS only, no Bluetooth check)"
+    step "Checking the OBD reader's Bluetooth LE helper (macOS only, no Bluetooth check)"
     run_line "OBD_BLE_BT_TESTS= obd-ble/test.sh"
   fi
 
-  # tsc never clears dist/, so the output of a removed source would be staged: it is built afresh.
-  # The path is the script's own root, never an argument (REPO is this script's folder's parent, checked).
-  step "Building the MCP server (server/dist, from nothing)"
-  [ -n "$REPO" ] && [ -f "$REPO/server/package.json" ] || die "no server/package.json under '$REPO'"
-  run rm -rf "$REPO/server/dist"
-  run_line "(cd server && npm run build)"
-
-  # --no-link: build skills/dist/*.skill only; never touch ~/.claude/skills. install.sh never
-  # clears skills/dist/, so a file for a renamed or removed skill would be listed.
-  step "Building the skill files (skills/dist)"
-  run_line "rm -f skills/dist/*.skill skills/dist/*.zip"
-  run skills/install.sh --no-link
-
-  step "Staging the installed layout ($STAGE)"
-  run rm -rf "$STAGE"
-  run scripts/stage-install.sh --prefix "$STAGE" --engine-prefix "$ENGINE"
-
-  # On a config that names no device: health never opens the cable, and the bare environment
-  # shows the binary needs nothing from this one.
-  step "The staged engine's health (engine ediabasd-zig, version $VERSION, its gate matching)"
-  echo "+ $STAGE/bin/ediabasd health --config $HEALTH_DIR/config.json > $HEALTH_DIR/health.json"
-  if [ "$DRY_RUN" -eq 0 ]; then
-    rm -rf "$HEALTH_DIR"
-    mkdir -p "$HEALTH_DIR/Ecu" "$HEALTH_DIR/state" "$HEALTH_DIR/config"
-    h="$REPO/$HEALTH_DIR"
-    printf '{"ecuPath": "%s/Ecu", "port": "/dev/does-not-exist-ediabasd", "stateDir": "%s/state"}\n' "$h" "$h" > "$h/config.json"
-    env -i PATH=/usr/bin:/bin HOME="$h" XDG_CONFIG_HOME="$h/config" XDG_STATE_HOME="$h/state" \
-      "$STAGE/bin/ediabasd" health --config "$h/config.json" > "$h/health.json" \
-      || die "$STAGE/bin/ediabasd health failed"
-    HEALTH_LINE="$(node -e '
-      const h = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-      const bad = [];
-      if (h.engine !== "ediabasd-zig") bad.push(`engine ${h.engine}`);
-      if (h.version !== process.argv[2]) bad.push(`version ${h.version}`);
-      if (h.gate?.matches !== true) bad.push(`gate ${JSON.stringify(h.gate)}`);
-      if (bad.length) { console.error(bad.join(", ")); process.exit(1); }
-      console.log(`${h.engine} ${h.version}, libkline ${h.kline}, policy v${h.policyVersion}, gate rule v${h.gate.ruleVersion} matching`);
-    ' "$h/health.json" "$VERSION")" || die "the staged engine's health is not this release's (see $HEALTH_DIR/health.json)"
-    echo "  $HEALTH_LINE"
-  fi
-
-  # The staged server as a user starts it: through a relative link from another folder, with a
-  # scratch HOME, over MCP: initialize, tools/list and bridge_health only (no ediabas_* tool).
-  step "The staged MCP server (its tools, and bridge_health on a config that names no device)"
-  run node scripts/check-staged-server.mjs "$STAGE"
-
-  # git archive of HEAD under bimmer-bridge-VERSION/; .gitattributes marks export-ignore what a
-  # release does not hold, and the script lists the archive and refuses it if it holds any of that
-  # (the same script makes the release's archive in .github/workflows/release.yml).
+  # From here on only what .github/workflows/release.yml runs: what is checked here is what a tag ships.
   step "The source archive ($ARCHIVE)"
-  run scripts/make-source-archive.sh --out release --name "$(basename "$ARCHIVE" .tar.gz)"
+  run scripts/make-source-archive.sh --out "$OUT" || die "scripts/make-source-archive.sh"
+  step "The tarball, built from that archive in a temp folder, unpacked and checked"
+  run scripts/make-tarball.sh --source "$ARCHIVE" --out "$OUT" || die "scripts/make-tarball.sh"
+  step "The skill files"
+  run scripts/make-skill-files.sh --out "$OUT" || die "scripts/make-skill-files.sh"
+
   if [ "$DRY_RUN" -eq 0 ]; then
     LISTING="$(tar -tzf "$ARCHIVE")" || die "$ARCHIVE does not list"
-    ARCHIVE_SHA="$(sha256 "$ARCHIVE")"
-    printf '%s\n' "$ARCHIVE_SHA" > "$ARCHIVE.sha256"
     IN_ARCHIVE="$(printf '%s\n' "$LISTING" | grep -vc '/$' || true)"
     TRACKED="$(git ls-files | grep -c '' || true)"
+    # The one tarball there: an earlier run's was removed before the suites.
+    TARBALL="$(find "$OUT" -maxdepth 1 -name "bimmer-bridge-$VERSION-$PINS_OS-*.tar.gz")"
+    [ -f "$TARBALL" ] || die "scripts/make-tarball.sh left no single $PINS_OS tarball in $OUT"
+    SKILL_FILES=("$OUT"/*.skill)
+    [ -f "${SKILL_FILES[0]}" ] || die "scripts/make-skill-files.sh left no .skill file in $OUT"
+    ARCHIVE_SHA="$(sha256 "$ARCHIVE")"
+    printf '%s\n' "$ARCHIVE_SHA" > "$ARCHIVE.sha256"
   fi
 fi
 
@@ -369,21 +335,15 @@ if [ "$NO_BUILD" -eq 0 ]; then
   echo "  (and the submodule's files: git archive never holds them). Checked: no .cs, .csproj, .sln, .ps1,"
   echo "  vm- path, watch-side folder, serve.py, global.json, MSBuild props file, assembly or BMW file."
   echo
-  echo "Staged tree:    $STAGE ($(du -sh "$STAGE" | awk '{print $1}')), engine $HEALTH_LINE"
-  echo "Staged server:  started through a relative link, every tool listed, bridge_health matching (above)"
-fi
-
-SKILL_FILES=()
-for z in skills/dist/*.skill; do [ -f "$z" ] && SKILL_FILES+=("$z"); done
-echo
-if [ ${#SKILL_FILES[@]} -eq 0 ]; then
-  echo "Skill files: none (no skills/dist/*.skill)"
-else
-  if [ "$NO_BUILD" -eq 0 ]; then
-    echo "Skill files (attach to the GitHub release; upload to claude.ai):"
-  else
-    echo "Skill files from an earlier build, NOT rebuilt this run:"
+  echo "Tarball: $TARBALL"
+  echo "SHA-256: $(sha256 "$TARBALL")"
+  echo "scripts/make-tarball.sh built it from that archive, unpacked it in another folder and checked the"
+  echo "engine's health and the MCP server there (above)."
+  if [ "$PINS_OS" = macos ]; then
+    echo "It is a check, not an asset: on macOS Homebrew builds from the source archive."
   fi
+  echo
+  echo "Skill files (for the GitHub release, and to upload to claude.ai):"
   for z in "${SKILL_FILES[@]}"; do
     printf '  %s  %s\n' "$(sha256 "$z")" "$z"
   done

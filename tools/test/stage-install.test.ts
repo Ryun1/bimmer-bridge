@@ -28,7 +28,7 @@ function put(path: string, content: string, mode?: number) {
   if (mode !== undefined) chmodSync(join(tree, path), mode);
 }
 
-/** The fake built tree: what release.sh's build leaves, plus what a prefix must never hold. */
+/** The fake built tree: what the builds leave, plus what a prefix must never hold. */
 function fakeTree() {
   mkdirSync(join(tree, "scripts"), { recursive: true });
   copyFileSync(join(scriptsDir, "stage-install.sh"), join(tree, "scripts", "stage-install.sh"));
