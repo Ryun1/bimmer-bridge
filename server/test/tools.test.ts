@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NativeClient } from "../src/nativeClient.js";
 import { NOTICE_ENTRIES_MAX } from "../src/approvalWatch.js";
 import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
@@ -2175,22 +2176,26 @@ describe("ediabas_sweep", () => {
     const batches: { ecus: string[]; at: number; within: unknown }[] = [];
     const { call, auditLines } = await connect({ now: () => clock.t, battery, env: withDir(), expectedModules: { always: ["CAS"], byOption: {} } });
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    // What was asked of the engine's client, each queued as it is asked.
+    const health = vi.spyOn(NativeClient.prototype, "health");
+    const jobs = vi.spyOn(NativeClient.prototype, "runJobs");
+    const asked = (spy: { mock: { calls: unknown[] } }, n: number) => vi.waitFor(() => expect(spy.mock.calls.length).toBeGreaterThanOrEqual(n), { timeout: 4000, interval: 5 });
     let other: Promise<{ isError?: boolean }> | null = null;
     agent.beforeAnswer((r) => {
       const b = r.body as { job?: string; items?: { ecu: string }[]; startWithinSeconds?: number };
-      const hold = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
       if (r.path === "/ediabas/job" && b.job === "STATUS_IBS_MESSWERTE" && other === null) {
         // Asked while the run's voltage read is out: its health check is queued right behind that read.
+        const before = health.mock.calls.length;
         other = call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
-        return hold(100);
+        return asked(health, before + 1);
       }
       // The run then reads the group's file for its pre-flight; while that is out the other tool's
       // batch is queued, so the run's group comes after it.
-      if (r.path.startsWith("/ediabas/describe-file") && other !== null && batches.length === 0) return hold(100);
+      if (r.path.startsWith("/ediabas/describe-file") && other !== null && batches.length === 0) return asked(jobs, 1);
       if (r.path !== "/ediabas/jobs") return;
       batches.push({ ecus: b.items!.map((i) => i.ecu), at: (clock.t - NOW) / 1000, within: b.startWithinSeconds });
-      // The other tool's request takes 60 s; the group's checks pass before it ends.
-      if (batches.length === 1) return new Promise<void>((res) => setTimeout(() => ((clock.t += 60_000), res()), 200));
+      // The other tool's request takes 60 s; the group's early check passed before: it is queued.
+      if (batches.length === 1) return asked(jobs, 2).then(() => void (clock.t += 60_000));
     });
     const r = await call(tool, { budgetSeconds: 25 });
     expect((await other!).isError).toBeFalsy();
