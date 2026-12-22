@@ -500,7 +500,7 @@ pub const Obd = struct {
         return switch (parsed) {
             .raise => |code| .{ .raise = code },
             .failed => |f| .{ .failed = f },
-            .upstream_only => self.lineRefused(block),
+            .upstream_only => self.lineRefused(stored),
             .params => |p| self.setLine(p),
         };
     }
