@@ -1127,6 +1127,74 @@ describe("a log start in flight (issue #181)", () => {
   });
 });
 
+describe("a client that goes away changes nothing for the reader", () => {
+  /** A daemon whose opens wait for `letIn`, and whose readers are slow to close. */
+  async function slowDaemon(extra: Partial<DaemonOptions> = {}): Promise<{ opens: () => number; letIn: () => void }> {
+    let opens = 0;
+    let letIn: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      letIn = r;
+    });
+    await daemon({
+      openPort: async () => {
+        opens++;
+        await held;
+        const e = new FakeElm(SCRIPT, { delayMs: 1, delayFor: { ATPC: 200 } });
+        elms.push(e);
+        return e;
+      },
+      ...extra,
+    });
+    return { opens: () => opens, letIn };
+  }
+  const read = async () => (await (await client()).call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] })).values[0]?.value;
+  const leaves = (c: ObdClient, call: Promise<unknown>) => {
+    call.catch(() => {});
+    c.close();
+  };
+
+  it("while the reader opens for its read, and once it is open: the next client reads on the same session", async () => {
+    const { opens, letIn } = await slowDaemon();
+    const c = await client();
+    const call = c.call("read", { pids: ["rpm"] });
+    await until(() => opens() === 1);
+    leaves(c, call);
+    letIn();
+    expect(await read()).toBe(800);
+    expect(await read()).toBe(800);
+    expect(opens()).toBe(1);
+  });
+
+  it("while the reader opens for its log, and while that log runs: the log starts, and goes on", async () => {
+    const { opens, letIn } = await slowDaemon();
+    const c = await client();
+    const call = c.call("logStart", { pids: ["rpm"] });
+    await until(() => opens() === 1);
+    leaves(c, call);
+    letIn();
+    const other = await client();
+    await until(async () => (await other.call<StatusResult>("logStatus")).samples >= 3);
+    expect(await other.call("logStop")).toMatchObject({ stopped: true, endReason: "stopped by the user" });
+    expect(opens()).toBe(1);
+  });
+
+  it("while the reader closes: the next open waits for the close", async () => {
+    const { opens, letIn } = await slowDaemon({ sessionIdleMs: 20 });
+    letIn();
+    const c = await client();
+    await c.call("read", { pids: ["rpm"] });
+    await until(() => elms[0]?.written.at(-1) === "ATPC");
+    c.close();
+    let closed = false;
+    elms[0]?.onClose(() => (closed = true));
+    const next = read();
+    await new Promise((r) => setTimeout(r, 50));
+    expect([opens(), closed]).toEqual([1, false]);
+    expect(await next).toBe(800);
+    expect([opens(), closed]).toEqual([2, true]);
+  });
+});
+
 describe("a ble reader end to end over the fake helper (the default opener, no openPort seam)", () => {
   let helperDir: string;
   let helper: string;

@@ -45,7 +45,7 @@ export interface LoggerObserver {
 }
 
 export interface LoggerDeps {
-  /** Opens the reader and runs `init()`; called at the start and for every reconnect. */
+  /** Opens the reader and runs `init()`: for every reconnect, and at the start when `run` was given no session. */
   session: () => Promise<ElmSession>;
   writer: SessionWriter;
   clock: LoggerClock;
@@ -191,15 +191,15 @@ export class Logger {
     });
   }
 
-  /** Connects, logs until a stop rule or `stop()`, writes the `end` line. Rejects (after an `end` line) if the first connection fails. */
-  async run(): Promise<void> {
+  /** Logs on `first` (else connects) until a stop rule or `stop()`, writes the `end` line. Rejects (after an `end` line) if the first connection fails. */
+  async run(first?: ElmSession): Promise<void> {
     if (this.started) throw new Error("Logger.run() called twice");
     this.started = true;
     this.running = true;
     this.startWall = this.deps.clock.now().getTime();
     this.startMono = this.deps.clock.mono();
     try {
-      this.session = await this.deps.session();
+      this.session = first ?? (await this.deps.session());
     } catch (e) {
       this.finish(`reader unavailable (${codeOf(e)})`);
       throw e;

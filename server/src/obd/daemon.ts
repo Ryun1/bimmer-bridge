@@ -10,14 +10,15 @@ import { openBlePort } from "./blePort.js";
 import { Dashboard, type DashboardEvent, type DashboardOptions } from "./dashboard.js";
 import { dashboardPids } from "./dashboardMeta.js";
 import { currentValue, decodeDtcs, decodeVin, pidValue, supportedPids } from "./decode.js";
-import { LogEndedError, Logger, type LoggerObserver, type LoggerStatus } from "./logger.js";
+import { Logger, type LoggerObserver, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy, type ObdRequest } from "./policy.js";
 import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
 import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
+import { ReaderOwner, type RunningLog } from "./readerOwner.js";
 import { answers, preferEngine, sourceHex, type Reply } from "./reply.js";
-import { ElmSession, UnsentError, type ElmInfo } from "./session.js";
+import { UnsentError, type ElmInfo, type ElmSession } from "./session.js";
 import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
@@ -27,11 +28,10 @@ import { readSession, summarise } from "./summary.js";
  * holds an flock on `<dataDir>/obd/obdlogd.lock` for its lifetime: the exclusion between obdlogd
  * processes, taken before any reader is opened (it dies with the process, so a crash leaves no
  * stale lock). The device's own O_EXLOCK (port.ts) keeps out other programs that ask for a lock.
- * It owns the reader: never two sessions on the port at once.
- * - While a log runs, one-shot ops (`read`, `dtcs`, `health`) go through `Logger.runOneShot`,
- *   between two logger requests. With no log, they run on the daemon's own session, opened on
- *   demand and closed (with `ATPC`) after `sessionIdleMs` without an op or before a log starts, or
- *   (nothing written) when the reader has stopped answering (`ElmSession.lost`), so the next op opens the reader afresh.
+ * The reader has one owner (readerOwner.ts), and never two sessions at once.
+ * - While a log runs, one-shot ops (`read`, `dtcs`, `health`) run between two of its requests. With no
+ *   log the reader is opened on demand and released (with `ATPC`) after `sessionIdleMs` without an op,
+ *   or (nothing written) when it has stopped answering (`ElmSession.lost`), so the next op opens it afresh.
  * - Lines are built from numbers by `buildRequest`; the socket never carries a line.
  * - `caffeinate -i -w <pid>` while recording; exits after `idleExitMs` with no log and no client.
  * - Audit: one line per log start, stop and end, one-shot op and refusal (`tool: "obdlogd:<op>"`).
@@ -113,7 +113,6 @@ const DEFAULT_SESSION_IDLE_MS = 60_000;
 /** The live page's start is awaited in logStart with the reader open: past this it counts as failed, so it can never stall a log. */
 const DASHBOARD_START_TIMEOUT_MS = 2000;
 const VOLTS_EVERY_SEC = 10;
-const ATPC_TIMEOUT_MS = 1000;
 const MAX_PIDS = 12;
 /** The freeze-frame PIDs `dtcs` asks for after the DTC that stored the frame. */
 const FREEZE_KEYS = ["fuel_status", "load", "coolant", "stft_b1", "ltft_b1", "stft_b2", "ltft_b2", "map", "rpm", "speed", "timing", "iat", "maf", "throttle"];
@@ -145,78 +144,17 @@ function readerHeader(reader: DaemonReader, elm: string): Record<string, string>
   return reader.kind === "spp" ? { path: reader.path, elm, transport: "bt-spp" } : { name: reader.name, service: reader.service, elm, transport: "bt-le" };
 }
 
-/**
- * An ElmSession that closes the protocol (`ATPC`, so the ELM stops its keep-alives on the K-line
- * and the DME can sleep) before it closes the port, unless a line's prompt is still owed: after a
- * timeout nothing is written "to unstick" the reader (Review Focus 2). Its closing (tracked) ends
- * when the port is released (`Port.released`: the Bluetooth LE helper has exited), so the next
- * session never meets the last one's helper on the reader.
- */
-class GentleSession extends ElmSession {
-  private closing: Promise<void> | null = null;
-  private readonly track: (p: Promise<void>) => void;
-  private readonly link: Port;
-
-  constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number, firstTimeoutMs?: number) {
-    super(port, {
-      ...(protocol === undefined ? {} : { protocol }),
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      ...(firstTimeoutMs === undefined ? {} : { firstTimeoutMs }),
-    });
-    this.track = track;
-    this.link = port;
-  }
-
-  /** Settles when the session's close has finished, the port released (at once if it was never closed). */
-  whenClosed(): Promise<void> {
-    return this.closing ?? Promise.resolve();
-  }
-
-  override close(): void {
-    if (this.closing !== null) return;
-    const released = () => this.link.released ?? Promise.resolve();
-    if (this.promptOwed) {
-      super.close();
-      this.closing = released();
-    } else {
-      this.closing = super
-        .send("ATPC", ATPC_TIMEOUT_MS)
-        .then(
-          () => super.close(),
-          () => super.close(),
-        )
-        .then(released);
-    }
-    this.track(this.closing);
-  }
-}
-
-interface Own {
-  session: GentleSession;
-  info: ElmInfo;
-  port: Port;
-}
-
-interface LogRun {
-  logger: Logger;
-  session: string;
+interface LogRun extends RunningLog {
+  readonly logger: Logger;
   path: string;
   preset: string;
   label: string;
-  defs: { def: PidDef; weight: number }[];
-  info: ElmInfo;
   done: Promise<void>;
+  /** Holds off the Mac's sleep while it runs. */
+  awake: KeepAwakeHold;
   /** `logStop` asked for the end (it writes the audit line, not `runLog`). */
   stopRequested: boolean;
-  /** A reconnect's open the logger is waiting for, or null. */
-  opening: Promise<Own> | null;
   endReason: string | null;
-}
-
-/** A `logStart` that has been asked for and is not a log yet: waiting its turn, or opening the reader. */
-interface LogStart {
-  /** `logStop` ended it: it must not become a log. */
-  cancelled: boolean;
 }
 
 /** The lock: an flock taken by the open itself (macOS), or a pid file elsewhere (Linux CI; plan 9 dropped Linux as a target). */
@@ -376,22 +314,14 @@ class Daemon implements DaemonHandle {
   private readonly server: Server;
   private readonly version: number;
   private readonly clients = new Set<Socket>();
-  private readonly openPort: (reader: DaemonReader) => Promise<Port>;
   private readonly idleExitMs: number;
-  private readonly sessionIdleMs: number;
-  private own: Own | null = null;
+  /** Who holds the reader (readerOwner.ts). */
+  private readonly reader: ReaderOwner;
+  /** The log being recorded, until it has ended, its session is closed and its reason read. Who has the reader is `reader`'s to say. */
   private log: LogRun | null = null;
   private lastLog: LogRun | null = null;
-  /** The starts in flight: `logStop`, `shutdown` and a second bridge version see a log here before `log` is set. */
-  private readonly starts = new Set<LogStart>();
-  private awake: KeepAwakeHold | null = null;
-  private readonly closings = new Set<Promise<void>>();
-  /** Reconnect opens of a log stopped while they were pending: each ends once its session (if any) has closed. */
-  private readonly orphans = new Set<Promise<void>>();
-  private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private sessionTimer: ReturnType<typeof setTimeout> | null = null;
   private closing: Promise<void> | null = null;
   /** The live page's listener, once started (at the first `logStart` with `opts.dashboard`); null before, or when its start failed. */
   private dashboard: Dashboard | null = null;
@@ -402,8 +332,16 @@ class Daemon implements DaemonHandle {
     this.lock = lock;
     this.version = opts.protocolVersion ?? PROTOCOL_VERSION;
     this.idleExitMs = opts.idleExitMs ?? DEFAULT_IDLE_EXIT_MS;
-    this.sessionIdleMs = opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
-    this.openPort = opts.openPort ?? ((reader) => openReader(reader, opts.policy));
+    const openPort = opts.openPort ?? ((reader: DaemonReader) => openReader(reader, opts.policy));
+    this.reader = new ReaderOwner({
+      openPort: () => openPort(opts.reader),
+      session: {
+        ...(opts.reader.protocol === undefined ? {} : { protocol: opts.reader.protocol }),
+        ...(opts.lineTimeoutMs === undefined ? {} : { timeoutMs: opts.lineTimeoutMs }),
+        ...(opts.firstTimeoutMs === undefined ? {} : { firstTimeoutMs: opts.firstTimeoutMs }),
+      },
+      unusedMs: opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS,
+    });
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve;
     });
@@ -437,17 +375,10 @@ class Daemon implements DaemonHandle {
 
   private async shutdown(): Promise<void> {
     this.clearIdle();
-    if (this.sessionTimer !== null) clearTimeout(this.sessionTimer);
     this.server.close();
     const run = this.log;
-    if (run !== null) {
-      this.stopLog(run, "obdlogd stopped");
-      await run.done;
-    }
-    await this.queue.catch(() => {});
-    this.closeOwn();
-    await Promise.all([...this.orphans]);
-    await this.settle();
+    await this.reader.shutdown("obdlogd stopped");
+    await run?.done;
     // After the log's end went out on it; it ends every viewer's connection, so it never waits for a browser.
     const dash = this.dashboard;
     this.dashboard = null;
@@ -517,7 +448,7 @@ class Daemon implements DaemonHandle {
         ok: false,
         code: "obd_version_mismatch",
         message: `This OBD recorder speaks protocol ${this.version}, the request ${cleanText(String(req.v), 20)}.`,
-        running: this.log !== null || this.startPending(),
+        running: this.log !== null || this.reader.startPending,
       });
       return;
     }
@@ -557,18 +488,18 @@ class Daemon implements DaemonHandle {
       case "dtcs":
         return this.audited(op, undefined, () => {
           parseArgs(NoArgs, op, args);
-          return this.withReader((s, info) => this.dtcs(s, info));
+          return this.reader.oneShot((s, info) => this.dtcs(s, info));
         });
       case "health":
         return this.audited(op, undefined, () => {
           parseArgs(NoArgs, op, args);
-          return this.withReader((s, info) => this.health(s, info));
+          return this.reader.oneShot((s, info) => this.health(s, info));
         });
       case "shutdown":
         if (this.log !== null) {
           return Promise.reject(new BridgeError("obd_busy", `An OBD log is running (${this.log.session}); stop it before the recorder can exit.`));
         }
-        if (this.startPending()) return Promise.reject(new BridgeError("obd_busy", "An OBD log is starting; stop it before the recorder can exit."));
+        if (this.reader.startPending) return Promise.reject(new BridgeError("obd_busy", "An OBD log is starting; stop it before the recorder can exit."));
         return Promise.resolve({ exiting: true });
     }
   }
@@ -676,103 +607,6 @@ class Daemon implements DaemonHandle {
     }, this.idleExitMs);
   }
 
-  // ---- the reader ----
-
-  /** One op at a time on the reader (the log's start included), in arrival order. */
-  private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn);
-    this.queue = run.catch(() => {});
-    return run;
-  }
-
-  /** Whether a log is on its way (a start that `logStop` has already ended is not). */
-  private startPending(): boolean {
-    return [...this.starts].some((s) => !s.cancelled);
-  }
-
-  /** Refuses reader work once the recorder is closing: what it opened or started would outlive the close. */
-  private refuseIfClosing(): void {
-    if (this.closing !== null) throw new BridgeError("obd_no_daemon", "The OBD recorder (obdlogd) is closing, so this was not done. Ask again once: the next call starts a new recorder.");
-  }
-
-  private async settle(): Promise<void> {
-    while (this.closings.size > 0) await Promise.all([...this.closings]);
-  }
-
-  private track = (p: Promise<void>): void => {
-    this.closings.add(p);
-    void p.finally(() => this.closings.delete(p));
-  };
-
-  /** Opens the reader and runs `init()`; waits for an earlier session's close (and a stopped log's pending open) first. */
-  private async openSession(): Promise<Own> {
-    // The orphans there are now: never this open itself, which an orphan may later become.
-    await Promise.all([...this.orphans]);
-    await this.settle();
-    const port = await this.openPort(this.opts.reader);
-    const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs, this.opts.firstTimeoutMs);
-    try {
-      const info = await session.init();
-      return { session, info, port };
-    } catch (e) {
-      session.close();
-      await this.settle();
-      throw e;
-    }
-  }
-
-  private closeOwn(): void {
-    const own = this.own;
-    this.own = null;
-    if (this.sessionTimer !== null) clearTimeout(this.sessionTimer);
-    this.sessionTimer = null;
-    own?.session.close();
-  }
-
-  /**
-   * Runs a one-shot op: through the logger while a log runs, else on the daemon's own session. A
-   * log that has ended (its logger is done, `runLog` not yet) is no log: the op runs on the
-   * daemon's own session, which opens once the log's session has closed. Refused once the recorder is closing.
-   */
-  private withReader<T>(fn: (s: ElmSession, info: ElmInfo) => Promise<T>): Promise<T> {
-    return this.serial(async () => {
-      const run = this.log;
-      if (run !== null) {
-        const info = run.info;
-        try {
-          return await run.logger.runOneShot((s) => fn(s, info));
-        } catch (e) {
-          if (!(e instanceof LogEndedError)) throw e;
-        }
-      }
-      this.refuseIfClosing();
-      if (this.own === null) {
-        const own = await this.openSession();
-        own.port.onClose(() => {
-          if (this.own === own) this.closeOwn();
-        });
-        this.own = own;
-      }
-      const own = this.own;
-      try {
-        return await fn(own.session, own.info);
-      } finally {
-        if (this.own === own && own.session.lost) {
-          this.closeOwn();
-        } else if (this.own === own) {
-          if (this.sessionTimer !== null) clearTimeout(this.sessionTimer);
-          this.sessionTimer = setTimeout(() => {
-            this.sessionTimer = null;
-            void this.serial(async () => {
-              if (this.own === own) this.closeOwn();
-              await this.settle();
-            });
-          }, this.sessionIdleMs);
-        }
-      }
-    });
-  }
-
   // ---- ops ----
 
   private async readOp(rawArgs: unknown): Promise<unknown> {
@@ -786,7 +620,7 @@ class Daemon implements DaemonHandle {
       // Every line is built (and judged) before anything is sent: a refusal sends nothing.
       const reqs = defs.map((def) => ({ def, line: line(this.opts.policy, { service, pid: def.pid }) }));
       if (service !== 0x01) throw new BridgeError("invalid_arguments", "read reads service 01 (current data) only.");
-      const result = await this.withReader(async (s) => {
+      const result = await this.reader.oneShot(async (s) => {
         const volts = await opVolts(s);
         const values = [];
         for (const r of reqs) {
@@ -929,11 +763,6 @@ class Daemon implements DaemonHandle {
     };
   }
 
-  /**
-   * Starts a log. Until it is one it is in `starts`, so a stop or a close that comes while the
-   * reader opens (seconds; a Bluetooth LE scan up to ~20) is not missed: `check` refuses it
-   * before and after each wait, and from the last `check` to `this.log = run` nothing is awaited.
-   */
   private async logStart(a: z.infer<typeof LogStartArgs>): Promise<unknown> {
     if (a.preset !== undefined && a.pids !== undefined) throw new BridgeError("invalid_arguments", "Give a preset or a PID list, not both.");
     const preset: PresetName | "custom" = a.pids !== undefined ? "custom" : (a.preset ?? "drive");
@@ -950,70 +779,25 @@ class Daemon implements DaemonHandle {
     for (const { def } of defs) line(this.opts.policy, { service: 0x01, pid: def.pid });
     const label = a.label ?? preset;
 
-    const start: LogStart = { cancelled: false };
-    const check = () => {
-      this.refuseIfClosing();
-      if (start.cancelled) throw new BridgeError("cancelled", "The log was stopped (obd_log_stop) before it had started: nothing was recorded.");
-    };
-    this.starts.add(start);
-    return this.serial(async () => {
-      check();
-      if (this.log !== null) {
-        throw new BridgeError("obd_busy", `An OBD log is already running (${this.log.session}). Stop it first (obd_log_stop).`);
-      }
-      // Never two sessions on the port: the daemon's own one closes (ATPC) first.
-      this.closeOwn();
-      const first = await this.openSession().catch((e: unknown) => {
-        // A start the user stopped says so, whether or not the reader would have opened.
-        if (start.cancelled) check();
-        throw e;
-      });
-      try {
-        check();
-        // Before the session file: its wait must not fall between the last check and the log.
-        await this.ensureDashboard();
-        check();
-      } catch (e) {
-        first.session.close();
-        throw e;
-      }
+    // The live page before the session file: its wait must not fall between the last look for a stop and the log.
+    return this.reader.startLog(() => this.ensureDashboard(), (reader) => {
       const dash = this.dashboard;
       const now = new Date();
       const header = {
         started: now.toISOString(),
         label,
         preset,
-        reader: readerHeader(this.opts.reader, first.info.elm),
-        protocol: first.info.protocol,
-        dpn: first.info.dpn,
+        reader: readerHeader(this.opts.reader, reader.info.elm),
+        protocol: reader.info.protocol,
+        dpn: reader.info.dpn,
         pids: defs.map(({ def, weight }) => ({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, weight })),
         voltageEverySec: VOLTS_EVERY_SEC,
         ...(a.maxMinutes !== undefined ? { maxMinutes: a.maxMinutes } : {}),
       };
-      let writer: SessionWriter;
-      try {
-        writer = SessionWriter.create(sessionsDir(this.opts.dataDir), label, header, now);
-      } catch (e) {
-        first.session.close();
-        throw e;
-      }
-      let pending: GentleSession | null = first.session;
+      const writer = SessionWriter.create(sessionsDir(this.opts.dataDir), label, header, now);
       const logger = new Logger(
         {
-          session: async () => {
-            if (pending !== null) {
-              const s = pending;
-              pending = null;
-              return s;
-            }
-            const opening = this.openSession();
-            run.opening = opening;
-            try {
-              return (await opening).session;
-            } finally {
-              if (run.opening === opening) run.opening = null;
-            }
-          },
+          session: () => this.reader.reopen(),
           writer,
           clock: { now: () => new Date(), mono: () => performance.now() },
           sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -1034,12 +818,11 @@ class Daemon implements DaemonHandle {
         path: writer.path,
         preset,
         label,
-        defs,
-        info: first.info,
+        info: reader.info,
         endReason: null,
         done: Promise.resolve(),
+        awake: { stop: () => {} },
         stopRequested: false,
-        opening: null,
       };
       dash?.beginLog({
         session,
@@ -1047,17 +830,17 @@ class Daemon implements DaemonHandle {
         preset,
         started: header.started,
         reader: pageReaderLabel(this.opts.reader),
-        protocol: first.info.protocol ?? "",
+        protocol: reader.info.protocol ?? "",
         voltageEverySec: VOLTS_EVERY_SEC,
         ...(a.maxMinutes !== undefined ? { maxMinutes: a.maxMinutes } : {}),
         pids: dashboardPids(defs, { warnBelowVolts: this.opts.warnBelowVolts }),
       });
-      this.awake = (this.opts.keepAwake ?? caffeinate)();
+      run.awake = (this.opts.keepAwake ?? caffeinate)();
       this.log = run;
       this.clearIdle();
-      run.done = this.runLog(run);
+      run.done = this.runLog(run, reader.session);
       const total = defs.reduce((n, d) => n + d.weight, 0);
-      return {
+      const result = {
         session,
         preset,
         label,
@@ -1068,22 +851,22 @@ class Daemon implements DaemonHandle {
         estimatedRatePerSec: Object.fromEntries(defs.map(({ def, weight }) => [def.key, Math.round(((5 * weight) / total) * 100) / 100])),
         ...this.dashboardField(),
       };
-    }).finally(() => this.starts.delete(start));
+      return { log: run, result };
+    });
   }
 
-  /** Runs the logger to its end, then releases the reader and the keep-awake. Never rejects. */
-  private async runLog(run: LogRun): Promise<void> {
+  /** Runs the logger on `first` to its end, then gives back the reader and the keep-awake. Never rejects. */
+  private async runLog(run: LogRun, first: ElmSession): Promise<void> {
     const t0 = performance.now();
     let outcome = "ok";
     try {
-      await run.logger.run();
+      await run.logger.run(first);
     } catch (e) {
       outcome = codeOf(e);
       this.opts.log?.(`log ${run.session} ended with an error: ${e instanceof Error ? e.message : String(e)}`);
     }
-    await this.settle();
-    this.awake?.stop();
-    this.awake = null;
+    await this.reader.logEnded(run);
+    run.awake.stop();
     try {
       const end = readSession(run.path).lines.find((l): l is EndLine => "type" in l && l.type === "end");
       run.endReason = end?.reason ?? null;
@@ -1099,8 +882,8 @@ class Daemon implements DaemonHandle {
   private async logStop(): Promise<unknown> {
     const run = this.log;
     const t0 = performance.now();
-    const starting = this.startPending();
-    for (const s of this.starts) s.cancelled = true;
+    if (run !== null) run.stopRequested = true;
+    const { starting } = this.reader.stop("stopped by the user");
     if (run === null) {
       if (starting) {
         // Answered at once: the start ends by itself when its open does, and closes what it opened.
@@ -1110,32 +893,9 @@ class Daemon implements DaemonHandle {
       const last = this.lastLog;
       return last === null ? { stopped: false } : { stopped: false, session: last.session, endReason: last.endReason, summary: this.summary(last) };
     }
-    run.stopRequested = true;
-    this.stopLog(run, "stopped by the user");
     await run.done;
     await this.audit({ time: new Date(), tool: "obdlogd:logStop", outcome: "ok", durationMs: performance.now() - t0, job: run.session });
     return { stopped: true, session: run.session, endReason: run.endReason, summary: this.summary(run) };
-  }
-
-  /**
-   * Stops a log at once, even while its reconnect's open is pending (a Bluetooth LE scan can take
-   * ~20 s). That open becomes an orphan: when it brings a session, the session is closed (ATPC,
-   * the helper gone), and the next session waits for that (`openSession`), not the stop.
-   */
-  private stopLog(run: LogRun, reason: string): void {
-    run.logger.stop(reason);
-    const late = run.opening;
-    if (late === null) return;
-    run.opening = null;
-    const orphan = late.then(
-      (own) => {
-        own.session.close();
-        return own.session.whenClosed();
-      },
-      () => undefined,
-    );
-    this.orphans.add(orphan);
-    void orphan.finally(() => this.orphans.delete(orphan));
   }
 
   private summary(run: LogRun): string {
