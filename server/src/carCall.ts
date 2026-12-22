@@ -1,5 +1,5 @@
 import type { BatchItem, JobResult } from "./apiTypes.js";
-import type { AtWrite, JobPort, JobRequest } from "./backend.js";
+import { StoppedAtWrite, type AtWrite, type JobPort, type JobRequest } from "./backend.js";
 import type { CallState } from "./callState.js";
 import { FINAL_CODES } from "./carLoop.js";
 import type { CarSession } from "./carSession.js";
@@ -108,6 +108,8 @@ export function createCarCall(d: CarCallDeps, call: CallState): CarCall {
   let healthy = false;
 
   const health = async () => {
+    // A check that fails takes back an earlier one.
+    healthy = false;
     await d.guard.health(call);
     healthy = true;
   };
@@ -134,12 +136,17 @@ export function createCarCall(d: CarCallDeps, call: CallState): CarCall {
     const start = d.session.startedAt();
     if (start !== null && d.session.isCarEcu(req.ecu)) d.snapshots.record(start, req, r);
   };
-  /** One request; an error that ends it is noted before it is thrown. */
-  const request = async <T>(send: () => Promise<T>): Promise<T> => {
+  /**
+   * One request; an error that ends it is noted before it is thrown. The final-error stop is asked
+   * before it queues and again as it is written, before the caller's own limits: another send of
+   * this call may have ended the call while it waited.
+   */
+  const request = async <T>(o: SendOptions, send: (atWrite: AtWrite) => Promise<T>): Promise<T> => {
     refuseAfterFinal();
     try {
-      return await send();
+      return await send(() => (call.finalCode !== null ? { stop: notSentAfterFinal(call.finalCode) } : (o.atWrite?.() ?? {})));
     } catch (e) {
+      if (e instanceof StoppedAtWrite && e.stop instanceof BridgeError) throw e.stop;
       if (e instanceof BridgeError) note(e.code);
       throw e;
     }
@@ -175,21 +182,22 @@ export function createCarCall(d: CarCallDeps, call: CallState): CarCall {
     },
     async runJob(job, o = {}) {
       const req = body(job);
-      const r = await request(() => d.port.runJob({ ...req, timeoutSeconds: o.timeoutSeconds }, o.atWrite));
+      const r = await request(o, (atWrite) => d.port.runJob({ ...req, timeoutSeconds: o.timeoutSeconds }, atWrite));
       ran(req, r, o);
       return r;
     },
     async runJobs(jobs, o = {}) {
       const reqs = jobs.map(body);
-      const items = await request(async () => {
-        const r = await d.port.runJobs(reqs, o.timeoutSeconds, o.atWrite);
+      const items = await request(o, async (atWrite) => {
+        const r = await d.port.runJobs(reqs, o.timeoutSeconds, atWrite);
         // NativeClient checks the count itself; this keeps any other port to the same rule.
         if (r.items.length !== reqs.length) throw engineAnswerUnreadable("jobs");
         return r.items;
       });
       items.forEach((it, i) => {
         if (it.ok && it.result) ran(reqs[i]!, it.result, o);
-        else if (!it.ok) note(it.error?.code);
+        // Neither its result nor its error: whether the job ran is not known, as the module loop reads it (carLoop.ts batchSentOf).
+        else note((it.ok ? undefined : it.error?.code) ?? engineAnswerUnreadable("jobs").code);
       });
       return items;
     },

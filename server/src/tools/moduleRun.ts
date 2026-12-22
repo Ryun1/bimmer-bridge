@@ -140,7 +140,7 @@ export function moduleRunTools(d: ToolDeps): Tool[] {
    * so when the order read went out before them.
    */
   const startRun = async (w: LoopWords, p: PreparedRun) => {
-    const { cfg, store, stored, now, restart } = p;
+    const { cfg, stored, now, restart } = p;
     const fa = await readVehicleOrder({ store: d.order.store, ecu: d.order.ecu, file: d.vehicleOrderFile });
     const notes: string[] = [];
     let list: ExpectedModule[] | null;
@@ -280,7 +280,6 @@ export function moduleRunTools(d: ToolDeps): Tool[] {
         }).catch((e: unknown) => {
           throw withOrderLines(e, order);
         });
-        if (res.finalCode !== null) car.noteFinal(res.finalCode);
         const silent = d.silentNow();
         const out = [...notes, ...censusNotes, ...labelLogged(res.lines, silent, SWEEP_NO_ANSWER), "Full fault tables are in ediabas_session_report."];
         if (res.finished) {
@@ -316,7 +315,6 @@ export function moduleRunTools(d: ToolDeps): Tool[] {
         const res = await censusCall(runDeps(store, stopBelowVolts, car, signal), state, { budgetSeconds: a.budgetSeconds ?? 25, startedAt }).catch((e: unknown) => {
           throw withOrderLines(e, order);
         });
-        if (res.finalCode !== null) car.noteFinal(res.finalCode);
         const out = [...notes, ...labelLogged(res.lines, d.silentNow(), CENSUS_NO_ANSWER)];
         if (res.finished) out.push("", ...storeCensus(censusRecord(res.state), res.state.stopped!.at, dataDir));
         return answer(out, res.reads);

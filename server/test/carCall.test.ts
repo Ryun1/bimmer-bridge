@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { JobRequest } from "../src/backend.js";
+import { StoppedAtWrite, type AtWrite, type JobRequest } from "../src/backend.js";
 import { newCallState } from "../src/callState.js";
 import type { Admitted, CarCall } from "../src/carCall.js";
 import { BridgeError } from "../src/errors.js";
@@ -178,6 +178,127 @@ describe("CarCall", () => {
     await expect(r.car.admit([IDENT])).rejects.toMatchObject(refused);
     await expect(r.car.admitEach([IDENT])).rejects.toMatchObject(refused);
     expect(r.events).toHaveLength(sent);
+  });
+
+  it("an item with neither its result nor its error is a request lost: final, in both forms", async () => {
+    for (const item of [{ ok: true, result: null, error: null }, { ok: false, result: null, error: null }]) {
+      const r = rig({ port: { runJobs: async () => ({ items: [item] }) } });
+      const { jobs } = await r.car.admit([IDENT]);
+      expect(await r.car.runJobs(jobs)).toEqual([item]);
+      expect(r.car.finalCode()).toBe("ediabas_request_lost");
+      await expect(r.car.runJobs(jobs)).rejects.toMatchObject({ code: "not_run" });
+    }
+  });
+
+  it("two sends started together: a final-class error of the first stops the second as it is written", async () => {
+    const written: string[] = [];
+    let turn: Promise<unknown> = Promise.resolve();
+    // One request at a time, its limits asked in its turn, as NativeClient does.
+    const runJob = (r: JobRequest, atWrite?: AtWrite) => {
+      const mine = turn.then(async () => {
+        const limits = atWrite?.() ?? {};
+        if ("stop" in limits) throw new StoppedAtWrite(limits.stop);
+        written.push(r.ecu);
+        throw new BridgeError("job_timeout", "synthetic");
+      });
+      turn = mine.catch(() => {});
+      return mine;
+    };
+    const r = rig({ port: { runJob, runJobs: async (items, _t, atWrite) => ({ items: [{ ok: true, result: await runJob(items[0]!, atWrite), error: null }] }) } });
+    const { jobs } = await r.car.admit([IDENT, { ecu: "CAS", job: "IDENT" }, { ecu: "KGM_60", job: "IDENT" }]);
+    let asked = 0;
+    const out = await Promise.allSettled([r.car.runJob(jobs[0]!), r.car.runJob(jobs[1]!, { atWrite: () => (asked++, {}) }), r.car.runJobs([jobs[2]!])]);
+    expect(written).toEqual(["NVE_65"]);
+    expect(out.map((o) => (o.status === "rejected" ? o.reason.code : "sent"))).toEqual(["job_timeout", "not_run", "not_run"]);
+    expect(asked).toBe(0);
+  });
+
+  it("the caller's own limits are still asked, and its stop is still its own", async () => {
+    const seen: unknown[] = [];
+    const r = rig({
+      port: {
+        runJobs: async (_i, _t, atWrite) => {
+          const limits = atWrite!();
+          seen.push(limits);
+          if ("stop" in limits) throw new StoppedAtWrite(limits.stop);
+          return { items: [{ ok: true, result: answer(IDENT), error: null }] };
+        },
+      },
+    });
+    const { jobs } = await r.car.admit([IDENT]);
+    await r.car.runJobs(jobs);
+    await r.car.runJobs(jobs, { atWrite: () => ({ startWithinSeconds: 7 }) });
+    await expect(r.car.runJobs(jobs, { atWrite: () => ({ stop: "mine" }) })).rejects.toMatchObject({ stop: "mine" });
+    expect(seen).toEqual([{}, { startWithinSeconds: 7 }, { stop: "mine" }]);
+    expect(r.car.finalCode()).toBeNull();
+  });
+
+  it("a health check that fails takes back the one before it", async () => {
+    let checks = 0;
+    const r = rig({
+      guard: {
+        health: async () => {
+          if (++checks === 2) throw new BridgeError("ediabas_busy", "synthetic");
+        },
+      },
+    });
+    await r.car.ready();
+    await r.car.admitEach([IDENT]);
+    expect(checks).toBe(1);
+    await expect(r.car.admit([IDENT])).rejects.toMatchObject({ code: "ediabas_busy" });
+    await r.car.admitEach([IDENT]);
+    expect(checks).toBe(3);
+  });
+
+  describe("what follows a send", () => {
+    function kept(item?: (r: JobRequest) => BridgeError | null) {
+      const did: string[] = [];
+      const r = rig({
+        ...(item ? { item } : {}),
+        session: { record: (e) => void did.push(`session ${e}`), isCarEcu: (e) => e !== "TMODE", startedAt: () => 1 },
+        snapshots: { record: (_s, q) => (did.push(`stored ${q.ecu}:${q.job}`), true) },
+        keepAwake: { touch: () => void did.push("awake") },
+      });
+      return { ...r, did };
+    }
+
+    it("the car session, then the stored read; the cable's own reads are not stored", async () => {
+      const r = kept();
+      const { jobs } = await r.car.admit([IDENT, { ecu: "TMODE", job: "LESE_SPANNUNG_KL30" }]);
+      await r.car.runJob(jobs[0]!);
+      expect(r.did).toEqual(["session NVE_65", "awake", "stored NVE_65:IDENT"]);
+      r.did.length = 0;
+      await r.car.runJob(jobs[1]!);
+      expect(r.did).toEqual(["session TMODE"]);
+    });
+
+    it("store: false stores nothing until keep", async () => {
+      const r = kept();
+      const { jobs } = await r.car.admit([IDENT]);
+      const read = await r.car.runJob(jobs[0]!, { store: false });
+      await r.car.runJobs(jobs, { store: false });
+      expect(r.did).toEqual(["session NVE_65", "awake", "session NVE_65", "awake"]);
+      r.did.length = 0;
+      r.car.keep(jobs[0]!, read);
+      expect(r.did).toEqual(["stored NVE_65:IDENT"]);
+    });
+
+    it("an ok item is recorded when a later one fails", async () => {
+      const r = kept((q) => (q.ecu === "CAS" ? new BridgeError("job_timeout", "synthetic") : null));
+      const { jobs } = await r.car.admit([IDENT, { ecu: "CAS", job: "IDENT" }]);
+      await r.car.runJobs(jobs);
+      expect(r.did).toEqual(["session NVE_65", "awake", "stored NVE_65:IDENT"]);
+      expect(r.car.finalCode()).toBe("job_timeout");
+    });
+  });
+
+  it("noteFinal ends the call as a code of its own would; the first one stays", async () => {
+    const r = rig();
+    const { jobs } = await r.car.admit([IDENT]);
+    r.car.noteFinal("bad_request");
+    r.car.noteFinal("job_timeout");
+    expect(r.car.finalCode()).toBe("bad_request");
+    await expect(r.car.runJob(jobs[0]!)).rejects.toMatchObject({ code: "not_run" });
   });
 
   it("so does a thrown final-class error; one that is not final changes nothing", async () => {

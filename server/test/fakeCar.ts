@@ -3,7 +3,7 @@
 import type { JobsResponse } from "../src/apiTypes.js";
 import type { AtWrite, JobPort, JobRequest } from "../src/backend.js";
 import { newCallState, type CallState } from "../src/callState.js";
-import { createCarCall, type CarCall, type SendGuard } from "../src/carCall.js";
+import { createCarCall, type CarCall, type CarCallDeps, type SendGuard } from "../src/carCall.js";
 import type { BatchDeps } from "../src/faults.js";
 import type { PolicyGuard } from "../src/policy.js";
 
@@ -16,6 +16,9 @@ export interface FakeCarParts {
   policy?: PolicyGuard;
   guard?: Partial<SendGuard>;
   call?: CallState;
+  session?: CarCallDeps["session"];
+  snapshots?: CarCallDeps["snapshots"];
+  keepAwake?: CarCallDeps["keepAwake"];
 }
 
 export function fakeCar(p: FakeCarParts): CarCall {
@@ -24,8 +27,9 @@ export function fakeCar(p: FakeCarParts): CarCall {
       port: { runJob: p.port.runJob ?? unused, runJobs: p.port.runJobs ?? unused },
       policy: p.policy ?? ANY_JOB,
       guard: { health: async () => {}, preflight: async () => [], preflightOne: async () => ({ warning: null }), ...p.guard },
-      session: { record: () => {}, isCarEcu: () => true, startedAt: () => null },
-      snapshots: { record: () => true },
+      session: p.session ?? { record: () => {}, isCarEcu: () => true, startedAt: () => null },
+      snapshots: p.snapshots ?? { record: () => true },
+      keepAwake: p.keepAwake,
     },
     p.call ?? newCallState(),
   );

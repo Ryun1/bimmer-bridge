@@ -3,7 +3,6 @@ import { lowVoltageWarning } from "./batteryGuard.js";
 import type { BatchItem, JobResult, JobsResponse } from "./apiTypes.js";
 import { StoppedAtWrite, type AtWrite, type JobRequest } from "./backend.js";
 import type { Admitted, CarCall } from "./carCall.js";
-import { FINAL_CODES } from "./carLoop.js";
 import { type BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
@@ -24,7 +23,7 @@ export { MAX_DETAILS };
 
 export interface BatchDeps {
   /** The call's way to the car: the checks before a request, and what follows it, are its own. */
-  car: Pick<CarCall, "admit" | "withArgs" | "runJobs">;
+  car: Pick<CarCall, "admit" | "withArgs" | "runJobs" | "finalCode">;
   /** The limits of the call's first request, asked as it is written (SendOptions.atWrite); a stop throws StoppedAtWrite. Default none. */
   atWrite?: AtWrite | undefined;
   /** The previous-read store and the current car session's start (null when none). */
@@ -52,12 +51,6 @@ export interface BatchDeps {
 
 /** An item of ediabas_read_faults not sent because the client cancelled the call before its request. */
 const CANCELLED_ITEM = "not read: the client cancelled this call before this request; it was not sent.";
-
-/**
- * The first final-class code (FINAL_CODES) among a request's items, else null: after one the call
- * sends nothing more, as the sweep does (carLoop.ts): the cause must be dealt with first.
- */
-const finalCodeOf = (items: BatchItem[]): string | null => items.find((it) => !it.ok && it.error && FINAL_CODES.has(it.error.code))?.error?.code ?? null;
 
 const KGM_BLOCK_1 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
 const KGM_BLOCK_3 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
@@ -145,7 +138,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   // The client's cancel is looked at before each request (the first included), never during one.
   const cancelled = () => deps.signal?.aborted === true;
   let stoppedByCancel = false;
-  /** The final-class code an item of a request ended with. */
+  /** The final-class code an item of a request ended with; a request that failed whole is `failure`, with a note of its own. */
   let finalCode: string | null = null;
   for (let start = 0; start < items.length; start += BATCH_MAX) {
     const chunk = admitted.slice(start, Math.min(start + BATCH_MAX, items.length));
@@ -163,7 +156,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
         const got = await deps.car.runJobs(chunk, start === 0 ? { atWrite: deps.atWrite } : {});
         for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
         results.push(...got);
-        finalCode = finalCodeOf(got);
+        finalCode = deps.car.finalCode();
         continue;
       } catch (e) {
         if (e instanceof StoppedAtWrite) throw e;
@@ -272,7 +265,7 @@ export async function runJobBatch(
   deps: BatchDeps,
   items: JobRequest[],
   opts: { raw?: boolean | undefined; timeoutSeconds?: number | undefined } = {},
-): Promise<{ text: string; warnings: string[]; items: BatchItem[]; baselines: (StoredRead | undefined)[] }> {
+): Promise<{ text: string; items: BatchItem[]; baselines: (StoredRead | undefined)[] }> {
   const r = await runBatch(deps, items, opts.timeoutSeconds);
   const ran = r.items.filter((it) => it.ok && it.result).length;
   const batch = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
@@ -289,7 +282,7 @@ export async function runJobBatch(
   }));
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
   const warning = lowVoltageWarning(batch, deps.warnBelowVolts);
-  return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), warnings: r.warnings, items: r.items, baselines };
+  return { text: [...r.warnings, ...(warning ? [warning] : []), `${ran} of ${items.length} ran.`, ...blocks, ...(measured ? [measured] : [])].join("\n\n"), items: r.items, baselines };
 }
 
 /**
@@ -311,7 +304,7 @@ export async function runVehicleSplit(deps: BatchDeps, sources: JobRequest[]): P
   const { jobs, warnings } = await deps.car.admit([...fixed, ...sources]);
   const f = await deps.car.runJobs(jobs.slice(0, fixed.length));
   let s: BatchItem[] = [];
-  const final = finalCodeOf(f);
+  const final = deps.car.finalCode();
   if (sources.length && final !== null) {
     const text = `Not sent: a reading of this call's first request ended with [${final}], so nothing more was sent.`;
     s = sources.map(() => ({ ok: false, result: null, error: { code: "not_run", message: text, text } }));

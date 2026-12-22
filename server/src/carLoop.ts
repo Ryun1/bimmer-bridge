@@ -21,7 +21,7 @@ export type Request = { ecu: string; job: string; args?: string };
 
 export interface CarLoopDeps {
   /** The call's way to the car: a would-latch job is refused alone, and only what it admitted is sent. */
-  car: Pick<CarCall, "admitEach" | "runJob" | "runJobs">;
+  car: Pick<CarCall, "admitEach" | "runJob" | "runJobs" | "finalCode" | "noteFinal">;
   /** null = allowed, else the rule that refuses it. */
   allowed: (req: Request) => string | null;
   now: () => number;
@@ -110,8 +110,8 @@ export interface CarLoop {
    */
   errorStopFor(e: BridgeError, what: string): Stop | null;
   /**
-   * The code of the first request through `send` or `sendBatch` that failed with a final-class
-   * error (FINAL_CODES; for a whole batch also BATCH_FINAL_CODES), else null.
+   * The first final-class code of the call (CarCall.finalCode: FINAL_CODES; for a whole batch of
+   * the loop also BATCH_FINAL_CODES), else null.
    */
   firstFinalCode(): string | null;
 }
@@ -351,11 +351,9 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     lines.push(warning);
   };
 
-  let firstFinal: string | null = null;
   const send = async (req: Request): Promise<Sent> => {
     const out = await guardedCarSend({ car: deps.car, check, warn, timeoutSeconds: o.jobTimeoutSeconds }, req, w);
     if ("result" in out) reads.push(out.result);
-    if ("error" in out && firstFinal === null && FINAL_CODES.has(out.error.code)) firstFinal = out.error.code;
     return out;
   };
 
@@ -379,18 +377,17 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     let answer: BatchItem[];
     try {
       answer = await deps.car.runJobs(jobs, { atWrite: limits, timeoutSeconds: o.jobTimeoutSeconds });
-      if (answer.length !== toSend.length) throw engineAnswerUnreadable("jobs");
     } catch (e) {
       const unsent = stopAtWrite(e, w);
       if (unsent) return { stop: unsent };
       const err = toBridgeError(e);
-      if (firstFinal === null && (FINAL_CODES.has(err.code) || BATCH_FINAL_CODES.has(err.code))) firstFinal = err.code;
+      // Final by the loop's own rule: the CarCall does not know it (it notes FINAL_CODES itself).
+      if (BATCH_FINAL_CODES.has(err.code)) deps.car.noteFinal(err.code);
       return { error: err, latched: items.map((it) => (it !== null && "latched" in it ? it.latched : null)) };
     }
     toSend.forEach((at, i) => {
       const out = batchSentOf(answer[i]!);
       if ("result" in out) reads.push(out.result);
-      if ("error" in out && firstFinal === null && FINAL_CODES.has(out.error.code)) firstFinal = out.error.code;
       items[at] = out;
     });
     return { items: items as BatchSent[] };
@@ -454,7 +451,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     reads,
     errorStop: (e, req) => errorStop(e, req, w),
     errorStopFor: (e, what) => (BATCH_FINAL_CODES.has(e.code) ? batchBadRequestStop(e, what, w) : errorStopFor(e, what, w)),
-    firstFinalCode: () => firstFinal,
+    firstFinalCode: () => deps.car.finalCode(),
   };
 }
 

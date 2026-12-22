@@ -166,6 +166,18 @@ describe("readFaults when the client cancels the call (B20)", () => {
     expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
   });
 
+  it("a cancel after a first request that showed no fault says nothing of fault rows", async () => {
+    const ac = new AbortController();
+    const client = {
+      runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+        ac.abort();
+        return { items: items.map((i) => ({ ok: true, result: { ...read(i.ecu, i.job), sets: [{ JOB_STATUS: "OKAY" }] } })) };
+      },
+    };
+    const text = await readFaults({ client, policy, signal: ac.signal }, ECUS, true, true);
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent.")).toBe(true);
+  });
+
   it("a cancel that arrived before the first request sends nothing, and every item says it was not sent", async () => {
     const ac = new AbortController();
     ac.abort();

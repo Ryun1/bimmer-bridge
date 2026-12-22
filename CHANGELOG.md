@@ -77,7 +77,8 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
   sources are not sent. What was read is shown, and what was not sent is named
   ([tools.md](docs/tools.md#ediabas_read_faults)). `ediabas_jobs` no longer sends the vehicle order
-  decoder after such an error either.
+  decoder after such an error either. An item the engine answers with neither a result nor an error
+  counts as `ediabas_request_lost`, as the sweep already took it.
 - **`ediabas_watch` and `ediabas_drain_read` judge their time as a request is written**, as the sweep
   does: a run or a step that waited behind another tool's request until its time was up is not sent.
 - **A tool cannot send a job unchecked.** The policy, the engine's health and the pre-flight are one
