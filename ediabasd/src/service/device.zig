@@ -5,6 +5,10 @@
 //! only way to a cable over it: it cannot be made without the latch it reads before it opens,
 //! the gate's identity and the holder check (the structure tests in src/structure_test.zig hold both).
 //!
+//! It is the root of a module of its own, `device`: the only one build.zig gives libkline's device
+//! open (`kline_device`), and given in turn only to the installed executable (src/main.zig). The
+//! engine module, the dev tools and the test helpers cannot import either; that does not compile.
+//!
 //! An open, in order, each a reason to open nothing: the latch holds a refusal (`gate_refused`);
 //! the latch's folder cannot be written, so a refusal met on this cable could not outlast the
 //! process, or the latch has no file path, being kept in memory only (`gate_refused`, with a line on stderr naming the
@@ -53,12 +57,13 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const ediabasd = @import("ediabasd");
 const kline = @import("kline");
-const config = @import("../config.zig");
-const health = @import("../health.zig");
-const latch = @import("../latch.zig");
-const cable_mod = @import("cable.zig");
-const live = @import("../link/live.zig");
+const kline_device = @import("kline_device");
+const config = ediabasd.config;
+const health = ediabasd.health;
+const latch = ediabasd.latch;
+const cable_mod = ediabasd.service.cable;
 const Allocator = std.mem.Allocator;
 
 /// The cable a Device makes (the installed binary's cable function returns it).
@@ -67,8 +72,9 @@ pub const Cable = cable_mod.Cable;
 /// libkline's device open, as a function the Device is given.
 pub const OpenDeviceFn = *const fn (alloc: Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) kline.session.OpenError!*kline.Session;
 
-/// The one place libkline's device open is named.
-pub const open_device: OpenDeviceFn = kline.Session.openDevice;
+/// The one place libkline's device open is named. This file's test build is not given
+/// `kline_device`, so a test that names this does not compile (build.zig).
+pub const open_device: OpenDeviceFn = kline_device.openDevice;
 
 /// The holder check a Device asks before it opens.
 pub const HoldersFn = *const fn (io: std.Io, arena: Allocator, port: []const u8) Allocator.Error!cable_mod.Holders;
@@ -206,7 +212,7 @@ pub const Device = struct {
 
     /// The open, in this file's order (its head). `noinline`: the installed executable's symbol
     /// check (src/main.zig) requires it by name, ReleaseSafe included.
-    noinline fn openFn(ctx: *anyopaque) live.OpenResult {
+    noinline fn openFn(ctx: *anyopaque) cable_mod.OpenResult {
         const self: *Device = @ptrCast(@alignCast(ctx));
         // The holder check's remembered answer is taken here, before any door, so every open
         // uses it up, whether it reaches the holder step or not.
@@ -319,7 +325,7 @@ pub const Device = struct {
 // port, whose cable lookup is a function of the test's own.
 
 const testing = std.testing;
-const state_files = @import("../state_files.zig");
+const state_files = ediabasd.state_files;
 
 /// The device function and the holder check a test gives a Device: each call counted, the open's
 /// arguments kept. One at a time (the functions have no context, so the probe is a global).
@@ -452,13 +458,13 @@ const Rig = struct {
         r.state.deinit();
     }
 
-    fn open(r: *Rig) live.OpenResult {
+    fn open(r: *Rig) cable_mod.OpenResult {
         const c = r.device.cable();
         return c.opener.openSession();
     }
 };
 
-fn expectFailed(want: kline.session.Reason, got: live.OpenResult) !void {
+fn expectFailed(want: kline.session.Reason, got: cable_mod.OpenResult) !void {
     switch (got) {
         .failed => |r| try testing.expectEqual(want, r),
         .session => return error.TestUnexpectedResult,

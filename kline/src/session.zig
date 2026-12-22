@@ -379,37 +379,6 @@ pub const Session = struct {
     /// recorded, notes the tty's output queue at its start (outq_start).
     sent_since_receive: bool = false,
 
-    /// Opens the cable (FTDI 0403:6001 only) with its lock, exclusive access and the latency
-    /// asked for (1 or 16 ms; the caller checks the value).
-    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-    /// (ediabasd/src/testing/symbols.zig).
-    pub noinline fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
-        return openDeviceOpts(alloc, path, record_dir, lock_dir, true, latency_ms);
-    }
-
-    /// openDevice, with the FTDI check optional (tests open ptys).
-    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-    /// (ediabasd/src/testing/symbols.zig).
-    pub noinline fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
-        var p = try Port.open(path, .{ .require_ftdi = require_ftdi, .lock_dir = lock_dir });
-        errdefer p.close();
-        const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
-        const s = try alloc.create(Session);
-        s.* = .{ .alloc = alloc, .device = .{ .port = p } };
-        s.latency_label = labelFor(latency_ms, latency_ok, port_mod.reportedLatencyMs(path));
-        if (record_dir) |d| {
-            // The open succeeds without its recording, but sends nothing (decision 6).
-            if (recording.Writer.create(d)) |w| s.rec = w else |_| {
-                s.rec_failed = true;
-            }
-        }
-        if (s.rec) |*w| {
-            var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
-            w.event(.open, ",\"path\":{s},\"latency\":\"{s}\",\"v\":{d}", .{ recording.jsonString(&buf, path), s.latency_label, recording.format_version });
-        }
-        return s;
-    }
-
     /// The latency the open applied ("1ms", "16ms" or "unsupported"); "" for a replay.
     /// On Linux "applied" is what the driver reports back, when it reports (labelFor).
     pub fn latencyLabel(self: *const Session) []const u8 {
@@ -826,6 +795,40 @@ pub const Session = struct {
     }
 };
 
+// The device open, outside Session: `kline` exports the session type to the whole engine, and
+// only `kline_device` (device.zig) exports openDevice.
+
+/// Opens the cable (FTDI 0403:6001 only) with its lock, exclusive access and the latency
+/// asked for (1 or 16 ms; the caller checks the value).
+/// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+/// (ediabasd/src/testing/symbols.zig).
+pub noinline fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
+    return openDeviceOpts(alloc, path, record_dir, lock_dir, true, latency_ms);
+}
+
+/// openDevice, with the FTDI check optional (tests open ptys).
+/// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+/// (ediabasd/src/testing/symbols.zig).
+pub noinline fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
+    var p = try Port.open(path, .{ .require_ftdi = require_ftdi, .lock_dir = lock_dir });
+    errdefer p.close();
+    const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
+    const s = try alloc.create(Session);
+    s.* = .{ .alloc = alloc, .device = .{ .port = p } };
+    s.latency_label = labelFor(latency_ms, latency_ok, port_mod.reportedLatencyMs(path));
+    if (record_dir) |d| {
+        // The open succeeds without its recording, but sends nothing (decision 6).
+        if (recording.Writer.create(d)) |w| s.rec = w else |_| {
+            s.rec_failed = true;
+        }
+    }
+    if (s.rec) |*w| {
+        var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+        w.event(.open, ",\"path\":{s},\"latency\":\"{s}\",\"v\":{d}", .{ recording.jsonString(&buf, path), s.latency_label, recording.format_version });
+    }
+    return s;
+}
+
 // ---------------------------------------------------------------- tests
 
 const bmw_fast_params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
@@ -833,7 +836,7 @@ const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
 const clear_faults = [_]u8{ 0x83, 0x12, 0xF1, 0x14, 0xFF, 0xFF };
 
 fn openPty(pty: *Pty, lock: *TmpDir, record_dir: ?[]const u8) !*Session {
-    return Session.openDeviceOpts(testing.allocator, pty.slave_path, record_dir, lock.path, false, 1);
+    return openDeviceOpts(testing.allocator, pty.slave_path, record_dir, lock.path, false, 1);
 }
 
 /// Reads up to n bytes from the pty master within timeout_ms.
@@ -1402,7 +1405,7 @@ test "open records the latency asked for, or unsupported" {
     var rec = try TmpDir.create();
     defer rec.cleanup();
     {
-        const s = try Session.openDeviceOpts(testing.allocator, pty.slave_path, rec.path, lock.path, false, 16);
+        const s = try openDeviceOpts(testing.allocator, pty.slave_path, rec.path, lock.path, false, 16);
         defer s.close();
         try testing.expectEqualStrings("unsupported", s.latencyLabel());
     }
@@ -2459,7 +2462,7 @@ test "a Port's write is called only from writePaced, and from the CLI's loopback
     try testing.expect(found.items.len > 0);
     for (found.items) |f| try testing.expectEqualStrings("writePaced", f);
     found.clearRetainingCapacity();
-    try portWrites(@embedFile("capi.zig"), &found);
+    for ([_][]const u8{ @embedFile("capi.zig"), @embedFile("core.zig"), @embedFile("root.zig"), @embedFile("device.zig") }) |text| try portWrites(text, &found);
     try testing.expectEqual(@as(usize, 0), found.items.len);
     try portWrites(@embedFile("cli.zig"), &found);
     try testing.expectEqual(@as(usize, 1), found.items.len);

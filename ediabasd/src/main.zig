@@ -10,7 +10,7 @@
 const std = @import("std");
 const ediabasd = @import("ediabasd");
 const config = ediabasd.config;
-const device = ediabasd.device;
+const device = @import("device");
 
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
@@ -427,7 +427,7 @@ test "the installed executable holds the device opener and no opener of a record
     // into its caller, and its name is gone: libkline's opens and Service.runJob are `noinline`,
     // so this sees in ReleaseSafe what it sees in Debug (src/testing/symbols.zig).
     //
-    // Since plan 5, task 15 the binary opens the device: it holds libkline's session open of a
+    // Since plan 5, task 15 the binary opens the device: it holds libkline's open of a
     // device and the port's open under it, the recording writer that open makes for recordDir,
     // and the device opener (service/device.zig), whose open is the one implementation of an
     // Opener it holds. The needles for those were taken out, each because the binary now links
@@ -445,7 +445,7 @@ test "the installed executable holds the device opener and no opener of a record
     try testing.expect(std.mem.indexOf(u8, bin, "service." ++ "Service.runJob") != null);
     // And libkline's session in the spelling the device needles below use (fix round 1, S6).
     try testing.expect(std.mem.indexOf(u8, bin, "session." ++ "Session.send") != null);
-    // The device opener is linked, and its open is libkline's session open of a device.
+    // The device opener is linked, and libkline's open of a device under it.
     try testing.expect(std.mem.indexOf(u8, bin, "device." ++ "Device.openFn") != null);
     try testing.expect(std.mem.indexOf(u8, bin, try std.mem.concat(a, u8, device_opens[0])) != null);
     // Every implementation of an Opener the binary holds (each names its open `openFn`; the
@@ -497,7 +497,7 @@ test "the installed executable holds the device opener and no opener of a record
     try testing.expectEqual(0, found);
     // libkline's C entry point that opens a device (the last of src/testing/symbols.zig's
     // needles, which this file cannot import: main.zig names nothing of testing/) is not linked:
-    // the binary opens the device through the session, as service/device.zig names it.
+    // the binary opens the device through libkline's Zig open, as service/device.zig names it.
     const c_open = try std.mem.concat(a, u8, device_opens[2]);
     if (std.mem.indexOf(u8, bin, c_open)) |i| {
         std.debug.print("the executable holds \"{s}\" at {d}\n", .{ c_open, i });
@@ -508,7 +508,7 @@ test "the installed executable holds the device opener and no opener of a record
 /// libkline's device opens; a test in src/structure_test.zig holds this copy equal to the list in
 /// src/testing/symbols.zig, which this file cannot import.
 const device_opens = [_][]const []const u8{
-    &.{ "session.", "Session.", "open", "Device" },
+    &.{ "session.", "open", "Device" },
     &.{ "port.", "Port", ".open" },
     &.{ "kline", "_open" },
 };

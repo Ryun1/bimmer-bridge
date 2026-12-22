@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
-    addEngineImports(b, mod, target, optimize, options);
+    const kline = addEngineImports(b, mod, target, optimize, options);
 
     const tests = b.addTest(.{ .filters = test_filters, .root_module = mod });
     const test_step = b.step("test", "Run unit tests");
@@ -43,17 +43,38 @@ pub fn build(b: *std.Build) void {
     const core_tests = b.step("core-tests", "Run the unit tests, without the dev runner's");
     core_tests.dependOn(&b.addRunArtifact(tests).step);
 
+    // The device opener: the one module given libkline's device open, and given only to the
+    // installed executable (src/structure_test.zig holds this file to that).
+    const device_mod = b.createModule(.{
+        .root_source_file = b.path("src/service/device.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "kline", .module = kline.module("kline") },
+            .{ .name = "kline_device", .module = kline.module("kline_device") },
+        },
+    });
+    // Its tests are not given the open: one that names it does not compile.
+    const device_tests = b.addTest(.{ .filters = test_filters, .root_module = deviceTests(b, mod, kline, target, optimize) });
+    test_step.dependOn(&b.addRunArtifact(device_tests).step);
+    core_tests.dependOn(&b.addRunArtifact(device_tests).step);
+
     const exe = b.addExecutable(.{
         .name = "ediabasd",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "ediabasd", .module = mod }},
+            .imports = &.{
+                .{ .name = "ediabasd", .module = mod },
+                .{ .name = "device", .module = device_mod },
+            },
         }),
     });
 
     // The CLI's tests run the compiled executable (not the installed one) as a child process.
+    // They are not given the device opener.
     const cli_options = b.addOptions();
     cli_options.addOptionPath("exe_path", exe.getEmittedBin());
     const cli_tests = b.addTest(.{ .filters = test_filters, .root_module = b.createModule(.{
@@ -163,10 +184,12 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("fixture_jobs", b.path("../policy/cases/jobs/fixture-jobs.json"));
     runner_options.addOptionPath("fixture_jobs_replay", b.path("../policy/cases/jobs/fixture-jobs-replay.json"));
     runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
-    // The two artifacts no test of their own can read by symbol: the CLI's test binary (its
-    // main.zig cannot import the symbol check) and the fixtures executable, whose module is its
-    // test's. The runner's tests hold them to the symbol check (src/testing/symbols.zig).
+    // The artifacts no test of their own reads by symbol: the CLI's test binary (its main.zig
+    // cannot import the symbol check), the device opener's, and the fixtures executable, whose
+    // module is its test's. The runner's tests hold them to the symbol check
+    // (src/testing/symbols.zig).
     runner_options.addOptionPath("cli_tests_bin", cli_tests.getEmittedBin());
+    runner_options.addOptionPath("device_tests_bin", device_tests.getEmittedBin());
     runner_options.addOptionPath("fixtures_exe", fixtures_exe.getEmittedBin());
     // The installed ediabasd, whose memset the runner's tests also read (src/libc_memset.zig).
     runner_options.addOptionPath("ediabasd_exe", exe.getEmittedBin());
@@ -254,21 +277,42 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
-        addEngineImports(b, linux_mod, linux_target, optimize, options);
+        const linux_kline = addEngineImports(b, linux_mod, linux_target, optimize, options);
         const linux_tests = b.addTest(.{ .filters = test_filters, .root_module = linux_mod });
         check_linux.dependOn(&linux_tests.step);
+        const linux_device_tests = b.addTest(.{ .filters = test_filters, .root_module = deviceTests(b, linux_mod, linux_kline, linux_target, optimize) });
+        check_linux.dependOn(&linux_device_tests.step);
     }
 }
 
+/// The device opener's test build: src/service/device.zig without `kline_device`.
+fn deviceTests(
+    b: *std.Build,
+    engine: *std.Build.Module,
+    kline: *std.Build.Dependency,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/service/device.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = engine },
+            .{ .name = "kline", .module = kline.module("kline") },
+        },
+    });
+}
+
 /// The engine module's imports and options, the same for every target: the shared fixtures and
-/// golden files, the built-in policy, and the cable layer built for that target.
+/// golden files, the built-in policy, and the cable layer built for that target, which it returns.
 fn addEngineImports(
     b: *std.Build,
     mod: *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     options: *std.Build.Step.Options,
-) void {
+) *std.Build.Dependency {
     // Shared fixtures, also run by the C# tests (the C# result is the reference).
     mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/cases/win1252-cases.json") });
     mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/cases/policy-cases.json") });
@@ -330,10 +374,11 @@ fn addEngineImports(
     // For health: the release, and the telegram rule libkline's frame gate must match.
     mod.addAnonymousImport("version", .{ .root_source_file = b.path("../VERSION") });
     mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
-    // The cable layer, for health only: the cable's state, its holders and the gate's identity.
-    // Nothing here opens the cable.
+    // The cable layer's gated surface: the link's session, and for health the cable's state, its
+    // holders and the gate's identity. The device open is not in it (`kline_device`, above).
     const kline = b.dependency("kline", .{ .target = target, .optimize = optimize });
     mod.addImport("kline", kline.module("kline"));
 
     mod.addOptions("build_options", options);
+    return kline;
 }

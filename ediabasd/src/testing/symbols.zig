@@ -18,12 +18,12 @@
 
 const std = @import("std");
 
-/// libkline's device opens: the session's (both of its functions), the port's own, and libkline's
+/// libkline's device opens: session.zig's (both of its functions), the port's own, and libkline's
 /// C entry points that open a device (kline/src/capi.zig). Each is kept in pieces and joined only
 /// at run time, so that no binary holds the whole word as data: the binary running this check
 /// is one of those it reads.
 pub const device_opens = [_][]const []const u8{
-    &.{ "session.", "Session.", "open", "Device" },
+    &.{ "session.", "open", "Device" },
     &.{ "port.", "Port", ".open" },
     &.{ "kline", "_open" },
 };

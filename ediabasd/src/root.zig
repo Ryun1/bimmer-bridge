@@ -40,11 +40,6 @@ pub const service = struct {
     pub const engine_runner = @import("service/engine_runner.zig");
 };
 
-/// The device opener (plan 5, task 15): the installed binary's cable, and the one file that
-/// names libkline's device open. A declaration of its own so that src/main.zig, which names
-/// only this module's top-level members, can name it.
-pub const device = @import("service/device.zig");
-
 /// The BEST/2 interpreter: reached from tests, the dev runner, and the job service's files
 /// (service/), which the front builds; the installed binary runs it on the device.
 pub const interp = struct {
@@ -82,8 +77,8 @@ pub const interp = struct {
 /// EdInterfaceObd, and the live interface that puts it behind the interpreter's interface table.
 /// Reached from tests and from the job service's engine runner (service/engine_runner.zig),
 /// which the front builds on the cable it is given (main.zig gives the device,
-/// service/device.zig); with the recording opener under testing/ and the device opener, the
-/// only code that names libkline's session.
+/// service/device.zig, a module of its own that this one cannot import); with the recording
+/// opener under testing/ and the device opener, the only code that names libkline's session.
 pub const link = struct {
     pub const live = @import("link/live.zig");
     pub const obd = @import("link/obd.zig");

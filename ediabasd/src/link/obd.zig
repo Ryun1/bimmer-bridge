@@ -38,7 +38,7 @@ const Session = kline.Session;
 /// 5's engine runner) take them from link/ and name no part of libkline themselves.
 pub const Reason = kline.session.Reason;
 pub const RefusalInfo = kline.session.RefusalInfo;
-const LineSettings = kline.port.LineSettings;
+const LineSettings = kline.LineSettings;
 
 /// TransBufferSize, Obd:113: the send and receive buffers' size.
 pub const trans_buffer_size = 0x800;
@@ -1088,7 +1088,7 @@ pub const Obd = struct {
     fn setLine(self: *Obd, p: params.Params) SetResult {
         // InterfaceSetConfigFunc: anything but NoError is IFH-0041 here (Obd:880; the
         // binding never answers DeviceTypeError, so IFH-0063 is not reached).
-        const parity: kline.port.Parity = switch (p.parity) {
+        const parity: kline.Parity = switch (p.parity) {
             .none => .none,
             .even => .even,
         };
@@ -1122,7 +1122,7 @@ pub const Obd = struct {
     /// KlineTransport.SetConfig, KlineTransport.cs:290: latched, the refusal again and no call; a
     /// baud of 0 or below, or data bits outside 5 to 8, a config error with no call and no reason
     /// kept (ruling P4-R8 c); otherwise libkline's line.
-    fn setConfig(self: *Obd, baud: i32, data_bits: i32, parity: kline.port.Parity) bool {
+    fn setConfig(self: *Obd, baud: i32, data_bits: i32, parity: kline.Parity) bool {
         if (self.latched) {
             _ = self.check(.gate_refused);
             return false;

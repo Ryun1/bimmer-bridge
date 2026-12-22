@@ -184,7 +184,7 @@ const Imports = struct {
 };
 
 /// The module names a source file may import. Any other is one these tests cannot see into.
-const known_modules = [_][]const u8{ "std", "builtin", "kline", "ediabasd", "build_options", "cli_options", "job_cases_options" };
+const known_modules = [_][]const u8{ "std", "builtin", "kline", "ediabasd", "build_options", "cli_options", "job_cases_options", "device", "kline_device" };
 
 /// Off only while a test asks `importsOf` for a refusal it expects, so that a passing test prints
 /// nothing (the build reports any output of a test binary as a failed command).
@@ -310,10 +310,10 @@ const device_file = "service/device.zig";
 /// The name of device.zig's device open, from pieces (no test may hold it whole).
 const open_device_name = "open_" ++ "device";
 
-/// What src/service/device.zig may name of libkline (`k.X` or `k.X.Y`): the session type and its
-/// device open, the open's errors and their reasons, and the cable lookup. Nothing of the port,
-/// the recordings, the system calls or the pty helpers.
-const device_kline_names = [_][]const u8{ "Session", "Session.open" ++ "Device", "session.OpenError", "session.reasonOf", "session.Reason", "identity.findCable" };
+/// What src/service/device.zig may name of libkline (`k.X` or `k.X.Y`): the session type, the
+/// open's errors and their reasons, and the cable lookup. Nothing of the recordings. The device
+/// open is in a module of its own, which holds nothing else (kline/src/device.zig).
+const device_kline_names = [_][]const u8{ "Session", "session.OpenError", "session.reasonOf", "session.Reason", "identity.findCable" };
 
 test "D1: only src/link/, src/testing/replay.zig and src/service/device.zig name the parts of libkline that open the cable" {
     // Catches, outside those files: libkline's module name, a period and one of the parts, written
@@ -407,7 +407,7 @@ fn deviceOpenPlaces(a: std.mem.Allocator, files: []const Source) ![]const Place 
 }
 
 /// The one line that names libkline's device open.
-const open_device_line = "pub const " ++ open_device_name ++ ": OpenDeviceFn = kl" ++ "ine.Session.open" ++ "Device;";
+const open_device_line = "pub const " ++ open_device_name ++ ": OpenDeviceFn = kl" ++ "ine_device.open" ++ "Device;";
 
 test "libkline's device open is named once, in src/service/device.zig, as open_device" {
     // Catches libkline's device open (both of its functions), the port's own open, and every C
@@ -436,8 +436,8 @@ test "libkline's device open is named once, in src/service/device.zig, as open_d
     try std.testing.expectEqual(1, places.len);
     // The scan sees a second naming, in device.zig or anywhere else, and an escaped one.
     for ([_]struct { path: []const u8, add: []const u8 }{
-        .{ .path = device_file, .add = "\nconst again = kl" ++ "ine.Session.open" ++ "Device;\n" },
-        .{ .path = device_file, .add = "\n// see Session.open" ++ "Device\n" },
+        .{ .path = device_file, .add = "\nconst again = kl" ++ "ine_device.open" ++ "Device;\n" },
+        .{ .path = device_file, .add = "\n// see session.open" ++ "Device\n" },
         .{ .path = "front.zig", .add = "\nconst p = @\"Port\".open;\n" },
         .{ .path = "health.zig", .add = "\nconst x = k.@\"open\\x44evice\";\n" },
         .{ .path = "dev/run_main.zig", .add = "\nextern fn kline" ++ "_open() void;\n" },
@@ -769,8 +769,8 @@ test "the device-open needles are one list in three places: testing/symbols.zig,
     // The symbol check's needles (testing/symbols.zig's `device_opens`) are the list. main.zig's
     // copy (for the installed executable, read whole) must hold the same pieces in the same order,
     // and this file's source needles must be the same opens in the same order, each exactly the
-    // join of its symbol's last pieces as source spells the name: the session's open without
-    // `session.Session.`, the port's open with its type, the C export whole. A needle added to one
+    // join of its symbol's last pieces as source spells the name: session.zig's open without
+    // `session.`, the port's open with its type, the C export whole. A needle added to one
     // copy and not the others, or a source needle longer or shorter than that, fails here.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -787,7 +787,7 @@ test "the device-open needles are one list in three places: testing/symbols.zig,
     }
     try std.testing.expectEqual(list.len, device_open_needles.len);
     // Where in each symbol's pieces its source spelling starts.
-    const source_from = [_]usize{ 2, 1, 0 };
+    const source_from = [_]usize{ 1, 1, 0 };
     try std.testing.expectEqual(list.len, source_from.len);
     for (list, source_from, device_open_needles) |pieces, from, source| {
         const want = try std.mem.concat(a, u8, pieces[from..]);
@@ -811,7 +811,7 @@ test "every function the symbol checks look for is noinline" {
     const a = arena.allocator();
     const Decl = struct { file: []const []const u8, name: []const u8 };
     const decls = [_]Decl{
-        // The session's device opens and the port's (device_opens[0] and [1]); the C entry
+        // session.zig's device opens and the port's (device_opens[0] and [1]); the C entry
         // point, device_opens[2], is an `export`, which keeps its name.
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "Device" },
         .{ .file = &.{ "kline", "src", "session.zig" }, .name = "open" ++ "DeviceOpts" },
@@ -902,13 +902,13 @@ test "publicOpensNotNoinline finds a public open declared without noinline, what
 /// What src/link/ and the recording opener under src/testing/ may name of libkline (`k.X` or `k.X.Y`, k being
 /// libkline's module however it is bound): the session type, the reasons and the refusal it
 /// answers with, what a recording is opened with, the line settings, and (in the recording opener
-/// only) the recording's open. Its port type, its port module but the line settings, its system
-/// calls, its pty helpers and its recordings are not named there (ruling P4-R10 a).
+/// only) the recording's open. Its recordings are not named there (ruling P4-R10 a); its port, its
+/// system calls and its pty helpers are not in the module at all (kline/src/root.zig).
 const link_kline_names = [_][]const u8{
-    "Session",          "session.Reason",    "session.RefusalInfo", "session.Re" ++ "playOptions",
-    "session.reasonOf", "port.LineSettings", "port.Parity",
+    "Session",          "session.Reason", "session.RefusalInfo", "session.Re" ++ "playOptions",
+    "session.reasonOf", "LineSettings",   "Parity",
     // PR C, task C2: the sent log's frame type (S4), whose frames the link copies out.
-            "session.SentFrame",
+                 "session.SentFrame",
 };
 
 /// The members of libkline's session the same files may use: what the link's brief consumes.
@@ -1051,10 +1051,9 @@ fn klineNames(a: std.mem.Allocator, f: Source) ![]const []const u8 {
 
 test "src/link/ and src/testing/replay.zig name only the stated part of libkline, and no reflection" {
     // Catches, in the files that may name libkline's session: any libkline name but those of
-    // `link_kline_names` (its `Port`, `port.Port`, `sys`, `testing`, `recording`, a bare
-    // `session` or `port` that an alias could carry further), written out or escaped; any member
-    // of the session but those of `link_session_members` (its device opens, the field that holds
-    // its port), after a period, so through an alias of the session type too; `.open`, the port's
+    // `link_kline_names` (its `recording`, a bare `session` that an alias could carry further),
+    // written out or escaped; any member of the session but those of `link_session_members` (the
+    // field that holds its port, which no module boundary hides: Zig has no private fields), after a period, so through an alias of the session type too; `.open`, the port's
     // own open as a decl literal; and every reflection builtin, or `meta` (std.meta), with which a
     // name could be built or a type taken from a value. So nothing these files declare, public or
     // not, is libkline's port or its opener, and no file that imports the link reaches the port
@@ -1065,14 +1064,15 @@ test "src/link/ and src/testing/replay.zig name only the stated part of libkline
     defer arena.deinit();
     const a = arena.allocator();
     const members = try sessionMembers(a, try readKlineSession(a));
-    // The reading of session.zig sees what it must: the device opens and the field holding the port.
+    // The session has no device open of its own (only `kline_device` exports one), and the reading
+    // of session.zig sees what it must: the field holding the port.
     var seen_device_open: usize = 0;
     var seen_cable_field: usize = 0;
     for (members) |m| {
         if (m.is_fn and std.mem.startsWith(u8, m.name, "open" ++ "Device")) seen_device_open += 1;
         if (m.holds_cable) seen_cable_field += 1;
     }
-    try std.testing.expect(seen_device_open >= 2);
+    try std.testing.expectEqual(0, seen_device_open);
     try std.testing.expect(seen_cable_field >= 1);
     var checked: usize = 0;
     var found: usize = 0;
@@ -1107,25 +1107,37 @@ test "src/link/ and src/testing/replay.zig name only the stated part of libkline
     try std.testing.expectEqual(5, checked);
 }
 
-test "every open of libkline's session is a device open or the replay open, each a needle" {
-    // Holds the needles above to libkline as it is: a new opener of the session (say a device
-    // open under another name) fails here until a test names it, so that nothing the link
-    // exports (its session type) carries an open these tests do not look for (ruling P4-R10 e).
+test "every open of libkline's session.zig is a device open or the replay open, each a needle" {
+    // Holds the needles above to libkline as it is: a new opener (say a device open under another
+    // name) fails here until a test names it, so that nothing the link exports (its session type)
+    // carries an open these tests do not look for (ruling P4-R10 e). The session's own opens are
+    // the two of the replay; the two of the device are functions of the file, outside the type.
     // The port's own open is a needle too (`Port`, a period, `open`), and the refused member
     // `.open`.
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var opens: usize = 0;
-    for (try sessionMembers(a, try readKlineSession(a))) |m| {
+    const text = try readKlineSession(a);
+    var of_session: usize = 0;
+    for (try sessionMembers(a, text)) |m| {
         if (!m.is_fn or !std.mem.startsWith(u8, m.name, "open")) continue;
-        opens += 1;
-        if (!std.mem.startsWith(u8, m.name, "open" ++ "Device") and !std.mem.startsWith(u8, m.name, "open" ++ "Re" ++ "play")) {
+        of_session += 1;
+        if (!std.mem.startsWith(u8, m.name, "open" ++ "Re" ++ "play")) {
             std.debug.print("libkline's session has an open no test looks for: {s}\n", .{m.name});
             return error.TestUnexpectedResult;
         }
     }
-    try std.testing.expectEqual(4, opens);
+    try std.testing.expectEqual(2, of_session);
+    var of_file: usize = 0;
+    for (try fnDecls(a, "session.zig", text)) |d| {
+        if (d.in_tests or d.parent != null or !std.mem.startsWith(u8, d.name, "open")) continue;
+        of_file += 1;
+        if (!std.mem.startsWith(u8, d.name, "open" ++ "Device")) {
+            std.debug.print("libkline's session.zig has an open no test looks for: {s}\n", .{d.name});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try std.testing.expectEqual(2, of_file);
 }
 
 test "the replay open is named only in src/testing/replay.zig" {
@@ -1459,6 +1471,8 @@ fn installedImportsOf(a: std.mem.Allocator, f: Source) !Imports {
 fn mayReachEngine(path: []const u8) bool {
     if (std.ascii.startsWithIgnoreCase(path, "inter" ++ "p/") or std.ascii.startsWithIgnoreCase(path, "link/")) return true;
     for (service_names_interp) |n| if (std.ascii.eqlIgnoreCase(n, path)) return true;
+    // The device opener is the root of a module of its own: it has no path to either.
+    if (std.ascii.eqlIgnoreCase(device_file, path)) return false;
     for (engine_files) |n| if (std.ascii.eqlIgnoreCase(n, path)) return true;
     return false;
 }
@@ -1508,7 +1522,15 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
         };
         var next: std.ArrayList([]const u8) = .empty;
         try next.appendSlice(a, imports.files);
+        // The device opener's module, which build.zig gives the installed executable alone.
+        for (imports.modules) |m| if (std.mem.eql(u8, m.name, "device")) try next.append(a, device_file);
         for (imports.members("ediabasd")) |m| {
+            // The device opener takes the cable's types from the engine module: `service.cable`,
+            // and nothing else of that folder.
+            if (std.mem.eql(u8, path, device_file) and std.mem.eql(u8, m, "service") and try namesOnlyTheCable(a, f)) {
+                try next.append(a, "service/cable.zig");
+                continue;
+            }
             const target = decls.get(m) orelse {
                 importsSay("{s}: ediabasd.{s} is no declaration of root.zig\n", .{ path, m });
                 return error.TestUnexpectedResult;
@@ -1536,6 +1558,17 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
     return seen;
 }
 
+/// Whether every `ediabasd.service` in `f` is `ediabasd.service.cable`.
+fn namesOnlyTheCable(a: std.mem.Allocator, f: Source) !bool {
+    const toks = try tokensOf(a, f.text);
+    for (toks, 0..) |t, i| {
+        if (i < 2 or t.tag != .identifier or !std.mem.eql(u8, try identName(a, tokenText(f.text, t)), "service")) continue;
+        if (toks[i - 1].tag != .period or !std.mem.eql(u8, tokenText(f.text, toks[i - 2]), "ediabasd")) continue;
+        if (i + 2 >= toks.len or toks[i + 1].tag != .period or !std.mem.eql(u8, try identName(a, tokenText(f.text, toks[i + 2])), "cable")) return false;
+    }
+    return true;
+}
+
 /// What main.zig does that breaks "names nothing of link, interp, dev or testing" or "gives the
 /// command line the device and no other cable", or null (task 11: main.zig is the command line
 /// of src/cli.zig; task 15: with the device's cable function). Every import path (tests too)
@@ -1548,8 +1581,9 @@ fn installedClosure(a: std.mem.Allocator, files: []const Source, found: *usize) 
 /// other fields, a dev key or a Device's fields; `cable` only in that setup and as `.cable()`,
 /// `Cable` only as `device.Cable`; no front option, setup field or Device field set by name.
 /// The members of the engine module main.zig names (S1, task 10 fix round 1): a new one is a
-/// decision, made here. Task 15 added the device opener, the latch it reads and the gate it is given.
-const main_members = [_][]const u8{ "cli", "config", "device", "latch", "health" };
+/// decision, made here. Task 15 added the latch the device opener reads and the gate it is given; the
+/// opener itself is a module of its own, `device`.
+const main_members = [_][]const u8{ "cli", "config", "latch", "health" };
 /// What main.zig names of service/device.zig (task 15): a new one is a decision, made here.
 const main_device_members = [_][]const u8{ "Cable", "Device", "holders", "open_" ++ "device" };
 /// The builtins main.zig may use (task 10 re-review, N2): an allow-list, so that no reflection
@@ -1578,13 +1612,13 @@ fn mainBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     }
     for (imports.files) |p| if (inNotInstalled(p)) return "imports from link/, interp/, dev/ or testing/";
     if (imports.files.len > 0) return "imports a file other than through the engine module";
-    for (imports.modules) |m| if (!named(&.{ "std", "ediabasd", "cli_options" }, m.name)) return "imports a module other than std, ediabasd or cli_options";
+    for (imports.modules) |m| if (!named(&.{ "std", "ediabasd", "device", "cli_options" }, m.name)) return "imports a module other than std, ediabasd, device or cli_options";
     for (imports.members("ediabasd")) |m| for (not_installed) |n| if (std.ascii.eqlIgnoreCase(m, n)) return "names ediabasd.link, .interp, .dev or .testing";
     // What main.zig names of the engine module today, and nothing else: not `front` or
     // `service` (the front, the cable type's file and the engine runner), nor a member to be
     // added later.
     for (imports.members("ediabasd")) |m| {
-        if (!named(&main_members, m)) return "names an ediabasd member other than cli, config, device, latch or health";
+        if (!named(&main_members, m)) return "names an ediabasd member other than cli, config, latch or health";
     }
     if (fieldNamed(text, "link") or fieldNamed(text, "inter" ++ "p") or fieldNamed(text, "dev") or fieldNamed(text, "testing")) return "names link, interp, dev or testing by @field";
     // The one setup, by position: the last argument of each cli.run call.
@@ -1745,7 +1779,7 @@ test "main.zig names nothing of link, interp, dev or testing" {
         .{ .to = head ++ " fn g(d: anytype) void { _ = d.openFn; }", .why = names_why },
         .{ .to = head ++ " fn g(d: anytype) void { _ = d.cable; }", .why = cable_why },
         .{ .to = head ++ " fn g(d: anytype) void { _ = d.cable(1); }", .why = cable_why },
-        .{ .to = head ++ " const C = ediabasd.service.cable.Cable;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
+        .{ .to = head ++ " const C = ediabasd.service.cable.Cable;", .why = "names an ediabasd member other than cli, config, latch or health" },
         .{ .to = head ++ " fn g() type { return Cable; }", .why = cable_why },
         // Imports and members of the engine module.
         .{ .to = head ++ " const t = @import(\"testing/cable_rig.zig\");", .why = "imports from link/, interp/, dev/ or testing/" },
@@ -1756,9 +1790,9 @@ test "main.zig names nothing of link, interp, dev or testing" {
         .{ .to = head ++ " const t = ediabasd.Dev.listing;", .why = "names ediabasd.link, .interp, .dev or .testing" },
         .{ .to = head ++ " const t = @field(ediabasd, \"link\");", .why = "has an import these tests cannot follow" },
         .{ .to = head ++ " const t = @field(ediabasd, \"testing\");", .why = "has an import these tests cannot follow" },
-        .{ .to = head ++ " const F = ediabasd.front.Front;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
-        .{ .to = head ++ " const S = ediabasd.stdio;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
-        .{ .to = head ++ " const S = ediabasd.shared_log;", .why = "names an ediabasd member other than cli, config, device, latch or health" },
+        .{ .to = head ++ " const F = ediabasd.front.Front;", .why = "names an ediabasd member other than cli, config, latch or health" },
+        .{ .to = head ++ " const S = ediabasd.stdio;", .why = "names an ediabasd member other than cli, config, latch or health" },
+        .{ .to = head ++ " const S = ediabasd.shared_log;", .why = "names an ediabasd member other than cli, config, latch or health" },
         // Builtins: an allow-list (task 10 re-review, N2), each refused one by its own mutation.
         .{ .to = head ++ " fn g(o: anytype, c: anytype) void { @field(o, \"ca\" ++ \"ble\") = c; }", .why = "uses a builtin other than @import, @as or @intCast" },
         .{ .to = head ++ " fn g(x: anytype) void { _ = @call(.auto, x, .{}); }", .why = "uses a builtin other than @import, @as or @intCast" },
@@ -1792,8 +1826,8 @@ test "main.zig names nothing of link, interp, dev or testing" {
         // Fix round 1 (S3, M3): no file but through the engine module, no other module, and
         // `ediabasd` is the engine module.
         .{ .to = head ++ " const c = @import(\"config.zig\");", .why = "imports a file other than through the engine module" },
-        .{ .to = head ++ " const k = @import(\"kline\");", .why = "imports a module other than std, ediabasd or cli_options" },
-        .{ .to = head ++ " const b = @import(\"build_options\");", .why = "imports a module other than std, ediabasd or cli_options" },
+        .{ .to = head ++ " const k = @import(\"kline\");", .why = "imports a module other than std, ediabasd, device or cli_options" },
+        .{ .to = head ++ " const b = @import(\"build_options\");", .why = "imports a module other than std, ediabasd, device or cli_options" },
         .{ .to = "const ediabasd = @import(\"cli_options\");", .why = "binds ediabasd to something other than the engine module" },
         .{ .to = head ++ " const e2 = @import(\"ediabasd\");", .why = "binds the engine module to a name other than ediabasd" },
     }) |m| {
@@ -2579,7 +2613,7 @@ test "optionNames reads each option's name, whatever its type or value" {
     try std.testing.expectEqualStrings("exe_path", names[2]);
 }
 
-test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testing/job_cases.zig, dev/run_main.zig and dev/replay_main.zig only" {
+test "build.zig makes modules of main.zig, root.zig, service/device.zig, testing/fixtures.zig, testing/job_cases.zig, dev/run_main.zig and dev/replay_main.zig only" {
     // Catches build.zig naming any other source file (testing/replay.zig, a file under link/, ...)
     // in a string, whole or in pieces that end in .zig or start with src: the way a module of it
     // could reach the installed executable's graph without an import the tests above would see.
@@ -2588,7 +2622,7 @@ test "build.zig makes modules of main.zig, root.zig, testing/fixtures.zig, testi
     defer arena.deinit();
     const a = arena.allocator();
     const build = (try readPackageZig(a))[0];
-    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/testing/fixtures.zig", "src/testing/job_cases.zig", "src/dev/run_main.zig", "src/dev/re" ++ "play_main.zig" };
+    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/service/device.zig", "src/testing/fixtures.zig", "src/testing/job_cases.zig", "src/dev/run_main.zig", "src/dev/re" ++ "play_main.zig" };
     var roots: usize = 0;
     var found: usize = 0;
     for (try tokensOf(a, build.text)) |tok| {
@@ -2646,12 +2680,14 @@ fn tokenRun(text: []const u8, toks: []const std.zig.Token, seq: []const []const 
 const optimize_guard = [_][]const u8{ "if", "(", "optimize", "==", ".", "ReleaseFast", "or", "optimize", "==", ".", "ReleaseSmall", ")", "@panic", "(" };
 
 /// Whether a build file refuses ReleaseFast and ReleaseSmall before it makes its first module
-/// with `addModule` (sweep M16): those modes take the bounds and overflow checks out of the frame
+/// (`addModule` or `createModule`; sweep M16): those modes take the bounds and overflow checks out of the frame
 /// gate and of every parser of file and cable bytes.
 fn optimizeGuarded(text: []const u8, toks: []const std.zig.Token) bool {
     const guard = tokenRun(text, toks, &optimize_guard) orelse return false;
-    const first_module = tokenRun(text, toks, &.{ ".", "addModule", "(" }) orelse toks.len;
-    return guard < first_module;
+    for ([_][]const u8{ "addModule", "createModule" }) |make| {
+        if (tokenRun(text, toks, &.{ ".", make, "(" })) |module| if (module < guard) return false;
+    }
+    return true;
 }
 
 /// What build.zig does that could build or install an ediabasd its tests did not read, or null
@@ -2786,7 +2822,7 @@ test "build.zig calls only the known build methods, installs and runs ediabasd o
     const install = "const install_exe = b.addInstallArtifact(exe, .{});";
     const gate = "install_exe.step.dependOn(core_tests);";
     const runner_install = "b.addInstallArtifact(runner, .{ .dest_dir = .{ .override = .{ .custom = \"dev\" } } })";
-    const attach = "telegram.attach(mod);";
+    const attach = "telegram.attach(core);";
     const guard = "if (optimize == .ReleaseFast or optimize == .ReleaseSmall) @panic(\"this build is Debug or ReleaseSafe only (-Doptimize=ReleaseSafe for the car)\");";
     for ([_]Mutation{
         .{ .from = install, .to = install ++ " exe.root_module.addCSourceFile(.{ .file = b.path(\"shim.c\") });", .why = "calls a build method the allow-list lacks" },
@@ -3120,7 +3156,7 @@ const service_test_helpers = [_][]const u8{"testing/scripted_runner.zig"};
 const service_interp_files = [_][]const u8{ "inter" ++ "p/clock.zig", "inter" ++ "p/numbers.zig", "inter" ++ "p/results.zig" };
 
 /// The engine runner and the cable it is given (plan 5, task 9): the one place of service/ that
-/// runs the interpreter on the link. Both may import `engine_link_files` of the link. The
+/// runs the interpreter on the link. Those two may import `engine_link_files` of the link. The
 /// runner alone (`engine_runner_files`) is scanned with the service files' waiver and more: of
 /// the interpreter it may import `engine_interp_files` (the engine and what building one takes)
 /// and name no declaration; of the test helpers, `engine_test_helpers` beside the service's. The
@@ -3135,6 +3171,9 @@ const engine_interp_files = [_][]const u8{
     "inter" ++ "p/results.zig",       "inter" ++ "p/run.zig",
 };
 const engine_link_files = [_][]const u8{"link/live.zig"};
+/// The engine files but the device opener, which is not in the engine module and has no path to
+/// the link.
+const engine_link_importers = [_][]const u8{ "service/cable.zig", "service/engine_runner.zig" };
 /// The engine runner's tests' helpers: the cable over a recording, and the assembler its test
 /// SGBDs are built with.
 const engine_test_helpers = [_][]const u8{ "testing/cable_rig.zig", "testing/best_asm.zig" };
@@ -3360,7 +3399,7 @@ fn breaksNoInterp(a: std.mem.Allocator, path: []const u8, code: []const u8) !?[]
                 return try std.fmt.allocPrint(a, "imports a test helper that is not on the list ({s})", .{imported});
             }
         }
-        if (!link_file and named(&link_names_interp, imported) and !(engine_file and named(&engine_link_files, imported))) return try std.fmt.allocPrint(a, "imports a link file that names the interpreter ({s})", .{imported});
+        if (!link_file and named(&link_names_interp, imported) and !(named(&engine_link_importers, path) and named(&engine_link_files, imported))) return try std.fmt.allocPrint(a, "imports a link file that names the interpreter ({s})", .{imported});
         if (!service_file and !(front_service_file and named(&service_names_interp, imported)) and !frontHelper(path, imported) and (named(&service_names_interp, imported) or named(&service_test_helpers, imported))) return try std.fmt.allocPrint(a, "imports a service file that names the interpreter ({s})", .{imported});
         const cli_cable = named(&cli_cable_files, path) and std.mem.eql(u8, imported, "service/cable.zig");
         if (!engine_file and !front_service_file and !cli_cable and named(&engine_files, imported)) return try std.fmt.allocPrint(a, "imports the engine runner ({s})", .{imported});
@@ -3680,8 +3719,10 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
         .{ .path = "cli.zig", .code = "const e = @import(\"service/engine_runner.zig\");", .why = "imports the engine runner" },
         .{ .path = "cli.zig", .code = "const s = @import(\"service/service.zig\");", .why = "imports a service file that names the interpreter" },
         .{ .path = "cli.zig", .code = "const t = @import(\"testing/link_cases.zig\");", .why = "imports a test helper that is not on the list" },
-        // Task 15: the device opener takes the link's Opener from live.zig, as the cable does, and
-        // nothing else of the link or the interpreter; nothing imports it by path.
+        // Task 15: the device opener takes the link's types from service/cable.zig, through the
+        // engine module, and nothing of the link or the interpreter by path; nothing imports it
+        // by path.
+        .{ .path = "service/device.zig", .code = "const l = @import(\"../link/live.zig\");", .why = "imports a link file that names the interpreter" },
         .{ .path = "service/device.zig", .code = "const o = @import(\"../link/obd.zig\");", .why = "imports a link file that names the interpreter" },
         .{ .path = "service/device.zig", .code = "const k = @import(\"../" ++ name ++ "/clock.zig\");", .why = "reaches the interpreter" },
         .{ .path = "service/device.zig", .code = "const t = @import(\"../testing/cable_rig.zig\");", .why = "imports a test helper that is not on the list" },
@@ -3715,9 +3756,9 @@ test "R-nointerp: what counts as naming the interpreter, the dev runner or a tes
     // None breaks a rule: the standard library's testing, a device path, the helpers on the list.
     for ([_]Case{
         // Task 15: the command line's tests give their fronts the cable no request opens; the
-        // device opener takes the link's Opener from live.zig, as the cable does.
+        // device opener takes what it needs from the engine module.
         .{ .path = "cli.zig", .code = "const t = @import(\"testing/cable_rig.zig\");" },
-        .{ .path = "service/device.zig", .code = "const l = @import(\"../link/live.zig\"); const c = @import(\"cable.zig\"); const h = @import(\"../health.zig\");" },
+        .{ .path = "service/device.zig", .code = "const e = @import(\"ediabasd\"); const c = e.service.cable; const h = e.health;" },
         .{ .path = "front.zig", .code = "const std = @import(\"std\");\nconst testing = std.testing; _ = @import(\"std\").testing;" },
         .{ .path = "config.zig", .code = "const p = \"/dev/cu.usbserial-X\"; _ = x.device; _ = y.devices;" },
         .{ .path = "sgbd.zig", .code = "const e = @import(\"testing/ecu.zig\"); const b = @import(\"testing/sgbd_builder.zig\");" },
