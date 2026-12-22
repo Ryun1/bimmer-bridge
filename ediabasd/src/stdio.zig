@@ -36,22 +36,27 @@ pub fn run(gpa: Allocator, front: *front_mod.Front, in: *std.Io.Reader, out: *st
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const answer = if (line.too_long)
-            Answer{ .id = .null, .response = try bad(a, std.fmt.comptimePrint("a request line must be at most {d} bytes.", .{max_line})) }
-        else
-            try handleLine(a, front, line.text);
-        // The stuck check comes before the write's error: an answer that cannot be written
-        // still leaves the latch backstop and exit 3 to a stuck request (sweep M14).
-        const written = write(a, out, answer);
+        // The stuck check comes before the line's error: an answer that cannot be made (no
+        // memory) or written still leaves the latch backstop and exit 3 to a stuck request.
+        const answered = answerLine(a, front, line, out);
         if (front.stuck()) {
             // StdioServer.cs:31-38.
             front.latchIfRefused();
             front.warn("a job did not stop after Break; exiting so a fresh ediabasd is started", .{});
             return exit_stuck;
         }
-        try written;
+        try answered;
     }
     return 0;
+}
+
+/// One line's answer, made and written.
+fn answerLine(arena: Allocator, front: *front_mod.Front, line: Line, out: *std.Io.Writer) !void {
+    const answer = if (line.too_long)
+        Answer{ .id = .null, .response = try bad(arena, std.fmt.comptimePrint("a request line must be at most {d} bytes.", .{max_line})) }
+    else
+        try handleLine(arena, front, line.text);
+    return write(arena, out, answer);
 }
 
 const Line = struct { text: []const u8, too_long: bool, blank: bool };
@@ -655,6 +660,7 @@ const cable_rig = @import("testing/cable_rig.zig");
 
 /// The cable of the fixtures whose requests reach no cable (every front is given one).
 var unused_cable: cable_rig.NeverCable = .{};
+const dry_once_stuck = @import("testing/dry_once_stuck.zig");
 const scripted_runner = @import("testing/scripted_runner.zig");
 
 /// This engine's answer to a line D63 refuses (ill-formed UTF-8) and to one D60 refuses (over
@@ -826,6 +832,19 @@ test "stdio: a stuck request whose answer cannot be written still latches and re
     try testing.expect(t.f.front.stuck());
     try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
     try testing.expect(std.mem.indexOf(u8, t.f.log.written(), "ediabasd: warning: a job did not stop after Break; exiting so a fresh ediabasd is started\n") != null);
+}
+
+test "stdio: a stuck request that then runs out of memory still latches and returns 3" {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const t = try stuckFixture(&arena);
+    defer t.f.deinit();
+    var dry: dry_once_stuck.DryOnceStuck = .{ .front = &t.f.front };
+    var in: std.Io.Reader = .fixed("{\"id\": 1, \"method\": \"job\", \"params\": {\"ecu\": \"E1\", \"job\": \"IDENT\", \"timeoutSeconds\": 1}}\n");
+    var out: std.Io.Writer.Discarding = .init(&.{});
+    try testing.expectEqual(exit_stuck, try run(dry.allocator(), &t.f.front, &in, &out.writer));
+    try testing.expect(dry.refused > 0);
+    try testing.expectEqual(@as(?u32, 1), t.f.front.latch_backstops);
 }
 
 test "stdio: an answer that cannot be written, with nothing stuck, ends the run with the write's error" {

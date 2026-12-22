@@ -1143,7 +1143,7 @@ const TraceFile = struct {
     }
 
     fn sink(t: *TraceFile) engine.JobSink {
-        return .{ .ctx = t, .beginFn = begin, .endFn = end };
+        return .{ .ctx = t, .reads = .upstream, .beginFn = begin, .endFn = end };
     }
 
     fn begin(ctx: *anyopaque, _: []const u8, _: []const u8, _: machine.JobKind, _: []const u8) anyerror!?*std.Io.Writer {

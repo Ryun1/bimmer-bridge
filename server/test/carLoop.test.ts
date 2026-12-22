@@ -15,6 +15,7 @@ import {
   type ModuleRunDeps,
   type ModuleRunSpec,
 } from "../src/carLoop.js";
+import { StoppedAtWrite } from "../src/backend.js";
 import type { SweepState } from "../src/sweepState.js";
 import { batchFrom } from "./fakeBatch.js";
 
@@ -265,6 +266,62 @@ describe("startWithinSeconds (D3)", () => {
   });
 });
 
+/** The start limit a request is written with. */
+const within = (o: Parameters<CarLoopDeps["runJobs"]>[1]): number => {
+  const a = o.atWrite();
+  if ("stop" in a) throw new StoppedAtWrite(a.stop);
+  return a.startWithinSeconds!;
+};
+
+describe("a request that waited behind another tool's is judged again as it is written", () => {
+  const WAIT = 60_000;
+  const budget = { stop: { reason: "time budget", final: false, advice: "call ediabas_sweep again.", label: "budget" } };
+
+  it("a batch: past the budget it is not run, and the stop is the budget's; nothing is recorded as final", async () => {
+    const r = rig();
+    const inner = r.deps.runJobs;
+    r.deps.runJobs = async (reqs, o) => ((r.clock.t += WAIT), inner(reqs, o));
+    expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toEqual(budget);
+    expect(r.requests).toEqual([]);
+    expect(r.loop.firstFinalCode()).toBeNull();
+  });
+
+  it("a single job: the same; the voltage gate gives the stop, first or later", async () => {
+    const r = rig();
+    const inner = r.deps.runJob;
+    r.deps.runJob = async (req, atWrite) => {
+      r.clock.t += WAIT;
+      const a = atWrite();
+      if ("stop" in a) throw new StoppedAtWrite(a.stop);
+      return inner(req, atWrite);
+    };
+    expect(await r.loop.send({ ecu: "M1", job: "FS_LESEN" })).toEqual(budget);
+    r.clock.t = T0;
+    expect(await r.loop.gate(true, () => expect.unreachable())).toEqual(budget.stop);
+    expect(r.events.filter((e) => e.startsWith("send"))).toEqual([]);
+  });
+
+  it("the car-session limit and a lapsed session stop it too", async () => {
+    let start: number | null = T0 - 540_000;
+    const r = rig({ sessionStartedAt: () => start }, { budgetSeconds: 300 });
+    const inner = r.deps.runJobs;
+    r.deps.runJobs = async (reqs, o) => ((r.clock.t += WAIT), inner(reqs, o));
+    expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toMatchObject({ stop: { label: "car session limit" } });
+    r.clock.t = T0;
+    r.deps.runJobs = async (reqs, o) => ((start = null), inner(reqs, o));
+    expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toMatchObject({ stop: { label: "no car session" } });
+    expect(r.requests).toEqual([]);
+  });
+
+  it("a wait the budget still allows shortens the start limit", async () => {
+    const seen: number[] = [];
+    const r = rig();
+    r.deps.runJobs = async (_reqs, o) => ((r.clock.t += 5000), seen.push(within(o)), [{ ok: true, result: volts(12), error: null }]);
+    await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }]);
+    expect(seen).toEqual([15]);
+  });
+});
+
 describe("CarLoop.sendBatch", () => {
   const item = (code: string, message: string, details: unknown = null, text?: string): BatchItem => ({ ok: false, result: null, error: { code, message, details, ...(text === undefined ? {} : { text }) } });
   const okItem = (ecu: string): BatchItem => ({ ok: true, result: { ecu, job: "FS_LESEN", variant: null, jobStatus: "OKAY", sets: [] }, error: null });
@@ -274,7 +331,7 @@ describe("CarLoop.sendBatch", () => {
     const r = rig({
       preflight: async (q) => (q.ecu === "M2" ? { verdict: "would_latch", detail: "sends $31 30", variant: "M2" } : clear()),
       runJobs: async (reqs, o) => {
-        seen.push({ reqs: reqs.map((q) => q.ecu), within: o.startWithinSeconds });
+        seen.push({ reqs: reqs.map((q) => q.ecu), within: within(o) });
         return reqs.map((q) => okItem(q.ecu));
       },
     });
@@ -294,13 +351,13 @@ describe("CarLoop.sendBatch", () => {
     expect(sent).toBe(0);
   });
 
-  it("reads the car session's start once: a session that lapses after the check still gives the request a start limit", async () => {
+  it("reads the car session's start once as it is written: a session that lapses just after still gives the request a start limit", async () => {
     const seen: number[] = [];
     let n = 0;
     const r = rig({
-      // The first read answers the session's start, any later one none (it lapsed).
-      sessionStartedAt: () => (++n === 1 ? T0 - 60_000 : null),
-      runJobs: async (reqs, o) => (seen.push(o.startWithinSeconds), reqs.map((q) => okItem(q.ecu))),
+      // The check before the request and the one as it is written get the session's start, any later read none (it lapsed).
+      sessionStartedAt: () => (++n <= 2 ? T0 - 60_000 : null),
+      runJobs: async (reqs, o) => (seen.push(within(o)), reqs.map((q) => okItem(q.ecu))),
     });
     r.clock.t = T0 + 2000;
     const out = await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }]);

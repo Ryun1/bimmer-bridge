@@ -9,6 +9,27 @@ link targets are updated, so links still resolve). For the current layout and st
 
 On main since 0.17.0; the version stays 0.17.0 until a release is made.
 
+**Fixes in the engine and the cable layer**, from a review of the whole repo
+([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D78, each to be confirmed). Not run at
+the car.
+
+- A job the SGBD does not have answers `SYS-0008`, also when the job before it in the same request
+  left its errors masked; it could answer that job's results as its own (D76).
+- Setting `traceDir` no longer changes a job: an operand the trace could not read failed the job
+  (D77).
+- `describe` of a group shows a job as refused when the policy refuses it for the group's variant,
+  as the run does (D78).
+- An engine that runs out of memory after a job that does not stop still writes the latch and
+  exits 3.
+- The engine syncs `latch.json` to the disk when it refuses a telegram, once the file is in place, so a
+  power cut after a refusal is much less likely to lose it.
+- The health check cannot hang on a FIFO at the lock file's path in `/tmp`, and two checks at once
+  no longer read each other as a session that holds the cable.
+- A long list of communication parameters is recorded whole; past about 90 values it was cut
+  short with nothing said.
+- On Linux, a scan for programs holding the cable that runs out of descriptors or memory refuses
+  the cable, as on a Mac, instead of missing a holder.
+
 **The Zig engine's `jobs` takes `startWithinSeconds`**: once the request has run that long, no
 further item starts (each is `not_run`); a running job is not cut. The sweep and the census
 send it with each group of modules, below ([docs/api.md](docs/api.md#jobs); difference D75 in
@@ -57,6 +78,26 @@ false` turns it off (the Unix socket alone, as before), and `"dashboardPort"` fi
 changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-optional-obdreader)).
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
 ([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
+
+**Fixes in the server's checks around a send.**
+
+- **The approvals notice is not lost.** A call that reads the engine's `health` more than once (the
+  drain read, a vehicle order read with its decoder) could drop the `[approvals changed]` notice
+  and the audit line's `approvals_changed=1`. It now shows every change it saw, each once.
+- **The sweep and the census judge their limits as a request is written.** A request that waited
+  behind another tool's could go out after the call's time budget or the 10 min car-session limit
+  had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
+- **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
+  analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
+  the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
+  before, so it can now refuse a job for a send that comes after one. As before, each send is
+  judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
+  The saved verdicts are judged again once: warm the pre-flight cache at the desk
+  ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
+- **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
+  the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
+  sources are not sent. What was read is shown, and what was not sent is named
+  ([tools.md](docs/tools.md#ediabas_read_faults)).
 
 **An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
 `bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,

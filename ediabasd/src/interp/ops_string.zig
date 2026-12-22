@@ -261,9 +261,9 @@ fn expectTraced(t: *TestRig, comptime h: anytype, mnemonic: []const u8, before: 
     defer t.m.trace = null;
     const i = try operand.decode(&t.m, run.isNear);
     t.m.pc = i.next;
-    try trace.logStep(&t.m, '>', i.addr, mnemonic, &i.a0, &i.a1);
+    try trace.logStep(&t.m, .upstream, '>', i.addr, mnemonic, &i.a0, &i.a1);
     try h(&t.m, &i);
-    try trace.logStep(&t.m, '<', t.m.pc, mnemonic, &i.a0, &i.a1);
+    try trace.logStep(&t.m, .upstream, '<', t.m.pc, mnemonic, &i.a0, &i.a1);
     const prefix = ">00000000: ".len;
     var lines = std.mem.splitScalar(u8, out.written(), '\n');
     const got_before = lines.next().?;

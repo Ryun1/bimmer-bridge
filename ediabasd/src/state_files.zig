@@ -11,6 +11,7 @@
 //! never panic.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = std.c;
 
 pub const E = c.E;
@@ -25,6 +26,8 @@ pub const Step = enum {
     close,
     hard_link,
     rename,
+    /// fsync(2) of the file or its folder (on macOS F_FULLFSYNC first).
+    fsync,
     /// unlink(2) of the temp file, once it is in place or the write failed.
     unlink,
 
@@ -49,8 +52,8 @@ pub const Failure = struct {
     }
 };
 
-/// The two steps that put a written temp file in place. Tests replace them to show what the
-/// writers do where a file system refuses one (no real exotic file system is needed).
+/// The steps that put a written temp file in place and make it last. Tests replace them to show
+/// what the writers do where a file system refuses one (no real exotic file system is needed).
 pub const Steps = struct {
     /// link(2) the temp file to the path: EEXIST when anything is at the path (a dangling
     /// symbolic link included); never replaces. .NET's LinkOrCopyFile starts the same way.
@@ -58,6 +61,8 @@ pub const Steps = struct {
     /// rename(2) the temp file over the path, replacing what is there: .NET's
     /// File.Move(overwrite: true) on Unix (FileSystem.Unix.cs MoveFile, Interop.Sys.Rename).
     rename: *const fn (temp: [*:0]const u8, path: [*:0]const u8) E,
+    /// Puts an open file's bytes, or an open folder's entries, on the disk itself.
+    sync: *const fn (fd: c.fd_t) E = sysSync,
 };
 
 pub const system_steps: Steps = .{ .hard_link = sysLink, .rename = sysRename };
@@ -72,6 +77,22 @@ fn sysLink(temp: [*:0]const u8, path: [*:0]const u8) E {
 fn sysRename(temp: [*:0]const u8, path: [*:0]const u8) E {
     while (true) {
         const e = c.errno(c.renameat(c.AT.FDCWD, temp, c.AT.FDCWD, path));
+        if (e != .INTR) return e;
+    }
+}
+
+/// fsync(2). On macOS that leaves the bytes in the drive's own cache, which a power cut empties, so
+/// F_FULLFSYNC is asked first; a file system without it gets the plain one.
+fn sysSync(fd: c.fd_t) E {
+    if (builtin.os.tag.isDarwin()) {
+        while (true) {
+            const e = c.errno(c.fcntl(fd, c.F.FULLFSYNC, @as(c_int, 0)));
+            if (e == .SUCCESS) return e;
+            if (e != .INTR) break;
+        }
+    }
+    while (true) {
+        const e = c.errno(c.fsync(fd));
         if (e != .INTR) return e;
     }
 }
@@ -166,6 +187,29 @@ pub const Temp = struct {
         self.temp_len = 0;
     }
 };
+
+/// Syncs what stands at `path` with `sync`: the file itself, or the folder that holds it (that one
+/// only: its own name in its parent is not synced). SUCCESS too when it is no longer there, a file
+/// removed since it was put in place. Never waits in the open.
+pub fn syncAt(sync: *const fn (fd: c.fd_t) E, path: []const u8, what: enum { file, folder }) E {
+    const name = switch (what) {
+        .file => path,
+        .folder => std.fs.path.dirname(path) orelse ".",
+    };
+    var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+    if (name.len > std.fs.max_path_bytes) return .NAMETOOLONG;
+    @memcpy(buf[0..name.len], name);
+    buf[name.len] = 0;
+    const fd = while (true) {
+        const rc = c.openat(c.AT.FDCWD, buf[0..name.len :0], .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .DIRECTORY = what == .folder, .CLOEXEC = true });
+        const e = c.errno(rc);
+        if (e == .SUCCESS) break rc;
+        if (e == .NOENT) return .SUCCESS;
+        if (e != .INTR) return e;
+    };
+    defer _ = c.close(fd);
+    return sync(fd);
+}
 
 /// mkdir(2) with mode 0700 for each missing directory of the first `len` bytes of `buf` (a
 /// path), as Directory.CreateDirectory(path, UnixFileMode 0700) makes each missing one; one

@@ -9,6 +9,10 @@
 //! line as a string and then logs it, so those SetError lines come before the step's line. Here
 //! every operand is read before the first byte is written; logStep is the whole of upstream's
 //! `LogString(">" + GetOpText(…))`.
+//!
+//! That is the `.upstream` way of reading (Reads), which the golden traces hold. A trace written
+//! for a person must not change the job it shows, so the installed engine's is `.quiet`: the
+//! same text, but reading an operand sets no error, logs none and raises nothing (README D77).
 
 const std = @import("std");
 const machine = @import("machine.zig");
@@ -18,6 +22,15 @@ const Machine = machine.Machine;
 const OpError = machine.OpError;
 const Operand = operand.Operand;
 const Reg = machine.Reg;
+
+/// How a step's text reads its operands.
+pub const Reads = enum {
+    /// As upstream: a read that fails sets, logs and raises its error, as the opcode's own does.
+    upstream,
+    /// Without a trace on the job: an operand past the string's limit is shown with no bytes, one
+    /// that cannot be read at all as "?", and the machine is left as it was.
+    quiet,
+};
 
 /// The text of GetOpText (:6997) without the ">" or "<": `ADDR: mnemonic[ arg0][, arg1]`. Every
 /// operand is read (with its SetError calls, logged to m.trace) before anything is written to w.
@@ -29,11 +42,14 @@ pub fn writeOp(w: *std.Io.Writer, m: *Machine, addr: u32, mnemonic: []const u8, 
 
 /// One step's line to m.trace: `marker` (">" before the opcode, "<" after), writeOp's text and a
 /// newline. With no trace writer it does nothing, and reads nothing: upstream builds the text
-/// only when it logs it (log level Info, :5833), so the text's SetError calls happen only then.
-pub fn logStep(m: *Machine, marker: u8, addr: u32, mnemonic: []const u8, a0: *const Operand, a1: *const Operand) OpError!void {
+/// only when it logs it (log level Info, :5833), so the text's SetError calls happen only then,
+/// and only with `.upstream` reads.
+pub fn logStep(m: *Machine, reads: Reads, marker: u8, addr: u32, mnemonic: []const u8, a0: *const Operand, a1: *const Operand) OpError!void {
     const w = m.trace orelse return;
-    const t0 = try ArgText.read(a0, m);
-    const t1 = try ArgText.read(a1, m);
+    const t0, const t1 = switch (reads) {
+        .upstream => .{ try ArgText.read(a0, m), try ArgText.read(a1, m) },
+        .quiet => .{ ArgText.readQuiet(a0, m), ArgText.readQuiet(a1, m) },
+    };
     try w.writeByte(marker);
     try emit(w, addr, mnemonic, &t0, &t1);
     try w.writeByte('\n');
@@ -63,6 +79,18 @@ const ArgText = struct {
     v2: u32 = 0,
     v3: u32 = 0,
     bytes: []const u8 = "",
+    /// A quiet read that failed: shown as "?".
+    unread: bool = false,
+
+    /// `read`, with every error masked and nothing logged, and everything an accessor that fails
+    /// writes put back: the machine's error state is the job's, not the trace's.
+    fn readQuiet(op: *const Operand, m: *Machine) ArgText {
+        const saved = .{ m.trace, m.trap_mask, m.trap_bit, m.error_set, m.error_last, m.raised, m.failure };
+        defer m.trace, m.trap_mask, m.trap_bit, m.error_set, m.error_last, m.raised, m.failure = saved;
+        m.trace = null;
+        m.trap_mask = 0xFFFFFFFF;
+        return read(op, m) catch .{ .op = op, .unread = true };
+    }
 
     /// GetOpArgText (:7014), its reads in upstream's order.
     fn read(op: *const Operand, m: *Machine) OpError!ArgText {
@@ -101,6 +129,7 @@ const ArgText = struct {
     }
 
     fn isEmpty(t: *const ArgText) bool {
+        if (t.unread) return false;
         return switch (t.op.mode) {
             .none => true,
             .reg_s => t.raw == .value, // neither byte[] nor a float: string.Empty
@@ -109,6 +138,7 @@ const ArgText = struct {
     }
 
     fn write(t: *const ArgText, w: *std.Io.Writer) error{WriteFailed}!void {
+        if (t.unread) return w.writeByte('?');
         const op = t.op;
         var n1: [2]u8 = undefined;
         var n2: [2]u8 = undefined;
@@ -534,10 +564,10 @@ test "logStep: the SetError lines an indexed operand's text causes come before i
     m.trace = &out.writer;
     m.trap_mask = 1;
     const i = try operand.decode(m, isNear);
-    try logStep(m, '>', i.addr, "move", &i.a0, &i.a1);
+    try logStep(m, .upstream, '>', i.addr, "move", &i.a0, &i.a1);
     // OpMove's value path (EdOperations.cs:1297): GetArgsValueLength, GetValueData, SetRawData.
     try i.a0.setValue(m, try i.a1.valueLen(m, try operand.argsValueLength(&i.a0, &i.a1, m)));
-    try logStep(m, '<', i.next, "move", &i.a0, &i.a1);
+    try logStep(m, .upstream, '<', i.next, "move", &i.a0, &i.a1);
     try testing.expectEqualStrings(
         \\SetError: EDIABAS_BIP_0001
         \\>00000D2C: move S9[#$3FF]: { }, #$5B.B
@@ -575,7 +605,7 @@ test "logStep: an unmasked error raised while the step's text is built ends the 
     try testing.expectEqual(0x00, i.opcode);
     try testing.expectEqual(operand.Mode.idx_imm, i.a0.mode);
     try testing.expectEqual(operand.Data{ .value = 0xFFFF }, i.a0.data2);
-    try testing.expectError(error.Raised, logStep(&m, '>', i.addr, "move", &i.a0, &i.a1));
+    try testing.expectError(error.Raised, logStep(&m, .upstream, '>', i.addr, "move", &i.a0, &i.a1));
     try testing.expectEqual(errors.bip_0001, m.raised);
     try testing.expectEqualStrings("SetError: EDIABAS_BIP_0001\n", out.written());
 }
@@ -588,8 +618,36 @@ test "logStep with no trace writer reads nothing: no SetError, no raise" {
     }.f, 1024);
     defer t.destroy();
     const i = try operand.decode(&t.m, isNear);
-    try logStep(&t.m, '>', i.addr, "move", &i.a0, &i.a1);
+    try logStep(&t.m, .upstream, '>', i.addr, "move", &i.a0, &i.a1);
     try testing.expectEqual(-1, t.m.trap_bit);
+}
+
+test "logStep, quiet: a read past ArrayMaxSize or one that fails is shown and leaves the machine's error state alone" {
+    const t = try rigAt(0, struct {
+        fn f(a: *best_asm.Asm) void {
+            _ = a.op("move", .{ .idx_imm = .{ .r = reg.S9, .idx = 0x3FF } }, .{ .reg_ab = reg.F0 });
+        }
+    }.f, 1024);
+    defer t.destroy();
+    const m = &t.m;
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    m.trace = &out.writer;
+    // What an earlier error left, which jt and eerr read, and the last failure's message.
+    m.trap_mask = 2;
+    m.trap_bit = 5;
+    m.error_last = errors.sys_0008;
+    m.failure = "before";
+    const i = try operand.decode(m, isNear);
+    try logStep(m, .quiet, '>', i.addr, "move", &i.a0, &i.a1);
+    try testing.expectEqualStrings(">00000000: move S9[#$3FF]: { }, ?\n", out.written());
+    try testing.expectEqual(2, m.trap_mask);
+    try testing.expectEqual(5, m.trap_bit);
+    try testing.expect(!m.error_set);
+    try testing.expectEqual(errors.sys_0008, m.error_last);
+    try testing.expectEqual(errors.err_none, m.raised);
+    try testing.expectEqualStrings("before", m.failure);
+    try testing.expect(m.trace == &out.writer);
 }
 
 test "GetStringText: empty, printable with its zero, and bytes otherwise" {
