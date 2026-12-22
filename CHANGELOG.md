@@ -65,7 +65,8 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   hours late and still be called checked; they now print `no later than …`, and the note says why.
 - `ediabas_changes` and `ediabas_trend` give no engine-off average when a battery was registered
   between the two reads (the DME's last registration differs), and `ediabas_changes` says so. Before,
-  only a counter that had gone down showed a reset.
+  only a counter that had gone down showed a reset. Nor is there one when only one of the reads has
+  the registration.
 - The live battery view prints the closed-circuit cycles decoded, not in the DME's German, and
   `ediabas_fault_history` prints a frequency of -1 as `not counted`, as the other views do.
 - An entry in a session file or in `last-reads.json` that the server does not recognise is kept when

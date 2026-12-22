@@ -1610,19 +1610,19 @@ row's time is the read's time minus the counter difference (`server/src/wakeDati
 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as `    about
 2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own time. When the
 earlier stored read is at least 6 h older, its newest row is not this read's newest row too, and the
-newest row's counter advanced within 15 minutes of the clock between the two, times print as
-`about …` and the note under the table names the check (`Times: the cluster's counter,
-anchored on the newest row as this read's own wake-up; checked against the read of 2026-12-04
-20:13: 2 min apart over 16.1 days.`); otherwise (no earlier read, one less than 6 h before, the same
-newest row, a restart in between, a larger gap) they print as `no later than …` and the note says
-why. The counter restarts: going from the newest row to older ones, the first row with a higher counter than the row before it and every
-older row print `–` ("Rows from row N on are older than a counter restart and are not dated."), as
-do placeholder counters (0xFF…). Block 1 rows are dated from the same call's block 3 anchor (no
-block 3 in the call: no column, and the note says so), only when the row's km is at or above the
-oldest dated block 3 row's (a row with no km is not dated), with the same check against block 3's
-earlier stored read, so both tables say `about` or both say `no later than`. While the table has
-times, the `Highest rel. time` line is left out (after a counter restart it can name an old row). A
-view given no read time prints no times and keeps the `Highest rel. time` line.
+newest row's counter advanced within 15 minutes of the clock between the two, times print as `about
+…` and the note under the table names the check (`Times: the cluster's counter, anchored on the
+newest row as this read's own wake-up; checked against the read of 2026-12-04 20:13: 2 min apart
+over 16.1 days.`); otherwise (no earlier read, one less than 6 h before, the same newest row, a
+restart in between, a larger gap) they print as `no later than …` and the note says why. The counter
+restarts: going from the newest row to older ones, the first row with a higher counter than the row
+before it and every older row print `–` ("Rows from row N on are older than a counter restart and
+are not dated."), as do placeholder counters (0xFF…). Block 1 rows are dated from the same call's
+block 3 anchor (no block 3 in the call: no column, and the note says so), only when the row's km is
+at or above the oldest dated block 3 row's (a row with no km is not dated), with the same check
+against block 3's earlier stored read, so both tables say `about` or both say `no later than`. While
+the table has times, the `Highest rel. time` line is left out (after a counter restart it can name
+an old row). A view given no read time prints no times and keeps the `Highest rel. time` line.
 
 ### `CAS` `STATUS_ZVFH_RINGBUFFER`
 
@@ -1668,12 +1668,13 @@ without the fields the view compares. A `raw: true` read is stored and printed r
 
 A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that
 would drop its other keys; invalid JSON is replaced by the next read. An entry the server does not
-recognise (written by a newer server) is not used, stays in the file when it is rewritten until a
-new read takes its place, and is named once in the server log. The server always stores (a
-replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths are set; see
+recognise (written by a newer server) is not used, stays in the file when it is rewritten, and is
+named once in the server log; an unrecognised `current` moves to the key's `unrecognised` list, so
+`previous` stays the read to compare with. The server always stores (a replay build is refused
+unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths are set; see
 [`bridge_health`](#bridge_health)). A second Mac server process that does use the store starts its
-own car session and can shift the stored earlier read: "new" can then be wrong. KGM block 2 record
-0 is the open period: its counts grow during the day, so it shows as new on most reads.
+own car session and can shift the stored earlier read: "new" can then be wrong. KGM block 2 record 0
+is the open period: its counts grow during the day, so it shows as new on most reads.
 
 ### Session snapshots
 
@@ -2048,7 +2049,8 @@ total discharge and discharge with the engine running, each old → new Ah with 
 `calculated: discharge with the engine off <Ah> over <h> between the reads = <mA> mA on average (the hours include any time the engine ran; counters from the DME, the division is the bridge's)`:
 the counters are the DME's, the subtraction and division the bridge's. No average, and a `not
 calculated: …` line saying why, when a battery was registered between the reads (the DME's last
-registration, `STAT_BATTERIETAUSCH_LETZTER_WERT`, differs; both are printed), a counter was not read
-in one of the reads, a counter is lower than in the earlier read (a battery registration resets the counters), the reads are less than 6 h
-apart, or the engine-running counter rose more than total discharge
+registration, `STAT_BATTERIETAUSCH_LETZTER_WERT`, differs; both are printed), a counter or the last
+registration was not read in one of the reads, a counter is lower than in the earlier read (a
+battery registration resets the counters), the reads are less than 6 h apart, or the engine-running
+counter rose more than total discharge
 (`not calculated: discharge with the engine running grew more than total discharge`).
