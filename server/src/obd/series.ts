@@ -1,7 +1,7 @@
 import { BridgeError, cleanText } from "../errors.js";
 import { pidByKey } from "./pids.js";
 import type { GapLine, SampleLine, SessionLine } from "./sessionFile.js";
-import { bucketSeconds, gapLengthMs, isGap, isSample, off, oneModulePerPid, pidInfo, sessionLabel, sessionWindow, type Session } from "./summary.js";
+import { bucketSeconds, gapLengthMs, isGap, isSample, moduleOf, off, oneModulePerPid, pidInfo, sessionLabel, sessionWindow, type PidInfo, type Session } from "./summary.js";
 
 /**
  * A few PIDs of an OBD log as a table to chart (obd_log_read with `pids`;
@@ -11,6 +11,7 @@ import { bucketSeconds, gapLengthMs, isGap, isSample, off, oneModulePerPid, pidI
 
 export const MAX_SERIES_PIDS = 6;
 const SERIES_ROWS = 60;
+const CHART_ROWS = 120;
 const MAX_GAPS_LISTED = 12;
 
 export interface SeriesOptions {
@@ -78,6 +79,60 @@ function rowsOf(s: Session, readings: ReadonlySet<SessionLine>, bMs: number): { 
   return { rows, skews };
 }
 
+/** One row of a series: the wall clock and the monotonic ms, and a value per PID; `gap`: a break, with no values. */
+export interface SeriesPoint {
+  t: number;
+  m: number;
+  gap: boolean;
+  values: (number | null)[];
+}
+
+/** The rows as points, with a break between two parts of the log. */
+function pointsOf(rows: Row[], skews: number[], shown: string[], bMs: number): SeriesPoint[] {
+  const out: SeriesPoint[] = [];
+  const add = (m: number, part: number, gap: boolean, values: (number | null)[]) => out.push({ t: m + (skews[part] ?? 0), m, gap, values });
+  rows.forEach((r, i) => {
+    const prev = rows[i - 1];
+    const starts = prev === undefined || prev.part !== r.part;
+    if (prev !== undefined && starts) add(prev.last + 1, prev.part, true, shown.map(() => null));
+    // A part can start inside a bucket, whose own start then lies in or before the gap.
+    add(starts ? r.first : r.bucket * bMs, r.part, false, shown.map((p) => {
+      const c = r.cells.get(p);
+      return c === undefined ? null : CODED.has(p) ? c.last : c.sum / c.n;
+    }));
+  });
+  return out;
+}
+
+/**
+ * The whole log as points to draw: the PIDs of `prefer` (as the log names them) it holds, else its
+ * first ones, at most `max`. One module's readings per PID, named in the column when it is not the engine.
+ */
+export function chartSeries(s: Session, prefer: string[], max: number): { columns: PidInfo[]; points: SeriesPoint[] } {
+  const readings = s.lines.filter(isSample).filter(usable);
+  const held = new Set(readings.map((l) => l.pid));
+  const wanted = prefer.filter((p) => held.has(p));
+  const others = [...held].filter((p) => !CODED.has(p) && pidInfo(p).key !== "?").sort((a, b) => pidInfo(a).order - pidInfo(b).order);
+  const shown = (wanted.length > 0 ? wanted : others).slice(0, max);
+  if (shown.length === 0) return { columns: [], points: [] };
+  let firstM = Infinity;
+  let lastM = -Infinity;
+  for (const l of readings) {
+    firstM = Math.min(firstM, l.m);
+    lastM = Math.max(lastM, l.m);
+  }
+  const { kept } = oneModulePerPid(readings.filter((l) => shown.includes(l.pid)));
+  const modules = new Map(kept.map((l) => [l.pid, moduleOf(l)]));
+  const bMs = bucketSeconds((lastM - firstM) / 1000, CHART_ROWS).sec * 1000;
+  const { rows, skews } = rowsOf(s, new Set(kept), bMs);
+  const columns = shown.map((p) => {
+    const info = pidInfo(p);
+    const module = modules.get(p) ?? null;
+    return module === null ? info : { ...info, name: `${info.name} (module ${module}, not the engine)` };
+  });
+  return { columns, points: pointsOf(rows, skews, shown, bMs) };
+}
+
 export function seriesText(s: Session, o: SeriesOptions): string {
   const pids = [...new Set(o.pids.map(logPid))];
   const { fromM, toM } = sessionWindow(s, o);
@@ -103,17 +158,10 @@ export function seriesText(s: Session, o: SeriesOptions): string {
   const bMs = sec * 1000;
   const { rows, skews } = rowsOf(s, new Set(kept), bMs);
   const csv = [["time", "offset_s", ...shown.map((p) => pidInfo(p).key)].join(",")];
-  const line = (m: number, part: number, cells: string[]) => csv.push([isoTime(m + (skews[part] ?? 0)), String(Math.round(m) / 1000), ...cells].join(","));
-  rows.forEach((r, i) => {
-    const prev = rows[i - 1];
-    const starts = prev === undefined || prev.part !== r.part;
-    if (prev !== undefined && starts) line(prev.last + 1, prev.part, shown.map(() => ""));
-    // A part can start inside a bucket, whose own start then lies in or before the gap.
-    line(starts ? r.first : r.bucket * bMs, r.part, shown.map((p) => {
-      const c = r.cells.get(p);
-      return c === undefined ? "" : CODED.has(p) ? String(c.last) : sig(c.sum / c.n);
-    }));
-  });
+  for (const p of pointsOf(rows, skews, shown, bMs)) {
+    const cells = p.values.map((v, i) => (v === null ? "" : CODED.has(shown[i]!) ? String(v) : sig(v)));
+    csv.push([isoTime(p.t), String(Math.round(p.m) / 1000), ...cells].join(","));
+  }
 
   const gaps = s.lines.filter(isGap).filter((g) => g.m1 >= fromM && g.m0 <= toM);
   const columns = shown.map((p) => {

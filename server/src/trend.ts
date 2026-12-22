@@ -254,7 +254,7 @@ function carOn(s: SessionSnapshot): string {
 /** A table cell: no pipe or line break. */
 const clean = (t: string): string => t.replace(/[\r\n]+/g, " ").replace(/\|/g, "/");
 
-interface Row {
+export interface TrendRow {
   /** Sorts the rows: `YYYY-MM-DD` then the local time for bridge rows. */
   key: string;
   hand: boolean;
@@ -280,13 +280,59 @@ function readEnd(s: SessionSnapshot): number {
   return times.length ? Math.max(...times) : Date.parse(s.start);
 }
 
+/** The trend's columns and rows as data: `cells` in the order of `head`. */
+export interface TrendRows {
+  head: string[];
+  rows: TrendRow[];
+  /** How many of the rows are hand-kept. */
+  hand: number;
+  /** Each sleep code seen, with its stored text. */
+  sleepCodes: Map<string, string>;
+}
+
 /**
  * The trend table, markdown: one row per read in `reads` (oldest first) and per seed row, oldest
  * first (a seed row before a bridge row on the same date), then one source line per column.
  */
 export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
+  const { head, rows, hand: handCount, sleepCodes } = trendRows(reads, seed, codes, opts);
+  const out: string[] = [];
+  const older = opts.olderReads ? ` (${opts.olderReads} older not shown)` : "";
+  out.push(`Trend: ${reads.length} stored read${reads.length === 1 ? "" : "s"}${older} and ${handCount} hand-kept row${handCount === 1 ? "" : "s"}, oldest first. – = not read.`);
+  if (seed && "error" in seed) out.push(`${opts.seedPath ?? TREND_SEED_FILE} is not used: ${seed.error}. The bridge rows are shown.`);
+  out.push("");
+  out.push(`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`);
+  for (const r of rows) out.push(`| ${r.cells.map(clean).join(" | ")} |`);
+  out.push("");
+  if (sleepCodes.size) {
+    const codes = [...sleepCodes.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
+    out.push(`Sleep codes: ${codes.map(([k, t]) => `${k} = ${t}`).join("; ")} (the module's own text, as stored).`, "");
+  }
+  out.push("Sources:");
+  out.push(
+    "- Date: the car session's start (local); hand rows: the seed's date",
+    `- Source: bridge = a stored car session (its start in UTC; sessions less than 6 h apart are one read, as in ediabas_changes); hand = ${TREND_SEED_FILE}, with its source`,
+    "- Car-on: the first and last stored car read of the read (local)",
+    "- Dash mi: KOMB60 STATUS_GWSZ_ANZEIGE STAT_GWSZ_ANZEIGE_WERT, km shown as miles; hand rows: dashMi",
+    `- Q SOC (Ah): ${DME} ${PM_INFO_2} STAT_Q_SOC_AKTUELL_WERT, with the unit the module gives (Ah); bridge rows only`,
+    `- SOC % (hand): hand rows only (the seed's soc, %); never a module value`,
+    `- SOC fit: ${DME} ${PM_INFO_2} STAT_SOC_FIT_WERT`,
+    `- Sleep (newest 3): ${DME} ${PM_INFO_1} STAT_RUHESTROM codes of the newest 3 completed cycles (VOR_1 … VOR_3), newest first`,
+    `- New cycles: ${DME} ${PM_INFO_1} completed sleep cycles new since the newest earlier bridge row that holds the read (counted as ediabas_changes counts them), then the codes other than 0 (no violation, no standing consumer) with their counts; ? when either read is missing; otherwise why the count cannot be told, as ediabas_changes prints it; hand rows –`,
+    `- Off-drain mA (calc): calculated by the bridge from ${DME} ${PM_INFO_1}'s charge counters against the newest earlier bridge row that holds the read: (the rise in STAT_BATTERIEENTLADUNG_GESAMT_WERT − the rise in STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT) ÷ the hours between the reads, whole mA (the hours include any time the engine ran); – when it cannot be calculated (a read or counter missing, a counter lower than before, reads less than 6 h apart: ediabas_changes says why); ? with no earlier row holding the read; hand rows –`,
+    `- IBS V: ${DME} ${IBS} STAT_UBATT_IBS_WERT; hand rows: ibsV`,
+    "- Resting V: hand rows only (restingV)",
+    `- Wake rows new: ${KGM} ${BLOCK_3} rows not in the previous bridge row's read, by module; ? when either read is missing`,
+    ...codes.map((c) => `- ${clean(c.label)}: ${c.ecu} ${c.info ? "IS_LESEN" : "FS_LESEN"} code ${c.code}: present / stored / absent / not read${c.info ? "; the frequency from IS_LESEN_DETAIL when it was read" : ""}`),
+    "- Notes: bridge rows: the car log's events since the previous bridge row (car-log.json, without ids, cut at 200 characters); hand rows: the seed's note",
+  );
+  return out.join("\n") + "\n";
+}
+
+/** The rows of trendTable, oldest first. */
+export function trendRows(reads: MergedSnapshot[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], opts: TrendOptions = {}): TrendRows {
   const head = ["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "New cycles", "Off-drain mA (calc)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
-  const rows: Row[] = [];
+  const rows: TrendRow[] = [];
   const sleepCodes = new Map<string, string>();
   /** PM_INFO_1 of the newest bridge row before row i that holds it, then `before`, then the earlier reads. */
   const earlierPm1 = (i: number): SnapshotRead | undefined => {
@@ -357,38 +403,7 @@ export function trendTable(reads: MergedSnapshot[], seed: ReturnType<typeof read
   // Stable: a hand row sorts before a bridge row of the same date.
   rows.sort((a, b) => (a.key.slice(0, 10) !== b.key.slice(0, 10) ? (a.key < b.key ? -1 : 1) : a.hand !== b.hand ? Number(b.hand) - Number(a.hand) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
-  const out: string[] = [];
-  const handCount = seedRows.length;
-  const older = opts.olderReads ? ` (${opts.olderReads} older not shown)` : "";
-  out.push(`Trend: ${reads.length} stored read${reads.length === 1 ? "" : "s"}${older} and ${handCount} hand-kept row${handCount === 1 ? "" : "s"}, oldest first. – = not read.`);
-  if (seed && "error" in seed) out.push(`${opts.seedPath ?? TREND_SEED_FILE} is not used: ${seed.error}. The bridge rows are shown.`);
-  out.push("");
-  out.push(`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`);
-  for (const r of rows) out.push(`| ${r.cells.map(clean).join(" | ")} |`);
-  out.push("");
-  if (sleepCodes.size) {
-    const codes = [...sleepCodes.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
-    out.push(`Sleep codes: ${codes.map(([k, t]) => `${k} = ${t}`).join("; ")} (the module's own text, as stored).`, "");
-  }
-  out.push("Sources:");
-  out.push(
-    "- Date: the car session's start (local); hand rows: the seed's date",
-    `- Source: bridge = a stored car session (its start in UTC; sessions less than 6 h apart are one read, as in ediabas_changes); hand = ${TREND_SEED_FILE}, with its source`,
-    "- Car-on: the first and last stored car read of the read (local)",
-    "- Dash mi: KOMB60 STATUS_GWSZ_ANZEIGE STAT_GWSZ_ANZEIGE_WERT, km shown as miles; hand rows: dashMi",
-    `- Q SOC (Ah): ${DME} ${PM_INFO_2} STAT_Q_SOC_AKTUELL_WERT, with the unit the module gives (Ah); bridge rows only`,
-    `- SOC % (hand): hand rows only (the seed's soc, %); never a module value`,
-    `- SOC fit: ${DME} ${PM_INFO_2} STAT_SOC_FIT_WERT`,
-    `- Sleep (newest 3): ${DME} ${PM_INFO_1} STAT_RUHESTROM codes of the newest 3 completed cycles (VOR_1 … VOR_3), newest first`,
-    `- New cycles: ${DME} ${PM_INFO_1} completed sleep cycles new since the newest earlier bridge row that holds the read (counted as ediabas_changes counts them), then the codes other than 0 (no violation, no standing consumer) with their counts; ? when either read is missing; otherwise why the count cannot be told, as ediabas_changes prints it; hand rows –`,
-    `- Off-drain mA (calc): calculated by the bridge from ${DME} ${PM_INFO_1}'s charge counters against the newest earlier bridge row that holds the read: (the rise in STAT_BATTERIEENTLADUNG_GESAMT_WERT − the rise in STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT) ÷ the hours between the reads, whole mA (the hours include any time the engine ran); – when it cannot be calculated (a read or counter missing, a counter lower than before, reads less than 6 h apart: ediabas_changes says why); ? with no earlier row holding the read; hand rows –`,
-    `- IBS V: ${DME} ${IBS} STAT_UBATT_IBS_WERT; hand rows: ibsV`,
-    "- Resting V: hand rows only (restingV)",
-    `- Wake rows new: ${KGM} ${BLOCK_3} rows not in the previous bridge row's read, by module; ? when either read is missing`,
-    ...codes.map((c) => `- ${clean(c.label)}: ${c.ecu} ${c.info ? "IS_LESEN" : "FS_LESEN"} code ${c.code}: present / stored / absent / not read${c.info ? "; the frequency from IS_LESEN_DETAIL when it was read" : ""}`),
-    "- Notes: bridge rows: the car log's events since the previous bridge row (car-log.json, without ids, cut at 200 characters); hand rows: the seed's note",
-  );
-  return out.join("\n") + "\n";
+  return { head, rows, hand: seedRows.length, sleepCodes };
 }
 
 /** Writes the trend to `dir` as `bridge-trend-YYYY-MM-DD-HHmm.md` (local `at`), never overwriting. Returns the path. */

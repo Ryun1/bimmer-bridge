@@ -7,9 +7,9 @@ this machine; the engine drives the K+DCAN cable through libkline, whose frame g
 telegram rule (`policy/telegrams.json`). Skills are written against this file, and the server code
 follows it: change this file first.
 
-There are 23 tools without `obdReader` in the settings file: `bridge_health`, `bridge_logs_list`,
-`bridge_logs_read`, seventeen `ediabas_*` tools and the three `car_log_*` tools. With `obdReader`
-set there are 32: the nine `obd_*` tools of the Bluetooth OBD reader are added
+There are 24 tools without `obdReader` in the settings file: `bridge_health`, `bridge_logs_list`,
+`bridge_logs_read`, eighteen `ediabas_*` tools and the three `car_log_*` tools. With `obdReader`
+set there are 33: the nine `obd_*` tools of the Bluetooth OBD reader are added
 ([below](#obd-bluetooth-reader)); without it they are not registered at all. The `vm_*` tools (a
 screenshot of the Windows VM, its windows and its log files) are not this server's: they come from
 the separate watch server `bimmer-vm-watch` ([watch/server/README.md](../watch/server/README.md)),
@@ -48,6 +48,7 @@ every other tool has `idempotentHint: true`.
 | [`ediabas_drain_read`](#ediabas_drain_read) | the standard battery-drain read in three steps | yes |
 | [`ediabas_changes`](#ediabas_changes) | what changed between two stored car sessions | no |
 | [`ediabas_session_report`](#ediabas_session_report) | a stored car session as markdown | no |
+| [`ediabas_visit_report`](#ediabas_visit_report) | a stored visit as one HTML file to hand over | no |
 | [`ediabas_fault_history`](#ediabas_fault_history) | one timeline per fault code across stored sessions | no |
 | [`ediabas_module_check`](#ediabas_module_check) | expected modules against the ones that answered | no |
 | [`ediabas_trend`](#ediabas_trend) | a table of battery and wake-up values across stored reads | no |
@@ -674,6 +675,42 @@ overwritten and the folder is created.
 **Errors and refusals.** A captures folder that cannot be created or written (permissions, a file in
 its place) is a `config_error` naming the folder and the failing path.
 
+### `ediabas_visit_report`
+
+One HTML file of a stored visit, for a reader with neither Claude nor the bridge (a mechanic, the
+owner a year later). Engine request: none (reads the Mac's own files: the session snapshots, the car
+log, `trend-seed.json` and, with `obdReader` set, the OBD logs; no recorder is asked).
+
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `session` | a session start in UTC as stored; at most 40 characters | the newest | the session; those of its read are merged in, as in `ediabas_session_report` |
+| `vin` | boolean | false | show the VIN, when a stored read holds it |
+
+**The file** is `bridge-visit-YYYY-MM-DD-HHmm.html` (the session start, local time) in the captures
+folder, then `-2`, `-3` … when the name is taken; never over a file. It opens offline in any browser:
+no script, no link, no image, and a content policy under which nothing is loaded. In order: the visit
+in figures; Faults and, when it was read, Info memory (each entry's code, the module's own text, its
+state, frequency, mileage, conditions and stored detail); the changes since the visit before (new,
+gone and changed entries; the unchanged ones as a count); the car log between the two; battery and
+voltage over the last 10 stored reads up to this visit; and the OBD logs of the same local day (at
+most the newest 10), each with up to three charts and their values. A section with nothing to show
+says so or is left out. Other reads (idents, status jobs) are not in it; the file gives their number.
+Readings only: no verdict and no advice.
+
+**The VIN** is left out unless `vin: true`: raw telegrams are dropped, and every stored value, note
+and label loses a VIN that any stored session holds, its last seven characters, anything shaped like
+a VIN (a 17-character part number goes too) and any of them as hex bytes. The last seven alone are
+not recognised when no stored read holds the whole. Names, plates and other text typed
+into car log notes, hand-kept rows and log labels are shown as written.
+
+**Returns** `Saved to <path>.`, then what the file holds, a line each, and what to check before it is
+passed on. No session stored says so and writes nothing.
+
+**Errors and refusals.** A captures folder that cannot be written is a `config_error`, as in
+`ediabas_session_report`.
+
 ### `ediabas_fault_history`
 
 One timeline per fault code across the hand-kept seed and the stored car sessions. Engine request:
@@ -1279,8 +1316,8 @@ is refused (`ediabas_busy`, nothing sent). The finished census is saved to
 
 ### Files only
 
-`ediabas_fault_history`, `ediabas_trend`, `ediabas_module_check`, `ediabas_changes` and
-`ediabas_session_report` send nothing to the car.
+`ediabas_fault_history`, `ediabas_trend`, `ediabas_module_check`, `ediabas_changes`,
+`ediabas_session_report` and `ediabas_visit_report` send nothing to the car.
 
 ### Timeouts and one call at a time
 

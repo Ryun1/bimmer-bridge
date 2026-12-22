@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { seriesText } from "../../src/obd/series.js";
+import { chartSeries, seriesText } from "../../src/obd/series.js";
 import { isSample, readSession, type Session } from "../../src/obd/summary.js";
 import type { SessionLine } from "../../src/obd/sessionFile.js";
 import { DRIVE_FIXTURE } from "./driveFixture.js";
@@ -151,5 +151,17 @@ describe("seriesText", () => {
     const pids = ["0C", "0D", "04", "11", "05", "0F"];
     const lines = Array.from({ length: 43_200 }, (_, i) => rd(i / 6, pids[i % 6] ?? "0C", 1234.567 + i));
     expect(seriesText(session(lines), { pids: ["rpm", "speed", "load", "throttle", "coolant", "iat"] }).length).toBeLessThan(8000);
+  });
+});
+
+describe("chartSeries", () => {
+  const from = (sec: number, pid: string, v: number, src: string) => ({ ...rd(sec, pid, v), src });
+
+  it("draws one module's readings per PID: the engine's, else another's, which its column names", () => {
+    const { columns, points } = chartSeries(session([from(0, "0C", 600, "18"), rd(0, "0C", 800), from(1, "05", 40, "18"), from(2, "05", 90, "29")]), ["05", "0C"], 3);
+    expect(columns.map((c) => c.name)).toEqual(["Coolant temperature (module 18, not the engine)", "Engine speed"]);
+    const drawn = (i: number) => points.map((p) => p.values[i]).filter((v) => v !== null);
+    expect(drawn(0)).toEqual([40]);
+    expect(drawn(1)).toEqual([800]);
   });
 });

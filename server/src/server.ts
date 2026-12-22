@@ -24,7 +24,7 @@ import { faultHistory, readSeed, SEED_FILE } from "./faultHistory.js";
 import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
 import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
-import { comparedBlock3, diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
+import { comparedBlock3, diffSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import { saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot, type SnapshotRead } from "./snapshotStore.js";
@@ -52,6 +52,11 @@ import type { KeepAwake } from "./keepAwake.js";
 import { MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence } from "./macLatch.js";
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { obdLogsSection } from "./obd/daySection.js";
+import { visitLogs } from "./obd/visitLogs.js";
+import { earlierReads, loadRead, storedVisit, trendUpTo, visitStore } from "./sessionReportInputs.js";
+import { buildVisitReport, saveVisitReport, visitReportNote } from "./visitReport.js";
+import { renderVisitReport } from "./visitReportHtml.js";
+import { maskDeep } from "./vinMask.js";
 import { ObdActions, registerObdTools, type ObdToolDeps } from "./obd/tools.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, WATCH_RUN_TIMEOUT_SECONDS, watchJob } from "./watch.js";
 
@@ -274,36 +279,6 @@ function toolBusy(tool: string): BridgeError {
     "ediabas_busy",
     `Another ${tool} call is still running on this Mac; nothing was sent for this one. Wait for the other call's answer, then ask again once if the result is still needed.`,
   );
-}
-
-/**
- * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
- * (`sameRead`); a session file that cannot be read is left out. Null when the first cannot be read.
- */
-function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null {
-  const first = store.load(starts[0]!);
-  if (!first) return null;
-  return mergeSessions([first, ...starts.slice(1).flatMap((st) => store.load(st) ?? [])]);
-}
-
-/**
- * The newest stored read of a key (`ECU:JOB[:ARGS]`, as SessionSnapshot.reads is keyed) from the
- * sessions that started before every session of `read`, newest first: ediabas_changes and the
- * trend compare with it when the previous read lacks the job. A session is loaded only when a key
- * is asked for, once; one that cannot be read is skipped.
- */
-function earlierReads(store: SnapshotStore, sessions: { start: string }[], read: string[]): (key: string) => SnapshotRead | undefined {
-  const first = Math.min(...read.map((s) => Date.parse(s)).filter(Number.isFinite));
-  const older = sessions.filter((s) => Date.parse(s.start) < first);
-  const loaded = new Map<string, SessionSnapshot | null>();
-  return (key) => {
-    for (const s of older) {
-      if (!loaded.has(s.start)) loaded.set(s.start, store.load(s.start));
-      const r = loaded.get(s.start)?.reads[key];
-      if (r) return r;
-    }
-    return undefined;
-  };
 }
 
 /** A car-session start as SnapshotStore names its files: `YYYY-MM-DDTHH:mm:ssZ`. */
@@ -1104,6 +1079,59 @@ export function buildServer(parts: ServerParts): McpServer {
           return `Saved to ${path}.\n\n${text}`;
         },
         { job: "(session report)" },
+      ),
+  );
+
+  server.registerTool(
+    "ediabas_visit_report",
+    {
+      title: "A visit to the car as one HTML file to hand over",
+      description:
+        "Writes one offline HTML file of a stored car session for someone with neither Claude nor the bridge, a mechanic for example: faults with their details, what changed since the visit before, the car log between the two, battery and voltage over the visits, and the OBD logs of the same day with small charts (with an OBD reader set). " +
+        "Readings only, no verdict. The VIN is left out unless `vin: true`. Reads the Mac's own files: no cable, no car and nothing sent. `session` picks a session (its start as ediabas_changes lists it; default the newest). " +
+        "Saved to the captures folder as bridge-visit-YYYY-MM-DD-HHmm.html, never over a file; the answer is the path and what the file holds. For the report as text here, use ediabas_session_report.",
+      inputSchema: {
+        session: z.string().max(40).optional().describe("A session start in UTC, e.g. 2026-12-01T09:05:07Z (default: the newest session)."),
+        vin: z.boolean().optional().describe("Show the VIN, when a stored read holds it. Only when the user asks for it (default false)."),
+      },
+      annotations: { title: "A visit to the car as one HTML file to hand over", ...READ_ONLY },
+    },
+    async (a) =>
+      run(
+        "ediabas_visit_report",
+        async () => {
+          policy.require();
+          // Before any view shortens a text: half a VIN would not be recognised.
+          const { store, vins } = visitStore(parts.snapshots, a.vin === true);
+          const mask = <T>(v: T): T => (a.vin === true ? v : maskDeep(v, vins));
+          const events = mask(logEvents());
+          const visit = storedVisit(store, a.session, odometerOffsets, events);
+          if ("none" in visit) return visit.none;
+          const { cur } = visit;
+          const report = buildVisitReport({
+            cur,
+            diff: visit.diff,
+            prev: visit.prevStart,
+            offsets: odometerOffsets,
+            trend: trendUpTo(store, parts.dataDir, cur.start, 10, events),
+            obdLogs: parts.obd === undefined ? null : visitLogs(obdSessionsDir(parts.obd.dataDir), [cur.start, ...(cur.merged ?? [])], mask),
+            vins,
+            showVin: a.vin === true,
+            now: new Date(nowMs()),
+          });
+          const dir = parts.capturesDir;
+          let path: string;
+          try {
+            path = saveVisitReport(dir, cur.start, renderVisitReport(report));
+          } catch (e) {
+            throw configError(
+              `The visit report could not be saved in the captures folder ${dir} (capturesDir in ${settingsFile}): ${cleanText((e as Error).message, 300)}. ` +
+                "Fix capturesDir or the folder's permissions on the Mac.",
+            );
+          }
+          return `Saved to ${path}.\n\n${visitReportNote(report, a.vin === true)}`;
+        },
+        { job: "(visit report)" },
       ),
   );
 
