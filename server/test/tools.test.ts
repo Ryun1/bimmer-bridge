@@ -896,7 +896,7 @@ describe("ediabas_job", () => {
   it.each([
     ["a BMW tool started during the request", "A BMW tool started during the request (INPALOAD pid 4312); no further jobs are started."],
     ["the time limit", "The request reached its 60 s limit before IDENT started."],
-    ["an earlier job that ignored apiBreak", "An earlier job did not stop after apiBreak; no further jobs are started."],
+    ["an earlier job that did not stop", "An earlier job did not stop after its break; no further jobs are started."],
   ] as const)("passes the engine's reason through for a not_run (%s)", async (_why, message) => {
     override("POST /ediabas/job", () => agentErr(503, "not_run", message, null));
     const { call, auditLines } = await connect();
@@ -928,12 +928,12 @@ describe("ediabas_job", () => {
     override("POST /ediabas/job", () =>
       agentErr(503, "ediabas_unavailable", "The engine (ediabasd) starts no more jobs", {
         reason:
-          'an earlier job did not stop after its break; restart Claude; the bridge is latched until the owner runs "ediabasd unlatch" in a terminal',
+          'an earlier job did not stop after its break; restart Claude; the bridge is latched until the owner runs "ediabasd unlatch" in a terminal; do not run it yourself',
       }),
     );
     const { call } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
-    expect(r.text).toMatch(/did not stop after its break; restart Claude; the bridge is latched until the owner runs "ediabasd unlatch" in a terminal/);
+    expect(r.text).toMatch(/did not stop after its break; restart Claude; the bridge is latched until the owner runs "ediabasd unlatch" in a terminal; do not run it yourself/);
   });
 });
 

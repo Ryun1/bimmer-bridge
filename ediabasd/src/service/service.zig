@@ -3,7 +3,7 @@
 //! goes through it: `EffectiveTimeout`, `RunJob` and `RunJobIn`, `RunJobs`, `RunBatch`,
 //! `RunItem`, `AgentJob` (the screen's group read), `Execute`, `UnreadableResults`,
 //! `BreakAndSettle`, `EdiabasFailure`, and the nested `Session` (`BudgetLeftMs`, `EnsureInit`,
-//! `Poisoned`, `Dispose`). Messages are copied from there. policy/cases/golden/service-cases.json holds the
+//! `Poisoned`, `Dispose`). Messages are copied from there, but for D79's. policy/cases/golden/service-cases.json holds the
 //! reference's answers, run here through src/testing/scripted_runner.zig on a clock.Fixed.
 //!
 //! One item, in RunItem's order: an earlier job that did not stop is `not_run`; a budget that is
@@ -101,10 +101,10 @@ pub const Options = struct {
 /// What a request is answered once a job did not stop. The words are this engine's (README D79):
 /// the reference's name the VM's agent and a restart of Windows. The Mac server shows its user the
 /// reason, not the message, so the reason says what to do as well.
-const stuck_reason = "an earlier job did not stop after its break; restart Claude; the bridge is latched until the owner runs \"ediabasd unlatch\" in a terminal";
+const stuck_reason = "an earlier job did not stop after its break; restart Claude; the bridge is latched until the owner runs \"ediabasd unlatch\" in a terminal; do not run it yourself";
 const stuck_message = "The engine (ediabasd) starts no more jobs: an earlier job did not stop after its break. " ++
     "Restart Claude; the bridge is latched until the owner runs \"ediabasd unlatch\" in a terminal. Do not run it yourself.";
-const earlier_job_message = "An earlier job did not stop after apiBreak; no further jobs are started.";
+const earlier_job_message = "An earlier job did not stop after its break; no further jobs are started.";
 
 /// The info job whose read resolved a group on the reference (ReadDescription's `_JOBCOMMENTS`):
 /// the name the group's resolution is policy-checked, timed and answered under.
@@ -345,9 +345,9 @@ pub const Service = struct {
                 // leave the job running for the request's end (`end` on a busy job).
                 const budget_bound = limit_ms < timeout_ms;
                 if (budget_bound)
-                    self.warn("{s} {s}: still busy when the request reached its {d} s limit; calling apiBreak", .{ ecu, job, self.max_timeout_seconds })
+                    self.warn("{s} {s}: still busy when the request reached its {d} s limit; breaking it off", .{ ecu, job, self.max_timeout_seconds })
                 else
-                    self.warn("{s} {s}: still busy after {d} s; calling apiBreak", .{ ecu, job, timeout_seconds });
+                    self.warn("{s} {s}: still busy after {d} s; breaking it off", .{ ecu, job, timeout_seconds });
                 self.breakAndSettle(session, ecu, job);
                 const why = if (budget_bound)
                     try std.fmt.allocPrint(arena, "when the request reached its {d} s limit", .{self.max_timeout_seconds})
@@ -863,10 +863,12 @@ fn forEveryRequest(state: anytype, comptime check: fn (@TypeOf(state), *Case, Ob
 }
 
 /// D79: the texts of the reference that this engine says in its own words (EdiabasService's
-/// StuckReason and StuckMessage), each with this engine's.
+/// StuckReason and StuckMessage, and RunItem's text for the items after a stuck one), each with
+/// this engine's.
 const d79 = [_]struct { reference: []const u8, zig: []const u8 }{
     .{ .reference = "an earlier job did not stop after apiBreak; the agent must be restarted", .zig = stuck_reason },
     .{ .reference = "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. The agent must be restarted (restart Windows in the VM).", .zig = stuck_message },
+    .{ .reference = "An earlier job did not stop after apiBreak; no further jobs are started.", .zig = earlier_job_message },
 };
 
 /// `v`, a case's expect, with each whole string of `d79` in this engine's words. Counts them.
@@ -922,8 +924,9 @@ test "every case of service-cases.json: the response, the jobs started, the brea
     var mapped: usize = 0;
     const ran = try forEveryRequest(&mapped, checkWhole);
     // The four answers of a stuck service that run here (the fifth is the describe), a message and
-    // a reason each, are held to this engine's words (README D79).
-    try testing.expectEqual(8, mapped);
+    // a reason each, and the two items after a stuck one are held to this engine's words
+    // (README D79).
+    try testing.expectEqual(10, mapped);
     try testing.expectEqual(47, ran.first);
     try testing.expectEqual(5, ran.next);
     try testing.expectEqual(1, ran.skipped);
@@ -1302,8 +1305,13 @@ test "once stuck, a further runJob or runJobs asks the runner for nothing" {
     var audit: Audit = .{};
     const job = (try c.service.runJob(a, .{ .request = .{ .ecu = "e1", .job = "ident" }, .timeout_seconds = null }, &audit)).failure;
     try testing.expectEqual(api.Code.ediabas_unavailable, job.code);
-    try testing.expectEqualStrings(stuck_message, job.message);
-    try testing.expectEqualStrings(stuck_reason, job.details.object.get("reason").?.string);
+    // The words themselves (README D79), written out: the mapping `d79` takes them from the
+    // constants, so nothing else would see one change. The Mac server cuts the reason at 200.
+    try testing.expectEqualStrings("The engine (ediabasd) starts no more jobs: an earlier job did not stop after its break. Restart Claude; the bridge is latched until the owner runs \"ediabasd unlatch\" in a terminal. Do not run it yourself.", job.message);
+    const reason = job.details.object.get("reason").?.string;
+    try testing.expectEqualStrings("an earlier job did not stop after its break; restart Claude; the bridge is latched until the owner runs \"ediabasd unlatch\" in a terminal; do not run it yourself", reason);
+    try testing.expect(reason.len < 200);
+    try testing.expectEqualStrings("An earlier job did not stop after its break; no further jobs are started.", earlier_job_message);
     try testing.expectEqualStrings("E1", audit.ecu.?);
     try testing.expectEqualStrings("IDENT", audit.job.?);
     try testing.expectEqual(null, audit.rule);

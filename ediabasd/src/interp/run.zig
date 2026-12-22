@@ -468,11 +468,20 @@ test "the near flag is set for exactly the opcodes upstream marks" {
     try testing.expect(!isNear(0xB8));
 }
 
-test "every handler outside the core is the function named as its mnemonic" {
+/// Whether `h` is the function `name` of one of the core's ops files.
+fn isCoreFn(comptime h: Handler, comptime name: []const u8) bool {
+    inline for (.{ ops_args, ops_arith, ops_convert, ops_core, ops_string }) |file| {
+        if (@hasDecl(file, name) and @TypeOf(&@field(file, name)) == Handler and h == &@field(file, name)) return true;
+    }
+    return false;
+}
+
+test "every handler is the function named as its mnemonic, but for parb and parw, which are parl's" {
     // An entry that names another opcode's handler compiles: this holds the two names together.
     inline for (table) |op| {
         const own = switch (op.kind) {
-            .core, .unimplemented => true,
+            .unimplemented => true,
+            .core => |h| isCoreFn(h, if (comptime std.mem.eql(u8, op.mnemonic, "parb") or std.mem.eql(u8, op.mnemonic, "parw")) "parl" else op.mnemonic),
             .results => |h| h == &@field(ops_results, op.mnemonic),
             .tables => |h| h == &@field(ops_tables, op.mnemonic),
             .env => |h| h == &@field(ops_env, op.mnemonic),

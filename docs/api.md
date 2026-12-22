@@ -810,7 +810,9 @@ contract can see:
   ([A latch the Mac server writes](#a-latch-the-mac-server-writes)).
 - **D79, a stuck engine's words.** The `ediabas_unavailable` answer after a job that did not stop
   names this engine, a restart of Claude and `ediabasd unlatch`, where the .NET engine's names the
-  VM's agent and a restart of Windows. The code, the status and the fields are the same.
+  VM's agent and a restart of Windows. The `not_run` of a batch's items after such a job says
+  "An earlier job did not stop after its break; no further jobs are started.", where the .NET
+  engine's says "after apiBreak". The code, the status and the fields are the same.
 - **Audit lines** give `zig-stdio` or `zig-cli` as the remote address, where the .NET engine
   gives `stdio` or `cli`.
 - **`describe` of an unreadable file.** `describe` of a file the Ecu folder's listing shows but
