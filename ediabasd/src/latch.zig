@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const describe = @import("describe.zig");
+const api = @import("api.zig");
 const state_files = @import("state_files.zig");
 const writeJsonString = state_files.writeJsonString;
 
@@ -444,7 +444,7 @@ fn writeOptional(w: *std.Io.Writer, s: ?[]const u8) std.Io.Writer.Error!void {
 /// LatchInfo.Failure: the frame_refused answer every job gets while latched. A latch the Mac
 /// server wrote (`what` "mac" or "mac_check", README D72) is worded as the Mac's, and a send
 /// libkline could not record (`not_recorded`, README D73) as the cable layer's.
-pub fn failure(arena: Allocator, info: Info) Allocator.Error!describe.Failure {
+pub fn failure(arena: Allocator, info: Info) Allocator.Error!api.Failure {
     const at = if (info.at.len > 0) try std.fmt.allocPrint(arena, " at {s}", .{info.at}) else "";
     var during: std.ArrayList(u8) = .empty;
     for ([_]?[]const u8{ info.ecu, info.job }) |name| {
@@ -472,7 +472,7 @@ pub fn failure(arena: Allocator, info: Info) Allocator.Error!describe.Failure {
     details.putAssumeCapacity("concept", if (info.concept) |c| .{ .string = c } else .null);
     details.putAssumeCapacity("frame", .{ .string = info.frame });
     details.putAssumeCapacity("latched", .{ .bool = true });
-    return .{ .code = "frame_refused", .message = message, .details = .{ .object = details } };
+    return .{ .code = .frame_refused, .message = message, .details = .{ .object = details } };
 }
 
 const Scanner = std.json.Scanner;
@@ -1089,7 +1089,7 @@ test "failure: the reference's sentence, with and without at, ecu and job; detai
         const info: Info = if (given == .string) unreadable else try latchOf(a, given, true);
         const want = c.object.get("expect").?.object.get("responses").?.array.items[0].object.get("error").?;
         const got = try failure(a, info);
-        try testing.expectEqualStrings(want.object.get("code").?.string, got.code);
+        try testing.expectEqualStrings(want.object.get("code").?.string, api.text(got.code));
         try testing.expectEqualStrings(want.object.get("message").?.string, got.message);
         try testing.expectEqualStrings(try std.json.Stringify.valueAlloc(a, want.object.get("details").?, .{}), try std.json.Stringify.valueAlloc(a, got.details, .{}));
     }
@@ -1124,7 +1124,7 @@ test "failure: a send libkline could not record is worded as the cable layer's, 
     info.frame = "";
     const got = try failure(a, info);
     try testing.expectEqualStrings("The bridge stopped using the cable at 2026-11-30T21:05:09Z: the cable layer could not record a send, so it refused it (not_recorded) during NVE_65 FS_LESEN. Every job is refused until the owner runs \"ediabasd unlatch\" in a terminal.", got.message);
-    try testing.expectEqualStrings("frame_refused", got.code);
+    try testing.expectEqual(api.Code.frame_refused, got.code);
     try testing.expectEqualStrings("not_recorded", got.details.object.get("reason").?.string);
 }
 
@@ -1140,7 +1140,7 @@ test "a latch the Mac server wrote (policy/cases/golden/mac-latch.json) is read 
         const got = (try read(testing.io, a, p)).?;
         try testing.expectEqualDeep(try latchOf(a, c.object.get("given").?, true), got);
         const f = try failure(a, got);
-        try testing.expectEqualStrings("frame_refused", f.code);
+        try testing.expectEqual(api.Code.frame_refused, f.code);
         try testing.expectEqualStrings(c.object.get("message").?.string, f.message);
         // The details are the latch's fields, as for any latch.
         try testing.expectEqualStrings(got.what, f.details.object.get("what").?.string);

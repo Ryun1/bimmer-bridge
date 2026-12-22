@@ -209,6 +209,7 @@ what it ports.
 | `service/service.zig` | items, batches, timeouts, the time budget, cancel, the 10 s grace (`break_grace_ms`), audit items | `EdiabasService.cs` `RunJob`, `RunJobs`, `RunItem`, `Execute`, `BreakAndSettle` |
 | `service/cable.zig` | the `Cable` a front is given: a session opener, a holder check, its health | `ILiveCable`, `EdiabasdHost.CableBusy` |
 | `service/engine_runner.zig` | the `Runner` on the interpreter: an offline and a live engine, group variants, one worker thread per job, the cable's reason, the latch's writes | `NativeEdiabasApi.cs` |
+| `src/api.zig` | the answer model: every error code (`Code`) with its text and status, a failure, an outcome, and how they are written | `ApiModels.cs`, `EdiabasModels.cs` |
 | `src/latch.zig`, `src/variants.zig` | `latch.json` and `variants.json`, as the .NET engine reads and writes them (`src/state_files.zig`) | `RefusalLatch.cs`, `VariantCache.cs` |
 | `src/front.zig`, `src/stdio.zig`, `src/cli.zig` | `job` and `jobs` dispatched (the latch, the gate's identity, then the service); the stuck exit 3; the command line, with a `Setup` that says which cable a binary has | `Front.cs`, `StdioServer.cs`, `Cli.cs` |
 | `service/device.zig` | the device opener, behind the latch, the gate's identity and the holder check; the port (`port`, else the one cable found); the holders' sentences | `EdiabasdHost.ResolvePort`, `CableBusy`, `MakeLiveCable` |
@@ -647,6 +648,6 @@ ediabasd/zig-out/dev/ediabasd-run gate-screen --ecu DIR --rows FILE [--with-args
 
 The Zig engine answers as the .NET reference engine does, but for a numbered list of differences
 made on purpose: bounds the reference lacks, refusals where it would read on, and fixes for
-safety. Each has a D number (D1 to D78), a stable ID that is never reused. Code comments and other
+safety. Each has a D number (D1 to D79), a stable ID that is never reused. Code comments and other
 docs cite them as `README D<n>` or `D<n>`. The list, each entry with its reason and its status, is
 [DIFFERENCES.md](DIFFERENCES.md).

@@ -24,6 +24,7 @@
 const std = @import("std");
 const policy = @import("../policy.zig");
 const screen = @import("../screen.zig");
+const api = @import("../api.zig");
 const describe = @import("../describe.zig");
 const sgbd = @import("../sgbd.zig");
 const ecu_folder = @import("../ecu_folder.zig");
@@ -35,15 +36,11 @@ const Value = std.json.Value;
 /// RequestAudit.ScreenRule: the audit's rule for an answer of job_needs_review.
 pub const screen_rule = "description_screen";
 
-/// ApiErrors.JobNeedsReview and ApiErrors.EdiabasError.
-const job_needs_review = "job_needs_review";
-const ediabas_error = "ediabas_error";
-
 /// What `_JOBCOMMENTS` gives for a job: its description lines, none (`absent`: the file does
 /// not describe it, or does not hold it), none that can be checked (`differs`: sgbd.zig flags
 /// the job, P5-R14: EdiabasLib reads its description otherwise), or a read that failed with the
 /// failure to answer. Lines are UTF-8.
-pub const Text = union(enum) { lines: []const []const u8, absent, differs, failed: describe.Failure };
+pub const Text = union(enum) { lines: []const []const u8, absent, differs, failed: api.Failure };
 
 /// The refusal of a job `Text.differs` answers (ruling P5-R41): no pin can match a description
 /// this screen does not read, so the message offers no approval, and the details carry
@@ -53,7 +50,7 @@ const differs_fmt = "{s}'s description is written in a form this engine and Edia
 /// One `_ARGUMENTS` row: `ARG` and its `ARGCOMMENT` lines joined by a line feed (UTF-8; null
 /// for none).
 pub const Argument = struct { name: ?[]const u8, comment: ?[]const u8 };
-pub const Arguments = union(enum) { rows: []const Argument, failed: describe.Failure };
+pub const Arguments = union(enum) { rows: []const Argument, failed: api.Failure };
 
 /// Where the screen's text comes from: the Ecu folder, or a case's script. Everything a call
 /// returns is allocated in the arena it is given, or outlives it. A `Files` allocates in the
@@ -94,16 +91,16 @@ pub const Sources = struct {
     }
 };
 
-pub const Verdict = union(enum) { pass, refuse: describe.Failure };
+pub const Verdict = union(enum) { pass, refuse: api.Failure };
 
 /// What the caller checks before each of the screen's reads, at the place the reference's
 /// `Execute` checked it (after AgentJob's policy check, before the read): the job service's
 /// request budget (P5-R17). `before` answers the failure that read is refused with, or null.
 pub const Gate = struct {
     ctx: *anyopaque,
-    beforeFn: *const fn (ctx: *anyopaque, arena: Allocator, info_job: []const u8) Allocator.Error!?describe.Failure,
+    beforeFn: *const fn (ctx: *anyopaque, arena: Allocator, info_job: []const u8) Allocator.Error!?api.Failure,
 
-    pub fn before(self: Gate, arena: Allocator, info_job: []const u8) Allocator.Error!?describe.Failure {
+    pub fn before(self: Gate, arena: Allocator, info_job: []const u8) Allocator.Error!?api.Failure {
         return self.beforeFn(self.ctx, arena, info_job);
     }
 };
@@ -169,12 +166,12 @@ pub fn screenJobGated(
 }
 
 /// A description as the screen receives it: the read's failure, or its text, null when blank.
-const Description = union(enum) { ok: ?[]const u8, failed: describe.Failure };
+const Description = union(enum) { ok: ?[]const u8, failed: api.Failure };
 
 /// CheckPin: a pinned approval holds only for the description the user read. One that changed
 /// or is empty is job_needs_review; a description that cannot be read keeps its own failure. A
 /// matching pin skips the description screen only. Null when the pin holds.
-fn checkPin(arena: Allocator, hashes: []const [screen.hash_length]u8, read: Description, ecu: []const u8, job: []const u8) Allocator.Error!?describe.Failure {
+fn checkPin(arena: Allocator, hashes: []const [screen.hash_length]u8, read: Description, ecu: []const u8, job: []const u8) Allocator.Error!?api.Failure {
     const description = switch (read) {
         .failed => |f| return f,
         .ok => |d| d,
@@ -223,8 +220,8 @@ fn readDescription(arena: Allocator, p: *const policy.Policy, source: Source, fi
 /// `<variant>.prg` Run's catch answers SYS-0000 (`describe.variantNotOpened`). The group itself
 /// is in the folder, so ecu_not_found would name a file the caller never asked for. Any other
 /// failure is kept.
-fn variantRead(arena: Allocator, f: describe.Failure, file: []const u8, ecu: []const u8) Allocator.Error!describe.Failure {
-    if (std.ascii.eqlIgnoreCase(file, ecu) or !std.mem.eql(u8, f.code, "ecu_not_found")) return f;
+fn variantRead(arena: Allocator, f: api.Failure, file: []const u8, ecu: []const u8) Allocator.Error!api.Failure {
+    if (std.ascii.eqlIgnoreCase(file, ecu) or f.code != .ecu_not_found) return f;
     return describe.variantNotOpened(arena);
 }
 
@@ -239,7 +236,7 @@ fn screenArguments(arena: Allocator, p: *const policy.Policy, source: Source, fi
         const rows = switch (try source.arguments(arena, file, job)) {
             .failed => |read_failure| {
                 const f = try variantRead(arena, read_failure, file, ecu);
-                if (!std.mem.eql(u8, f.code, ediabas_error)) return .{ .refuse = f };
+                if (f.code != .ediabas_error) return .{ .refuse = f };
                 break :text null;
             },
             .rows => |r| r,
@@ -282,14 +279,14 @@ fn joinedOrNull(arena: Allocator, parts: []const []const u8) Allocator.Error!?[]
 /// like any other job; null when allowed, else the reference's Refused. The service makes the
 /// same check before it resolves a group at the car for the screen (AgentJob runs it before
 /// `_JOBCOMMENTS`, the read that resolved the group on the reference).
-pub fn agentJobRefusal(arena: Allocator, p: *const policy.Policy, ecu: []const u8, info_job: []const u8, job: []const u8) Allocator.Error!?describe.Failure {
+pub fn agentJobRefusal(arena: Allocator, p: *const policy.Policy, ecu: []const u8, info_job: []const u8, job: []const u8) Allocator.Error!?api.Failure {
     const verdict = try p.evaluate(arena, ecu, info_job, job, null);
     if (verdict.allowed) return null;
     return try describe.refused(arena, verdict.ecu orelse ecu, info_job, verdict.rule);
 }
 
 /// job_needs_review with JobReviewDetails: {ecu, job, description, matched}.
-fn needsReview(arena: Allocator, message: []const u8, ecu: []const u8, job: []const u8, description: ?[]const u8, matched: []const []const u8) Allocator.Error!describe.Failure {
+fn needsReview(arena: Allocator, message: []const u8, ecu: []const u8, job: []const u8, description: ?[]const u8, matched: []const []const u8) Allocator.Error!api.Failure {
     var terms = std.json.Array.init(arena);
     try terms.ensureTotalCapacity(matched.len);
     for (matched) |m| terms.appendAssumeCapacity(.{ .string = m });
@@ -299,7 +296,7 @@ fn needsReview(arena: Allocator, message: []const u8, ecu: []const u8, job: []co
     details.putAssumeCapacity("job", .{ .string = job });
     details.putAssumeCapacity("description", if (description) |d| .{ .string = d } else .null);
     details.putAssumeCapacity("matched", .{ .array = terms });
-    return .{ .code = job_needs_review, .message = message, .details = .{ .object = details } };
+    return .{ .code = .job_needs_review, .message = message, .details = .{ .object = details } };
 }
 
 /// The screen's text from the SGBD files of the Ecu folder at `ecu_path`, read as describe.zig
@@ -324,7 +321,7 @@ pub const Files = struct {
     /// it screens once however many of its items name it: at most one parse per distinct file
     /// (a batch has at most max_batch_items), each of at most sgbd.max_file_bytes, held until
     /// the request ends.
-    cache: std.StringHashMapUnmanaged(describe.Outcome(sgbd.File)) = .empty,
+    cache: std.StringHashMapUnmanaged(api.Outcome(sgbd.File)) = .empty,
 
     pub fn init(arena: Allocator, io: std.Io, ecu_path: []const u8) Files {
         return .{ .io = io, .ecu_path = ecu_path, .arena = arena };
@@ -377,7 +374,7 @@ pub const Files = struct {
     /// two whose names differ only by case, is sgbd_unreadable; none is ecu_not_found; a .grp
     /// is the reference's SYS-0000 (a group's variant that is no SGBD). Read and parsed once
     /// per file (the cache), in the request's arena.
-    fn open(self: *Files, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
+    fn open(self: *Files, file: []const u8) Allocator.Error!api.Outcome(sgbd.File) {
         const slot = try self.cache.getOrPut(self.arena, try std.ascii.allocUpperString(self.arena, file));
         if (!slot.found_existing) slot.value_ptr.* = try self.read(self.arena, file);
         return slot.value_ptr.*;
@@ -401,7 +398,7 @@ pub const Files = struct {
         }
     };
 
-    fn read(self: *Files, arena: Allocator, file: []const u8) Allocator.Error!describe.Outcome(sgbd.File) {
+    fn read(self: *Files, arena: Allocator, file: []const u8) Allocator.Error!api.Outcome(sgbd.File) {
         const bytes = switch (try describe.readSgbdLinks(self.io, arena, self.ecu_path, file, file, .unreadable, .missing)) {
             .ok => |b| b orelse return .{ .failure = try describe.ecuNotFound(arena, file) },
             .failure => |x| return .{ .failure = x },
@@ -472,7 +469,7 @@ const Scripted = struct {
     }
 
     /// The read's own error, from `FILE INFOJOB`.
-    fn readError(self: *Scripted, arena: Allocator, file: []const u8, info_job: []const u8) !?describe.Failure {
+    fn readError(self: *Scripted, arena: Allocator, file: []const u8, info_job: []const u8) !?api.Failure {
         const read = self.script.get(try std.fmt.allocPrint(arena, "{s} {s}", .{ file, info_job })) orelse return null;
         const e = read.object.get("error") orelse return null;
         if (e == .null) return null;
@@ -529,17 +526,17 @@ fn policyWith(a: Allocator, from: []const u8, to: []const u8) !policy.Policy {
     return p;
 }
 
-fn expectFailure(want: Value, got: describe.Failure) !void {
-    try testing.expectEqualStrings(try string(try field(want, "code")), got.code);
+fn expectFailure(want: Value, got: api.Failure) !void {
+    try testing.expectEqualStrings(try string(try field(want, "code")), api.text(got.code));
     try testing.expectEqualStrings(try string(try field(want, "message")), got.message);
     try shaping.expectSameJson(try field(want, "details"), got.details);
 }
 
-fn expectRefused(code: []const u8, message: []const u8, v: Verdict) !describe.Failure {
+fn expectRefused(code: api.Code, message: []const u8, v: Verdict) !api.Failure {
     switch (v) {
         .pass => return error.TestExpectedRefusal,
         .refuse => |f| {
-            try testing.expectEqualStrings(code, f.code);
+            try testing.expectEqual(code, f.code);
             try testing.expectEqualStrings(message, f.message);
             return f;
         },
@@ -547,12 +544,12 @@ fn expectRefused(code: []const u8, message: []const u8, v: Verdict) !describe.Fa
 }
 
 /// P5-R44: a flagged job's refusal carries `details.screenDiffers` true.
-fn expectFlagged(f: describe.Failure) !void {
+fn expectFlagged(f: api.Failure) !void {
     const v = try field(f.details, "screenDiffers");
     try testing.expect(v == .bool and v.bool);
 }
 
-fn detailString(f: describe.Failure, key: []const u8) !?[]const u8 {
+fn detailString(f: api.Failure, key: []const u8) !?[]const u8 {
     const v = try field(f.details, key);
     return if (v == .null) null else try string(v);
 }
@@ -647,7 +644,7 @@ test "the screen's own reads pass the policy first: _JOBCOMMENTS and _ARGUMENTS 
     // not read, and a pin does not change that (CheckPin keeps the read's failure).
     const p = try policyWith(a, "\"ecuJobs\": {", "\"ecuJobs\": {\"E1\": [\"_JOBCOMMENTS\"], \"E2\": [\"_ARGUMENTS\"],");
     for ([_]*const screen.ApprovalList{ &none, &pinned }) |approvals| {
-        const f = try expectRefused("job_not_allowed", "The job policy refuses this job (rule deny.ecuJob).", try screenJob(a, &p, approvals, s.source(), "E1", "E1", "STATUS_X", null));
+        const f = try expectRefused(.job_not_allowed, "The job policy refuses this job (rule deny.ecuJob).", try screenJob(a, &p, approvals, s.source(), "E1", "E1", "STATUS_X", null));
         try testing.expectEqualStrings("E1", (try detailString(f, "ecu")).?);
         try testing.expectEqualStrings("_JOBCOMMENTS", (try detailString(f, "job")).?);
         try testing.expectEqualStrings("deny.ecuJob", (try detailString(f, "rule")).?);
@@ -655,7 +652,7 @@ test "the screen's own reads pass the policy first: _JOBCOMMENTS and _ARGUMENTS 
     try testing.expectEqual(0, s.description_reads);
 
     // _ARGUMENTS refused for E2: a call with arguments is refused with it, one without passes.
-    const f = try expectRefused("job_not_allowed", "The job policy refuses this job (rule deny.ecuJob).", try screenJob(a, &p, &none, s.source(), "E2", "E2", "STATUS_X", "1"));
+    const f = try expectRefused(.job_not_allowed, "The job policy refuses this job (rule deny.ecuJob).", try screenJob(a, &p, &none, s.source(), "E2", "E2", "STATUS_X", "1"));
     try testing.expectEqualStrings("_ARGUMENTS", (try detailString(f, "job")).?);
     try testing.expectEqual(0, s.argument_reads);
     try testing.expect(try screenJob(a, &p, &none, s.source(), "E2", "E2", "STATUS_X", null) == .pass);
@@ -664,12 +661,12 @@ test "the screen's own reads pass the policy first: _JOBCOMMENTS and _ARGUMENTS 
     // The job's name is the info job's argument: a policy whose arguments may be 3 characters
     // long refuses _JOBCOMMENTS STATUS_X by the argument's shape.
     const short = try policyWith(a, "\"maxArgLength\": 200", "\"maxArgLength\": 3");
-    const shaped = try expectRefused("job_not_allowed", "The job policy refuses this job (rule shape.args).", try screenJob(a, &short, &none, s.source(), "E1", "E1", "STATUS_X", null));
+    const shaped = try expectRefused(.job_not_allowed, "The job policy refuses this job (rule shape.args).", try screenJob(a, &short, &none, s.source(), "E1", "E1", "STATUS_X", null));
     try testing.expectEqualStrings("_JOBCOMMENTS", (try detailString(shaped, "job")).?);
 
     // A policy that did not load refuses them as it refuses everything.
     const unloaded: policy.Policy = .{};
-    _ = try expectRefused("job_not_allowed", "The job policy refuses this job (rule policy_unavailable).", try screenJob(a, &unloaded, &none, s.source(), "E1", "E1", "STATUS_X", null));
+    _ = try expectRefused(.job_not_allowed, "The job policy refuses this job (rule policy_unavailable).", try screenJob(a, &unloaded, &none, s.source(), "E1", "E1", "STATUS_X", null));
 }
 
 /// A pinned approval `KEY@hash` of `description`.
@@ -691,13 +688,13 @@ test "the description is the job's comment lines joined by a line feed; blank is
     );
 
     // Empty lines are dropped before the join; the text is shown as the screen read it.
-    const a_refused = try expectRefused(job_needs_review, "The description of STATUS_A mentions: schreib. The user can approve it in the agent config.", try screenJob(a, &p, &none, s.source(), "E1", "E1", "STATUS_A", null));
+    const a_refused = try expectRefused(.job_needs_review, "The description of STATUS_A mentions: schreib. The user can approve it in the agent config.", try screenJob(a, &p, &none, s.source(), "E1", "E1", "STATUS_A", null));
     try testing.expectEqualStrings("Wert lesen\ndann schreiben", (try detailString(a_refused, "description")).?);
 
     // Blank lines, no lines, a job with no entry: no description.
     const no_description = "{s} has no description, so it cannot be shown to be a read. The user can approve it in the agent config.";
     for ([_][]const u8{ "STATUS_B", "STATUS_C", "STATUS_NONE" }) |job| {
-        const f = try expectRefused(job_needs_review, try std.fmt.allocPrint(a, no_description, .{job}), try screenJob(a, &p, &none, s.source(), "E1", "E1", job, null));
+        const f = try expectRefused(.job_needs_review, try std.fmt.allocPrint(a, no_description, .{job}), try screenJob(a, &p, &none, s.source(), "E1", "E1", job, null));
         try testing.expectEqual(null, try detailString(f, "description"));
         try testing.expectEqual(0, (try field(f.details, "matched")).array.items.len);
     }
@@ -722,7 +719,7 @@ test "the description is the job's comment lines joined by a line feed; blank is
         }
     };
     const bad_source: Source = .{ .ctx = &ctx, .existsFn = Bad.exists, .descriptionFn = Bad.description, .argumentsFn = Bad.arguments };
-    _ = try expectRefused(job_needs_review, "STATUS_X has no description, so it cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, bad_source, "E1", "E1", "STATUS_X", null));
+    _ = try expectRefused(.job_needs_review, "STATUS_X has no description, so it cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, bad_source, "E1", "E1", "STATUS_X", null));
     // An argument text that is not UTF-8 counts as none: not described.
     const Good = struct {
         fn description(_: *anyopaque, _: Allocator, _: []const u8, _: []const u8) Allocator.Error!Text {
@@ -730,7 +727,7 @@ test "the description is the job's comment lines joined by a line feed; blank is
         }
     };
     const args_source: Source = .{ .ctx = &ctx, .existsFn = Bad.exists, .descriptionFn = Good.description, .argumentsFn = Bad.arguments };
-    _ = try expectRefused(job_needs_review, "STATUS_X takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, args_source, "E1", "E1", "STATUS_X", "1"));
+    _ = try expectRefused(.job_needs_review, "STATUS_X takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, args_source, "E1", "E1", "STATUS_X", "1"));
 }
 
 test "the argument text is each row's name, then its comment, joined by a line feed, empty ones dropped" {
@@ -745,14 +742,14 @@ test "the argument text is each row's name, then its comment, joined by a line f
         \\ "E1 STATUS_C": {"description": ["Status lesen"], "arguments": [{"name": "", "comment": " "}]},
         \\ "E1 STATUS_D": {"description": ["Status lesen"], "arguments": []}}
     );
-    const f = try expectRefused(job_needs_review, "The argument description of STATUS_A mentions: setz. The user can approve it in the agent config.", try screenJob(a, &p, &none, s.source(), "E1", "E1", "STATUS_A", "1"));
+    const f = try expectRefused(.job_needs_review, "The argument description of STATUS_A mentions: setz. The user can approve it in the agent config.", try screenJob(a, &p, &none, s.source(), "E1", "E1", "STATUS_A", "1"));
     try testing.expectEqualStrings("KANAL\nWert setzen\nMODUS", (try detailString(f, "description")).?);
 
     try testing.expect(try screenJob(a, &p, &none, s.source(), "E1", "E1", "STATUS_B", "1") == .pass);
 
     const not_described = "{s} takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.";
     for ([_][]const u8{ "STATUS_C", "STATUS_D" }) |job| {
-        const g = try expectRefused(job_needs_review, try std.fmt.allocPrint(a, not_described, .{job}), try screenJob(a, &p, &none, s.source(), "E1", "E1", job, "1"));
+        const g = try expectRefused(.job_needs_review, try std.fmt.allocPrint(a, not_described, .{job}), try screenJob(a, &p, &none, s.source(), "E1", "E1", job, "1"));
         try testing.expectEqual(null, try detailString(g, "description"));
     }
 
@@ -763,8 +760,8 @@ test "the argument text is each row's name, then its comment, joined by a line f
         \\ "G2 _ARGUMENTS": {"error": {"code": 100, "text": "SYS-0000"}},
         \\ "G2 STATUS_B": {"description": ["Status lesen"], "arguments": [{"name": "KANAL", "comment": "Kanal"}]}}
     );
-    _ = try expectRefused("cable_not_found", "No K+DCAN cable was found. Plug it in (on a Mac, detach it from the VM first). (EDIABAS error 9001: no device)", try screenJob(a, &p, &none, g1.source(), "G1", "G1", "STATUS_B", "1"));
-    _ = try expectRefused(job_needs_review, try std.fmt.allocPrint(a, not_described, .{"STATUS_B"}), try screenJob(a, &p, &none, g1.source(), "G2", "G2", "STATUS_B", "1"));
+    _ = try expectRefused(.cable_not_found, "No K+DCAN cable was found. Plug it in (on a Mac, detach it from the VM first). (EDIABAS error 9001: no device)", try screenJob(a, &p, &none, g1.source(), "G1", "G1", "STATUS_B", "1"));
+    _ = try expectRefused(.job_needs_review, try std.fmt.allocPrint(a, not_described, .{"STATUS_B"}), try screenJob(a, &p, &none, g1.source(), "G2", "G2", "STATUS_B", "1"));
 }
 
 test "a pin is checked against the description read now; a matching pin still goes through the argument screen" {
@@ -778,7 +775,7 @@ test "a pin is checked against the description read now; a matching pin still go
         \\{"E1 STATUS_X": {"description": ["Startet B"], "arguments": [{"name": "WERT", "comment": "Wert setzen"}]}}
     );
     try testing.expect(try screenJob(a, &p, &pinned, s.source(), "E1", "E1", "STATUS_X", null) == .pass);
-    const f = try expectRefused(job_needs_review, "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.", try screenJob(a, &p, &pinned, s.source(), "E1", "E1", "STATUS_X", "1"));
+    const f = try expectRefused(.job_needs_review, "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.", try screenJob(a, &p, &pinned, s.source(), "E1", "E1", "STATUS_X", "1"));
     try testing.expectEqualStrings("WERT\nWert setzen", (try detailString(f, "description")).?);
 
     // The description changed since the pin: the answer names the new hash.
@@ -786,7 +783,7 @@ test "a pin is checked against the description read now; a matching pin still go
         \\{"E1 STATUS_X": {"description": ["Startet B neu"]}}
     );
     const g = try expectRefused(
-        job_needs_review,
+        .job_needs_review,
         try std.fmt.allocPrint(a, "The description of STATUS_X has changed since it was approved (now {s}). The user can approve it again in the agent config.", .{&screen.descriptionHash("Startet B neu")}),
         try screenJob(a, &p, &pinned, changed.source(), "E1", "E1", "STATUS_X", null),
     );
@@ -798,15 +795,15 @@ test "a pin is checked against the description read now; a matching pin still go
         \\{"E1 STATUS_X": {"description": null}, "E1 _JOBCOMMENTS": {"error": {"code": 9005, "text": "IFH-0003 (libkline: gate_refused)"}}}
     );
     _ = gone.script.swapRemove("E1 _JOBCOMMENTS");
-    _ = try expectRefused(job_needs_review, "STATUS_X has no description now, so its approval cannot be checked. The user can approve it again in the agent config.", try screenJob(a, &p, &pinned, gone.source(), "E1", "E1", "STATUS_X", null));
+    _ = try expectRefused(.job_needs_review, "STATUS_X has no description now, so its approval cannot be checked. The user can approve it again in the agent config.", try screenJob(a, &p, &pinned, gone.source(), "E1", "E1", "STATUS_X", null));
     var refused = try scriptOf(a,
         \\{"E1 STATUS_X": {"description": ["Startet B"]}, "E1 _JOBCOMMENTS": {"error": {"code": 9005, "text": "IFH-0003 (libkline: gate_refused)"}}}
     );
-    _ = try expectRefused("frame_refused", "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003 (libkline: gate_refused))", try screenJob(a, &p, &pinned, refused.source(), "E1", "E1", "STATUS_X", null));
+    _ = try expectRefused(.frame_refused, "The cable layer refused a telegram that could write to the car or reconfigure the cable; nothing more was sent in this request. (EDIABAS error 9005: IFH-0003 (libkline: gate_refused))", try screenJob(a, &p, &pinned, refused.source(), "E1", "E1", "STATUS_X", null));
 
     // A pin for another job, or another ECU, is no pin.
     const other = try screen.ApprovalList.init(a, &.{try pin(a, "E2:STATUS_X", "Startet B")});
-    _ = try expectRefused(job_needs_review, "The description of STATUS_X mentions: start. The user can approve it in the agent config.", try screenJob(a, &p, &other, s.source(), "E1", "E1", "STATUS_X", null));
+    _ = try expectRefused(.job_needs_review, "The description of STATUS_X mentions: start. The user can approve it in the agent config.", try screenJob(a, &p, &other, s.source(), "E1", "E1", "STATUS_X", null));
 }
 
 /// A temp Ecu folder holding SGBDs built here.
@@ -829,11 +826,11 @@ const Folder = struct {
 /// and the text whose hash describe gives for a pin; the argument rows are describe's
 /// arguments. How many jobs are described, and how many have argument rows.
 fn expectSameAsDescribe(a: Allocator, p: *const policy.Policy, svc: *const describe.Service, src: Source, ecu: []const u8) !struct { described: usize, with_arguments: usize } {
-    var audit: describe.Audit = .{};
+    var audit: api.Audit = .{};
     const listed = switch (try svc.describeFile(a, ecu, null, null, null, false, true, &audit)) {
         .ok => |v| v,
         .failure => |f| {
-            std.debug.print("{s}: {s}\n", .{ f.code, f.message });
+            std.debug.print("{t}: {s}\n", .{ f.code, f.message });
             return error.TestUnexpectedFailure;
         },
     };
@@ -922,25 +919,25 @@ test "Files: a file that cannot be read, and a job the file does not hold, answe
     try testing.expect(src.exists("e1") and src.exists("G1") and src.exists("BAD") and !src.exists("E2") and !src.exists("../E1"));
 
     // 'screen: a job the file does not hold': no description.
-    const absent = try expectRefused(job_needs_review, "STATUS_FEHLT has no description, so it cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_FEHLT", null));
+    const absent = try expectRefused(.job_needs_review, "STATUS_FEHLT has no description, so it cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_FEHLT", null));
     try testing.expectEqual(null, try detailString(absent, "description"));
     // P5-R44: only a flagged job's refusal carries details.screenDiffers; this one is approvable.
     try testing.expectError(error.MissingField, field(absent.details, "screenDiffers"));
 
     // A file that does not parse keeps sgbd_unreadable: the screen refuses with it.
-    const bad = try expectRefused("sgbd_unreadable", "BAD's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", try screenJob(a, &p, &none, src, "BAD", "BAD", "STATUS_X", null));
+    const bad = try expectRefused(.sgbd_unreadable, "BAD's SGBD file could not be read as one (not an EDIABAS object file). Nothing was sent.", try screenJob(a, &p, &none, src, "BAD", "BAD", "STATUS_X", null));
     try testing.expectEqualStrings("BAD", (try detailString(bad, "ecu")).?);
     // A group is never read as an SGBD: the screen reads one only as a group's cached variant,
     // which the reference opens as <variant>.prg (SYS-0000 with none), even when the variant is
     // the group's own name. A file that is gone is ecu_not_found.
-    _ = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, &none, src, "G1", "G1", "STATUS_X", null));
-    _ = try expectRefused("ecu_not_found", "There is no E2.prg or E2.grp in the Ecu folder.", try screenJob(a, &p, &none, src, "E2", "E2", "STATUS_X", null));
+    _ = try expectRefused(.ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, &none, src, "G1", "G1", "STATUS_X", null));
+    _ = try expectRefused(.ecu_not_found, "There is no E2.prg or E2.grp in the Ecu folder.", try screenJob(a, &p, &none, src, "E2", "E2", "STATUS_X", null));
     // The same for the argument read alone (a description that passes, then the file changes).
-    try testing.expectEqualStrings("sgbd_unreadable", (try src.arguments(a, "BAD", "STATUS_X")).failed.code);
+    try testing.expectEqual(api.Code.sgbd_unreadable, (try src.arguments(a, "BAD", "STATUS_X")).failed.code);
 
     // A folder that cannot be listed: the read fails closed.
     var gone: Files = .init(a, testing.io, try std.fmt.allocPrint(a, "{s}/missing", .{folder.path}));
-    _ = try expectRefused("sgbd_unreadable", "E1's SGBD file could not be read as one (the file could not be read). Nothing was sent.", try screenJob(a, &p, &none, gone.source(), "E1", "E1", "STATUS_X", null));
+    _ = try expectRefused(.sgbd_unreadable, "E1's SGBD file could not be read as one (the file could not be read). Nothing was sent.", try screenJob(a, &p, &none, gone.source(), "E1", "E1", "STATUS_X", null));
     try testing.expect(!gone.source().exists("E1"));
 }
 
@@ -955,7 +952,7 @@ test "Files: a .prg whose header says group is sgbd_unreadable, never screened a
     const p = try policy.embedded(a);
     const none = try screen.ApprovalList.init(a, &.{});
     var files: Files = .init(a, testing.io, folder.path);
-    const f = try expectRefused("sgbd_unreadable", "X's SGBD file could not be read as one (its header says it is a group file, but it is named .prg; rename it to .grp). Nothing was sent.", try screenJob(a, &p, &none, files.source(), "X", "X", "STATUS_X", null));
+    const f = try expectRefused(.sgbd_unreadable, "X's SGBD file could not be read as one (its header says it is a group file, but it is named .prg; rename it to .grp). Nothing was sent.", try screenJob(a, &p, &none, files.source(), "X", "X", "STATUS_X", null));
     try testing.expectEqualStrings("its header says it is a group file, but it is named .prg; rename it to .grp", (try detailString(f, "reason")).?);
 }
 
@@ -976,7 +973,7 @@ test "Files: a group's job screened against variant V, whose V.prg header says g
     const pinned = try screen.ApprovalList.init(a, &.{try pin(a, "G1:STATUS_X", "Status lesen")});
     var files: Files = .init(a, testing.io, folder.path);
     for ([_]*const screen.ApprovalList{ &none, &pinned }) |approvals| {
-        const f = try expectRefused("sgbd_unreadable", "V's SGBD file could not be read as one (its header says it is a group file, but it is named .prg; rename it to .grp). Nothing was sent.", try screenJob(a, &p, approvals, files.source(), "V", "G1", "STATUS_X", null));
+        const f = try expectRefused(.sgbd_unreadable, "V's SGBD file could not be read as one (its header says it is a group file, but it is named .prg; rename it to .grp). Nothing was sent.", try screenJob(a, &p, approvals, files.source(), "V", "G1", "STATUS_X", null));
         try testing.expectEqualStrings("its header says it is a group file, but it is named .prg; rename it to .grp", (try detailString(f, "reason")).?);
     }
 }
@@ -1002,14 +999,14 @@ test "Files: a group's variant that is not in the folder, or only as a .grp, fai
     var files: Files = .init(a, testing.io, folder.path);
     const src = files.source();
     for ([_]*const screen.ApprovalList{ &none, &pinned }) |approvals| {
-        const f = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gone_v", "G1", "STATUS_X", null));
+        const f = try expectRefused(.ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gone_v", "G1", "STATUS_X", null));
         try testing.expectEqual(2, f.details.object.count());
         try testing.expectEqual(@as(i64, 90), (try field(f.details, "errorCode")).integer);
         try testing.expectEqualStrings("SYS-0000: INTERNAL ERROR", try string(try field(f.details, "errorText")));
         // A variant that exists only as a .grp is no SGBD either: upstream opens <variant>.prg
         // and never resolves the name as a group again (EdiabasNet.cs:5378).
-        _ = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gv", "G1", "STATUS_X", null));
-        _ = try expectRefused(ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gv", "G1", "STATUS_X", "1"));
+        _ = try expectRefused(.ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gv", "G1", "STATUS_X", null));
+        _ = try expectRefused(.ediabas_error, "EDIABAS reported error 90: SYS-0000: INTERNAL ERROR", try screenJob(a, &p, approvals, src, "gv", "G1", "STATUS_X", "1"));
         // A variant with a hyphen in its name is read (README D30, D32), its job screened.
         try testing.expect(try screenJob(a, &p, approvals, src, "a-v", "G1", "STATUS_X", null) == .pass);
     }
@@ -1047,7 +1044,7 @@ test "Files: a job with very many argument rows and a long comment is screened w
     const ca = counting.allocator();
     var files: Files = .init(ca, testing.io, folder.path);
     try testing.expect(try screenJob(ca, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", null) == .pass);
-    const f = try expectRefused(job_needs_review, "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.", try screenJob(ca, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", "1"));
+    const f = try expectRefused(.job_needs_review, "The argument description of STATUS_X mentions: setz. The user can approve it in the agent config.", try screenJob(ca, &p, &none, files.source(), "BIG", "BIG", "STATUS_X", "1"));
     try testing.expect(std.mem.endsWith(u8, (try detailString(f, "description")).?, "\nLETZTER\nWert setzen"));
     try testing.expect(counting.allocated_bytes < 64 * data.len);
     // Two screens, three reads (a description, a description, the argument rows): one parse.
@@ -1083,19 +1080,19 @@ test "Files: a job sgbd.zig flags has no description and no argument rows for th
     }
     try testing.expect(try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_OK", "1") == .pass);
     // Ruling P5-R41: refused whatever is pinned, with a message that offers no approval.
-    const gross = try expectRefused(job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
+    const gross = try expectRefused(.job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
     try testing.expect((try field(gross.details, "description")) == .null);
     try testing.expectEqual(0, (try field(gross.details, "matched")).array.items.len);
     // P5-R44: the details say the job is flagged, so a client can word it without an approval.
     try expectFlagged(gross);
     try testing.expectEqual(5, gross.details.object.count());
-    const nach = try expectRefused(job_needs_review, "STATUS_NACH's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_NACH", "1"));
+    const nach = try expectRefused(.job_needs_review, "STATUS_NACH's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &none, src, "SHAPES", "SHAPES", "STATUS_NACH", "1"));
     try expectFlagged(nach);
     // A pin of the description describe shows (sgbd.zig's reading) does not let it run either,
     // and the answer is the same.
     const pin_gross = try std.fmt.allocPrint(a, "SHAPES:STATUS_GROSS@{s}", .{&screen.descriptionHash("Status lesen")});
     const pinned = try screen.ApprovalList.init(a, &.{pin_gross});
-    const gross_pinned = try expectRefused(job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &pinned, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
+    const gross_pinned = try expectRefused(.job_needs_review, "STATUS_GROSS's description is written in a form this engine and EdiabasLib read differently, so it cannot be shown to be a read, and no approval in the agent config can change that.", try screenJob(a, &p, &pinned, src, "SHAPES", "SHAPES", "STATUS_GROSS", null));
     try expectFlagged(gross_pinned);
 }
 
@@ -1136,7 +1133,7 @@ test "Files: whitespace-only args are screened, as IsNullOrEmpty lets them throu
     var files: Files = .init(a, testing.io, folder.path);
     const src = files.source();
     for ([_][]const u8{ " ", "\t", "  \n " }) |args| {
-        _ = try expectRefused(job_needs_review, "STATUS_OHNE takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", args));
+        _ = try expectRefused(.job_needs_review, "STATUS_OHNE takes arguments but they are not described, so the call cannot be shown to be a read. The user can approve it in the agent config.", try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_OHNE", args));
         try testing.expect(try screenJob(a, &p, &none, src, "E1", "E1", "STATUS_X", args) == .pass);
     }
     // Empty and none are not screened.
@@ -1174,7 +1171,7 @@ test "Files: each request has its own Files, so a file replaced between two requ
     {
         const ra = request.allocator();
         var files: Files = .init(ra, testing.io, folder.path);
-        _ = try expectRefused(job_needs_review, "The description of STATUS_X mentions: schreib. The user can approve it in the agent config.", try screenJob(ra, &p, &none, files.source(), "E1", "E1", "STATUS_X", null));
+        _ = try expectRefused(.job_needs_review, "The description of STATUS_X mentions: schreib. The user can approve it in the agent config.", try screenJob(ra, &p, &none, files.source(), "E1", "E1", "STATUS_X", null));
         try testing.expectEqual(1, files.parses);
     }
 }

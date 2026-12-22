@@ -635,7 +635,7 @@ export function describeAgentError(code: string, message: string | undefined, de
       return `The job did not finish${s !== null ? ` within ${s} s` : " in time"} and was stopped. The ECU may not be answering. ${IGNITION_CHECK} Ask the user before trying again.`;
     }
     case "not_run": {
-      // The engine says why: its time budget, an earlier job that ignored apiBreak, or an abandoned
+      // The engine says why: its time budget, an earlier job that did not stop, or an abandoned
       // request. Pass that through.
       const why = message?.trim() ? `the engine said: "${cleanText(message, 200)}"` : `the engine did not start this job and gave no reason.`;
       return `Not run: ${why} If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.`;

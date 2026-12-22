@@ -3,7 +3,8 @@
 //! owns a job's results (results.zig's Store and Progress), its table selection, _requestInit
 //! and the interface opcodes' buffers, and borrows the engine's parts: the open SGBD and its
 //! table cache, the config properties, the user files, the clock and the interface. It
-//! dispatches each of run.zig's 71 host opcodes to the ops file that ports it:
+//! calls the handler run.zig's table names for each of the 71 opcodes outside the core, with the
+//! parts its ops file works on:
 //!
 //! - ops_results.zig (15): the erg* opcodes, enewset, ergsysi, etag; iupdate, irange, iincpos
 //! - ops_tables.zig (8): the tab* opcodes
@@ -62,40 +63,6 @@ pub const Options = struct {
     /// API set to another folder); this engine opens only from its own folder. Null: the user
     /// files get the job's EcuPath as it is (the follower, whose folder is the one EcuPath names).
     ecu_folder: ?[]const u8 = null,
-};
-
-/// Which ops file runs a host opcode.
-const Group = enum { results, tables, env, files, iface };
-
-fn listed(comptime names: []const []const u8, mnemonic: []const u8) bool {
-    for (names) |n| {
-        if (std.mem.eql(u8, n, mnemonic)) return true;
-    }
-    return false;
-}
-
-/// The ops file of each host opcode, by code; null for the others. A host opcode in no ops file
-/// does not compile.
-const groups: [operand.opcode_count]?Group = blk: {
-    @setEvalBranchQuota(200_000);
-    var g: [operand.opcode_count]?Group = @splat(null);
-    for (0..operand.opcode_count) |c| {
-        const op = run.opcode(c).?;
-        if (op.kind != .host) continue;
-        g[c] = if (listed(&ops_results.mnemonics, op.mnemonic))
-            .results
-        else if (listed(&ops_tables.mnemonics, op.mnemonic))
-            .tables
-        else if (listed(&ops_env.mnemonics, op.mnemonic))
-            .env
-        else if (listed(&ops_files.mnemonics, op.mnemonic))
-            .files
-        else if (listed(&ops_iface.mnemonics, op.mnemonic))
-            .iface
-        else
-            @compileError("host opcode " ++ op.mnemonic ++ " is in no ops file");
-    }
-    break :blk g;
 };
 
 /// How runJob runs a job: as run.Options, with the job's kind and arguments and set 0's group.
@@ -170,7 +137,7 @@ pub const JobHost = struct {
         return .{ .arena = arena, .job_arena = .init(arena), .carry = .init(arena), .options = options, .store = .init(arena) };
     }
 
-    /// The run loop's Host: each host opcode to its ops file.
+    /// The run loop's Host: each opcode's handler with its ops file's parts.
     pub fn host(self: *JobHost) run.Host {
         return .{ .ctx = self, .execFn = exec };
     }
@@ -243,7 +210,7 @@ pub const JobHost = struct {
         m.beginJob(&o.program.units[job.unit], job, r.kind, r.args) catch |e| return .{ .sets = null, .outcome = switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Raised => .{ .raised = m.raised },
-            error.Failed, error.NotPorted, error.WriteFailed => .{ .failed = try self.keep(m.failure) },
+            error.Failed, error.WriteFailed => .{ .failed = try self.keep(m.failure) },
         } };
         errdefer self.endJob();
 
@@ -264,7 +231,7 @@ pub const JobHost = struct {
             // check), and error.Canceled from the interface. On the cable it stops a
             // transmission in flight; the next job's beginJob calls TransmitCancel(false).
             .cancelled => _ = o.interface.transmitCancel(true),
-            .raised, .not_ported, .step_limit => {},
+            .raised, .step_limit => {},
         }
         self.store.job_status = m.job_status.items;
         const sets = try self.store.finish(.{
@@ -343,21 +310,22 @@ pub const JobHost = struct {
     fn exec(ctx: *anyopaque, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
         const self: *JobHost = @ptrCast(@alignCast(ctx));
         const o = self.options;
-        const group = groups[op.code] orelse return error.NotPorted;
-        return switch (group) {
-            .results => ops_results.exec(.{ .store = &self.store, .progress = &self.progress, .request_init = &self.request_init, .arena = self.arena }, m, op, ins),
-            .tables => ops_tables.exec(.{
+        return switch (op.kind) {
+            .results => |h| h(.{ .store = &self.store, .progress = &self.progress, .request_init = &self.request_init, .arena = self.arena }, m, ins),
+            .tables => |h| h(.{
                 .program = o.program,
                 .job = self.job orelse return m.fail("JobHost: a table opcode outside a job"),
                 .loader = o.loader,
                 .cache = o.cache,
                 .selection = &self.selection,
-            }, m, op, ins),
-            .env => ops_env.exec(.{ .props = o.props, .clock = o.clock }, m, op, ins),
-            .files => ops_files.exec(.{ .files = o.files }, m, op, ins),
+            }, m, ins),
+            .env => |h| h(.{ .props = o.props, .clock = o.clock }, m, ins),
+            .files => |h| h(.{ .files = o.files }, m, ins),
             // error.Canceled is handed on: the run loop ends the job as cancelled
             // (R-cancelcable, R-cancelhost).
-            .iface => ops_iface.exec(.{ .interface = o.interface, .buffers = &self.buffers, .arena = self.arena }, m, op, ins),
+            .iface => |h| h(.{ .interface = o.interface, .buffers = &self.buffers, .arena = self.arena }, m, ins),
+            // The run loop runs or refuses these itself.
+            .core, .unimplemented => m.fail("JobHost: not an opcode of the host"),
         };
     }
 };
@@ -515,38 +483,6 @@ const Rig = struct {
 
 fn code(a: Allocator) best_asm.Asm {
     return .init(a);
-}
-
-test "the JobHost handles exactly the 71 host opcodes of run.zig's table, each in one ops file" {
-    const lists = [_][]const []const u8{ &ops_results.mnemonics, &ops_tables.mnemonics, &ops_env.mnemonics, &ops_files.mnemonics, &ops_iface.mnemonics };
-    try testing.expectEqual(71, 15 + 8 + 17 + 8 + 23);
-    try testing.expectEqual(15, ops_results.mnemonics.len);
-    try testing.expectEqual(8, ops_tables.mnemonics.len);
-    try testing.expectEqual(17, ops_env.mnemonics.len);
-    try testing.expectEqual(8, ops_files.mnemonics.len);
-    try testing.expectEqual(23, ops_iface.mnemonics.len);
-    var hosts: usize = 0;
-    for (0..operand.opcode_count) |c| {
-        const op = run.opcode(@intCast(c)).?;
-        var in: usize = 0;
-        for (lists) |l| {
-            for (l) |n| in += @intFromBool(std.mem.eql(u8, n, op.mnemonic));
-        }
-        if (op.kind == .host) {
-            hosts += 1;
-            errdefer std.debug.print("{s}: in {d} ops files\n", .{ op.mnemonic, in });
-            try testing.expectEqual(1, in);
-            try testing.expect(groups[c] != null);
-        } else {
-            try testing.expectEqual(0, in);
-            try testing.expectEqual(null, groups[c]);
-        }
-    }
-    try testing.expectEqual(71, hosts);
-    // Every listed mnemonic is a host entry (counted once each above, so 71 in all).
-    var total: usize = 0;
-    for (lists) |l| total += l.len;
-    try testing.expectEqual(71, total);
 }
 
 test "beginJob clears results, progress, the table selection and open files, and sets BipEcuFile; endJob removes it" {

@@ -1103,6 +1103,7 @@ const Trace = struct {
 // ---- tests -------------------------------------------------------------------------------------
 
 const testing = std.testing;
+const api = @import("../api.zig");
 const best_asm = @import("../testing/best_asm.zig");
 const SgbdBuilder = @import("../testing/sgbd_builder.zig").SgbdBuilder;
 const cable_rig = @import("../testing/cable_rig.zig");
@@ -2393,7 +2394,7 @@ test "a symbolic link is not there to the screen nor to the group check: one dec
     try testing.expect(source.exists("T"));
     // The screen reads G as the group (never an SGBD: it fails closed); L is not there.
     try testing.expect((try source.description(a, "G", "J")) == .failed);
-    try testing.expectEqualStrings("ecu_not_found", (try source.description(a, "L", "J")).failed.code);
+    try testing.expectEqual(api.Code.ecu_not_found, (try source.description(a, "L", "J")).failed.code);
     try testing.expectEqualDeep(job_screen.Text{ .lines = &.{"Reads X"} }, try source.description(a, "T", "J"));
     // The runner: G is a group (its .grp's hash), L is no group, and a job on L is not found.
     try testing.expect((try t.r.groupHash(a, "G")) != null);

@@ -76,9 +76,7 @@ pub const Followed = struct {
     /// The opcodes that ran under comparison, core or host.
     opcodes: std.StaticBitSet(256) = .initEmpty(),
     /// "results11: end of the trace", one per run whose trace ends inside a job (the reference
-    /// was closed there; the run is complete), and "results10: tabset" for a run stopped at an
-    /// opcode this engine does not run (not complete; none is left since the JobHost runs all 71
-    /// host opcodes).
+    /// was closed there; the run is complete).
     stopped_at: []const []const u8 = &.{},
     /// Every run followed, in the file's order; a run that ends in a mismatch is not in it.
     per_run: []const Run = &.{},
@@ -401,7 +399,6 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
         var engine: RunEngine = try .init(arena, setup, run_name, shared, fixed.clock());
         defer engine.close();
         var stopped: ?[]const u8 = null;
-        var complete = true;
         while (lines.peek()) |l| {
             if (std.mem.startsWith(u8, l, "run ")) break;
             _ = lines.next();
@@ -458,16 +455,6 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
                 },
             };
             f.steps += cmp.steps;
-            switch (ended.outcome) {
-                .not_ported => |np| {
-                    f.steps -= 1; // its ">" line was compared; the step is not
-                    stopped = if (run.opcode(np.opcode)) |op| op.mnemonic else "?";
-                    complete = false;
-                    continue;
-                },
-                .done, .raised, .failed, .step_limit, .cancelled => {},
-            }
-
             const got = try endText(arena, ended.outcome);
             const next = lines.peek() orelse {
                 stopped = "end of the trace";
@@ -492,7 +479,7 @@ pub fn followTextTo(arena: Allocator, loader: container.Loader, steps: []const u
             }
         }
         if (stopped) |s| try stops.append(arena, try std.fmt.allocPrint(arena, "{s}: {s}", .{ run_name, s }));
-        if (complete) f.runs_complete += 1;
+        f.runs_complete += 1;
         try per_run.append(arena, .{ .name = run_name, .steps = f.steps - steps_before, .stopped_at = stopped });
         if (sink) |k| try k.endFn(k.ctx);
     }
@@ -707,7 +694,7 @@ fn endText(arena: Allocator, outcome: run.Outcome) ![]const u8 {
         else
             std.fmt.allocPrint(arena, "end error {d}", .{@intFromEnum(code)}),
         .failed => "end failed",
-        .not_ported, .step_limit => "(step limit)",
+        .step_limit => "(step limit)",
         .cancelled => "(cancelled)",
     };
 }
@@ -1623,7 +1610,7 @@ test "corpus a runs 118 opcodes under comparison" {
     for (corpus_a_opcodes) |n| {
         for (0..interp.operand.opcode_count) |c| {
             const op = run.opcode(@intCast(c)).?;
-            if (std.mem.eql(u8, op.mnemonic, n) and op.kind == .host) host += 1;
+            if (std.mem.eql(u8, op.mnemonic, n) and op.kind.onHost()) host += 1;
         }
     }
     try testing.expectEqual(26, host);
