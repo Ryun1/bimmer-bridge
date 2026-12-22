@@ -156,8 +156,9 @@ function judgeSend(rule: TelegramRule, t: SentTelegram): SendVerdict {
 
 /**
  * The verdict on a job's code (spec 1.3, "Precision rules"). Jumps are not followed, so every
- * send in the code counts, whatever the arguments. `clear` only when every send was read whole
- * and the rule allows each.
+ * send in the code counts, whatever the arguments. `would_latch` comes from the code read in
+ * order alone. `clear` needs more: the code followed to its end, every send read whole with no
+ * value carried across a jump's target, and the rule allowing each.
  */
 export function judgeCode(rule: TelegramRule, code: Buffer): { verdict: Verdict; detail: string } {
   if (rule.loadError !== null) return { verdict: "not_checked", detail: `the Mac's telegram rule did not load (${rule.loadError})` };
@@ -181,6 +182,12 @@ export function judgeCode(rule: TelegramRule, code: Buffer): { verdict: Verdict;
     return { verdict: "not_checked", detail: `sends ${describeSend(firstUnknown)} with bytes set only when it runs; the telegram gate may refuse it${rest}` };
   }
   if (unproven > 0) return { verdict: "not_checked", detail: unread(unproven) };
+  if (code.length === 0) return { verdict: "not_checked", detail: "its SGBD file gives no code for it" };
+  if (!a.followed) return { verdict: "not_checked", detail: "its code could not be followed to its end" };
+  // A jump may bring other values to its target than the code read in order leaves there.
+  const { sent, unresolved } = a.onEveryPath;
+  const past = unresolved + sent.filter((t) => !t.exact || judgeSend(rule, t) !== "clear").length;
+  if (past > 0) return { verdict: "not_checked", detail: `${unread(past)} past a jump; the telegram gate may refuse ${past === 1 ? "it" : "them"}` };
   return { verdict: "clear", detail: `${checked} request${checked === 1 ? "" : "s"} checked; the telegram gate allows each` };
 }
 

@@ -188,7 +188,7 @@ describe("analyseJob: what the replay follows", () => {
   it("decodes operands by their modes, so bytes inside an operand are never read as instructions", () => {
     // ergs "x", "2a 11 1e 1d": an immediate string that looks like an xsend is data.
     const ergs = [0x39, 0x88, 1, 0, 0x78, 4, 0, 0x2a, 0x11, 0x1e, 0x1d];
-    expect(analyseJob(Buffer.from(ergs))).toEqual({ sent: [], constants: [], unresolved: 0 });
+    expect(analyseJob(Buffer.from(ergs))).toMatchObject({ sent: [], constants: [], unresolved: 0 });
   });
 
   it("follows a patch through an immediate index and value (move S1e[#3], #2E)", () => {
