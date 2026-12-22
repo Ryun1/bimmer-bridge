@@ -2,7 +2,7 @@
 //! a null handle gives KLINE_IO and never crashes.
 
 const std = @import("std");
-const kline = @import("kline");
+const kline = @import("kline_core");
 const Session = kline.Session;
 const Reason = kline.session.Reason;
 
@@ -25,7 +25,7 @@ export fn kline_open_ex(path: ?[*:0]const u8, record_dir: ?[*:0]const u8, latenc
     if (latency_ms != 1 and latency_ms != 16) return r(.unsupported);
     const p = path orelse return io;
     const dir: ?[]const u8 = if (record_dir) |d| std.mem.span(d) else null;
-    o.* = Session.openDevice(alloc, std.mem.span(p), dir, null, @intCast(latency_ms)) catch |e| return r(kline.session.reasonOf(e));
+    o.* = kline.session.openDevice(alloc, std.mem.span(p), dir, null, @intCast(latency_ms)) catch |e| return r(kline.session.reasonOf(e));
     return 0;
 }
 
@@ -429,7 +429,7 @@ test "bad parity value is unsupported" {
     // Through Session directly: kline_open requires an FTDI cable, a pty is not one.
     var lock = try kline.testing.TmpDir.create();
     defer lock.cleanup();
-    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    const s = try kline.session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
     defer kline_close(s);
     const star = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 };
     try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &star, star.len));
@@ -474,7 +474,7 @@ test "kline_set_line: a line the concept does not use is gate_refused, and kline
     defer pty.close();
     var lock = try kline.testing.TmpDir.create();
     defer lock.cleanup();
-    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    const s = try kline.session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
     defer kline_close(s);
     var out: CRefusal = undefined;
     const star = [_]u32{ 0x010D, 9600, 1200, 20, 10, 5, 2, 5000 };
@@ -496,7 +496,7 @@ test "kline_sent_count and kline_sent_frame over a pty: count, bytes, concept, s
     defer pty.close();
     var lock = try kline.testing.TmpDir.create();
     defer lock.cleanup();
-    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    const s = try kline.session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
     defer kline_close(s);
     try std.testing.expectEqual(@as(usize, 0), kline_sent_count(s));
     const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
@@ -548,7 +548,7 @@ test "kline_sent_frame: a failed send's status, and a frame sent with no concept
     defer pty.close();
     var lock = try kline.testing.TmpDir.create();
     defer lock.cleanup();
-    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
+    const s = try kline.session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, null, lock.path, false, 1);
     defer kline_close(s);
     const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
     try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));
@@ -573,7 +573,7 @@ test "a send on a handle whose record_dir cannot be written is KLINE_NOT_RECORDE
     defer lock.cleanup();
     var buf: [256]u8 = undefined;
     const under = try std.fmt.bufPrint(&buf, "{s}/no-such-dir/rec", .{lock.path});
-    const s = try Session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, under, lock.path, false, 1);
+    const s = try kline.session.openDeviceOpts(std.heap.c_allocator, pty.slave_path, under, lock.path, false, 1);
     defer kline_close(s);
     const params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
     try std.testing.expectEqual(@as(c_int, 0), kline_set_concept(s, &params, params.len));

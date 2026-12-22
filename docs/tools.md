@@ -125,8 +125,8 @@ answers even when the gate does not match, and feeds the approvals watch
 **A replay build.** A dev replay build (cable state `replay`) gets a `WARNING` in place of the cable
 line; `bridge_health` still answers. Every `ediabas_*` tool that asks the engine then carries
 `REPLAY BUILD: this answer comes from a recording, not from the car.` (its first line, or after the
-error text, which keeps its leading `[code]`, on an error), and unless `EDIABAS_DATA_DIR`,
-`EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set, with any `capturesDir` in
+error text, which keeps its leading `[code]`, on an error), and unless `EDIABAS_DATA_DIR`
+and `EDIABAS_AUDIT_LOG` are both set, with any `capturesDir` in
 config.local.json inside `EDIABAS_DATA_DIR`, each of those tools refuses with `[config_error]`
 before sending anything, so a recording's reads never reach the owner's store or audit log (the
 refusal's own `[config_error]` line is still audited).
@@ -439,7 +439,7 @@ one that waited behind another tool's request until the time was up is not sent.
 first run, the answer is `Stopped at +mm:ss: the watch's time was up while its first run waited
 behind another request; nothing was sent.` Each run sends `timeoutSeconds: 10`. Policy checked and
 `/health` read once; the pre-flight runs once before its first run. Every run extends the car
-session; only the last read is saved to the session snapshot; a low battery in any read prints the
+session; only the last read is stored ([The session log](#the-session-log)); a low battery in any read prints the
 warning once at the top.
 
 **Errors and refusals.** The first error ends it with `Stopped at +mm:ss: [code] …` after the lines
@@ -486,8 +486,8 @@ request of the call fails as a whole (any code), its ECUs show that error and th
 not sent: the answer ends "Details not read: a request of this call failed as a whole ([code];
 …)", with "the fault rows above have no details" only when a fault row is shown. If one module's
 read ends with a final-class error (the codes of [the sweep's final stop](#the-sweep),
-`job_timeout` say; an answer with neither a result nor an error counts as
-`ediabas_request_lost`, in every tool), the call sends nothing more either: what was read is kept,
+`job_timeout` say; an answer with neither a result nor an error counts as `ediabas_request_lost`, in
+every tool, and prints as that error), the call sends nothing more either: what was read is kept,
 that module shows its error, each read of a second request says "not read: an earlier request of
 this call ended with [code]; this one was not sent.", and with `details` the answer ends "Details
 not read: a request of this call ended with [code] (shown above), so nothing more was sent and the
@@ -547,7 +547,7 @@ car-session line. When every module is done: a table of the idents, the count of
 answered, the changes since the previous stored census and where it was stored. With
 `vehicleOrder.ecu` set, a fresh run first reads the vehicle order from the car, as the sweep does
 (a final-class failure of the read or its decoder ends the call as an error and stops the run for
-good; the read's answer, `FAHRZEUGAUFTRAG` included, is in the car session's snapshot and so in
+good; the read's answer, `FAHRZEUGAUFTRAG` included, is stored with the car session and so in
 `ediabas_session_report`'s readings, as when the owner reads it by hand). A fresh start first
 prints where the vehicle order came from, as the sweep does. A module that does not answer is `no
 answer`, never reported as missing. The exact lines:
@@ -605,12 +605,41 @@ user has dealt with. After a final-class error in a step (a latch, `cable_in_use
 only in a car session: without one it refuses as the sweep does (`invalid_arguments`, nothing sent,
 no health request). A second call while one runs is `ediabas_busy`.
 
-**Stored reads (no car).** These read the Mac's own files and send nothing to the car.
+**Stored reads (no car).** These read the Mac's own files and send nothing to the car. One model is
+behind all of them (`server/src/readings.ts`), and behind the marks of
+[what is new](#new-since-the-last-visit):
+
+- **One module.** All reads one SGBD answered are one module's, whatever name they were sent to: the
+  SGBD's own (`N62_TUE`) or a group's (`D_MOTOR`, `D_0012`). When the two reads compared were sent to
+  two different groups, the line says so: `(asked as D_MOTOR, the earlier read as D_0012)`.
+  The one exception: when one visit holds the same job with the same arguments sent to two groups
+  (`D_A` and `D_B`, both answered by `SAME`), they are two modules, a left and a right one say. Each
+  is then headed `SAME (asked as D_A)`, a read sent to `SAME` itself stands alone, and a look-up by
+  `SAME` says `SAME was read as D_A and D_B, which are told apart: name one of them` (`told apart` in
+  a trend cell, the sentence under the table; without `name one of them` where the view looks up a
+  name of its own, as in the DME and KGM sections). That visit counts when the view looks at it: the
+  visits compared, or shown; for the fault history every stored one.
+  A name that another SGBD answered at the earlier read is still one module (replaced since); the
+  line says `(the earlier read was answered by <SGBD>)`, and a code both hold prints `same code in both
+  SGBDs: <code> <text>`, with no state or frequency compared: the number can mean another fault there.
+  Nothing else is worked out between reads that two SGBDs answered (no counter, rate, distance, new
+  row or new cycle), in any view: it prints `not compared: the earlier read was answered by <SGBD>`
+  (`other SGBD` in a trend cell, the sentence under the table), and no older read stands in. SOC and
+  IBS voltage give both states, each with its SGBD. A read whose SGBD the engine did not name counts
+  as answered by the same one.
+- **One visit.** Car sessions that started less than 6 h apart are one visit; the earlier read is the
+  previous visit's, else the newest from a visit before that. A session file with no read that can
+  be used (empty or cut off by a full disk, or unreadable) is not a session: it is never shown,
+  counted or compared with, and named as `session` it is refused in words. When such a file is newer
+  than the session shown, `ediabas_changes`, the two reports and the module check say `Passed over: the
+  session file of <local start> holds no read that can be used.`
+- **Details.** The detail read of a code is found by the module and by the code in its own set,
+  whatever name it was sent to.
 
 ### `ediabas_changes`
 
 Compares the newest stored car session (or the one named) with the previous one. Engine request:
-none (reads the Mac's own session snapshots, `<dataDir>/sessions/`).
+none (reads the Mac's own stored sessions, `<dataDir>/sessions/`).
 
 **Arguments.**
 
@@ -631,7 +660,7 @@ earlier first). Fewer than two usable sessions says so. Then, in order:
   each fuse out then (`F51 since 2026-12-16 (time not given) (DWA_E65)`) or `no fuse logged as out`;
   a fuse out at the later read whose module answered in the later session adds ` — but DWA_E65
   answered in this session: log fuse_in if the fuse is back`.
-- **`Faults` and `Info memory`** per ECU (`new`, `gone`, `still` with code and text; a still code's
+- **`Faults` and `Info memory`** per module, under the name of the SGBD that answered (with the name asked where its groups are told apart, "One module" above) (`new`, `gone`, `still` with code and text; a still code's
   frequency when it changed: from the detail read when both sessions have one, else from the list
   read's `F_HFK`). A detail read of the session that states another state than the list is quoted on
   the line: `(the detail read says: …)`, or, when it was read before the list, `(a detail read at
@@ -668,7 +697,7 @@ car log unpowered at that read, ` (F51 out since 2026-12-16, car log)`.
 
 ### `ediabas_session_report`
 
-A stored car session as markdown. Engine request: none (reads the Mac's own session snapshots,
+A stored car session as markdown. Engine request: none (reads the Mac's own stored sessions,
 `<dataDir>/sessions/`).
 
 **Arguments.**
@@ -710,7 +739,7 @@ its place) is a `config_error` naming the folder and the failing path.
 ### `ediabas_visit_report`
 
 One HTML file of a stored visit, for a reader with neither Claude nor the bridge (a mechanic, the
-owner a year later). Engine request: none (reads the Mac's own files: the session snapshots, the car
+owner a year later). Engine request: none (reads the Mac's own files: the stored sessions, the car
 log, `trend-seed.json` and, with `obdReader` set, the OBD logs; no recorder is asked).
 
 **Arguments.**
@@ -748,13 +777,13 @@ passed on. No session stored says so and writes nothing.
 ### `ediabas_fault_history`
 
 One timeline per fault code across the hand-kept seed and the stored car sessions. Engine request:
-none (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the session snapshots).
+none (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the stored sessions).
 
 **Arguments.** At least one of `ecu` and `code`.
 
 | Argument | Type and range | Default | Meaning |
 |---|---|---|---|
-| `ecu` | SGBD name | none | the module; a read through its group counts by the variant that answered |
+| `ecu` | SGBD or group name | none | the module: every read sent to the name or answered by it |
 | `code` | hex, 1 to 6 digits, `0x` optional | none | one fault code |
 | `includeInfoMemory` | boolean | false | also show the info memory (`IS_LESEN`) codes |
 
@@ -766,7 +795,14 @@ session where the module was not read is no row, only the count `not read in N s
 `ecu`, one block for every code that module ever had; a module that was read but never had a fault
 prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<dates>)`, one never
 read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read
-through `D_MOTOR` counts for `N62_TUE`). The header of each code is `<ECU> <code> — <text>`: the
+through `D_MOTOR` counts for `N62_TUE`), and a group name as `ecu` shows the modules that answered to
+it, after a line `D_MOTOR: answered by N62_TUE; the history is kept under that name.` Two groups
+told apart ("One module", above `ediabas_changes`) have a block each; asked for by their SGBD's name,
+both are shown, also one without faults. A line above such blocks says why there are two, whatever
+was asked for, and they say `not read under this name in N sessions`: such a session can hold a read
+of the module under another name. A row of a session
+where another SGBD answered the name ends `answered by <SGBD>`, and a code gone since then says `the
+module was replaced, or answers under another SGBD`. The header of each code is `<ECU> <code> — <text>`: the
 text from the newest bridge read that had the code, else the seed note, else `(no text)`
 (`ediabas_fault_text` is not called). A frequency of -1 prints `not counted`. A bad seed file is
 named in the first line and not used.
@@ -776,7 +812,7 @@ named in the first line and not used.
 ### `ediabas_module_check`
 
 The expected modules against the ones that answered. Engine request: none (reads the Mac's own
-files: the stored order, the copy `vehicleOrder.file` names, the session snapshots and
+files: the stored order, the copy `vehicleOrder.file` names, the stored sessions and
 `sweep.json`).
 
 **Arguments.**
@@ -804,7 +840,7 @@ counts every car session the sweep read in.
    cannot be read or is not a whole order, `Vehicle order: the copied fa.trc was not compared with
    the car's order: {why}.`).
 3. The sections `Expected and answering`, `Expected but silent` (silent in the sweep only; the
-   snapshots hold no failures), `Expected, not read in this session`, `Answering but not expected`,
+   stored sessions hold no failures), `Expected, not read in this session`, `Answering but not expected`,
    `expectedSilent`, `Option codes with no byOption entry`; an empty section is left out.
 4. One line per `optionChecks` entry in `config.local.json` (for example
    `[{ "code": "322", "label": "Comfort Access" }]`): `$322 Comfort Access: in the vehicle order
@@ -825,7 +861,7 @@ the stored ones.
 ### `ediabas_trend`
 
 A table of battery and wake-up values across the stored reads and the hand-kept rows. Engine
-request: none (reads the Mac's own files: the session snapshots, `<dataDir>/sessions/`, and
+request: none (reads the Mac's own files: the stored sessions, `<dataDir>/sessions/`, and
 `<dataDir>/trend-seed.json`).
 
 **Arguments.**
@@ -1224,7 +1260,7 @@ pre-flight, then the job with `timeoutSeconds: 10`; a would-latch verdict sends 
 note; the 10 min car-session limit and the budget are checked first, as for every job, and when
 either would stop it the call ends there with `Vehicle order not read from the car: <reason>.` and
 the loop's `Stopped: …` line, saving no run, so the next call is still a fresh run and reads the
-order first; it is kept in the session snapshot and extends the session; a final-class failure
+order first; it is stored and extends the session; a final-class failure
 stops the run for good, as on the first voltage read) and its offline decode (BMW's offline decoder
 `FA FA_STREAM2STRUCT` on this Mac, whose final-class failure does the same), then the expected list
 and the resume-or-start decision; without a car session nothing is sent and the call is refused as
@@ -1233,8 +1269,8 @@ module in the current car session (by `ediabas_job` or an earlier call) is used,
 `Vehicle order already read from the car in this car session (CAS C_FA_LESEN, <time>): not read again.`
 A refusal after the read went out (the first voltage read refused, say) says `Only the vehicle
 order read (CAS C_FA_LESEN) was sent.` in place of `Nothing was sent.`, and the order's lines follow
-it. The order read is a car read like any other: its answer, `FAHRZEUGAUFTRAG` included, is in the
-car session's snapshot and so in `ediabas_session_report`'s readings, as when the owner reads it by
+it. The order read is a car read like any other: its answer, `FAHRZEUGAUFTRAG` included, is stored
+with the car session and so in `ediabas_session_report`'s readings, as when the owner reads it by
 hand.
 
 **Groups.** The modules go to the engine in groups of up to six, each group one `jobs` request
@@ -1324,7 +1360,7 @@ the group's answer is in, while that module's answer is handled, and then the de
 details first) is shared by a module's fault and info details, and the rest are listed as not
 detailed. An `IS_LESEN` with no answer (`IFH-0009`) prints `no info memory (IS_LESEN not
 answered)`; any other `IS_LESEN` error prints its code and text in the module's line. Every read is
-saved to the session snapshot and extends the car session.
+stored and extends the car session.
 
 **With `census: true`** the sweep reads the census in the same pass, so the list is gone through
 once, not twice. After a group's request has been handled, and with no stop, one more request asks
@@ -1717,7 +1753,7 @@ the 31 overlapping; a repeating or ambiguous record says "N or more new cycles";
 than 23 new cycles, or the record was reset"; reads with a different number of completed cycles
 are not compared. `PM_INFO_2` is not marked: the view prints the previous read's time and its "now"
 values beside today's, and says why when it cannot (the reasons under
-[New since the last car session](#new-since-the-last-car-session)).
+[New since the last visit](#new-since-the-last-visit)).
 
 ### `KGM_60` history blocks
 
@@ -1749,8 +1785,11 @@ appear only when there are new rows.
 row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The block
 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as `    about
 2026-12-16 07:37  PGS`, and the session report dates each stored read from its own time, block 1
-from the time block 3 was read (the two can be hours apart in one session). When the earlier stored
-read is at least 6 h older, its newest row is not this read's newest row too, and the newest row's
+from the time block 3 was read (the two can be hours apart in one visit). The read view checks the
+counter against the newest stored block 3 read at least 6 h older than this one, whichever visit it
+is from, so a second read ten minutes after the first keeps the check (with none that old, against
+the earlier visit's, and the note says why it does not do); `ediabas_changes` and the session report
+check it against the read they compare with. When that read is at least 6 h older, its newest row is not this read's newest row too, and the newest row's
 counter advanced within 15 minutes of the clock between the two, times print as `about …` and the
 note under the table names the check (`Times: the cluster's counter, anchored on the newest row as
 this read's own wake-up; checked against the read of 2026-12-04 20:13: 2 min apart over 16.1
@@ -1775,7 +1814,7 @@ says the order is wrong if it counts bytes); 32 to 63, if even, is a byte offset
 a buffer that is not 32 entries, prints in buffer order. When either of the two reads compared has
 a pointer of 32 or more, both are read as byte offsets, so the pointer's move is always counted one
 way. Any `CAS*` variant is stored under the one key `CAS:STATUS_ZVFH_RINGBUFFER`. Compared with the
-**last stored read, even from the same car session** (a remote press with the ignition on adds an
+**last stored read, even from the same visit** (a remote press with the ignition on adds an
 entry): changed slots carry `*`, then one of `No change since the read of <time>: … the CAS logged
 no new action between the two reads.`, `Since the read of <time>: N slots changed (…); the pointer
 moved N slots (0x03 → 0x05).`, `no entry changed; the pointer moved …` (new actions wrote the same
@@ -1783,54 +1822,65 @@ codes), or `… The pointer is the same, so a full lap (32 or more actions) was 
 read prints `Not compared with an earlier read: no earlier read stored`. `ediabas_watch` may watch
 it. Any other field goes on `other:`; `raw: true` shows every field.
 
-### New since the last car session
+### New since the last visit
 
-The Mac keeps the last car read of each history job (`KGM_60` blocks 1 to 3, `N62_TUE`
-`STATUS_SYSTEMCHECK_PM_INFO_1` and `_2`, `CAS` `STATUS_ZVFH_RINGBUFFER`) in a small JSON file,
-`~/Library/Application Support/ediabas-bridge/last-reads.json` (`EDIABAS_HISTORY_FILE`; on Linux
-the default is `$XDG_DATA_HOME/ediabas-bridge/last-reads.json`, `~/.local/share/...` when that
-variable is not an absolute path, and `EDIABAS_DATA_DIR` does not move it on either system), keyed
-`SGBD:JOB`. Only a read with job status `OKAY` and result sets is stored; an error never clears it.
-Each key holds `previous` (the newest read from before the current car session) and `current` (the
-newest in it), so a re-run in the same session still compares with the read from an earlier
-session (the CAS ring buffer compares with `current`, the last read, instead: see above). Rows of
-the KGM blocks that were not in `previous` carry a `*` after their number, with the line `* not in
+The views of the history jobs (`KGM_60` blocks 1 to 3, `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1` and
+`_2`, `CAS` `STATUS_ZVFH_RINGBUFFER`) mark what is new since an earlier read, from the stored car
+sessions ([The session log](#the-session-log)). The earlier read is the one of the previous visit,
+else the newest from a visit before that, as in `ediabas_changes`: car sessions that started less
+than 6 h apart are one visit, so a read repeated after a pause or a restart of the server still
+compares with the read from before the visit. A read through the module's group counts; when the two
+were sent to two different groups the view ends `KGM_60: asked as D_KGM, the earlier read as D_0000.` The CAS ring
+buffer alone compares with the last read stored, even from the same visit (see above). Rows of the
+KGM blocks that were not in the earlier read carry a `*` after their number, with the line `* not in
 the read of <time>` (every earlier-read time prints in the Mac's local time, `YYYY-MM-DD hh:mm:ss`,
-as `bridge_health` does; the file stores ISO 8601) (the (relative time, CAN id or address, km) of a
-row is its identity); the battery view says how many sleep cycles shifted in.
+as `bridge_health` does) (the (relative time, CAN id or address, km) of a row is its identity); the
+battery view says how many sleep cycles shifted in.
 
 What is not compared, and the line the view prints (`Not compared with an earlier read: …`): a read
 trimmed with `results` (neither stored nor marked: "trimmed with results"); a job status other than
 `OKAY`, or none ("job status not reported as OKAY"); `OKAY` with no result sets ("no result sets
-returned"); no stored read from an earlier car session (the read seeds the store: "no read from an
-earlier car session stored"); a read that could not be written and has no earlier read ("the read
-could not be stored (see the server log)"; with an earlier read it is still compared); and a result
-without the fields the view compares. A `raw: true` read is stored and printed raw, not marked.
+returned"); no stored read from an earlier visit ("no read from an earlier visit stored"); a read sent
+to an SGBD's own name whose groups are told apart ("One module" above `ediabas_changes`: "KGM_60 was read as …"); an earlier read that another SGBD answered ("the earlier read was answered
+by …", also for the CAS ring buffer and for the check of the wake-up times); a read
+that could not be written and has no earlier read ("the read could not be stored (see the server
+log)"; with an earlier read it is still compared); and a result without the fields the view
+compares. A `raw: true` read is stored and printed raw, not marked. KGM block 2 record 0 is the open
+period: its counts grow during the day, so it shows as new on most reads.
 
-A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that
-would drop its other keys; invalid JSON is replaced by the next read. An entry the server does not
-recognise (written by a newer server) is not used, stays in the file when it is rewritten, and is
-named once in the server log; one that a new read replaces moves to the key's `unrecognised` list
-first, and an unrecognised `current` leaves `previous` as the read to compare with. The server
-always stores (a replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths
-are set; see [`bridge_health`](#bridge_health)). A second Mac server process that does use the store
-starts its own car session and can shift the stored earlier read: "new" can then be wrong. KGM block
-2 record 0 is the open period: its counts grow during the day, so it shows as new on most reads.
+`last-reads.json`, where 0.17.0 and earlier kept these reads a second time, is no longer read or
+written; it stays on the disk. `EDIABAS_HISTORY_FILE`, which named it, is accepted, does nothing, and
+gives one warning at the start.
 
-### Session snapshots
+### The session log
 
-Every full car read of a car session is also saved in `<EDIABAS_DATA_DIR>/sessions/` (default
+Every full car read of a car session is saved in `<EDIABAS_DATA_DIR>/sessions/` (default
 `~/Library/Application Support/ediabas-bridge/sessions/`; on Linux
-`$XDG_DATA_HOME/ediabas-bridge/sessions/`, or `~/.local/share/...`), one JSON file per session named
-by its start time (`YYYY-MM-DDTHH-mm-ssZ.json`, UTC), holding the last read of each `ECU:JOB` (or
-`ECU:JOB:args`, so each `FS_LESEN_DETAIL` code is its own entry) with its time, the SGBD that
-answered and its result sets. Saved: job status `OKAY` from a module in the car, from
-`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` (including the detail reads),
-`ediabas_vehicle_status` and `ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with `results`,
-errors. The first read that opens a car session is saved. A file that exists but cannot be read is
-never overwritten; a failed write only goes to the server log. An entry the server does not
-recognise is not used, stays in the file when it is rewritten (a new read of the same key replaces
-it), and is named once in the server log.
+`$XDG_DATA_HOME/ediabas-bridge/sessions/`, or `~/.local/share/...`), one file per session named by
+its start time (`YYYY-MM-DDTHH-mm-ssZ.jsonl`, UTC), one line of JSON per read, in the order they
+were taken:
+
+`{"v":1,"at":"2026-12-22T10:00:07.000Z","asked":"D_MOTOR","variant":"N62_TUE","job":"FS_LESEN","args":"","sets":[…]}`
+
+`asked` is the name the job was sent to and `variant` the SGBD that answered (`null` when the engine
+did not name one). A job read again in a session is another line, so the earlier read stays; the
+views show the last. Saved: job status `OKAY` from a module in the car, from `ediabas_job`,
+`ediabas_jobs`, `ediabas_read_faults` (including the detail reads), `ediabas_vehicle_status` and
+`ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with
+`results`, errors. The first read that opens a car session is saved.
+
+**Nothing stored is changed.** A session file is only read or added to, one line in one write, so two
+servers can use the folder at once. There is no limit on the number or the size of the files and none
+is deleted. A line that is not whole (a write cut off by a crash or a full disk) is not used, and
+neither is a line of another version (`v`) or shape; each stays where it is and is named once in the
+server log, without its text. A write that fails goes to the server log only, and the read is shown
+all the same. The files hold the VIN where a job returned it; a new one can be read by its owner only.
+
+**Sessions stored by 0.17.0 and earlier** are `.json` files in the same folder, each with the last
+read of each `ECU:JOB[:args]`. They are read as before and never written: one that is not valid JSON
+or has another shape, or an entry the server does not recognise, stays as it is and is named once in
+the server log. A session can be in both kinds of file. An older server does not see the `.jsonl`
+files.
 
 ### Distances and mileage stamps
 

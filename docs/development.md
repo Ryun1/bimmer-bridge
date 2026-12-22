@@ -471,7 +471,7 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    `server/package.json` and both fields of `server/package-lock.json`. To bump, change all of
    them (`npm --prefix server version <x.y.z> --no-git-tag-version` updates both `server/`
    files). `ediabasd` embeds `VERSION` when it is built; libkline's own version
-   (`kline/src/root.zig`) is printed, not compared. The watch side (`watch/server/`, the agent in the
+   (`kline/src/core.zig`) is printed, not compared. The watch side (`watch/server/`, the agent in the
    VM) has versions of its own and is not compared;
 2. refuses a git tree that is not clean unless `--allow-dirty` is given (the build and the stage
    then hold the changes, the archive, which is `HEAD`, does not; not a release). Not clean means a

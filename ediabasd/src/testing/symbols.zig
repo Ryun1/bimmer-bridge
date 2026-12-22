@@ -3,27 +3,27 @@
 //! source spelled it (an alias, a decl literal, an escaped identifier, a name built at compile
 //! time, a type reached through reflection), so this holds every binary the package builds, the
 //! test binaries included, to "no Zig engine code opens a real device" where the source scans in
-//! src/root.zig cannot (ruling P4-R10 a).
+//! src/structure_test.zig cannot (ruling P4-R10 a).
 //!
 //! Each check first finds a symbol the binary must have (a canary): without a symbol table (a
 //! stripped build) it fails, as it could see nothing. A release build (ReleaseSafe, which the
 //! car and the release run) inlines a function into its caller and its name leaves the symbol
 //! table: so every function a check looks for, a canary or a needle, is declared `noinline`
-//! (the test "every function the symbol checks look for is noinline" in src/root.zig holds the
+//! (the test "every function the symbol checks look for is noinline" in src/structure_test.zig holds the
 //! needles' to it), and the checks mean the same in Debug and in ReleaseSafe. The words are
 //! built from pieces, so that no source file holds them.
 //!
 //! It imports nothing but std. The installed executable's own check is src/main.zig's (main.zig
-//! cannot import this file); its needles are held equal to these by a test in src/root.zig.
+//! cannot import this file); its needles are held equal to these by a test in src/structure_test.zig.
 
 const std = @import("std");
 
-/// libkline's device opens: the session's (both of its functions), the port's own, and libkline's
+/// libkline's device opens: session.zig's (both of its functions), the port's own, and libkline's
 /// C entry points that open a device (kline/src/capi.zig). Each is kept in pieces and joined only
 /// at run time, so that no binary holds the whole word as data: the binary running this check
 /// is one of those it reads.
 pub const device_opens = [_][]const []const u8{
-    &.{ "session.", "Session.", "open", "Device" },
+    &.{ "session.", "open", "Device" },
     &.{ "port.", "Port", ".open" },
     &.{ "kline", "_open" },
 };

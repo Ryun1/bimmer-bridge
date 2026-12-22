@@ -89,7 +89,7 @@ export function carTools(d: ToolDeps, meanings: LiveMeanings): Tool[] {
         }
         const warning = lowVoltageWarning([r], warnBelowVolts);
         const known = a.raw ? undefined : await meanings(a.ecu, a.job);
-        const text = historyView(d.history, a.ecu, a.results, r, a.raw, undefined, odometerOffsets, known).text;
+        const text = historyView(d.history, r, { ecu: a.ecu, results: a.results, raw: a.raw, kept: car.kept(r), offsets: odometerOffsets, meanings: known }).text;
         const order = await d.order.textAfter(car, req, r);
         const out = withWarnings(warnings, warning ? `${warning}\n\n${text}` : text);
         return order === null ? out : `${out}\n\n${order}`;

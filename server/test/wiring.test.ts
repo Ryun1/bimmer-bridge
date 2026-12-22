@@ -10,7 +10,7 @@ import type { EdiabasBackend } from "../src/backend.js";
 import type { EngineGuardDeps } from "../src/engineGuard.js";
 import { PolicyGuard } from "../src/policy.js";
 import { buildServer } from "../src/server.js";
-import { SnapshotStore } from "../src/snapshotStore.js";
+import { SessionLog } from "../src/sessionLog.js";
 import { tool } from "../src/toolDef.js";
 
 const seen = vi.hoisted(() => ({}) as Record<string, unknown>);
@@ -76,7 +76,7 @@ it("nothing handed to a tool or to the guard has runJob, runJobs or request, own
     log: () => {},
     dataDir,
     capturesDir: join(dataDir, "captures"),
-    snapshots: new SnapshotStore(join(dataDir, "sessions")),
+    snapshots: new SessionLog(join(dataDir, "sessions")),
   });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });

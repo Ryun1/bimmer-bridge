@@ -46,14 +46,13 @@ describe("a session of the real MCP server on the replay engine", () => {
 
     root = mkdtempSync(join(tmpdir(), "mcp-session-"));
     const dir = root;
-    // Every folder of the server and the engine is here (ownerStore false: the history file, the
-    // data folder and the audit log are all named, and captures are inside the data folder).
+    // Every folder of the server and the engine is here (ownerStore false: the data folder
+    // and the audit log are both named, and captures are inside the data folder).
     const env = {
       EDIABAS_BACKEND: "native",
       EDIABASD_PATH: REPLAY_BUILD,
       EDIABAS_AUDIT_LOG: join(dir, "mcp-audit.log"),
       EDIABAS_DATA_DIR: join(dir, "data"),
-      EDIABAS_HISTORY_FILE: join(dir, "data", "last-reads.json"),
       XDG_CONFIG_HOME: join(dir, "config"),
       XDG_STATE_HOME: join(dir, "state"),
     };

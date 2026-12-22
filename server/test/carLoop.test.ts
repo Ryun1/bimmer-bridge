@@ -14,10 +14,13 @@ import {
 } from "../src/carLoop.js";
 import { StoppedAtWrite } from "../src/backend.js";
 import type { SweepState } from "../src/sweepState.js";
-import { batchFrom, loopDeps, type FakePreflight as CarLoopPreflight, type LoopFakes as CarLoopDeps, type RunFakes as ModuleRunDeps } from "./fakeBatch.js";
+import { batchFrom, loopDeps, withFinalCode, type FakePreflight as CarLoopPreflight, type LoopFakes as CarLoopDeps, type RunFakes as ModuleRunDeps } from "./fakeBatch.js";
 
-const createCarLoop = (d: CarLoopDeps, ...rest: Parameters<typeof createCarLoopOf> extends [unknown, ...infer R] ? R : never) => createCarLoopOf(loopDeps(d), ...rest);
-const runModules = (d: ModuleRunDeps, ...rest: Parameters<typeof runModulesOf> extends [unknown, ...infer R] ? R : never) => runModulesOf(loopDeps(d), ...rest);
+const createCarLoop = (d: CarLoopDeps, ...rest: Parameters<typeof createCarLoopOf> extends [unknown, ...infer R] ? R : never) => {
+  const deps = loopDeps(d);
+  return { ...createCarLoopOf(deps, ...rest), car: deps.car };
+};
+const runModules = (d: ModuleRunDeps, ...rest: Parameters<typeof runModulesOf> extends [unknown, ...infer R] ? R : never) => withFinalCode(loopDeps(d), (deps) => runModulesOf(deps, ...rest));
 
 const T0 = Date.parse("2026-12-02T12:00:00Z");
 const VOLT_KEY = "N62_TUE:STATUS_IBS_MESSWERTE";
@@ -283,7 +286,7 @@ describe("a request that waited behind another tool's is judged again as it is w
     r.deps.runJobs = async (reqs, o) => ((r.clock.t += WAIT), inner(reqs, o));
     expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toEqual(budget);
     expect(r.requests).toEqual([]);
-    expect(r.loop.firstFinalCode()).toBeNull();
+    expect(r.loop.car.finalCode()).toBeNull();
   });
 
   it("a single job: the same; the voltage gate gives the stop, first or later", async () => {
@@ -383,11 +386,11 @@ describe("CarLoop.sendBatch", () => {
   it("a thrown cancelled is the cancel stop; another whole-request failure is its error, a final one recorded", async () => {
     const cancelled = rig({ runJobs: async () => Promise.reject(new BridgeError("cancelled", "the client cancelled")) });
     expect(await cancelled.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toEqual({ stop: { reason: "the client cancelled this call", final: false, advice: "call ediabas_sweep again.", label: "cancelled" } });
-    expect(cancelled.loop.firstFinalCode()).toBeNull();
+    expect(cancelled.loop.car.finalCode()).toBeNull();
 
     const refused = rig({ runJobs: async () => Promise.reject(new BridgeError("frame_refused", "refused")) });
     expect(await refused.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }])).toMatchObject({ error: { code: "frame_refused" } });
-    expect(refused.loop.firstFinalCode()).toBe("frame_refused");
+    expect(refused.loop.car.finalCode()).toBe("frame_refused");
   });
 
   it("an item error becomes a BridgeError with its code, message (the worded text when there is one) and details; not_run becomes notRun", async () => {
@@ -403,7 +406,7 @@ describe("CarLoop.sendBatch", () => {
     expect(b).toMatchObject({ error: { code: "cable_not_found", message: "worded" } });
     expect(c).toEqual({ notRun: "the start limit passed" });
     expect(d).toMatchObject({ error: { code: "job_timeout" } });
-    expect(r.loop.firstFinalCode()).toBe("job_timeout");
+    expect(r.loop.car.finalCode()).toBe("job_timeout");
   });
 
   it("an item error carries the rule a single job's error has", async () => {
@@ -419,7 +422,7 @@ describe("CarLoop.sendBatch", () => {
   it("an answer with a different number of items is ediabas_request_lost, final", async () => {
     const r = rig({ runJobs: async () => [okItem("M1")] });
     expect(await r.loop.sendBatch([{ ecu: "M1", job: "FS_LESEN" }, { ecu: "M2", job: "FS_LESEN" }])).toMatchObject({ error: { code: "ediabas_request_lost" } });
-    expect(r.loop.firstFinalCode()).toBe("ediabas_request_lost");
+    expect(r.loop.car.finalCode()).toBe("ediabas_request_lost");
   });
 });
 

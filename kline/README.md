@@ -2,7 +2,10 @@
 
 The cable layer of the engine: a Zig library for the K+DCAN cable (FTDI FT232R, USB
 `0403:6001`) on macOS and Linux, and a `kline` CLI for bringing the cable up at a desk.
-`ediabasd` imports the library as a Zig module (`addImport("kline", …)` in `ediabasd/build.zig`).
+`ediabasd` imports the library as Zig modules. There are three over the one set of files
+(`build.zig`): `kline` (`src/root.zig`), the gated session and what is read about the cable without
+opening it; `kline_device` (`src/device.zig`), the device open alone, for the engine's device opener;
+and `kline_core` (`src/core.zig`), every file, which only this folder's CLI, C ABI and tests import.
 Its C ABI, `libkline` (`include/kline.h`), is used by the .NET reference engine
 (`reference/engine/EdiabasLib.Native/`, `KlineNative.cs`).
 

@@ -9,22 +9,38 @@ pub fn build(b: *std.Build) void {
 
     const telegram = telegramPolicy(b);
 
-    const mod = b.addModule("kline", .{
-        .root_source_file = b.path("src/root.zig"),
+    // Every file of the cable layer. Made with createModule, so a package that depends on this one
+    // cannot take it: what it can take is the two modules below, which hold no code of their own.
+    const core = b.createModule(.{
+        .root_source_file = b.path("src/core.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
-    telegram.attach(mod);
+    telegram.attach(core);
     if (target.result.os.tag == .macos) {
-        mod.linkFramework("IOKit", .{});
-        mod.linkFramework("CoreFoundation", .{});
+        core.linkFramework("IOKit", .{});
+        core.linkFramework("CoreFoundation", .{});
     }
+    // The gated surface: what the engine is built on.
+    const kline = b.addModule("kline", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "kline_core", .module = core }},
+    });
+    // The device open, for the installed engine's device opener alone.
+    const kline_device = b.addModule("kline_device", .{
+        .root_source_file = b.path("src/device.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "kline_core", .module = core }},
+    });
 
     const lib = b.addLibrary(.{
         .name = "kline",
         .linkage = .static,
-        .root_module = mod,
+        .root_module = core,
     });
     const install_lib = b.addInstallArtifact(lib, .{});
     b.getInstallStep().dependOn(&install_lib.step);
@@ -35,7 +51,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "kline", .module = mod }},
+        .imports = &.{.{ .name = "kline_core", .module = core }},
     });
     const shared = b.addLibrary(.{
         .name = "kline",
@@ -52,7 +68,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
-            .imports = &.{.{ .name = "kline", .module = mod }},
+            .imports = &.{.{ .name = "kline_core", .module = core }},
         }),
     });
     const install_exe = b.addInstallArtifact(exe, .{});
@@ -62,13 +78,17 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run_cmd.addArgs(args);
     b.step("run", "Run kline").dependOn(&run_cmd.step);
 
-    const tests = b.addTest(.{ .root_module = mod });
+    const tests = b.addTest(.{ .root_module = core });
     const run_tests = b.addRunArtifact(tests);
     const exe_tests = b.addTest(.{ .root_module = exe.root_module });
     const run_exe_tests = b.addRunArtifact(exe_tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+    // What the two published modules export.
+    for ([_]*std.Build.Module{ kline, kline_device }) |published| {
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = published })).step);
+    }
     capi_mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
     const capi_tests = b.addTest(.{ .root_module = capi_mod });
     test_step.dependOn(&b.addRunArtifact(capi_tests).step);
@@ -87,7 +107,7 @@ pub fn build(b: *std.Build) void {
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {
         const linux_target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .abi = .gnu });
         const linux_mod = b.createModule(.{
-            .root_source_file = b.path("src/root.zig"),
+            .root_source_file = b.path("src/core.zig"),
             .target = linux_target,
             .optimize = optimize,
             .link_libc = true,

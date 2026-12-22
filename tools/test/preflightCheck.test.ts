@@ -9,25 +9,17 @@ import { NativeClient, type NativeHealth, type SpawnFn } from "../../server/src/
 import { PolicyGuard, fileSha256 } from "../../server/src/policy.ts";
 import { collectAuditJobs, collectJobs, ecuMapModules, openBackend } from "../preflight-check.ts";
 
-type Sessions = Parameters<typeof collectJobs>[0];
 const set = (status: string) => ({ JOB_STATUS: status });
-const read = (ecu: string, job: string, status: string) => ({ ecu, job, sets: [set(status)] });
+const read = (ecu: string, job: string, status: string) => ({ asked: ecu, job, sets: [set(status)] });
 const line = (tool: string, outcome: string, ecu: string, job: string) => `2026-11-23T10:00:00.000Z\t${tool}\t${outcome}\t12\tecu=${ecu}\tjob=${job}\n`;
 
 describe("collectJobs", () => {
-  it("takes the jobs seen OKAY in the sessions, upper-cased and deduplicated", () => {
-    const sessions: Sessions = [{ reads: { a: read("n62_tue", "fs_lesen", "OKAY"), b: read("N62_TUE", "FS_LESEN", "OKAY") } }, { reads: { c: read("CAS", "IDENT", "OKAY") } }];
-    expect(collectJobs(sessions, {}).sort()).toEqual(["CAS:IDENT", "N62_TUE:FS_LESEN"]);
+  it("takes the jobs read OKAY, upper-cased and deduplicated", () => {
+    expect(collectJobs([read("n62_tue", "fs_lesen", "OKAY"), read("N62_TUE", "FS_LESEN", "OKAY"), read("CAS", "IDENT", "OKAY")]).sort()).toEqual(["CAS:IDENT", "N62_TUE:FS_LESEN"]);
   });
 
   it("leaves out a read whose sets are not all OKAY, or that has none", () => {
-    const sessions: Sessions = [{ reads: { a: read("CAS", "IDENT", "ERROR_ECU_REJECTED"), b: { ecu: "CAS", job: "X", sets: [] }, c: { ecu: "CAS", job: "Y", sets: [set("OKAY"), set("ERROR")] } } }];
-    expect(collectJobs(sessions, {})).toEqual([]);
-  });
-
-  it("takes last-reads.json by its ECU:JOB key, OKAY only", () => {
-    const last = { "kgm_60:status_x": { current: { sets: [set("OKAY")] } }, "KGM_60:BAD": { current: { sets: [set("ERROR")] } } };
-    expect(collectJobs([], last)).toEqual(["KGM_60:STATUS_X"]);
+    expect(collectJobs([read("CAS", "IDENT", "ERROR_ECU_REJECTED"), { asked: "CAS", job: "X", sets: [] }, { asked: "CAS", job: "Y", sets: [set("OKAY"), set("ERROR")] }])).toEqual([]);
   });
 });
 
@@ -60,9 +52,9 @@ describe("collectAuditJobs", () => {
     expect(collectAuditJobs(lines).sort()).toEqual(["CAS:IDENT", "KGM_60:STATUS_WUP"]);
   });
 
-  it("leaves out what a session or last read proved OKAY, so the audit-only set is only the unproven", () => {
+  it("leaves out what a stored read proved OKAY, so the audit-only set is only the unproven", () => {
     const lines = [line("ediabas_jobs", "ok", "CAS,CAS", "IDENT,STATUS_WAKEUP_HISTORY")];
-    const proven = collectJobs([{ reads: { a: read("CAS", "IDENT", "OKAY") } }], {});
+    const proven = collectJobs([read("CAS", "IDENT", "OKAY")]);
     expect(collectAuditJobs(lines, proven)).toEqual(["CAS:STATUS_WAKEUP_HISTORY"]);
   });
 });

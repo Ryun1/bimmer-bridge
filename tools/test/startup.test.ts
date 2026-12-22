@@ -76,7 +76,7 @@ describe("the server's start with a HOME that is not an absolute path", () => {
     expect(lines[0]).toBe(
       `[bimmer-bridge] fatal: HOME ${home === "" ? "is empty" : 'is "rel"'}, not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ` +
         // The settings file is named by its path: EDIABAS_LOCAL_CONFIG named it.
-        `set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in ${r.settings} (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set. ` +
+        `set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG and ediabasdConfig in ${r.settings} (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set. ` +
         "Then restart Claude. The server did not start.",
     );
     expect(r.left).toEqual([]);
@@ -89,7 +89,6 @@ describe("the server's start with a HOME that is not an absolute path", () => {
         HOME: "rel",
         EDIABAS_DATA_DIR: join(dir, "data"),
         EDIABAS_AUDIT_LOG: join(dir, "audit.log"),
-        EDIABAS_HISTORY_FILE: join(dir, "last-reads.json"),
         XDG_CONFIG_HOME: join(dir, "xdg"),
       });
       expect(r.stderr).toContain("started (stdio)");

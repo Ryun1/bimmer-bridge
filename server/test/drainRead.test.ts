@@ -1,14 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { DRAIN_BATCH, DRAIN_MAX_EXTRA, DRAIN_STEP_SECONDS, drainExtras, drainReadsMissing, drainStepRan, drainStepsLeft, mayStart } from "../src/drainRead.js";
-import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
+import type { Visit } from "../src/readings.js";
+import type { SnapshotRead } from "../src/snapshotStore.js";
+import { snap, visit } from "./stored.js";
 
 const AT = "2026-12-20T22:29:03.782Z";
 const read = (ecu: string, job: string, o: Partial<SnapshotRead> = {}): SnapshotRead => ({ ecu, job, args: "", at: AT, variant: ecu, sets: [{ JOB_STATUS: "OKAY" }], ...o });
-/** A session holding these reads, keyed as SnapshotStore keys them. */
-const session = (reads: SnapshotRead[]): SessionSnapshot => ({
-  start: "2026-12-20T22:28:58Z",
-  reads: Object.fromEntries(reads.map((r) => [r.args === "" ? `${r.ecu}:${r.job}` : `${r.ecu}:${r.job}:${r.args}`, r])),
-});
+const session = (reads: SnapshotRead[]): Visit => visit(snap("2026-12-20T22:28:58Z", reads));
 const step1 = () => DRAIN_BATCH.map((b) => read(b.ecu, b.job));
 /** A fault list read with these codes (no code: the status set alone). */
 const list = (ecu: string, job: string, codes: number[], o: Partial<SnapshotRead> = {}) =>

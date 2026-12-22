@@ -3,14 +3,14 @@
 //! latch, the frame gate's identity and the holder check (plan 5, task 15). No extra config key,
 //! the installed audit origins. Nothing here names link, interp, dev or testing, and the only
 //! cable made here is the device's (the structure test "main.zig names nothing of link, interp,
-//! dev or testing" in src/root.zig, and the symbol check below).
+//! dev or testing" in src/structure_test.zig, and the symbol check below).
 //!
 //! The commands, their options and their exit codes are src/cli.zig's.
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
 const config = ediabasd.config;
-const device = ediabasd.device;
+const device = @import("device");
 
 pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
@@ -420,14 +420,14 @@ test "a HOME that is not an absolute path is a config error, not a state folder"
 test "the installed executable holds the device opener and no opener of a recording, and no test helper or dev tool" {
     // The compiled ediabasd (the artifact `zig build` installs) is read whole and its symbol table
     // searched: what the compiler kept is what the binary can run, whatever the source looks like
-    // (a name built at compile time, an import the structure tests in src/root.zig could not
+    // (a name built at compile time, an import the structure tests in src/structure_test.zig could not
     // follow, a module build.zig wired in). The words are built from pieces, so that this file
     // does not hold them. The scan first finds symbols every build has: without a symbol table
     // (a stripped build) it fails, as it could see nothing. A release build inlines a function
     // into its caller, and its name is gone: libkline's opens and Service.runJob are `noinline`,
     // so this sees in ReleaseSafe what it sees in Debug (src/testing/symbols.zig).
     //
-    // Since plan 5, task 15 the binary opens the device: it holds libkline's session open of a
+    // Since plan 5, task 15 the binary opens the device: it holds libkline's open of a
     // device and the port's open under it, the recording writer that open makes for recordDir,
     // and the device opener (service/device.zig), whose open is the one implementation of an
     // Opener it holds. The needles for those were taken out, each because the binary now links
@@ -445,7 +445,7 @@ test "the installed executable holds the device opener and no opener of a record
     try testing.expect(std.mem.indexOf(u8, bin, "service." ++ "Service.runJob") != null);
     // And libkline's session in the spelling the device needles below use (fix round 1, S6).
     try testing.expect(std.mem.indexOf(u8, bin, "session." ++ "Session.send") != null);
-    // The device opener is linked, and its open is libkline's session open of a device.
+    // The device opener is linked, and libkline's open of a device under it.
     try testing.expect(std.mem.indexOf(u8, bin, "device." ++ "Device.openFn") != null);
     try testing.expect(std.mem.indexOf(u8, bin, try std.mem.concat(a, u8, device_opens[0])) != null);
     // Every implementation of an Opener the binary holds (each names its open `openFn`; the
@@ -497,7 +497,7 @@ test "the installed executable holds the device opener and no opener of a record
     try testing.expectEqual(0, found);
     // libkline's C entry point that opens a device (the last of src/testing/symbols.zig's
     // needles, which this file cannot import: main.zig names nothing of testing/) is not linked:
-    // the binary opens the device through the session, as service/device.zig names it.
+    // the binary opens the device through libkline's Zig open, as service/device.zig names it.
     const c_open = try std.mem.concat(a, u8, device_opens[2]);
     if (std.mem.indexOf(u8, bin, c_open)) |i| {
         std.debug.print("the executable holds \"{s}\" at {d}\n", .{ c_open, i });
@@ -505,10 +505,10 @@ test "the installed executable holds the device opener and no opener of a record
     }
 }
 
-/// libkline's device opens; a test in src/root.zig holds this copy equal to the list in
+/// libkline's device opens; a test in src/structure_test.zig holds this copy equal to the list in
 /// src/testing/symbols.zig, which this file cannot import.
 const device_opens = [_][]const []const u8{
-    &.{ "session.", "Session.", "open", "Device" },
+    &.{ "session.", "open", "Device" },
     &.{ "port.", "Port", ".open" },
     &.{ "kline", "_open" },
 };

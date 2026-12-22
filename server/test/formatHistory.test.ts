@@ -514,6 +514,11 @@ describe("wake-up row times (wakeDating.ts)", () => {
     expect(t3).toContain(check);
     expect(t1).toMatch(new RegExp(`^\\| 1 \\| .* \\| 200001 \\| about ${minute(readAt - 9_000)} \\|$`, "m"));
     expect(t1).toContain(`Times: the cluster's counter, anchored on block 3's newest row as this read's own wake-up; ${check}`);
+    // Marked against a read minutes ago, block 3 is still checked against the older one.
+    const recent = { at: new Date(readAt - 600_000).toISOString(), sets: b3.sets };
+    const again = formatHistoryResult(b3, { batch: [b1, b3], readAt, previous: recent, block3Previous: previous });
+    expect(again).toContain(check);
+    expect(again).toContain("No row new since the read of");
     // Without an earlier block-3 read both tables are upper bounds.
     expect(formatHistoryResult(b1, { batch: [b1, b3], readAt })).toContain(`| no later than ${minute(readAt - 9_000)} |`);
   });

@@ -858,7 +858,7 @@ test "a key or value longer than std.json's 4 MiB default is read like any other
 
 // The two keys of the dev build that reads a recording, built from pieces so that this file
 // does not hold the word (the structure test "outside link/, interp/, dev/ and testing/, no
-// source file holds the word …" in src/root.zig).
+// source file holds the word …" in src/structure_test.zig).
 const dev_word = "re" ++ "play";
 const dev_strict = dev_word ++ "Strict";
 

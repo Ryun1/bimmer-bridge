@@ -1,38 +1,33 @@
 import { describe, expect, it } from "vitest";
 import { parseFaTrc } from "../src/faTrc.js";
 import { moduleCheck, type CheckInput } from "../src/moduleCheck.js";
-import type { SessionSnapshot } from "../src/snapshotStore.js";
+import type { Reading } from "../src/readings.js";
+import { read, reading } from "./stored.js";
 import type { SweepState } from "../src/sweepState.js";
 
 const order = { chassis: "E61", typeKey: "NH52", options: ["205", "672", "800"] } as never;
 const fa = { order, source: "file", at: "2026-11-29T14:02:00Z", from: "/car/fa.trc" } as CheckInput["fa"];
 const cfg = { always: ["DME", "KGM_60"], byOption: { "672": ["CDC_E65"], "205": ["EGS"] } };
 
-function snap(...reads: { ecu: string; variant: string | null }[]): SessionSnapshot {
-  const r: SessionSnapshot["reads"] = {};
-  for (const x of reads) {
-    r[`${x.ecu}:JOB`] = { ecu: x.ecu, job: "JOB", args: "", at: "2026-12-02T10:00:00Z", variant: x.variant, sets: [] };
-  }
-  return { start: "2026-12-02T10:00:00Z", reads: r };
-}
+const snap = (...reads: { ecu: string; variant: string | null }[]): Reading[] => reads.map((x) => reading("2026-12-02T10:00:00Z", read(x.ecu, "JOB", [], "2026-12-02T10:00:00Z", "", x.variant)));
 
 function sweep(done: SweepState["done"]): SweepState {
   return { startedAt: "2026-12-02T10:00:00Z", list: [], sessions: [], done, previousSilent: [] };
 }
 
 function check(over: Partial<CheckInput>): string {
-  return moduleCheck({ fa, cfg, snapshots: [], sweep: null, expectedSilent: [], ...over });
+  return moduleCheck({ fa, cfg, readings: [], sweep: null, expectedSilent: [], ...over });
 }
 
 describe("moduleCheck", () => {
   it("lists expected and answering by variant, with why", () => {
-    const out = check({ snapshots: [snap({ ecu: "DME", variant: "MSV80" }, { ecu: "EGS", variant: null })] });
+    const out = check({ readings: snap({ ecu: "DME", variant: "MSV80" }, { ecu: "EGS", variant: null }) });
     expect(out).toContain("Expected and answering (2): DME (always), EGS ($205)");
     expect(out).toContain("(2 mapped)");
   });
 
   it("matches on the variant too", () => {
-    const out = check({ snapshots: [snap({ ecu: "ENGINE", variant: "DME" })] });
+    const out = check({ readings: snap({ ecu: "ENGINE", variant: "DME" }) });
     expect(out).toContain("Expected and answering (1): DME (always)");
     expect(out).not.toContain("Answering but not expected");
   });
@@ -60,7 +55,7 @@ describe("moduleCheck", () => {
 
   it("lists answering modules that are not expected, alphabetically, without interface ECUs", () => {
     const out = check({
-      snapshots: [snap({ ecu: "X", variant: "NVC_65" }, { ecu: "HUD", variant: "HUD_60" }, { ecu: "TMODE", variant: null }, { ecu: "UTILITY", variant: null })],
+      readings: snap({ ecu: "X", variant: "NVC_65" }, { ecu: "HUD", variant: "HUD_60" }, { ecu: "TMODE", variant: null }, { ecu: "UTILITY", variant: null }),
     });
     expect(out).toContain("Answering but not expected (2): HUD_60, NVC_65 — add an always or byOption entry");
     expect(out).not.toContain("TMODE");
@@ -94,7 +89,7 @@ describe("moduleCheck", () => {
   });
 
   it("says so when expectedModules is empty and lists only answering", () => {
-    const out = check({ cfg: undefined, snapshots: [snap({ ecu: "DME", variant: "MSV80" })] });
+    const out = check({ cfg: undefined, readings: snap({ ecu: "DME", variant: "MSV80" }) });
     expect(out.split("\n")[0]).toBe('expectedModules in config.local.json is empty: fill "always" and "byOption" first.');
     expect(out).toContain("Answering (1): MSV80");
     expect(out).not.toContain("Expected");

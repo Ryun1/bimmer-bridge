@@ -12,8 +12,9 @@ import { KeepAwake } from "../src/keepAwake.js";
 import { createAppServer } from "../src/server.js";
 import { loadConfig, type ExpectedModules, type ObdReaderSettings } from "../src/config.js";
 import { localTime } from "../src/formatCommon.js";
+import * as formatEdiabas from "../src/formatEdiabas.js";
 import { PolicyGuard } from "../src/policy.js";
-import { SnapshotStore } from "../src/snapshotStore.js";
+import { SessionLog } from "../src/sessionLog.js";
 import { agentErr, defaultResponders, jobResult, jobsResponder, phase2Health, sendingCode, startStubEngine, type Reply, type Responder, type StubEngine } from "./stubEngine.js";
 
 let dir: string;
@@ -1069,47 +1070,19 @@ describe("timeoutSeconds and namesOnly", () => {
   });
 });
 
-describe("the previous-read store", () => {
-  const historyFile = () => join(dir, "history", "last-reads.json");
-  // On native the store is on by default (in the test's home); EDIABAS_HISTORY_FILE names one to read back.
-  const withFile = () => ({ EDIABAS_HISTORY_FILE: historyFile() });
-  const KEY = "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1";
+/** Each stored line of the one session file in `folder`, as `ASKED:JOB[:args]` with its sets. */
+async function storedReads(folder: string): Promise<{ key: string; sets: unknown[] }[]> {
+  const files = await readdir(folder);
+  expect(files).toEqual([expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ\.jsonl$/)]);
+  const lines = (await readFile(join(folder, files[0]!), "utf8")).split("\n").filter((l) => l !== "");
+  return lines.map((l) => JSON.parse(l) as { asked: string; job: string; args: string; sets: unknown[] }).map((r) => ({ key: `${r.asked}:${r.job}${r.args === "" ? "" : `:${r.args}`}`, sets: r.sets }));
+}
+const storedKeys = async (folder: string): Promise<string[]> => (await storedReads(folder)).map((r) => r.key).sort();
 
-  it("ediabas_job records a full read of a history job, keyed by the variant", async () => {
-    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("D_MOTOR", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }], { variant: "N62_TUE" }) }));
-    const { call } = await connect({ now: () => 1_000, env: withFile() });
-    const r = await call("ediabas_job", { ecu: "D_MOTOR", job: "STATUS_SYSTEMCHECK_PM_INFO_1" });
-    expect(r.isError).toBeFalsy();
-    const file = JSON.parse(await readFile(historyFile(), "utf8"));
-    expect(file[KEY].current).toEqual({ at: new Date(1_000).toISOString(), session: 1_000, sets: [{ X: 1 }] });
-  });
-
-  it("ediabas_job does not record a read trimmed with results", async () => {
-    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }]) }));
-    const { call } = await connect({ env: withFile() });
-    await call("ediabas_job", { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1", results: "X" });
-    await expect(readFile(historyFile(), "utf8")).rejects.toThrow();
-  });
-
-  it("ediabas_jobs records with EDIABAS_HISTORY_FILE, and an unwritable file only logs", async () => {
-    override("POST /ediabas/jobs", jobsResponder());
-    const { call, logs } = await connect({ env: { EDIABAS_HISTORY_FILE: "/dev/null/x/last-reads.json" } });
-    const r = await call("ediabas_jobs", { jobs: [{ ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1" }] });
-    expect(r.isError).toBeFalsy();
-    expect(r.text).toContain("1 of 1 ran.");
-    expect(logs.some((l) => l.includes("/dev/null/x/last-reads.json"))).toBe(true);
-  });
-});
-
-describe("the snapshot store", () => {
+describe("the session log", () => {
   const sessionsDir = () => join(dir, "data", "sessions");
   const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
   const bodies = () => toolRequests().map((r) => JSON.parse(r.body).items as Record<string, unknown>[]);
-  const snapshot = async () => {
-    const files = await readdir(sessionsDir());
-    expect(files).toHaveLength(1);
-    return JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { args: string }> };
-  };
 
   it("read_faults with details records FS_LESEN and each FS_LESEN_DETAIL", async () => {
     override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: [0x2ded, 0x2ef4] } }));
@@ -1118,7 +1091,7 @@ describe("the snapshot store", () => {
     expect(r.isError).toBeFalsy();
     expect(bodies()).toHaveLength(2);
     // The first read of the session is recorded too.
-    expect(Object.keys((await snapshot()).reads).sort()).toEqual(["N62_TUE:FS_LESEN", "N62_TUE:FS_LESEN_DETAIL:11757", "N62_TUE:FS_LESEN_DETAIL:12020"]);
+    expect(await storedKeys(sessionsDir())).toEqual(["N62_TUE:FS_LESEN", "N62_TUE:FS_LESEN_DETAIL:11757", "N62_TUE:FS_LESEN_DETAIL:12020"]);
   });
 
   it("ediabas_job records a read, but not a trimmed one or an interface one", async () => {
@@ -1129,7 +1102,25 @@ describe("the snapshot store", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT", results: "X" });
     await expect(readdir(sessionsDir())).rejects.toThrow();
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
-    expect(Object.keys((await snapshot()).reads)).toEqual(["NVE_65:IDENT"]);
+    expect(await storedKeys(sessionsDir())).toEqual(["NVE_65:IDENT"]);
+  });
+
+  it("last-reads.json is neither read nor written: the earlier read is a stored session's", async () => {
+    const data = join(dir, "data");
+    const PM1 = "STATUS_SYSTEMCHECK_PM_INFO_1";
+    await mkdir(sessionsDir(), { recursive: true });
+    // What an earlier version left: a garbled last-reads.json and a session of two days before.
+    await writeFile(join(data, "last-reads.json"), "{left as it is");
+    const at = "2026-12-20T10:00:00.000Z";
+    await writeFile(join(sessionsDir(), "2026-12-20T10-00-00Z.json"), JSON.stringify({ reads: { [`N62_TUE:${PM1}`]: { ecu: "N62_TUE", job: PM1, args: "", at, variant: "N62_TUE", sets: [{ STAT_BATTERIELADUNG_GESAMT_WERT: 1 }] } } }));
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("D_MOTOR", PM1, [{ STAT_BATTERIELADUNG_GESAMT_WERT: 2 }], { variant: "N62_TUE" }) }));
+    const { call, logs } = await connect({ now: () => Date.parse("2026-12-22T10:00:00Z"), env: { ...withDir(), EDIABAS_HISTORY_FILE: join(data, "last-reads.json") } });
+    const r = await call("ediabas_job", { ecu: "D_MOTOR", job: PM1 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).not.toContain("no read from an earlier visit stored");
+    expect(await readFile(join(data, "last-reads.json"), "utf8")).toBe("{left as it is");
+    expect((await readdir(sessionsDir())).sort()).toEqual(["2026-12-20T10-00-00Z.json", "2026-12-22T10-00-00Z.jsonl"]);
+    expect(logs.filter((l) => l.includes("last-reads"))).toEqual([]);
   });
 });
 
@@ -1199,6 +1190,91 @@ describe("ediabas_changes", () => {
     const r = await call("ediabas_changes");
     expect(r.isError).toBeFalsy();
     expect(r.text).toMatch(/^Only one car session is stored/);
+  });
+});
+
+describe("a session file with no usable read is not a session", () => {
+  const PM1 = "STATUS_SYSTEMCHECK_PM_INFO_1";
+  const OLD = "2026-12-01T10-00-00Z";
+  const GOOD = "2026-12-03T10-00-00Z";
+  const FAILED = "2026-12-03T10-20-00Z";
+  const sessionsDir = () => join(dir, "data", "sessions");
+  const iso = (file: string) => `${file.slice(0, 13)}:${file.slice(14, 16)}:${file.slice(17)}`;
+  const good = async (file: string, codes: number[], charge: number) => {
+    await mkdir(sessionsDir(), { recursive: true });
+    const line = (job: string, sets: unknown[]) => JSON.stringify({ v: 1, at: iso(file), asked: "N62_TUE", variant: "N62_TUE", job, args: "", sets });
+    await writeFile(join(sessionsDir(), `${file}.jsonl`), `${line("FS_LESEN", codes.map((c) => ({ F_ORT_NR: c, F_ORT_TEXT: `Fault ${c}` })))}\n${line(PM1, [{ N: charge }])}\n`);
+  };
+  const expectedModules = { always: ["N62_TUE"], byOption: {} };
+  const live = async (now: string) => {
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("N62_TUE", PM1, [{ N: 3 }], { variant: "N62_TUE" }) }));
+    const spy = vi.spyOn(formatEdiabas, "formatJobResult");
+    const { call } = await connect({ now: () => Date.parse(now), env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    await call("ediabas_job", { ecu: "N62_TUE", job: PM1 });
+    const previous = spy.mock.lastCall![1]!.previous?.sets;
+    spy.mockRestore();
+    return previous;
+  };
+
+  it.each([
+    ["an empty file", "jsonl", ""],
+    ["a torn line", "jsonl", '{"v":1,"at":"2026-12-03T10:2'],
+    ["an unreadable .json", "json", "{nope"],
+  ])("%s as the newest file of the visit: every view shows the visit's good session, and says what it passed over", async (_what, kind, content) => {
+    await good(OLD, [1], 1);
+    await good(GOOD, [1, 2], 2);
+    await writeFile(join(sessionsDir(), `${FAILED}.${kind}`), content);
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules });
+    const passed = /Passed over: the session file of 2026-12-03 \d\d:20:00 holds no read that can be used\./;
+    const changes = (await call("ediabas_changes")).text;
+    expect(changes).toMatch(/^Comparing the car session of 2026-12-03 \d\d:00:00 with 2026-12-01 \d\d:00:00\./);
+    expect(changes).toContain("new: 0x0002 Fault 2");
+    expect(changes).toMatch(passed);
+    const report = (await call("ediabas_session_report")).text;
+    expect(report).toMatch(/^# Bridge session 2026-12-03 \d\d:00:00\n/);
+    expect(report).toContain("new: 0x0002 Fault 2");
+    expect(report).toMatch(passed);
+    const check = (await call("ediabas_module_check")).text;
+    expect(check).toMatch(/^Checked: car session 2026-12-03 \d\d:00:00\n/);
+    expect(check).toContain("Expected and answering (1): N62_TUE (always)");
+    expect(check).toMatch(passed);
+    expect((await call("ediabas_visit_report")).text).toMatch(/^Saved to /);
+    // Chosen, it is no session either.
+    for (const tool of ["ediabas_changes", "ediabas_session_report", "ediabas_module_check"])
+      expect((await call(tool, { session: "2026-12-03T10:20:00Z" })).text, tool).toMatch(/The session file of 2026-12-03T10:20:00Z holds no read that can be used/);
+    // The same visit, still: compared with the one before.
+    expect(await live("2026-12-03T10:40:00Z")).toEqual([{ N: 1 }]);
+  });
+
+  it.each([
+    ["an empty file", ""],
+    ["a torn line", '{"v":1,"at":"2026-12-03T10:2'],
+  ])("%s as the newest file of the previous visit: that visit's good session is still the earlier one", async (_what, content) => {
+    await good(OLD, [1], 1);
+    await good(GOOD, [1, 2], 2);
+    await writeFile(join(sessionsDir(), `${FAILED}.jsonl`), content);
+    await good("2026-12-10T10-00-00Z", [2, 3], 3);
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules });
+    for (const tool of ["ediabas_changes", "ediabas_session_report"]) {
+      const { text } = await call(tool);
+      expect(text, tool).toMatch(/Comparing the car session of 2026-12-10 \d\d:00:00 with 2026-12-03 \d\d:00:00\./);
+      expect(text, tool).toContain("gone: 0x0001 Fault 1");
+      // Older than the one shown: nothing to say.
+      expect(text, tool).not.toContain("Passed over");
+    }
+    expect((await call("ediabas_module_check")).text).toContain("Expected and answering (1): N62_TUE (always)");
+    expect(await live("2026-12-17T10:00:00Z")).toEqual([{ N: 3 }]);
+    rmSync(join(sessionsDir(), "2026-12-10T10-00-00Z.jsonl"));
+    rmSync(join(sessionsDir(), "2026-12-17T10-00-00Z.jsonl"));
+    expect(await live("2026-12-17T10:00:00Z")).toEqual([{ N: 2 }]);
+  });
+
+  it("no file with a usable read: says so", async () => {
+    await mkdir(sessionsDir(), { recursive: true });
+    await writeFile(join(sessionsDir(), `${FAILED}.jsonl`), "");
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") }, expectedModules });
+    expect((await call("ediabas_changes")).text).toMatch(/^No car session is stored on this Mac yet: .*\nPassed over: /);
+    expect((await call("ediabas_module_check")).text).toMatch(/^Checked: no stored car session\nPassed over: /);
   });
 });
 
@@ -2045,10 +2121,10 @@ describe("ediabas_watch", () => {
   };
   const ok = (sets: Record<string, unknown>[], job = "STATUS_TASTE"): Reply => ({ status: 200, body: jobResult("NVE_65", job, sets) });
 
-  it("each run extends the car session; only the last read is snapshotted", async () => {
+  it("each run extends the car session; only the last read is stored", async () => {
     const clock = { t: 0 };
     override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_TASTE: i < 2 ? 0 : 1, JOB_STATUS: "OKAY" }])));
-    const record = vi.spyOn(SnapshotStore.prototype, "record");
+    const record = vi.spyOn(SessionLog.prototype, "record");
     const spawned: string[] = [];
     const keepAwake = new KeepAwake((cmd) => (spawned.push(cmd), { kill() {} }), () => {}, () => clock.t);
     const { call, auditLines } = await connect({ now: () => clock.t, keepAwake, env: { EDIABAS_DATA_DIR: join(dir, "data") } });
@@ -2062,9 +2138,7 @@ describe("ediabas_watch", () => {
     expect(r.text).toContain("(1 read without change)\n+00:02 STAT_TASTE 0 → 1\nRan 3 times in 3 s.\n\nCar session: 2 s since the first read from the car");
     // Only the last read is saved, with its value.
     expect(record).toHaveBeenCalledTimes(1);
-    const files = await readdir(sessionsDir());
-    const snap = JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { sets: unknown[] }> };
-    expect(snap.reads["NVE_65:STATUS_TASTE"]!.sets).toEqual([{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }]);
+    expect(await storedReads(sessionsDir())).toEqual([{ key: "NVE_65:STATUS_TASTE", sets: [{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }] }]);
     expect(spawned.length).toBeGreaterThan(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
@@ -2336,9 +2410,7 @@ describe("ediabas_sweep", () => {
     expect(r.text).toContain(`Vehicle order from the copied fa.trc (${join(dir, "fa.trc")}), written`);
     expect(r.text).toContain("Expected and answering (2): CAS (always), CDC_E65 ($672)");
     expect(r.text).toMatch(/\n\nCar session: /);
-    const files = await readdir(join(dataDir(), "sessions"));
-    const snap = JSON.parse(await readFile(join(dataDir(), "sessions", files[0]!), "utf8")) as { reads: Record<string, unknown> };
-    expect(Object.keys(snap.reads).sort()).toEqual(["CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
+    expect(await storedKeys(join(dataDir(), "sessions"))).toEqual(["CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
     const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { sessions: string[]; stopped: { final: boolean } };
     expect(state.sessions).toEqual(["2026-12-02T10:00:00Z"]);
     expect(state.stopped.final).toBe(true);
@@ -2618,9 +2690,7 @@ describe("ediabas_sweep", () => {
       expect(r.text).toContain("Swept 2 of 2 (0 left).");
       expect(r.text).toContain("Expected and answering (2): CAS (always), CDC_E65 ($1AA)");
       // The order read is a car read: kept in the session; the decoder is not.
-      const files = await readdir(join(dataDir(), "sessions"));
-      const snap = JSON.parse(await readFile(join(dataDir(), "sessions", files[0]!), "utf8")) as { reads: Record<string, unknown> };
-      expect(Object.keys(snap.reads).sort()).toEqual(["CAS:C_FA_LESEN", "CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
+      expect(await storedKeys(join(dataDir(), "sessions"))).toEqual(["CAS:C_FA_LESEN", "CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
       // PE-R19: nothing the sweep prints or logs carries the stream.
       expect(r.text).not.toContain(ORDER_STREAM);
       expect(logs.join("\n")).not.toContain(ORDER_STREAM);

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/apiTypes.js";
 import { BridgeError, callCancelled, engineAnswerUnreadable, engineRequestLost } from "../src/errors.js";
 import * as faults from "../src/faults.js";
+import { detailLines } from "../src/formatEdiabas.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
 import { batchDeps, type BatchFakes } from "./fakeCar.js";
 
 const readFaults = (d: BatchFakes, ecus: string[], info: boolean, details?: boolean) => faults.readFaults(batchDeps(d), ecus, info, details);
 const runBatch = (d: BatchFakes, items: JobRequest[], timeoutSeconds?: number) => faults.runBatch(batchDeps(d), items, timeoutSeconds);
+const runJobBatch = (d: BatchFakes, reqs: JobRequest[]) => faults.runJobBatch(batchDeps(d), reqs);
 const runVehicleSplit = (d: BatchFakes, sources: JobRequest[]) => faults.runVehicleSplit(batchDeps(d), sources);
 
 const policy = PolicyGuard.load();
@@ -114,6 +116,21 @@ describe("a final-class error of one item (FINAL_CODES) ends the call's requests
   it("with no fault row shown, the note says nothing of fault rows", async () => {
     const text = await readFaults(car("CAS", "job_timeout").deps, ["CAS"], false, true);
     expect(text.trimEnd().endsWith("Details not read: a request of this call ended with [job_timeout] (shown above), so nothing more was sent.")).toBe(true);
+  });
+
+  it.each([
+    ["ok, with no result", { ok: true, result: null, error: null }],
+    ["failed, with no error", { ok: false, result: null, error: null }],
+  ])("an item with neither its result nor its error (%s) shows the lost request, wherever it is printed", async (_what, none) => {
+    const lost = "error: [ediabas_request_lost] The native engine answered this request (jobs) in a form this server cannot read";
+    const client = { runJobs: async (items: JobRequest[]): Promise<JobsResponse> => ({ items: items.map(() => none) }) };
+    const text = await readFaults({ client, policy }, ["CAS"], true, true);
+    expect(text).toContain(`: ${lost}`);
+    expect(text.match(/\[ediabas_request_lost\] The native/g)).toHaveLength(2);
+    expect(text).toContain("Details not read: a request of this call ended with [ediabas_request_lost] (shown above)");
+    expect(detailLines(none)).toEqual([expect.stringContaining(`detail: ${lost}`)]);
+    const batch = await runJobBatch({ client, policy }, [{ ecu: "CAS", job: "FS_LESEN", results: undefined }]);
+    expect(batch.text).toContain("CAS FS_LESEN: [ediabas_request_lost] The native engine");
   });
 
   it("the second request is not sent either, and each of its items says so", async () => {

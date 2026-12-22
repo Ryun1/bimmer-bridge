@@ -10,7 +10,6 @@ import { BridgeError, cleanText, errorText, refusal, refusedAfter, reworded, toB
 import { expectedList, type ExpectedModule } from "../faTrc.js";
 import { storedTime } from "../formatCommon.js";
 import { moduleCheck } from "../moduleCheck.js";
-import { loadSessions } from "../sessionReportInputs.js";
 import { SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_NO_ANSWER, SWEEP_SESSION_LIMIT_MS, sweepCall } from "../sweep.js";
 import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "../sweepState.js";
 import { tool, type Tool } from "../toolDef.js";
@@ -283,7 +282,7 @@ export function moduleRunTools(d: ToolDeps): Tool[] {
         const silent = d.silentNow();
         const out = [...notes, ...censusNotes, ...labelLogged(res.lines, silent, SWEEP_NO_ANSWER), "Full fault tables are in ediabas_session_report."];
         if (res.finished) {
-          out.push("", moduleCheck({ fa, cfg, snapshots: loadSessions(d.snapshots, res.state.sessions), sweep: res.state, expectedSilent: silent, settingsName: settingsFile }));
+          out.push("", moduleCheck({ fa, cfg, readings: res.state.sessions.flatMap((s) => d.snapshots.readings(s) ?? []), sweep: res.state, expectedSilent: silent, settingsName: settingsFile }));
           // D6: the census, as ediabas_census ends; nothing is written to census.json.
           if (res.state.census === true) out.push("", ...storeCensus(sweepCensusRecord(res.state), res.state.stopped!.at, dataDir));
         }
