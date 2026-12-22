@@ -1,4 +1,4 @@
-import { valueText, type ResultSet } from "./formatCommon.js";
+import { formatKm, valueText, type ResultSet } from "./formatCommon.js";
 import { findKey } from "./formatEdiabas.js";
 import type { SnapshotRead } from "./snapshotStore.js";
 
@@ -26,6 +26,9 @@ const COUNTERS = [
   ["discharge with the engine running", "STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT"],
 ] as const;
 
+/** The mileage of the newest battery registration, on the DME's own scale: a registration resets the counters. */
+const LAST_REGISTRATION = "STAT_BATTERIETAUSCH_LETZTER_WERT";
+
 /** The first finite number under `key` (any case) and its `_EINH` unit. */
 function counter(sets: ResultSet[], key: string): { value: number; unit: string } | undefined {
   for (const set of sets) {
@@ -47,6 +50,13 @@ export function chargeBetween(prev: SnapshotRead, cur: SnapshotRead): ChargeDelt
   const lines: string[] = [];
   const deltas: number[] = [];
   let why: string | undefined;
+  // A lower counter does not show every reset: soon after an earlier registration the counters are
+  // small and can have passed their old values before the later read.
+  const regA = counter(prev.sets, LAST_REGISTRATION)?.value;
+  const regB = counter(cur.sets, LAST_REGISTRATION)?.value;
+  if (regA !== undefined && regB !== undefined && regA !== regB) {
+    why = `not calculated: a battery was registered between the reads, which resets the counters (the DME's last registration, on its own scale: ${formatKm(regA)}, then ${formatKm(regB)})`;
+  }
   for (const [label, key] of COUNTERS) {
     const a = counter(prev.sets, key);
     const b = counter(cur.sets, key);

@@ -7,11 +7,13 @@ interface Counters {
   charge?: number;
   discharge?: number;
   running?: number;
+  /** The last registration's km (default 204,000). */
+  registeredKm?: number;
 }
 
 /** A stored N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 read with the three charge counters (Ah) given. */
 function read(at: string, c: Counters): SnapshotRead {
-  const set: Record<string, unknown> = { STAT_BATTERIETAUSCH_LETZTER_WERT: 204_000 };
+  const set: Record<string, unknown> = { STAT_BATTERIETAUSCH_LETZTER_WERT: c.registeredKm ?? 204_000 };
   if (c.charge !== undefined) Object.assign(set, { STAT_BATTERIELADUNG_GESAMT_WERT: c.charge, STAT_BATTERIELADUNG_GESAMT_EINH: "Ah" });
   if (c.discharge !== undefined) Object.assign(set, { STAT_BATTERIEENTLADUNG_GESAMT_WERT: c.discharge, STAT_BATTERIEENTLADUNG_GESAMT_EINH: "Ah" });
   if (c.running !== undefined) Object.assign(set, { STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: c.running, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_EINH: "Ah" });
@@ -68,6 +70,18 @@ describe("chargeBetween", () => {
       expect(text.at(-1)).toBe(`    ${d.why}`);
       expect(text.join("\n")).not.toMatch(/mA/);
     }
+  });
+
+  it("no average when a battery was registered between the reads, though every counter is higher", () => {
+    // Registered twice in a short time: the counters passed their old, small values before the later read.
+    const d = chargeBetween(read(T1, { ...EARLIER, registeredKm: 204_000 }), read(T2, { ...LATER, registeredKm: 204_630 }));
+    expect(d.off).toBeUndefined();
+    expect(d.why).toBe("not calculated: a battery was registered between the reads, which resets the counters (the DME's last registration, on its own scale: 126,759 mi (204,000 km), then 127,151 mi (204,630 km))");
+    expect(d.lines).toHaveLength(3);
+    expect(chargeText(d).at(-1)).toBe(`    ${d.why}`);
+    // Named before a lower or missing counter: it is the cause.
+    const lower = chargeBetween(read(T1, EARLIER), read(T2, { charge: 3.1, discharge: 1.2, registeredKm: 204_630 }));
+    expect(lower.why).toMatch(/^not calculated: a battery was registered between the reads/);
   });
 
   it("no average when the engine-running counter rose more than the total discharge", () => {
