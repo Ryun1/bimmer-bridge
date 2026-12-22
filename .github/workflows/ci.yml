@@ -28,9 +28,13 @@ on:
 permissions:
   contents: read
 
+# A later push to a pull request cancels its earlier run. A run on main always finishes, since a
+# release needs one that passed on its commit (scripts/check-ci-passed.sh): it has a group of its own,
+# because a run that waits in a shared group is dropped when a newer one comes, whatever
+# cancel-in-progress says.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   DOTNET_NOLOGO: "1"

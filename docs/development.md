@@ -418,21 +418,23 @@ them.
 The order of a release, all of it the owner's (each step is explained below):
 
 1. Bump `VERSION`, `version` in `server/package.json` and both fields of
-   `server/package-lock.json` (`npm --prefix server version <x.y.z> --no-git-tag-version`), and
-   the version in the formula's `url`.
+   `server/package-lock.json` (`npm --prefix server version <x.y.z> --no-git-tag-version`). Leave
+   the formula alone: it names the last published release until step 8.
 2. Give the release its section in [CHANGELOG.md](../CHANGELOG.md): the release's notes come from it.
 3. Merge that to `main`.
-4. Run `scripts/release.sh` on that commit of `main`, in a clean tree: it must pass. Before the
+4. Run `scripts/release.sh` on that commit of `main`, in a clean tree: it must pass. Run it in a
+   worktree or clone of its own, not in the checkout whose server Claude runs: it reinstalls
+   `server/node_modules` and rebuilds `server/dist` in place. Before the
    tag, `tools/preflight-check.ts regression` (from a checkout, on the machine that holds the
    stored sessions; files only) must list no `would_latch` among the jobs that ran `OKAY`
    ([safety.md](safety.md#the-pre-flight-telegram-check)).
-5. Push the tag `vX.Y.Z` on that commit (the merge commit, for a commit that came in a merged
-   branch). `.github/workflows/release.yml` builds and checks the assets and makes a **draft**.
+5. When CI has passed on that commit, push the tag `vX.Y.Z` on it (the merge commit, for a commit
+   that came in a merged branch). `.github/workflows/release.yml` builds and checks the assets and makes a **draft**.
 6. Read the draft: the source archive, both Linux tarballs, one `.skill` file per skill and
    `SHA256SUMS`.
 7. Write its notes from the release's section of `CHANGELOG.md`, and publish it.
-8. Commit on `main` the formula's `sha256`: the line of `bimmer-bridge-X.Y.Z.tar.gz` in that
-   release's `SHA256SUMS`, after checking that its `url` names that file.
+8. Commit on `main` the formula's `url` and `sha256` together: the published release's
+   `bimmer-bridge-X.Y.Z.tar.gz`, and that file's line in the release's `SHA256SUMS`.
 
 ```sh
 scripts/release.sh                 # everything
@@ -474,7 +476,8 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    golden writers run in write mode, which `scripts/release.sh` does not do: CI's "Reference and parity
    harness" job runs it;
 5. builds `kline/` and `ediabasd/` with `zig build -Doptimize=ReleaseSafe` (each runs its tests
-   first and installs nothing if one fails), on a Mac the OBD reader's Bluetooth LE helper
+   first and installs nothing if one fails; the engine into `release/engine`, so that a checkout's
+   pinned `ediabasd/zig-out/bin/ediabasd` stays as it was), on a Mac the OBD reader's Bluetooth LE helper
    (`obd-ble/test.sh`, which builds `obd-ble/out/obd-ble` and checks it with no reader present;
    `OBD_BLE_BT_TESTS` is emptied for it, so its Bluetooth checks never run in a release; the stage
    requires the helper on a Mac, and on Linux there is none), the MCP server from nothing (`server/dist` is
@@ -514,8 +517,10 @@ side's own: `watch/agent/build.sh`, `watch/deploy/serve.py` and CI's "VM watch" 
 
 ### The installed layout
 
-`scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH]` copies an already built tree into
-`DIR` (a new or empty folder) and builds nothing; the release tarball and the Homebrew formula use
+`scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH] [--engine-prefix DIR]` copies an
+already built tree into the first `DIR` (a new or empty folder) and builds nothing (the engine is
+`ediabasd/zig-out/bin/ediabasd`, or `bin/ediabasd` under `--engine-prefix`, which
+`scripts/release.sh` gives); the release tarball and the Homebrew formula use
 the same layout:
 
 ```
@@ -571,15 +576,19 @@ checkout's `ediabasd/zig-out/bin/ediabasd` is held to `engine-pin.json`.
 ### The release workflow, the tarballs and the Homebrew formula
 
 A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`, and only a pushed `v*` tag
-does. It reads the repository only, but in its last job, and makes a **draft** release; it never
+does. It reads the repository (and, in its first job, CI's runs) only, but in its last job, and makes a **draft** release; it never
 publishes one, and if a release of that tag already exists (a draft included) its last job fails
 and changes nothing. Every job first runs `scripts/check-release-tag.sh "$GITHUB_REF"`, which fails
 unless the ref is `refs/tags/v` + `VERSION` and the tag's commit is one `origin/main` has pointed
 at: its last commit, or any before it on `main`'s own line (its first-parent history). A tag on a
 commit `main` never pointed at builds nothing, and that includes a commit that reached `main` only
 inside a merged branch: tag the merge commit. The check reads the checkout only, so every job's
-checkout fetches the whole history (`fetch-depth: 0`); in a shallow checkout it can fail. It does not ask whether CI passed on the commit: that is step 1 of "What stays the
-owner's" below. The workflow uses no action outside GitHub's own `actions/*`:
+checkout fetches the whole history (`fetch-depth: 0`); in a shallow checkout it can fail. The first
+job, which the others wait for, then runs `scripts/check-ci-passed.sh "$GITHUB_REF"`: it asks GitHub
+for `ci.yml`'s runs on the tag's commit and fails unless a push to `main` or a manual run there
+succeeded (a pull request's run does not count: it can leave jobs out, and tests the merge, not the
+commit). No answer, or one it cannot read, fails too. When CI had not finished, let it finish and
+re-run the failed job. CI never cancels a run on `main` for a later push, only a pull request's. The workflow uses no action outside GitHub's own `actions/*`:
 Zig comes from `scripts/fetch-zig.sh DIR`, which downloads the tarball `scripts/zig-pin.json` names for
 the runner's platform from ziglang.org and checks its SHA-256 before unpacking it (a mismatch
 fails the job before anything is built). `scripts/zig-pin.json` is the one place Zig 0.16.0's URLs
@@ -616,7 +625,7 @@ Every step of the release workflow but the draft-release step runs one script un
 test in `tools/test/` holds it so). CI's "Release build" jobs run `scripts/fetch-zig.sh`,
 `scripts/make-source-archive.sh`, `scripts/make-skill-files.sh`, `scripts/make-tarball.sh` (on Linux x86_64 and
 aarch64, the two runners the workflow uses; on macOS too, whose tarball is not released, but only on pushes to `main` and manual runs) and every mode of `scripts/write-sha256sums.sh` on every
-push, and `scripts/check-release-tag.sh` and `scripts/check-release-assets.sh` have their tests. What only
+push, and `scripts/check-release-tag.sh`, `scripts/check-ci-passed.sh` and `scripts/check-release-assets.sh` have their tests. What only
 a tag runs: those scripts' calls in the workflow, the artifacts moved between its jobs, and the
 draft-release step (the check that no release of the tag exists, then `gh release create`). A tarball's `bin/bimmer-bridge-mcp` finds its prefix from its own
 path and runs the `node` on `PATH`.
@@ -642,11 +651,12 @@ and a `stateDir`, the cable's switch on K-line, the `claude mcp add` line for
 `#{opt_bin}/bimmer-bridge-mcp`, and the `unzip` lines that put the skills into Claude Code (as
 [install.md](install.md#the-skills) gives them); the bridge's own `bridge.json` is optional.
 
-A formula cannot hold the hash of the tag that holds it, so on `main` its `url` names the release
-asset `…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz` and its `sha256` is set only after
-that release is published. Between a version bump and that commit the formula names an asset
-that does not exist yet, then one whose checksum it does not have: `brew install` stops at the
-download or at the checksum, before anything is built or installed. (An older formula's `sha256`:
+A formula cannot hold the hash of the tag that holds it, so its `url` (the release asset
+`…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz`) and its `sha256` change in one commit on
+`main`, after that release is published. A version bump touches neither: until that commit `brew
+install` installs the release before. So the `install` block on `main` must still build the archive
+its `url` names, the last release's, as well as this commit's, which CI builds: a change to it
+between releases keeps the old way beside the new until the next release is published. (An older formula's `sha256`:
 [older setups](history/research/2026-12-older-setups.md#the-formulas-sha256-before-0160).) CI's "Homebrew formula" job proves the formula without a release, on every push but a pull request that changes only docs:
 `scripts/formula-for-archive.mjs` writes a copy whose `url` is the commit's source archive
 (`file://`) and whose `sha256` is its SHA-256 into a scratch tap, then `brew install
@@ -654,15 +664,14 @@ download or at the checksum, before anything is built or installed. (An older fo
 and `scripts/check-staged-server.mjs`.
 
 What stays the owner's:
-1. bump `VERSION` (and `server/`'s two files, and the version in the formula's `url`), merge that to `main`, run `scripts/release.sh` on that
-   commit of `main`, and push the tag `vX.Y.Z` on it (the workflow refuses a tag whose commit
-   `main` never pointed at; that `scripts/release.sh` and CI passed on it is not checked by anything but this
-   order);
+1. bump `VERSION` (and `server/`'s two files), merge that to `main`, run `scripts/release.sh` on that
+   commit of `main` in a worktree of its own ([Releasing](#releasing), step 4), and push the tag `vX.Y.Z` on it when CI has passed there (the workflow refuses
+   a tag whose commit `main` never pointed at or CI did not pass on; that `scripts/release.sh` passed
+   on it is not checked by anything but this order);
 2. read the draft the workflow made, write its notes from the release's section of
    [CHANGELOG.md](../CHANGELOG.md), and publish it;
-3. the follow-up commit on `main` that sets the formula's `sha256` to the line of
-   `bimmer-bridge-X.Y.Z.tar.gz` in that release's `SHA256SUMS`, after checking that its `url`
-   names that file (not `scripts/release.sh`'s local archive, which another git version may pack into other
+3. the follow-up commit on `main` that sets the formula's `url` and `sha256` together: the published
+   release's `bimmer-bridge-X.Y.Z.tar.gz`, and that file's line in its `SHA256SUMS` (not `scripts/release.sh`'s local archive, which another git version may pack into other
    bytes).
 
 `SHA256SUMS` checks that a download is intact, not who made it.

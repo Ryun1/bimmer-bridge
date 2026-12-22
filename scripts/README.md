@@ -22,6 +22,7 @@ Every file, one line each:
 | `write-sha256sums.sh` | a release's checksums: `SHA256SUMS`, or a `.sha256` beside each asset and its check |
 | `check-release-assets.sh` | the last release job's downloads: exactly this version's assets, each matching its `.sha256` |
 | `check-release-tag.sh` | the ref a release is built from is the tag v + VERSION, on a commit of main |
+| `check-ci-passed.sh` | the commit a release is built from has a successful CI run (asked of GitHub with `gh`) |
 | `formula-for-archive.mjs` | a copy of the Homebrew formula that installs a local source archive (CI's formula job) |
 | `ci-plan.mjs` | says which CI jobs a change needs: the macOS jobs unless a pull request changes only docs, and the Release build's legs |
 | `check-staged-server.mjs` | starts a staged install's MCP server through a relative link and asks it for `bridge_health` |

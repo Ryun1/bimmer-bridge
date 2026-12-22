@@ -124,6 +124,14 @@ the reader is closed and no session file is left. A closing recorder also refuse
 arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
 bridge ([tools.md](docs/tools.md#obd_log_stop)).
 
+**`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
+with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
+failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and
+old build in place, together, so the old server can still start.
+
+**Homebrew.** The formula on `main` changes only once a release is published, its address and
+checksum together, so `brew install` works while a release is being made.
+
 ## What changed in 0.17.0
 
 The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job
