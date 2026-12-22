@@ -2169,6 +2169,39 @@ describe("ediabas_sweep", () => {
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_sweep\tconfig_error\t/);
   });
 
+  it.each(["ediabas_sweep", "ediabas_census"])("%s: a group that waited 60 s behind another tool's jobs is not sent late: its own budget stop, nothing marked, and the next call goes on", async (tool) => {
+    car();
+    const clock = { t: NOW };
+    const batches: { ecus: string[]; at: number; within: unknown }[] = [];
+    const { call, auditLines } = await connect({ now: () => clock.t, battery, env: withDir(), expectedModules: { always: ["CAS"], byOption: {} } });
+    await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
+    let other: Promise<{ isError?: boolean }> | null = null;
+    agent.beforeAnswer((r) => {
+      const b = r.body as { job?: string; items?: { ecu: string }[]; startWithinSeconds?: number };
+      if (r.path === "/ediabas/job" && b.job === "STATUS_IBS_MESSWERTE" && other === null) {
+        // Asked while the run's voltage read is out: its batch is queued before the run's group.
+        other = call("ediabas_jobs", { jobs: [{ ecu: "NVE_65", job: "IDENT" }] });
+        return new Promise<void>((res) => setTimeout(res, 50));
+      }
+      if (r.path !== "/ediabas/jobs") return;
+      batches.push({ ecus: b.items!.map((i) => i.ecu), at: (clock.t - NOW) / 1000, within: b.startWithinSeconds });
+      // The other tool's request takes 60 s; the group's checks pass before it ends.
+      if (batches.length === 1) return new Promise<void>((res) => setTimeout(() => ((clock.t += 60_000), res()), 200));
+    });
+    const r = await call(tool, { budgetSeconds: 25 });
+    expect((await other!).isError).toBeFalsy();
+    expect(batches).toEqual([{ ecus: ["NVE_65"], at: 0, within: undefined }]);
+    expect(r.isError).toBeFalsy();
+    expect(r.text).toContain(`Stopped: time budget — call ${tool} again.`);
+    const state = JSON.parse(await readFile(join(dataDir(), tool === "ediabas_sweep" ? "sweep.json" : "census.json"), "utf8")) as { done: object; stopped: object };
+    expect(state.done).toEqual({});
+    expect(state.stopped).toMatchObject({ reason: "time budget", final: false });
+    expect((await auditLines()).at(-1)).toMatch(new RegExp(`\\t${tool}\\tok\\t`));
+    // Not latched, not lost: the next call reads the module.
+    await call(tool, { budgetSeconds: 25 });
+    expect(batches[1]).toEqual({ ecus: ["CAS"], at: 60, within: 15 });
+  });
+
   it("an installed bridge's refusals name its settings file, not config.local.json", async () => {
     car();
     const bridge = "/c/bimmer-bridge/bridge.json";

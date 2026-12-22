@@ -63,6 +63,9 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 - **The approvals notice is not lost.** A call that reads the engine's `health` more than once (the
   drain read, a vehicle order read with its decoder) could drop the `[approvals changed]` notice
   and the audit line's `approvals_changed=1`. It now shows every change it saw, each once.
+- **The sweep and the census judge their limits as a request is written.** A request that waited
+  behind another tool's could go out after the call's time budget or the 10 min car-session limit
+  had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
 
 ## What changed in 0.17.0
 

@@ -1544,14 +1544,14 @@ export function buildServer(parts: ServerParts): McpServer {
   /** The car loop's dependencies for a sweep or census call: every job through the policy, the pre-flight and the session. */
   const runDeps = (store: SweepStore, stopBelowVolts: number, signal: AbortSignal | undefined): SweepDeps => ({
     settingsName: settingsFile,
-    runJob: async (req) => {
-      const r = await ediabas.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS });
+    runJob: async (req, atWrite) => {
+      const r = await ediabas.runJob({ ...req, timeoutSeconds: SWEEP_JOB_TIMEOUT_SECONDS }, atWrite);
       onOk(req.ecu);
       onResult(req, r);
       return r;
     },
     runJobs: async (reqs, o) => {
-      const r = await ediabas.runJobs(reqs, SWEEP_JOB_TIMEOUT_SECONDS, o.startWithinSeconds);
+      const r = await ediabas.runJobs(reqs, SWEEP_JOB_TIMEOUT_SECONDS, o.atWrite);
       r.items.forEach((it, i) => {
         if (it.ok && it.result) {
           onOk(reqs[i]!.ecu);

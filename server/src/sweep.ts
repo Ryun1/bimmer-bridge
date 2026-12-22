@@ -24,7 +24,7 @@ export type SweepPreflight = CarLoopPreflight;
 
 export interface SweepDeps {
   /** Runs one job; throws BridgeError. The caller adds timeoutSeconds, onOk and onResult. */
-  runJob: (req: Request) => Promise<JobResult>;
+  runJob: CarLoopDeps["runJob"];
   /**
    * Runs a group's jobs as one jobs request (CarLoopDeps.runJobs): one item per request, in order;
    * throws BridgeError for a whole-request failure. The caller adds timeoutSeconds, onOk and onResult.

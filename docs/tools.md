@@ -1171,7 +1171,11 @@ job would latch was never sent and keeps its own `[job_would_latch]` line and ma
 error.
 
 **Stops**, checked before every request (each counted at its 10 s worst case against the budget,
-and at 30 s, with the engine's break and `ENDE` graces, against the car session):
+and at 30 s, with the engine's break and `ENDE` graces, against the car session), and again just
+before it is written to the engine, since it may have waited there behind another tool's request.
+A request stopped then was not sent: the call ends with the same stop, its modules stay to do, and
+`startWithinSeconds` is counted from the same moment. The voltage reading a request rests on is from
+the same call, so the budget bounds its age too:
 
 - the call's `budgetSeconds` is used, counted from the start of the call so the vehicle order read
   and the health check count (call again);
