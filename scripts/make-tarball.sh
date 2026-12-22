@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds a binary tarball of the installed layout from a source archive (scripts/make-source-archive.sh)
 # on this machine, and proves it: OUT/bimmer-bridge-VERSION-OS-ARCH.tar.gz, OS linux or macos (from
-# uname), ARCH x86_64 or aarch64. .github/workflows/release.yml makes the two Linux tarballs with it;
-# CI's "Release build" jobs run it on every pull request, on Linux and on macOS (whose tarball is
-# not released: the formula builds from source there).
+# uname), ARCH x86_64 or aarch64. .github/workflows/release.yml makes the two Linux
+# tarballs with it, and scripts/release.sh one for the machine it runs on; CI's "Release build" jobs
+# run it on every pull request on Linux, and on macOS on main (whose tarball is not released: the
+# formula builds from source there).
 #
 # In a temp folder it unpacks the archive (no submodule, no .NET, no owner file), builds kline/ and
 # ediabasd/ with `zig build -Doptimize=ReleaseSafe` (each runs its tests first and installs nothing

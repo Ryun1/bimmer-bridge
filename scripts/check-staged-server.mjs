@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // scripts/check-staged-server.mjs: starts the MCP server of a staged install tree (scripts/stage-install.sh)
-// as a user would, and asks it for bridge_health. release.sh runs it on release/stage, and CI's
-// "Release build" jobs on the tree staged from the source archive.
+// as a user would, and asks it for bridge_health. scripts/make-tarball.sh runs it on the tree
+// it unpacks from its tarball, and CI's "Homebrew formula" job on the tree brew installed.
 //
 // Usage: node scripts/check-staged-server.mjs PREFIX
 //

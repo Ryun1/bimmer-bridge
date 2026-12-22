@@ -1070,6 +1070,17 @@ describe("the actions every workflow uses", () => {
       rmSync(repo.dir, { recursive: true, force: true });
     }
   });
+  it("gives every setup-zig step the version of scripts/zig-pin.json", () => {
+    const pin = (JSON.parse(read("scripts/zig-pin.json")) as { version: string }).version;
+    const steps = workflows.flatMap((file) => {
+      const text = read(file);
+      const versions = [...text.matchAll(/uses: mlugg\/setup-zig@.*\n\s+with:\n\s+version: (\S+)\n/g)].map((m) => `${file}: ${m[1]}`);
+      expect(versions.length, `${file}: a setup-zig step whose version this test cannot read`).toBe(uses(file).filter((u) => u.startsWith("mlugg/setup-zig@")).length);
+      return versions.map((v) => [v, `${file}: ${pin}`]);
+    });
+    expect(steps.length).toBeGreaterThan(0);
+    for (const [found, wanted] of steps) expect(found).toBe(wanted);
+  });
   it("pins the first-party actions/* by major version, as before", () => {
     // A sub-action (actions/cache/restore) is pinned as its action is.
     for (const file of workflows) for (const u of uses(file).filter((u) => u.startsWith("actions/"))) expect(u, `${file}: ${u}`).toMatch(/^actions\/[\w.-]+(?:\/[\w.-]+)?@v\d+$/);

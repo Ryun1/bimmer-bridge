@@ -366,7 +366,10 @@ the engine, then builds the server, last on purpose, so a failed engine build ne
 server beside an old engine. The server's packages are installed in `server/.npm-update/` and
 swapped in when they are complete. If a later step fails, `server/node_modules` and `server/dist`
 are both put back as they were, so the old server can still start; after a kill that leaves no time
-for that, the next run does it first. `--no-engine` skips the engine (and on a Mac the LE helper) and leaves the pin as it is; `--engine-only` builds only the engine (and
+for that, the next run does it first. Only one update runs at a time: a second one stops at once,
+changes nothing and names the first one's process. The lock is `.update-mac.lock` at the repo root; the
+next run takes over a killed run's by itself, and the message says what to delete when it cannot.
+`--no-engine` skips the engine (and on a Mac the LE helper) and leaves the pin as it is; `--engine-only` builds only the engine (and
 the helper); the two together are a usage error. With no `zig`, or one that is not 0.16.0, it
 stops before building anything. Coming from a checkout whose own server you ran, see
 [Coming from an older checkout](#coming-from-an-older-checkout).

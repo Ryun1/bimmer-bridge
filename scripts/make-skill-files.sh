@@ -2,7 +2,8 @@
 # Builds the .skill files a release uploads into OUT: one NAME.skill per folder of skills/ with a
 # SKILL.md, built by skills/install.sh --no-link (into skills/dist/, git-ignored) and copied by
 # name, so a stale file left in skills/dist/ is never uploaded. Links nothing into ~/.claude.
-# .github/workflows/release.yml's source job runs it; so does CI's "Release build" job.
+# .github/workflows/release.yml's source job runs it; so do scripts/release.sh and CI's "Release
+# build" job.
 #
 # Usage: scripts/make-skill-files.sh --out DIR
 # Exit 0 with each file's path printed; 1 when a skill file was not built; 2 on a usage error.

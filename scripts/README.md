@@ -7,13 +7,13 @@ How a release is made: [docs/development.md](../docs/development.md#releasing).
 
 - `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the MCP
   server: `scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
-  ([docs/install.md](../docs/install.md#updating)).
+  ([docs/install.md](../docs/install.md#updating)). One run at a time: a second one stops at once.
 
 Every file, one line each:
 
 | File | What it does |
 |---|---|
-| `release.sh` | one command for a release: versions, a clean tree, every suite held to its skip pin, the ReleaseSafe builds, the stage, the staged health and server, the source archive (`--help`) |
+| `release.sh` | one command for a release: versions, a clean tree, every suite held to its skip pin, then the source archive, a tarball built from it and checked, and the skill files, with the three scripts the release workflow runs (`--help`) |
 | `update-mac.sh` | brings this Mac's bridge up to date: pull, the native engine and its pin (`engine-pin.json`), the MCP server |
 | `stage-install.sh` | lays an already built tree out under a prefix (the installed layout of a tarball and the formula), and checks a tree or a listing for what a release must not hold |
 | `make-source-archive.sh` | the source archive of a release: `git archive` of HEAD, refused if it holds what a release must not |
@@ -32,7 +32,7 @@ Every file, one line each:
 | `check-skips.sh` | holds a suite's skipped count to its pin in `skips.json` |
 | `skips.json` | each suite's skip pins per OS, with each skip's site and reason |
 | `fetch-zig.sh` | fetches the pinned Zig and checks its SHA-256 (CI and the release workflow) |
-| `zig-pin.json` | the Zig version, tarball URLs and SHA-256 values every release build uses |
+| `zig-pin.json` | the Zig version, tarball URLs and SHA-256 values: the one place they are pinned |
 | `linux-suite.sh` | the Zig suites on Linux in a Docker container (below) |
 | `fuzz-progress.sh` | whether a fuzz run is stuck or slow, for `.github/workflows/fuzz.yml` (below) |
 

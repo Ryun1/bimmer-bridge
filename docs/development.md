@@ -405,18 +405,17 @@ own `VERSION` may match too: leave it). The places today:
 
 1. `scripts/zig-pin.json`: `version`, and each platform's tarball URL and SHA-256 from
    <https://ziglang.org/download/index.json>. `scripts/fetch-zig.sh`, `scripts/linux-suite.sh` and
-   `scripts/make-tarball.sh` read it.
+   `scripts/make-tarball.sh` read it, and `scripts/release.sh` and `scripts/update-mac.sh` its `version`.
 2. `Formula/bimmer-bridge.rb`: the Zig resource of each platform (URL and SHA-256, the same as
    `scripts/zig-pin.json`; `tools/test/packaging.test.ts` checks), the unpacked folder name and the
    version check in `install`.
-3. `scripts/release.sh` (`ZIG_WANTED`) and `scripts/update-mac.sh` (`zig_wanted`).
-4. `.github/workflows/ci.yml` (the two `mlugg/setup-zig` steps' `version`) and
-   `.github/workflows/fuzz.yml`.
-5. `minimum_zig_version` in `ediabasd/build.zig.zon`, `kline/build.zig.zon` and
+3. `.github/workflows/ci.yml` and `.github/workflows/fuzz.yml`: the `version` of each
+   `mlugg/setup-zig` step (`tools/test/packaging.test.ts` holds them equal to the pin).
+4. `minimum_zig_version` in `ediabasd/build.zig.zon`, `kline/build.zig.zon` and
    `gate/build.zig.zon`.
-6. The tests that give a stub `zig` the version: `tools/test/packaging.test.ts`,
+5. The tests that give a stub `zig` the version: `tools/test/packaging.test.ts`,
    `tools/test/release.test.ts`, `tools/test/update-mac.test.ts`.
-7. The docs that name the version (this file's Prerequisites, [install.md](install.md), the
+6. The docs that name the version (this file's Prerequisites, [install.md](install.md), the
    READMEs).
 
 Then run every suite: a test that starts or stops skipping under the new Zig fails its pin in
@@ -448,7 +447,8 @@ The order of a release, all of it the owner's (each step is explained below):
 3. Merge that to `main`.
 4. Run `scripts/release.sh` on that commit of `main`, in a clean tree: it must pass. Run it in a
    worktree or clone of its own, not in the checkout whose server Claude runs: it reinstalls
-   `server/node_modules` and rebuilds `server/dist` in place. Before the
+   `server/node_modules` in place (`npm ci`), under a server that may be running, and on a Mac
+   rebuilds `obd-ble/out/obd-ble`, the helper that server starts. Before the
    tag, `tools/preflight-check.ts regression` (from a checkout, on the machine that holds the
    stored sessions; files only) must list no `would_latch` among the jobs that ran `OKAY`
    ([safety.md](safety.md#the-pre-flight-telegram-check)).
@@ -462,10 +462,10 @@ The order of a release, all of it the owner's (each step is explained below):
 
 ```sh
 scripts/release.sh                 # everything
-scripts/release.sh --no-build      # versions and suites only: no build, no stage, no archive
+scripts/release.sh --no-build      # versions and suites only: no archive, no tarball, no skill files
 scripts/release.sh --no-reference  # without the .NET reference's suites (not a release)
 scripts/release.sh --dry-run       # check the versions, the git tree and Zig, and print every step
-scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a release)
+scripts/release.sh --allow-dirty   # go on with a tree that is not clean (not a release)
 ```
 
 `scripts/release.sh` stops at the first failure and:
@@ -475,20 +475,21 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    files). `ediabasd` embeds `VERSION` when it is built; libkline's own version
    (`kline/src/core.zig`) is printed, not compared. The watch side (`watch/server/`, the agent in the
    VM) has versions of its own and is not compared;
-2. refuses a git tree that is not clean unless `--allow-dirty` is given (the build and the stage
-   then hold the changes, the archive, which is `HEAD`, does not; not a release). Not clean means a
+2. refuses a git tree that is not clean unless `--allow-dirty` is given (the suites and the
+   skill files then hold the changes; the archive, and so the tarball built from it, is `HEAD` without
+   them; not a release). Not clean means a
    tracked file with uncommitted changes anywhere, or an untracked file that `.gitignore` does not
    cover under a release input: `VERSION`, `global.json`, `policy/`, `gate/`, `kline/`,
    `ediabasd/`, `server/`, `obd-ble/`, `scripts/`, `tools/`, `skills/` or `reference/`. The message names the untracked
    files;
-3. refuses any Zig but 0.16.0, naming the version it found: a newer Homebrew `zig` must not
+3. refuses any Zig but the one `scripts/zig-pin.json` names (0.16.0), naming the version it found: a newer Homebrew `zig` must not
    silently build a different engine. On a Mac, a run that builds also needs `swiftc`
-   (`xcrun --find swiftc`), for the OBD reader's helper in step 5: without it the run stops here,
+   (`xcrun --find swiftc`), for the OBD reader's helper in steps 5 and 7: without it the run stops here,
    before the suites, with xcrun's own error;
 4. runs every suite of [Test suites](#test-suites) but the watch side's (which CI's "VM watch"
    job runs): kline, gate and ediabasd (`-Drequire_test_ecu=true`), the reference's five .NET
    suites (`--no-reference` leaves them out), the MCP server's and the desk tools' typecheck and
-   tests (after `npm ci` in `server/`, so the packages tested are the ones built and staged),
+   tests (after `npm ci` in `server/`, so the packages tested are the ones step 7 installs),
    `scripts/check-no-bmw-files.sh` and `scripts/check-public-tree.sh`. Before the desk tools' tests it
    builds ediabasd's replay build and the fixture SGBDs (`zig build replay fixtures`), which one
    of them needs and a clean worktree lacks. Each suite runs in its own
@@ -499,52 +500,56 @@ scripts/release.sh --allow-dirty   # build from a tree that is not clean (not a 
    suite's one pinned skip. The golden rewrite check (`scripts/check-golden-rewrite.sh`) needs the
    golden writers run in write mode, which `scripts/release.sh` does not do: CI's "Reference and parity
    harness" job runs it;
-5. builds `kline/` and `ediabasd/` with `zig build -Doptimize=ReleaseSafe` (each runs its tests
-   first and installs nothing if one fails; the engine into `release/engine`, so that a checkout's
-   pinned `ediabasd/zig-out/bin/ediabasd` stays as it was), on a Mac the OBD reader's Bluetooth LE helper
-   (`obd-ble/test.sh`, which builds `obd-ble/out/obd-ble` and checks it with no reader present;
-   `OBD_BLE_BT_TESTS` is emptied for it, so its Bluetooth checks never run in a release; the stage
-   requires the helper on a Mac, and on Linux there is none), the MCP server from nothing (`server/dist` is
-   deleted first: `tsc` never clears it, so a removed source's output would be staged) and one
-   `.skill` file per skill in `skills/dist/` (`skills/install.sh --no-link`,
-   which does not touch `~/.claude/skills`);
-6. lays the build out under `release/stage` with `scripts/stage-install.sh` (below), and runs the
-   staged `bin/ediabasd health` on a scratch config that names no device (health never opens the
-   cable): it must report the engine `ediabasd-zig`, this `VERSION` and a `gate` whose `matches`
-   is true. Then `scripts/check-staged-server.mjs` starts the staged MCP server as a user would:
-   through a relative link to `bin/bimmer-bridge-mcp` in another folder, from a third, with the
-   real `node`, a scratch `HOME` (so the launcher's own `bridge.json` default, absent) and a
-   scratch engine config that names no device. Over MCP it sends `initialize`, `tools/list` (every
-   tool must be there) and `bridge_health` only, never an `ediabas_*` tool, and requires the
-   engine `ediabasd-zig` at this `VERSION`, its frame gate and job policy matching the staged
-   `policy/` files, no `WARNING` line and no file the server could not read;
-7. writes the source archive `release/bimmer-bridge-VERSION.tar.gz` with
+5. on a Mac, for a run that builds, checks the OBD reader's Bluetooth LE helper with
+   `obd-ble/test.sh` (no reader present; `OBD_BLE_BT_TESTS` is emptied for it, so its Bluetooth checks
+   never run in a release): step 7 builds the helper from the archive but does not hold it to its
+   contract. From here on it runs the three scripts the release workflow makes the release's files
+   with ([below](#the-release-workflow-the-tarballs-and-the-homebrew-formula)), and nothing of its own,
+   so what it checks is what a tag ships. They write into `release/`; a run that is not a release
+   (`--no-reference`, a tree that is not clean) writes the same names into `release/not-a-release/`.
+   What an earlier run left there of this version's archive and tarball, and every `.skill` file, is
+   removed before the suites, so a run that fails leaves no older
+   file that reads as its own, and one that fails while it makes them leaves none of them;
+6. writes the source archive `bimmer-bridge-VERSION.tar.gz` with
    `scripts/make-source-archive.sh` (`git archive` of `HEAD`, under the folder
-   `bimmer-bridge-VERSION/`; the release workflow makes the release's own archive with the same
-   script) and its SHA-256 in a `.sha256` file beside it. A run that is not a release (`--no-reference`, a
-   tree that is not clean) names both `bimmer-bridge-VERSION-not-a-release.tar.gz`. The root `.gitattributes` marks `export-ignore`
+   `bimmer-bridge-VERSION/`). The root `.gitattributes` marks `export-ignore`
    what a release does not hold: `watch/server/`, `watch/agent/`, `watch/vm-scripts/`, `watch/deploy/serve.py`,
    `watch/deploy/test_serve.py`, and every `*.cs`, `*.csproj`, `*.sln`, `Directory.Build.props` and
    `global.json` (the submodule's files are never in a `git archive`). The script lists the
    archive and removes it and stops if it holds a `.cs`, `.csproj`, `.sln` or `.ps1`, a path that starts `vm-`,
    `serve.py`, `test_serve.py`, `global.json`, `Directory.Build.props`, an assembly, a BMW file or
-   the submodule's files, or a path outside `bimmer-bridge-VERSION/`. The archive still builds
-   with no .NET and no submodule: CI's "Release build" jobs make a tarball from it with
-   `scripts/make-tarball.sh` on every push (below);
-8. prints the suites' counts, the archive with its SHA-256 and what it leaves out, the staged
-   tree with its size and the engine's health, each `.skill` file with its SHA-256, and "Nothing
-   was pushed, tagged or deployed". `release/` is git-ignored.
+   the submodule's files, or a path outside `bimmer-bridge-VERSION/`. The archive builds
+   with no .NET and no submodule;
+7. builds a tarball for this machine from that archive with `scripts/make-tarball.sh`, in a temp
+   folder, so the checkout's `ediabasd/zig-out/bin/ediabasd` (which `engine-pin.json` pins) and
+   `server/dist` stay as they were. The script builds the engines, the server, the skill files and on a
+   Mac the helper, stages and packs them, unpacks the tarball in another folder and checks that tree:
+   the engine's `health` on a scratch config that names no device (health never opens the cable) must
+   report the engine `ediabasd-zig`, this `VERSION` and a `gate` whose `matches`
+   is true. Then `scripts/check-staged-server.mjs` starts its MCP server as a user would:
+   through a relative link to `bin/bimmer-bridge-mcp` in another folder, from a third, with the
+   real `node`, a scratch `HOME` (so the launcher's own `bridge.json` default, absent) and a
+   scratch engine config that names no device. Over MCP it sends `initialize`, `tools/list` (every
+   tool must be there) and `bridge_health` only, never an `ediabas_*` tool, and requires the
+   engine `ediabasd-zig` at this `VERSION`, its frame gate and job policy matching the staged
+   `policy/` files, no `WARNING` line and no file the server could not read. On a Mac the tarball is
+   a check, not an asset: there Homebrew builds from the source archive;
+8. writes one `.skill` file per skill with `scripts/make-skill-files.sh` (through `skills/dist/`; it
+   does not touch `~/.claude/skills`);
+9. writes the archive's SHA-256 in a `.sha256` file beside it, and prints the suites' counts, the
+   archive with its SHA-256 and what it leaves out, the tarball and each `.skill` file with their
+   SHA-256, whether this was a release, and "Nothing was pushed, tagged or deployed". `release/` is
+   git-ignored.
 
 It never pushes, tags, uploads or deploys anything, never touches the VM, and runs `ediabasd` only
-for that `health` and the staged server's `bridge_health`. The agent in the VM (its zip, the `.ps1` parse, the Update line) is the watch
+for that `health` and that server's `bridge_health`. The agent in the VM (its zip, the `.ps1` parse, the Update line) is the watch
 side's own: `watch/agent/build.sh`, `watch/deploy/serve.py` and CI's "VM watch" job.
 
 ### The installed layout
 
-`scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH] [--engine-prefix DIR]` copies an
-already built tree into the first `DIR` (a new or empty folder) and builds nothing (the engine is
-`ediabasd/zig-out/bin/ediabasd`, or `bin/ediabasd` under `--engine-prefix`, which
-`scripts/release.sh` gives); the release tarball and the Homebrew formula use
+`scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH]` copies an
+already built tree into `DIR` (a new or empty folder) and builds nothing (the engine is
+`ediabasd/zig-out/bin/ediabasd`); the release tarball and the Homebrew formula use
 the same layout:
 
 ```
@@ -616,8 +621,9 @@ re-run the failed job. CI never cancels a run on `main` for a later push, only a
 Zig comes from `scripts/fetch-zig.sh DIR`, which downloads the tarball `scripts/zig-pin.json` names for
 the runner's platform from ziglang.org and checks its SHA-256 before unpacking it (a mismatch
 fails the job before anything is built). `scripts/zig-pin.json` is the one place Zig 0.16.0's URLs
-and SHA-256 values are pinned: `scripts/linux-suite.sh` and `scripts/make-tarball.sh` read it, and a dev
-test holds the formula's resources to it. Elsewhere in CI, `mlugg/setup-zig` is pinned to a full
+and SHA-256 values are pinned: `scripts/linux-suite.sh`, `scripts/make-tarball.sh`, `scripts/release.sh`
+and `scripts/update-mac.sh` read it, and a dev test holds the formula's resources and the workflows'
+versions to it. Elsewhere in CI, `mlugg/setup-zig` is pinned to a full
 commit SHA (the test refuses a tag for any action outside `actions/*`, in the workflows and in
 any composite action under `.github/actions/`). The jobs:
 1. the source archive (`scripts/make-source-archive.sh`) and the `.skill` files, one per skill
