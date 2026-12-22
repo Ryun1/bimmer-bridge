@@ -611,6 +611,57 @@ describe("ObdClient", () => {
     const e = await c.call("dtcs", undefined, 150).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(BridgeError);
     expect(e).toMatchObject({ code: "obd_busy", message: expect.stringMatching(/still working on dtcs.*ask again shortly/i) });
+  const SPAWNING = {
+    spawnIfMissing: true,
+    daemonConfig: { dataDir: "", reader: { kind: "spp" as const, path: "/dev/cu.FAKE-OBD" }, policyPath: defaultObdPolicyPath() },
+  };
+
+  it("meets a recorder on its way out (its socket gone, its lock still held): a new one is started once the lock is free", async () => {
+    let release: () => void = () => {};
+    const old = await daemon({
+      openPort: async () => {
+        const elm = new FakeElm(SCRIPT, { delayMs: 1 });
+        elms.push(elm);
+        return {
+          write: (l) => elm.write(l),
+          onData: (cb) => elm.onData(cb),
+          onClose: (cb) => elm.onClose(cb),
+          close: () => elm.close(),
+          released: new Promise<void>((r) => {
+            release = r;
+          }),
+        };
+      },
+    });
+    await (await client()).call("read", { pids: ["rpm"] });
+    const closing = old.close();
+    // Longer than a new recorder takes to find the lock held and exit.
+    setTimeout(() => release(), 800);
+    const c = await ObdClient.connect({ ...SPAWNING, dataDir: dir, spawn: () => void daemon() });
+    clients.push(c);
+    expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
+    await closing;
+  });
+
+  it("a recorder that drops the connection before it answers is on its way out too: another is started", async () => {
+    const { server } = await fakeRecorder((s) => {
+      server.close();
+      s.destroy();
+    });
+    let spawns = 0;
+    const c = await ObdClient.connect({
+      ...SPAWNING,
+      dataDir: dir,
+      spawn: () => {
+        spawns++;
+        void daemon();
+      },
+    });
+    clients.push(c);
+    expect(spawns).toBe(1);
+    expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
+  });
+
     expect((e as Error).message).not.toMatch(/restart Claude/);
   });
 
@@ -688,6 +739,9 @@ describe("the reader kinds", () => {
 
   it("a log on an spp reader writes the header reader byte for byte as before", async () => {
     await readerDaemon(SPP);
+    // The recorder goes on with the op it was given: nothing says otherwise.
+    expect((e as Error).message).not.toMatch(/nothing more was sent/i);
+    expect((e as Error).message).toMatch(/goes on with it/);
     const c = await client();
     const started = await c.call<{ session: string }>("logStart", { pids: ["rpm"], label: "spp" });
     await c.call("logStop");
