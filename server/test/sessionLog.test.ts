@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JobResult } from "../src/apiTypes.js";
 import { faultHistory } from "../src/faultHistory.js";
-import { timelineOf } from "../src/readings.js";
+import { readingIn, timelineOf } from "../src/readings.js";
 import { SessionLog } from "../src/sessionLog.js";
 import { visitStore } from "../src/sessionReportInputs.js";
 
@@ -180,8 +180,8 @@ describe("the .json sessions of earlier versions", () => {
     expect(jobs()).toEqual(["A", "B", "A"]);
     expect(store.sessions()).toEqual([{ start: START }]);
     const v = timelineOf(store).visits()[0]!;
-    expect(v.latest("N62_TUE", "A")!.sets).toEqual([{ A: 2 }]);
-    expect(v.latest("N62_TUE", "B", "7")!.sets).toEqual([{ B: 1 }]);
+    expect(readingIn(v.latest("N62_TUE", "A"))!.sets).toEqual([{ A: 2 }]);
+    expect(readingIn(v.latest("N62_TUE", "B", "7"))!.sets).toEqual([{ B: 1 }]);
     expect(readFileSync(json(), "utf8")).toBe(text);
     expect(logs).toEqual([]);
   });
@@ -213,13 +213,13 @@ describe("the .json sessions of earlier versions", () => {
     const text = put(json(), { start: START, reads: { "CAS:FS_LESEN": old("CAS", "FS_LESEN", fault, change), "X:Y": null, "N62_TUE:FS_LESEN": old("N62_TUE", "FS_LESEN", fault), "KGM_60:FS_LESEN": noVariant } });
     const { store, logs } = open();
     const session = timelineOf(store).session(START);
-    expect(["N62_TUE", "KGM_60", "CAS"].map((m) => session.latest(m, "FS_LESEN")?.asked)).toEqual(["N62_TUE", "KGM_60", undefined]);
-    const shown = faultHistory({ code: "9317", includeInfoMemory: false }, null, "p", [session], {});
+    expect(["N62_TUE", "KGM_60", "CAS"].map((m) => readingIn(session.latest(m, "FS_LESEN"))?.asked)).toEqual(["N62_TUE", "KGM_60", undefined]);
+    const shown = faultHistory({ code: "9317", includeInfoMemory: false }, null, "p", timelineOf(store), {});
     expect(shown).toContain("N62_TUE 9317 — made up");
     expect(shown).toContain("KGM_60 9317 — made up");
     expect(shown).not.toContain("CAS 9317");
     store.record(T0, { ecu: "CAS", job: "FS_LESEN" }, result([{ C: 1 }], { variant: "CAS" }));
-    expect(timelineOf(store).session(START).latest("CAS", "FS_LESEN")?.sets).toEqual([{ C: 1 }]);
+    expect(readingIn(timelineOf(store).session(START).latest("CAS", "FS_LESEN"))?.sets).toEqual([{ C: 1 }]);
     expect(readFileSync(json(), "utf8")).toBe(text);
     expect(logs).toEqual([`warning: ${json()} holds 2 entries this server does not recognise (CAS:FS_LESEN, X:Y): kept in the file, not used.`]);
   });

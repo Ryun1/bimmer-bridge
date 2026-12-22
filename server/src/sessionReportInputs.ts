@@ -3,7 +3,7 @@ import type { CarEvent } from "./carLog.js";
 import { localTime } from "./formatCommon.js";
 import type { OdometerOffsets } from "./mileage.js";
 import { timelineOf, type Reading, type ReadStore, type Timeline, type Visit } from "./readings.js";
-import { comparedBlock3, diffVisits, pickPair } from "./sessionDiff.js";
+import { changesAsText, comparedBlock3, compareVisits, diffVisits, pickPair, type Changes } from "./sessionDiff.js";
 import { readTrendSeed, TREND_SEED_FILE, trendRows, type TrendOptions, type TrendRows } from "./trend.js";
 import { maskDeep, vinsIn } from "./vinMask.js";
 
@@ -34,6 +34,8 @@ export interface StoredVisit {
   cur: Visit;
   /** The text of ediabas_changes, or why there is none, for a reader who does not know the bridge. */
   diff: string;
+  /** `diff` as data; only with a comparison. */
+  changes?: Changes;
   /** Why there is no comparison, as ediabas_changes says it (sessions and their times); only without one. */
   why?: string;
   /** The start (ISO) of the visit compared with; undefined: none. */
@@ -63,7 +65,8 @@ export function storedVisit(tl: Timeline, session: string | undefined, offsets: 
   if (!pair.cur) return { none: "error" in pair ? pair.error : "" };
   const { cur } = pair;
   if ("error" in pair) return { cur, diff: "No earlier visit is stored to compare with.", why: pair.error };
-  return { cur, prevStart: pair.prev.start, diff: diffVisits(tl, cur, offsets, events), block3Previous: (r) => comparedBlock3(tl, cur, r) };
+  const changes = compareVisits(tl, cur, offsets, events);
+  return { cur, prevStart: pair.prev.start, diff: changesAsText(changes), changes, block3Previous: (r) => comparedBlock3(tl, cur, r) };
 }
 
 /** What the trend shows of `visits` (newest first): the newest `last`, oldest first. */

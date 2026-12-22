@@ -53,34 +53,89 @@ export type Named = Pick<Reading, "asked" | "module">;
 /** The name alone, as a read sent to it: what a view that looks a module up by its SGBD or group has. */
 const named = (who: string | Named): Named => (typeof who === "string" ? { asked: who.toUpperCase(), module: who.toUpperCase() } : who);
 
-/** The group names each variant answered to, over the reads of one comparison. */
-export type Groups = ReadonlyMap<string, ReadonlySet<string>>;
+/** Per variant, the group names that reads of a comparison were sent to, and whether they are told apart. */
+export type Groups = ReadonlyMap<string, { names: ReadonlySet<string>; apart: boolean }>;
 
-export function groupsIn(...reads: Iterable<Named>[]): Groups {
-  const out = new Map<string, Set<string>>();
-  for (const list of reads) for (const r of list) if (r.asked !== r.module) out.set(r.module, (out.get(r.module) ?? new Set()).add(r.asked));
+/**
+ * The group names in one visit's reads. Two of one variant are told apart (a left and a right module
+ * on one SGBD, say) when the visit holds the same job with the same arguments sent to both: nobody
+ * reads one module twice over by two names. Otherwise they are two names of one module.
+ */
+function groupsIn(visit: Iterable<Pick<Reading, "asked" | "module" | "job" | "args">>): Groups {
+  const out = new Map<string, { names: Set<string>; apart: boolean }>();
+  const sentTo = new Map<string, string>();
+  for (const r of visit) {
+    if (r.asked === r.module) continue;
+    const g = out.get(r.module) ?? { names: new Set<string>(), apart: false };
+    out.set(r.module, g);
+    g.names.add(r.asked);
+    const key = JSON.stringify([r.module, r.job, r.args.toUpperCase()]);
+    const other = sentTo.get(key);
+    if (other === undefined) sentTo.set(key, r.asked);
+    else if (other !== r.asked) g.apart = true;
+  }
   return out;
 }
 
 const joined = (a: Groups, b: Groups): Groups => {
   const out = new Map(a);
-  for (const [variant, names] of b) out.set(variant, new Set([...(a.get(variant) ?? []), ...names]));
+  for (const [variant, g] of b) {
+    const had = a.get(variant);
+    out.set(variant, had ? { names: new Set([...had.names, ...g.names]), apart: had.apart || g.apart } : g);
+  }
   return out;
 };
 
-/** Two group names answered as this variant: a left and a right module, say, on one SGBD. */
-const twins = (groups: Groups, variant: string): boolean => (groups.get(variant)?.size ?? 0) > 1;
+/** The group names of a comparison that looks at these visits. */
+export const groupsOf = (visits: Iterable<Pick<Visit, "groups">>): Groups => [...visits].reduce<Groups>((all, v) => joined(all, v.groups()), new Map());
 
 /**
- * The one rule for "of one module": sent to the same name, or answered by the same variant with at
- * least one of them sent to the variant's own name. Two group names are never one module, whatever
- * answered. It is not transitive: where the comparison (`groups`, from its reads) holds two group
- * names of the variant, its own name could be either, so a read sent to that is only of one module
- * with others sent to it.
+ * The one rule for "of one module": one variant is one module, by whatever names it was asked, and so
+ * is one name asked, whatever answered (the module was replaced). Only where the variant's group
+ * names are told apart (`groups`: of the whole comparison) are its reads of one module by the name
+ * asked alone; one sent to the variant's own name, which could be either, stands alone.
  */
 export function sameModule(a: Named, b: Named, groups: Groups): boolean {
-  if (a.asked === b.asked) return true;
-  return a.module === b.module && (a.asked === a.module || b.asked === b.module) && !twins(groups, a.module);
+  return a.asked === b.asked || (a.module === b.module && groups.get(a.module)?.apart !== true);
+}
+
+/** The answer to a look-up by a variant's own name when its reads are of modules told apart. */
+export interface ToldApart {
+  variant: string;
+  /** The group names, sorted. */
+  names: string[];
+  /** `SAME was read as D_A and D_B, which are told apart`. */
+  what: string;
+  /** `what`, and what to do about it. */
+  why: string;
+}
+
+/** What a look-up finds: a read, why the name does not say which module, or nothing: not read. */
+export type Found = Reading | ToldApart | undefined;
+export const isReading = (f: Found): f is Reading => f !== undefined && "sets" in f;
+/** The read alone, where the reason has no place. */
+export const readingIn = (f: Found): Reading | undefined => (isReading(f) ? f : undefined);
+
+/** A name alone, as a read sent to it: of the variant that answered to it, when it is a group's. */
+export function nameIn(name: string, groups: Groups): Named {
+  const [variant] = [...groups].find(([, g]) => g.names.has(name)) ?? [name];
+  return { asked: name, module: variant };
+}
+
+/** Why `variant` alone does not name a module, or undefined when it does. */
+export function toldApart(variant: string, groups: Groups): ToldApart | undefined {
+  const g = groups.get(variant);
+  if (!g?.apart) return undefined;
+  const names = [...g.names].sort();
+  const what = `${variant} was read as ${names.slice(0, -1).join(", ")} and ${names.at(-1)}, which are told apart`;
+  return { variant, names, what, why: `${what}: name one of them` };
+}
+
+/** The newest of `reads` that is of the module `of`; none, but some of its variant's modules told apart: why. */
+function find(of: Named, reads: Reading[], groups: Groups, as: (r: Reading) => Named = (r) => r): Found {
+  const found = newestOf(reads.filter((r) => sameModule(as(r), of, groups)));
+  if (found || of.asked !== of.module || !reads.some((r) => as(r).module === of.module)) return found;
+  return toldApart(of.module, groups);
 }
 
 /** The newest read of each module in `reads`, in the order the modules first come. */
@@ -90,9 +145,9 @@ export function newestOfEach(reads: readonly Reading[], groups: Groups): Reading
   return [...new Set(reads.map((r) => found.find((f) => sameModule(f, r, groups))!))];
 }
 
-/** The module's name in a view: its SGBD, and the name asked where two groups share that. `clean`: applied to each name. */
+/** The module's name in a view: its SGBD, and the name asked where the SGBD's group names are told apart. `clean`: applied to each name. */
 export function moduleName(who: Named, groups: Groups, clean: (name: string) => string = (n) => n): string {
-  return who.asked !== who.module && twins(groups, who.module) ? `${clean(who.module)} (asked as ${clean(who.asked)})` : clean(who.module);
+  return who.asked !== who.module && groups.get(who.module)?.apart ? `${clean(who.module)} (asked as ${clean(who.asked)})` : clean(who.module);
 }
 
 // ---------------------------------------------------------------------------
@@ -115,7 +170,7 @@ export interface Visit {
    * The newest read of `job` with `args` (default none) of a module: of the one a read (`who`) is of,
    * or by a name. `groups`: of the whole comparison, default the visit's own.
    */
-  latest(who: string | Named, job: string, args?: string, groups?: Groups): Reading | undefined;
+  latest(who: string | Named, job: string, args?: string, groups?: Groups): Found;
   /** The visit's reads: the newest of each name asked, job and arguments. */
   readings(): Reading[];
   /** The group names its reads were sent to. */
@@ -152,14 +207,16 @@ export interface Timeline {
   previous(v: Pick<Visit, "start">): Visit | undefined;
   /**
    * The read to compare `v`'s with, of the module that `who` (a read, or a name) is of: the previous
-   * visit's, else (`standIn`) the newest from a visit before that. `wanted`: reads it refuses do not count.
+   * visit's, else (`standIn`) the newest from a visit before that; or why the name does not say which.
+   * `wanted`: reads it refuses do not count. `groups`: of the whole comparison, when it looks at more
+   * than `v` and the visits come to here.
    */
-  before(v: Pick<Visit, "start">, who: string | Named, job: string, args?: string, wanted?: (r: Reading) => boolean): Earlier | undefined;
+  before(v: Pick<Visit, "start">, who: string | Named, job: string, o?: { args?: string; wanted?: (r: Reading) => boolean; groups?: Groups }): Earlier | ToldApart | undefined;
   /**
    * The newest read that `wanted` takes of the module `who` is of, of every read stored: repeats
    * within a session count too. `as`: how a read is named for the rule, default as stored.
    */
-  newest(who: Named, wanted: (r: Reading) => boolean, as?: (r: Reading) => Named): Reading | undefined;
+  newest(who: Named, wanted: (r: Reading) => boolean, as?: (r: Reading) => Named): Found;
 }
 
 /** `start` and the sessions that started less than VISIT_GAP_MS before it. `sessions` and the answer newest first. */
@@ -217,8 +274,7 @@ export function timelineOf(store: ReadStore): Timeline {
       readings: () => (readings ??= gather(v.sessions)),
       groups: () => (groups ??= groupsIn(v.readings())),
       latest(who, job, args = "", within = v.groups()) {
-        const of = named(who);
-        return newestOf(v.readings().filter((r) => r.job === job && r.args === args && sameModule(r, of, within)));
+        return find(named(who), v.readings().filter((r) => r.job === job && r.args === args), within);
       },
     };
     return v;
@@ -289,27 +345,31 @@ export function timelineOf(store: ReadStore): Timeline {
     session: (start) => visitOf(start, [start]),
     earlier,
     previous: (v) => first(earlier(v)),
-    before(v, who, job, args = "", wanted = () => true) {
+    before(v, who, job, { args = "", wanted = () => true, groups: within } = {}) {
       const of = named(who);
-      let groups = joined(groupsIn([of]), visit(v.start).groups());
+      let groups = joined(within ?? new Map(), visit(v.start).groups());
       let standIn = false;
+      let why: ToldApart | undefined;
       for (const w of earlier(v)) {
         groups = joined(groups, w.groups());
-        const reading = w.latest(of, job, args, groups);
-        if (reading && wanted(reading)) return { reading, standIn, groups };
+        const found = w.latest(of, job, args, groups);
+        if (isReading(found) && wanted(found)) return { reading: found, standIn, groups };
+        if (found && !isReading(found)) why = found;
         standIn = true;
       }
-      return undefined;
+      return why;
     },
     newest(who, wanted, as = (r) => r) {
-      let groups = groupsIn([who]);
+      let groups: Groups = new Map();
+      let why: ToldApart | undefined;
       for (const v of all) {
         const reads = v.sessions.flatMap((s) => load(s)!);
-        groups = joined(groups, groupsIn(reads.map(as)));
-        const found = newestOf(reads.filter((r) => Number.isFinite(r.at) && wanted(r) && sameModule(as(r), who, groups)));
-        if (found) return found;
+        groups = joined(groups, groupsIn(reads.map((r) => ({ ...as(r), job: r.job, args: r.args }))));
+        const found = find(who, reads.filter((r) => Number.isFinite(r.at) && wanted(r)), groups, as);
+        if (isReading(found)) return found;
+        why = found ?? why;
       }
-      return undefined;
+      return why;
     },
   };
 }
@@ -335,6 +395,12 @@ const NO_TIME = "(time not known)";
 
 /** When it was taken, in the Mac's local time. */
 export const takenAt = (r: Pick<Reading, "at">): string => (Number.isFinite(r.at) ? localTime(new Date(r.at)) : NO_TIME);
+
+/** The names two compared reads were sent to, when they are two groups of one variant: `asked as D_MOTOR, the earlier read as D_0012`; else null. */
+export function namesNote(cur: Named, earlier: Named): string | null {
+  if (cur.asked === earlier.asked || cur.asked === cur.module || earlier.asked === earlier.module) return null;
+  return `asked as ${cur.asked}, the earlier read as ${earlier.asked}`;
+}
 
 /** The reading as the earlier read a view compares with. */
 export const asStoredRead = (r: Reading): StoredRead => ({ at: Number.isFinite(r.at) ? new Date(r.at).toISOString() : NO_TIME, sets: r.sets });

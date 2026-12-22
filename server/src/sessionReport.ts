@@ -5,7 +5,7 @@ import { detailLines, formatFaultTable, formatJobResult, hasOwnView, hasStatusPa
 import type { Meaning } from "./valueMeanings.js";
 import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import { asResult, asStoredRead, detailOf, isFrom, takenAt, type Reading, type Visit } from "./readings.js";
+import { asResult, asStoredRead, detailOf, isFrom, readingIn, takenAt, type Reading, type Visit } from "./readings.js";
 import { readBefore } from "./sessionDiff.js";
 import type { CarEvent } from "./carLog.js";
 import type { ViewContext } from "./historyStore.js";
@@ -32,7 +32,7 @@ function blockContext(v: Visit, r: Reading, earlierBlock3: ((r: Reading) => Read
   const before = earlierBlock3?.(r);
   const previous = before ? asStoredRead(before) : undefined;
   if (r.job === BLOCK_3) return previous ? { previous } : {};
-  const own = v.latest(r, BLOCK_3);
+  const own = readingIn(v.latest(r, BLOCK_3));
   return { ...(own ? { batch: [asResult(own)], block3ReadAt: own.at } : {}), ...(previous ? { block3Previous: previous } : {}) };
 }
 

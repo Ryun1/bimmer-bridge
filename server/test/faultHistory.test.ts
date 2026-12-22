@@ -2,11 +2,10 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { faultHistory, readSeed, type SeedEntry } from "../src/faultHistory.js";
+import { faultHistory as historyOf, readSeed, type SeedEntry } from "../src/faultHistory.js";
 import { localTime } from "../src/formatCommon.js";
-import type { Visit } from "../src/readings.js";
 import type { SnapshotRead } from "../src/snapshotStore.js";
-import { snap, visit } from "./stored.js";
+import { snap, timeline, type SessionSnapshot } from "./stored.js";
 
 const dir = mkdtempSync(join(tmpdir(), "seed-"));
 const seedFile = (name: string, body: unknown): string => {
@@ -18,7 +17,8 @@ const entry = (over: Record<string, unknown> = {}) => ({ ecu: "N62_TUE", code: "
 
 const list = (ecu: string, variant: string | null, faults: Record<string, unknown>[]): SnapshotRead => ({ ecu, job: "FS_LESEN", args: "", at: "", variant, sets: faults });
 const fault = (code: number, over: Record<string, unknown> = {}) => ({ F_ORT_NR: code, F_ORT_TEXT: `text ${code}`, F_VORHANDEN_TEXT: "Fehler momentan vorhanden", F_HFK: 3, ...over });
-const session = (start: string, reads: SnapshotRead[]): Visit => visit(snap(start, reads.map((r) => ({ ...r, at: r.at || start }))));
+const session = (start: string, reads: SnapshotRead[]): SessionSnapshot => snap(start, reads.map((r) => ({ ...r, at: r.at || start })));
+const faultHistory = (q: Parameters<typeof historyOf>[0], seed: Parameters<typeof historyOf>[1], path: string, sessions: SessionSnapshot[], offsets: Parameters<typeof historyOf>[4]) => historyOf(q, seed, path, timeline(...sessions), offsets);
 const T1 = "2026-12-01T10:00:00Z";
 const T2 = "2026-12-02T10:00:00Z";
 const T3 = "2026-12-03T10:00:00Z";

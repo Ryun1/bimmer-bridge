@@ -7,7 +7,7 @@ import { readFaults, runJobBatch, type BatchDeps, type History } from "./faults.
 import { localTime } from "./formatCommon.js";
 import { detailCodes, MAX_DETAILS, type SilentEcu } from "./formatEdiabas.js";
 import type { OdometerOffsets } from "./mileage.js";
-import { asResult, type Reading, type Visit } from "./readings.js";
+import { asResult, isReading, readingIn, type Reading, type Visit } from "./readings.js";
 
 /**
  * ediabas_drain_read: the standard drain read's three steps, which of them the car session's stored
@@ -72,8 +72,14 @@ function storedDetailCodes(r: Reading | undefined): number[] {
  * `session` null holds nothing.
  */
 export function drainReadsMissing(session: Pick<Visit, "latest"> | null, step: DrainStep, extraEcus: string[]): string[] {
-  const find = (ecu: string, job: string, args = "") => session?.latest(ecu, job, args);
-  if (step === 1) return DRAIN_BATCH.filter((b) => find(b.ecu, b.job) === undefined).map((b) => `${b.ecu}:${b.job}`);
+  const get = (ecu: string, job: string, args = "") => session?.latest(ecu, job, args);
+  const find = (ecu: string, job: string, args = "") => readingIn(get(ecu, job, args));
+  /** The read as it is named when it is missing, with the reason when it is not that nobody read it. */
+  const named = (ecu: string, job: string, args = "") => {
+    const f = get(ecu, job, args);
+    return `${ecu}:${job}${args === "" ? "" : `:${args}`}${f && !isReading(f) ? ` (${f.why})` : ""}`;
+  };
+  if (step === 1) return DRAIN_BATCH.filter((b) => find(b.ecu, b.job) === undefined).map((b) => named(b.ecu, b.job));
   const { ecus, info } = listStep(step, extraEcus);
   const lists = ecus.map((e) => {
     const ecu = e.toUpperCase();
@@ -81,14 +87,14 @@ export function drainReadsMissing(session: Pick<Visit, "latest"> | null, step: D
   });
   const missing: string[] = [];
   for (const l of lists) {
-    if (!l.fs) missing.push(`${l.ecu}:FS_LESEN`);
-    if (info && !l.is) missing.push(`${l.ecu}:IS_LESEN`);
+    if (!l.fs) missing.push(named(l.ecu, "FS_LESEN"));
+    if (info && !l.is) missing.push(named(l.ecu, "IS_LESEN"));
   }
   const wanted = [
     ...lists.flatMap((l) => storedDetailCodes(l.fs).map((code) => ({ ecu: l.ecu, job: "FS_LESEN_DETAIL", code }))),
     ...lists.flatMap((l) => storedDetailCodes(l.is).map((code) => ({ ecu: l.ecu, job: "IS_LESEN_DETAIL", code }))),
   ].slice(0, MAX_DETAILS);
-  for (const w of wanted) if (find(w.ecu, w.job, String(w.code)) === undefined) missing.push(`${w.ecu}:${w.job}:${w.code}`);
+  for (const w of wanted) if (find(w.ecu, w.job, String(w.code)) === undefined) missing.push(named(w.ecu, w.job, String(w.code)));
   return missing;
 }
 
@@ -216,7 +222,7 @@ export async function runDrain(d: DrainDeps, memory: DrainMemory, o: { ecus: str
     }
     // What the step did not store. The extras are the caller's names: printed cleaned, as
     // the other tools print a name.
-    const missing = drainReadsMissing(d.stored(session), step, extras).map((k) => cleanText(k, 100));
+    const missing = drainReadsMissing(d.stored(session), step, extras).map((k) => cleanText(k, 300));
     const errors = [...new Set(codes)].map((c) => `[${c}]`).join(", ");
     const notStored = (then: string | null) => (missing.length ? `Not stored in step ${step}: ${missing.join(", ")}${errors ? ` (${errors})` : ""}${then ? `; ${then}` : ""}.` : null);
     // A step the client cancelled (readFaults returns, with its unsent requests as items)

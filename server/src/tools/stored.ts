@@ -122,7 +122,7 @@ export function reportTools(d: ToolDeps, held: HeldMeanings): Tool[] {
         const { cur } = visit;
         const report = buildVisitReport({
           cur,
-          diff: visit.diff,
+          diff: visit.changes ?? visit.diff,
           prev: visit.prevStart,
           offsets: odometerOffsets,
           trend: trendUpTo(tl, d.dataDir, cur.start, 10, events),
@@ -170,8 +170,7 @@ export function historyTools(d: ToolDeps): Tool[] {
         if (!a.ecu?.trim() && !a.code?.trim()) throw invalidArguments("Give an ecu, a code, or both.");
         const seedPath = join(d.dataDir, SEED_FILE);
         const tl = timelineOf(store);
-        const sessions = tl.sessions.map((s) => tl.session(s.start));
-        return faultHistory({ ecu: a.ecu, code: a.code, includeInfoMemory: a.includeInfoMemory === true }, readSeed(seedPath), seedPath, sessions, odometerOffsets);
+        return faultHistory({ ecu: a.ecu, code: a.code, includeInfoMemory: a.includeInfoMemory === true }, readSeed(seedPath), seedPath, tl, odometerOffsets);
       },
     }),
     tool({

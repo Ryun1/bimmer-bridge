@@ -7,7 +7,7 @@ import { group, localTime, miles, numberField, storedTime, valueText } from "./f
 import { findKey } from "./formatEdiabas.js";
 import { BLOCK3_CAPACITY, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { isNoStamp, type OdometerOffsets } from "./mileage.js";
-import { asResult, detailOf, type Reading, type Timeline, type Visit } from "./readings.js";
+import { asResult, detailOf, groupsOf, isReading, type Groups, type Reading, type Timeline, type Visit } from "./readings.js";
 import { entries } from "./sessionDiff.js";
 import { saveReport } from "./sessionReport.js";
 
@@ -109,26 +109,57 @@ const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 const num = (n: number): string => String(Math.round(n * 1000) / 1000);
 const withUnit = (n: number, unit: string): string => (unit ? `${num(n)} ${unit}` : num(n));
 
+/** A cell of a module looked up by an SGBD's own name whose group names are told apart; the note under the table says why. */
+const TOLD_APART = "told apart";
+
+/** One row's look-ups: by name, over the group names of every visit shown; a reason not to answer is kept in `why`. */
+interface Look {
+  tl: Timeline;
+  visit: Visit;
+  groups: Groups;
+  why: Set<string>;
+}
+
+/** The visit's read, or the cell for want of one (`none`: when it was not read). */
+function look(l: Look, who: string, job: string, none: string): Reading | string {
+  const f = l.visit.latest(who, job, "", l.groups);
+  if (isReading(f)) return f;
+  if (f) l.why.add(f.why);
+  return f ? TOLD_APART : none;
+}
+
+/** The earlier read of `sgbd job` that the row's is compared with, or `?`. `standsIn`: one from a visit before the previous one does too. */
+function earlierOf(l: Look, sgbd: string, job: string, standsIn: boolean): Reading | string {
+  const own = l.visit.latest(sgbd, job, "", l.groups);
+  const f = l.tl.before(l.visit, isReading(own) ? own : sgbd, job, { groups: l.groups });
+  if (!f) return "?";
+  if ("reading" in f) return f.standIn && !standsIn ? "?" : f.reading;
+  l.why.add(f.why);
+  return TOLD_APART;
+}
+
 /** `<value> <unit>` of `field` in the session's read of `sgbd job`, or `–`. */
-function valueCell(s: Visit, sgbd: string, job: string, field: string): string {
-  const r = s.latest(sgbd, job);
-  const f = r ? numberField(r.sets, field) : undefined;
+function valueCell(l: Look, sgbd: string, job: string, field: string): string {
+  const r = look(l, sgbd, job, NOT_READ);
+  if (typeof r === "string") return r;
+  const f = numberField(r.sets, field);
   return f ? withUnit(f.value, valueText(f.unit, 10)) : NOT_READ;
 }
 
 /** The dash's reading in miles (KOMB60 gives km), `no stamp` for an all-ones value, or `–`. */
-function dashCell(s: Visit): string {
-  const r = s.latest("KOMB60", DASH);
-  const f = r ? numberField(r.sets, "STAT_GWSZ_ANZEIGE_WERT") : undefined;
+function dashCell(l: Look): string {
+  const r = look(l, "KOMB60", DASH, NOT_READ);
+  if (typeof r === "string") return r;
+  const f = numberField(r.sets, "STAT_GWSZ_ANZEIGE_WERT");
   if (!f) return NOT_READ;
   if (isNoStamp(f.value)) return "no stamp";
   return miles(f.value).replace(/ mi$/, "");
 }
 
 /** The newest 3 completed-cycle codes; `seen` collects each code's stored text. */
-function sleepCell(s: Visit, seen: Map<string, string>): string {
-  const r = s.latest(DME, PM_INFO_1);
-  if (!r) return NOT_READ;
+function sleepCell(l: Look, seen: Map<string, string>): string {
+  const r = look(l, DME, PM_INFO_1, NOT_READ);
+  if (typeof r === "string") return r;
   const values = completedCycleValues(r.sets).slice(0, 3).map(cycleCode);
   for (const v of values) if (v.text !== undefined && !seen.has(v.code)) seen.set(v.code, v.text);
   return values.length ? values.map((v) => v.code).join(" / ") : "no values";
@@ -138,9 +169,10 @@ function sleepCell(s: Visit, seen: Map<string, string>): string {
  * The completed sleep cycles new since the earlier read `a` (the row's `pm1`): the count, then the codes
  * other than 0 (no violation, no standing consumer) with their counts; `?` when either read is missing.
  */
-function newCyclesCell(cur: Visit, a: Reading | undefined): string {
-  const b = cur.latest(DME, PM_INFO_1);
-  if (!a || !b) return "?";
+function newCyclesCell(l: Look, a: Reading | string): string {
+  const b = look(l, DME, PM_INFO_1, "?");
+  if (typeof b === "string") return b;
+  if (typeof a === "string") return a;
   const before = completedCycleValues(a.sets);
   const now = completedCycleValues(b.sets);
   if (!before.length || !now.length || before.length !== now.length) return "not compared";
@@ -156,19 +188,20 @@ function newCyclesCell(cur: Visit, a: Reading | undefined): string {
 }
 
 /** The calculated engine-off average since the earlier read `a` (the row's `pm1`), whole mA; `?` without one, `–` when it cannot be calculated. */
-function offDrainCell(cur: Visit, a: Reading | undefined): string {
-  if (!a) return "?";
-  const b = cur.latest(DME, PM_INFO_1);
-  const off = a && b ? chargeBetween(a, b).off : undefined;
+function offDrainCell(l: Look, a: Reading | string): string {
+  if (typeof a === "string") return a;
+  const b = look(l, DME, PM_INFO_1, NOT_READ);
+  if (typeof b === "string") return b;
+  const { off } = chargeBetween(a, b);
   return off ? String(off.mA) : NOT_READ;
 }
 
 /** Block 3 rows of `cur` not in the previous visit's read, by module; `?` when either read is missing (an older visit's does not stand in). */
-function wakeCell(tl: Timeline, cur: Visit): string {
-  const b = cur.latest(KGM, BLOCK_3);
-  const before = b && tl.before(cur, b, BLOCK_3);
-  const a = before && !before.standIn ? before.reading : undefined;
-  if (!a || !b) return "?";
+function wakeCell(l: Look): string {
+  const b = look(l, KGM, BLOCK_3, "?");
+  if (typeof b === "string") return b;
+  const a = earlierOf(l, KGM, BLOCK_3, false);
+  if (typeof a === "string") return a;
   const old = parseBlock(asResult(a)).records;
   const now = parseBlock(asResult(b)).records;
   const keys = new Set(old.map(rowKey));
@@ -193,15 +226,15 @@ function stateOf(p: string | undefined): string {
 }
 
 /** `present` / `stored` / `absent` / `not read`; an info code adds its detail read's frequency. */
-function codeCell(s: Visit, c: TrendCode): string {
-  const list = s.latest(c.ecu, c.info ? "IS_LESEN" : "FS_LESEN");
-  if (!list) return "not read";
+function codeCell(l: Look, c: TrendCode): string {
+  const list = look(l, c.ecu, c.info ? "IS_LESEN" : "FS_LESEN", "not read");
+  if (typeof list === "string") return list;
   const code = parseInt(c.code, 16);
   const e = entries(list).find((x) => x.code === code);
   if (!e) return "absent";
   const state = stateOf(e.presence);
   if (!c.info) return state;
-  const set = detailOf(s, list, "IS_LESEN_DETAIL", code)?.set;
+  const set = detailOf(l.visit, list, "IS_LESEN_DETAIL", code, l.groups)?.set;
   const k = set ? findKey(set, "F_HFK") : undefined;
   if (!set || k === undefined) return state;
   const f = set[k];
@@ -254,6 +287,8 @@ export interface TrendRows {
   hand: number;
   /** Each sleep code seen, with its stored text. */
   sleepCodes: Map<string, string>;
+  /** Why cells say `told apart`, a sentence each. */
+  toldApart: string[];
 }
 
 /**
@@ -261,7 +296,7 @@ export interface TrendRows {
  * first (a seed row before a bridge row on the same date), then one source line per column.
  */
 export function trendTable(tl: Timeline, reads: Visit[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
-  const { head, rows, hand: handCount, sleepCodes } = trendRows(tl, reads, seed, codes, opts);
+  const { head, rows, hand: handCount, sleepCodes, toldApart } = trendRows(tl, reads, seed, codes, opts);
   const out: string[] = [];
   const older = opts.olderReads ? ` (${opts.olderReads} older not shown)` : "";
   out.push(`Trend: ${reads.length} stored read${reads.length === 1 ? "" : "s"}${older} and ${handCount} hand-kept row${handCount === 1 ? "" : "s"}, oldest first. – = not read.`);
@@ -274,6 +309,7 @@ export function trendTable(tl: Timeline, reads: Visit[], seed: ReturnType<typeof
     const codes = [...sleepCodes.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
     out.push(`Sleep codes: ${codes.map(([k, t]) => `${k} = ${t}`).join("; ")} (the module's own text, as stored).`, "");
   }
+  for (const w of toldApart) out.push(`told apart: ${w}.`, "");
   out.push("Sources:");
   out.push(
     "- Date: the car session's start (local); hand rows: the seed's date",
@@ -300,10 +336,13 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
   const head = ["Date", "Source", "Car-on", "Dash mi", "Q SOC (Ah)", "SOC % (hand)", "SOC fit", "Sleep (newest 3)", "New cycles", "Off-drain mA (calc)", "IBS V", "Resting V", "Wake rows new", ...codes.map((c) => clean(c.label)), "Notes"];
   const rows: TrendRow[] = [];
   const sleepCodes = new Map<string, string>();
+  const groups = groupsOf(reads);
+  const why = new Set<string>();
   for (const s of reads) {
     const when = storedTime(s.start).slice(0, 16);
     // The newest visit before it that holds the read, a bridge row or not.
-    const pm1 = tl.before(s, s.latest(DME, PM_INFO_1) ?? DME, PM_INFO_1)?.reading;
+    const l: Look = { tl, visit: s, groups, why };
+    const pm1 = earlierOf(l, DME, PM_INFO_1, true);
     const previous = tl.previous(s);
     const notes = opts.carLog?.length && previous ? notesCell(opts.carLog, readEnd(previous), readEnd(s)) : "";
     rows.push({
@@ -313,17 +352,17 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
         when,
         `bridge ${s.start}`,
         carOn(s),
-        dashCell(s),
-        valueCell(s, DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT"),
+        dashCell(l),
+        valueCell(l, DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT"),
         "",
-        valueCell(s, DME, PM_INFO_2, "STAT_SOC_FIT_WERT"),
-        sleepCell(s, sleepCodes),
-        newCyclesCell(s, pm1),
-        offDrainCell(s, pm1),
-        valueCell(s, DME, IBS, "STAT_UBATT_IBS_WERT"),
+        valueCell(l, DME, PM_INFO_2, "STAT_SOC_FIT_WERT"),
+        sleepCell(l, sleepCodes),
+        newCyclesCell(l, pm1),
+        offDrainCell(l, pm1),
+        valueCell(l, DME, IBS, "STAT_UBATT_IBS_WERT"),
         "",
-        wakeCell(tl, s),
-        ...codes.map((c) => codeCell(s, c)),
+        wakeCell(l),
+        ...codes.map((c) => codeCell(l, c)),
         notes,
       ],
     });
@@ -357,7 +396,7 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
   // Stable: a hand row sorts before a bridge row of the same date.
   rows.sort((a, b) => (a.key.slice(0, 10) !== b.key.slice(0, 10) ? (a.key < b.key ? -1 : 1) : a.hand !== b.hand ? Number(b.hand) - Number(a.hand) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
-  return { head, rows, hand: seedRows.length, sleepCodes };
+  return { head, rows, hand: seedRows.length, sleepCodes, toldApart: [...why].sort() };
 }
 
 /** Writes the trend to `dir` as `bridge-trend-YYYY-MM-DD-HHmm.md` (local `at`), never overwriting. Returns the path. */

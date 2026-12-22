@@ -3,7 +3,7 @@ import { cleanName, localTime, storedTime, valueText, type ResultSet } from "./f
 import { detailLines, faultCode, faultCodeOf, faultRow, findKey, isFaultSet, listDetailNote, type KmFormat } from "./formatEdiabas.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
 import { asResult, detailOf, moduleName, newestOfEach, takenAt, type Reading, type Visit } from "./readings.js";
-import { readBefore } from "./sessionDiff.js";
+import { readBefore, type Changes, type MemoryChanges } from "./sessionDiff.js";
 import { saveNew } from "./sessionReport.js";
 import type { TrendRows } from "./trend.js";
 import { maskDeep, vinsIn } from "./vinMask.js";
@@ -60,8 +60,8 @@ export interface VisitReport {
 
 export interface VisitInputs {
   cur: Visit;
-  /** The text of ediabas_changes, or why there is none. */
-  diff: string;
+  /** What ediabas_changes finds, or in words why there is none. */
+  diff: Changes | string;
   /** The start (ISO) of the session compared with. */
   prev?: string | undefined;
   offsets: OdometerOffsets;
@@ -130,51 +130,37 @@ function memory(cur: Visit, job: string, detailJob: string, offsets: OdometerOff
 }
 
 /** A fault section of ediabas_changes: the new, gone and changed entries per module; the rest as counts. */
-function briefMemory(lines: string[]): string[] {
+function briefMemory(m: MemoryChanges): string[] {
   const out: string[] = [];
   const empty: string[] = [];
   let unchanged = 0;
-  let head: string | null = null;
-  for (const l of lines) {
-    const module = /^ {2}(\S+(?: \(asked as \S+\))?) [FI]S_LESEN \((.+?) → .*:$/.exec(l);
-    if (module) {
-      // A module the visit before did not read is compared with an older read: the reader has to know which.
-      head = `  ${module[1]}${/\(not read in the session of /.test(l) ? ` (not read at the visit before; compared with ${module[2]})` : ""}`;
-    } else if (l === "    none stored in either read" && head !== null) {
-      empty.push(head.trim());
-    } else if (/^ {4}still: /.test(l) && !l.includes(" → ")) {
-      unchanged++;
-    } else {
-      if (/^ {4}/.test(l) && head !== null) {
-        out.push(head);
-        head = null;
-      }
-      out.push(l);
+  for (const x of m.modules) {
+    if (typeof x === "string") {
+      out.push(x);
+      continue;
     }
+    // A module the visit before did not read is compared with an older read: the reader has to know which.
+    const head = [x.name, ...[...(x.standIn === undefined ? [] : [`not read at the visit before; compared with ${x.standIn}`]), ...x.notes].map((n) => `(${n})`)].join(" ");
+    if (x.empty) empty.push(head);
+    const changed = x.entries.filter((e) => !e.unchanged);
+    unchanged += x.entries.length - changed.length;
+    if (changed.length > 0) out.push(`  ${head}`, ...changed.map((e) => `    ${e.text}`));
   }
+  if (m.note !== undefined) out.push(m.note);
   if (out.length === 0) out.push("  no entry is new, gone or changed");
   if (unchanged > 0) out.push(`  unchanged: ${unchanged} ${unchanged === 1 ? "entry" : "entries"}, listed above`);
   if (empty.length > 0) out.push(`  nothing stored at either visit: ${empty.join(", ")}`);
   return out;
 }
 
-const CAR_LOG = "Car log";
-
-/** The text of ediabas_changes as its sections, shortened; the car log apart. */
-export function visitChanges(diff: string): { intro: string; sections: { title: string; lines: string[] }[]; carLog: string[] | null } {
-  const [intro = "", ...blocks] = diff.split("\n\n");
-  const sections: { title: string; lines: string[] }[] = [];
-  const skipped: string[] = [];
-  let carLog: string[] | null = null;
-  for (const b of blocks) {
-    const [title = "", ...lines] = b.split("\n");
-    // An event's id ("[e7]") is for car_log_remove only.
-    if (title === CAR_LOG) carLog = lines.map((l) => l.replace(/ {2}\[e\d+\]$/, ""));
-    else if (lines.length > 0 && lines.every((l) => l.startsWith("  not compared: ") && !/^ {2}not compared: \S+(?: \(asked as \S+\))? [FI]S_LESEN /.test(l))) skipped.push(title);
-    else sections.push({ title, lines: /^(Faults|Info memory)$/.test(title) ? briefMemory(lines) : lines });
-  }
+/** What ediabas_changes found, shortened; the car log apart. A text: why there is no comparison. */
+export function visitChanges(d: Changes | string): { intro: string; sections: { title: string; lines: string[] }[]; carLog: string[] | null } {
+  if (typeof d === "string") return { intro: d, sections: [], carLog: null };
+  const skipped = d.sections.filter((s) => s.notRead).map((s) => s.title);
+  const sections = d.sections.filter((s) => !s.notRead).map((s) => ({ title: s.title, lines: s.memory ? briefMemory(s.memory) : s.lines }));
   if (skipped.length > 0) sections.push({ title: "Not compared", lines: [`  not read at one of the visits, or at both: ${skipped.join(", ")}`] });
-  return { intro, sections, carLog };
+  // Without the section's title. An event's id ("[e7]") is for car_log_remove only.
+  return { intro: d.intro, sections, carLog: d.carLog === null ? null : d.carLog.split("\n").slice(1).map((l) => l.replace(/ {2}\[e\d+\]$/, "")) };
 }
 
 /** The trend's columns a reader of the report can use, each with what it is. */
@@ -198,7 +184,7 @@ function trendPart(t: TrendRows): VisitReport["trend"] {
   return {
     head: columns.map((c) => c.shown),
     rows: t.rows.map((r) => columns.map((c) => (c.name === "Date" && r.hand ? `${r.cells[c.i]} (by hand)` : (r.cells[c.i] ?? "")))),
-    notes: [...columns.map((c) => c.note).filter((n) => n !== ""), "–: not read.", ...(t.rows.some((r) => columns.some((c) => r.cells[c.i] === "?")) ? ["?: no earlier read to calculate it from."] : []), ...(hand ? ["(by hand): a row the owner wrote down, not a read of the bridge."] : [])],
+    notes: [...columns.map((c) => c.note).filter((n) => n !== ""), "–: not read.", ...(t.rows.some((r) => columns.some((c) => r.cells[c.i] === "?")) ? ["?: no earlier read to calculate it from."] : []), ...t.toldApart.map((w) => `told apart: ${w}.`), ...(hand ? ["(by hand): a row the owner wrote down, not a read of the bridge."] : [])],
   };
 }
 

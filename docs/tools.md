@@ -609,14 +609,18 @@ no health request). A second call while one runs is `ediabas_busy`.
 behind all of them (`server/src/readings.ts`), and behind the marks of
 [what is new](#new-since-the-last-visit):
 
-- **One module.** Two reads are of one module when they were sent to the same name, or when the same
-  SGBD answered both and at least one was sent to that SGBD's own name. So a read through `D_MOTOR`
-  and one of `N62_TUE` are the same module's. Two reads sent to two different groups never are,
-  whatever answered: a left and a right module can share an SGBD. Where a comparison holds two such
-  groups (`D_A` and `D_B`, both answered by `SAME`), each is headed `SAME (asked as D_A)`, and a read
-  sent to `SAME` itself, which could be either, is compared only with others sent to `SAME`. A group
-  that another SGBD answered at the earlier read is still one module (replaced since); the line says
-  `(the earlier read was answered by <SGBD>)`.
+- **One module.** All reads one SGBD answered are one module's, whatever name they were sent to: the
+  SGBD's own (`N62_TUE`) or a group's (`D_MOTOR`, `D_0012`). When the two reads compared were sent to
+  two different groups, the line says so: `(asked as D_MOTOR, the earlier read as D_0012)`.
+  The one exception: when one visit holds the same job with the same arguments sent to two groups
+  (`D_A` and `D_B`, both answered by `SAME`), they are two modules, a left and a right one say. Each
+  is then headed `SAME (asked as D_A)`, a read sent to `SAME` itself stands alone, and a look-up by
+  `SAME` says `SAME was read as D_A and D_B, which are told apart: name one of them` (`told apart` in
+  a trend cell, the sentence under the table). That visit counts when the view looks at it: the
+  visits compared, or shown; for the fault history every stored one.
+  A name that another SGBD answered at the earlier read is still one module (replaced since); the
+  line says `(the earlier read was answered by <SGBD>)`, and a code both hold prints `same code in both
+  SGBDs: <code> <text>`, with no state or frequency compared: the number can mean another fault there.
 - **One visit.** Car sessions that started less than 6 h apart are one visit; the earlier read is the
   previous visit's, else the newest from a visit before that. A session file with no read that can
   be used (empty or cut off by a full disk, or unreadable) is not a session: it is never shown,
@@ -650,7 +654,7 @@ earlier first). Fewer than two usable sessions says so. Then, in order:
   each fuse out then (`F51 since 2026-12-16 (time not given) (DWA_E65)`) or `no fuse logged as out`;
   a fuse out at the later read whose module answered in the later session adds ` — but DWA_E65
   answered in this session: log fuse_in if the fuse is back`.
-- **`Faults` and `Info memory`** per module, under the name of the SGBD that answered (with the name asked where two groups share it) (`new`, `gone`, `still` with code and text; a still code's
+- **`Faults` and `Info memory`** per module, under the name of the SGBD that answered (with the name asked where its groups are told apart, "One module" above) (`new`, `gone`, `still` with code and text; a still code's
   frequency when it changed: from the detail read when both sessions have one, else from the list
   read's `F_HFK`). A detail read of the session that states another state than the list is quoted on
   the line: `(the detail read says: …)`, or, when it was read before the list, `(a detail read at
@@ -786,9 +790,11 @@ session where the module was not read is no row, only the count `not read in N s
 prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<dates>)`, one never
 read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read
 through `D_MOTOR` counts for `N62_TUE`), and a group name as `ecu` shows the modules that answered to
-it, after a line `D_MOTOR: answered by N62_TUE; the history is kept under that name.` Two groups that
-one SGBD answered have a block each ("One module", above `ediabas_changes`), and a row of a session where
-another SGBD answered the group ends `answered by <SGBD>`. The header of each code is `<ECU> <code> — <text>`: the
+it, after a line `D_MOTOR: answered by N62_TUE; the history is kept under that name.` Two groups
+told apart ("One module", above `ediabas_changes`) have a block each; asked for by their SGBD's name,
+both are shown, also one without faults, after a line that says why there are two. A row of a session
+where another SGBD answered the name ends `answered by <SGBD>`, and a code gone since then says `the
+module was replaced, or answers under another SGBD`. The header of each code is `<ECU> <code> — <text>`: the
 text from the newest bridge read that had the code, else the seed note, else `(no text)`
 (`ediabas_fault_text` is not called). A frequency of -1 prints `not counted`. A bad seed file is
 named in the first line and not used.
@@ -1775,7 +1781,8 @@ The views of the history jobs (`KGM_60` blocks 1 to 3, `N62_TUE` `STATUS_SYSTEMC
 sessions ([The session log](#the-session-log)). The earlier read is the one of the previous visit,
 else the newest from a visit before that, as in `ediabas_changes`: car sessions that started less
 than 6 h apart are one visit, so a read repeated after a pause or a restart of the server still
-compares with the read from before the visit. A read through the module's group counts. The CAS ring
+compares with the read from before the visit. A read through the module's group counts; when the two
+were sent to two different groups the view ends `KGM_60: asked as D_KGM, the earlier read as D_0000.` The CAS ring
 buffer alone compares with the last read stored, even from the same visit (see above). Rows of the
 KGM blocks that were not in the earlier read carry a `*` after their number, with the line `* not in
 the read of <time>` (every earlier-read time prints in the Mac's local time, `YYYY-MM-DD hh:mm:ss`,
@@ -1785,7 +1792,8 @@ battery view says how many sleep cycles shifted in.
 What is not compared, and the line the view prints (`Not compared with an earlier read: …`): a read
 trimmed with `results` (neither stored nor marked: "trimmed with results"); a job status other than
 `OKAY`, or none ("job status not reported as OKAY"); `OKAY` with no result sets ("no result sets
-returned"); no stored read from an earlier visit ("no read from an earlier visit stored"); a read
+returned"); no stored read from an earlier visit ("no read from an earlier visit stored"); a read sent
+to an SGBD's own name whose groups are told apart ("One module" above `ediabas_changes`: "KGM_60 was read as …"); a read
 that could not be written and has no earlier read ("the read could not be stored (see the server
 log)"; with an earlier read it is still compared); and a result without the fields the view
 compares. A `raw: true` read is stored and printed raw, not marked. KGM block 2 record 0 is the open

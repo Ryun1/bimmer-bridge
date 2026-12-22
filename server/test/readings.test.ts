@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detailOf, sameVisit, timelineOf, VISIT_GAP_MS } from "../src/readings.js";
+import { detailOf, readingIn, sameVisit, timelineOf, VISIT_GAP_MS } from "../src/readings.js";
 import { read, snap, storeOf, timeline } from "./stored.js";
 
 const D1 = "2026-12-01T09:00:00Z";
@@ -26,15 +26,15 @@ describe("a visit", () => {
     expect(v.sessions).toEqual([D2B, D2]);
     expect(v.readings().map((r) => [r.asked, r.sets[0]!.N])).toEqual([["A", 3], ["B", 2], ["C", 5]]);
     expect(v.latest("c", "J")).toBeUndefined();
-    expect(v.latest("c", "J", "7")?.at).toBe(Date.parse(at(D2, 2)));
+    expect(readingIn(v.latest("c", "J", "7"))?.at).toBe(Date.parse(at(D2, 2)));
     expect(t.session(D2).readings().map((r) => r.asked)).toEqual(["B", "C"]);
   });
 
   it("names a module by the variant that answered, and finds it by either name, the newest", () => {
     const v = timeline(snap(D1, [read("N62_TUE", "J", [{ N: 1 }], at(D1, 1)), read("D_MOTOR", "J", [{ N: 2 }], at(D1, 2), "", "N62_TUE")])).visits()[0]!;
     expect(v.readings().map((r) => r.module)).toEqual(["N62_TUE", "N62_TUE"]);
-    expect(v.latest("N62_TUE", "J")?.sets).toEqual([{ N: 2 }]);
-    expect(v.latest("D_MOTOR", "J")?.sets).toEqual([{ N: 2 }]);
+    expect(readingIn(v.latest("N62_TUE", "J"))?.sets).toEqual([{ N: 2 }]);
+    expect(readingIn(v.latest("D_MOTOR", "J"))?.sets).toEqual([{ N: 2 }]);
   });
 
   it("a file with no usable read is no session, whichever it is of the visit", () => {
@@ -72,15 +72,15 @@ describe("a timeline", () => {
     const v = t.visits()[0]!;
     expect(t.before(v, "N62_TUE", "J")).toMatchObject({ standIn: false, reading: { asked: "D_MOTOR", sets: [{ N: 2 }] } });
     expect(t.before(v, "KGM_60", "B3")).toMatchObject({ standIn: true, reading: { session: D1 } });
-    expect(t.before(v, "KGM_60", "B3", "", () => false)).toBeUndefined();
+    expect(t.before(v, "KGM_60", "B3", { wanted: () => false })).toBeUndefined();
     expect(t.before(v, "ACC2", "J")).toBeUndefined();
   });
 
   const CAS = { asked: "CAS", module: "CAS" };
   it("newest: of every read, a repeat in one session included", () => {
     const r = timeline({ start: D1, reads: [read("CAS", "J", [{ N: 1 }], at(D1, 1)), read("CAS", "J", [{ N: 2 }], at(D1, 2)), read("CAS", "J", [{ N: 3 }], "no time")] });
-    expect(r.newest(CAS, (x) => x.job === "J")?.sets).toEqual([{ N: 2 }]);
-    expect(r.newest(CAS, (x) => x.at < Date.parse(at(D1, 2)))?.sets).toEqual([{ N: 1 }]);
+    expect(readingIn(r.newest(CAS, (x) => x.job === "J"))?.sets).toEqual([{ N: 2 }]);
+    expect(readingIn(r.newest(CAS, (x) => x.at < Date.parse(at(D1, 2))))?.sets).toEqual([{ N: 1 }]);
     expect(r.newest(CAS, () => false)).toBeUndefined();
   });
 
@@ -103,7 +103,7 @@ describe("detailOf", () => {
   const detail = (ecu: string, min: number, args = String(0x944d), code = 0x944d, variant: string | null = null) => read(ecu, "IS_LESEN_DETAIL", [{ F_ORT_NR: code, F_ORT_TEXT: "x", MIN: min }], at(D1, min), args, variant);
   const found = (...details: ReturnType<typeof read>[]) => {
     const v = timeline({ start: D1, reads: [list, ...details] }).visits()[0]!;
-    return detailOf(v, v.latest("KGM_60", "IS_LESEN")!, "IS_LESEN_DETAIL", 0x944d);
+    return detailOf(v, readingIn(v.latest("KGM_60", "IS_LESEN"))!, "IS_LESEN_DETAIL", 0x944d);
   };
 
   it("is found under another name of the module, by the code in its own set, the newest", () => {

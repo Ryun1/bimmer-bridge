@@ -163,9 +163,14 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - A code's detail read is found whatever name of the module it was sent to, in the changes, the
   reports and the frequencies. A list read through `D_KGM` with its details read from `KGM_60` was
   shown without them, and an entry could be called "has not occurred" though its detail said it had.
-- Two groups that one SGBD answers (a left and a right module, say) are two modules in every view,
-  headed with the SGBD and the name asked. The visit report and the fault history took them for one,
+- Two groups that one SGBD answers are two modules (a left and a right one, say) in every view when
+  one visit sent the same job to both: each is headed with the SGBD and the name asked, and a look-up
+  by the SGBD's own name says that there are two. Otherwise they are two names of one module, compared
+  with both names given. The visit report and the fault history took them for one,
   so a fault of the one could be missing, or shown with the other's details.
+- When another SGBD answers a module than at the earlier read, a code both hold is shown as `same code
+  in both SGBDs`, with no counts compared, and the fault history no longer calls the old codes
+  "cleared or self-healed". The visit report keeps the note that the module was replaced.
 - A session file with no usable read, left by a full disk or a crash, is not a session: it no longer
   hides the good reads of its visit, or stands as the visit to compare with. A view that passed over
   a newer one says so in one line ([tools.md](docs/tools.md#ediabas_changes)).

@@ -39,7 +39,7 @@ function report(o: { session?: string; vin?: boolean; obdLogs?: VisitLog[] | str
   if ("none" in visit) throw new Error(visit.none);
   return buildVisitReport({
     cur: visit.cur,
-    diff: visit.diff,
+    diff: visit.changes ?? visit.diff,
     prev: visit.prevStart,
     offsets: {},
     trend: trendUpTo(tl, dir, visit.cur.start, 10, events),
@@ -115,7 +115,7 @@ describe("the visit report", () => {
 
   it("a text it does not know is kept as it is", () => {
     expect(visitChanges("Only this.")).toEqual({ intro: "Only this.", sections: [], carLog: null });
-    expect(visitChanges("Intro\n\nMileage\n  Dash: 1 → 2").sections).toEqual([{ title: "Mileage", lines: ["  Dash: 1 → 2"] }]);
+    expect(visitChanges({ intro: "Intro", carLog: null, sections: [{ title: "Mileage", lines: ["  Dash: 1 → 2"] }] }).sections).toEqual([{ title: "Mileage", lines: ["  Dash: 1 → 2"] }]);
   });
 
   it("no VIN anywhere: from a detail, a note, a log label, another session's read or hex; shown when asked for", async () => {
@@ -202,7 +202,8 @@ describe("the visit report", () => {
     const lines = report().changes.sections.find((s) => s.title === "Faults")!.lines;
     expect(lines).toContainEqual(expect.stringMatching(/^ {2}KGM_60 \(not read at the visit before; compared with 2026-12-01 \d\d:00:00\)$/));
     expect(lines).toContain("  not compared: CAS FS_LESEN not read in this session");
-    const only = visitChanges("I\n\nFaults\n  not compared: DWA FS_LESEN not read in this session (F51 out)");
+    const out = "  not compared: DWA FS_LESEN not read in this session (F51 out)";
+    const only = visitChanges({ intro: "I", carLog: null, sections: [{ title: "Faults", lines: [out], memory: { modules: [out] } }] });
     expect(only.sections).toEqual([{ title: "Faults", lines: ["  not compared: DWA FS_LESEN not read in this session (F51 out)"] }]);
   });
 
