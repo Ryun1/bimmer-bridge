@@ -80,7 +80,10 @@ Every file is in `server/src/`.
 | Part | File | What it does |
 |---|---|---|
 | entry | `index.ts`, `deps.ts`, `versions.ts` | starts the server on stdio (stdout is the MCP channel); the system access it is given (keeping the Mac awake, stderr); the version in the server files on disk |
-| tools | `server.ts` | registers the tools (all `readOnlyHint` but the two that write the car log file), checks arguments, runs each call through one `run()` that formats, cuts and audits it, and checks the engine's health before each `ediabas_*` call (`checkEngineHealth`) |
+| wiring | `server.ts` | makes the engine, the stores and the checks from the settings, and registers the tools |
+| tools | `toolDef.ts`, `tools/` (`health.ts`, `files.ts`, `car.ts`, `moduleRun.ts`, `drain.ts`, `stored.ts`, `carLog.ts`, `deps.ts`) | each tool as data with its handler. Its `reach` says how far it goes: `local` (this Mac's files), `engine` (SGBD files through the engine) or `car`. Its annotations (all `readOnlyHint` but the two that write the car log file), the health check, the one-call rule, the car-session line and what the handler is given follow from it |
+| one call | `callPipeline.ts`, `callState.ts` | runs every tool call: refuses a second call of a car tool, cuts the answer to the text budget, writes the audit line; one cancel, one list of notices and one final error per call |
+| sending | `carCall.ts`, `engineGuard.ts`, `engineHealth.ts` | the only way a tool sends a job: a `CarCall` admits it (job policy, then the engine's health, then the pre-flight) and sends only what it admitted, then keeps the car session and the stored read; after a final-class error it sends nothing more. `checkEngineHealth` is the health check |
 | errors | `errors.ts` | the typed errors and their user-facing messages ([tools.md](tools.md#errors)) |
 | settings | `config.ts`, `removed.ts` | reads `config.local.json` (or `bridge.json`, through `EDIABAS_LOCAL_CONFIG`) and the environment; refuses settings that ask for the VM or name a retired key |
 | the engine | `backend.ts`, `apiTypes.ts`, `nativeClient.ts`, `enginePin.ts` | what the tools need from the engine, in api.md's shapes; starts `ediabasd serve`, one request at a time, 90 s per answer; checks a fresh engine's health before its first job line; kills and replaces an engine that does not answer; checks the checkout's engine against its pin |
@@ -90,12 +93,12 @@ Every file is in `server/src/`.
 | car session | `carSession.ts`, `keepAwake.ts` | counts from the first successful read from a module in the car (not the cable's own SGBDs) and ends after a gap without one; while a session is open the server holds `caffeinate -i` on macOS, `systemd-inhibit` on Linux, so idle sleep does not cut it |
 | approvals watch | `approvalWatch.ts` | notices when the engine's `reviewedJobs` list changes while the server runs and says so at the top of the next answer |
 | repeated and whole-car reads | `watch.ts`, `carLoop.ts`, `sweep.ts`, `sweepState.ts`, `census.ts`, `batteryGuard.ts` | `ediabas_watch` (one status job run again for a short while); the guarded send loop of `ediabas_sweep` and `ediabas_census` (groups of up to six modules, one `jobs` request each; the sweep's `census: true` reads `IDENT` in the same pass), with the sweep's state file and the census of expected modules; the low-voltage warning |
-| drain read | `drainRead.ts`, `chargeAccounting.ts`, `wakeDating.ts` | `ediabas_drain_read`'s steps; the engine-off discharge between two reads of the DME's charge counters; clock times for `KGM_60`'s wake-up rows |
+| drain read | `drainRead.ts`, `chargeAccounting.ts`, `wakeDating.ts` | `ediabas_drain_read`'s steps and their run; the engine-off discharge between two reads of the DME's charge counters; clock times for `KGM_60`'s wake-up rows |
 | car log | `carLog.ts`, `carLogViews.ts` | the owner's dated events (`car_log_*`) in `car-log.json`, and the car log in the other views |
 | previous reads and snapshots | `historyStore.ts`, `snapshotStore.ts`, `formatHistory.ts`, `formatBattery.ts` | keeps the last car read of each history job and each car read's snapshot, so the views can mark what is new since an earlier car session |
-| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files |
+| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `sessionReportInputs.ts`, `visitReport.ts`, `visitReportHtml.ts`, `vinMask.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files |
 | SGBD desk lookups | `faultText.ts`, `findJobs.ts`, `valueMeanings.ts` | `ediabas_fault_text`, `ediabas_find_jobs`; value meanings quoted from an SGBD's result descriptions |
-| vehicle order | `vehicleOrder.ts`, `faTrc.ts`, `mileage.ts` | the vehicle order (FA), from the car or a copied `fa.trc`; module odometers against the dash (`odometerOffsets`) |
+| vehicle order | `vehicleOrder.ts`, `orderCapture.ts`, `faTrc.ts`, `mileage.ts` | the vehicle order (FA), from the car or a copied `fa.trc`; module odometers against the dash (`odometerOffsets`) |
 | engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
 | output | `format*.ts`, `faults.ts`, `faultStatus.ts`, `textBudget.ts` | fault tables (miles first) and a fault's state in the module's words, describe and battery views; one text budget on every result |
 | audit | `audit.ts` | one line per tool call ([below](#logs-and-audit)) |
@@ -140,7 +143,7 @@ sequenceDiagram
 1. Claude calls a tool, for example `ediabas_read_faults` with `NVE_65`.
 2. The MCP server checks the arguments and, for `ediabas_*` tools, the job policy
    (`server/src/policy.ts`). A refusal ends here.
-3. It asks the engine for `health` and checks it (`checkEngineHealth` in `server/src/server.ts`):
+3. It asks the engine for `health` and checks it (`checkEngineHealth` in `server/src/engineHealth.ts`):
    the engine's policy hash is the Mac's own, its frame gate is built from the Mac's
    `policy/telegrams.json`; for a tool that sends jobs also that no latch is held (the engine's or
    the Mac's own), that the engine's state folder comes from its config and can hold the latch,
@@ -151,6 +154,8 @@ sequenceDiagram
    `describeFile` and `code: true`, once per `ECU:JOB` and engine (`preflight-cache.json` in the
    data folder), and refuses a job whose requests the frame gate would refuse:
    `job_would_latch`, nothing sent ([safety.md](safety.md#the-pre-flight-telegram-check)).
+   Steps 2 to 4 are one call, `CarCall.admit` (`server/src/carCall.ts`); what it returns is the
+   only thing the next step takes.
 5. It sends the `job` or `jobs` line. Requests are sent one at a time; the server waits 90 s for
    the answer and then kills the engine. A request that runs a job is never sent twice.
 6. In the engine, `ediabasd/src/service/` applies the policy again, the description and argument
@@ -168,7 +173,8 @@ sequenceDiagram
 Tools that read SGBD files (`ediabas_list_ecus`, `ediabas_describe`, `ediabas_fault_text`,
 `ediabas_find_jobs`) take steps 1 to 3 and answer through the engine from the Ecu folder, without
 opening the cable. The tools that read only the server's own stored sessions (`ediabas_changes`,
-`ediabas_session_report`, `ediabas_fault_history`, `ediabas_trend`, `ediabas_module_check`) take
+`ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend`,
+`ediabas_module_check`) take
 step 1 only: they never ask the engine.
 
 ## Where the policy is enforced

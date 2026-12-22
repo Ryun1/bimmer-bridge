@@ -25,7 +25,7 @@ import {
   type JobResult,
   type JobsResponse,
 } from "./apiTypes.js";
-import type { EdiabasBackend, JobRequest } from "./backend.js";
+import { StoppedAtWrite, type AtWrite, type EdiabasBackend, type JobRequest } from "./backend.js";
 import type { MacLatchEvent } from "./macLatch.js";
 import { BridgeError, cleanText, configError, ediabasBusy, engineAnswerUnreadable, engineBadResponse, engineError, engineItemErrorText, engineRequestLost, enginePinMismatch, engineUnavailable, invalidArguments, sentRecordUnusable, sentRecordUnusableUnlatched } from "./errors.js";
 
@@ -159,14 +159,14 @@ export interface NativeClientOptions {
    * a kill included, with that child's newest health answer (asked then, when it has answered
    * none; no other request is added). A throw refuses the request: nothing is written, and the
    * next job on that child is checked again. The server passes the checks its own pre-flight
-   * applies to every health (server.ts checkEngineHealth), so a child replaced in the middle of a
+   * applies to every health (engineHealth.ts checkEngineHealth), so a child replaced in the middle of a
    * call runs no job its pre-flight would have refused.
    */
   onFreshChild?: ((h: NativeHealth) => void) | undefined;
   /**
    * Run just before every job or jobs line is written, after every other check. A throw refuses
    * the request: nothing is written. The server refuses here once the MCP client has cancelled the
-   * call (server.ts callCancelledCheck), so no car tool writes a job after a cancel; a request
+   * call (engineHealth.ts callCancelledCheck), so no car tool writes a job after a cancel; a request
    * already written always runs to its answer.
    */
   beforeJobWrite?: (() => void) | undefined;
@@ -285,26 +285,20 @@ export class NativeClient implements EdiabasBackend {
     return this.request("describeFile", defined(q), FileTableSchema, false);
   }
 
-  runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }): Promise<JobResult> {
-    return this.request("job", defined(body), JobResultSchema, true);
+  runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }, atWrite?: AtWrite): Promise<JobResult> {
+    return this.request("job", defined(body), JobResultSchema, true, atWrite);
   }
 
   /**
    * Each item's error gets its text here, worded for the native engine as a whole request's is,
    * so the formatters show it as it is rather than in the VM's words.
    */
-  async runJobs(items: JobRequest[], timeoutSeconds?: number, startWithinSeconds?: number): Promise<JobsResponse> {
-    // The engine starts no item later than this many seconds after the request began; one not
-    // started comes back ok: false with code not_run (docs/api.md, "jobs").
-    if (startWithinSeconds !== undefined && (!Number.isInteger(startWithinSeconds) || startWithinSeconds < 1)) {
-      throw invalidArguments(`startWithinSeconds must be a whole number of at least 1 (got ${String(startWithinSeconds)}). Nothing was sent.`);
-    }
+  async runJobs(items: JobRequest[], timeoutSeconds?: number, atWrite?: AtWrite): Promise<JobsResponse> {
     const params = {
       items: items.map(defined),
       ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
-      ...(startWithinSeconds === undefined ? {} : { startWithinSeconds }),
     };
-    const r = await this.request("jobs", params, JobsResponseSchema, true);
+    const r = await this.request("jobs", params, JobsResponseSchema, true, atWrite);
     if (r.items.length !== items.length) throw engineAnswerUnreadable("jobs");
     return {
       ...r,
@@ -361,7 +355,7 @@ export class NativeClient implements EdiabasBackend {
    * limit is answered `ediabas_busy` and never sent, and the next still waits for the ones before
    * it. The request timeout starts in send, so time spent waiting here does not count against it.
    */
-  private async request<T>(method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
+  private async request<T>(method: string, params: object, schema: z.ZodType<T>, runsJob: boolean, atWrite?: AtWrite): Promise<T> {
     const before = this.tail;
     let release!: () => void;
     const mine = new Promise<void>((r) => (release = r));
@@ -378,13 +372,13 @@ export class NativeClient implements EdiabasBackend {
       throw ediabasBusy();
     }
     try {
-      return await this.send(method, params, schema, runsJob);
+      return await this.send(method, params, schema, runsJob, atWrite);
     } finally {
       release();
     }
   }
 
-  private async send<T>(method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
+  private async send<T>(method: string, params: object, schema: z.ZodType<T>, runsJob: boolean, atWrite?: AtWrite): Promise<T> {
     const child = await this.ensureChild();
     if (runsJob && this.opts.onFreshChild !== undefined && !child.checked) {
       // This Mac's own latch first, so a request it refuses keeps that text (checked again before the write).
@@ -400,11 +394,11 @@ export class NativeClient implements EdiabasBackend {
       }
       child.checked = true;
     }
-    return this.exchange(child, method, params, schema, runsJob);
+    return this.exchange(child, method, params, schema, runsJob, atWrite);
   }
 
   /** One request and its answer on `child`. */
-  private async exchange<T>(child: Child, method: string, params: unknown, schema: z.ZodType<T>, runsJob: boolean): Promise<T> {
+  private async exchange<T>(child: Child, method: string, params: object, schema: z.ZodType<T>, runsJob: boolean, atWrite?: AtWrite): Promise<T> {
     const id = this.nextId++;
     const what = method === "describe" || method === "job" ? `${method} ${describeTarget(params)}` : method;
 
@@ -414,13 +408,20 @@ export class NativeClient implements EdiabasBackend {
     try {
       // What the child said for an earlier request is not why this one fails.
       child.stderr = "";
+      let line = params;
       if (runsJob) {
         const held = this.opts.latched?.() ?? null;
         if (held !== null) throw new BridgeError("frame_refused", held);
+        // The caller's limits first: beforeJobWrite takes what it lets through as written.
+        const limits = atWrite?.();
+        if (limits !== undefined) {
+          if ("stop" in limits) throw new StoppedAtWrite(limits.stop);
+          if (limits.startWithinSeconds !== undefined && method === "jobs") line = { ...params, startWithinSeconds: startLimit(limits.startWithinSeconds) };
+        }
         this.opts.beforeJobWrite?.();
         child.lastJob = child.inFlight = jobNames(method, params);
       }
-      child.proc.stdin?.write(`${JSON.stringify({ id, method, params })}\n`);
+      child.proc.stdin?.write(`${JSON.stringify({ id, method, params: line })}\n`);
       const outcome = await Promise.race([answered, child.gone, timedOut]);
       if (typeof outcome === "object") child.inFlight = null;
       if (outcome === "timeout" || typeof outcome === "string") {
@@ -563,6 +564,15 @@ function childEnv(extra: Record<string, string> | undefined): NodeJS.ProcessEnv 
 /** The object without its undefined members, so they are not sent as nulls or at all. */
 function defined<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+}
+
+/**
+ * A jobs request's `startWithinSeconds`: the engine starts no item later than this many seconds
+ * after the request began; one not started comes back ok: false with code not_run (docs/api.md, "jobs").
+ */
+function startLimit(seconds: number): number {
+  if (Number.isInteger(seconds) && seconds >= 1) return seconds;
+  throw invalidArguments(`startWithinSeconds must be a whole number of at least 1 (got ${String(seconds)}). Nothing was sent.`);
 }
 
 /** The last line of `text` that is not blank, or undefined. */

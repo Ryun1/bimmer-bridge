@@ -155,17 +155,29 @@ function detailFrequency(s: SessionSnapshot, list: SnapshotRead, detailJob: stri
   return detail && set && k !== undefined ? { value: set[k], read: detail } : undefined;
 }
 
-/** The list-vs-detail note for `e` from the session's own list and detail reads, or "" (leading space). */
+/**
+ * Whether `detail` was read before `list`: a module whose state changed in between does not
+ * contradict itself, so the two are not compared.
+ */
+export const readBefore = (detail: SnapshotRead, list: SnapshotRead): boolean => Date.parse(detail.at) < Date.parse(list.at);
+
+/**
+ * What the session's own detail read of `e` says that its list read does not, or "" (leading space).
+ * A detail read before the list is no disagreement: its state is given with its time.
+ */
 function stateNote(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e: Entry): string {
   if (e.code === undefined) return "";
   const detail = s.reads[`${list.ecu.toUpperCase()}:${detailJob}:${e.code}`];
-  const dset = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
+  if (!detail) return "";
+  const dset = detail.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
   const lset = list.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
-  const note = dset && lset ? listDetailNote(lset, dset) : null;
+  if (!dset || !lset) return "";
+  const note = listDetailNote(lset, dset);
+  if (note && readBefore(detail, list)) return ` (a detail read at ${local(detail.at)}, before this list, says: ${faultStatus(dset).presence})`;
   return note ? ` ${note}` : "";
 }
 
-const freqText = (v: unknown): string => (v === -1 ? "not counted" : valueText(v, 20));
+export const freqText = (v: unknown): string => (v === -1 ? "not counted" : valueText(v, 20));
 
 /** The last line of a section that lists a new entry whose state is NOT_OCCURRED. */
 const NOT_OCCURRED_NOTE = `  "${NOT_OCCURRED}" is the module's own state for an entry in its list: the entry is new, but the module does not say the fault has happened.`;
@@ -191,7 +203,7 @@ function memorySection(title: string, job: string, detailJob: string, cur: Sessi
     for (const e of now) {
       if (before.some((b) => b.id === e.id)) continue;
       const note = stateNote(cur, pair.cur, detailJob, e);
-      // The module lists the entry but says it has not happened, and no detail read says otherwise: new in the list, not a new fault.
+      // The module lists the entry but says it has not happened, and no detail read of the session, earlier or later, says otherwise: new in the list, not a new fault.
       if (e.presence === NOT_OCCURRED && note === "") {
         notOccurred = true;
         lines.push(`    new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}`);

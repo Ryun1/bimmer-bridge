@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/apiTypes.js";
 import { BridgeError, callCancelled, engineAnswerUnreadable, engineRequestLost } from "../src/errors.js";
-import { readFaults, runBatch } from "../src/faults.js";
+import * as faults from "../src/faults.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
+import { batchDeps, type BatchFakes } from "./fakeCar.js";
+
+const readFaults = (d: BatchFakes, ecus: string[], info: boolean, details?: boolean) => faults.readFaults(batchDeps(d), ecus, info, details);
+const runBatch = (d: BatchFakes, items: JobRequest[], timeoutSeconds?: number) => faults.runBatch(batchDeps(d), items, timeoutSeconds);
+const runVehicleSplit = (d: BatchFakes, sources: JobRequest[]) => faults.runVehicleSplit(batchDeps(d), sources);
 
 const policy = PolicyGuard.load();
 
@@ -55,6 +60,19 @@ describe("readFaults after a request of the call failed as a whole", () => {
     });
   }
 
+  it("with no fault row shown, the note says nothing of fault rows", async () => {
+    const e = new BridgeError("cable_in_use", "Another program on this Mac holds the cable.");
+    let n = 0;
+    const client = {
+      runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+        if (n++ > 0) throw e;
+        return { items: items.map((i) => ({ ok: true, result: { ...read(i.ecu, i.job), sets: [{ JOB_STATUS: "OKAY" }] } })) };
+      },
+    };
+    const text = await readFaults({ client, policy }, ECUS, true, true);
+    expect(text.trimEnd().endsWith("Details not read: a request of this call failed as a whole ([cable_in_use]; its ECUs show the error above), so nothing more was sent.")).toBe(true);
+  });
+
   it("without details nothing is added", async () => {
     const b = backend(1, engineRequestLost());
     const text = await readFaults({ client: b, policy }, ECUS, true, false);
@@ -66,6 +84,58 @@ describe("readFaults after a request of the call failed as a whole", () => {
     const b = backend(0, engineRequestLost());
     await expect(readFaults({ client: b, policy }, ECUS, true, true)).rejects.toMatchObject({ code: "ediabas_request_lost" });
     expect(b.sent).toHaveLength(1);
+  });
+});
+
+describe("a final-class error of one item (FINAL_CODES) ends the call's requests", () => {
+  /** Every item reads OKAY but `ecu`'s, which ends with `code`; the codes the call reports are kept. */
+  function car(ecu: string, code: string) {
+    const b = backend(null);
+    const codes: string[] = [];
+    const client = {
+      runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+        const r = await b.runJobs(items);
+        return { items: r.items.map((it, i) => (items[i]!.ecu === ecu ? { ok: false, result: null, error: { code, message: "synthetic", details: null } } : it)) };
+      },
+    };
+    return { sent: b.sent, codes, deps: { client, policy, onError: (c: string) => void codes.push(c) } };
+  }
+
+  it("ediabas_read_faults keeps what was read, sends no detail request, and says so", async () => {
+    const c = car("CAS", "job_timeout");
+    const text = await readFaults(c.deps, ["N62_TUE", "CAS"], false, true);
+    expect(c.sent).toEqual([[{ ecu: "N62_TUE", job: "FS_LESEN" }, { ecu: "CAS", job: "FS_LESEN" }]]);
+    expect(text).toContain("Fault 42");
+    expect(text).toContain("[job_timeout]");
+    expect(text.trimEnd().endsWith("Details not read: a request of this call ended with [job_timeout] (shown above), so nothing more was sent and the fault rows above have no details.")).toBe(true);
+    expect(c.codes).toEqual(["job_timeout"]);
+  });
+
+  it("with no fault row shown, the note says nothing of fault rows", async () => {
+    const text = await readFaults(car("CAS", "job_timeout").deps, ["CAS"], false, true);
+    expect(text.trimEnd().endsWith("Details not read: a request of this call ended with [job_timeout] (shown above), so nothing more was sent.")).toBe(true);
+  });
+
+  it("the second request is not sent either, and each of its items says so", async () => {
+    const c = car("M01", "ediabas_unavailable");
+    const text = await readFaults(c.deps, ECUS, true, false);
+    expect(c.sent.map((r) => r.length)).toEqual([20]);
+    expect(text.split("not read: an earlier request of this call ended with [ediabas_unavailable]; this one was not sent.").length - 1).toBe(4);
+    expect(text).not.toContain("Details not read");
+  });
+
+  it("an item error that is not final changes nothing: the details are read", async () => {
+    const c = car("CAS", "ediabas_error");
+    await readFaults(c.deps, ["N62_TUE", "CAS"], false, true);
+    expect(c.sent).toHaveLength(2);
+  });
+
+  it("the vehicle status sends no voltage source after it, and keeps the fixed readings", async () => {
+    const c = car("TMODE", "job_timeout");
+    const r = await runVehicleSplit(c.deps, [{ ecu: "NVE_65", job: "STATUS_BORDNETZSPANNUNG" }]);
+    expect(c.sent).toHaveLength(1);
+    expect(r.items.map((it) => it.ok)).toEqual([true, true, false, false, false]);
+    expect(r.items[2]!.error).toMatchObject({ code: "not_run", text: "Not sent: a reading of this call's first request ended with [job_timeout], so nothing more was sent." });
   });
 });
 
@@ -94,6 +164,18 @@ describe("readFaults when the client cancels the call (B20)", () => {
     expect(text).toContain("M00");
     expect(text).toContain("not read: the client cancelled this call before this request; it was not sent");
     expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
+  });
+
+  it("a cancel after a first request that showed no fault says nothing of fault rows", async () => {
+    const ac = new AbortController();
+    const client = {
+      runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+        ac.abort();
+        return { items: items.map((i) => ({ ok: true, result: { ...read(i.ecu, i.job), sets: [{ JOB_STATUS: "OKAY" }] } })) };
+      },
+    };
+    const text = await readFaults({ client, policy, signal: ac.signal }, ECUS, true, true);
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent.")).toBe(true);
   });
 
   it("a cancel that arrived before the first request sends nothing, and every item says it was not sent", async () => {

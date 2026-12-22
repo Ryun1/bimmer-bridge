@@ -6,7 +6,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
-import type { EdiabasBackend } from "./backend.js";
+import type { SgbdFiles } from "./backend.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { ANALYSER_VERSION, analyseJob, type SentTelegram } from "./sgbdCode.js";
 import type { SnapshotStore } from "./snapshotStore.js";
@@ -156,8 +156,9 @@ function judgeSend(rule: TelegramRule, t: SentTelegram): SendVerdict {
 
 /**
  * The verdict on a job's code (spec 1.3, "Precision rules"). Jumps are not followed, so every
- * send in the code counts, whatever the arguments. `clear` only when every send was read whole
- * and the rule allows each.
+ * send in the code counts, whatever the arguments. `would_latch` comes from the code read in
+ * order alone. `clear` needs more: the code followed to its end, every send read whole with no
+ * value carried across a jump's target, and the rule allowing each.
  */
 export function judgeCode(rule: TelegramRule, code: Buffer): { verdict: Verdict; detail: string } {
   if (rule.loadError !== null) return { verdict: "not_checked", detail: `the Mac's telegram rule did not load (${rule.loadError})` };
@@ -181,6 +182,12 @@ export function judgeCode(rule: TelegramRule, code: Buffer): { verdict: Verdict;
     return { verdict: "not_checked", detail: `sends ${describeSend(firstUnknown)} with bytes set only when it runs; the telegram gate may refuse it${rest}` };
   }
   if (unproven > 0) return { verdict: "not_checked", detail: unread(unproven) };
+  if (code.length === 0) return { verdict: "not_checked", detail: "its SGBD file gives no code for it" };
+  if (!a.followed) return { verdict: "not_checked", detail: "its code could not be followed to its end" };
+  // A jump may bring other values to its target than the code read in order leaves there.
+  const { sent, unresolved } = a.onEveryPath;
+  const past = unresolved + sent.filter((t) => !t.exact || judgeSend(rule, t) !== "clear").length;
+  if (past > 0) return { verdict: "not_checked", detail: `${unread(past)} past a jump; the telegram gate may refuse ${past === 1 ? "it" : "them"}` };
   return { verdict: "clear", detail: `${checked} request${checked === 1 ? "" : "s"} checked; the telegram gate allows each` };
 }
 
@@ -473,7 +480,7 @@ export async function safeCheck(p: Preflight, ecu: string, job: string, log: (m:
 export async function preflightOrThrow(
   p: Preflight,
   cfg: PreflightConfig,
-  items: { ecu: string; job: string }[],
+  items: readonly { ecu: string; job: string }[],
   log: (m: string) => void = () => {},
 ): Promise<string[]> {
   const seen = new Set<string>();
@@ -514,7 +521,7 @@ export type StampHealth = { version?: string | undefined; telegramsSha256?: stri
  * Ecu folder; each verdict then keeps its SGBD file's hash).
  */
 export function createPreflight(o: {
-  client: Pick<EdiabasBackend, "describeFileJob">;
+  client: Pick<SgbdFiles, "describeFileJob">;
   snapshots: Pick<SnapshotStore, "newestVariant"> | undefined;
   rule: TelegramRule;
   dataDir: string | undefined;

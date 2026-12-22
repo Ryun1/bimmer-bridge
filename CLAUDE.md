@@ -17,7 +17,7 @@ each read-only guarantee and what enforces it: [docs/safety.md](docs/safety.md).
 | `obd-ble/` | the OBD reader's Bluetooth LE helper (Swift, macOS only), built into the git-ignored `obd-ble/out/` | ships on macOS (`libexec/bimmer-bridge/obd-ble`) |
 | `gate/` | the telegram rule's Zig generator and tests; `kline/` builds its gate from it | built from, not installed |
 | `policy/` | the four rule files (job policy, telegram rule, OBD line policy, deny reasons) | ships |
-| `policy/cases/`, `policy/cases/golden/` | the shared case files every side runs; the parity harness's golden files | tests only |
+| `policy/cases/`, `policy/cases/jobs/`, `policy/cases/golden/` | the shared case files every side runs; the parity harness's job lists; its golden files | tests only |
 | `skills/` | the Claude skills and their evals | ships (one `.skill` file per skill) |
 | `Formula/` | the Homebrew formula (this repo is its own tap) | install route |
 | `scripts/` | build, install, release and check scripts | `stage-install.sh` lays out a release |

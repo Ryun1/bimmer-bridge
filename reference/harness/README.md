@@ -8,7 +8,7 @@ traces, MCP calls on a replay build) are in `tools/` ([tools/README.md](../../to
 
 | Folder | What |
 |---|---|
-| `coverage/`, `coverage.Tests/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`), its job lists (`jobs.json`, `tail-jobs.json`, `fixture-jobs.json`, `fixture-jobs-replay.json`, which `ediabasd/build.zig` also reads), and its tests, which hold the golden files |
+| `coverage/`, `coverage.Tests/` | the parity harness's runner (`coverage run`, `compare`, `opcodes`) and its tests, which hold the golden files. Its job lists, which the Zig engine's tests run too, are in `policy/cases/jobs/` |
 | `census/`, `census.Tests/` | offline surveys of an SGBD folder (`census concepts`, `opcodes`, `ds2`), and upstream BESTDIS's listing of an SGBD and its hash per file (`listing`, `listing-hashes`), the reference for the Zig decoder |
 | `ediabasd-replay/` | the .NET engine on a libkline recording in place of the cable ([tools/README.md](../../tools/README.md#the-replay-builds-ediabasd-replay)) |
 | `gate-screen/` | the gate screen (below) |
@@ -81,9 +81,9 @@ writes one JSON line per job: run, index, SGBD, job, ok, error, and every result
 has its type, its value and the formatted text of each format the run asks for.
 
 - `--out FILE`: required. An existing file is overwritten.
-- `--jobs FILE`: the job list. The default is `reference/harness/coverage/jobs.json` (corpus a: 217 jobs in 125
-  runs). `reference/harness/coverage/fixture-jobs.json` is the list for this repo's fixture SGBDs, and
-  `reference/harness/coverage/tail-jobs.json` the reference for what corpus a's trace does not hold
+- `--jobs FILE`: the job list. The default is `policy/cases/jobs/jobs.json` (corpus a: 217 jobs in 125
+  runs). `policy/cases/jobs/fixture-jobs.json` is the list for this repo's fixture SGBDs, and
+  `policy/cases/jobs/tail-jobs.json` the reference for what corpus a's trace does not hold
   (`results11`'s jobs after `TEST_CFG_FLAGS`, and a group resolved twice). A run's keys:
   `run`, `sgbd`, `jobs`, and optionally `formats`, `config`, `note`, `volatile` and `trace` (a
   JSON boolean, default true; `false` runs and records the run but never traces it).

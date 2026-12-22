@@ -1,9 +1,10 @@
 # reference: the .NET reference engine and the parity harness
 
 Nothing here ships: the installed bridge holds none of it, and the source archive of a release
-leaves out its C# sources and project files (`.gitattributes`), keeping the parity harness's job
-lists in `harness/coverage/`, which `ediabasd/build.zig` reads. The bridge runs the Zig engine in
-`ediabasd/`; this folder is what that engine was ported from and is held to.
+leaves out its C# sources and project files (`.gitattributes`). The bridge runs the Zig engine in
+`ediabasd/`; this folder is what that engine was ported from and is held to. No build or test of
+`ediabasd/`, `kline/` or `gate/` reads a file here (`tools/test/no-reference-paths.test.ts`): what
+both engines read, the golden files and the job lists, is in `policy/cases/`.
 
 | Path | What |
 |---|---|

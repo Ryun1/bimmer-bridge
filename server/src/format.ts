@@ -224,7 +224,7 @@ export function formatBridgeHealth(
   return lines.join("\n");
 }
 
-/** What bridge_health says about the checks before and after a send (server.ts passes them). */
+/** What bridge_health says about the checks before and after a send (tools/health.ts passes them). */
 export interface SendChecks {
   /** config.local.json preflight. */
   preflightMode: "enforce" | "warn";
@@ -238,7 +238,7 @@ export interface SendChecks {
 
 /**
  * The second check (the Mac's own rule on what the engine reports it sent) and the pre-flight. A
- * WARNING only where checkEngineHealth (server.ts) then refuses every car tool: no sent log v1, or
+ * WARNING only where checkEngineHealth (engineHealth.ts) then refuses every car tool: no sent log v1, or
  * a rule that did not load.
  */
 // The WARNINGs name no code: a latched bridge, or an earlier check of checkEngineHealth, refuses first with its own.

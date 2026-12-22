@@ -79,6 +79,16 @@ describe("faultHistory", () => {
     ]);
   });
 
+  it("a frequency of -1 prints as not counted, from the list, the detail read or the seed", () => {
+    const detail = (code: number, set: Record<string, unknown>): SnapshotRead => ({ ecu: "KOMB60", job: "FS_LESEN_DETAIL", args: String(code), at: "", variant: "KOMB60", sets: [set] });
+    const seed = seedOf([{ ecu: "KOMB60", code: "9317", date: "2026-11-23", state: "stored", frequency: -1 }]);
+    const s1 = session(T1, [list("KOMB60", "KOMB60", [fault(0x9317, { F_HFK: -1 })])]);
+    const s2 = session(T2, [list("KOMB60", "KOMB60", [fault(0x9317)]), detail(0x9317, fault(0x9317, { F_HFK: -1 }))]);
+    const out = faultHistory({ ecu: "KOMB60", code: "9317", includeInfoMemory: false }, seed, "p", [s1, s2], none);
+    expect(out.match(/\| frequency not counted \|/g)).toHaveLength(3);
+    expect(out).not.toContain("-1 |");
+  });
+
   it("marks gone only when the module was read", () => {
     const s1 = session(T1, [list("N62_TUE", "N62_TUE", [fault(0x9317)])]);
     const s2 = session(T2, [list("KGM_60", "KGM_60", [])]);

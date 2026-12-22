@@ -1,45 +1,29 @@
 import type { BatchItem, JobResult } from "./apiTypes.js";
-import { BridgeError, cleanText, engineAnswerUnreadable, engineError, errorText, toBridgeError } from "./errors.js";
+import { StoppedAtWrite, type AtWrite } from "./backend.js";
+import type { Admitted, CarCall } from "./carCall.js";
+import { BridgeError, cleanText, engineAnswerUnreadable, engineError, errorText, refusal, reworded, toBridgeError } from "./errors.js";
 import { cleanName, jobStatusText, localTime } from "./formatCommon.js";
 import type { ExpectedModule } from "./faTrc.js";
 import { findKey, isNoAnswerError, isNoSuchJobError } from "./formatEdiabas.js";
 import { ENGINE_BREAK_GRACE_MS, ENGINE_ENDE_GRACE_MS } from "./nativeClient.js";
-import type { Verdict } from "./preflight.js";
 import type { IdentMark, Outcome, SweepState } from "./sweepState.js";
 
 /**
  * The guarded send loop shared by ediabas_sweep and ediabas_census: every request to the car goes
- * through `send` (one job) or `sendBatch` (a group's jobs as one jobs request), which run the
- * pre-flight first and then check the car-session limit and the time budget; `gate` reads the
- * battery voltage and stops below the configured level.
+ * through `send` (one job) or `sendBatch` (a group's jobs as one jobs request), which have the
+ * call's CarCall admit it first (carCall.ts: the pre-flight) and then check the car-session limit and the time budget, once before the
+ * request queues and again as its line is written (it may have waited behind another tool's);
+ * `gate` reads the battery voltage and stops below the configured level. The voltage a request
+ * rests on was read in the same call, so the budget judged at the write bounds its age too.
  */
 
 export type Request = { ecu: string; job: string; args?: string };
 
-/**
- * The pre-flight telegram check of one job, under the config. `would_latch`: the job is not sent.
- * Any other verdict sends it; `warning` (a would-latch job the config lets run) is printed first.
- */
-export interface CarLoopPreflight {
-  verdict: Verdict;
-  detail: string;
-  variant: string;
-  warning?: string | undefined;
-}
-
 export interface CarLoopDeps {
-  /** Runs one job; throws BridgeError. */
-  runJob: (req: Request) => Promise<JobResult>;
-  /**
-   * Runs the requests as one engine `jobs` request, no item starting later than
-   * `startWithinSeconds` after the request began. One item per request, in order; throws
-   * BridgeError for a whole-request failure.
-   */
-  runJobs: (reqs: Request[], o: { startWithinSeconds: number }) => Promise<BatchItem[]>;
+  /** The call's way to the car: a would-latch job is refused alone, and only what it admitted is sent. */
+  car: Pick<CarCall, "admitEach" | "runJob" | "runJobs" | "finalCode" | "noteFinal">;
   /** null = allowed, else the rule that refuses it. */
   allowed: (req: Request) => string | null;
-  /** The pre-flight of one job (ECU and job name; the arguments do not change it). Never throws. */
-  preflight: (req: { ecu: string; job: string }) => Promise<CarLoopPreflight>;
   now: () => number;
   sessionStartedAt: () => number | null;
   stopBelowVolts: number;
@@ -93,12 +77,13 @@ export type BatchSent = { latched: string } | { result: JobResult } | { error: B
 export interface CarLoop {
   /** The stop that the next request would trigger, or null. */
   check(): Stop | null;
-  /** Every request to the car goes through here: the pre-flight, then `check`, then the job. */
+  /** Every request to the car goes through here: the pre-flight, then `check`, then the job, `check` asked again as it is written. */
   send(req: Request): Promise<Sent>;
   /**
    * Several jobs as one engine request: the pre-flight of every item first (a would-latch item is
-   * `latched` and left out), then `check`, then one `runJobs` whose items start no later than a
-   * single request could have started (startWithinSeconds). With nothing left to send it sends
+   * `latched` and left out), then `check`, then one `runJobs`, whose limits are judged again as it
+   * is written: its items start no later than a single request could have started then
+   * (startWithinSeconds), or `check`'s stop and nothing is sent. With nothing left to send it sends
    * nothing and returns the items. `error`: the whole request failed (a cancel is the cancel stop;
    * `bad_request` counts as a final code, BATCH_FINAL_CODES); `latched`, one per request, the
    * pre-flight's detail of an item left out as would-latch, else null.
@@ -125,8 +110,8 @@ export interface CarLoop {
    */
   errorStopFor(e: BridgeError, what: string): Stop | null;
   /**
-   * The code of the first request through `send` or `sendBatch` that failed with a final-class
-   * error (FINAL_CODES; for a whole batch also BATCH_FINAL_CODES), else null.
+   * The first final-class code of the call (CarCall.finalCode: FINAL_CODES; for a whole batch of
+   * the loop also BATCH_FINAL_CODES), else null.
    */
   firstFinalCode(): string | null;
 }
@@ -177,7 +162,7 @@ const NOT_SENT_CODES: ReadonlySet<string> = new Set([
  * request would be rejected the same way, and marking every module error would end the run as
  * done with nothing read: it stops the module loop for good (batchBadRequestStop). Only for a
  * whole batch in the module loop: a single job's, or one item's, bad_request is unchanged, and
- * FINAL_CODES (used by server.ts and vehicleOrder.ts for single requests) does not hold it.
+ * FINAL_CODES (used by carCall.ts and vehicleOrder.ts for any request) does not hold it.
  */
 const BAD_REQUEST = "bad_request";
 export const BATCH_FINAL_CODES: ReadonlySet<string> = new Set([BAD_REQUEST]);
@@ -282,34 +267,46 @@ function voltsOf(r: JobResult): number | null {
   return null;
 }
 
-/** What one guarded send needs: the pre-flight, the run's limits (CarLoop.check), the job, and where a pre-flight warning goes. */
+/**
+ * The stop of a request that was not written though its check had passed: its limits (AtWrite) as
+ * it was to be written, or the client's cancel while it waited; null for any other failure.
+ */
+function stopAtWrite(e: unknown, w: LoopWords): Stop | null {
+  if (e instanceof StoppedAtWrite) return e.stop as Stop;
+  return toBridgeError(e).code === CANCELLED ? cancelStop(w) : null;
+}
+
+/** What one guarded send needs: the call's way to the car, the run's limits (CarLoop.check), the job's time limit, and where a pre-flight warning goes. */
 export interface GuardedSendDeps {
-  preflight: CarLoopDeps["preflight"];
-  runJob: CarLoopDeps["runJob"];
+  car: Pick<CarCall, "admitEach" | "runJob">;
   check: () => Stop | null;
+  timeoutSeconds: number;
   warn: (req: Request, warning: string) => void;
 }
 
 /**
  * The one sequence every car request of a sweep or census goes through, the module loop's and the
  * vehicle order read's (readOrderFirst) alike: the pre-flight of the job (a would-latch job is not
- * sent: its detail), then the run's limits (car session, budget: the stop), then the job (its
- * result, or its error, never thrown). The job policy is checked by each caller before, in its
- * own words; the engine's health once per call, before the first.
+ * sent: its detail), then the run's limits (car session, budget: the stop), asked again as the job
+ * is written, then the job (its result, or its error, never thrown). The job policy is checked by
+ * each caller before, in its own words; the engine's health once per call, before the first.
  */
 export async function guardedCarSend(g: GuardedSendDeps, req: Request, w: LoopWords = SWEEP_WORDS): Promise<Sent> {
-  const v = await g.preflight({ ecu: req.ecu, job: req.job });
-  if (v.verdict === "would_latch") return { latched: cleanText(v.detail, 300) };
+  const [v] = await g.car.admitEach([req]);
+  if (v === undefined) throw new Error("admitEach answers every item");
+  if ("wouldLatch" in v) return { latched: cleanText(v.wouldLatch, 300) };
   if (v.warning) g.warn(req, v.warning);
   const s = g.check();
   if (s) return { stop: s };
   try {
-    return { result: await g.runJob(req) };
+    const atWrite = (): ReturnType<AtWrite<Stop>> => {
+      const late = g.check();
+      return late ? { stop: late } : {};
+    };
+    return { result: await g.car.runJob(v.job, { atWrite, timeoutSeconds: g.timeoutSeconds }) };
   } catch (e) {
-    const err = toBridgeError(e);
-    // The cancel came after the check above, while the request waited: nothing was written, so it is the same stop.
-    if (err.code === CANCELLED) return { stop: cancelStop(w) };
-    return { error: err };
+    const unsent = stopAtWrite(e, w);
+    return unsent ? { stop: unsent } : { error: toBridgeError(e) };
   }
 }
 
@@ -322,8 +319,8 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const lines: string[] = [];
   const reads: JobResult[] = [];
 
-  /** `check` with the car session's start already read (`s`), so a caller that needs it again uses the same value. */
-  const checkAt = (s: number | null): Stop | null => {
+  /** The stop the next request would trigger, or null; `s` is the car session's start as the caller read it. */
+  const stopAt = (s: number | null): Stop | null => {
     // Between requests only: a request already written to the engine is never broken off.
     if (deps.signal?.aborted === true) return cancelStop(w);
     const t = deps.now();
@@ -332,7 +329,18 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     if (t - o.startedAt + jobMs > budgetMs) return budgetStop(w);
     return null;
   };
-  const check = (): Stop | null => checkAt(deps.sessionStartedAt());
+  /**
+   * The run's limits now: the stop the next request would trigger, or the start limit of a batch
+   * written now. The session's start is read once, so both judge the same value.
+   */
+  const limits: AtWrite<Stop> = () => {
+    const s = deps.sessionStartedAt();
+    const stop = stopAt(s);
+    if (stop) return { stop };
+    if (s === null) throw new Error("unreachable: stopAt stops without a car session");
+    return { startWithinSeconds: startWithinSeconds(deps.now(), { startedAt: o.startedAt, budgetMs, jobMs, sessionStartedAt: s, sessionLimitMs: o.sessionLimitMs, sessionJobMs }) };
+  };
+  const check = (): Stop | null => stopAt(deps.sessionStartedAt());
 
   // A pre-flight warning is printed once per job: the details of one module share it.
   const warned = new Set<string>();
@@ -343,49 +351,43 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     lines.push(warning);
   };
 
-  let firstFinal: string | null = null;
   const send = async (req: Request): Promise<Sent> => {
-    const out = await guardedCarSend({ preflight: deps.preflight, runJob: deps.runJob, check, warn }, req, w);
+    const out = await guardedCarSend({ car: deps.car, check, warn, timeoutSeconds: o.jobTimeoutSeconds }, req, w);
     if ("result" in out) reads.push(out.result);
-    if ("error" in out && firstFinal === null && FINAL_CODES.has(out.error.code)) firstFinal = out.error.code;
     return out;
   };
 
   const sendBatch = async (reqs: Request[]): Promise<{ stop: Stop } | { error: BridgeError; latched: (string | null)[] } | { items: BatchSent[] }> => {
     const items: (BatchSent | null)[] = [];
-    for (const req of reqs) {
-      const v = await deps.preflight({ ecu: req.ecu, job: req.job });
-      if (v.verdict === "would_latch") items.push({ latched: cleanText(v.detail, 300) });
-      else {
-        if (v.warning) warn(req, v.warning);
-        items.push(null);
+    const toSend: number[] = [];
+    const jobs: Admitted[] = [];
+    (await deps.car.admitEach(reqs)).forEach((v, i) => {
+      if ("wouldLatch" in v) {
+        items.push({ latched: cleanText(v.wouldLatch, 300) });
+        return;
       }
-    }
-    const toSend = items.flatMap((it, i) => (it === null ? [i] : []));
+      if (v.warning) warn(reqs[i]!, v.warning);
+      items.push(null);
+      toSend.push(i);
+      jobs.push(v.job);
+    });
     if (toSend.length === 0) return { items: items as BatchSent[] };
-    // The session's start read once: the check and the start limit judge the same value (a session
-    // that lapsed between two reads would give no limit, and the request would be refused whole).
-    const sessionStartedAt = deps.sessionStartedAt();
-    const s = checkAt(sessionStartedAt);
+    const s = check();
     if (s) return { stop: s };
-    if (sessionStartedAt === null) throw new Error("unreachable: checkAt stops without a car session");
-    const within = startWithinSeconds(deps.now(), { startedAt: o.startedAt, budgetMs, jobMs, sessionStartedAt, sessionLimitMs: o.sessionLimitMs, sessionJobMs });
     let answer: BatchItem[];
     try {
-      answer = await deps.runJobs(toSend.map((i) => reqs[i]!), { startWithinSeconds: within });
-      // The client checks the count itself; this keeps any other runJobs to the same rule.
-      if (answer.length !== toSend.length) throw engineAnswerUnreadable("jobs");
+      answer = await deps.car.runJobs(jobs, { atWrite: limits, timeoutSeconds: o.jobTimeoutSeconds });
     } catch (e) {
+      const unsent = stopAtWrite(e, w);
+      if (unsent) return { stop: unsent };
       const err = toBridgeError(e);
-      // The cancel came after the check above, while the request waited: nothing was written, so it is the same stop.
-      if (err.code === CANCELLED) return { stop: cancelStop(w) };
-      if (firstFinal === null && (FINAL_CODES.has(err.code) || BATCH_FINAL_CODES.has(err.code))) firstFinal = err.code;
+      // Final by the loop's own rule: the CarCall does not know it (it notes FINAL_CODES itself).
+      if (BATCH_FINAL_CODES.has(err.code)) deps.car.noteFinal(err.code);
       return { error: err, latched: items.map((it) => (it !== null && "latched" in it ? it.latched : null)) };
     }
     toSend.forEach((at, i) => {
       const out = batchSentOf(answer[i]!);
       if ("result" in out) reads.push(out.result);
-      if ("error" in out && firstFinal === null && FINAL_CODES.has(out.error.code)) firstFinal = out.error.code;
       items[at] = out;
     });
     return { items: items as BatchSent[] };
@@ -395,7 +397,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     const rule = deps.allowed(VOLTAGE);
     if (rule === null) return null;
     if (first) {
-      const e = new BridgeError("job_not_allowed", `${notStarted}: ${VOLTAGE_NAME} is not allowed by the job policy (rule ${rule}). Nothing was sent.`);
+      const e = refusal("job_not_allowed", `${notStarted}: ${VOLTAGE_NAME} is not allowed by the job policy (rule ${rule}).`);
       e.rule = rule;
       throw e;
     }
@@ -406,7 +408,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
   const judge = (first: boolean, out: Sent | Exclude<BatchSent, { notRun: string }>, onFinal: (reason: string) => void): Stop | null => {
     if ("latched" in out) {
       const why = `${VOLTAGE_NAME} would latch the telegram gate: ${out.latched}`;
-      if (first) throw new BridgeError("job_would_latch", `${notStarted}: ${why}. Nothing was sent.`);
+      if (first) throw refusal("job_would_latch", `${notStarted}: ${why}.`);
       return { reason: errorText("job_would_latch", why), final: false, advice: IGNITION_OFF, label: "stopped" };
     }
     if ("stop" in out) return out.stop;
@@ -415,10 +417,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
       if (first) {
         // A final-class error ends this run: the next call is refused until restart: true.
         if (FINAL_CODES.has(e.code)) onFinal(finalStop(e, reqName(VOLTAGE), w).reason);
-        const t = new BridgeError(e.code, `${notStarted}: ${VOLTAGE_NAME} failed: ${cleanText(e.message, 300)} Nothing else was sent.`);
-        t.details = e.details;
-        t.rule = e.rule;
-        throw t;
+        throw reworded(e, `${notStarted}: ${VOLTAGE_NAME} failed: ${cleanText(e.message, 300)} Nothing else was sent.`);
       }
       const forced = errorStop(e, VOLTAGE, w);
       if (forced) return forced;
@@ -452,7 +451,7 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     reads,
     errorStop: (e, req) => errorStop(e, req, w),
     errorStopFor: (e, what) => (BATCH_FINAL_CODES.has(e.code) ? batchBadRequestStop(e, what, w) : errorStopFor(e, what, w)),
-    firstFinalCode: () => firstFinal,
+    firstFinalCode: () => deps.car.finalCode(),
   };
 }
 
@@ -591,15 +590,15 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   const w = spec.words;
   const started = spec.startedAt ?? deps.now();
   if (!Number.isFinite(spec.budgetSeconds) || spec.budgetSeconds < 10 || spec.budgetSeconds > 30) {
-    throw new BridgeError("invalid_arguments", "budgetSeconds must be a number from 10 to 30. Nothing was sent.");
+    throw refusal("invalid_arguments", "budgetSeconds must be a number from 10 to 30.");
   }
   if (!Number.isFinite(deps.stopBelowVolts)) {
-    throw new BridgeError("config_error", `battery.sweepStopBelowVolts is not set in ${deps.settingsName ?? "config.local.json"}: the ${w.noun} needs it to stop on a low battery. Nothing was sent.`);
+    throw refusal("config_error", `battery.sweepStopBelowVolts is not set in ${deps.settingsName ?? "config.local.json"}: the ${w.noun} needs it to stop on a low battery.`);
   }
   if (deps.sessionStartedAt() === null) {
-    throw new BridgeError(
+    throw refusal(
       "invalid_arguments",
-      `The ${w.noun} starts only during a car session (a read from the car in the last 5 min). Switch the ignition on and run ediabas_vehicle_status first, then call ${w.tool}. Nothing was sent.`,
+      `The ${w.noun} starts only during a car session (a read from the car in the last 5 min). Switch the ignition on and run ediabas_vehicle_status first, then call ${w.tool}.`,
     );
   }
 

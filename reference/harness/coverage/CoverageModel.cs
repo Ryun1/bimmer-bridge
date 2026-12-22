@@ -200,16 +200,16 @@ public static class JobList
 
     static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    /// reference/harness/coverage/jobs.json, found by walking up from the binary.
+    /// policy/cases/jobs/jobs.json, found by walking up from the binary.
     public static string DefaultPath()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            var p = Path.Combine(dir.FullName, "reference", "harness", "coverage", "jobs.json");
+            var p = Path.Combine(dir.FullName, "policy", "cases", "jobs", "jobs.json");
             if (File.Exists(p)) return p;
         }
 
-        throw new FileNotFoundException("reference/harness/coverage/jobs.json not found above " + AppContext.BaseDirectory);
+        throw new FileNotFoundException("policy/cases/jobs/jobs.json not found above " + AppContext.BaseDirectory);
     }
 
     /// checkSgbds: refuse any SGBD but upstream's test SGBDs (on for upstream's Ecu folder).
