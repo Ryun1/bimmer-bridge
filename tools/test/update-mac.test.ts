@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn as spawnAsync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,13 +21,15 @@ import { makeTempRepo, type TempRepo } from "./tempRepo.js";
 // OBD_BLE_BT_TESTS it was given, when that is not empty) and exits $OBD_BLE_EXIT (default 0). A stub
 // `swiftc` stands for macOS's /usr/bin/swiftc, an xcrun shim that is there with or without the
 // Xcode Command Line Tools; a stub `xcrun` answers `--find swiftc`, and fails as xcrun does without
-// them when $XCRUN_FAIL is set.
+// them when $XCRUN_FAIL is set. While the file $HOLD names is there, `npm run build` (before it writes)
+// and the kline build wait: a test that needs a run in progress puts it there and takes it away.
 
 const scriptsDir = new URL("../../scripts/", import.meta.url).pathname;
 const referenceDir = new URL("../../reference/", import.meta.url).pathname;
 const STUB_ZIG = `#!/bin/sh
 echo "$(basename "$PWD"): $*" >> "$ZIG_LOG"
 if [ "$1" = version ]; then echo "$ZIG_VERSION"; exit 0; fi
+if [ "$(basename "$PWD")" = kline ]; then while [ -n "$HOLD" ] && [ -e "$HOLD" ]; do sleep 0.1; done; fi
 if [ "$(basename "$PWD")" = ediabasd ]; then
   if [ -z "$ZIG_NO_BINARY" ]; then mkdir -p zig-out/bin && printf 'stub engine' > zig-out/bin/ediabasd; fi
   if [ -n "$ZIG_EXIT_EDIABASD" ]; then exit "$ZIG_EXIT_EDIABASD"; fi
@@ -47,6 +49,7 @@ what="$1"
 if [ "$1" = run ]; then what="$2"; fi
 [ "$(cat node_modules/which)" = new ] || { echo "npm $what: not on the new packages" >&2; exit 1; }
 if [ "$what" = build ]; then
+  while [ -n "$HOLD" ] && [ -e "$HOLD" ]; do sleep 0.1; done
   mkdir -p dist && echo new > dist/which
   if [ -n "$NPM_SIGNAL" ]; then kill -"$NPM_SIGNAL" "$PPID"; kill -"$NPM_SIGNAL" $$; fi
   if [ -n "$NPM_SIGNAL_SCRIPT" ]; then kill -"$NPM_SIGNAL_SCRIPT" "$PPID"; sleep 1; mkdir -p dist && echo new > dist/which; fi
@@ -185,7 +188,7 @@ describe("scripts/update-mac.sh --engine-only", () => {
     const tools = join(tmp, "tools");
     mkdirSync(tools);
     const which = (c: string) => spawnSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } }).stdout.trim();
-    for (const c of ["bash", "dirname", "basename", "cut", "date", "mv", "mkdir", "sed"]) symlinkSync(which(c), join(tools, c));
+    for (const c of ["bash", "dirname", "basename", "cut", "date", "mv", "mkdir", "sed", "ln", "readlink", "rm"]) symlinkSync(which(c), join(tools, c));
     symlinkSync(join(bin, "zig"), join(tools, "zig"));
     symlinkSync(join(bin, "uname"), join(tools, "uname"));
     const sha256sum = which("sha256sum");
@@ -390,6 +393,145 @@ describe("scripts/update-mac.sh and the live server's node_modules and dist", ()
   });
 });
 
+// Two runs share server/.npm-update/, server/node_modules, server/dist and engine-pin.json, so one runs
+// at a time: the second stops at once. The lock is a symlink whose target is the run's pid.
+describe("scripts/update-mac.sh, one at a time", () => {
+  const lock = () => join(tmp, ".update-mac.lock");
+  /** Every file of the lock's that is there (a dangling link too, which existsSync does not see). */
+  const lockFiles = () => readdirSync(tmp).filter((f) => f.startsWith(".update-mac"));
+  const hold = () => join(tmp, "hold");
+  const put = (which: string) => {
+    for (const d of ["node_modules", "dist"]) {
+      mkdirSync(join(tmp, "server", d), { recursive: true });
+      writeFileSync(join(tmp, "server", d, "which"), `${which}\n`);
+    }
+  };
+  const live = () => ["node_modules", "dist"].map((d) => readFileSync(join(tmp, "server", d, "which"), "utf8").trim());
+  /** A run in the background; `env` reaches the stubs as in run(). */
+  function start(args: string[], env: Record<string, string> = {}) {
+    const child = spawnAsync("bash", [join(tmp, "scripts", "update-mac.sh"), ...args], {
+      env: { HOME: tmp, PATH: `${bin}:/usr/bin:/bin`, ZIG_LOG: zigLogPath(), NPM_LOG: npmLogPath(), ZIG_VERSION: "0.16.0", HOLD: hold(), ...env },
+    });
+    let stderr = "";
+    child.stdout.resume();
+    child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+    const done = new Promise<{ status: number | null; stderr: string }>((resolve) => child.on("close", (status) => resolve({ status, stderr })));
+    return { child, pid: String(child.pid), done };
+  }
+  const until = (what: string, ok: () => boolean) => vi.waitFor(() => expect(ok(), what).toBe(true), { timeout: 15_000, interval: 50 });
+  const building = () => until("the first run is in its build", () => npmLog().includes("server: npm run build"));
+  // A test that fails half way must not leave its background run waiting.
+  afterEach(() => rmSync(hold(), { force: true }));
+
+  it("a second run while the first builds stops at once, names the first one's pid and changes nothing", async () => {
+    put("old");
+    writeFileSync(hold(), "");
+    const first = start(["--no-pull", "--no-engine"]);
+    await building();
+    const kept = () => [readdirSync(join(tmp, "server")).sort(), readdirSync(join(tmp, "server", ".npm-update", "previous")).sort(), npmLog(), zigLog()];
+    const before = kept();
+    for (const args of [["--no-pull"], ["--no-pull", "--no-engine"], ["--no-pull", "--engine-only"], []]) {
+      const second = run(args, { ZIG_VERSION: "0.16.0" });
+      expect(second.status, args.join(" ")).toBe(1);
+      expect(second.stderr).toContain(`another update of this checkout is running (process ${first.pid})`);
+      expect(second.stdout).toBe("");
+      expect(kept(), args.join(" ")).toEqual(before);
+      expect(readlinkSync(lock())).toBe(first.pid);
+    }
+    rmSync(hold());
+    const r = await first.done;
+    expect(r.status, r.stderr).toBe(0);
+    expect(live()).toEqual(["new", "new"]);
+    expect(lockFiles()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+
+  it.each<[string, string[], Record<string, string>]>([
+    ["finished", ["--no-pull"], {}],
+    ["failed in the engine build", ["--no-pull"], { ZIG_EXIT: "1" }],
+    ["failed in the server's build", ["--no-pull", "--no-engine"], { NPM_FAIL: "build" }],
+    ["was refused its Zig", ["--no-pull"], { ZIG_VERSION: "0.15.2" }],
+    ["was stopped by SIGINT", ["--no-pull", "--no-engine"], { NPM_SIGNAL: "INT" }],
+    ["was stopped by SIGTERM", ["--no-pull", "--no-engine"], { NPM_SIGNAL: "TERM" }],
+    ["was stopped by SIGHUP", ["--no-pull", "--no-engine"], { NPM_SIGNAL: "HUP" }],
+  ])("leaves no lock when it %s", (_what, args, env) => {
+    run(args, { ZIG_VERSION: "0.16.0", ...env });
+    expect(lockFiles()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+
+  it("a SIGTERM to the script alone keeps the lock until the build it runs has ended", async () => {
+    writeFileSync(hold(), "");
+    const first = start(["--no-pull", "--engine-only"]);
+    await until("the first run is in its engine build", () => zigLog().length > 0);
+    first.child.kill("SIGTERM");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(run(["--no-pull", "--engine-only"], { ZIG_VERSION: "0.16.0" }).stderr).toContain(`(process ${first.pid})`);
+    rmSync(hold());
+    expect((await first.done).status).toBe(143);
+    expect(zigLog()).toEqual(["kline: build -Doptimize=ReleaseSafe"]);
+    expect(lockFiles()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+
+  it("takes over the lock of a run that was killed, and gives it back at the end", () => {
+    put("old");
+    run(["--no-pull", "--no-engine"], { NPM_SIGNAL: "KILL" });
+    expect(lockFiles()).toEqual([".update-mac.lock"]);
+    const r = run(["--no-pull", "--no-engine"], {});
+    expect(r.status, r.stderr).toBe(0);
+    expect(live()).toEqual(["new", "new"]);
+    expect(lockFiles()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+
+  it("of several runs that find a killed run's lock at once, one goes on", async () => {
+    run(["--no-pull", "--no-engine"], { NPM_SIGNAL: "KILL" });
+    rmSync(npmLogPath());
+    writeFileSync(hold(), "");
+    const runs = [1, 2, 3, 4, 5].map(() => start(["--no-pull", "--no-engine"]));
+    let ended = 0;
+    for (const r of runs) void r.done.then(() => ended++);
+    await until("all but one have stopped", () => ended === 4);
+    await building();
+    rmSync(hold());
+    const results = await Promise.all(runs.map((r) => r.done));
+    expect(results.map((r) => r.status).sort()).toEqual([0, 1, 1, 1, 1]);
+    for (const r of results.filter((r) => r.status !== 0)) expect(r.stderr).toMatch(/^update-mac\.sh: (another update of this checkout is running|could not take the lock)/);
+    expect(npmLog().filter((l) => l.endsWith("npm ci"))).toHaveLength(1);
+    expect(lockFiles()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+
+  it("when the pid now belongs to another program, says what to delete, and runs once that is done", () => {
+    symlinkSync(String(process.pid), lock());
+    const r = run(["--no-pull", "--no-engine"], {});
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`(process ${process.pid})`);
+    expect(r.stderr).toContain(`delete ${lock()} and run this again`);
+    expect(npmLog()).toEqual([]);
+    rmSync(lock());
+    expect(run(["--no-pull", "--no-engine"], {}).status).toBe(0);
+  }, RUN_SCRIPT_MS);
+
+  it("a lock it cannot read, or a takeover cut short, stops it too, naming what to delete", () => {
+    writeFileSync(lock(), "");
+    const unreadable = run(["--no-pull", "--no-engine"], {});
+    rmSync(lock());
+    const gone = String(spawnSync("true").pid);
+    symlinkSync(gone, lock());
+    mkdirSync(`${lock()}.takeover`);
+    const cutShort = run(["--no-pull", "--no-engine"], {});
+    for (const r of [unreadable, cutShort]) {
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`delete ${lock()} and ${lock()}.takeover and run this again`);
+    }
+    expect(readlinkSync(lock())).toBe(gone);
+    expect(npmLog()).toEqual([]);
+  }, RUN_SCRIPT_MS);
+
+  it("is git-ignored, with what a takeover leaves", () => {
+    const files = [".update-mac.lock", ".update-mac.lock.takeover"];
+    const r = spawnSync("git", ["check-ignore", ...files], { cwd: new URL("../../", import.meta.url).pathname, encoding: "utf8" });
+    expect(r.stdout.trim().split("\n")).toEqual(files);
+  });
+});
+
 // bash goes on with the script it opened, so after a pull that brought a new update-mac.sh the rest
 // of the run must be the new one's.
 describe("scripts/update-mac.sh after a pull", () => {
@@ -438,6 +580,30 @@ describe("scripts/update-mac.sh after a pull", () => {
     // Each step ran once, not in both copies.
     expect(zigLog()).toEqual(args.includes("--no-engine") ? [] : ["kline: build -Doptimize=ReleaseSafe", "ediabasd: build -Doptimize=ReleaseSafe"]);
     expect(npmLog().filter((l) => l.endsWith("npm ci"))).toHaveLength(args.includes("--engine-only") ? 0 : 1);
+  }, RUN_SCRIPT_MS);
+  it("keeps its lock in the new copy, which takes it again and gives it back", async () => {
+    publish("second copy");
+    const hold = join(tmp, "hold");
+    writeFileSync(hold, "");
+    const env = { ...upstream.env, HOME: tmp, PATH: `${bin}:/usr/bin:/bin`, ZIG_LOG: zigLogPath(), NPM_LOG: npmLogPath(), ZIG_VERSION: "0.16.0" };
+    const first = spawnAsync("bash", [join(clone, "scripts", "update-mac.sh"), "--no-engine"], { env: { ...env, HOLD: hold } });
+    let out = "";
+    first.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    first.stderr.resume();
+    const done = new Promise((resolve) => first.on("close", resolve));
+    try {
+      await vi.waitFor(() => expect(npmLog()).toContain("server: npm run build"), { timeout: 15_000, interval: 50 });
+      expect(out).toContain("The pull moved this checkout");
+      expect(readlinkSync(join(clone, ".update-mac.lock"))).toBe(String(first.pid));
+      const second = update(["--no-engine"]);
+      expect(second.status).toBe(1);
+      expect(second.stderr).toContain(`(process ${first.pid})`);
+    } finally {
+      rmSync(hold);
+    }
+    expect(await done).toBe(0);
+    expect(out).toContain("second copy: --no-pull --no-engine");
+    expect(readdirSync(clone).filter((f) => f.startsWith(".update-mac"))).toEqual([]);
   }, RUN_SCRIPT_MS);
   it("that brought nothing, goes on in the same copy", () => {
     const r = update(["--no-engine"]);

@@ -15,6 +15,8 @@
 #   4. prints the version the engine's `health` reports beside the Mac server's (server/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
+# One run at a time (.update-mac.lock at the repo root, git-ignored): a second one stops at once and
+# changes nothing; the lock of a run that was killed is taken over.
 # Usage: scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]
 # Never edits any config; it prints how Claude Desktop runs the bridge from this checkout, and that a
 # staged install (docs/install.md: skills/install.sh --no-link, then scripts/stage-install.sh) registers
@@ -46,14 +48,15 @@ if [ "$engine" = 0 ] && [ "$server" = 0 ]; then usage; fi
 # are kept or replaced together. The server step moves the old ones into $work/previous, node_modules
 # before the checks (which need the new packages) and dist before the build. One rule covers every
 # failure: what is in $work/previous goes back, until the finished build renames that folder. The
-# step's EXIT trap does it, on Ctrl-C too; after a kill -9 the next run does it, before anything
-# else. Such a kill leaves, until that next run:
+# EXIT trap does it, on Ctrl-C too; after a kill -9 the next run does it, once it has
+# the lock. Such a kill leaves, until that next run:
 #   in npm ci          the old server, whole
 #   in the checks      the old dist on the new packages (or on none, between the two renames)
 #   in the build       the new packages with no dist or a part of one
 #   after the build    the new server, whole; if $work/previous was not yet renamed, the old one is
 #                      put back all the same
 work="$repo/server/.npm-update"
+swapping=0 # 1 while the server step runs: only then has a failure something to put back
 put_back_server() {
   local part aside
   [ -d "$work" ] || return 0
@@ -67,6 +70,52 @@ put_back_server() {
   done
   rm -rf "$work"
 }
+
+# One run at a time: a second one would take the first one's kept server back while that one builds.
+# The lock is a symlink whose target is the run's pid, since ln makes it whole or not at all: no other
+# run ever finds one without its pid. After the pull this script execs the copy it brought, which is the
+# same process: it finds its own pid and goes on.
+lock="$repo/.update-mac.lock"
+taking_over=0
+lock_failed() {
+  echo "update-mac.sh: could not take the lock $lock; nothing was changed. Run this again; if it says the same with no other update running, delete $lock and $lock.takeover and run this again." >&2
+  exit 1
+}
+take_lock() {
+  local holder
+  if ln -sn "$$" "$lock" 2>/dev/null; then return 0; fi
+  holder="$(readlink "$lock" || true)"
+  if [ "$holder" = "$$" ]; then return 0; fi
+  case "$holder" in '' | *[!0-9]*) lock_failed ;; esac
+  # ps too: kill -0 also fails on another user's process, which is there all the same.
+  if kill -0 "$holder" 2>/dev/null || ps -p "$holder" >/dev/null 2>&1; then
+    echo "update-mac.sh: another update of this checkout is running (process $holder); nothing was changed. If process $holder is some other program (ps -p $holder), the update was killed: delete $lock and run this again." >&2
+    exit 1
+  fi
+  # The run that held it was killed. Only the run that makes this folder may remove a dead lock, and
+  # only while it is still that one: two runs could else each remove it, the second one the first's new
+  # lock.
+  if ! mkdir "$lock.takeover" 2>/dev/null; then lock_failed; fi
+  taking_over=1
+  if [ "$(readlink "$lock" || true)" = "$holder" ]; then rm -f "$lock"; fi
+  if ! ln -sn "$$" "$lock" 2>/dev/null; then lock_failed; fi
+  rmdir "$lock.takeover"
+  taking_over=0
+}
+# The one EXIT trap: the server first, then the lock, so no other run starts in between. Should putting
+# the server back fail, set -e ends the trap there; the next run takes over the lock and does it.
+on_exit() {
+  if [ "$swapping" = 1 ]; then put_back_server; fi
+  if [ "$taking_over" = 1 ]; then rmdir "$lock.takeover"; fi
+  if [ "$(readlink "$lock" 2>/dev/null || true)" = "$$" ]; then rm -f "$lock"; fi
+}
+trap on_exit EXIT
+# With a trap of its own, a signal sent to this script alone waits for the running zig or npm to end;
+# without one bash exits at once, and that npm would write into the dist just put back, or beside
+# another run's.
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+take_lock
 put_back_server
 
 if [ "$pull" = 1 ]; then
@@ -168,11 +217,7 @@ fi
 
 if [ "$server" = 1 ]; then
   cd "$repo/server"
-  trap put_back_server EXIT
-  # With a trap of its own, a signal sent to this script alone waits for the running npm to end;
-  # without one bash exits at once, and that npm would write into the dist just put back.
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
+  swapping=1
   mkdir -p "$work/previous"
   cp package.json package-lock.json "$work/"
   (cd "$work" && npm ci)
@@ -191,7 +236,7 @@ if [ "$server" = 1 ]; then
   # The new server stands from this rename on.
   mv "$work/previous" "$work/replaced"
   put_back_server # nothing to put back now: it clears the folder
-  trap - EXIT TERM HUP
+  swapping=0
 
   echo
   echo "Built: $repo/server/dist/index.js"

@@ -16,6 +16,10 @@ engine-pin.json
 # where scripts/update-mac.sh installs the server's packages before it swaps them in
 server/.npm-update/
 
+# scripts/update-mac.sh's lock, and what a takeover of it uses
+.update-mac.lock
+.update-mac.lock.takeover
+
 # never commit BMW proprietary files or VM discovery dumps
 *.prg
 *.grp

@@ -7,7 +7,7 @@ How a release is made: [docs/development.md](../docs/development.md#releasing).
 
 - `update-mac.sh` builds the native engine (`kline/`, then `ediabasd/`, Zig 0.16.0) and the MCP
   server: `scripts/update-mac.sh [--no-pull] [--no-engine | --engine-only]`
-  ([docs/install.md](../docs/install.md#updating)).
+  ([docs/install.md](../docs/install.md#updating)). One run at a time: a second one stops at once.
 
 Every file, one line each:
 

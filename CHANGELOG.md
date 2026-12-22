@@ -270,6 +270,8 @@ warning at the start. A replay build now needs only `EDIABAS_DATA_DIR` and `EDIA
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
 failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and
 old build in place, together, so the old server can still start.
+Two updates of one checkout no longer damage each other: the second one stops at once and changes
+nothing.
 
 **Homebrew.** The formula on `main` changes only once a release is published, its address and
 checksum together, so `brew install` works while a release is being made.
