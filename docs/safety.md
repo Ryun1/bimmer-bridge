@@ -677,7 +677,12 @@ contains `setz`. Nothing broader is ignored. Exact rules: [api.md](api.md#job-po
 "Description screen". The Mac does not screen; it only knows that the engine will.
 
 `ediabas_describe` shows the result per job: `passed`, `needs_review`, `reviewed`, or
-`not_checked` when the description was not read. It gives the same answer a run would.
+`not_checked` when the description was not read. That is what a run without arguments would give,
+but the run has the last word, and it is the stricter one: it refuses a job whose description the
+engine and EdiabasLib read differently, whatever describe shows (D61 in
+[ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md)), and it screens the arguments too when it has
+some (above). A job of a group is shown as judged for the variant that answered last (D78); a car
+that names another one is judged by that when the job runs ([api.md](api.md#describe)).
 
 ## Approving one job
 

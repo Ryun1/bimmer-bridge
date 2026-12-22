@@ -364,7 +364,9 @@ installs only the four rule files.
    Its `reach` decides what its handler gets: `local` nothing of the engine, `engine` the SGBD files,
    `car` also a `CarCall`. That `CarCall` is the only way to send a job, and it takes only what its
    `admit` or `admitEach` returned: a plain job request does not compile. A tool that imports the
-   engine to go around it fails `server/test/carCall.test.ts`. Code of any size goes in its own file under `server/src/`, and a
+   engine to go around it fails `server/test/carCall.test.ts`. An `obd_*` tool is not defined this way: add it to
+   `registerObdTools` (`server/src/obd/tools.ts`), which has no `reach` and no one-call rule, as the
+   recorder puts the calls in order. Code of any size goes in its own file under `server/src/`, and a
    new error code in `server/src/errors.ts`.
 3. Test it in `server/test/` (`tools.test.ts` calls the tools; `server.test.ts` pins how many there
    are; `toolsList.test.ts` holds the whole tools/list answer to `data/tools-list.json`, rewritten
