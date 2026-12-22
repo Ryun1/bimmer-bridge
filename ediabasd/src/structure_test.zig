@@ -2622,7 +2622,9 @@ test "build.zig makes modules of main.zig, root.zig, service/device.zig, testing
     defer arena.deinit();
     const a = arena.allocator();
     const build = (try readPackageZig(a))[0];
-    const allowed = [_][]const u8{ "src", "src/root.zig", "src/main.zig", "src/service/device.zig", "src/testing/fixtures.zig", "src/testing/job_cases.zig", "src/dev/run_main.zig", "src/dev/re" ++ "play_main.zig" };
+    // `refused.zig` is written by the build, and must not compile (refusedBuild): boundaryBreaks
+    // holds it to being the only one.
+    const allowed = [_][]const u8{ "refused.zig", "src", "src/root.zig", "src/main.zig", "src/service/device.zig", "src/testing/fixtures.zig", "src/testing/job_cases.zig", "src/dev/run_main.zig", "src/dev/re" ++ "play_main.zig" };
     var roots: usize = 0;
     var found: usize = 0;
     for (try tokensOf(a, build.text)) |tok| {
@@ -2651,6 +2653,9 @@ const build_calls = [_][]const u8{
     "dependency",            "getEmittedBin",  "getInstallStep",     "module",                 "option",
     "path",                  "pathFromRoot",   "resolveTargetQuery", "standardOptimizeOption", "standardTargetOptions",
     "step",
+    // The proofs of what must not compile (refusedBuild): their file's text and its imports.
+                     "ArrayList",      "add",                "addWriteFiles",          "append",
+    "appendSlice",           "fmt",            "keys",               "values",
 };
 
 /// Where the dev runner and the dev build on a recording are installed (zig-out/dev).
@@ -2755,6 +2760,69 @@ fn buildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     if (!optimizeGuarded(text, toks)) return "builds an optimize mode without bounds checks";
     if (tokenRun(text, toks, &.{ "run_cmd", ".", "step", ".", "dependOn", "(", "core_tests", ")" }) == null)
         return "runs ediabasd without waiting for its tests";
+    return boundaryBreaks(a, text, toks);
+}
+
+/// How often the tokens `seq` occur in a row in `toks`.
+fn tokenRuns(text: []const u8, toks: []const std.zig.Token, seq: []const []const u8) usize {
+    var n: usize = 0;
+    var from: usize = 0;
+    while (tokenRun(text, toks[from..], seq)) |i| : (n += 1) from += i + 1;
+    return n;
+}
+
+/// The arguments of the call `head`'s last token opens, as a span of `toks`, or null.
+fn spanOf(toks: []const std.zig.Token, text: []const u8, head: []const []const u8) ?Span {
+    const open = (tokenRun(text, toks, head) orelse return null) + head.len - 1;
+    var depth: usize = 0;
+    for (toks[open..], open..) |t, i| switch (t.tag) {
+        .l_paren, .l_brace, .l_bracket => depth += 1,
+        .r_paren, .r_brace, .r_bracket => {
+            depth -= 1;
+            if (depth == 0) return .{ .start = open, .end = i };
+        },
+        else => {},
+    };
+    return null;
+}
+
+/// What build.zig does that opens the module boundary the compiler holds, or leaves a module out
+/// of its proof (refusedBuild), or null: libkline's device open taken other than once, for
+/// `device_mod`; `device_mod` given other than once, to `exe`; an import added other than in the
+/// known two places; a source file written but the refused one; a module of a source file that
+/// `boundary` lacks (but `device_mod`, which may name the open, and the Linux engine, whose
+/// imports are the engine's); a proof the tests do not wait for.
+fn boundaryBreaks(a: std.mem.Allocator, text: []const u8, toks: []const std.zig.Token) !?[]const u8 {
+    const opener = spanOf(toks, text, &.{ "const", "device_mod", "=", "b", ".", "createModule", "(" }) orelse return "has no device_mod this test knows";
+    const taken = [_][]const u8{ "module", "(", "\"kline_device\"", ")" };
+    if (tokenRuns(text, toks, &taken) != 1 or tokenRun(text, toks[opener.start..opener.end], &taken) == null)
+        return "takes libkline's device open other than once, for the device opener";
+    const exe = spanOf(toks, text, &.{ "const", "exe", "=", "b", ".", "addExecutable", "(" }) orelse return "has no exe this test knows";
+    if (tokenRuns(text, toks, &.{"device_mod"}) != 2 or tokenRun(text, toks[exe.start..exe.end], &.{"device_mod"}) == null)
+        return "gives the device opener to more than the installed executable";
+    for (toks, 0..) |t, i| {
+        if (t.tag != .identifier or i + 2 >= toks.len or i < 3 or toks[i + 1].tag != .l_paren) continue;
+        const method = tokenText(text, t);
+        // `kline.module(…)`: its name written out.
+        if (std.mem.eql(u8, method, "module") and !std.mem.eql(u8, tokenText(text, toks[i + 2]), "\"kline\"") and !std.mem.eql(u8, tokenText(text, toks[i + 2]), "\"kline_device\""))
+            return "takes a module of libkline this test does not know";
+        if (std.mem.eql(u8, method, "addImport") and !std.mem.eql(u8, tokenText(text, toks[i + 2]), "\"kline\"") and
+            !(std.mem.eql(u8, tokenText(text, toks[i - 2]), "root_module") and std.mem.eql(u8, tokenText(text, toks[i - 4]), "refused")))
+            return "adds an import other than in the known two places";
+    }
+    if (tokenRuns(text, toks, &.{"addWriteFiles"}) != 1 or tokenRuns(text, toks, &.{ ".", "expect_errors", "=" }) != 1)
+        return "writes a source file other than the refused one";
+    const list = spanOf(toks, text, &.{ "const", "boundary", "=", "[", "_", "]", "Boundary", "{" }) orelse return "has no boundary list this test knows";
+    var roots: usize = 0;
+    for (toks) |t| {
+        if (t.tag != .string_literal) continue;
+        const s = try literal(a, tokenText(text, t));
+        if (std.mem.startsWith(u8, s, "src/") and std.mem.endsWith(u8, s, ".zig")) roots += 1;
+    }
+    if (roots != tokenRuns(text, toks[list.start..list.end], &.{ ".", "module", "=" }) + 2) return "makes a module its boundary list lacks";
+    for ([_][]const u8{ "test_step", "core_tests" }) |step| {
+        if (tokenRun(text, toks, &.{ step, ".", "dependOn", "(", "&", "refused", ".", "step", ")" }) == null) return "does not wait for the proofs of its boundary";
+    }
     return null;
 }
 
@@ -2769,7 +2837,8 @@ const kline_frameworks = [_][]const u8{ "IOKit", "CoreFoundation" };
 
 /// What kline/build.zig does that links into libkline code no Zig source holds, or null: a C
 /// source, an object, an assembly file, a library or a library path, or a framework other than
-/// the two it links. Also, as in build.zig: no optimize guard before the first `addModule`
+/// the two it links. A module published but `kline` and `kline_device` (`kline_core` would hand
+/// a package that depends on libkline its port). Also, as in build.zig: no optimize guard before the first `addModule`
 /// (sweep M16), and no `run_cmd.step.dependOn(test_step)` (its CLI opens devices too).
 fn klineBuildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     const toks = try tokensOf(a, text);
@@ -2777,6 +2846,10 @@ fn klineBuildBreaks(a: std.mem.Allocator, text: [:0]const u8) !?[]const u8 {
     for (toks, 0..) |t, i| {
         if (t.tag != .identifier or i < 1 or toks[i - 1].tag != .period or i + 1 >= toks.len or toks[i + 1].tag != .l_paren) continue;
         const method = tokenText(text, t);
+        if (std.mem.eql(u8, method, "addModule")) {
+            const name = if (i + 2 < toks.len) tokenText(text, toks[i + 2]) else "";
+            if (!std.mem.eql(u8, name, "\"kline\"") and !std.mem.eql(u8, name, "\"kline_device\"")) return "publishes a module other than kline and kline_device";
+        }
         for (kline_refused_calls) |r| if (std.ascii.startsWithIgnoreCase(method, r)) return "links code no Zig source holds into libkline";
         if (std.ascii.startsWithIgnoreCase(method, "link") and !std.mem.eql(u8, method, "linkFramework")) return "links code no Zig source holds into libkline";
         if (!std.mem.eql(u8, method, "linkFramework")) continue;
@@ -2841,6 +2914,15 @@ test "build.zig calls only the known build methods, installs and runs ediabasd o
         .{ .from = "run_cmd.step.dependOn(core_tests);", .to = "", .why = "runs ediabasd without waiting for its tests" },
         .{ .kline = true, .from = guard, .to = "", .why = "builds an optimize mode without bounds checks" },
         .{ .kline = true, .from = "run_cmd.step.dependOn(test_step);", .to = "", .why = "runs kline without waiting for its tests" },
+        // The module boundary, and its proofs.
+        .{ .kline = true, .from = "const core = b.createModule(.{", .to = "const core = b.addModule(\"kline_core\", .{", .why = "publishes a module other than kline and kline_device" },
+        .{ .from = install, .to = install ++ " runner.root_module.addImport(\"device\", device_mod);", .why = "gives the device opener to more than the installed executable" },
+        .{ .from = install, .to = install ++ " runner.root_module.addImport(\"d\", exe.root_module);", .why = "adds an import other than in the known two places" },
+        .{ .from = install, .to = install ++ " mod.addImport(\"kline_device\", kline.module(\"kline_device\"));", .why = "takes libkline's device open other than once, for the device opener" },
+        .{ .from = install, .to = install ++ " mod.addImport(\"kline\", kline.module(\"kline_\" ++ \"device\"));", .why = "takes a module of libkline this test does not know" },
+        .{ .from = install, .to = install ++ " const w = b.addWriteFiles().add(\"x.zig\", \"\");", .why = "writes a source file other than the refused one" },
+        .{ .from = ".{ .name = \"runner\", .module = runner.root_module, .engine = true },", .to = "", .why = "makes a module its boundary list lacks" },
+        .{ .from = "core_tests.dependOn(&refused.step);", .to = "", .why = "does not wait for the proofs of its boundary" },
     }) |m| {
         const original: []const u8 = if (m.kline) kline_build else build.text;
         const at = std.mem.indexOf(u8, original, m.from) orelse {

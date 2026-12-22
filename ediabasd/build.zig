@@ -258,6 +258,27 @@ pub fn build(b: *std.Build) void {
     install_replay.step.dependOn(test_step);
     if (installs) replay_step.dependOn(&install_replay.step);
 
+    // What no module but the device opener's can name: a file naming it, compiled with the very
+    // imports of each module above, must fail to compile, with these errors and no other. A module
+    // of this package that is not in this list is one src/structure_test.zig does not know.
+    const boundary = [_]Boundary{
+        .{ .name = "engine", .module = mod, .kline = true },
+        .{ .name = "device-tests", .module = device_tests.root_module, .kline = true, .engine = true },
+        .{ .name = "main", .module = exe.root_module, .device = true, .engine = true },
+        .{ .name = "main-tests", .module = cli_tests.root_module, .engine = true },
+        .{ .name = "fixtures", .module = fixtures_mod, .engine = true },
+        .{ .name = "job-cases", .module = job_cases_mod, .engine = true },
+        .{ .name = "runner", .module = runner.root_module, .engine = true },
+        .{ .name = "runner-tests", .module = runner_tests.root_module, .engine = true },
+        .{ .name = "replay", .module = replay_exe.root_module, .engine = true },
+        .{ .name = "replay-tests", .module = replay_tests_mod, .engine = true },
+    };
+    for (boundary) |m| {
+        const refused = refusedBuild(b, m, target, optimize);
+        test_step.dependOn(&refused.step);
+        core_tests.dependOn(&refused.step);
+    }
+
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
     // `zig build run` runs the tests first, as an install does (sweep M15). With -Dtest-filter it
@@ -283,6 +304,63 @@ pub fn build(b: *std.Build) void {
         const linux_device_tests = b.addTest(.{ .filters = test_filters, .root_module = deviceTests(b, linux_mod, linux_kline, linux_target, optimize) });
         check_linux.dependOn(&linux_device_tests.step);
     }
+}
+
+/// A module of this package, and which of the modules a boundary keeps apart it is given.
+const Boundary = struct {
+    name: []const u8,
+    module: *std.Build.Module,
+    engine: bool = false,
+    kline: bool = false,
+    device: bool = false,
+};
+
+/// Compiles, with `m`'s own imports, a file that names every way to the cable `m` must not have,
+/// each in a test of its own, and requires the compiler to refuse each by name: libkline's device
+/// open and its device opener as modules, libkline's core, and through `kline` and the engine
+/// module their members. A name that compiles (an import given to `m`, an export added to `kline`)
+/// leaves its error out, and the step fails.
+fn refusedBuild(b: *std.Build, m: Boundary, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    var text: std.ArrayList(u8) = .empty;
+    var errors: std.ArrayList([]const u8) = .empty;
+    const oom = "out of memory";
+    const modules = [_]struct { name: []const u8, given: bool }{
+        .{ .name = "kline_device", .given = false },
+        .{ .name = "kline_core", .given = false },
+        .{ .name = "device", .given = m.device },
+        .{ .name = "kline", .given = m.kline },
+    };
+    for (modules) |module| {
+        if (module.given) continue;
+        text.appendSlice(b.allocator, b.fmt("test {{ _ = @import(\"{s}\"); }}\n", .{module.name})) catch @panic(oom);
+        errors.append(b.allocator, b.fmt(":?:?: error: no module named '{s}' available within module 'root'", .{module.name})) catch @panic(oom);
+    }
+    const Member = struct { given: bool, of: []const u8, member: []const u8, message: []const u8 };
+    const members = [_]Member{
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "Port", .message = "root source file struct 'root' has no member named 'Port'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "port", .message = "root source file struct 'root' has no member named 'port'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "sys", .message = "root source file struct 'root' has no member named 'sys'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "testing", .message = "root source file struct 'root' has no member named 'testing'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "openDevice", .message = "root source file struct 'root' has no member named 'openDevice'" },
+        .{ .given = m.kline, .of = "@import(\"kline\").session", .member = "openDevice", .message = "struct 'root.session' has no member named 'openDevice'" },
+        .{ .given = m.kline, .of = "@import(\"kline\").Session", .member = "openDevice", .message = "struct 'session.Session' has no member named 'openDevice'" },
+        .{ .given = m.engine, .of = "@import(\"ediabasd\")", .member = "device", .message = "root source file struct 'root' has no member named 'device'" },
+        .{ .given = m.engine, .of = "@import(\"ediabasd\").service", .member = "device", .message = "struct 'root.service' has no member named 'device'" },
+    };
+    for (members) |member| {
+        if (!member.given) continue;
+        text.appendSlice(b.allocator, b.fmt("test {{ _ = {s}.{s}; }}\n", .{ member.of, member.member })) catch @panic(oom);
+        errors.append(b.allocator, b.fmt(":?:?: error: {s}", .{member.message})) catch @panic(oom);
+        errors.append(b.allocator, ":?:?: note: struct declared here") catch @panic(oom);
+    }
+    const file = b.addWriteFiles().add("refused.zig", text.items);
+    const refused = b.addTest(.{
+        .name = b.fmt("refused-{s}", .{m.name}),
+        .root_module = b.createModule(.{ .root_source_file = file, .target = target, .optimize = optimize }),
+    });
+    for (m.module.import_table.keys(), m.module.import_table.values()) |name, module| refused.root_module.addImport(name, module);
+    refused.expect_errors = .{ .exact = errors.items };
+    return refused;
 }
 
 /// The device opener's test build: src/service/device.zig without `kline_device`.
