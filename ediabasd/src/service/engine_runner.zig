@@ -1034,7 +1034,7 @@ const Trace = struct {
     pub const cut_line = "ediabasd: the trace of this job was cut at 64 MiB\n";
 
     fn sink(t: *Trace) engine.JobSink {
-        return .{ .ctx = t, .beginFn = beginJob, .endFn = endJob };
+        return .{ .ctx = t, .reads = .quiet, .beginFn = beginJob, .endFn = endJob };
     }
 
     fn beginJob(ctx: *anyopaque, _: []const u8, _: []const u8, _: machine.JobKind, _: []const u8) anyerror!?*std.Io.Writer {
@@ -2229,6 +2229,26 @@ test "a job the SGBD lacks is SYS-0008 with no sets, also after a job that left 
     try testing.expectEqual(null, t.rr().sets());
     // The request goes on.
     try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "P", .job = "TRAP" }));
+}
+
+test "traceDir changes no job: an operand whose text cannot be read leaves the outcome and the trap as they are (README D77)" {
+    for ([_]bool{ false, true }) |traced| {
+        const t = try Rig.create(.{ .trace = traced });
+        defer t.destroy();
+        try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/p.prg", .data = strayFile(t.arena.allocator()) });
+        t.rr().begin();
+        for ([_][]const u8{ "STRAY", "STRAY_MASKED" }) |job| {
+            try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "P", .job = job }));
+            try testing.expectEqual(0xFFFF, t.rr().sets().?[1].get("X").?.value.integer);
+        }
+        if (!traced) continue;
+        const a = t.arena.allocator();
+        const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ t.trace_path, "ifh.trc" }), a, .unlimited);
+        // Both of each job's lines for the step are there, the second with no bytes to show, and
+        // no SetError line: the job set no error.
+        try testing.expectEqual(2, std.mem.count(u8, text, "move I0: $FFFF, S1[I0: $FFFF]: { }\n"));
+        try testing.expectEqual(null, std.mem.indexOf(u8, text, "SetError"));
+    }
 }
 
 test "every way out of a request hands back what it opened: opens equal closes (P5-R27)" {

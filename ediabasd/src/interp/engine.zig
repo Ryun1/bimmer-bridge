@@ -44,6 +44,7 @@
 //! (host.Options.ecu_folder checks the same for each job's user files).
 
 const std = @import("std");
+const trace_mod = @import("trace.zig");
 const machine = @import("machine.zig");
 const container = @import("container.zig");
 const errors = @import("errors.zig");
@@ -94,6 +95,9 @@ pub const JobResult = union(enum) { ok: []const results.Set, failure: Failure };
 /// running, and a call from inside it could reset the open SGBD's memory the running job uses.
 pub const JobSink = struct {
     ctx: *anyopaque,
+    /// `.quiet` for a trace of a live job, which must run as it would untraced; `.upstream` for
+    /// one held to upstream's own trace. No default: whoever makes a sink says which it is.
+    reads: trace_mod.Reads,
     beginFn: *const fn (ctx: *anyopaque, file: []const u8, job: []const u8, kind: machine.JobKind, args: []const u8) anyerror!?*std.Io.Writer,
     endFn: *const fn (ctx: *anyopaque, outcome: run.Outcome) anyerror!void,
 };
@@ -572,6 +576,7 @@ pub const Engine = struct {
             .kind = if (self.std_exit) .exit else if (kind == .exit) .init else kind,
             .args = args,
             .trace = trace,
+            .trace_reads = if (self.options.sink) |k| k.reads else .upstream,
             .max_steps = self.options.max_steps,
             .cancel = if (self.disposing) null else self.options.cancel,
             .group = self.group_name.items,
@@ -1111,7 +1116,7 @@ const Steps = struct {
     lines: std.ArrayList([]const u8) = .empty,
 
     fn sink(self: *Steps) JobSink {
-        return .{ .ctx = self, .beginFn = begin, .endFn = end };
+        return .{ .ctx = self, .reads = .upstream, .beginFn = begin, .endFn = end };
     }
 
     fn begin(ctx: *anyopaque, file: []const u8, job: []const u8, kind: machine.JobKind, args: []const u8) anyerror!?*std.Io.Writer {
