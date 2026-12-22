@@ -180,7 +180,7 @@ describe("Logger", () => {
     expect(r.logger.status().running).toBe(false);
     // Every line went through the builder: no hand-built text, no overlap.
     expect(r.elms[0]?.overlapped).toEqual([]);
-    expect(new Set(r.elms[0]?.written.slice(10))).toEqual(new Set(["ATRV", "010C", "0105"]));
+    expect(new Set(r.elms[0]?.written.slice(11))).toEqual(new Set(["ATRV", "010C", "0105"]));
   });
 
   it("status reports counts, rates per PID and the last values", async () => {

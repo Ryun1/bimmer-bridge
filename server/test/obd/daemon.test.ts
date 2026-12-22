@@ -487,6 +487,24 @@ describe("obdlogd", () => {
     expect(elms[0]?.written.at(-1)).toBe("ATI");
   });
 
+  it("a reader that stays out of step fails the open: the port is closed, and no request or ATPC was written", async () => {
+    let closed = 0;
+    await daemon({
+      lineTimeoutMs: 50,
+      firstTimeoutMs: 200,
+      openPort: async () => {
+        const e = new FakeElm({ ...SCRIPT, ATE0: "NO DATA" }, { delayMs: 1 });
+        e.onClose(() => closed++);
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    await expect(c.call("read", { pids: ["rpm"] })).rejects.toMatchObject({ code: "obd_reader_unavailable" });
+    expect(closed).toBe(1);
+    expect(elms[0]?.written.filter((l) => /^[0-9A-F]+$/.test(l) || l === "ATPC")).toEqual([]);
+  });
+
   it.each([150, 230])("one bus search of %i ms (the search time is 200) keeps the recorder's session, and the next read gets its own value", async (ms) => {
     await daemon({
       lineTimeoutMs: 40,
@@ -1168,7 +1186,7 @@ describe("a ble reader end to end over the fake helper (the default opener, no o
     const c = await client();
     const h = await c.call<{ reader: string; elm: string; protocol: string; volts: number }>("health");
     expect(h).toMatchObject({ reader: "scripted (Bluetooth LE)", elm: "ELM327 v1.5", protocol: "kwp", volts: 12.6 });
-    expect(recorded().startsWith("ATZ\rATE0\rATL0\rATS1\rATH1\rATAT1\rATSP0\rATI\r0100\rATDPN\r")).toBe(true);
+    expect(recorded().startsWith("ATZ\rATI\rATE0\rATL0\rATS1\rATH1\rATAT1\rATSP0\rATI\r0100\rATDPN\r")).toBe(true);
     // After sessionIdleMs the daemon closes its session: ATPC reaches the helper, then the helper goes.
     await until(() => recorded().endsWith("ATPC\r"), 10_000);
     await until(() => helperPids().length === 0, 10_000);

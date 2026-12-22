@@ -105,6 +105,11 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   and fail unsent (`reader_busy` in a log). Only 12 s after the unanswered line, the time a
   search is given, is the reader asked its name (`ATI`): an answer keeps the session, so one long search or
   one lost prompt no longer costs a reconnect, and none (about 15 s) means it stopped answering.
+- No request goes to a reader that may still be working on an earlier line, also not one a closed
+  session left: a new session asks the reader its name (`ATI`) before anything but the reset, and
+  again after any answer that was not its line's. A reader written to while it works can lose the
+  start of a line, and what is left of a request can be another one. Opening takes about half a
+  second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`.
 - A call that meets a recorder on its way out starts a new one, and no longer fails with
   `obd_no_daemon` when the old one is gone within about 2 s.
 - The live page says the log has ended when a full disk did not take its last line, and its counts

@@ -226,6 +226,9 @@ on the path to the car.
 
   The Bluetooth LE kind has not yet been tried with the real reader, so a failure there may be
   new: report the message as it is and do not guess past it.
+- **`[obd_reader_unavailable]` "The OBD reader's answers are out of step"**: the reader opened, but
+  its answers did not match what it was sent, so the bridge did not use it. The user unplugs the
+  reader, plugs it back in with the ignition on, then asks again.
 - **`[obd_reader_unavailable]` "The OBD log is reconnecting to the reader"**: a log is running
   and has lost the reader for now; it reconnects by itself. Ask again shortly.
 - **`[obd_bus_init_failed]`**: the reader answered but found no car on the bus

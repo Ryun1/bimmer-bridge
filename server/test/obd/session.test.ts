@@ -9,7 +9,7 @@ function kwp(data: number[]): string {
   return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 }
 
-const INIT_LINES = ["ATZ", "ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATSP0", "ATI", "0100", "ATDPN"];
+const INIT_LINES = ["ATZ", "ATI", "ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATSP0", "ATI", "0100", "ATDPN"];
 
 async function codeOf(p: Promise<unknown>): Promise<string> {
   try {
@@ -235,6 +235,8 @@ describe("ElmSession: a prompt that is owed", () => {
     while (!elm.written.includes("ATI")) await vi.advanceTimersByTimeAsync(1);
     elm.push("41 0D FF\r\r>");
     expect((await next).r).toEqual(SPEED);
+    // The answer that did not come first is not trusted: the ATI is asked again.
+    expect(elm.written).toEqual(["010C", "ATI", "ATI", "010D"]);
     expect(elm.overlapped).toEqual([]);
   });
 
@@ -263,6 +265,140 @@ describe("ElmSession: a prompt that is owed", () => {
     expect(elm.written).toEqual(["010C", "ATI"]);
     // The longest send there is: the wait, the ATI, then the line itself.
     expect(s.longestSendMs).toBe(9_000);
+  });
+});
+
+describe("ElmSession: in step with the reader", () => {
+  const HEX = /^[0-9A-F]+$/;
+  const PID = (pid: number, v: number) => kwp([0x41, pid, v]);
+  const SCRIPT = { "0104": PID(0x04, 0x40), "0105": PID(0x05, 0x50), "010D": PID(0x0d, 0x2a), "010C": kwp([0x41, 0x0c, 0x0b, 0xb8]) };
+
+  /** Runs `p` on fake time; its value, or its error. */
+  async function settle(p: Promise<unknown>): Promise<unknown> {
+    let out: { v: unknown } | null = null;
+    p.then(
+      (v) => (out = { v }),
+      (v: unknown) => (out = { v }),
+    );
+    for (let i = 0; out === null && i < 20_000; i++) await vi.advanceTimersByTimeAsync(5);
+    return (out as { v: unknown } | null)?.v;
+  }
+  /** Nothing hex was written over the reader's work, and it ran no hex line that was not written whole. */
+  function safe(elm: FakeElm): void {
+    expect(elm.overlapped.filter((l) => HEX.test(l))).toEqual([]);
+    expect(elm.executed.filter((l) => HEX.test(l) && !elm.written.includes(l))).toEqual([]);
+    expect(elm.executed).not.toContain("04");
+  }
+  const cuts = [0, 1, 2, 3, 99].flatMap((cut) => [0, 3, 20].map((cutDelayMs) => ({ cut, cutDelayMs })));
+
+  it.each(cuts)("a new session on a reader still in the last one's search (cut $cut, after $cutDelayMs ms): no request until in step, then each answer is its own", async ({ cut, cutDelayMs }) => {
+    vi.useFakeTimers();
+    const elm = new FakeElm(SCRIPT, { delayMs: 5, delayFor: { "010C": (n) => (n === 1 ? 3_600_000 : 30) }, cut, cutDelayMs, linkMs: 5, worksOn: true });
+    const old = new ElmSession(elm);
+    expect(await settle(old.send("010C"))).toMatchObject({ code: "obd_timeout" });
+    old.close();
+    elm.relink();
+    const s = new ElmSession(elm);
+    expect(await settle(s.init())).toEqual({ elm: "ELM327 v1.5", protocol: "kwp", dpn: "A5" });
+    for (const [line, pid] of [["0104", 0x04], ["0105", 0x05], ["010D", 0x0d], ["0104", 0x04]] as const) {
+      expect(await settle(s.send(line))).toMatchObject({ kind: "frames", frames: [{ bytes: [0x41, pid, expect.any(Number)] }] });
+    }
+    safe(elm);
+  });
+
+  it.each(cuts)("the last session's ATZ still running (cut $cut, after $cutDelayMs ms): its banner is not taken for the new one's", async ({ cut, cutDelayMs }) => {
+    vi.useFakeTimers();
+    const elm = new FakeElm(SCRIPT, { delayMs: 5, delayFor: { ATZ: (n) => (n === 1 ? 12_100 : 1000) }, cut, cutDelayMs, linkMs: 5, worksOn: true });
+    const old = new ElmSession(elm);
+    expect(await settle(old.init())).toMatchObject({ code: "obd_timeout" });
+    old.close();
+    elm.relink();
+    const s = new ElmSession(elm);
+    expect(await settle(s.init())).toMatchObject({ elm: "ELM327 v1.5", protocol: "kwp" });
+    expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+    // What is left of ATE0 can be E0, a request.
+    expect(elm.overlapped).not.toContain("ATE0");
+    safe(elm);
+  });
+
+  it("a reader that cannot be brought in step: [obd_reader_unavailable], no request written, and nothing on the close either", async () => {
+    vi.useFakeTimers();
+    // A lone CR runs the last line again, and that search never ends.
+    const elm = new FakeElm(SCRIPT, { delayFor: { "010C": 3_600_000 }, cut: 3, linkMs: 5, worksOn: true });
+    const old = new ElmSession(elm);
+    await settle(old.send("010C"));
+    old.close();
+    elm.relink();
+    const s = new ElmSession(elm);
+    expect(await settle(s.init())).toMatchObject({ code: "obd_reader_unavailable", message: expect.stringMatching(/out of step/) });
+    expect(s.promptOwed).toBe(true);
+    expect(elm.written.filter((l) => HEX.test(l))).toEqual(["010C"]);
+    safe(elm);
+  });
+
+  it("a setting the reader does not know (?) is let pass, after a look that it is that line's answer", async () => {
+    const elm = new FakeElm({ ATAT1: "?" });
+    const s = new ElmSession(elm, { timeoutMs: 60 });
+    await expect(s.init()).resolves.toMatchObject({ elm: "ELM327 v1.5", protocol: "kwp" });
+    expect(elm.written).toEqual(["ATZ", "ATI", "ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATI", "ATAT1", "ATSP0", "ATI", "0100", "ATDPN"]);
+  });
+
+  it("a setting answered out of step twice fails the open, with no request written", async () => {
+    const elm = new FakeElm({ ATH1: "41 0C 0B B8" });
+    const s = new ElmSession(elm, { timeoutMs: 60 });
+    expect(await codeOf(s.init())).toBe("obd_reader_unavailable");
+    expect(elm.written.filter((l) => HEX.test(l))).toEqual([]);
+  });
+
+  it.each([
+    ["text around the name", "\r\rBT-OBD ready\rELM327 v2.2\r", "BT-OBD ready\rELM327 v2.2"],
+    ["the recorded reader's", "\r\rELM327 v2.2", "ELM327 v2.2"],
+    ["a clone with another name", "\rOBDII v1.5", "OBDII  v1.5"],
+  ])("opens a reader whose banner has %s, and knows its answer to ATI again", async (_, ATZ, ATI) => {
+    vi.useFakeTimers();
+    const elm = new FakeElm({ ...SCRIPT, ATZ, ATI }, { losePromptOf: ["010C", 1] });
+    const s = new ElmSession(elm);
+    expect(await settle(s.init())).toMatchObject({ protocol: "kwp" });
+    expect(elm.written).toEqual(INIT_LINES);
+    await settle(s.send("010C"));
+    await settle(s.send("0104"));
+    await settle(s.send("0104"));
+    expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+  });
+
+  it.each([
+    ["another PID's answer", PID(0x05, 0x50)],
+    ["STOPPED", "STOPPED"],
+    ["?", "?"],
+  ])("after a request got %s, the next one is written only after a resync", async (_, wrong) => {
+    const elm = new FakeElm({ ...SCRIPT, "0104": (n) => (n === 1 ? wrong : PID(0x04, 0x40)) });
+    const s = new ElmSession(elm, { timeoutMs: 60 });
+    await s.send("0104");
+    await s.send("0104");
+    expect(elm.written).toEqual(["0104", "ATI", "0104"]);
+  });
+
+  it("NO DATA and a bus error are a request's own answers: no resync", async () => {
+    const elm = new FakeElm({ "0104": (n) => (n === 1 ? "NO DATA" : "BUS ERROR") });
+    const s = new ElmSession(elm, { timeoutMs: 60 });
+    for (let i = 0; i < 3; i++) await s.send("0104");
+    expect(elm.written).toEqual(["0104", "0104", "0104"]);
+  });
+
+  it("a send that has to resync more than once stays within longestSendMs", async () => {
+    vi.useFakeTimers();
+    const elm = new FakeElm(SCRIPT, { delayFor: { "010C": 3_600_000 }, cut: 1, cutDelayMs: 20, linkMs: 5 });
+    const s = new ElmSession(elm);
+    await settle(s.send("010C"));
+    let longest = 0;
+    for (let i = 0; i < 3; i++) {
+      const t = performance.now();
+      await settle(s.send("0104"));
+      longest = Math.max(longest, performance.now() - t);
+    }
+    expect(s.promptOwed).toBe(false);
+    expect(longest).toBeLessThanOrEqual(s.longestSendMs);
+    safe(elm);
   });
 });
 

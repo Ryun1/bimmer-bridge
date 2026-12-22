@@ -14,6 +14,17 @@ export interface FakeElmOptions {
   losePromptOf?: [string, number];
   /** From the first time this line is sent on, nothing is answered at all: a dead reader. */
   dieOn?: string;
+  /**
+   * How many characters of a line written while it works are lost; what is left of it is then run
+   * (nothing left but the CR: the last line again, as the ELM327 does). Unset: the whole line is lost.
+   */
+  cut?: number;
+  /** How long after `STOPPED` what is left of such a line runs, ms (default 0). */
+  cutDelayMs?: number;
+  /** How long a line takes to the reader and its answer back, ms each (default 0: at once). */
+  linkMs?: number;
+  /** A closed link leaves the reader working, as a real one: see `relink`. */
+  worksOn?: boolean;
   /** Lines that get no reply at all (no `>` either). */
   silentFor?: string[];
   /** What `ATDPN` answers when the script does not say (default `A5`, ISO 14230-4 fast init). */
@@ -44,6 +55,9 @@ export class FakeElm implements Port {
   readonly written: string[] = [];
   /** Lines written while the fake was still working on an earlier one (each aborted it). */
   readonly overlapped: string[] = [];
+  /** What it ran, in order: each line as it reached it, so a cut line is here as what was left of it. */
+  readonly executed: string[] = [];
+  private lastRun = "";
   private readonly policy: ObdPolicy;
   private readonly counts = new Map<string, number>();
   private dataCbs: ((chunk: Buffer) => void)[] = [];
@@ -66,14 +80,35 @@ export class FakeElm implements Port {
     const v = judgeLine(this.policy, line);
     if (!v.allowed) throw new BridgeError("obd_line_refused", `refused (${v.reason}): ${line}`);
     this.written.push(line);
+    if (this.opts.linkMs === undefined) this.arrive(line);
+    else setTimeout(() => this.arrive(line), this.opts.linkMs);
+  }
+
+  private arrive(line: string): void {
     if (this.busy !== null) {
       // The real ELM: any character while it works stops it; the new line is not run.
       clearTimeout(this.busy);
       this.busy = null;
       this.overlapped.push(line);
       this.emitReply("STOPPED");
+      const { cut } = this.opts;
+      if (cut !== undefined && cut <= line.length) setTimeout(() => this.run(line.slice(cut)), this.opts.cutDelayMs ?? 0);
       return;
     }
+    this.run(line);
+  }
+
+  /** A new link to the same reader (with `worksOn`: still on what it was doing). */
+  relink(): void {
+    this.closed = false;
+    this.dataCbs = [];
+    this.closeCbs = [];
+  }
+
+  private run(asked: string): void {
+    const line = asked === "" ? this.lastRun : asked;
+    this.lastRun = line;
+    this.executed.push(line);
     const n = (this.counts.get(line) ?? 0) + 1;
     this.counts.set(line, n);
     const echoed = this.echo ? `${line}\r` : "";
@@ -85,10 +120,12 @@ export class FakeElm implements Port {
     const text = this.replyFor(line, n);
     const own = this.opts.delayFor?.[line];
     const delay = (typeof own === "function" ? own(n) : own) ?? this.opts.delayMs ?? 0;
-    this.busy = setTimeout(() => {
-      this.busy = null;
+    // What is left of a cut line can start after the next line has: both are answered.
+    const mine = setTimeout(() => {
+      if (this.busy === mine) this.busy = null;
       this.emitReply(text, echoed);
     }, delay);
+    this.busy = mine;
   }
 
   onData(cb: (chunk: Buffer) => void): void {
@@ -102,8 +139,10 @@ export class FakeElm implements Port {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    if (this.busy !== null) clearTimeout(this.busy);
-    this.busy = null;
+    if (this.opts.worksOn !== true) {
+      if (this.busy !== null) clearTimeout(this.busy);
+      this.busy = null;
+    }
     for (const cb of this.closeCbs) cb("closed");
   }
 
@@ -128,13 +167,19 @@ export class FakeElm implements Port {
     if (line === "ATDPN") return this.opts.protocol ?? "A5";
     const d = DEFAULTS[line];
     if (d !== undefined) return d;
-    return line.startsWith("AT") ? "OK" : "?";
+    if (line.startsWith("AT")) return "OK";
+    // A request the car does not answer; anything else is no line at all.
+    return /^([0-9A-F]{2})+$/.test(line) ? "NO DATA" : "?";
   }
 
   /** Body then the prompt, the prompt in a chunk of its own (spike §5 #8). */
   private emitReply(text: string, echoed = ""): void {
-    if (this.closed) return;
-    this.push(`${echoed}${text}\r\r`);
-    this.push(">");
+    const print = () => {
+      if (this.closed) return;
+      this.push(`${echoed}${text}\r\r`);
+      this.push(">");
+    };
+    if (this.opts.linkMs === undefined) print();
+    else setTimeout(print, this.opts.linkMs);
   }
 }

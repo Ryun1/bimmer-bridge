@@ -46,6 +46,7 @@ const SCRIPT: Record<string, FakeReply> = {
   "010C": kwp([0x41, 0x0c, (800 * 4) >> 8, (800 * 4) & 0xff]),
   "0105": kwp([0x41, 0x05, 90 + 40]),
   "010F": "NO DATA",
+  "0111": "?",
   // MIL on (bit 7 of A), one stored code.
   "0101": kwp([0x41, 0x01, 0x81, 0x07, 0x65, 0x00]),
   "03": kwp([0x43, 0x01, 0x71, 0x00, 0x00, 0x00, 0x00]),
@@ -286,7 +287,6 @@ describe("the tools against obdlogd on FakeElm", () => {
         "Engine speed (rpm, 0C): 800 rpm",
         "Coolant temperature (coolant, 05): 90 °C",
         "Intake air temperature (iat, 0F): NO DATA",
-        // Not scripted: FakeElm answers "?".
         "Throttle position (throttle, 11): NO DATA (reader: unknown command)",
       ].join("\n"),
     );
