@@ -615,15 +615,7 @@ pub const Session = struct {
             },
         }
         self.concept = if (params.len > 0) params[0] else null;
-        if (self.rec) |*w| {
-            var buf: [1024]u8 = undefined;
-            var n: usize = 0;
-            for (params, 0..) |v, i| {
-                const part = std.fmt.bufPrint(buf[n..], "{s}{d}", .{ if (i == 0) "" else ",", v }) catch break;
-                n += part.len;
-            }
-            w.event(.concept, ",\"params\":[{s}]", .{buf[0..n]});
-        }
+        if (self.rec) |*w| w.paramsEvent(.concept, params);
         return .ok;
     }
 
@@ -2042,6 +2034,36 @@ test "a replay can be recorded, and that recording replays strictly" {
         defer s.close();
         try recordedCalls(s);
         try testing.expectEqual(@as(usize, 0), s.replayRemaining());
+        try testing.expect(s.replayMismatch() == null);
+    }
+}
+
+test "a concept block of any accepted length is recorded whole, and that recording replays strictly" {
+    // 1,024 is the longest block the engine passes on; 200 already passed what one buffer held.
+    var block: [1024]u32 = @splat(4_000_000_000);
+    block[0] = 0x010F;
+    for (block[1..], 0..) |*v, i| v.* += @intCast(i);
+    for ([_]usize{ 200, block.len }) |len| {
+        var dir = try TmpDir.create();
+        defer dir.cleanup();
+        var rec = try TmpDir.create();
+        defer rec.cleanup();
+        const src = try writeFile(dir.path, "empty.jsonl", "{\"t_us\":0,\"op\":\"open\",\"path\":\"/dev/x\"}\n");
+        defer testing.allocator.free(src);
+        {
+            const s = try Session.openReplayOpts(testing.allocator, src, .{ .record_dir = rec.path });
+            defer s.close();
+            try testing.expectEqual(Reason.ok, s.setConcept(block[0..len]));
+            try testing.expect(!s.rec.?.failed);
+        }
+        const path = (try onlyFile(rec.path)).?;
+        defer testing.allocator.free(path);
+        var r = try recording.load(testing.allocator, path);
+        defer r.deinit();
+        try testing.expectEqualSlices(u32, block[0..len], r.events[1].params);
+        const s = try Session.openReplayOpts(testing.allocator, path, .{ .strict = true });
+        defer s.close();
+        try testing.expectEqual(Reason.ok, s.setConcept(block[0..len]));
         try testing.expect(s.replayMismatch() == null);
     }
 }
