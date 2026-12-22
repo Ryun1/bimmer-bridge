@@ -996,7 +996,8 @@ end line).
 
 **Returns** the summary: a header, a per-PID table, events (thresholds, with the port voltage's low
 mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and
-min/mean/max per time bucket; for a `coldstart` log, after the events, `Cold start (readings
+min/mean/max per time bucket. Readings of a module other than the engine (`src` in the file) have a
+row and a bucket column of their own, `rpm/18` for module `18`'s `rpm`. For a `coldstart` log, after the events, `Cold start (readings
 only):` with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
 time to 80 °C (or the last value), and fuel trims per minute for both banks (the exact rules, what is cut and the 30-minute cap:
 [obd.md](obd.md#a-cold-start-log)); "This log is still recording …" first when it is.
@@ -1010,7 +1011,9 @@ value the PID's mean in the bucket to four significant figures (`fuel_status`, `
 the bucket it falls in and leaves a row with no values, however short it is, so no value mixes its
 two sides and no line is joined across it; over 30 s with no reading does the same. The first row,
 and the first after a gap, has the time of its first reading. After the Mac slept, `time` is the wall clock's and
-`offset_s` the monotonic one's, which stood still: give `from` and `to` as offsets then. No reading of any PID asked for: a line saying so and what the
+`offset_s` the monotonic one's, which may have stood still: give `from` and `to` as offsets then. A column holds one module's readings: the engine's
+when it has any in the window, else those of the module that answered first; a `Modules:` line then
+says whose they are and how many were left out. No reading of any PID asked for: a line saying so and what the
 window holds, no table.
 
 **Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a
@@ -1043,7 +1046,8 @@ when either log has no load. A cell with fewer than 10 samples in either log has
 place of the difference; a bank where only one log has the long-term trim has `n/a`, since that
 log's total is the short-term trim alone. Each short-term sample is joined to the nearest RPM and
 load within 5 s, fuel system status within 15 s, and coolant and long-term trim within 60 s,
-never across a gap. A log with no short-term trim: one line saying so and no table. "Log … is
+never across a gap. Each PID's readings are one module's: the engine's when the log has any, and an
+`a, modules:` or `b, modules:` line says what was left out. A log with no short-term trim: one line saying so and no table. "Log … is
 still recording; it is compared up to now." first when one is.
 
 **Errors and refusals.** `invalid_arguments`: a session that is not a name `obd_log_list` gives, a
@@ -1464,7 +1468,8 @@ unchanged), and a viewer's failure never fails, stalls or changes the log. With
 compare <a> <b>` (`server/dist/obdlog.js`; an install's `bin/bimmer-bridge-obdlog`) reads the same
 settings file and talks to the same recorder. `export` has no tool: it saves a log as CSV, one row
 per line of the log (`time`, `offset_s`, `pid`, `key`, `name`, `value`, `unit`, `note`; a failed
-reading, a gap and the end have a note and no value), as `<session>.csv` in the captures folder,
+reading, a gap and the end have a note and no value; a reading of a module other than the engine has
+`module 18` as its note), as `<session>.csv` in the captures folder,
 then `-2`, `-3` … when the name is taken, or as `--out` names it; a file that exists is never
 overwritten (`invalid_arguments`).
 It prints the same text as the tools; on failure the bracketed error on stderr and exit 1; a usage

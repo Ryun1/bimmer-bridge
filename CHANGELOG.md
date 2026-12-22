@@ -84,6 +84,10 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   module, and the freeze frame of the module that has one, by name. `obd_read` and a log's samples
   are the engine's values when it answers; a sample only another module gave carries that module as
   `src`, a new optional field of the session file ([tools.md](docs/tools.md#obd_read_dtcs)).
+- A log with readings of two modules never mixes them: `obd_log_read` gives another module's readings
+  rows of their own (`rpm/18`), its series, the cold-start tables and `obd_log_compare` use the
+  engine's when there are any (the series and the comparison say what they left out), and the CSV
+  export names the module in `note`.
 - A log notices that the Mac slept (`mac slept` gap). It compared two clocks that both run on in
   sleep on a Mac, so the sleep counted as time connected and lowered the rates.
 - A reader that has gone silent is opened afresh after three timeouts in a row with no log running

@@ -1,7 +1,7 @@
 import { BridgeError, cleanText } from "../errors.js";
 import { pidByKey } from "./pids.js";
-import type { GapLine, SampleLine } from "./sessionFile.js";
-import { bucketSeconds, gapLengthMs, isGap, isSample, off, pidInfo, sessionLabel, sessionWindow, type Session } from "./summary.js";
+import type { GapLine, SampleLine, SessionLine } from "./sessionFile.js";
+import { bucketSeconds, gapLengthMs, isGap, isSample, off, oneModulePerPid, pidInfo, sessionLabel, sessionWindow, type Session } from "./summary.js";
 
 /**
  * A few PIDs of an OBD log as a table to chart (obd_log_read with `pids`;
@@ -52,16 +52,16 @@ interface Row {
 /**
  * The readings in buckets, in file order. A gap line, or a silence of over SILENT_MS, starts a new
  * part of the log and a bucket never spans two, so no value mixes the two sides of a gap: the
- * monotonic clock alone cannot tell them apart, as it stands still while the Mac sleeps.
+ * monotonic clock alone cannot tell them apart, as it may stand still while the Mac sleeps.
  */
-function rowsOf(s: Session, pids: ReadonlySet<string>, fromM: number, toM: number, bMs: number): { rows: Row[]; skews: number[] } {
+function rowsOf(s: Session, readings: ReadonlySet<SessionLine>, bMs: number): { rows: Row[]; skews: number[] } {
   const rows: Row[] = [];
   /** Per part: the wall clock less the monotonic one. One value each, never going back, so a clock set during a log does not reorder rows. */
   const skews: number[] = [];
   let gapSince = true;
   for (const l of s.lines) {
     if (isGap(l)) gapSince = true;
-    if (!isSample(l) || !usable(l) || !pids.has(l.pid) || l.m < fromM || l.m > toM) continue;
+    if (!isSample(l) || !readings.has(l)) continue;
     let row = rows[rows.length - 1];
     if (gapSince || row === undefined || l.m - row.last > SILENT_MS) skews.push(Math.max(Date.parse(l.t) - l.m, ...skews.slice(-1)));
     gapSince = false;
@@ -84,10 +84,10 @@ export function seriesText(s: Session, o: SeriesOptions): string {
   let firstM = Infinity;
   let lastM = -Infinity;
   const held = new Set<string>();
-  for (const l of s.lines) {
-    if (!isSample(l) || !usable(l) || l.m < fromM || l.m > toM) continue;
-    held.add(l.pid);
-    if (!pids.includes(l.pid)) continue;
+  const inWindow = s.lines.filter(isSample).filter((l) => usable(l) && l.m >= fromM && l.m <= toM);
+  for (const l of inWindow) held.add(l.pid);
+  const { kept, notes } = oneModulePerPid(inWindow.filter((l) => pids.includes(l.pid)));
+  for (const l of kept) {
     firstM = Math.min(firstM, l.m);
     lastM = Math.max(lastM, l.m);
   }
@@ -101,7 +101,7 @@ export function seriesText(s: Session, o: SeriesOptions): string {
 
   const { sec, note } = bucketSeconds((lastM - firstM) / 1000, SERIES_ROWS, o.bucketSec);
   const bMs = sec * 1000;
-  const { rows, skews } = rowsOf(s, new Set(shown), fromM, toM, bMs);
+  const { rows, skews } = rowsOf(s, new Set(kept), bMs);
   const csv = [["time", "offset_s", ...shown.map((p) => pidInfo(p).key)].join(",")];
   const line = (m: number, part: number, cells: string[]) => csv.push([isoTime(m + (skews[part] ?? 0)), String(Math.round(m) / 1000), ...cells].join(","));
   rows.forEach((r, i) => {
@@ -125,6 +125,7 @@ export function seriesText(s: Session, o: SeriesOptions): string {
     `Mean per ${sec} s${note}; time is the bucket's start (UTC; first and after a gap, the first reading), offset_s the seconds from the log's start. An empty cell: no reading. A row with no values: a gap, or over ${SILENT_MS / 1000} s with no reading; never join a line across it.`,
     `Columns: ${columns.join("; ")}.`,
   ];
+  if (notes.length > 0) out.push(`Modules: ${notes.join("; ")}.`);
   if (absent.length > 0) out.push(`Left out, no reading in this window: ${absent.join(", ")}.`);
   if (gaps.length > 0) out.push(`Gaps: ${gaps.slice(0, MAX_GAPS_LISTED).map(gapText).join("; ")}${gaps.length > MAX_GAPS_LISTED ? `; … ${gaps.length - MAX_GAPS_LISTED} more` : ""}.`);
   if (!s.ended) out.push("The log has no end line: it is still running, or it was cut off.");

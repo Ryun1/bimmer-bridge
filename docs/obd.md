@@ -325,7 +325,10 @@ log are in `obd/` in the same folder.
 The summary (`obd_log_stop`, `obd_log_read`, the CLI's `summary`) is what Claude reads: a header,
 one row per PID (count, rate, min, mean, max, last), events in time order (thresholds crossed,
 sudden steps, gaps, how the log ended) and min/mean/max per time bucket. Claude can file it with
-your own car notes and compare drives.
+your own car notes and compare drives. Readings of a module other than the engine are never mixed
+with the engine's: the summary gives them rows of their own (`rpm/18`), the CSV names the module in
+`note`, and a chart, the cold-start tables and a comparison use the engine's when there are any.
+A chart and a comparison say what they left out.
 
 **A chart.** Ask Claude to chart a log: `obd_log_read` with `pids` gives it up to six PIDs as a
 table, the mean per bucket, with an empty row wherever the log has a gap.

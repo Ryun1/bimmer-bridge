@@ -136,6 +136,17 @@ describe("seriesText", () => {
     expect(text).toMatch(/Gaps: 2026-12-15T09:05:0\S+, 26 s, /);
   });
 
+  it("a PID two modules answered is the engine's readings alone, and says what it left out; one only another module answered names it", () => {
+    const from = (sec: number, pid: string, v: number, src: string) => ({ ...rd(sec, pid, v), src });
+    const text = seriesText(session([rd(0, "0C", 800), from(1, "0C", 0, "18"), rd(2, "0C", 900), from(3, "0D", 50, "18"), from(4, "0D", 52, "18")]), { pids: ["rpm", "speed"], bucketSec: 10 });
+    expect(table(text)).toEqual(["time,offset_s,rpm,speed", `${at(0)},0,850,51`]);
+    expect(text).toContain("Modules: rpm: 1 reading of module 18 left out; speed: module 18's.");
+  });
+
+  it("no word of modules when every reading is the engine's, or for a PID not asked for", () => {
+    expect(seriesText(session([rd(0, "0C", 800), { ...rd(1, "0D", 5), src: "18" }]), { pids: ["rpm"] })).not.toMatch(/module/i);
+  });
+
   it("two hours at six readings a second with six PIDs stays small", () => {
     const pids = ["0C", "0D", "04", "11", "05", "0F"];
     const lines = Array.from({ length: 43_200 }, (_, i) => rd(i / 6, pids[i % 6] ?? "0C", 1234.567 + i));

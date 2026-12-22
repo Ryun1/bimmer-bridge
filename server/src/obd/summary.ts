@@ -75,6 +75,35 @@ export const isGap = (l: SessionLine): l is GapLine => "type" in l && l.type ===
 export const isError = (l: SessionLine): l is ErrorLine => "type" in l && l.type === "error";
 export const isEnd = (l: SessionLine): l is EndLine => "type" in l && l.type === "end";
 
+/** The module a reading came from when it was not the engine (`18`); null: the engine's, or an older file that does not say. */
+export const moduleOf = (l: SampleLine): string | null => (typeof l.src === "string" && l.src !== "" ? cleanText(l.src, 8) : null);
+
+/**
+ * One module's readings per PID, so no mean, join or table mixes two modules' values of it: the
+ * engine's when it has any, else those of the module that answered first. `notes` says, per PID,
+ * whose readings are kept when not the engine's and how many of another module were left out.
+ */
+export function oneModulePerPid(samples: SampleLine[]): { kept: SampleLine[]; notes: string[] } {
+  const byPid = new Map<string, Map<string | null, number>>();
+  for (const l of samples) {
+    const counts = byPid.get(l.pid) ?? new Map<string | null, number>();
+    counts.set(moduleOf(l), (counts.get(moduleOf(l)) ?? 0) + 1);
+    byPid.set(l.pid, counts);
+  }
+  const chosen = new Map<string, string | null>();
+  const notes: string[] = [];
+  for (const [pid, counts] of byPid) {
+    const pick = counts.has(null) ? null : ([...counts.keys()][0] ?? null);
+    chosen.set(pid, pick);
+    const said = pick === null ? [] : [`module ${pick}'s`];
+    for (const [m, n] of counts) if (m !== pick) said.push(`${n} reading${n === 1 ? "" : "s"} of module ${m} left out`);
+    if (said.length === 0) continue;
+    const key = pidInfo(pid).key;
+    notes.push(`${key === "?" ? cleanText(pid, 10) : key}: ${said.join(", ")}`);
+  }
+  return { kept: samples.filter((l) => moduleOf(l) === chosen.get(l.pid)), notes };
+}
+
 function parseLine(text: string): SessionLine | null {
   try {
     const v: unknown = JSON.parse(text);
@@ -126,9 +155,10 @@ function mOf(l: SessionLine): number {
 }
 
 /**
- * A gap's length for the reader: by the wall clock (`from` to `to`), since the monotonic clock
- * stands still while the Mac sleeps (a "mac slept" gap is ~0 ms on it); the monotonic length when
- * the wall-clock times are unreadable. The monotonic positions still order the events.
+ * A gap's length for the reader: by the wall clock (`from` to `to`), since the monotonic clock may
+ * stand still while the Mac sleeps (a "mac slept" gap is then ~0 ms on it) or run on, by platform
+ * and Node version; the monotonic length when the wall-clock times are unreadable. The monotonic
+ * positions still order the events.
  */
 export function gapLengthMs(g: GapLine): number {
   const wall = Date.parse(g.to) - Date.parse(g.from);
@@ -384,15 +414,22 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   // … and the gaps' length as the user lived it: a gap wholly in the window by the wall clock.
   const gapShownMs = gaps.reduce((a, g) => a + (g.m0 >= fromM && g.m1 <= toM ? gapLengthMs(g) : Math.max(0, Math.min(g.m1, toM) - Math.max(g.m0, fromM))), 0);
 
-  // Series per PID, in PID-table order, ATRV last.
-  const byPid = new Map<string, SampleLine[]>();
+  // Series per PID and module, in PID-table order, ATRV last; the engine's before another module's.
+  const byPid = new Map<string, { pid: string; module: string | null; list: SampleLine[] }>();
   for (const x of samples) {
-    const list = byPid.get(x.pid) ?? [];
-    list.push(x);
-    byPid.set(x.pid, list);
+    const module = moduleOf(x);
+    const id = `${x.pid} ${module ?? ""}`;
+    const s = byPid.get(id) ?? { pid: x.pid, module, list: [] };
+    s.list.push(x);
+    byPid.set(id, s);
   }
-  const series: Series[] = [...byPid.entries()]
-    .map(([pid, list]) => {
+  const infoOf = (pid: string, module: string | null): PidInfo => {
+    const i = pidInfo(pid);
+    if (module === null) return i;
+    return { ...i, key: `${i.key}/${module}`, name: `${i.name}, module ${module}` };
+  };
+  const series: Series[] = [...byPid.values()]
+    .map(({ pid, module, list }) => {
       let min = Infinity;
       let max = -Infinity;
       let sum = 0;
@@ -401,9 +438,9 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
         max = Math.max(max, x.v);
         sum += x.v;
       }
-      return { info: pidInfo(pid), samples: list, min, max, mean: sum / list.length };
+      return { info: infoOf(pid, module), samples: list, min, max, mean: sum / list.length };
     })
-    .sort((a, b) => a.info.order - b.info.order || a.info.pid.localeCompare(b.info.pid));
+    .sort((a, b) => a.info.order - b.info.order || a.info.pid.localeCompare(b.info.pid) || a.info.key.localeCompare(b.info.key));
 
   // Header line.
   const label = sessionLabel(s);
@@ -536,7 +573,8 @@ function perMinute(list: SampleLine[], endM: number): Map<number, number> {
 
 /** The cold-start readings of a session's lines; null when the log has neither an rpm nor a coolant sample. */
 export function coldStart(lines: SessionLine[]): ColdStart | null {
-  const by = (pid: string) => lines.filter(isSample).filter((l) => l.pid === pid && typeof l.v === "number" && Number.isFinite(l.v) && typeof l.m === "number");
+  const { kept } = oneModulePerPid(lines.filter(isSample).filter((l) => typeof l.pid === "string" && typeof l.v === "number" && Number.isFinite(l.v) && typeof l.m === "number"));
+  const by = (pid: string) => kept.filter((l) => l.pid === pid);
   const rpm = by("0C");
   const coolant = by("05");
   if (rpm.length === 0 && coolant.length === 0) return null;

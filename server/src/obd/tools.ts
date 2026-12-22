@@ -306,8 +306,8 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
     {
       title: "Read OBD fault codes",
       description:
-        "Read the OBD fault codes: the MIL (check engine light) and stored-code count (01 01), the stored (03) and pending (07) codes per module, " +
-        "and the freeze frame (02, frame 00) for the PIDs it holds. Codes only: no code text is given. Nothing is cleared." +
+        "Read the OBD fault codes: the MIL (check engine light) and stored-code count (01 01), in all and per module, the stored (03) and pending (07) codes per module, " +
+        "and the freeze frame (02, frame 00) for the PIDs it holds, with the module it is from. Codes only: no code text is given. Nothing is cleared." +
         TALKS_TO_CAR,
       annotations: { title: "Read OBD fault codes", ...toCar },
     },

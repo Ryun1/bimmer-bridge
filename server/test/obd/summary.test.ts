@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { coldStart, listSessions, readSession, summarise } from "../../src/obd/summary.js";
 import { COLDSTART_FIXTURE, generateColdstartFixtureText } from "./coldstartFixture.js";
+import type { SessionLine } from "../../src/obd/sessionFile.js";
 import { DRIVE_FIXTURE, generateDriveFixtureText } from "./driveFixture.js";
 
 let dir: string;
@@ -372,5 +373,28 @@ describe("coldStart", () => {
         "+00:00     2.34        –     0.78        –",
       ].join("\n"),
     );
+  });
+});
+
+describe("readings of two modules", () => {
+  const rd = (m: number, pid: string, v: number, src?: string) => ({ t: new Date(Date.parse("2026-12-15T09:00:00.000Z") + m).toISOString(), m, pid, v, lat: 40, ...(src === undefined ? {} : { src }) });
+  const session = (lines: SessionLine[]) => ({
+    header: { type: "header" as const, format: "bimmer-bridge-obdlog", version: 1, session: "s", preset: "drive", started: "2026-12-15T09:00:00.000Z" },
+    lines,
+    torn: false,
+    ended: false,
+  });
+
+  it("the summary keeps them in rows and bucket columns of their own", () => {
+    const text = summarise(session([rd(0, "0C", 800), rd(1000, "0C", 0, "18"), rd(2000, "0C", 900), rd(3000, "0D", 50, "18")]));
+    const rows = text.split("\n").map((l) => l.trim().split(/\s{2,}/));
+    expect(rows.find((r) => r[1] === "rpm")).toEqual(["0C", "rpm", "rpm", "2", expect.any(String), "800", "850", "900", "900", "Engine speed"]);
+    expect(rows.find((r) => r[1] === "rpm/18")).toEqual(["0C", "rpm/18", "rpm", "1", expect.any(String), "0.00", "0.00", "0.00", "0.00", "Engine speed, module 18"]);
+    expect(rows.find((r) => r[1] === "speed/18")?.at(-1)).toBe("Vehicle speed, module 18");
+    expect(rows.find((r) => r[0] === "time")).toEqual(["time", "rpm", "rpm/18", "speed/18"]);
+  });
+
+  it("the cold-start tables are the engine's readings alone", () => {
+    expect(coldStart([rd(0, "05", 20), rd(1000, "05", 90, "18"), rd(2000, "05", 22)])).toMatchObject({ coolant: [{ mean: 21 }], to80: { lastC: 22 } });
   });
 });
