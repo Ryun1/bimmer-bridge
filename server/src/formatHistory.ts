@@ -437,8 +437,9 @@ const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
 /**
  * The view's times (wakeDating.ts) for the records that hold data: block 3 from its own newest
  * row, block 1 from the same call's block 3 (`ctx.batch`); both checked against block 3's earlier
- * read (`ctx.previous`, `ctx.block3Previous`). `rows` is absent when block 1 has no block 3 to
- * anchor on.
+ * read (`ctx.previous`, `ctx.block3Previous`). Block 3's newest row is the wake-up of block 3's own
+ * read, so block 1 is dated from that read's time (`ctx.block3ReadAt`), not its own. `rows`
+ * is absent when block 1 has no block 3 to anchor on.
  */
 function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prevRecs: Rec[] | undefined): { rows?: Map<Rec, DatedRow>; quality: Dating["quality"]; note: string } {
   const byRec = (rows: DatedRow[]) => new Map(rows.map((x) => [x.rec, x]));
@@ -451,7 +452,7 @@ function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prev
   if (!b3) return { quality: "upper-bound", note: "Times: not dated: block 3 is not in this call (its newest row is the anchor)." };
   const p3 = ctx.block3Previous;
   const check = p3 ? { records: parseBlock({ ...b3, systemResults: null, sets: p3.sets }).records, readAt: Date.parse(p3.at) } : undefined;
-  const d3 = dateBlock3(parseBlock(b3).records, readAt, check);
+  const d3 = dateBlock3(parseBlock(b3).records, ctx.block3ReadAt ?? readAt, check);
   const rows = dateBlock1(own, d3);
   // Block 3 dated nothing (no row, no counter on its newest row, no read time): its own note says why.
   if (d3.check === undefined) return { rows: byRec(rows), quality: d3.quality, note: d3.note.replace(/^Times: /, "Times, from block 3: ") };

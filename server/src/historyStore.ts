@@ -41,6 +41,8 @@ export interface ViewContext {
   meanings?: Map<string, Meaning>;
   /** When the read was taken (ms since the epoch), for the KGM wake-up rows' times; without it no time is printed. */
   readAt?: number;
+  /** KGM block 1: when the block 3 in `batch` was read (ms), when that is not `readAt`: its newest row is the wake-up of that read. */
+  block3ReadAt?: number;
   /** KGM block 1: block 3's read to compare with (as `previous` is for block 3), so both tables check one counter alike. */
   block3Previous?: StoredRead;
   /** The car log's live events: a dated wake-up row names the fuses out at its time; none: nothing added. */
