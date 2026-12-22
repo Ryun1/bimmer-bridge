@@ -613,8 +613,8 @@ earlier first). Fewer than two usable sessions says so. Then, in order:
 - **`Faults` and `Info memory`** per ECU (`new`, `gone`, `still` with code and text; a still code's
   frequency when it changed: from the detail read when both sessions have one, else from the list
   read's `F_HFK`). A new entry whose state in the module's own words is "has not occurred", and
-  whose detail read in that session (if any) states no other state, prints `new entry, has not
-  occurred: <code> <text>` in place of `new:`, and its section (`Faults` or `Info memory`) then
+  whose detail read (one taken after the list, if any) states no other state, prints `new entry, has
+  not occurred: <code> <text>` in place of `new:`, and its section (`Faults` or `Info memory`) then
   ends with a note that the entry is new but the module does not say the fault has happened.
 - **`KGM wake-ups`** (block 3 rows not in the earlier read, by module; block 1 new records by
   address). A dated new wake-up row adds `; out: F36` for the fuses the car log has out at its time.
@@ -655,15 +655,23 @@ A stored car session as markdown. Engine request: none (reads the Mac's own sess
 | `save` | boolean | false | also save the report to the captures folder |
 
 **Returns** `# Bridge session <local start>`, a line naming the car sessions merged into it when the
-read was split by a pause (less than 6 h before it; their reads are shown too), `## Faults` (one
-`###` per ECU: the fault table in a fenced block, each code's stored detail under its row), `## Info
-memory`, `## Readings` (every other read in its usual view, in a fenced block; `KGM_60` block 3
-checked against the earlier block-3 read the Changes section compares it with, and block 1 dated
-from the session's own block 3 with the same check, so both sections give one quality for one
-counter), `## OBD logs` (only with `obdReader` set, and only when a log was started on the same
-local day as the session or one merged into it: a line per log, oldest first, with its name, label,
-preset, start, length and whether it has an end line; the recorder is not asked) and `## Changes since <local time of the previous session>` (the text of
-`ediabas_changes`, or why there is none). No session stored says so.
+read was split by a pause (less than 6 h before it; their reads are shown too), then:
+
+- `## Changes since <local time of the previous session>`: the text of `ediabas_changes`, or why
+  there is none. It comes first, so a report cut to the text budget keeps it.
+- `## Faults`: one `###` per ECU with `Read <local time>.`, the time of its `FS_LESEN`, and the fault
+  table in a fenced block, each code's stored detail under its row. A detail read before the table
+  is headed `detail (read <local time>, before this table):`, and a different state in it is not
+  noted as a disagreement (nor in the changes): the state may have changed in between.
+- `## Info memory`: the same for `IS_LESEN`.
+- `## Readings`: every other read in its usual view, in a fenced block; `KGM_60` block 3 checked
+  against the earlier block-3 read the Changes section compares it with, and block 1 dated from the
+  session's own block 3 with the same check, so both sections give one quality for one counter.
+- `## OBD logs`: only with `obdReader` set, and only when a log was started on the same local day as
+  the session or one merged into it: a line per log, oldest first, with its name, label, preset,
+  start, length and whether it has an end line; the recorder is not asked.
+
+No session stored says so.
 
 With `save: true` the result starts `Saved to <path>.` (first, so a report cut to the text budget
 keeps it; the file holds all of it): the file is `bridge-session-YYYY-MM-DD-HHmm.md` (the session

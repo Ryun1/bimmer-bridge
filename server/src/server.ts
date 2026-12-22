@@ -1041,7 +1041,7 @@ export function buildServer(parts: ServerParts): McpServer {
     {
       title: "A car session as a markdown report",
       description:
-        "Renders a stored car session as markdown: faults per ECU with their details, info memory, every other read in its usual view, the OBD logs of the same day (with an OBD reader set), and what changed since the previous session. " +
+        "Renders a stored car session as markdown: what changed since the previous session, faults per ECU with their details, info memory, every other read in its usual view, and the OBD logs of the same day (with an OBD reader set). " +
         "Reads the Mac's own session files: no cable, no car and nothing sent. `session` picks a session (its start as ediabas_changes lists it; default the newest). " +
         "With `save: true` the report is also written to the captures folder as bridge-session-YYYY-MM-DD-HHmm.md (never overwriting an existing file) and the result starts with its path. Read-only.",
       inputSchema: {

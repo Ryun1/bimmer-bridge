@@ -355,6 +355,12 @@ describe("KGM block 3 wrap warning in ediabas_changes", () => {
 describe("list vs detail note in ediabas_changes (N14)", () => {
   const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
   const NOTE = "(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)";
+  it("a detail read before the list read is older, not a contradiction: no note", () => {
+    const prev = snap(PREV, [read("KGM_60", "IS_LESEN", fx.list.sets, at(PREV, 1))]);
+    const cur = snap(CUR, [read("KGM_60", "IS_LESEN", fx.list.sets, at(CUR, 3)), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, at(CUR, 2), "37965")]);
+    expect(diffSessions(cur, prev, {})).not.toContain("the detail read says");
+    expect(diffSessions(cur, snap(PREV, [read("KGM_60", "IS_LESEN", [], at(PREV, 1))]), {})).not.toContain("the detail read says");
+  });
   it("a still code whose current list and detail disagree gets the note; new too", () => {
     const prev = snap(PREV, [read("KGM_60", "IS_LESEN", fx.list.sets, at(PREV, 1))]);
     const cur = snap(CUR, [read("KGM_60", "IS_LESEN", fx.list.sets, at(CUR, 1)), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, at(CUR, 2), "37965")]);

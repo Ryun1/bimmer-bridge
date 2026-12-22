@@ -6,7 +6,7 @@ import { detailLines, faultCodeOf, formatFaultTable, isFaultSet, formatJobResult
 import type { Meaning } from "./valueMeanings.js";
 import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import type { MergedSnapshot } from "./sessionDiff.js";
+import { readBefore, type MergedSnapshot } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
 import type { CarEvent } from "./carLog.js";
 import type { ViewContext } from "./historyStore.js";
@@ -57,23 +57,30 @@ function fenced(text: string): string[] {
 /** Reads of `job` with no arguments, in the order they are stored. */
 const withJob = (s: SessionSnapshot, job: string): SnapshotRead[] => Object.values(s.reads).filter((r) => r.job === job && r.args === "");
 
-/** `### <ECU>`, the fault table in a fenced block with each code's stored detail under its row. */
+/**
+ * `### <ECU>`, when the table was read, and the fault table in a fenced block with each code's stored
+ * detail under its row. A detail read before the table says so and is not held against it.
+ */
 function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detailJob: string, offsets: OdometerOffsets): string[] {
   const sgbd = r.variant ?? r.ecu;
   const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name ?? sgbd;
   const fmt: KmFormat = (km) => mileageText(km, offsetEcu, offsets);
+  const detailOf = (code: number): SnapshotRead | undefined => s.reads[`${r.ecu}:${detailJob}:${code}`];
   const detailFor = (code: number): string[] | undefined => {
-    const d = s.reads[`${r.ecu}:${detailJob}:${code}`];
-    return d && detailLines({ ok: true, result: asResult(d) }, sgbd, fmt);
+    const d = detailOf(code);
+    return d && detailLines({ ok: true, result: asResult(d) }, sgbd, fmt, readBefore(d, r) ? `read ${storedTime(d.at)}, before this table` : undefined);
   };
-  const detailSetFor = (code: number): ResultSet | undefined => s.reads[`${r.ecu}:${detailJob}:${code}`]?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
-  return [`### ${cleanName(r.ecu)}${r.variant && r.variant !== r.ecu ? ` (variant ${cleanName(r.variant)})` : ""}`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt, detailSetFor).join("\n")), ""];
+  const detailSetFor = (code: number): ResultSet | undefined => {
+    const d = detailOf(code);
+    return d && !readBefore(d, r) ? d.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code) : undefined;
+  };
+  return [`### ${cleanName(r.ecu)}${r.variant && r.variant !== r.ecu ? ` (variant ${cleanName(r.variant)})` : ""}`, "", `Read ${storedTime(r.at)}.`, "", ...fenced(formatFaultTable(asResult(r), label, detailFor, sgbd, fmt, detailSetFor).join("\n")), ""];
 }
 
 /**
  * The session as markdown (merged with the sessions of its read, if any). `diff` is the text of
- * ediabas_changes, or the reason there is none;
- * `prev` the start (ISO) of the session it compares with, for the heading. `block3Previous`: the
+ * ediabas_changes, or the reason there is none; it comes first, so a report cut to the text budget
+ * keeps it. `prev` the start (ISO) of the session it compares with, for the heading. `block3Previous`: the
  * earlier KGM_60 block-3 read the comparison checked block 3 against (sessionDiff comparedBlock3),
  * so the Readings date blocks 1 and 3 with the same check as the Changes. `obdLogs`: the lines of
  * the day's OBD logs (obd/daySection.ts); empty, no section.
@@ -93,6 +100,8 @@ export function sessionMarkdown(
     const others = cur.merged.slice(1).reverse().map(storedTime).join(", ");
     out.push(`One read with the car sessions of ${others} (started less than 6 h before it): the newest read of each job is shown.`, "");
   }
+  out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.", "");
+  const tables = out.length;
   const section = (title: string, reads: SnapshotRead[], label: string, detailJob: string, none: string) => {
     out.push(`## ${title}`, "");
     if (!reads.length) out.push(none, "");
@@ -100,7 +109,7 @@ export function sessionMarkdown(
   };
   section("Faults", withJob(cur, "FS_LESEN"), "Fault memory", "FS_LESEN_DETAIL", "No fault memory was read in this session.");
   section("Info memory", withJob(cur, "IS_LESEN"), "Info memory", "IS_LESEN_DETAIL", "No info memory was read in this session.");
-  if (out.some((block) => block.split("\n").some(hasStatusPart))) out.push(STATUS_NOTE, "");
+  if (out.slice(tables).some((block) => block.split("\n").some(hasStatusPart))) out.push(STATUS_NOTE, "");
 
   out.push("## Readings", "");
   const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
@@ -115,9 +124,7 @@ export function sessionMarkdown(
   }
 
   if (obdLogs.length > 0) out.push("## OBD logs", "", ...obdLogs, "");
-
-  out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.");
-  return out.join("\n") + "\n";
+  return out.join("\n");
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");

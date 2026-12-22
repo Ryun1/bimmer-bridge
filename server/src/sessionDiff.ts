@@ -155,11 +155,18 @@ function detailFrequency(s: SessionSnapshot, list: SnapshotRead, detailJob: stri
   return detail && set && k !== undefined ? { value: set[k], read: detail } : undefined;
 }
 
-/** The list-vs-detail note for `e` from the session's own list and detail reads, or "" (leading space). */
+/**
+ * Whether `detail` was read before `list`: a module whose state changed in between does not
+ * contradict itself, so the two are not compared.
+ */
+export const readBefore = (detail: SnapshotRead, list: SnapshotRead): boolean => Date.parse(detail.at) < Date.parse(list.at);
+
+/** The list-vs-detail note for `e` from the session's own list and detail reads, or "" (leading space); none for a detail read before the list. */
 function stateNote(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e: Entry): string {
   if (e.code === undefined) return "";
   const detail = s.reads[`${list.ecu.toUpperCase()}:${detailJob}:${e.code}`];
-  const dset = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
+  if (!detail || readBefore(detail, list)) return "";
+  const dset = detail.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
   const lset = list.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
   const note = dset && lset ? listDetailNote(lset, dset) : null;
   return note ? ` ${note}` : "";

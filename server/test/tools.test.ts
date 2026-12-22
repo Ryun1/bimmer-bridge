@@ -1209,7 +1209,7 @@ describe("ediabas_session_report", () => {
 
     const { call } = await connect({ env: withDir(), obdReader: { kind: "spp", path: "/dev/cu.FAKE-OBD" } });
     const r = await call("ediabas_session_report", { save: true });
-    expect(r.text).toMatch(/\n## OBD logs\n\n- same-day: label warm, preset warmup, started 2026-12-02 \d\d:30:00, 01:00 long, ended\n\nSummaries: obd_log_read\.\n\n## Changes/);
+    expect(r.text).toMatch(/\n## OBD logs\n\n- same-day: label warm, preset warmup, started 2026-12-02 \d\d:30:00, 01:00 long, ended\n\nSummaries: obd_log_read\.\n$/);
     expect(r.text).not.toContain("last-week");
     expect(agent.requests).toHaveLength(0);
   });
@@ -1276,7 +1276,7 @@ describe("ediabas_session_report", () => {
     expect(r.isError).toBeFalsy();
     const minute = (ms: number) => localTime(new Date(ms)).slice(0, 16);
     const t3 = Date.parse(T3);
-    const [readings, changes] = r.text.split(/\n## Changes since /);
+    const [changes, readings] = r.text.split(/\n## Readings\n/);
     const section = (job: string) => readings!.split(`### KGM_60 ${job}`)[1]!.split("\n### ")[0]!;
     expect(section(B3)).toMatch(new RegExp(`^\\| 1\\* \\| .* \\| about ${minute(t3)} \\|$`, "m"));
     expect(section(B1)).toMatch(new RegExp(`^\\| 1 \\| .* \\| about ${minute(t3 - 40_000)} \\|$`, "m"));

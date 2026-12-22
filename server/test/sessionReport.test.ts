@@ -30,11 +30,12 @@ describe("sessionMarkdown", () => {
     const at = (t: string) => md.indexOf(t);
     expect(md.startsWith(`# Bridge session ${localTime(new Date(START))}\n`)).toBe(true);
     expect([at("## Faults"), at("### N62_TUE"), at("### KGM_60"), at("## Info memory"), at("## Readings"), at("### NVE_65 IDENT"), at("## Changes since ")].every((i) => i >= 0)).toBe(true);
+    // First, so a report cut to the text budget keeps it.
+    expect(at("## Changes since ")).toBeLessThan(at("## Faults"));
     expect(at("## Faults")).toBeLessThan(at("### N62_TUE"));
     expect(at("### N62_TUE")).toBeLessThan(at("### KGM_60"));
     expect(at("### KGM_60")).toBeLessThan(at("## Info memory"));
     expect(at("## Info memory")).toBeLessThan(at("## Readings"));
-    expect(at("## Readings")).toBeLessThan(at("## Changes since "));
     // Details sit under their fault row, inside the fence; the detail read is not a reading of its own.
     expect(md).toMatch(/```\n[\s\S]*Injector[\s\S]*detail:[\s\S]*```/);
     expect(md).not.toContain("FS_LESEN_DETAIL");
@@ -47,6 +48,18 @@ describe("sessionMarkdown", () => {
     expect(withState).toContain("present now, stored (F_VORHANDEN 0x23)");
     expect(withState).toContain(STATUS_NOTE);
     expect(sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [fault(1, "x")])]), null)).not.toContain(STATUS_NOTE);
+  });
+
+  it("the note on fault states is for the tables, not for the changes' text", () => {
+    const line = "    new: 0x93CC Wake (present now, stored (F_VORHANDEN 0x23))";
+    expect(sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [fault(1, "x")])]), line)).not.toContain(STATUS_NOTE);
+  });
+
+  it("each fault table says when it was read", () => {
+    const at = "2026-12-02T12:00:00Z";
+    const md = sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [fault(1, "x")]), { ...read("KGM_60", "IS_LESEN", [fault(7, "y")]), at }]), null);
+    expect(md).toContain(`### N62_TUE\n\nRead ${localTime(new Date(START))}.\n\n\`\`\`\n`);
+    expect(md).toContain(`### KGM_60\n\nRead ${localTime(new Date(at))}.\n\n\`\`\`\n`);
   });
 
   it("without a comparison the changes section says why", () => {
@@ -112,6 +125,17 @@ describe("sessionMarkdown value meanings", () => {
 
 describe("list vs detail note (N14)", () => {
   const fx = JSON.parse(readFileSync(new URL("./data/kgm-944d-2026-12-02.json", import.meta.url), "utf8")) as { list: { sets: Record<string, unknown>[] }; detail: { sets: Record<string, unknown>[] } };
+  it("a detail read before its list read is labelled with its time and is no contradiction", () => {
+    const early = "2026-12-02T07:00:00Z";
+    const list = read("KGM_60", "IS_LESEN", fx.list.sets);
+    const detail = read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, "37965");
+    const old = sessionMarkdown(snap([list, { ...detail, at: early }]), "d");
+    expect(old).toContain(`     detail (read ${localTime(new Date(early))}, before this table):\n`);
+    expect(old).not.toContain("the detail read says");
+    const after = sessionMarkdown(snap([list, { ...detail, at: "2026-12-02T09:00:01Z" }]), "d");
+    expect(after).toContain("     detail:\n");
+    expect(after).toContain("the detail read says");
+  });
   it("the report's list line carries the note", () => {
     const s = snap([read("KGM_60", "IS_LESEN", fx.list.sets), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, "37965")]);
     expect(sessionMarkdown(s, "d")).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");

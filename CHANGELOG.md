@@ -94,6 +94,9 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   ([tools.md](docs/tools.md#the-car-log-file)).
 - The session report dates the cluster's block 1 from the time block 3 was read, not block 1's own:
   read hours apart, block 1's `no later than …` could be hours too early.
+- The session report puts `## Changes` first, so a report cut to the text budget keeps it, and gives
+  each fault table's read time. A detail read before its table says so, and a different state in it
+  is no longer called a disagreement, there or in `ediabas_changes`.
 
 ## What changed in 0.17.0
 
