@@ -342,6 +342,8 @@ fn refusedBuild(b: *std.Build, m: Boundary, target: std.Build.ResolvedTarget, op
         .{ .given = m.kline, .of = "@import(\"kline\")", .member = "Port", .message = "root source file struct 'root' has no member named 'Port'" },
         .{ .given = m.kline, .of = "@import(\"kline\")", .member = "port", .message = "root source file struct 'root' has no member named 'port'" },
         .{ .given = m.kline, .of = "@import(\"kline\")", .member = "sys", .message = "root source file struct 'root' has no member named 'sys'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "recording", .message = "root source file struct 'root' has no member named 'recording'" },
+        .{ .given = m.kline, .of = "@import(\"kline\").gate", .member = "Refusal", .message = "struct 'root.gate' has no member named 'Refusal'" },
         .{ .given = m.kline, .of = "@import(\"kline\")", .member = "testing", .message = "root source file struct 'root' has no member named 'testing'" },
         .{ .given = m.kline, .of = "@import(\"kline\")", .member = "openDevice", .message = "root source file struct 'root' has no member named 'openDevice'" },
         .{ .given = m.kline, .of = "@import(\"kline\").session", .member = "openDevice", .message = "struct 'root.session' has no member named 'openDevice'" },

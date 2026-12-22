@@ -349,7 +349,9 @@ const Diag = struct {
 
 pub const Session = struct {
     alloc: std.mem.Allocator,
-    device: union(enum) { port: Port, replay: Replay },
+    /// The port itself, past the gate. Zig has no private fields, so the name is used nowhere else:
+    /// ediabasd's structure tests refuse the word in every file of the engine.
+    ungated_device: union(enum) { port: Port, replay: Replay },
     /// Only ever a concept the gate accepts; a refused one latches instead of being stored.
     concept: ?u32 = null,
     latched: bool = false,
@@ -410,14 +412,14 @@ pub const Session = struct {
         var writer: ?recording.Writer = if (opts.record_dir) |d| try recording.Writer.create(d) else null;
         errdefer if (writer) |*w| w.close();
         const s = try alloc.create(Session);
-        s.* = .{ .alloc = alloc, .device = .{ .replay = .{ .alloc = alloc, .rec = r, .strict = opts.strict } }, .rec = writer };
+        s.* = .{ .alloc = alloc, .ungated_device = .{ .replay = .{ .alloc = alloc, .rec = r, .strict = opts.strict } }, .rec = writer };
         if (s.rec) |*w| w.event(.open, ",\"path\":\"replay\",\"v\":{d}", .{recording.format_version});
         return s;
     }
 
     /// A replay's first mismatch, as text; null when there is none or on a device.
     pub fn replayMismatch(self: *const Session) ?[]const u8 {
-        return switch (self.device) {
+        return switch (self.ungated_device) {
             .port => null,
             .replay => |*r| if (r.mismatch) |m| m else if (r.broken) "replay mismatch (no memory for its text)" else null,
         };
@@ -426,7 +428,7 @@ pub const Session = struct {
     /// The replay's events not yet used: strict, those after the cursor other than open, close,
     /// refused and sendfail; lenient, the sends not yet matched. 0 on a device.
     pub fn replayRemaining(self: *const Session) usize {
-        return switch (self.device) {
+        return switch (self.ungated_device) {
             .port => 0,
             .replay => |*r| r.remaining(),
         };
@@ -442,7 +444,7 @@ pub const Session = struct {
     pub fn close(self: *Session) void {
         for (self.sent.items) |f| self.alloc.free(f.bytes);
         self.sent.deinit(self.alloc);
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.close(),
             .replay => |*r| r.deinit(),
         }
@@ -493,7 +495,7 @@ pub const Session = struct {
     pub fn setLine(self: *Session, s: LineSettings) Reason {
         if (self.latched) return self.done(.gate_refused);
         if (gate.lineRefusal(self.concept, s)) |refusal| return self.latch(.line, refusal, self.concept, &.{});
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setLine(s) catch |e| {
                 self.line_concept = null;
                 return self.done(reasonOf(e));
@@ -514,7 +516,7 @@ pub const Session = struct {
 
     pub fn setDtr(self: *Session, on: bool) Reason {
         if (self.latched) return self.done(.gate_refused);
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setDtr(on) catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .dtr, .on = on });
@@ -527,7 +529,7 @@ pub const Session = struct {
 
     pub fn setRts(self: *Session, on: bool) Reason {
         if (self.latched) return self.done(.gate_refused);
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setRts(on) catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .rts, .on = on });
@@ -540,7 +542,7 @@ pub const Session = struct {
 
     /// A DSR read is recorded with what it read.
     pub fn getDsr(self: *Session, out: *bool) Reason {
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| out.* = p.getDsr() catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.dsr(out);
@@ -558,7 +560,7 @@ pub const Session = struct {
             if (self.latched) return self.done(.gate_refused);
             if (gate.conceptRefusal(self.concept)) |refusal| return self.latch(.@"break", refusal, self.concept, &.{});
         }
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setBreak(on) catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .@"break", .on = on });
@@ -576,7 +578,7 @@ pub const Session = struct {
             if (self.latched) return self.done(.gate_refused);
             if (gate.conceptRefusal(params[0])) |refusal| return self.latch(.concept, refusal, params[0], &.{});
         }
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => {},
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .concept, .params = params });
@@ -589,7 +591,7 @@ pub const Session = struct {
     }
 
     pub fn setInterByte(self: *Session, ms: u32) Reason {
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => {},
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .interbyte, .ms = ms });
@@ -623,7 +625,7 @@ pub const Session = struct {
         if (self.cancelled.load(.acquire)) return self.done(.cancelled);
         if (!self.logSend(bytes)) return self.done(.not_recorded);
         const entry = &self.sent.items[self.sent.items.len - 1];
-        switch (self.device) {
+        switch (self.ungated_device) {
             .replay => |*r| {
                 // A replay writes nothing; a mismatched call is not recorded (kline.h).
                 const res = r.send(bytes);
@@ -742,7 +744,7 @@ pub const Session = struct {
         const after_send = self.sent_since_receive;
         self.sent_since_receive = false;
         var diag: Diag = .{};
-        switch (self.device) {
+        switch (self.ungated_device) {
             .replay => |*r| {
                 res = r.receive(buf, timeout_ms, tel_end_ms, &got);
                 if (res == .replay_mismatch) return self.done(res);
@@ -778,7 +780,7 @@ pub const Session = struct {
     }
 
     pub fn purge(self: *Session) Reason {
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.purge() catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .purge });
@@ -814,7 +816,7 @@ pub noinline fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, recor
     errdefer p.close();
     const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
     const s = try alloc.create(Session);
-    s.* = .{ .alloc = alloc, .device = .{ .port = p } };
+    s.* = .{ .alloc = alloc, .ungated_device = .{ .port = p } };
     s.latency_label = labelFor(latency_ms, latency_ok, port_mod.reportedLatencyMs(path));
     if (record_dir) |d| {
         // The open succeeds without its recording, but sends nothing (decision 6).

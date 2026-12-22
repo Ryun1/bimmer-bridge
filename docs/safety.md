@@ -266,26 +266,32 @@ the gate's identity before the job service too.
 What enforces that:
 
 - **The compiler: who can name the open.** libkline is three Zig modules over one set of files
-  (`kline/build.zig`). The engine is built on `kline`, which exports the gated session and neither
-  the port, the system calls nor the device open. The open is alone in `kline_device`, which
-  `ediabasd/build.zig` gives only to the module whose root is `service/device.zig`, and that module
-  only to the installed executable's. In the engine module, the dev tools, the test helpers and every test, code that
-  names one of them does not compile. `zig build test` and every install compile, for each of
-  those modules, a file that names them all, and fail unless the compiler refuses each
-  (`refusedBuild`, `ediabasd/build.zig`).
+  (`kline/build.zig`). The engine is built on `kline`, which exports the gated session and named
+  items beside it, no file of libkline whole, and neither the port, the system calls nor the device
+  open. The open is alone in `kline_device`, which `ediabasd/build.zig` gives only to the module
+  whose root is `service/device.zig`, and that module only to the installed executable's. In the
+  engine module, the dev tools, the test helpers and every test, code that names one of them does
+  not compile. `zig build test` and every install compile, for each of those modules, a file that
+  names them all, and fail unless the compiler refuses each (`refusedBuild`, `ediabasd/build.zig`).
 - **Tests that read the source** (`ediabasd/src/structure_test.zig`): what the compiler cannot
   hold. `build.zig` gives those modules to nothing else. A module is its root file and every file
   that imports, so: only `service/device.zig` imports the open, only `main.zig` imports the opener,
-  and `service/device.zig` imports no file. `service/device.zig` names the open once,
-  and `Device.init` is the only function there that takes the device function; it takes the latch,
-  the gate's identity and the holder check with it. Only the link, the recording opener and
+  and `service/device.zig` imports no file. `service/device.zig` names the open once, and
+  `Device.init` is the only function there that takes the device function, which it keeps in a
+  field; it takes the latch, the gate's identity and the holder check with it. That field
+  (`open_fn`) is named in no other file, and in `service/device.zig` only declared, set in `init`
+  and called, never handed on. Zig has no private fields, so a `Session` still holds the port, in
+  its field `ungated_device`, past the frame gate: no file of the engine, test or comment, may hold
+  that word. libkline's own test (`kline/src/core.zig`) holds that no other field and no public
+  function of a session reaches the port. Only the link, the recording opener and
   `service/device.zig` name libkline's session, and the first two only a stated list of its
-  members: Zig has no private fields, so the session's `device` field still holds the port.
+  members.
 - **A check of the compiled binaries' symbols** (`ediabasd/src/testing/symbols.zig`, and
   `ediabasd/src/main.zig` for the installed one): no device open is linked into the dev tools or
   the test binaries it reads, however it was reached.
 
-None of them sees a raw open of the device path through the operating system, written by hand.
+None of them sees a raw open of the device path through the operating system, written by hand, or a
+session's memory read through a pointer cast. Those two are left to review.
 
 The same source tests hold that `main.zig` names nothing of the link, the interpreter, the dev
 builds or the test helpers, and gives the command line only the device's cable; the word replay

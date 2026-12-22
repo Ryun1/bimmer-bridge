@@ -63,15 +63,16 @@ Build Debug (the default) or ReleaseSafe (`zig build -Doptimize=ReleaseSafe
 ReleaseFast and ReleaseSmall are refused by `build.zig` (they remove the bounds and overflow
 checks of the frame gate and of every parser of file and cable bytes); `zig build run` runs the
 tests first, as an install does. The symbol checks (below) find functions by name in the symbol
-table, and ReleaseSafe inlines a function into its caller and drops its name: every function they look
-for, a needle (libkline's device and recording opens, its recording loader, the recording
-opener under `testing/`, the dev build's cable maker) or a canary (the device opener's open
-among them), is declared `noinline`, and "every function the symbol checks look for is
-noinline" (`src/structure_test.zig`) holds the needles' and the device opener's to it. Every
-libkline open of a device goes through `Port.open`, the one open of the device path and
-`noinline`, so a binary that links any device open holds its name. The needles that name a test helper or dev tool by its module (`scripted_runner`, `link_cases`, …)
-name no `noinline` function, and a helper inlined whole would leave none of its names. The
-binaries must keep their symbol table: a stripped build fails the checks.
+table, and ReleaseSafe inlines a function into its caller and drops its name: every function they
+look for, a needle (libkline's device and recording opens, its recording loader, the recording
+opener under `testing/`, the dev build's cable maker) or a canary (the device opener's open among
+them), is declared `noinline`, and "every function the symbol checks look for is noinline"
+(`src/structure_test.zig`) holds the needles' and the device opener's to it. Every libkline open of
+a device goes through `Port.open`, the one open of the device path and `noinline`, so a binary that
+links any device open holds its name. The needles that name a test helper or dev tool by its module
+(`scripted_runner`, `link_cases`, …) name no `noinline` function, and a helper inlined whole would
+leave none of its names. The binaries must keep their symbol table: a stripped build fails the
+checks.
 
 ### `memset`
 
@@ -382,16 +383,26 @@ These checks hold that:
   compiles a file that names every one of these, and requires the compiler to refuse each with the
   error expected. It holds modules, not files: a file that `device.zig` imported by path would have
   the open too (a test, below). It cannot see: code the compiler does not analyse, which is in no
-  binary; and the port a `kline.Session` holds in its `device` field, as Zig has no private fields
-  (the tests of who names the session, [above](#openers), and the symbol check).
+  binary; and the port a `kline.Session` holds, as Zig has no private fields (a test, below).
 - "build.zig calls only the known build methods, …" (`src/structure_test.zig`) holds `build.zig` to
   that: the open taken once, for the opener; the opener given once, to the executable; no module
   missing from the proofs, and the tests waiting for them.
 - "libkline's device open is imported in device.zig only, the opener in main.zig only, and
   device.zig's module is that one file" (`src/structure_test.zig`) reads every `.zig` file under
   `src/`: `kline_device` is imported in `device.zig` and `device` in `main.zig`, nowhere else, and
-  `device.zig` imports no file and uses only listed builtins. "libkline's two published modules are
-  one file each over its core" holds the same of `kline/src/root.zig` and `device.zig`.
+  `device.zig` imports no file and uses only listed builtins. "libkline's two published modules hand
+  on named items of its core, and no file of it whole" holds `kline/src/root.zig` and `device.zig` to
+  a list of items.
+- "no file of the engine names the field of libkline's session that holds the port"
+  (`src/structure_test.zig`): the word `ungated_device` is in no file under `src/`, in code, a string
+  or a comment. A test of libkline's (`kline/src/core.zig`) walks the types: no other field and no
+  public function of a session reaches the port. "front.zig, stdio.zig, …" (below) refuses, in the
+  installed binary's files, what would take the field without the word: `std.meta` but four listed
+  members, `@typeInfo` but its known line, `@offsetOf`, and `@field` or `@fieldParentPtr` with a name
+  that is not one string literal. None sees a session's memory read through a pointer cast.
+- "a Device's device open is named in device.zig only, and there only declared, set in init and
+  called" (`src/structure_test.zig`): `open_fn` is in no other file under `src/`, and is never a
+  value handed on.
 - "src/service/device.zig names libkline's device open once, as open_device, and calls neither" and
   "Device.init is the only function in device.zig that takes an OpenDeviceFn, and it also takes a
   latch, a gate identity and a holder check" (`src/structure_test.zig`) read the one file that has

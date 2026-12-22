@@ -35,3 +35,53 @@ test {
     _ = sys.darwin;
     _ = sys.linux;
 }
+
+/// Whether a value of type T holds the port or hands it on: through pointers, fields, and a
+/// function's parameters and answer. A session is not looked into; its fields are read on their own.
+fn reachesPort(comptime T: type, comptime depth: usize) bool {
+    if (T == Port) return true;
+    if (T == Session or depth == 0) return false;
+    switch (@typeInfo(T)) {
+        .pointer => |p| return reachesPort(p.child, depth - 1),
+        .optional => |o| return reachesPort(o.child, depth - 1),
+        .array => |x| return reachesPort(x.child, depth - 1),
+        .error_union => |e| return reachesPort(e.payload, depth - 1),
+        .@"struct" => |s| {
+            inline for (s.fields) |f| if (reachesPort(f.type, depth - 1)) return true;
+            return false;
+        },
+        .@"union" => |u| {
+            inline for (u.fields) |f| if (reachesPort(f.type, depth - 1)) return true;
+            return false;
+        },
+        .@"fn" => |f| {
+            inline for (f.params) |p| if (p.type) |t| if (reachesPort(t, depth - 1)) return true;
+            return if (f.return_type) |t| reachesPort(t, depth - 1) else false;
+        },
+        else => return false,
+    }
+}
+
+test "a session's port is reached by the field ungated_device and by no other field or member" {
+    @setEvalBranchQuota(200_000);
+    const std = @import("std");
+    const depth = 6;
+    inline for (@typeInfo(Session).@"struct".fields) |f| {
+        const reaches = comptime reachesPort(f.type, depth);
+        try std.testing.expectEqual(comptime std.mem.eql(u8, f.name, "ungated_device"), reaches);
+    }
+    inline for (comptime std.meta.declarations(Session)) |d| {
+        try std.testing.expect(!comptime reachesPort(@TypeOf(@field(Session, d.name)), depth));
+    }
+    // What root.zig hands the engine beside the session.
+    inline for (.{
+        session.Reason,                  session.RefusalInfo,         session.SentFrame,
+        session.OpenError,               port.LineSettings,           port.Parity,
+        cable_state.CableState,          @TypeOf(holders.list),       @TypeOf(session.reasonOf),
+        @TypeOf(cable_state.cableState), @TypeOf(identity.findCable),
+    }) |T| try std.testing.expect(!comptime reachesPort(T, depth));
+    // The walk sees one: a pointer, a function that takes it, one that answers it.
+    try std.testing.expect(comptime reachesPort(*const Port, depth));
+    try std.testing.expect(comptime reachesPort(@TypeOf(Port.close), depth));
+    try std.testing.expect(comptime reachesPort(@TypeOf(Port.open), depth));
+}
