@@ -67,6 +67,8 @@ export class FakeElm implements Port {
   private dataCbs: ((chunk: Buffer) => void)[] = [];
   private closeCbs: ((why: string) => void)[] = [];
   private echo = true;
+  /** Off after a restart, until `ATH1`: a frame is then its data bytes alone. */
+  private headers = true;
   private busy: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private dead = false;
@@ -89,14 +91,16 @@ export class FakeElm implements Port {
   }
 
   /**
-   * It restarts by itself (a voltage dip): for `bootMs` it runs nothing, then it prints its banner and
-   * runs what has arrived. The banner's prompt comes `splitMs` after the banner; the first request then takes `searchMs`.
+   * It restarts by itself (a voltage dip) and has lost its settings: echo on, headers off. For `bootMs` it
+   * runs nothing, then it prints its banner and runs what has arrived. The banner's prompt comes `splitMs` after the banner; the first request then takes `searchMs`.
    */
   restart(o: { bootMs: number; splitMs?: number; searchMs: number }): void {
     if (this.busy !== null) clearTimeout(this.busy);
     this.busy = null;
     this.booting = [];
     this.searchMs = o.searchMs;
+    this.echo = true;
+    this.headers = false;
     setTimeout(() => {
       this.push("\r\rELM327 v1.5\r\r");
       setTimeout(() => {
@@ -142,11 +146,13 @@ export class FakeElm implements Port {
     const echoed = this.echo ? `${line}\r` : "";
     if (line === "ATZ") this.echo = true;
     if (line === "ATE0") this.echo = false;
+    if (line === "ATH1") this.headers = true;
     if (line === this.opts.dieOn) this.dead = true;
     if (this.dead || this.opts.silentFor?.includes(line)) return;
     if (this.opts.losePromptOf?.[0] === line && this.opts.losePromptOf[1] === n) return;
-    const text = this.replyFor(line, n);
-    if (text === null) return;
+    const reply = this.replyFor(line, n);
+    if (reply === null) return;
+    const text = this.headers ? reply : reply.replace(/^8. F1 .. (.*) ..$/gm, "$1");
     const own = this.opts.delayFor?.[line];
     let delay = (typeof own === "function" ? own(n) : own) ?? this.opts.delayMs ?? 0;
     if (this.searchMs > 0 && /^[0-9A-F]+$/.test(line)) {

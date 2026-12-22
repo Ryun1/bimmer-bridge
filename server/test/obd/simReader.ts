@@ -46,7 +46,7 @@ function random(seed: number): () => number {
  * An ELM327 on a slow link, as the recorder could meet it: a line written while it works stops it,
  * loses its first `cut` characters, and what is left is run (nothing left but the CR: the last line
  * again). It restarts by itself, with its banner and prompt in one piece or apart, and runs, or has
- * lost, the lines it was sent meanwhile; its echo is then on again, as after `ATZ`. It can search the
+ * lost, the lines it was sent meanwhile; its settings are then lost, as after `ATZ`: echo on, headers off. It can search the
  * bus without a word, lose a prompt, answer late, speak unasked, and print in small pieces.
  */
 class SimReader {
@@ -72,6 +72,8 @@ class SimReader {
   private noBus = false;
   /** On from a reset until `ATE0`. */
   private echo = true;
+  /** Off from a reset until `ATH1`: a frame is then its data bytes alone. */
+  private headers = false;
 
   constructor(time: VirtualTime, rnd: () => number, opts: SimOptions) {
     this.time = time;
@@ -133,6 +135,7 @@ class SimReader {
       this.note("is up");
       this.noBus = true;
       this.echo = true;
+      this.headers = false;
       this.print("\r\rELM327 v2.2\r\r");
       this.time.setTimeout(() => {
         this.print(">");
@@ -185,9 +188,11 @@ class SimReader {
     const echo = this.echo ? `${line}\r` : "";
     if (line === "ATZ") {
       this.echo = true;
+      this.headers = false;
       this.noBus = true;
     }
     if (line === "ATE0") this.echo = false;
+    if (line === "ATH1") this.headers = true;
     let ms = line === "ATZ" ? 600 : this.pick([2, 2, 40]);
     if (request) {
       ms = this.noBus ? this.pick([300, 2500, 5000, 9000]) : 150;
@@ -211,7 +216,9 @@ class SimReader {
     if (line === "ATRV") return "12.6V";
     if (line.startsWith("AT")) return "OK";
     if (!HEX.test(line)) return "?";
-    return line.length === 4 && this.chance(2 / 3) ? frame(Number.parseInt(line.slice(2), 16)) : "NO DATA";
+    if (line.length !== 4 || !this.chance(2 / 3)) return "NO DATA";
+    const whole = frame(Number.parseInt(line.slice(2), 16));
+    return this.headers ? whole : whole.slice(9, -3);
   }
 
   private print(text: string): void {

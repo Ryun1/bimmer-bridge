@@ -197,7 +197,9 @@ two copies of the MCP server and stops them when it quits, so the recorder is a 
 own. A tool or the CLI starts it when needed; it keeps a log going when Claude quits or a new chat
 starts, and exits after five minutes with no log and no client. While it records, it keeps the
 Mac from idle sleep. With the lid closed on battery the Mac still sleeps: the log then shows a
-gap (`mac slept`; a sleep of under about 30 s may not be noticed), and a Bluetooth drop shows as a gap while the recorder reconnects. Over LE
+gap (`mac slept`; a sleep of under about 30 s may not be noticed), and a Bluetooth drop shows as a gap while the recorder reconnects. A reader that restarts by itself, as
+a voltage dip while the engine is cranked can make it, is set up again on the same link: a short gap
+(`reader restarted`), then the log goes on (tested with a fake reader only). Over LE
 each reconnect is a new scan of up to 20 s, so the gaps are longer; when an open failed, the
 summary's gap line ends with `; last open error: …`, the last failure's message.
 

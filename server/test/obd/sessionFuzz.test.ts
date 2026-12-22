@@ -34,7 +34,7 @@ describe("ElmSession, fuzzed", () => {
       expect(r.longestMs, `seed ${seed}: the longest send`).toBeLessThanOrEqual(12_000);
       answers += r.answers;
     }
-    // Most requests are answered: a session that wrote nothing would be safe too.
+    // Most requests are answered, those after a restart too: a session that wrote nothing would be safe as well.
     expect(answers).toBeGreaterThan(3000);
   }, 60_000);
 

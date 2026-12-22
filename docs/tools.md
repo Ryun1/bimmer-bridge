@@ -1494,7 +1494,11 @@ ones wait for its prompt and fail unsent, as a bus search can take over 10 s. On
 since it was written, the recorder asks the reader its name (`ATI`, as after any answer that was not
 its line's, also a late one, after anything the reader says between two lines, and at the start of each session): with an answer the session goes
 on, and with none (about 18 s after the line) the reader has stopped answering. A log then writes a
-gap (`reader stopped answering`) and reconnects; with no log running the session is closed after the
+gap (`reader stopped answering`) and reconnects. A reader that restarted by itself (a voltage dip while
+the engine is cranked) has lost its settings, which its echo shows: once it answers to its name it is
+given them again on the same link, with the protocol it had found, before the next request. A log
+notes that as a gap `reader restarted` with no attempts (the link was not opened again) and goes on.
+A reader that takes none of its settings counts as one that stopped answering. With no log running the session is closed after the
 call, so the next one opens the reader afresh. In a log an unsent PID is an error line with status
 `reader_busy`, one the reader did not answer in time `timeout`. A client that finds the
 recorder on its way out starts a new one, trying again each second for up to 3 s.

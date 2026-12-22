@@ -605,6 +605,111 @@ describe("ElmSession: in step with the reader", () => {
     });
   });
 
+  describe("a reader that has restarted and lost its settings", () => {
+    const SETTINGS = ["ATE0", "ATL0", "ATS1", "ATH1", "ATAT1"];
+    async function inUse(script: Record<string, FakeReply> = {}, opts: FakeElmOptions = {}) {
+      vi.useFakeTimers();
+      const elm = new FakeElm({ ...SCRIPT, ...script }, { delayMs: 5, linkMs: 5, cut: 2, ...opts });
+      const s = new ElmSession(elm);
+      expect(await settle(s.init())).toMatchObject({ protocol: "kwp" });
+      let again = 0;
+      s.onSetUpAgain = () => again++;
+      return { elm, s, from: elm.written.length, again: () => again };
+    }
+
+    it("is set up again on the same link, before the next request, with the protocol it had found", async () => {
+      const { elm, s, from, again } = await inUse();
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(from)).toEqual(["ATI", ...SETTINGS, "ATSP5", "0104"]);
+      expect(again()).toBe(1);
+      expect(await settle(s.send("0105"))).toMatchObject({ frames: [{ bytes: [0x41, 0x05, 0x50] }] });
+      expect(elm.written.slice(from).at(-1)).toBe("0105");
+      expect(elm.written.slice(from)).toHaveLength(9);
+      safe(elm);
+    });
+
+    it("is noticed by its echo when nothing else it said arrived", async () => {
+      const { elm, s, from } = await inUse({ "0104": (n) => (n === 1 ? "NO DATA" : PID(0x04, 0x40)) });
+      const push = elm.push.bind(elm);
+      elm.push = () => {};
+      elm.restart({ bootMs: 10, searchMs: 10 });
+      await vi.advanceTimersByTimeAsync(50);
+      elm.push = push;
+      await settle(s.send("0104"));
+      expect(s.promptOwed).toBe(true);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(from)).toEqual(["0104", "ATI", ...SETTINGS, "ATSP5", "0104"]);
+    });
+
+    it("restarts again while it is set up: from the start again, and no request before the end", async () => {
+      let elm: FakeElm | null = null;
+      let restarted = false;
+      const rig = await inUse({
+        ATS1: () => {
+          if (elm !== null && !restarted) {
+            restarted = true;
+            elm.restart({ bootMs: 200, searchMs: 50 });
+            return null;
+          }
+          return "OK";
+        },
+      });
+      elm = rig.elm;
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(rig.s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(-7)).toEqual([...SETTINGS, "ATSP5", "0104"]);
+      expect(rig.again()).toBe(1);
+      safe(elm);
+    });
+
+    it("a setting it does not know (?) is let pass again", async () => {
+      const { elm, s } = await inUse({ ATAT1: "?" });
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(s.lost).toBe(false);
+    });
+
+    it("has no time left for all its settings in one send: the next send gives it the rest, and the link is kept", async () => {
+      // Slow only after the restart: each setting takes most of its second.
+      let slow = false;
+      const { elm, s, from, again } = await inUse({}, { delayFor: Object.fromEntries([...SETTINGS, "ATSP5", "ATI"].map((l) => [l, () => (slow ? 900 : 5)])) });
+      slow = true;
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await settle(s.send("0104"))).toMatchObject({ code: "obd_timeout", message: expect.stringMatching(/restarted by itself.*0104 was not sent/) });
+      expect([s.lost, again()]).toEqual([false, 0]);
+      expect(await settle(s.send("0104"))).toMatchObject({ frames: [{ bytes: [0x41, 0x04, 0x40] }] });
+      expect(elm.written.slice(from).filter((l) => l !== "ATI")).toEqual([...SETTINGS, "ATSP5", "0104"]);
+      expect(again()).toBe(1);
+    });
+
+    it("is closed before it has all its settings: ATPC goes out, and no more settings", async () => {
+      const { elm, s, from } = await inUse();
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      await settle(s.send("ATPC"));
+      expect(elm.written.slice(from)).toEqual(["ATI", "ATPC"]);
+    });
+
+    it("cannot be set up again: the session is lost once a send got no setting further, and no request was written", async () => {
+      const { elm, s, from, again } = await inUse({ ATH1: (n) => (n === 1 ? "OK" : "STOPPED") });
+      elm.restart({ bootMs: 100, searchMs: 50 });
+      await vi.advanceTimersByTimeAsync(300);
+      for (const lost of [false, true]) {
+        const t = performance.now();
+        expect(await settle(s.send("0104"))).toBeInstanceOf(UnsentError);
+        expect(performance.now() - t).toBeLessThanOrEqual(s.longestSendMs);
+        expect(s.lost).toBe(lost);
+      }
+      expect(again()).toBe(0);
+      expect(elm.written.slice(from).filter((l) => HEX.test(l))).toEqual([]);
+    });
+  });
+
   it("after a first ATI that failed, the name has to be followed by the longer pause too", async () => {
     vi.useFakeTimers();
     const elm = new FakeElm({ ...SCRIPT, "0105": "STOPPED", ATI: (n) => (n === 1 ? "?" : "ELM327 v1.5") });

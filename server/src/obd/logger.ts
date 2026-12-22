@@ -18,6 +18,7 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
  * - The link is lost when a write or the port fails, or when the session says it is (`ElmSession.lost`): a `gap` line,
  *   then a new session through `deps.session()` with 1/2/4/8 s backoff (capped at 8); the gap
  *   line is written when the link is back (or the log ends), with `lastError` when an open failed.
+ * - A reader that restarted by itself and was set up again on the same link (session.ts) is a `gap` `reader restarted`.
  * - A Mac that slept is a `gap` `mac slept`, on either kind of monotonic clock. One that stops in
  *   sleep: the wall clock jumps more than 5 s beyond it. One that runs on (Node's on a Mac): a loop
  *   turn takes over 5 s longer than its lines' timeouts allow; one-shots, which have no such limit, do not count.
@@ -169,6 +170,10 @@ export class Logger {
   /** Both clocks when `noteSleep` last looked. */
   private seenWall = 0;
   private seenMono = 0;
+  /** Both clocks at the start of the send (or one-shot) under way, or when the reader was set up again in it. */
+  private asked = { wall: 0, mono: 0 };
+  /** The reader restarted and was set up again: the time from the send that met it. */
+  private restarted: { from: { wall: number; mono: number }; to: { wall: number; mono: number } } | null = null;
   private stopReason: string | null = null;
   private wakeStop: () => void = () => {};
   private readonly stopped: Promise<void>;
@@ -199,7 +204,7 @@ export class Logger {
     this.startWall = this.deps.clock.now().getTime();
     this.startMono = this.deps.clock.mono();
     try {
-      this.session = first ?? (await this.deps.session());
+      this.use(first ?? (await this.deps.session()));
     } catch (e) {
       this.finish(`reader unavailable (${codeOf(e)})`);
       throw e;
@@ -282,6 +287,28 @@ export class Logger {
     }
   }
 
+  private use(session: ElmSession): void {
+    this.session = session;
+    session.onSetUpAgain = () => {
+      const now = this.clocks();
+      this.restarted = { from: this.restarted?.from ?? this.asked, to: now };
+      // The line that waited for this is sent now.
+      this.asked = now;
+    };
+  }
+
+  private clocks(): { wall: number; mono: number } {
+    return { wall: this.deps.clock.now().getTime(), mono: this.deps.clock.mono() };
+  }
+
+  /** The gap of a restart, before the line of the request that met it. */
+  private noteRestart(): void {
+    const r = this.restarted;
+    if (r === null) return;
+    this.restarted = null;
+    this.gap(new Date(r.from.wall), new Date(r.to.wall), r.from.mono, r.to.mono, "reader restarted", 0);
+  }
+
   private lookAtClocks(): void {
     this.seenWall = this.deps.clock.now().getTime();
     this.seenMono = this.deps.clock.mono();
@@ -319,18 +346,20 @@ export class Logger {
 
   /** One request, timed. */
   private async timed<T>(fn: (s: ElmSession) => Promise<T>): Promise<{ ok: T; t: string; m: number; lat: number } | { err: unknown }> {
-    const { clock } = this.deps;
     const session = this.session;
     if (session === null) return { err: new BridgeError("obd_reader_unavailable", "no session") };
-    const w0 = clock.now().getTime();
-    const m0 = clock.mono();
+    this.asked = this.clocks();
+    let ok: T;
     try {
-      const ok = await fn(session);
-      const lat = clock.mono() - m0;
-      return { ok, t: new Date(w0 + lat / 2).toISOString(), m: Math.round(m0 + lat / 2 - this.startMono), lat: Math.round(lat) };
+      ok = await fn(session);
     } catch (err) {
+      this.noteRestart();
       return { err };
     }
+    const { wall, mono } = this.asked;
+    const lat = this.deps.clock.mono() - mono;
+    this.noteRestart();
+    return { ok, t: new Date(wall + lat / 2).toISOString(), m: Math.round(mono + lat / 2 - this.startMono), lat: Math.round(lat) };
   }
 
   private scheduledRequest(key: string): PidRequest {
@@ -434,7 +463,7 @@ export class Logger {
         continue;
       }
       if ("session" in got) {
-        this.session = got.session;
+        this.use(got.session);
         this.observe((o) => o.link(true));
         break;
       }
@@ -449,11 +478,13 @@ export class Logger {
     while (this.session !== null && this.oneShots.length > 0) {
       const job = this.oneShots.shift();
       if (!job) break;
+      this.asked = this.clocks();
       try {
         job.resolve(await job.fn(this.session));
       } catch (e) {
         job.reject(e);
       }
+      this.noteRestart();
     }
   }
 

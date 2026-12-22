@@ -88,6 +88,11 @@ const HEX = /^[0-9A-F]+$/;
 
 const compact = (s: string) => s.replace(/\s+/g, "").toUpperCase();
 
+/** Whether `raw` starts with the line that was sent: the reader's echo is on. */
+export function echoes(sent: string, raw: string): boolean {
+  return compact(raw.split(/[\r\n\0]+/).find((l) => l.trim() !== "") ?? "") === compact(sent);
+}
+
 /**
  * Parses one reply. `sent` is the line that was written (it decides text versus frames, and its
  * echo is stripped); `raw` is everything the reader printed up to and excluding `>`; `protocol`
