@@ -612,10 +612,13 @@ earlier first). Fewer than two usable sessions says so. Then, in order:
   answered in this session: log fuse_in if the fuse is back`.
 - **`Faults` and `Info memory`** per ECU (`new`, `gone`, `still` with code and text; a still code's
   frequency when it changed: from the detail read when both sessions have one, else from the list
-  read's `F_HFK`). A new entry whose state in the module's own words is "has not occurred", and
-  whose detail read (one taken after the list, if any) states no other state, prints `new entry, has
-  not occurred: <code> <text>` in place of `new:`, and its section (`Faults` or `Info memory`) then
-  ends with a note that the entry is new but the module does not say the fault has happened.
+  read's `F_HFK`). A detail read of the session that states another state than the list is quoted on
+  the line: `(the detail read says: …)`, or, when it was read before the list, `(a detail read at
+  <local time>, before this list, says: …)`, since the state may have changed in between. A new
+  entry whose state in the module's own words is "has not occurred", and for which no detail read of
+  the session, earlier or later, states another, prints `new entry, has not occurred: <code> <text>`
+  in place of `new:`, and its section (`Faults` or `Info memory`) then ends with a note that the
+  entry is new but the module does not say the fault has happened.
 - **`KGM wake-ups`** (block 3 rows not in the earlier read, by module; block 1 new records by
   address). A dated new wake-up row adds `; out: F36` for the fuses the car log has out at its time.
 - **`Sleep cycles`** (`N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1`: `N new (count exact: K cycles
@@ -662,11 +665,12 @@ read was split by a pause (less than 6 h before it; their reads are shown too), 
 - `## Faults`: one `###` per ECU with `Read <local time>.`, the time of its `FS_LESEN`, and the fault
   table in a fenced block, each code's stored detail under its row. A detail read before the table
   is headed `detail (read <local time>, before this table):`, and a different state in it is not
-  noted as a disagreement (nor in the changes): the state may have changed in between.
+  noted as a disagreement: the state may have changed in between.
 - `## Info memory`: the same for `IS_LESEN`.
 - `## Readings`: every other read in its usual view, in a fenced block; `KGM_60` block 3 checked
   against the earlier block-3 read the Changes section compares it with, and block 1 dated from the
-  session's own block 3 with the same check, so both sections give one quality for one counter.
+  session's own block 3 with the same check, so both sections give one quality for one counter. A
+  line under the heading names the reads whose [value meanings](#value-meanings) may be missing.
 - `## OBD logs`: only with `obdReader` set, and only when a log was started on the same local day as
   the session or one merged into it: a line per log, oldest first, with its name, label, preset,
   start, length and whether it has an end line; the recorder is not asked.
@@ -1701,12 +1705,12 @@ without the fields the view compares. A `raw: true` read is stored and printed r
 A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that
 would drop its other keys; invalid JSON is replaced by the next read. An entry the server does not
 recognise (written by a newer server) is not used, stays in the file when it is rewritten, and is
-named once in the server log; an unrecognised `current` moves to the key's `unrecognised` list, so
-`previous` stays the read to compare with. The server always stores (a replay build is refused
-unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths are set; see
-[`bridge_health`](#bridge_health)). A second Mac server process that does use the store starts its
-own car session and can shift the stored earlier read: "new" can then be wrong. KGM block 2 record 0
-is the open period: its counts grow during the day, so it shows as new on most reads.
+named once in the server log; one that a new read replaces moves to the key's `unrecognised` list
+first, and an unrecognised `current` leaves `previous` as the read to compare with. The server
+always stores (a replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths
+are set; see [`bridge_health`](#bridge_health)). A second Mac server process that does use the store
+starts its own car session and can shift the stored earlier read: "new" can then be wrong. KGM block
+2 record 0 is the open period: its counts grow during the day, so it shows as new on most reads.
 
 ### Session snapshots
 
@@ -1751,7 +1755,8 @@ shape (`KEY1`…`KEY10`, `FBD01_UBAT_*`…`FBD10_UBAT_*`) print as one small tab
 with the description once in the heading. Raw values are never replaced; a meaning is only what the
 SGBD says. The descriptions come with the pre-flight's file read (cached), plus one read per
 referenced table per server life. The session report asks the engine nothing: a description or table
-not read yet by another tool gives no meaning there.
+that is not cached gives no meaning there, and a line under `## Readings` names the reads this may
+concern. A live read of the job (not `raw`) fetches both; `ediabas_describe` does not.
 
 ## Errors
 

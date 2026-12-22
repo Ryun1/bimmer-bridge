@@ -131,7 +131,8 @@ must not stop the day's batch.
   when a battery was registered between the reads, a counter or the last registration is missing, a
   counter went down (a battery registration resets them), the reads are less than 6 h apart, or the
   engine-running counter rose more than total discharge. `ediabas_trend` shows the same figure per
-  row (`Off-drain mA (calc)`) and the new cycles (`New cycles`). An average does not say what drew the current.
+  row (`Off-drain mA (calc)`) and the new cycles (`New cycles`). An average does not say what drew
+  the current.
 - **The info memory read** (`KGM_60`, with details) prints a frequency and two timers per code, not
   necessarily a mileage. Location texts 9445 to 944C are known; 944D, 944E and 9450 print
   `(no text in KGM_60.prg)`: the SGBD has no row for them, so that is not a decoding error
