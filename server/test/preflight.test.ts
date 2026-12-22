@@ -24,6 +24,74 @@ const CAS_DIAGNOSE = [0x83, 0x40, 0xf1, 0x30, 0x01, 0x01];
 const READ_IDENT = [0x82, 0x12, 0xf1, 0x1a, 0x80];
 const READ_DTC = [0x84, 0x12, 0xf1, 0x18, 0x02, 0xff, 0xff];
 
+/** An opcode whose first operand is a near imm32 (jump 0B, jz 10, etag 41): it goes `by` bytes from the next instruction. */
+const near = (op: number, by: number) => {
+  const at = Buffer.alloc(4);
+  at.writeInt32LE(by);
+  return [op, 0x70, ...at];
+};
+const JUMP = 0x0b;
+const JZ = 0x10;
+const eoj = [0x1d, 0x00];
+
+describe("judgeCode on code that jumps or cannot be followed", () => {
+  const START_ROUTINE = moveS0([0x83, 0x12, 0xf1, 0x31, 0x01, 0x01]);
+  const READ_LOCAL = moveS0([0x83, 0x12, 0xf1, 0x21, 0x01, 0x01]);
+
+  it.each([["jump", JUMP], ["jz", JZ], ["etag", 0x41]])("a %s over the read's bytes to a shared send is never clear: the path taken starts a routine", (_name, op) => {
+    const v = judgeCode(rule, Buffer.from([...START_ROUTINE, ...near(op, READ_LOCAL.length), ...READ_LOCAL, ...xsend, ...eoj]));
+    expect(v.verdict).toBe("not_checked");
+    expect(v.detail).toBe("1 send could not be read past a jump; the telegram gate may refuse it");
+  });
+
+  it("a backward jump makes its target's registers unknown too", () => {
+    // S0 = the read; L: send; S0 = $31; jz L.
+    const back = -(xsend.length + START_ROUTINE.length + 6);
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, ...START_ROUTINE, ...near(JZ, back), ...eoj])).verdict).toBe("not_checked");
+  });
+
+  it("a send whose request is built after the jump's target is still clear", () => {
+    const v = judgeCode(rule, Buffer.from([...START_ROUTINE, ...near(JZ, 0), ...READ_LOCAL, ...xsend, ...eoj]));
+    expect(v).toEqual({ verdict: "clear", detail: "1 request checked; the telegram gate allows each" });
+  });
+
+  it("a would_latch seen in code order stays would_latch behind a jump's target", () => {
+    const v = judgeCode(rule, Buffer.from([...START_ROUTINE, ...near(JZ, 0), ...xsend, ...eoj]));
+    expect(v).toEqual({ verdict: "would_latch", detail: "sends $31 01 (StartRoutineByLocalIdentifier); the telegram gate refuses it" });
+  });
+
+  it("a would_latch before code that cannot be followed stays would_latch", () => {
+    expect(judgeCode(rule, Buffer.from([...START_ROUTINE, ...xsend, 0xff, 0x00])).verdict).toBe("would_latch");
+  });
+
+  const NOT_FOLLOWED = "its code could not be followed to its end";
+  it.each([
+    ["an unknown opcode before the send", [0xff, 0x00, ...START_ROUTINE, ...xsend, ...eoj]],
+    ["an operand cut off by the end", [...READ_LOCAL, ...xsend, 0x00, 0x18, 0x1c, 0x09, 0x00, 0x83]],
+    ["a last byte that is no instruction", [...READ_LOCAL, ...xsend, 0x1d]],
+    ["code that runs off its end with no eoj", [...READ_LOCAL, ...xsend]],
+    ["a jump past the end", [...READ_LOCAL, ...xsend, ...near(JZ, 100), ...eoj]],
+    ["a jump into the middle of an instruction", [...near(JZ, 1), ...READ_LOCAL, ...xsend, ...eoj]],
+    ["a jump to an address in a register", [...READ_LOCAL, ...xsend, JZ, 0x40, 0x18, ...eoj]],
+    ["a jump into bytes that are no code", [...READ_LOCAL, ...xsend, ...near(JZ, 2), ...eoj, 0xf7, 0xf7]],
+  ])("%s is not_checked", (_name, bytes) => {
+    expect(judgeCode(rule, Buffer.from(bytes))).toEqual({ verdict: "not_checked", detail: NOT_FOLLOWED });
+  });
+
+  it("no code at all is not_checked", () => {
+    expect(judgeCode(rule, Buffer.alloc(0))).toEqual({ verdict: "not_checked", detail: "its SGBD file gives no code for it" });
+  });
+
+  it("the file's padding after the last eoj, which nothing reaches, does not count", () => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, ...eoj, 0xf7, 0xf7, 0xf7])).verdict).toBe("clear");
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, ...eoj, 0x00, 0x00, 0x00])).verdict).toBe("clear");
+  });
+
+  it("a job that sends nothing is clear", () => {
+    expect(judgeCode(rule, Buffer.from(eoj)).verdict).toBe("clear");
+  });
+});
+
 describe("judgeCode", () => {
   it("NVE_65 STATUS_BORDNETZSPANNUNG 30 91 01 01 is clear", () => {
     expect(judgeCode(rule, code(send(READ_IDENT), send(NVE_BORDNETZ))).verdict).toBe("clear");

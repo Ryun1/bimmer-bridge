@@ -66,6 +66,11 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 - **The sweep and the census judge their limits as a request is written.** A request that waited
   behind another tool's could go out after the call's time budget or the 10 min car-session limit
   had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
+- **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
+  analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
+  the frame gate still judges it. No job is refused that was not before. The saved verdicts are
+  judged again once: warm the pre-flight cache at the desk
+  ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
 
 ## What changed in 0.17.0
 

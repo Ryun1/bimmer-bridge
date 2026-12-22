@@ -1064,7 +1064,8 @@ enforces, and refuses with `job_would_latch` before the gate would latch. A job 
 request the gate would refuse is not sent (`job_would_latch`, under [Errors](#errors)); one it
 cannot read is sent as before. The verdict is cached per `ECU:JOB` in
 `<data dir>/preflight-cache.json`, dropped when the engine's name and version, the `telegrams.json`
-hash or the engine's Ecu folder changes; a verdict is also judged again when its SGBD file's content
+hash, the server's code analyser or the engine's Ecu folder changes;
+a verdict is also judged again when its SGBD file's content
 changes ([safety.md](safety.md#the-pre-flight-telegram-check)). `config.local.json`
 `preflightExceptions` lets a named job run after a `WARNING: pre-flight would block this (…);
 allowed by preflightExceptions: <reason>` line, and `"preflight": "warn"` lets every such job run
