@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { EdiabasBackend } from "./backend.js";
+import { onlyFiles, type EdiabasBackend } from "./backend.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { createPipeline } from "./callPipeline.js";
@@ -189,8 +189,10 @@ export function buildServer(parts: ServerParts): McpServer {
     telegramRule: () => (telegramRule ??= TelegramRule.load()),
   };
   const preflight: PreflightConfig = parts.preflight ?? { mode: "enforce", exceptions: [] };
+  // What tools and the guard get carries no more, when it runs, than its type says: the engine itself goes to CarCall alone.
+  const files = onlyFiles(ediabas);
   const guard = createEngineGuard({
-    files: ediabas,
+    files,
     nativeHealth,
     checks,
     backendError: parts.backendError,
@@ -204,7 +206,7 @@ export function buildServer(parts: ServerParts): McpServer {
   const run = createPipeline({ audit: parts.audit, log, sessionLine: () => session.line(parts.battery?.ignitionOnAmps) });
   const runtime: ToolRuntime = {
     run,
-    files: ediabas,
+    files,
     fileHealth: (call) => guard.fileHealth(call),
     carCall: (call) => createCarCall({ port: ediabas, policy, guard, session, snapshots, keepAwake: parts.keepAwake }, call),
   };
@@ -213,7 +215,7 @@ export function buildServer(parts: ServerParts): McpServer {
     log,
     now,
     settingsFile,
-    session,
+    session: { startedAt: () => session.startedAt(), isCarEcu: (ecu) => session.isCarEcu(ecu), isOfflineDecoder: (ecu) => session.isOfflineDecoder(ecu) },
     snapshots,
     history: parts.history && { store: parts.history, sessionStart: () => session.startedAt(), now, carLog: logEvents },
     carLog,

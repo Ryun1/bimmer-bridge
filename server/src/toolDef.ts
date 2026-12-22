@@ -53,7 +53,7 @@ export type ToolDef<S extends z.ZodRawShape> = LocalTool<S> | EngineTool<S> | Ca
 
 export interface LocalCtx {
   /** The call, for the engine's own health answer (engineGuard.ts observe); it reaches nothing. */
-  readonly call: CallState;
+  readonly call: Readonly<CallState>;
 }
 export interface EngineCtx extends LocalCtx {
   readonly files: SgbdFiles;

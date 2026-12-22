@@ -45,8 +45,8 @@ export function healthTools(d: HealthToolDeps): Tool[] {
   /** The engine's three folders from its health; an engine that has no such keys is older than this server. */
   const logRoots = async (): Promise<LogRoots> => {
     const h = await d.nativeHealth();
-if (h.stateDir === undefined || h.traceDir === undefined || h.recordDir === undefined) throw configError(NO_LOG_FOLDERS);
-return { stateDir: h.stateDir, traceDir: h.traceDir, recordDir: h.recordDir };
+    if (h.stateDir === undefined || h.traceDir === undefined || h.recordDir === undefined) throw configError(NO_LOG_FOLDERS);
+    return { stateDir: h.stateDir, traceDir: h.traceDir, recordDir: h.recordDir };
   };
 
   return [

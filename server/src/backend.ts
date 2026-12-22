@@ -42,6 +42,21 @@ export interface SgbdFiles {
   describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable>;
 }
 
+/**
+ * The files half of an engine as an object of its own. The engine itself typed `SgbdFiles` would
+ * still carry `runJob` when the code runs, one `in` check away from a send without the checks.
+ */
+export function onlyFiles(engine: SgbdFiles): SgbdFiles {
+  return {
+    listEcus: (filter) => engine.listEcus(filter),
+    describeJobs: (q) => engine.describeJobs(q),
+    describeJob: (q) => engine.describeJob(q),
+    describeFileJobs: (q) => engine.describeFileJobs(q),
+    describeFileJob: (q) => engine.describeFileJob(q),
+    describeFileTable: (q) => engine.describeFileTable(q),
+  };
+}
+
 /** The engine's job requests: every call here may reach the car. */
 export interface JobPort {
   /** One job. A job request has no start limit of its own: only `atWrite`'s stop counts. */

@@ -43,7 +43,7 @@ function rig(over: Partial<FakeCarParts> & { item?: (r: JobRequest) => BridgeErr
   return { car, call, events };
 }
 
-describe("the types: an unchecked send does not compile", () => {
+describe("an unchecked send does not compile, and no other file names one", () => {
   // Never run: each line below must be a type error, or `npm run typecheck` fails.
   const neverRun = async (car: CarCall, admitted: Admitted) => {
     // @ts-expect-error a plain job request was not admitted
@@ -91,13 +91,38 @@ describe("the types: an unchecked send does not compile", () => {
   it("only carCall.ts names the engine's job requests, and only the wiring holds the whole engine", () => {
     const src = join(import.meta.dirname, "../src");
     const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"));
-    const naming = (word: RegExp) => files.filter((f) => word.test(readFileSync(join(src, f), "utf8"))).sort();
+    const naming = (word: RegExp) => files.filter((f) => word.test(code(readFileSync(join(src, f), "utf8")))).sort();
     expect(naming(/\bJobPort\b/)).toEqual(["backend.ts", "carCall.ts"]);
     // The whole engine, which has them too: its interface, the engine itself and the wiring.
     expect(naming(/\bEdiabasBackend\b/)).toEqual(["backend.ts", "nativeClient.ts", "server.ts"]);
-    expect(naming(/\bNativeClient\(/)).toEqual(["server.ts"]);
+    expect(naming(NATIVE_CLIENT)).toEqual(["nativeClient.ts", "server.ts"]);
+    // The port under another name, and who makes a CarCall.
+    expect(naming(/\bCarCallDeps\b/)).toEqual(["carCall.ts"]);
+    expect(naming(/\bcreateCarCall\b/)).toEqual(["carCall.ts", "server.ts"]);
+    // A whole module under one name, or loaded as the code runs, would name none of these.
+    expect(naming(WHOLE_MODULE)).toEqual([]);
+  });
+
+  it("the search sees a type import, an alias and a whole module, and passes over comments", () => {
+    for (const line of ['import type { NativeClient } from "./nativeClient.js";', 'import { gateMatches, NativeClient as N } from "../nativeClient.js";', 'export { NativeClient } from "./nativeClient.js";']) expect(code(line)).toMatch(NATIVE_CLIENT);
+    for (const line of ['import * as n from "./nativeClient.js";', 'import type * as n from "../server.js";', 'let n: import("./carCall.js").CarCall;', 'const n = await import("./backend.js");', 'export * from "./backend.js";']) expect(code(line)).toMatch(WHOLE_MODULE);
+    expect(code("/** NativeClient */\n * NativeClient\n// NativeClient\nconst a = 1; // NativeClient")).not.toMatch(NATIVE_CLIENT);
+    expect(code('/* a */ import { NativeClient } from "./nativeClient.js";')).toMatch(NATIVE_CLIENT);
+    expect(code('import { gateMatches } from "./nativeClient.js";')).not.toMatch(NATIVE_CLIENT);
   });
 });
+
+const NATIVE_CLIENT = /\bNativeClient\b/;
+const WHOLE_MODULE = /(?:\*(?:\s+as\s+\w+)?\s+from\s*|\bimport\s*\(\s*)["'][^"']*\/(?:nativeClient|backend|carCall|server)\.js["']/;
+
+/** A source's lines without the comments. */
+const code = (text: string): string =>
+  text
+    .split("\n")
+    .map((l) => l.replace(/^\s*\/\*.*?\*\//, ""))
+    .filter((l) => !/^\s*(?:\/\/|\/\*|\*(?:\s|\/|$))/.test(l))
+    .map((l) => l.replace(/\s\/\/ .*$/, ""))
+    .join("\n");
 
 describe("CarCall", () => {
   it("asks the policy, then the health, then the pre-flight, then sends", async () => {

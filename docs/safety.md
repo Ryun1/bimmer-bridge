@@ -89,13 +89,18 @@ time (`ediabas_request_lost`), so a job cannot run twice because the engine was 
   bridge's stored files, `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`,
   `ediabas_fault_history`,
   `ediabas_trend` and `ediabas_module_check`, never ask the engine.
-- **No tool can leave the checks out.** A tool sends a job only through its call's `CarCall`
-  (`server/src/carCall.ts`), and `runJob` and `runJobs` take only an `Admitted` job, which only
-  `CarCall` makes, after the job policy, the engine's health and the pre-flight. Code that sends an
-  unchecked job does not compile, and a job another call admitted is refused as it runs. Only a
-  tool whose `reach` is `car` gets a `CarCall` (`server/src/toolDef.ts`). After a final-class error
-  a `CarCall` sends nothing more. `server/test/carCall.test.ts` holds the types to this, and that no
-  other file names the engine's job requests.
+- **A tool is given no way to send but its `CarCall`** (`server/src/carCall.ts`), and only a tool
+  whose `reach` is `car` is given one (`server/src/toolDef.ts`).
+  - The types refuse `CarCall`'s `runJob` or `runJobs` with anything but an `Admitted` job, which
+    only `CarCall` makes, after the job policy, the engine's health and the pre-flight. A cast gets
+    past the types; `CarCall` then refuses, as it runs, a job it did not admit itself.
+  - What a tool and the pre-flight get of the engine is an object with the file reads alone
+    (`onlyFiles`, `server/src/backend.ts`), not the engine under a narrower type;
+    `server/test/wiring.test.ts` looks for a send on everything `buildServer` hands them.
+  - `server/test/carCall.test.ts` fails when a file other than `carCall.ts`, the engine's own and the
+    wiring (`server.ts`) names the engine, its job requests or what makes a `CarCall`. It reads the
+    source text: it is there for a mistake, not for code written to get around it.
+  - After a final-class error a `CarCall` sends nothing more.
 - **The cases.** Both suites run every case in `policy/cases/policy-cases.json` and
   `policy/cases/policy-parse-cases.json`; a policy change without a case change is a bug.
 
