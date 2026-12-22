@@ -481,7 +481,7 @@ stop](#the-sweep), `job_timeout` say), the call sends nothing more either: what 
 that module shows its error, each read of a second request says "not read: an earlier request of
 this call ended with [code]; this one was not sent.", and with `details` the answer ends "Details
 not read: a request of this call ended with [code] (shown above), so nothing more was sent and the
-fault rows above have no details."
+fault rows above have no details." (the last part only when a fault row is shown).
 
 ### `ediabas_sweep`
 

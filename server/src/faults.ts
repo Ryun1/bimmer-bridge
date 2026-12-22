@@ -237,10 +237,11 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   // latched, the cable taken), or one of its items ended with a final-class error: nothing more is
   // sent, as the sweep stops (carLoop.ts errorStop).
   if (details && !failure && finalCode === null && cancelled()) stoppedByCancel = true;
+  const rowsShown = reports.some((r) => detailCodes(r.faults).length > 0 || (r.info !== undefined && detailCodes(r.info).length > 0));
   let notSent = details && failure
     ? `Details not read: a request of this call failed as a whole ([${failure.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`
     : details && finalCode !== null
-      ? `Details not read: a request of this call ended with [${finalCode}] (shown above), so nothing more was sent and the fault rows above have no details.`
+      ? `Details not read: a request of this call ended with [${finalCode}] (shown above), so nothing more was sent${rowsShown ? " and the fault rows above have no details" : ""}.`
       : details && stoppedByCancel
         ? results.some((r) => !("error" in r && r.error === CANCELLED_ITEM))
           ? "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details."

@@ -93,6 +93,11 @@ describe("a final-class error of one item (FINAL_CODES) ends the call's requests
     expect(c.codes).toEqual(["job_timeout"]);
   });
 
+  it("with no fault row shown, the note says nothing of fault rows", async () => {
+    const text = await readFaults(car("CAS", "job_timeout").deps, ["CAS"], false, true);
+    expect(text.trimEnd().endsWith("Details not read: a request of this call ended with [job_timeout] (shown above), so nothing more was sent.")).toBe(true);
+  });
+
   it("the second request is not sent either, and each of its items says so", async () => {
     const c = car("M01", "ediabas_unavailable");
     const text = await readFaults(c.deps, ECUS, true, false);
