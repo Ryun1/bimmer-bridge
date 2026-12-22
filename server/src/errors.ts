@@ -33,13 +33,15 @@ export const LOCAL_ERROR_CODES = [
   "variant_changed",
   "job_not_allowed",
   "job_would_latch",
+  // On the Mac: a request its own call held back after a final-class error (carCall.ts).
+  "not_run",
   // On native, also this Mac's own refusal while the bridge is latched (macLatch.ts).
   "frame_refused",
   // On native, also this Mac's own check of what the engine says it sent (sentCheck.ts).
   "telegram_not_allowed",
   "telegram_check_unavailable",
   "internal_error",
-  // The MCP client cancelled the call before a job line was written (server.ts, NativeClient beforeJobWrite);
+  // The MCP client cancelled the call before a job line was written (engineHealth.ts, NativeClient beforeJobWrite);
   // or obd_log_stop ended a log start that was still opening the reader (obd/daemon.ts).
   "cancelled",
   // The Bluetooth OBD reader (src/obd/): the obd_* tools and the obdlogd recorder.
@@ -63,11 +65,49 @@ export class BridgeError extends Error {
   rule: string | undefined;
   /** For an engine error: the engine's `details`, as sent (callers read what they need). */
   details: unknown;
+  /** What the call had sent when this was thrown, for a caller that must say it; undefined: not stated (the message may say). */
+  sent: "nothing" | "some" | "unknown" | undefined;
+  /** For a `refusal`: its message without the closing sentence on what was sent. */
+  what: string | undefined;
 
   constructor(code: LocalErrorCode | string, message: string) {
     super(message);
     this.code = code;
   }
+}
+
+const NOTHING_SENT = "Nothing was sent.";
+
+/** A refusal before anything was sent: `what`, then "Nothing was sent.". */
+export function refusal(code: LocalErrorCode, what: string): BridgeError {
+  const e = new BridgeError(code, `${what} ${NOTHING_SENT}`);
+  e.sent = "nothing";
+  e.what = what;
+  return e;
+}
+
+/** `e` with another message; its code, details and rule stay. */
+export function reworded(e: BridgeError, message: string): BridgeError {
+  const t = new BridgeError(e.code, message);
+  t.details = e.details;
+  t.rule = e.rule;
+  t.sent = e.sent;
+  return t;
+}
+
+/** A `refusal` that came after something of the call had gone out: `only` ("Only … was sent.") in place of "Nothing was sent.". Any other error is unchanged. */
+export function refusedAfter(e: BridgeError, only: string): BridgeError {
+  if (e.sent !== "nothing" || e.what === undefined) return e;
+  const t = reworded(e, `${e.what} ${only}`);
+  t.sent = "some";
+  return t;
+}
+
+/** A request held back by its own call (CarCall): an earlier one ended with the final-class `code`. */
+export function notSentAfterFinal(code: string): BridgeError {
+  const e = new BridgeError("not_run", `Not sent: an earlier request of this call ended with [${code}], so nothing more was sent.`);
+  e.sent = "some";
+  return e;
 }
 
 /** The engine's job policy file differs from this Mac's: the engine embeds the policy when it is built. Nothing was sent. */
@@ -106,8 +146,9 @@ export function gateMismatch(engineList: string | null, macList: string | null):
  * when this Mac latched for it, replaces the "ask again" clause and ends the text.
  */
 export function engineRequestLost(latchedHint?: string): BridgeError {
-  if (latchedHint === undefined) return new BridgeError("ediabas_request_lost", MESSAGES.engineRequestLost);
-  return new BridgeError("ediabas_request_lost", `${MESSAGES.engineRequestLostLatched} ${latchedHint}`);
+  const e = new BridgeError("ediabas_request_lost", latchedHint === undefined ? MESSAGES.engineRequestLost : `${MESSAGES.engineRequestLostLatched} ${latchedHint}`);
+  e.sent = "unknown";
+  return e;
 }
 
 /**
@@ -594,7 +635,7 @@ export function describeAgentError(code: string, message: string | undefined, de
       return `The job did not finish${s !== null ? ` within ${s} s` : " in time"} and was stopped. The ECU may not be answering. ${IGNITION_CHECK} Ask the user before trying again.`;
     }
     case "not_run": {
-      // The engine says why: its time budget, an earlier job that ignored apiBreak, or an abandoned
+      // The engine says why: its time budget, an earlier job that did not stop, or an abandoned
       // request. Pass that through.
       const why = message?.trim() ? `the engine said: "${cleanText(message, 200)}"` : `the engine did not start this job and gave no reason.`;
       return `Not run: ${why} If the time limit was reached, ask again for this ECU on its own. Do not retry in a loop.`;

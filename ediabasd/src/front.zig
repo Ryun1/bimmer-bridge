@@ -12,6 +12,7 @@
 //! service's and the engine runner's go through one locked writer (shared_log.zig, P5-R20 c).
 
 const std = @import("std");
+const api = @import("api.zig");
 const audit = @import("audit.zig");
 const config = @import("config.zig");
 const describe = @import("describe.zig");
@@ -32,7 +33,7 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
 /// One request's answer: a result body (as docs/api.md gives it for the method) or an error.
-pub const Body = union(enum) { ok: Value, failure: describe.Failure };
+pub const Body = union(enum) { ok: Value, failure: api.Failure };
 
 /// One request's answer, and for `job` and `jobs` (every answer, the front's own refusals
 /// included) what the request sent (S5, README D73): `{live, complete, frames}`. Null for every
@@ -257,7 +258,7 @@ pub const Front = struct {
     /// audit line itself cannot be allocated.
     pub fn handle(self: *Front, arena: Allocator, method: ?[]const u8, params: ?Value, raw_params: ?[]const u8) Allocator.Error!Response {
         const start = std.Io.Timestamp.now(self.io, .awake);
-        var a: describe.Audit = .{};
+        var a: api.Audit = .{};
         var items: []const service.ItemAudit = &.{};
         // Every job and jobs answer says what it sent: nothing, unless the request reaches the
         // service (runJobs says what then).
@@ -269,11 +270,11 @@ pub const Front = struct {
         };
         self.flushLogs();
 
-        const code: ?[]const u8 = switch (r) {
+        const code: ?api.Code = switch (r) {
             .ok => null,
             .failure => |f| f.code,
         };
-        const status: u16 = if (code) |c| audit.status(c) else 200;
+        const status: u16 = if (code) |c| api.status(c) else 200;
         const name = if (method) |m| (if (m.len == 0) "-" else m) else "-";
         const ns = start.untilNow(self.io, .awake).nanoseconds;
         const ms = std.math.cast(u64, @divTrunc(@max(ns, 0), std.time.ns_per_ms)) orelse std.math.maxInt(u64);
@@ -294,7 +295,7 @@ pub const Front = struct {
     }
 
     /// `job` and `jobs` (Front.cs:156-176).
-    fn runJobs(self: *Front, arena: Allocator, method: []const u8, p: ?Value, raw: ?[]const u8, a: *describe.Audit, items: *[]const service.ItemAudit, sent: *runner_mod.SentRecord) !Body {
+    fn runJobs(self: *Front, arena: Allocator, method: []const u8, p: ?Value, raw: ?[]const u8, a: *api.Audit, items: *[]const service.ItemAudit, sent: *runner_mod.SentRecord) !Body {
         const jobs = self.jobs;
         const svc = &jobs.service;
         // Front.Latched (:256), before the params are looked at.
@@ -302,7 +303,7 @@ pub const Front = struct {
         // Front.GateMismatch (:260-266).
         if (!self.gate.matches) {
             const message = try std.fmt.allocPrint(arena, "The engine's frame gate is not this engine's own ({s}), so nothing is sent. Rebuild ediabasd from one checkout.", .{self.gate.problem orelse ""});
-            return .{ .failure = .{ .code = "telegram_check_unavailable", .message = message, .details = try object(arena, &.{.{ "reason", .{ .string = "gate_mismatch" } }}) } };
+            return .{ .failure = .{ .code = .telegram_check_unavailable, .message = message, .details = try api.object(arena, &.{.{ "reason", .{ .string = "gate_mismatch" } }}) } };
         }
         // Front.Body (:274): the params' own text; absent params are {}.
         const body: []const u8 = raw orelse if (p) |v| try std.json.Stringify.valueAlloc(arena, v, .{}) else "{}";
@@ -337,12 +338,12 @@ pub const Front = struct {
     /// The parser's refusal; for `request.thrown` (a property name holding a lone surrogate,
     /// where the reference's parser throws) the front says so on stderr, as Front.Handle's
     /// catch does (ruling P5-R7).
-    fn parseRefusal(self: *Front, method: []const u8, f: describe.Failure) Body {
-        if (std.mem.eql(u8, f.code, request.thrown.code)) self.warn("{s}: a property name in params is not valid UTF-16 (a lone surrogate escape)", .{method});
+    fn parseRefusal(self: *Front, method: []const u8, f: api.Failure) Body {
+        if (f.code == .internal_error) self.warn("{s}: a property name in params is not valid UTF-16 (a lone surrogate escape)", .{method});
         return .{ .failure = f };
     }
 
-    fn dispatch(self: *Front, arena: Allocator, method: ?[]const u8, p: ?Value, raw: ?[]const u8, a: *describe.Audit, items: *[]const service.ItemAudit, sent: *runner_mod.SentRecord) !Body {
+    fn dispatch(self: *Front, arena: Allocator, method: ?[]const u8, p: ?Value, raw: ?[]const u8, a: *api.Audit, items: *[]const service.ItemAudit, sent: *runner_mod.SentRecord) !Body {
         const files: describe.Service = .{
             .io = self.io,
             .policy = &self.policy,
@@ -501,20 +502,20 @@ pub fn sentValue(arena: Allocator, r: runner_mod.SentRecord) Allocator.Error!Val
             hex[i * 3 + 1] = pair[1];
             if (i + 1 < f.bytes.len) hex[i * 3 + 2] = ' ';
         }
-        frames.appendAssumeCapacity(try object(arena, &.{
+        frames.appendAssumeCapacity(try api.object(arena, &.{
             .{ "concept", if (f.concept) |c| Value{ .integer = c } else .null },
             .{ "hex", .{ .string = hex } },
             .{ "status", .{ .string = @tagName(f.status) } },
         }));
     }
-    return object(arena, &.{
+    return api.object(arena, &.{
         .{ "live", .{ .bool = r.live } },
         .{ "complete", .{ .bool = r.complete } },
         .{ "frames", .{ .array = frames } },
     });
 }
 
-fn answer(o: describe.Outcome(Value)) Body {
+fn answer(o: api.Outcome(Value)) Body {
     return switch (o) {
         .ok => |v| .{ .ok = v },
         .failure => |f| .{ .failure = f },
@@ -527,7 +528,7 @@ fn Checked(comptime T: type) type {
 
 /// RequestParsing.Bad: `bad_request` naming the parameter.
 fn badRequest(arena: Allocator, parameter: []const u8, message: []const u8) Allocator.Error!Body {
-    return .{ .failure = .{ .code = "bad_request", .message = message, .details = try object(arena, &.{.{ "parameter", .{ .string = parameter } }}) } };
+    return .{ .failure = try api.badRequest(arena, parameter, message) };
 }
 
 /// Front.Params: absent or null params are none; otherwise an object whose every key is allowed.
@@ -583,13 +584,6 @@ fn isTableName(t: []const u8) bool {
     if (t.len < 1 or t.len > 64) return false;
     for (t) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
     return true;
-}
-
-fn object(arena: Allocator, fields: []const struct { []const u8, Value }) Allocator.Error!Value {
-    var map: std.json.ObjectMap = .empty;
-    try map.ensureTotalCapacity(arena, fields.len);
-    for (fields) |f| map.putAssumeCapacity(f[0], f[1]);
-    return .{ .object = map };
 }
 
 // ---- tests ---------------------------------------------------------------------------------
@@ -720,13 +714,13 @@ fn ok(r: Response) !Value {
     return switch (r.body) {
         .ok => |v| v,
         .failure => |f| {
-            std.debug.print("unexpected failure {s}: {s}\n", .{ f.code, f.message });
+            std.debug.print("unexpected failure {t}: {s}\n", .{ f.code, f.message });
             return error.UnexpectedFailure;
         },
     };
 }
 
-fn failed(r: Response) !describe.Failure {
+fn failed(r: Response) !api.Failure {
     return switch (r.body) {
         .ok => error.UnexpectedSuccess,
         .failure => |f| f,
@@ -740,7 +734,7 @@ fn get(v: Value, key: []const u8) !Value {
 
 fn expectBad(parameter: []const u8, message: []const u8, r: Response) !void {
     const f = try failed(r);
-    try testing.expectEqualStrings("bad_request", f.code);
+    try testing.expectEqual(api.Code.bad_request, f.code);
     try testing.expectEqualStrings(message, f.message);
     try testing.expectEqualStrings(parameter, (try get(f.details, "parameter")).string);
 }
@@ -796,7 +790,7 @@ test "job and jobs reach the parser on every front: there is no front without a 
     defer f.deinit();
     for ([_][]const u8{ "job", "jobs" }) |method| {
         const refusal = try failed(try f.call(method, "[1]"));
-        try testing.expectEqualStrings("bad_request", refusal.code);
+        try testing.expectEqual(api.Code.bad_request, refusal.code);
     }
     try testing.expectEqual(0, f.never.opens);
     try testing.expectEqual(0, f.never.holder_checks);
@@ -881,9 +875,9 @@ test "latched: an allocation failing at any step of a job request runs no job (r
         try testing.expectEqual(0, f.scripted.?.begun);
         if (!once.failed) break r;
         const code = r.body.failure.code;
-        if (std.mem.eql(u8, code, "internal_error")) internal += 1 else try testing.expectEqualStrings("frame_refused", code);
+        if (code == .internal_error) internal += 1 else try testing.expectEqual(api.Code.frame_refused, code);
     } else return error.TestUnexpectedResult;
-    try testing.expectEqualStrings("frame_refused", last.body.failure.code);
+    try testing.expectEqual(api.Code.frame_refused, last.body.failure.code);
     try testing.expect(internal > 0);
     try testing.expectEqual(0, f.scripted.?.begun);
 }
@@ -895,12 +889,12 @@ test "latched: job and jobs are frame_refused before their params are read; ecus
     for ([_][]const u8{ "job", "jobs" }) |method| {
         for ([_][]const u8{ "{\"ecu\": \"E1\", \"job\": \"IDENT\"}", "not json", "[]" }) |raw| {
             const refusal = try failed(try callRaw(f, method, raw));
-            try testing.expectEqualStrings("frame_refused", refusal.code);
+            try testing.expectEqual(api.Code.frame_refused, refusal.code);
             try testing.expectEqualStrings(latched_message, refusal.message);
             try testing.expect((try get(refusal.details, "latched")).bool);
         }
         const absent = try failed(try f.call(method, null));
-        try testing.expectEqualStrings("frame_refused", absent.code);
+        try testing.expectEqual(api.Code.frame_refused, absent.code);
     }
     try testing.expectEqual(0, f.scripted.?.begun);
     _ = try ok(try f.call("ecus", null));
@@ -920,7 +914,7 @@ test "health shows a latch this process could not write, as jobs are refused by 
     f.front.jobs.latch.set(.{ .at = "2026-12-06T00:00:00Z", .ecu = "E1", .job = "STATUS_VERBOTEN", .what = "send", .reason = "service", .frame = "" });
     try std.Io.Dir.cwd().deleteFile(testing.io, state_dir);
     const refusal = try failed(try f.call("job", "{\"ecu\": \"E1\", \"job\": \"IDENT\"}"));
-    try testing.expectEqualStrings("frame_refused", refusal.code);
+    try testing.expectEqual(api.Code.frame_refused, refusal.code);
     try testing.expectEqual(0, f.scripted.?.begun);
     const h = try ok(try f.call("health", null));
     try testing.expectEqualStrings("STATUS_VERBOTEN", (try get(try get(h, "latch"), "job")).string);
@@ -941,7 +935,7 @@ test "a gate that is not this engine's own: telegram_check_unavailable with gate
         defer f.deinit();
         for ([_][]const u8{ "job", "jobs" }) |method| {
             const refusal = try failed(try f.call(method, "{\"ecu\": \"E1\", \"job\": \"IDENT\"}"));
-            try testing.expectEqualStrings("telegram_check_unavailable", refusal.code);
+            try testing.expectEqual(api.Code.telegram_check_unavailable, refusal.code);
             const want = try std.fmt.allocPrint(a, "The engine's frame gate is not this engine's own ({s}), so nothing is sent. Rebuild ediabasd from one checkout.", .{w.problem});
             try testing.expectEqualStrings(want, refusal.message);
             try testing.expectEqualStrings("gate_mismatch", (try get(refusal.details, "reason")).string);
@@ -962,18 +956,18 @@ test "the latch is checked before the gate, and the gate before the parser" {
         const f = try Fixture.initWith(.{ .script = ident_script, .gate = mismatch });
         defer f.deinit();
         try writeLatch(f);
-        try testing.expectEqualStrings("frame_refused", (try failed(try callRaw(f, "job", "not json"))).code);
+        try testing.expectEqual(api.Code.frame_refused, (try failed(try callRaw(f, "job", "not json"))).code);
     }
     {
         const f = try Fixture.initWith(.{ .script = ident_script, .gate = mismatch });
         defer f.deinit();
-        try testing.expectEqualStrings("telegram_check_unavailable", (try failed(try callRaw(f, "job", "not json"))).code);
+        try testing.expectEqual(api.Code.telegram_check_unavailable, (try failed(try callRaw(f, "job", "not json"))).code);
     }
     {
         const f = try Fixture.initWith(.{ .script = ident_script });
         defer f.deinit();
         const refusal = try failed(try callRaw(f, "job", "not json"));
-        try testing.expectEqualStrings("bad_request", refusal.code);
+        try testing.expectEqual(api.Code.bad_request, refusal.code);
         try testing.expectEqualStrings((try request.parseJob(f.a(), "not json")).bad.message, refusal.message);
     }
 }
@@ -984,7 +978,7 @@ test "job: the parser is given the params' own text: a key given twice is refuse
     // As a parsed Value the second ecu would win; the parser sees both.
     const twice = "{\"ecu\": \"NOPE\", \"ecu\": \"E1\", \"job\": \"IDENT\"}";
     const refusal = try failed(try callRaw(f, "job", twice));
-    try testing.expectEqualStrings("bad_request", refusal.code);
+    try testing.expectEqual(api.Code.bad_request, refusal.code);
     try testing.expectEqualStrings((try request.parseJob(f.a(), twice)).bad.message, refusal.message);
     try testing.expectEqual(0, f.scripted.?.begun);
     // No params: the parser is given {}.
@@ -995,7 +989,7 @@ test "job: the parser is given the params' own text: a key given twice is refuse
     // A property name holding a lone surrogate: the reference's parser throws; internal_error,
     // said on stderr (ruling P5-R7).
     const thrown = try failed(try callRaw(f, "job", "{\"ecu\": \"E1\", \"job\": \"IDENT\", \"\\ud800\": 1}"));
-    try testing.expectEqualStrings("internal_error", thrown.code);
+    try testing.expectEqual(api.Code.internal_error, thrown.code);
     try testing.expect(std.mem.indexOf(u8, f.log.written(), "ediabasd: warning: job: a property name in params is not valid UTF-16") != null);
     // Params given as a value only (no text at hand) are written out for the parser.
     const v = try std.json.parseFromSliceLeaky(Value, f.a(), "{\"ecu\": \"E1\", \"job\": \"IDENT\"}", .{});
@@ -1051,7 +1045,7 @@ test "reviewedJobs are re-read before a job: an approval removed since the last 
     _ = try ok(try f.call("job", body));
     try f.writeConfig(&.{});
     const refusal = try failed(try f.call("job", body));
-    try testing.expectEqualStrings("job_needs_review", refusal.code);
+    try testing.expectEqual(api.Code.job_needs_review, refusal.code);
     // And given back, it is applied again.
     try f.writeConfig(&.{pin});
     _ = try ok(try f.call("job", body));

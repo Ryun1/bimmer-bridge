@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { JobResult, JobsResponse } from "../src/apiTypes.js";
 import { BridgeError, callCancelled, engineAnswerUnreadable, engineRequestLost } from "../src/errors.js";
-import { readFaults, runBatch, runVehicleSplit } from "../src/faults.js";
+import * as faults from "../src/faults.js";
 import { PolicyGuard, type JobRequest } from "../src/policy.js";
+import { batchDeps, type BatchFakes } from "./fakeCar.js";
+
+const readFaults = (d: BatchFakes, ecus: string[], info: boolean, details?: boolean) => faults.readFaults(batchDeps(d), ecus, info, details);
+const runBatch = (d: BatchFakes, items: JobRequest[], timeoutSeconds?: number) => faults.runBatch(batchDeps(d), items, timeoutSeconds);
+const runVehicleSplit = (d: BatchFakes, sources: JobRequest[]) => faults.runVehicleSplit(batchDeps(d), sources);
 
 const policy = PolicyGuard.load();
 
@@ -54,6 +59,19 @@ describe("readFaults after a request of the call failed as a whole", () => {
       )).toBe(true);
     });
   }
+
+  it("with no fault row shown, the note says nothing of fault rows", async () => {
+    const e = new BridgeError("cable_in_use", "Another program on this Mac holds the cable.");
+    let n = 0;
+    const client = {
+      runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+        if (n++ > 0) throw e;
+        return { items: items.map((i) => ({ ok: true, result: { ...read(i.ecu, i.job), sets: [{ JOB_STATUS: "OKAY" }] } })) };
+      },
+    };
+    const text = await readFaults({ client, policy }, ECUS, true, true);
+    expect(text.trimEnd().endsWith("Details not read: a request of this call failed as a whole ([cable_in_use]; its ECUs show the error above), so nothing more was sent.")).toBe(true);
+  });
 
   it("without details nothing is added", async () => {
     const b = backend(1, engineRequestLost());
@@ -146,6 +164,18 @@ describe("readFaults when the client cancels the call (B20)", () => {
     expect(text).toContain("M00");
     expect(text).toContain("not read: the client cancelled this call before this request; it was not sent");
     expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details.")).toBe(true);
+  });
+
+  it("a cancel after a first request that showed no fault says nothing of fault rows", async () => {
+    const ac = new AbortController();
+    const client = {
+      runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+        ac.abort();
+        return { items: items.map((i) => ({ ok: true, result: { ...read(i.ecu, i.job), sets: [{ JOB_STATUS: "OKAY" }] } })) };
+      },
+    };
+    const text = await readFaults({ client, policy, signal: ac.signal }, ECUS, true, true);
+    expect(text.trimEnd().endsWith("Details not read: the client cancelled this call, so nothing more was sent.")).toBe(true);
   });
 
   it("a cancel that arrived before the first request sends nothing, and every item says it was not sent", async () => {

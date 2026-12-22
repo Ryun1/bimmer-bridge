@@ -18,6 +18,7 @@
 //! itself and names nothing of how one is made (the structure tests in src/root.zig hold that).
 
 const std = @import("std");
+const api = @import("api.zig");
 const config = @import("config.zig");
 const front_mod = @import("front.zig");
 const health = @import("health.zig");
@@ -223,7 +224,7 @@ fn printAnswer(arena: Allocator, front: *Front, method: []const u8, p: std.json.
         .ok => |v| v,
         .failure => |f| blk: {
             var o: std.json.ObjectMap = .empty;
-            try o.put(arena, "error", try stdio.errorValue(arena, f));
+            try o.put(arena, "error", try api.errorValue(arena, f));
             break :blk .{ .object = o };
         },
     };

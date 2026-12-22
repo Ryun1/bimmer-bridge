@@ -37,6 +37,7 @@
 
 const std = @import("std");
 const ediabasd = @import("ediabasd");
+const api = ediabasd.api;
 const best_asm = ediabasd.testing.best_asm;
 const Asm = best_asm.Asm;
 const reg = best_asm.reg;
@@ -1673,7 +1674,7 @@ test "fix_ds2.prg, fix_ds2i.prg, fix_ds2x.prg and fix_ds2w.prg read back: their 
     }
 }
 
-/// The host opcodes (run.zig's `.host` entries) corpus a's trace never runs: the 23 interface
+/// The host opcodes (run.zig's kinds outside the core) corpus a's trace never runs: the 23 interface
 /// opcodes, the 7 file opcodes besides fopen, date time ticks wait etag ergsysi, and the 9
 /// plugin opcodes.
 const corpus_a_lacks = [_][]const u8{
@@ -1702,7 +1703,7 @@ test "the fixtures between them name every host opcode corpus a's trace lacks" {
             defer t.destroy();
             while (t.m.pc < code.len) {
                 const ins = try t.next();
-                if (run.opcode(ins.opcode).?.kind == .host) seen.set(ins.opcode);
+                if (run.opcode(ins.opcode).?.kind.onHost()) seen.set(ins.opcode);
             }
         }
     }
@@ -1711,7 +1712,7 @@ test "the fixtures between them name every host opcode corpus a's trace lacks" {
         const code = for (0..operand.opcode_count) |c| {
             if (std.mem.eql(u8, run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
         } else return error.TestUnexpectedResult;
-        try testing.expect(run.opcode(@intCast(code)).?.kind == .host);
+        try testing.expect(run.opcode(@intCast(code)).?.kind.onHost());
         if (!seen.isSet(code)) {
             std.debug.print("host opcode {s}: in no fixture job\n", .{mnemonic});
             missing = true;
@@ -2042,7 +2043,7 @@ fn followIface(a: std.mem.Allocator, steps_gz: []const u8, kind: IfaceKind, call
             .done => "end ok",
             .failed => "end failed",
             .raised => |code| try std.fmt.allocPrint(a, "end error {s}", .{interp.errors.name(code).?}),
-            .not_ported, .step_limit, .cancelled => "(not run to its end)",
+            .step_limit, .cancelled => "(not run to its end)",
         };
         errdefer std.debug.print("{t} {s} {s}\nexpected:\n{s}{s}\ngot:\n{s}{s}\n", .{ kind, job_name, hex, want.items, end_line, out.written(), got_end });
         try testing.expectEqualStrings(want.items, out.written());
@@ -2106,15 +2107,16 @@ test "fix_iface on offline and on capture: every step of the 23 interface opcode
     const cap = try followIface(a, @embedFile("trace_fixtures_capture_gz"), .capture, @embedFile("fixtures_capture_calls"));
     try testing.expectEqual(250, off.steps);
     try testing.expectEqual(263, cap.steps);
-    try testing.expectEqual(23, ediabasd.interp.ops_iface.mnemonics.len);
-    for (ediabasd.interp.ops_iface.mnemonics) |mnemonic| {
-        const code = for (0..ediabasd.interp.operand.opcode_count) |c| {
-            if (std.mem.eql(u8, ediabasd.interp.run.opcode(@intCast(c)).?.mnemonic, mnemonic)) break c;
-        } else return error.TestUnexpectedResult;
-        errdefer std.debug.print("{s}: no step\n", .{mnemonic});
+    var iface_count: usize = 0;
+    for (0..ediabasd.interp.operand.opcode_count) |code| {
+        const op = ediabasd.interp.run.opcode(@intCast(code)).?;
+        if (op.kind != .iface) continue;
+        iface_count += 1;
+        errdefer std.debug.print("{s}: no step\n", .{op.mnemonic});
         try testing.expect(off.x_ops.isSet(code));
         try testing.expect(cap.x_ops.isSet(code));
     }
+    try testing.expectEqual(23, iface_count);
     try testing.expectEqual(23, off.x_ops.count());
     try testing.expectEqual(23, cap.x_ops.count());
 }
@@ -2738,7 +2740,7 @@ test "every case on the refused-with-another-message list is refused by the refe
             try testing.expectEqualStrings("job_needs_review", run.response.object.get("error").?.object.get("code").?.string);
             const got = run.got orelse return error.TestUnexpectedResult;
             try testing.expect(got == .refuse);
-            try testing.expectEqualStrings("job_needs_review", got.refuse.code);
+            try testing.expectEqual(api.Code.job_needs_review, got.refuse.code);
         }
     }
 }
@@ -2790,7 +2792,7 @@ test "job-cases.json's screen: cases, through the job service's screen reading t
                         return e;
                     };
                     const want = run.response.object.get("error").?;
-                    try testing.expectEqualStrings(want.object.get("code").?.string, f.code);
+                    try testing.expectEqualStrings(want.object.get("code").?.string, api.text(f.code));
                     if (onRefusedList(case_name)) {
                         listed += 1;
                         continue;

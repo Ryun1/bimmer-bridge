@@ -31,8 +31,8 @@
     "macos": {
       "count": 11,
       "sites": [
-        { "at": "ediabasd/src/describe.zig:1052", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
-        { "at": "ediabasd/src/dev/run_main.zig:1595", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/describe.zig:1043", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
+        { "at": "ediabasd/src/dev/run_main.zig:1592", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:774", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:788", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:803", "why": "needs a case-sensitive folder; a Mac's volume is not" },
@@ -40,8 +40,8 @@
         { "at": "ediabasd/src/ecu_folder.zig:927", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/container.zig:798", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/files.zig:457", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/interp/ops_files.zig:422", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/interp/ops_tables.zig:707", "why": "needs a case-sensitive folder; a Mac's volume is not" }
+        { "at": "ediabasd/src/interp/ops_files.zig:396", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/ops_tables.zig:675", "why": "needs a case-sensitive folder; a Mac's volume is not" }
       ]
     },
     "linux": { "count": 0, "sites": [] }
@@ -76,7 +76,7 @@
       "count": 32,
       "sites": [
         { "at": "ediabasd/src/testing/ecu.zig:20", "why": "the source archive has no submodule, so the 22 core tests that read upstream's test SGBDs skip (the suites run them, with -Drequire_test_ecu=true)" },
-        { "at": "ediabasd/src/describe.zig:1052", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
+        { "at": "ediabasd/src/describe.zig:1043", "why": "needs a case-sensitive folder (two names that differ only by case); a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:774", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:788", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/ecu_folder.zig:803", "why": "needs a case-sensitive folder; a Mac's volume is not" },
@@ -84,8 +84,8 @@
         { "at": "ediabasd/src/ecu_folder.zig:927", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/container.zig:798", "why": "needs a case-sensitive folder; a Mac's volume is not" },
         { "at": "ediabasd/src/interp/files.zig:457", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/interp/ops_files.zig:422", "why": "needs a case-sensitive folder; a Mac's volume is not" },
-        { "at": "ediabasd/src/interp/ops_tables.zig:707", "why": "needs a case-sensitive folder; a Mac's volume is not" }
+        { "at": "ediabasd/src/interp/ops_files.zig:396", "why": "needs a case-sensitive folder; a Mac's volume is not" },
+        { "at": "ediabasd/src/interp/ops_tables.zig:675", "why": "needs a case-sensitive folder; a Mac's volume is not" }
       ]
     },
     "linux": {

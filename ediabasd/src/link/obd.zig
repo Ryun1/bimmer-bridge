@@ -16,9 +16,9 @@
 //! Because the latch lives here and nowhere else, the live interface (task 8) must keep exactly
 //! one `Obd` for the interface's whole life (ruling P4-R10 c): a new `Obd` starts unlatched.
 //!
-//! The session comes from an `Opener`. The openers in this engine are the test helpers', each
-//! over testing/replay.zig, which opens a recording; nothing here opens a device (the structure
-//! tests in src/root.zig), and the installed front is given no cable.
+//! The session comes from an `Opener`; nothing here opens a device (the structure tests in
+//! src/root.zig). In the installed binary the opener is service/device.zig's, which opens the
+//! configured cable; the dev builds' and the tests' open a recording.
 //!
 //! Every cable call goes through KlineTransport's rules (`check`): the first failure that is not a
 //! timeout is kept, a gate refusal latches, and a call with no session is libkline's null handle,
@@ -91,8 +91,9 @@ pub const OpenResult = union(enum) { session: *Session, failed: Reason };
 
 /// Where an `Obd` gets its session at connect and gives it back at disconnect. The opener owns
 /// the session: `closeFn` closes it (and keeps whatever it wants of it first, as KlineTransport's
-/// Disconnect keeps the replay's mismatch and remaining count, KlineTransport.cs:272-273). Plan 5's
-/// opener opens the device; this plan has only testing/replay.zig's.
+/// Disconnect keeps the replay's mismatch and remaining count, KlineTransport.cs:272-273). The
+/// device's is service/device.zig's; a recording's are testing/replay.zig's and
+/// dev/replay_cable.zig's.
 pub const Opener = struct {
     ctx: *anyopaque,
     openFn: *const fn (ctx: *anyopaque) OpenResult,
@@ -709,8 +710,8 @@ pub const Obd = struct {
     /// SGBD set; at the cap it ends as upstream's loop ends after its last attempt, with that
     /// attempt's answer (IFH-0011 as IFH-0010). The cap is what bounds the loop at this layer:
     /// nothing here has a job timeout, and on a clock without std.Io (clock.Fixed) only a cancel
-    /// from another thread is seen. It is a difference from upstream, which task 12 writes into
-    /// ediabasd/README.md for the owner. A cancel ends the loop sooner: the job service's break
+    /// from another thread is seen. It is a difference from upstream (ediabasd/DIFFERENCES.md).
+    /// A cancel ends the loop sooner: the job service's break
     /// (`cancelFromAnyThread`) or a job's std.Io cancel is looked at before every repeat and
     /// before every cable call of an attempt (ruling P4-F2, sweep 2026-12-09 F1: `canceled`,
     /// never an EDIABAS error). An attempt that ends `failed` (.NET's exception) or `canceled`

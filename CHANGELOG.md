@@ -10,7 +10,7 @@ link targets are updated, so links still resolve). For the current layout and st
 On main since 0.17.0; the version stays 0.17.0 until a release is made.
 
 **Fixes in the engine and the cable layer**, from a review of the whole repo
-([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D78, each to be confirmed). Not run at
+([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D79, each to be confirmed). Not run at
 the car.
 
 - A job the SGBD does not have answers `SYS-0008`, also when the job before it in the same request
@@ -19,6 +19,8 @@ the car.
   (D77).
 - `describe` of a group shows a job as refused when the policy refuses it for the group's variant,
   as the run does (D78).
+- After a job that does not stop, the engine's error says to restart Claude and that the bridge is
+  latched until `ediabasd unlatch`; it spoke of an agent and of restarting Windows (D79).
 - An engine that runs out of memory after a job that does not stop still writes the latch and
   exits 3.
 - The engine syncs `latch.json` to the disk when it refuses a telegram, once the file is in place, so a
@@ -89,15 +91,24 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
 - **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
   analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
-  the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
-  before, so it can now refuse a job for a send that comes after one. As before, each send is
+  the frame gate still judges it. The analyser also reads most of the opcodes 0x95 to 0xB7 it
+  stopped at before (ten of them still end the reading), so it can now refuse a job for a send that comes after one. As before, each send is
   judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
   The saved verdicts are judged again once: warm the pre-flight cache at the desk
   ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
 - **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
   the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
   sources are not sent. What was read is shown, and what was not sent is named
-  ([tools.md](docs/tools.md#ediabas_read_faults)).
+  ([tools.md](docs/tools.md#ediabas_read_faults)). `ediabas_jobs` no longer sends the vehicle order
+  decoder after such an error either. An item the engine answers with neither a result nor an error
+  counts as `ediabas_request_lost`, as the sweep already took it.
+- **`ediabas_watch` and `ediabas_drain_read` judge their time as a request is written**, as the sweep
+  does: a run or a step that waited behind another tool's request until its time was up is not sent.
+- **A tool cannot send a job unchecked.** The policy, the engine's health and the pre-flight are one
+  step now, and only what it returns can be sent: a tool that leaves it out does not compile
+  ([safety.md](docs/safety.md#rule-3-in-code)).
+- **`ediabas_read_faults` says "the fault rows above have no details" only when it shows a fault
+  row**, also when a request failed as a whole or the call was cancelled.
 
 **An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
 `bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,

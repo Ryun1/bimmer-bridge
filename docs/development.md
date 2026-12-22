@@ -103,7 +103,7 @@ package's own `watch/server/…` stays allowed; and the folder's old name), so t
 | `config.ts` | `config.ts` | `vmName`, `vmMac`, `agentPort`, the five environment variables and the Keychain item; other keys are passed over |
 | `errors.ts` | `errors.ts` | the errors the client, the finder, the token reader and the server can raise |
 | `format.ts` | `format.ts`, `textBudget.ts` | the agent lines of the health view, the windows, caption and log formatters, the file-text fence (`fileTextTag`, `formatLogRead`), and `fitText` |
-| `server.ts` | `server.ts`, `bridgeLogs.ts` | the five `vm_*` tools and `run()`, without audit, notice or footer; `logRange` |
+| `server.ts` | `server.ts`, `callPipeline.ts`, `bridgeLogs.ts` | the five `vm_*` tools and `run()` (now the pipeline), without audit, notice or footer; `logRange` |
 | `index.ts` | `index.ts`, `deps.ts` | the stdio start-up and `execFile`, with no shell |
 
 `tools/test/vm-watch-copies.test.ts` checks that each source names its copy, and that the text
@@ -359,10 +359,16 @@ installs only the four rule files.
    [docs/tools.md](tools.md), and change the tool count there and in the first paragraph of
    [README.md](../README.md). `server/test/errorCodesDoc.test.ts` fails on a code the server can
    produce that `## Errors` does not list.
-2. Register it in `server/src/server.ts` (`server.registerTool`), with its code in its own file
-   under `server/src/` and any new error code in `server/src/errors.ts`.
+2. Define it with `tool({…})` (`server/src/toolDef.ts`) in the file of its kind under
+   `server/src/tools/`, and add a new group to the list in `buildServer` (`server/src/server.ts`).
+   Its `reach` decides what its handler gets: `local` nothing of the engine, `engine` the SGBD files,
+   `car` also a `CarCall`. That `CarCall` is the only way to send a job, and it takes only what its
+   `admit` or `admitEach` returned: a plain job request does not compile. A tool that imports the
+   engine to go around it fails `server/test/carCall.test.ts`. Code of any size goes in its own file under `server/src/`, and a
+   new error code in `server/src/errors.ts`.
 3. Test it in `server/test/` (`tools.test.ts` calls the tools; `server.test.ts` pins how many there
-   are), then run the MCP server's suite.
+   are; `toolsList.test.ts` holds the whole tools/list answer to `data/tools-list.json`, rewritten
+   with `npx vitest run test/toolsList.test.ts -u`), then run the MCP server's suite.
 4. Add it to `EXPECTED_TOOLS` in `scripts/check-staged-server.mjs`, which a release's staged server
    must list.
 5. Teach the skill: `skills/bimmer-bridge/SKILL.md` and the reference file it belongs in under

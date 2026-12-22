@@ -6,6 +6,7 @@
 //! whether the linked libkline's frame gate is this engine's own.
 
 const std = @import("std");
+const api = @import("api.zig");
 const builtin = @import("builtin");
 const kline = @import("kline");
 const config = @import("config.zig");
@@ -14,6 +15,8 @@ const policy = @import("policy.zig");
 const screen = @import("screen.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
+const Field = api.Field;
+const object = api.object;
 
 pub const engine = "ediabasd-zig";
 
@@ -267,15 +270,6 @@ fn approvalsValue(arena: Allocator, approvals: *const screen.ApprovalList) !Valu
         .{ "entries", .{ .array = entries } },
         .{ "hash", str(try arena.dupe(u8, &hash)) },
     });
-}
-
-const Field = struct { []const u8, Value };
-
-fn object(arena: Allocator, fields: []const Field) Allocator.Error!Value {
-    var map: std.json.ObjectMap = .empty;
-    try map.ensureTotalCapacity(arena, fields.len);
-    for (fields) |f| map.putAssumeCapacity(f[0], f[1]);
-    return .{ .object = map };
 }
 
 fn str(s: []const u8) Value {

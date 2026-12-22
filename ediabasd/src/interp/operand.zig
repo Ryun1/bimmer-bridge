@@ -541,18 +541,17 @@ pub const TestRig = struct {
         try h(&t.m, &i);
     }
 
-    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, then a core
-    /// opcode's handler or, for a host opcode, `exec(ctx, m, op, ins)` (an ops_*.zig file's exec).
-    /// An opcode upstream leaves unimplemented is TestUnexpectedResult.
-    pub fn stepHost(t: *TestRig, exec: anytype, ctx: anytype) !void {
+    /// Runs the instruction at m.pc as the run loop does: a core opcode's handler or, for one of
+    /// the ops file `group`, its handler with that file's `ctx`. Any other opcode fails the test.
+    pub fn stepHost(t: *TestRig, comptime group: std.meta.Tag(run.Kind), ctx: anytype) !void {
         const m = &t.m;
         const i = try decode(m, run.isNear);
         m.pc = i.next;
         const op = run.opcode(i.opcode) orelse return error.TestUnexpectedResult;
         switch (op.kind) {
             .core => |h| try h(m, &i),
-            .host => try exec(ctx, m, op, &i),
             .unimplemented => return error.TestUnexpectedResult,
+            inline else => |h, tag| if (comptime tag == group) try h(ctx, m, &i) else return error.TestUnexpectedResult,
         }
     }
 

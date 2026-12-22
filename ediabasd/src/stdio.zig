@@ -5,9 +5,9 @@
 //! the server carries on. A line ends at `\n`, `\r` or `\r\n`, as TextReader.ReadLine reads.
 
 const std = @import("std");
+const api = @import("api.zig");
 const audit = @import("audit.zig");
 const config = @import("config.zig");
-const describe = @import("describe.zig");
 const front_mod = @import("front.zig");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -244,9 +244,7 @@ fn tooDeep(arena: Allocator, line: []const u8) bool {
 
 /// RequestParsing.Bad("request", message).
 fn bad(arena: Allocator, message: []const u8) Allocator.Error!front_mod.Response {
-    var details: std.json.ObjectMap = .empty;
-    try details.put(arena, "parameter", .{ .string = "request" });
-    return .{ .body = .{ .failure = .{ .code = "bad_request", .message = message, .details = .{ .object = details } } } };
+    return .{ .body = .{ .failure = try api.badRequest(arena, "request", message) } };
 }
 
 /// One response line, flushed: `sent` last, when the answer has one (job and jobs, S5).
@@ -260,7 +258,7 @@ fn write(arena: Allocator, out: *std.Io.Writer, answer: Answer) !void {
         },
         .failure => |f| {
             try o.put(arena, "ok", .{ .bool = false });
-            try o.put(arena, "error", try errorValue(arena, f));
+            try o.put(arena, "error", try api.errorValue(arena, f));
         },
     }
     if (answer.response.sent) |sent| try o.put(arena, "sent", sent);
@@ -325,15 +323,6 @@ fn wellFormed(arena: Allocator, v: Value) Allocator.Error!Value {
 fn wellFormedText(arena: Allocator, s: []const u8) Allocator.Error![]const u8 {
     if (std.unicode.utf8ValidateSlice(s)) return s;
     return std.fmt.allocPrint(arena, "{f}", .{std.unicode.fmtUtf8(s)});
-}
-
-/// ErrorDetail: `{ code, message, details }`.
-pub fn errorValue(arena: Allocator, f: describe.Failure) Allocator.Error!Value {
-    var e: std.json.ObjectMap = .empty;
-    try e.put(arena, "code", .{ .string = f.code });
-    try e.put(arena, "message", .{ .string = f.message });
-    try e.put(arena, "details", f.details);
-    return .{ .object = e };
 }
 
 // ---- tests ---------------------------------------------------------------------------------
@@ -652,8 +641,8 @@ test "a response line holding a string that is not UTF-8 is still all strings" {
     var details: std.json.ObjectMap = .empty;
     try details.put(a, "ecu", .{ .string = "A\xFFB" });
     var out: std.Io.Writer.Allocating = .init(a);
-    try write(a, &out.writer, .{ .id = .{ .integer = 1 }, .response = .{ .body = .{ .failure = .{ .code = "x", .message = "m\xFF", .details = .{ .object = details } } } } });
-    try testing.expectEqualStrings("{\"id\":1,\"ok\":false,\"error\":{\"code\":\"x\",\"message\":\"m\u{FFFD}\",\"details\":{\"ecu\":\"A\u{FFFD}B\"}}}\n", out.written());
+    try write(a, &out.writer, .{ .id = .{ .integer = 1 }, .response = .{ .body = .{ .failure = .{ .code = .not_run, .message = "m\xFF", .details = .{ .object = details } } } } });
+    try testing.expectEqualStrings("{\"id\":1,\"ok\":false,\"error\":{\"code\":\"not_run\",\"message\":\"m\u{FFFD}\",\"details\":{\"ecu\":\"A\u{FFFD}B\"}}}\n", out.written());
 }
 
 const cable_rig = @import("testing/cable_rig.zig");

@@ -43,7 +43,7 @@ export interface SweepState {
 /** A stopped, non-final sweep is resumed for this long after it started. */
 export const RESUME_WINDOW_MS = 12 * 3_600_000;
 
-const LIST_UNREADABLE_NOTE = "the vehicle order could not be read; the sweep's own list is used";
+const listUnreadableNote = (noun: string) => `the vehicle order could not be read; the ${noun}'s own list is used`;
 
 // A file from before the VM backend was removed may say "vm": as any other unknown value, it reads as null.
 const ORDER_SOURCES: readonly OrderSource[] = ["car", "file"];
@@ -58,8 +58,8 @@ function sourceName(s: OrderSource | null): string {
 }
 
 /** A resume whose order now comes from another source: its own list is kept (comparing lists from two sources would refuse it). */
-function sourceChangedNote(was: OrderSource | null, now: OrderSource | null): string {
-  return `the vehicle order's source changed since the sweep started (then: ${sourceName(was)}; now: ${sourceName(now)}); the sweep's own list is used`;
+function sourceChangedNote(noun: string, was: OrderSource | null, now: OrderSource | null): string {
+  return `the vehicle order's source changed since the ${noun} started (then: ${sourceName(was)}; now: ${sourceName(now)}); the ${noun}'s own list is used`;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -152,13 +152,14 @@ export function isFinalStop(stored: SweepState | null, restart: boolean): boolea
  * could not be read; a resumable sweep then keeps its own list, and with none `decide` throws (the caller
  * builds a list from the always-list first). `source` is where the order behind `list` came from
  * (null with none): a new sweep keeps it, and a resume compares lists only when it is the stored one.
+ * `noun` names the run in the notes (LoopWords.noun).
  */
-export function decide(stored: SweepState | null, list: ExpectedModule[] | null, now: number, restart: boolean, source: OrderSource | null = null): Decision {
+export function decide(stored: SweepState | null, list: ExpectedModule[] | null, now: number, restart: boolean, source: OrderSource | null = null, noun = "sweep"): Decision {
   if (isFinalStop(stored, restart)) return { kind: "final", state: stored! };
   if (stored !== null && isResumable(stored, now, restart)) {
-    if (list === null) return { kind: "resume", state: stored, note: LIST_UNREADABLE_NOTE };
+    if (list === null) return { kind: "resume", state: stored, note: listUnreadableNote(noun) };
     const was = stored.orderSource ?? null;
-    if (was !== source) return { kind: "resume", state: stored, note: sourceChangedNote(was, source) };
+    if (was !== source) return { kind: "resume", state: stored, note: sourceChangedNote(noun, was, source) };
     const have = new Set(stored.list.map((m) => m.ecu.toUpperCase()));
     const want = new Set(list.map((m) => m.ecu.toUpperCase()));
     const added = list.map((m) => m.ecu).filter((e) => !have.has(e.toUpperCase()));

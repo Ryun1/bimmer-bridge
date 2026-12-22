@@ -408,7 +408,11 @@ JOB: [code] …`; with `raw: true`, warnings and notes can precede or follow the
 
 **Errors and refusals.** Every item is policy-checked before anything is sent: one refused job and
 nothing is sent. A would-latch job (`job_would_latch`) refuses the whole call. A `variant_changed`
-item does not stop the others ([Errors](#errors)).
+item does not stop the others ([Errors](#errors)). When an item ends with a final-class error (the
+codes of [the sweep's final stop](#the-sweep)), the vehicle order decoder is not sent after a
+`C_FA_LESEN` read of the same call: the line reads "Vehicle order not stored: the decoder FA
+FA_STREAM2STRUCT did not run ([not_run] Not sent: an earlier request of this call ended with [code],
+so nothing more was sent.)."
 
 ### `ediabas_watch`
 
@@ -430,7 +434,10 @@ N` before the field when there are several result sets; `(none)` for a field tha
 goes), unchanged reads collapsed into `(N reads without change)`, then `Ran N times in S s.`
 
 Runs start at 0, interval, 2·interval … (run start to run start, one at a time) while under the
-duration, at most 45 runs and 45 s. Each run sends `timeoutSeconds: 10`. Policy checked and
+duration, at most 45 runs and 45 s. The duration is judged again as a run is written to the engine:
+one that waited behind another tool's request until the time was up is not sent. If that was the
+first run, the answer is `Stopped at +mm:ss: the watch's time was up while its first run waited
+behind another request; nothing was sent.` Each run sends `timeoutSeconds: 10`. Policy checked and
 `/health` read once; the pre-flight runs once before its first run. Every run extends the car
 session; only the last read is saved to the session snapshot; a low battery in any read prints the
 warning once at the top.
@@ -477,8 +484,10 @@ code.
 refused, the whole call is refused and nothing is sent; so is a would-latch job. If the second
 request of the call fails as a whole (any code), its ECUs show that error and the detail request is
 not sent: the answer ends "Details not read: a request of this call failed as a whole ([code];
-…)". If one module's read ends with a final-class error (the codes of [the sweep's final
-stop](#the-sweep), `job_timeout` say), the call sends nothing more either: what was read is kept,
+…)", with "the fault rows above have no details" only when a fault row is shown. If one module's
+read ends with a final-class error (the codes of [the sweep's final stop](#the-sweep),
+`job_timeout` say; an answer with neither a result nor an error counts as
+`ediabas_request_lost`, in every tool), the call sends nothing more either: what was read is kept,
 that module shows its error, each read of a second request says "not read: an earlier request of
 this call ended with [code]; this one was not sent.", and with `details` the answer ends "Details
 not read: a request of this call ended with [code] (shown above), so nothing more was sent and the
@@ -578,7 +587,9 @@ end in this car session (remembered in the process, by car session; step 2 only 
 fewer `ecus`). A step that ran but did not store a read is not run again in that car session; a
 step the client cancelled or that ended with a final-class error is not remembered, and the next
 call runs it again. After its first step a call starts another only when 12 s more (a step's worst
-case, measured at the car) still fits its budget. A call with no step left sends nothing.
+case, measured at the car) still fits its budget, judged again as the step's first request is
+written to the engine: a step that waited too long behind another tool's request is not sent and
+stays a step left. A call with no step left sends nothing.
 
 **Returns** one line per step done in the call, the reads it did not store, then the steps left;
 when no step is left, a completion line, this call's step lines and warnings, the not-stored lines,
@@ -1139,7 +1150,7 @@ with `gate_mismatch` when the engine's frame gate is not built from this Mac's
 `gate.matches` is false, the engine reports no gate, or the Mac cannot read its own file). A tool
 that sends jobs also checks the latch, that the engine's state folder comes from `stateDir` in its
 config, that the latch can be kept on disk, that the engine reports what it sends and that this
-Mac's own telegram rule loaded (`checkEngineHealth` in `server/src/server.ts`). When the engine was
+Mac's own telegram rule loaded (`checkEngineHealth` in `server/src/engineHealth.ts`). When the engine was
 started afresh for a request that runs a job (the first request, or after the engine exited), the
 same checks run once more on the new engine's `health` before its first job line is written. The
 checks feed the approvals watch, naming `reviewedJobs in ediabasd's config on this Mac`. `ediabasd`
@@ -1865,7 +1876,7 @@ text). Codes (also the audit outcome):
 | `gate_mismatch` | Mac | the engine's frame gate (libkline) is not built from this Mac's `policy/telegrams.json`, or does not report its allow-list; nothing was sent. The message ends "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry." |
 | `invalid_arguments` | Mac | the arguments were refused before anything was sent or read; the message says why. The causes: arguments that cannot go together (`tailBytes` with `offset`/`length`, or only one of `offset` and `length`; `table` with `job` or `fromFile: false`; `preset` with `pids`; neither `ecu` nor `code`); a value out of shape (a `bridge_logs_*` argument, a fault code that is not hex, an unknown OBD PID, an OBD log's `from`/`to`); a name that matches nothing stored (a `session`, a car log id, an OBD log); a file `bridge_logs_read` may not read; a job `ediabas_watch` does not watch; the car log's rules (a time ahead of now or that does not exist, a fuse kind without `item`, `item` or `modules` on another kind, an event already removed); and a call made at the wrong time (a sweep, census or drain read outside a car session; a sweep or census whose module list changed). Nothing is sent |
 | `bad_response`, `config_error`, `internal_error` | Mac; engine (`internal_error`) | `bad_response`: the engine answered a request that runs no job in a form this server cannot read (the two may be different versions). `internal_error`: a fault in the server itself, or the engine failed inside a request (below). `config_error`: a setting or the engine's state that the user fixes, then restarts Claude; no engine was started or nothing was sent. Every case: [below](#config_error-and-internal_error-in-full) |
-| `not_run` | engine, or Mac | the engine did not start the job, or stopped it: the request's time budget ran out (time spent waiting behind another request counts), an earlier job did not stop after the break, or the request was abandoned. The message passes on the engine's reason. From the Mac: a voltage source `ediabas_vehicle_status` did not send after a final-class error. If the time limit was reached, ask again for that ECU on its own. Do not retry in a loop |
+| `not_run` | engine, or Mac | the engine did not start the job, or stopped it: the request's time budget ran out (time spent waiting behind another request counts), an earlier job did not stop after the break, or the request was abandoned. The message passes on the engine's reason. From the Mac: a request its own call held back after a final-class error (a voltage source of `ediabas_vehicle_status`, the vehicle order decoder after `ediabas_jobs`). If the time limit was reached, ask again for that ECU on its own. Do not retry in a loop |
 | `job_not_allowed` | Mac or engine | refused by name under the job policy; the message names the rule. Do not look for another way |
 | `job_would_latch` | Mac | the pre-flight read the job's code from its SGBD file and found a request the engine's frame gate refuses (the message names each such job and what it sends); a refused telegram would latch the bridge until the owner clears it (`ediabasd unlatch`). Nothing was sent: in `ediabas_jobs`, `ediabas_read_faults` and `ediabas_vehicle_status` one such job refuses the whole call; `ediabas_sweep` and `ediabas_census` mark that module's line `[job_would_latch]` and go on. Never retry and never look for another way. A confirmed false alarm is the user's to allow: `preflightExceptions` (`[{"job": "ECU:JOB", "reason"}]`) or, as a last resort, `"preflight": "warn"` in `config.local.json`; the job then runs after a `WARNING: pre-flight …` line |
 | `job_needs_review` | engine | the job's description, or the description of its arguments, suggests it may not be a pure read, or is empty or only a label such as `Jobbeschreibung`; or the description of an approved job has changed. The message quotes it. The user decides (approving one job: [safety.md](safety.md#approving-one-job)). A job whose description this engine and EdiabasLib read differently is refused whatever `reviewedJobs` says: the message says no approval can change that |

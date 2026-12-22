@@ -17,6 +17,7 @@ const COPIES: [source: string, copy: string][] = [
   ["format.ts", "format.ts"],
   ["textBudget.ts", "format.ts"],
   ["server.ts", "server.ts"],
+  ["callPipeline.ts", "server.ts"],
   ["bridgeLogs.ts", "server.ts"],
   ["index.ts", "index.ts"],
   ["deps.ts", "index.ts"],

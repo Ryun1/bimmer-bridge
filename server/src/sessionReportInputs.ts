@@ -123,3 +123,21 @@ export function trendUpTo(store: Sessions, dataDir: string, start: string, last:
     carLog: events,
   });
 }
+
+/** The stored sessions with these starts; one that cannot be read is left out. */
+export const loadSessions = (store: Sessions, starts: string[]): SessionSnapshot[] => starts.flatMap((st) => store.load(st) ?? []);
+
+/**
+ * ediabas_changes' text for the session starting at `chosen` (default the newest): its read
+ * compared with the previous one, with the car log and the older reads; or why there is nothing
+ * to compare. ediabas_drain_read prints the same text when its read is complete.
+ */
+export function changesText(store: Sessions, chosen: string | undefined, offsets: OdometerOffsets, events: CarEvent[]): string {
+  const sessions = store.sessions();
+  const pair = pickPair(sessions, chosen);
+  if ("error" in pair) return pair.error;
+  const cur = loadRead(store, pair.curRead);
+  const prev = loadRead(store, pair.prevRead);
+  if (!cur || !prev) return `The session file of ${!cur ? pair.cur : pair.prev} could not be read or holds no reads; nothing to compare.`;
+  return diffSessions(cur, prev, offsets, { carLog: events, earlier: earlierReads(store, sessions, pair.prevRead) });
+}

@@ -635,11 +635,8 @@ fn followCommand(io: std.Io, gpa: Allocator, args: FollowArgs, max_text: usize, 
     };
 
     for (f.per_run) |r| {
-        if (r.stopped_at) |at| {
-            if (std.mem.eql(u8, at, "end of the trace"))
-                try out.print("{s}: the trace ends inside a job, after {d} steps\n", .{ r.name, r.steps })
-            else
-                try out.print("{s}: stopped at {s} after {d} steps\n", .{ r.name, at, r.steps });
+        if (r.stopped_at != null) {
+            try out.print("{s}: the trace ends inside a job, after {d} steps\n", .{ r.name, r.steps });
         } else try out.print("{s}: {d} steps\n", .{ r.name, r.steps });
     }
     if (f.mismatch) |mm| {

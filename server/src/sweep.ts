@@ -1,11 +1,11 @@
 import type { JobResult } from "./apiTypes.js";
 import { IDENT_ALSO } from "./census.js";
-import { isNoAnswer, runModules, SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, SWEEP_WORDS, type CarLoopDeps, type CarLoopPreflight, type ModuleRunResult, type Request } from "./carLoop.js";
+import { isNoAnswer, runModules, SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, SWEEP_WORDS, type ModuleRunDeps, type ModuleRunResult } from "./carLoop.js";
 import { cleanText, errorText } from "./errors.js";
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, jobStatusText, plural, type ResultSet } from "./formatCommon.js";
-import { detailCodes, faultCode, faultCodeOf, findKey, isFaultSet, MAX_DETAILS, type SilentEcu } from "./formatEdiabas.js";
-import type { SweepState, SweepStore } from "./sweepState.js";
+import { detailCodes, faultCode, faultCodeOf, findKey, isFaultSet, MAX_DETAILS } from "./formatEdiabas.js";
+import type { SweepState } from "./sweepState.js";
 
 /**
  * One call of the whole-car fault sweep (spec "#4 ediabas_sweep"): reads FS_LESEN module by
@@ -19,33 +19,8 @@ import type { SweepState, SweepStore } from "./sweepState.js";
 /** The voltage is read again after this many modules sent; each request's worst case and the car-session limit (the shared module loop's). */
 export { isNoAnswer, SWEEP_JOB_TIMEOUT_SECONDS, SWEEP_SESSION_LIMIT_MS, VOLTAGE_EVERY } from "./carLoop.js";
 
-/** The pre-flight telegram check of one job (see carLoop.ts). */
-export type SweepPreflight = CarLoopPreflight;
-
-export interface SweepDeps {
-  /** Runs one job; throws BridgeError. The caller adds timeoutSeconds, onOk and onResult. */
-  runJob: CarLoopDeps["runJob"];
-  /**
-   * Runs a group's jobs as one jobs request (CarLoopDeps.runJobs): one item per request, in order;
-   * throws BridgeError for a whole-request failure. The caller adds timeoutSeconds, onOk and onResult.
-   */
-  runJobs: CarLoopDeps["runJobs"];
-  /** null = allowed, else the rule that refuses it. */
-  allowed: (req: Request) => string | null;
-  /** The pre-flight of one job (ECU and job name; the arguments do not change it). Never throws. */
-  preflight: (req: { ecu: string; job: string }) => Promise<SweepPreflight>;
-  now: () => number;
-  sessionStartedAt: () => number | null;
-  /** ISO start of the current car session, recorded in state.sessions. */
-  sessionStart: () => string | null;
-  store: Pick<SweepStore, "save">;
-  expectedSilent: readonly SilentEcu[];
-  stopBelowVolts: number;
-  /** The MCP client's cancel of this call (CarLoopDeps.signal); default none. */
-  signal?: AbortSignal | undefined;
-  /** How messages name the settings file (Config.settingsName); default config.local.json. */
-  settingsName?: string | undefined;
-}
+/** What a sweep or census call needs: the shared module loop's own (carLoop.ts); its store holds sweep.json or census.json. */
+export type SweepDeps = ModuleRunDeps;
 
 export interface SweepOptions {
   details: boolean;
