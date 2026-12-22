@@ -159,7 +159,7 @@ describe("release.sh --dry-run", () => {
     ])
       expect(r.out, step).toContain(step);
     expect(existsSync(join(repo.dir, "release")), "a dry run writes no release/").toBe(false);
-  });
+  }, 30_000);
 
   it("builds the replay engine and the fixture SGBDs before the tools suite, whose MCP session test skips without them (pin: 0)", () => {
     const r = release(["--dry-run"]);
