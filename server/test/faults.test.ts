@@ -60,6 +60,19 @@ describe("readFaults after a request of the call failed as a whole", () => {
     });
   }
 
+  it("with no fault row shown, the note says nothing of fault rows", async () => {
+    const e = new BridgeError("cable_in_use", "Another program on this Mac holds the cable.");
+    let n = 0;
+    const client = {
+      runJobs: async (items: JobRequest[]): Promise<JobsResponse> => {
+        if (n++ > 0) throw e;
+        return { items: items.map((i) => ({ ok: true, result: { ...read(i.ecu, i.job), sets: [{ JOB_STATUS: "OKAY" }] } })) };
+      },
+    };
+    const text = await readFaults({ client, policy }, ECUS, true, true);
+    expect(text.trimEnd().endsWith("Details not read: a request of this call failed as a whole ([cable_in_use]; its ECUs show the error above), so nothing more was sent.")).toBe(true);
+  });
+
   it("without details nothing is added", async () => {
     const b = backend(1, engineRequestLost());
     const text = await readFaults({ client: b, policy }, ECUS, true, false);

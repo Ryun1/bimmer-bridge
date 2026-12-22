@@ -68,8 +68,8 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
 - **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
   analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
-  the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
-  before, so it can now refuse a job for a send that comes after one. As before, each send is
+  the frame gate still judges it. The analyser also reads most of the opcodes 0x95 to 0xB7 it
+  stopped at before (ten of them still end the reading), so it can now refuse a job for a send that comes after one. As before, each send is
   judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
   The saved verdicts are judged again once: warm the pre-flight cache at the desk
   ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
@@ -83,6 +83,8 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 - **A tool cannot send a job unchecked.** The policy, the engine's health and the pre-flight are one
   step now, and only what it returns can be sent: a tool that leaves it out does not compile
   ([safety.md](docs/safety.md#rule-3-in-code)).
+- **`ediabas_read_faults` says "the fault rows above have no details" only when it shows a fault
+  row**, also when a request failed as a whole or the call was cancelled.
 
 **An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
 `bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,

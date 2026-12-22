@@ -484,7 +484,7 @@ code.
 refused, the whole call is refused and nothing is sent; so is a would-latch job. If the second
 request of the call fails as a whole (any code), its ECUs show that error and the detail request is
 not sent: the answer ends "Details not read: a request of this call failed as a whole ([code];
-…)". If one module's read ends with a final-class error (the codes of [the sweep's final
+…)", with "the fault rows above have no details" only when a fault row is shown. If one module's read ends with a final-class error (the codes of [the sweep's final
 stop](#the-sweep), `job_timeout` say), the call sends nothing more either: what was read is kept,
 that module shows its error, each read of a second request says "not read: an earlier request of
 this call ended with [code]; this one was not sent.", and with `details` the answer ends "Details
