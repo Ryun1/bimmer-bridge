@@ -52,7 +52,7 @@ const opts = @import("cli_options");
 /// The names the installed executable's symbol check (src/main.zig) looks for of this build and
 /// of what it links to play a recording (the recording opener under testing/, libkline's
 /// recording open and loader): each must be in this build's own binary, so that each needle is
-/// shown to match what the compiler keeps of it. A test in src/root.zig holds each to be one of
+/// shown to match what the compiler keeps of it. A test in src/structure_test.zig holds each to be one of
 /// main.zig's needles, and each of main.zig's that names this build or the opener to be one of
 /// these. libkline's recording writer is not among them since plan 5, task 15: the installed
 /// binary links it too, for the device open's `recordDir`.

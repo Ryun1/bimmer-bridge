@@ -3,7 +3,7 @@
 //! latch, the frame gate's identity and the holder check (plan 5, task 15). No extra config key,
 //! the installed audit origins. Nothing here names link, interp, dev or testing, and the only
 //! cable made here is the device's (the structure test "main.zig names nothing of link, interp,
-//! dev or testing" in src/root.zig, and the symbol check below).
+//! dev or testing" in src/structure_test.zig, and the symbol check below).
 //!
 //! The commands, their options and their exit codes are src/cli.zig's.
 
@@ -420,7 +420,7 @@ test "a HOME that is not an absolute path is a config error, not a state folder"
 test "the installed executable holds the device opener and no opener of a recording, and no test helper or dev tool" {
     // The compiled ediabasd (the artifact `zig build` installs) is read whole and its symbol table
     // searched: what the compiler kept is what the binary can run, whatever the source looks like
-    // (a name built at compile time, an import the structure tests in src/root.zig could not
+    // (a name built at compile time, an import the structure tests in src/structure_test.zig could not
     // follow, a module build.zig wired in). The words are built from pieces, so that this file
     // does not hold them. The scan first finds symbols every build has: without a symbol table
     // (a stripped build) it fails, as it could see nothing. A release build inlines a function
@@ -505,7 +505,7 @@ test "the installed executable holds the device opener and no opener of a record
     }
 }
 
-/// libkline's device opens; a test in src/root.zig holds this copy equal to the list in
+/// libkline's device opens; a test in src/structure_test.zig holds this copy equal to the list in
 /// src/testing/symbols.zig, which this file cannot import.
 const device_opens = [_][]const []const u8{
     &.{ "session.", "Session.", "open", "Device" },

@@ -261,7 +261,7 @@ its tests and in the dev replay build `ediabasd-replay`, whose cable is a record
 `ediabasd/src/main.zig` gives the front the device's cable (`ediabasd/src/service/device.zig`),
 whose opener checks the latch, that the latch's folder can be written, the gate's identity, the
 port and the holders, in that order, before it opens the device; the front checks the latch and
-the gate's identity before the job service too. Tests in `ediabasd/src/root.zig` and
+the gate's identity before the job service too. Tests in `ediabasd/src/structure_test.zig` and
 `ediabasd/src/main.zig` hold that: libkline's device open is named once, in `service/device.zig`,
 and that name only there and in `main.zig`, never in a test; `Device.init` is the only function
 there that takes the device function, and it takes the latch, the gate's identity and the holder

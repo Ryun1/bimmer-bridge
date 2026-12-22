@@ -3,7 +3,7 @@
 //! RecordDir, LatencyMs)`) and asks `CableBusy`. This is the one file that names libkline's
 //! device open (`open_device`), and `Device.init`, which takes the open as a function, is the
 //! only way to a cable over it: it cannot be made without the latch it reads before it opens,
-//! the gate's identity and the holder check (the structure tests in src/root.zig hold both).
+//! the gate's identity and the holder check (the structure tests in src/structure_test.zig hold both).
 //!
 //! An open, in order, each a reason to open nothing: the latch holds a refusal (`gate_refused`);
 //! the latch's folder cannot be written, so a refusal met on this cable could not outlast the

@@ -67,7 +67,7 @@ and ReleaseSafe inlines a function into its caller and drops its name: every fun
 for, a needle (libkline's device and recording opens, its recording loader, the recording
 opener under `testing/`, the dev build's cable maker) or a canary (the device opener's open
 among them), is declared `noinline`, and "every function the symbol checks look for is
-noinline" (`src/root.zig`) holds the needles' and the device opener's to it. Every libkline open of a device goes through `Port.open`, the one open of
+noinline" (`src/structure_test.zig`) holds the needles' and the device opener's to it. Every libkline open of a device goes through `Port.open`, the one open of
 the device path and `noinline`, so a binary that links any device open holds its name. The
 needles that name a test helper or dev tool by its module (`scripted_runner`, `link_cases`, …)
 name no `noinline` function, and a helper inlined whole would leave none of its names. The
@@ -93,7 +93,7 @@ link fails (`undefined symbol: ___divtf3`). The whole account:
 root. An install waits for every test, so with a filter no install is wired: `zig build`,
 `zig build fixtures`, `runner` and `replay` then do nothing and say nothing, and whatever an
 earlier build left in `zig-out/` stays there, possibly stale. (A step that fails loudly would
-need a build method `src/root.zig`'s allow-list of build.zig's calls does not hold.)
+need a build method `src/structure_test.zig`'s allow-list of build.zig's calls does not hold.)
 
 ## Mutation and fuzzing
 
@@ -252,7 +252,7 @@ state).
 
 ### Who may import the interpreter
 
-A structure test in `src/root.zig` holds who may import the interpreter, by reading the source text: a file
+A structure test in `src/structure_test.zig` holds who may import the interpreter, by reading the source text: a file
 outside `src/interp/`, `src/dev/`, `src/testing/` and `root.zig` itself names no `interp/` import
 path, `.interp` declaration or `"interp"` string; no `dev/` import, `.dev` declaration or `"dev"`
 string; no `.testing` declaration or `"testing"` string (`std.testing` aside); from
@@ -343,7 +343,7 @@ recording (`src/testing/replay.zig`'s, and `src/testing/cable_rig.zig`'s over it
 from tests, from the dev runner (`ediabasd-run run --interface replay`, `follow --interface
 replay`, `gate-screen`) and from the job service's engine runner and its cable
 (`src/service/engine_runner.zig`, `cable.zig`), which the front builds on the cable it is given.
-The structure tests in `src/root.zig` hold that: only `src/link/`, `src/testing/replay.zig` and
+The structure tests in `src/structure_test.zig` hold that: only `src/link/`, `src/testing/replay.zig` and
 `src/service/device.zig` name the parts of libkline that open the cable, and they name only a
 stated list of its names, with no reflection; libkline's device open is named once, in
 `src/service/device.zig`, as `open_device`, and `open_device` is named only there and in
@@ -376,11 +376,11 @@ These checks hold that:
 - "libkline's device open is named once, in src/service/device.zig, as open_device", "open_device
   is named in device.zig and main.zig only: no test, and nothing under dev/ or testing/, can
   reach the device" and "Device.init is the only function in device.zig that takes an
-  OpenDeviceFn, and it also takes a latch, a gate identity and a holder check" (`src/root.zig`)
+  OpenDeviceFn, and it also takes a latch, a gate identity and a holder check" (`src/structure_test.zig`)
   read the source: one line binds `kline.Session.openDevice`, no test names `open_device` (each
   is given a function that records its arguments), and the opener calls `self.open_fn` once,
   after `latch.current`, `gate.matches`, the port and `self.holders_fn`, each with its mutations.
-- "main.zig names nothing of link, interp, dev or testing" (`src/root.zig`) reads `main.zig`:
+- "main.zig names nothing of link, interp, dev or testing" (`src/structure_test.zig`) reads `main.zig`:
   it imports no file, and no module but `std`, `ediabasd` (bound to that name, and that name to
   nothing else) and `cli_options`; of the engine module it names only `cli`, `config`,
   `device`, `latch` and `health`, `cli` only to call `ediabasd.cli.run(` with the setup
@@ -392,7 +392,7 @@ These checks hold that:
   field by name. Its mutations, each with the reason it must be caught for, are in the test.
   It reads text: a spelling it does not know is the next test's.
 - "cli.zig makes no cable and hands the front only the one its setup's function makes"
-  (`src/root.zig`) reads `cli.zig` outside its tests: it imports only the front's files and
+  (`src/structure_test.zig`) reads `cli.zig` outside its tests: it imports only the front's files and
   `service/cable.zig` (for the `Cable` type), uses no builtin but `@import`, `@errorName` and
   `@as` (so no `@This`, reflection or pointer cast), makes its one cable in one declaration
   from `setup.cable` and hands it to both `Front.init` calls as `.{ .cable = cable }`, declares
@@ -402,7 +402,7 @@ These checks hold that:
   not follow values, so it trusts that `cable` in the two calls is the one declaration's (Zig
   refuses a second declaration of that name in scope, and a parameter of that name is refused).
 - "front.zig, stdio.zig, health.zig and cli.zig name nothing of dev, reach interp and link only
-  through service, and name testing only inside their tests" (`src/root.zig`) walks the files
+  through service, and name testing only inside their tests" (`src/structure_test.zig`) walks the files
   `main.zig` reaches by non-test imports: none reaches `dev/` or `testing/`; `interp/` and
   `link/` only from the service files; and none, outside its tests, builds a `Cable` or an
   `Opener`, passes a cable on (but `front.zig` and `cli.zig`), calls `Front.init` (but
@@ -444,7 +444,7 @@ These checks hold that:
   helper, no dev tool and nothing of the dev build on a recording. Of its needles, those for
   the dev build, the recording opener and libkline's recording open and loader are shown to
   match a real symbol, each found in the dev build's own binary by its test (a test in
-  `src/root.zig` holds the two lists together). libkline's recording writer is no needle: the
+  `src/structure_test.zig` holds the two lists together). libkline's recording writer is no needle: the
   device open links it, for `recordDir`. It cannot see a raw OS open of a device
   node written by hand. In ReleaseSafe it sees what it sees in Debug for the device opener,
   libkline's device open and its recording needles, as the functions they name are `noinline`
@@ -454,7 +454,7 @@ These checks hold that:
 ### The dev build
 
 The dev build itself is held by "dev/replay_main.zig and dev/replay_cable.zig name nothing
-under service/ but cable.zig" (`src/root.zig`, ten mutations): it imports nothing of libkline
+under service/ but cable.zig" (`src/structure_test.zig`, ten mutations): it imports nothing of libkline
 by name, and of the engine module names only the command line, the config, the cable type and
 the recording opener.
 

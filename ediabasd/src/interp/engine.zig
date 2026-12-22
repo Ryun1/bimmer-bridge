@@ -2243,7 +2243,7 @@ fn ident(a: Allocator, variant: []const u8, family: ?[]const u8) []const u8 {
 }
 
 const numbers = @import("numbers.zig");
-// std.meta.Child, not @typeInfo: root.zig's closure check reads this test helper as live (its
+// std.meta.Child, not @typeInfo: structure_test.zig's closure check reads this test helper as live (its
 // wide mask counts the field `.group = …` as a use of `group`), and refuses @typeInfo there.
 const JobEntry = std.meta.Child(@FieldType(Spec, "jobs"));
 

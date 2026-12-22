@@ -20,7 +20,7 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "test_ecu_dir", b.option([]const u8, "test_ecu_dir", "Folder of upstream's test SGBD files") orelse
         b.pathFromRoot("../third_party/ediabaslib/EdiabasLib/Test/Ecu"));
     options.addOption(bool, "require_test_ecu", b.option(bool, "require_test_ecu", "Fail, not skip, the tests that need upstream's test SGBDs when their folder is missing") orelse false);
-    // This engine's own sources, scanned by the D1 test in src/root.zig.
+    // This engine's own sources, scanned by the structure tests in src/structure_test.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
     // Corpus a's job list, the dev runner's default for `run --jobs` (src/dev/run_jobs.zig).
     options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../policy/cases/jobs/jobs.json"));

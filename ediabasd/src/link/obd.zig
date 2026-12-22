@@ -17,7 +17,7 @@
 //! one `Obd` for the interface's whole life (ruling P4-R10 c): a new `Obd` starts unlatched.
 //!
 //! The session comes from an `Opener`; nothing here opens a device (the structure tests in
-//! src/root.zig). In the installed binary the opener is service/device.zig's, which opens the
+//! src/structure_test.zig). In the installed binary the opener is service/device.zig's, which opens the
 //! configured cable; the dev builds' and the tests' open a recording.
 //!
 //! Every cable call goes through KlineTransport's rules (`check`): the first failure that is not a

@@ -6,7 +6,7 @@
 //! cable call is link/obd.zig's.
 //!
 //! Its session comes from an `Opener` it is handed; nothing here can open a device (the structure
-//! tests in src/root.zig). In the installed binary it is service/device.zig's, which opens the
+//! tests in src/structure_test.zig). In the installed binary it is service/device.zig's, which opens the
 //! configured cable; the dev builds' and the tests' open a recording.
 //!
 //! One `Live` is one EdInterfaceObd with its KlineTransport, and it holds exactly one `Obd` for
