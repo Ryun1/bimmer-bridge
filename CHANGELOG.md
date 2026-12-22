@@ -66,6 +66,13 @@ always leaves a row with no values, however short, so no line is drawn across it
 `ediabas_session_report` lists the OBD logs of the same day under `## OBD logs` when `obdReader` is
 set. All three read files only ([tools.md](docs/tools.md#obd_log_read), [obd.md](docs/obd.md#session-files)).
 
+**A visit to the car as one file to hand over** (issue #166). `ediabas_visit_report` writes an HTML
+file that opens offline in any browser, for a mechanic or for the owner later: the faults with their
+details, what changed since the visit before, the car log between the two, battery and voltage over
+the visits, and the same day's OBD logs with small charts. Readings only, no verdict. The VIN is left
+out unless `vin: true`. It reads the Mac's own files and sends nothing
+([tools.md](docs/tools.md#ediabas_visit_report)).
+
 **An OBD log that is still starting can be stopped** (issue #181). Opening the reader takes
 seconds, up to about 20 over Bluetooth LE, and until it was open nothing knew a log was on its
 way: a recorder told to close then started the log all the same and exited under it (a session
