@@ -5,9 +5,12 @@ import { StoppedAtWrite, type AtWrite, type JobRequest } from "./backend.js";
 import type { Admitted, CarCall } from "./carCall.js";
 import { type BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
-import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
+import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type StoredRead, type ViewContext } from "./historyStore.js";
 import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
 import type { CarEvent } from "./carLog.js";
+import { asResult, asStoredRead, isFrom, type Reading, type Timeline } from "./readings.js";
+import { startText } from "./sessionLog.js";
+import { MIN_ANCHOR_SPAN_MS } from "./wakeDating.js";
 
 /**
  * The tools that send several jobs as one request: ediabas_read_faults, ediabas_jobs and
@@ -23,10 +26,10 @@ export { MAX_DETAILS };
 
 export interface BatchDeps {
   /** The call's way to the car: the checks before a request, and what follows it, are its own. */
-  car: Pick<CarCall, "admit" | "withArgs" | "runJobs" | "finalCode">;
+  car: Pick<CarCall, "admit" | "withArgs" | "runJobs" | "finalCode" | "kept">;
   /** The limits of the call's first request, asked as it is written (SendOptions.atWrite); a stop throws StoppedAtWrite. Default none. */
   atWrite?: AtWrite | undefined;
-  /** The previous-read store and the current car session's start (null when none). */
+  /** The stored reads and the current car session's start (null when none), to mark what is new; default none. */
   history?: History | undefined;
   /** Modules that are meant to give no answer (config.local.json expectedSilent); default none. */
   expectedSilent?: readonly SilentEcu[] | undefined;
@@ -52,11 +55,13 @@ export interface BatchDeps {
 /** An item of ediabas_read_faults not sent because the client cancelled the call before its request. */
 const CANCELLED_ITEM = "not read: the client cancelled this call before this request; it was not sent.";
 
-const KGM_BLOCK_1 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
-const KGM_BLOCK_3 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
+const KGM = "KGM_60";
+const BLOCK_1 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
+const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 
 export interface History {
-  store: HistoryStore;
+  /** The stored reads, those of this call included. To read only: what is stored is CarCall's work. */
+  timeline: () => Timeline;
   sessionStart: () => number | null;
   /** The clock (ms since the epoch), for the read's time; default Date.now. */
   now?: () => number;
@@ -64,52 +69,63 @@ export interface History {
   carLog?: () => CarEvent[];
 }
 
+/** What historyView is told of the job and its request. */
+export interface ViewRequest {
+  /** The name the job was sent to. */
+  ecu: string;
+  results?: string | undefined;
+  raw?: boolean | undefined;
+  /** The read as it was stored (CarCall.kept); undefined: it was not. */
+  kept: Reading | undefined;
+  /** Every result of the same ediabas_jobs call. */
+  batch?: JobResult[] | undefined;
+  offsets?: OdometerOffsets | undefined;
+  meanings?: Map<string, Meaning> | undefined;
+}
+
 /**
- * The text for one job result (ediabas_job, and each item of ediabas_jobs), with the history jobs
- * (historyStore.ts) recorded and compared. A read trimmed with `results` is neither recorded nor
- * compared; a raw read is recorded but printed raw; only job status OKAY with result sets is
- * recorded. `previous` is the stored read the view was given.
+ * The text for one job result (ediabas_job, and each item of ediabas_jobs), a history job
+ * (historyStore.ts) compared with the read of an earlier visit. A read trimmed with `results` is
+ * not compared; a raw read is printed raw; only job status OKAY with result sets is compared.
+ * `previous` is the stored read the view was given.
  */
-export function historyView(
-  history: History | undefined,
-  requestedEcu: string,
-  results: string | undefined,
-  r: JobResult,
-  raw: boolean | undefined,
-  batch?: JobResult[],
-  offsets?: OdometerOffsets,
-  meanings?: Map<string, Meaning>,
-): { text: string; previous?: StoredRead } {
-  const key = history ? historyKey(r, requestedEcu) : null;
+export function historyView(history: History | undefined, r: JobResult, o: ViewRequest): { text: string; previous?: StoredRead } {
+  if (o.raw) return { text: formatJobRaw(r) };
+  const key = history ? historyKey(r, o.ecu) : null;
   const session = history?.sessionStart() ?? null;
-  const ctx: ViewContext = batch ? { batch } : {};
+  const ctx: ViewContext = o.batch ? { batch: o.batch } : {};
   // The view is built as the answer arrives: now is the read's time.
-  ctx.readAt = (history?.now ?? Date.now)();
-  if (offsets) ctx.offsets = offsets;
-  if (meanings?.size) ctx.meanings = meanings;
+  const readAt = (history?.now ?? Date.now)();
+  ctx.readAt = readAt;
+  if (o.offsets) ctx.offsets = o.offsets;
+  if (o.meanings?.size) ctx.meanings = o.meanings;
   const events = history?.carLog?.() ?? [];
   if (events.length) ctx.carLog = events;
-  let previous: StoredRead | undefined;
   if (history && key && session !== null) {
-    if (results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
+    if (o.results?.trim()) ctx.notCompared = NOT_COMPARED_TRIMMED;
     else if (r.jobStatus !== "OKAY") ctx.notCompared = NOT_COMPARED_STATUS;
     else if (!r.sets.length) ctx.notCompared = NOT_COMPARED_EMPTY;
     else {
-      // Looked up before recording: the comparison point is from an earlier session either way.
-      if (!raw) previous = comparesWithLastRead(key) ? history.store.latest(key) : history.store.baseline(key, session);
-      const stored = history.store.record(key, session, r.sets);
-      if (previous) ctx.previous = previous;
-      else ctx.notCompared = !stored ? NOT_COMPARED_UNSTORED : comparesWithLastRead(key) ? NOT_COMPARED_NONE : NOT_COMPARED_FIRST;
-      // Block 1 is dated from block 3's anchor: block 3's earlier read checks the counter for both.
-      if (!raw && key === KGM_BLOCK_1) {
-        const b3 = history.store.baseline(KGM_BLOCK_3, session);
-        if (b3) ctx.block3Previous = b3;
+      const live = comparesWithLastRead(key);
+      const stored = history.timeline();
+      const [module, job] = key.split(":") as [string, string];
+      const full = (x: Reading) => x.sets.length > 0;
+      const before = (j: string) => stored.before({ start: startText(session) }, module, j, "", full)?.reading;
+      const { kept } = o;
+      const previous = live ? stored.newest((x) => full(x) && historyKey(asResult(x), x.asked) === key && (kept === undefined || x.at < kept.at)) : before(job);
+      if (previous) ctx.previous = asStoredRead(previous);
+      else ctx.notCompared = !kept ? NOT_COMPARED_UNSTORED : live ? NOT_COMPARED_NONE : NOT_COMPARED_FIRST;
+      // The cluster's counter is checked against the newest read old enough to check it, whichever
+      // visit it is from: a second read ten minutes later keeps the check. Without one, the earlier
+      // visit's read stands, and the note says why it does not do.
+      if (module === KGM && (job === BLOCK_1 || job === BLOCK_3)) {
+        const check = stored.newest((x) => x.job === BLOCK_3 && isFrom(x, KGM) && full(x) && x.at <= readAt - MIN_ANCHOR_SPAN_MS) ?? before(BLOCK_3);
+        if (check) ctx.block3Previous = asStoredRead(check);
       }
     }
   }
-  if (raw) return { text: formatJobRaw(r) };
   const text = formatJobResult(r, ctx);
-  return previous ? { text, previous } : { text };
+  return ctx.previous ? { text, previous: ctx.previous } : { text };
 }
 
 /** An item's outcome, or a whole-request error that stands in for it. */
@@ -270,10 +286,14 @@ export async function runJobBatch(
   const ran = r.items.filter((it) => it.ok && it.result).length;
   const batch = r.items.flatMap((it) => (it.ok && it.result ? [it.result] : []));
   const baselines: (StoredRead | undefined)[] = r.items.map(() => undefined);
+  // One look at the store for the whole answer.
+  let timeline: Timeline | undefined;
+  const { history: h } = deps;
+  const history = h && { ...h, timeline: () => (timeline ??= h.timeline()) };
   const blocks = await Promise.all(r.items.map(async (it, i) => {
     if (it.ok && it.result) {
       const meanings = deps.meanings && !opts.raw ? await deps.meanings(items[i]!.ecu, items[i]!.job).catch(() => undefined) : undefined;
-      const v = historyView(deps.history, items[i]!.ecu, items[i]!.results, it.result, opts.raw, batch, deps.odometerOffsets, meanings);
+      const v = historyView(history, it.result, { ecu: items[i]!.ecu, results: items[i]!.results, raw: opts.raw, kept: deps.car.kept(it.result), batch, offsets: deps.odometerOffsets, meanings });
       baselines[i] = v.previous;
       return v.text;
     }

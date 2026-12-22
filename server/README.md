@@ -87,8 +87,8 @@ stdout is the MCP channel. All logging goes to stderr. `npm test` runs against a
 | `EDIABAS_LOCAL_CONFIG` | a checkout's `config.local.json` at the repo root; the launcher sets `bridge.json` | the settings file to read; must be absolute (a relative one is `config_error`, no file read and no engine started) |
 | `EDIABASD_PATH` | the launcher's `ediabasd`, or this checkout's `ediabasd/zig-out/bin/ediabasd` (built by `scripts/update-mac.sh`) | the `ediabasd` to start, over `ediabasdPath` in the settings. Must be absolute or start with `~/` |
 | `EDIABAS_AUDIT_LOG` | `~/Library/Logs/ediabas-bridge/audit.log` on a Mac, `$XDG_STATE_HOME/ediabas-bridge/audit.log` (else `~/.local/state/…`) on Linux | this server's audit log |
-| `EDIABAS_DATA_DIR` | `~/Library/Application Support/ediabas-bridge/` on a Mac, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/…`) on Linux | session snapshots, sweep and census state, captures, the pre-flight cache, the stored vehicle order |
-| `EDIABAS_HISTORY_FILE` | `last-reads.json` in the data directory | the last car read of each history job, for "new since the last car session" ([tools.md](../docs/tools.md#output)) |
+| `EDIABAS_DATA_DIR` | `~/Library/Application Support/ediabas-bridge/` on a Mac, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/…`) on Linux | the stored car sessions, sweep and census state, captures, the pre-flight cache, the stored vehicle order |
+| `EDIABAS_HISTORY_FILE` | none | no longer used: a warning at the start ([tools.md](../docs/tools.md#new-since-the-last-visit)) |
 | `OBD_BLE_PATH` | this checkout's `obd-ble/out/obd-ble`; the launchers set `<prefix>/libexec/bimmer-bridge/obd-ble` on macOS | the `obd-ble` helper a `ble` reader is reached through. Must be absolute or start with `~/`: a relative one is a warning, and the default is used |
 
 `EDIABAS_BACKEND=vm` and `EDIABAS_AGENT_URL` (without `"backend": "native"`) are refused with

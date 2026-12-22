@@ -1,7 +1,7 @@
 import type { JobResult } from "./apiTypes.js";
 import { mileageText, offsetFor } from "./mileage.js";
 import { cleanName, fieldsInline, jobHeader, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
-import type { ViewContext } from "./historyStore.js";
+import type { StoredRead, ViewContext } from "./historyStore.js";
 import { anchorHead, dateBlock1, dateBlock3, upperText, whenText, type Dating, type DatedRow } from "./wakeDating.js";
 import { outNote } from "./carLogViews.js";
 
@@ -441,18 +441,16 @@ const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
  * read, so block 1 is dated from that read's time (`ctx.block3ReadAt`), not its own. `rows`
  * is absent when block 1 has no block 3 to anchor on.
  */
-function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prevRecs: Rec[] | undefined): { rows?: Map<Rec, DatedRow>; quality: Dating["quality"]; note: string } {
+function dating(r: JobResult, block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext): { rows?: Map<Rec, DatedRow>; quality: Dating["quality"]; note: string } {
   const byRec = (rows: DatedRow[]) => new Map(rows.map((x) => [x.rec, x]));
+  const checkOf = (r: JobResult, p: StoredRead | undefined) => (p ? { records: parseBlock({ ...r, systemResults: null, sets: p.sets }).records, readAt: Date.parse(p.at) } : undefined);
   if (block === 3) {
-    const check = ctx.previous && prevRecs ? { records: prevRecs, readAt: Date.parse(ctx.previous.at) } : undefined;
-    const d = dateBlock3(own, readAt, check);
+    const d = dateBlock3(own, readAt, checkOf(r, ctx.block3Previous ?? ctx.previous));
     return { rows: byRec(d.rows), quality: d.quality, note: d.note };
   }
-  const b3 = (ctx.batch ?? []).find((r) => JOBS[r.job.toUpperCase()] === 3 && isHistoryResult(r));
+  const b3 = (ctx.batch ?? []).find((x) => JOBS[x.job.toUpperCase()] === 3 && isHistoryResult(x));
   if (!b3) return { quality: "upper-bound", note: "Times: not dated: block 3 is not in this call (its newest row is the anchor)." };
-  const p3 = ctx.block3Previous;
-  const check = p3 ? { records: parseBlock({ ...b3, systemResults: null, sets: p3.sets }).records, readAt: Date.parse(p3.at) } : undefined;
-  const d3 = dateBlock3(parseBlock(b3).records, ctx.block3ReadAt ?? readAt, check);
+  const d3 = dateBlock3(parseBlock(b3).records, ctx.block3ReadAt ?? readAt, checkOf(b3, ctx.block3Previous));
   const rows = dateBlock1(own, d3);
   // Block 3 dated nothing (no row, no counter on its newest row, no read time): its own note says why.
   if (d3.check === undefined) return { rows: byRec(rows), quality: d3.quality, note: d3.note.replace(/^Times: /, "Times, from block 3: ") };
@@ -483,7 +481,7 @@ export function formatHistoryResult(r: JobResult, ctx: ViewContext = {}): string
   const km = (v: number): string => mileageText(v, offsetEcu, offsets);
   const names = block === 1 ? addressNames(ctx.batch ?? []) : new Map<number, string>();
   const own = recs.filter((x) => emptyReason(x, block) === undefined);
-  const dated = ctx.readAt !== undefined && block !== 2 ? dating(block, own, ctx.readAt, ctx, prevRecs) : undefined;
+  const dated = ctx.readAt !== undefined && block !== 2 ? dating(r, block, own, ctx.readAt, ctx) : undefined;
   const datedRows = dated?.rows;
   /** The `When` cell; absent when the view prints no times. */
   const when = datedRows && dated

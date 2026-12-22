@@ -171,6 +171,16 @@ recognise stays as it is and is named once in the server log, where the next rea
 it. An older server does not show the sessions stored from now on
 ([tools.md](docs/tools.md#the-session-log)).
 
+**"New" in the read views means new since the last visit.** The marks in the `KGM_60` history and
+battery views compare with the read `ediabas_changes` compares with: the previous visit's, where car
+sessions less than 6 h apart are one visit. A read repeated after a pause of a few minutes compared
+with the read just before it and marked nothing. Wake-up rows are checked against the newest block 3
+read at least 6 h old, so that repeated read also keeps its `about …` times. The CAS ring buffer still
+compares with the last read. `last-reads.json`, a second copy of these reads, is no longer read or
+written and stays on the disk; `EDIABAS_HISTORY_FILE` is accepted, does nothing, and gives one
+warning at the start. A replay build now needs only `EDIABAS_DATA_DIR` and `EDIABAS_AUDIT_LOG` set
+([tools.md](docs/tools.md#new-since-the-last-visit)).
+
 **`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
 failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and

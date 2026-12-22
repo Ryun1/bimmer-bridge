@@ -125,8 +125,8 @@ answers even when the gate does not match, and feeds the approvals watch
 **A replay build.** A dev replay build (cable state `replay`) gets a `WARNING` in place of the cable
 line; `bridge_health` still answers. Every `ediabas_*` tool that asks the engine then carries
 `REPLAY BUILD: this answer comes from a recording, not from the car.` (its first line, or after the
-error text, which keeps its leading `[code]`, on an error), and unless `EDIABAS_DATA_DIR`,
-`EDIABAS_HISTORY_FILE` and `EDIABAS_AUDIT_LOG` are all set, with any `capturesDir` in
+error text, which keeps its leading `[code]`, on an error), and unless `EDIABAS_DATA_DIR`
+and `EDIABAS_AUDIT_LOG` are both set, with any `capturesDir` in
 config.local.json inside `EDIABAS_DATA_DIR`, each of those tools refuses with `[config_error]`
 before sending anything, so a recording's reads never reach the owner's store or audit log (the
 refusal's own `[config_error]` line is still audited).
@@ -1683,7 +1683,7 @@ the 31 overlapping; a repeating or ambiguous record says "N or more new cycles";
 than 23 new cycles, or the record was reset"; reads with a different number of completed cycles
 are not compared. `PM_INFO_2` is not marked: the view prints the previous read's time and its "now"
 values beside today's, and says why when it cannot (the reasons under
-[New since the last car session](#new-since-the-last-car-session)).
+[New since the last visit](#new-since-the-last-visit)).
 
 ### `KGM_60` history blocks
 
@@ -1715,8 +1715,11 @@ appear only when there are new rows.
 row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The block
 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as `    about
 2026-12-16 07:37  PGS`, and the session report dates each stored read from its own time, block 1
-from the time block 3 was read (the two can be hours apart in one session). When the earlier stored
-read is at least 6 h older, its newest row is not this read's newest row too, and the newest row's
+from the time block 3 was read (the two can be hours apart in one visit). The read view checks the
+counter against the newest stored block 3 read at least 6 h older than this one, whichever visit it
+is from, so a second read ten minutes after the first keeps the check (with none that old, against
+the earlier visit's, and the note says why it does not do); `ediabas_changes` and the session report
+check it against the read they compare with. When that read is at least 6 h older, its newest row is not this read's newest row too, and the newest row's
 counter advanced within 15 minutes of the clock between the two, times print as `about …` and the
 note under the table names the check (`Times: the cluster's counter, anchored on the newest row as
 this read's own wake-up; checked against the read of 2026-12-04 20:13: 2 min apart over 16.1
@@ -1741,7 +1744,7 @@ says the order is wrong if it counts bytes); 32 to 63, if even, is a byte offset
 a buffer that is not 32 entries, prints in buffer order. When either of the two reads compared has
 a pointer of 32 or more, both are read as byte offsets, so the pointer's move is always counted one
 way. Any `CAS*` variant is stored under the one key `CAS:STATUS_ZVFH_RINGBUFFER`. Compared with the
-**last stored read, even from the same car session** (a remote press with the ignition on adds an
+**last stored read, even from the same visit** (a remote press with the ignition on adds an
 entry): changed slots carry `*`, then one of `No change since the read of <time>: … the CAS logged
 no new action between the two reads.`, `Since the read of <time>: N slots changed (…); the pointer
 moved N slots (0x03 → 0x05).`, `no entry changed; the pointer moved …` (new actions wrote the same
@@ -1749,39 +1752,32 @@ codes), or `… The pointer is the same, so a full lap (32 or more actions) was 
 read prints `Not compared with an earlier read: no earlier read stored`. `ediabas_watch` may watch
 it. Any other field goes on `other:`; `raw: true` shows every field.
 
-### New since the last car session
+### New since the last visit
 
-The Mac keeps the last car read of each history job (`KGM_60` blocks 1 to 3, `N62_TUE`
-`STATUS_SYSTEMCHECK_PM_INFO_1` and `_2`, `CAS` `STATUS_ZVFH_RINGBUFFER`) in a small JSON file,
-`~/Library/Application Support/ediabas-bridge/last-reads.json` (`EDIABAS_HISTORY_FILE`; on Linux
-the default is `$XDG_DATA_HOME/ediabas-bridge/last-reads.json`, `~/.local/share/...` when that
-variable is not an absolute path, and `EDIABAS_DATA_DIR` does not move it on either system), keyed
-`SGBD:JOB`. Only a read with job status `OKAY` and result sets is stored; an error never clears it.
-Each key holds `previous` (the newest read from before the current car session) and `current` (the
-newest in it), so a re-run in the same session still compares with the read from an earlier
-session (the CAS ring buffer compares with `current`, the last read, instead: see above). Rows of
-the KGM blocks that were not in `previous` carry a `*` after their number, with the line `* not in
+The views of the history jobs (`KGM_60` blocks 1 to 3, `N62_TUE` `STATUS_SYSTEMCHECK_PM_INFO_1` and
+`_2`, `CAS` `STATUS_ZVFH_RINGBUFFER`) mark what is new since an earlier read, from the stored car
+sessions ([The session log](#the-session-log)). The earlier read is the one of the previous visit,
+else the newest from a visit before that, as in `ediabas_changes`: car sessions that started less
+than 6 h apart are one visit, so a read repeated after a pause or a restart of the server still
+compares with the read from before the visit. A read through the module's group counts. The CAS ring
+buffer alone compares with the last read stored, even from the same visit (see above). Rows of the
+KGM blocks that were not in the earlier read carry a `*` after their number, with the line `* not in
 the read of <time>` (every earlier-read time prints in the Mac's local time, `YYYY-MM-DD hh:mm:ss`,
-as `bridge_health` does; the file stores ISO 8601) (the (relative time, CAN id or address, km) of a
-row is its identity); the battery view says how many sleep cycles shifted in.
+as `bridge_health` does) (the (relative time, CAN id or address, km) of a row is its identity); the
+battery view says how many sleep cycles shifted in.
 
 What is not compared, and the line the view prints (`Not compared with an earlier read: …`): a read
 trimmed with `results` (neither stored nor marked: "trimmed with results"); a job status other than
 `OKAY`, or none ("job status not reported as OKAY"); `OKAY` with no result sets ("no result sets
-returned"); no stored read from an earlier car session (the read seeds the store: "no read from an
-earlier car session stored"); a read that could not be written and has no earlier read ("the read
-could not be stored (see the server log)"; with an earlier read it is still compared); and a result
-without the fields the view compares. A `raw: true` read is stored and printed raw, not marked.
+returned"); no stored read from an earlier visit ("no read from an earlier visit stored"); a read
+that could not be written and has no earlier read ("the read could not be stored (see the server
+log)"; with an earlier read it is still compared); and a result without the fields the view
+compares. A `raw: true` read is stored and printed raw, not marked. KGM block 2 record 0 is the open
+period: its counts grow during the day, so it shows as new on most reads.
 
-A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that
-would drop its other keys; invalid JSON is replaced by the next read. An entry the server does not
-recognise (written by a newer server) is not used, stays in the file when it is rewritten, and is
-named once in the server log; one that a new read replaces moves to the key's `unrecognised` list
-first, and an unrecognised `current` leaves `previous` as the read to compare with. The server
-always stores (a replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths
-are set; see [`bridge_health`](#bridge_health)). A second Mac server process that does use the store
-starts its own car session and can shift the stored earlier read: "new" can then be wrong. KGM block
-2 record 0 is the open period: its counts grow during the day, so it shows as new on most reads.
+`last-reads.json`, where 0.17.0 and earlier kept these reads a second time, is no longer read or
+written; it stays on the disk. `EDIABAS_HISTORY_FILE`, which named it, is accepted, does nothing, and
+gives one warning at the start.
 
 ### The session log
 

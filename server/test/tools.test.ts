@@ -1068,38 +1068,6 @@ describe("timeoutSeconds and namesOnly", () => {
   });
 });
 
-describe("the previous-read store", () => {
-  const historyFile = () => join(dir, "history", "last-reads.json");
-  // On native the store is on by default (in the test's home); EDIABAS_HISTORY_FILE names one to read back.
-  const withFile = () => ({ EDIABAS_HISTORY_FILE: historyFile() });
-  const KEY = "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1";
-
-  it("ediabas_job records a full read of a history job, keyed by the variant", async () => {
-    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("D_MOTOR", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }], { variant: "N62_TUE" }) }));
-    const { call } = await connect({ now: () => 1_000, env: withFile() });
-    const r = await call("ediabas_job", { ecu: "D_MOTOR", job: "STATUS_SYSTEMCHECK_PM_INFO_1" });
-    expect(r.isError).toBeFalsy();
-    const file = JSON.parse(await readFile(historyFile(), "utf8"));
-    expect(file[KEY].current).toEqual({ at: new Date(1_000).toISOString(), session: 1_000, sets: [{ X: 1 }] });
-  });
-
-  it("ediabas_job does not record a read trimmed with results", async () => {
-    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{ X: 1 }]) }));
-    const { call } = await connect({ env: withFile() });
-    await call("ediabas_job", { ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1", results: "X" });
-    await expect(readFile(historyFile(), "utf8")).rejects.toThrow();
-  });
-
-  it("ediabas_jobs records with EDIABAS_HISTORY_FILE, and an unwritable file only logs", async () => {
-    override("POST /ediabas/jobs", jobsResponder());
-    const { call, logs } = await connect({ env: { EDIABAS_HISTORY_FILE: "/dev/null/x/last-reads.json" } });
-    const r = await call("ediabas_jobs", { jobs: [{ ecu: "N62_TUE", job: "STATUS_SYSTEMCHECK_PM_INFO_1" }] });
-    expect(r.isError).toBeFalsy();
-    expect(r.text).toContain("1 of 1 ran.");
-    expect(logs.some((l) => l.includes("/dev/null/x/last-reads.json"))).toBe(true);
-  });
-});
-
 /** Each stored line of the one session file in `folder`, as `ASKED:JOB[:args]` with its sets. */
 async function storedReads(folder: string): Promise<{ key: string; sets: unknown[] }[]> {
   const files = await readdir(folder);
@@ -1133,6 +1101,24 @@ describe("the session log", () => {
     await expect(readdir(sessionsDir())).rejects.toThrow();
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
     expect(await storedKeys(sessionsDir())).toEqual(["NVE_65:IDENT"]);
+  });
+
+  it("last-reads.json is neither read nor written: the earlier read is a stored session's", async () => {
+    const data = join(dir, "data");
+    const PM1 = "STATUS_SYSTEMCHECK_PM_INFO_1";
+    await mkdir(sessionsDir(), { recursive: true });
+    // What an earlier version left: a garbled last-reads.json and a session of two days before.
+    await writeFile(join(data, "last-reads.json"), "{left as it is");
+    const at = "2026-12-20T10:00:00.000Z";
+    await writeFile(join(sessionsDir(), "2026-12-20T10-00-00Z.json"), JSON.stringify({ reads: { [`N62_TUE:${PM1}`]: { ecu: "N62_TUE", job: PM1, args: "", at, variant: "N62_TUE", sets: [{ STAT_BATTERIELADUNG_GESAMT_WERT: 1 }] } } }));
+    override("POST /ediabas/job", () => ({ status: 200, body: jobResult("D_MOTOR", PM1, [{ STAT_BATTERIELADUNG_GESAMT_WERT: 2 }], { variant: "N62_TUE" }) }));
+    const { call, logs } = await connect({ now: () => Date.parse("2026-12-22T10:00:00Z"), env: { ...withDir(), EDIABAS_HISTORY_FILE: join(data, "last-reads.json") } });
+    const r = await call("ediabas_job", { ecu: "D_MOTOR", job: PM1 });
+    expect(r.isError).toBeFalsy();
+    expect(r.text).not.toContain("no read from an earlier visit stored");
+    expect(await readFile(join(data, "last-reads.json"), "utf8")).toBe("{left as it is");
+    expect((await readdir(sessionsDir())).sort()).toEqual(["2026-12-20T10-00-00Z.json", "2026-12-22T10-00-00Z.jsonl"]);
+    expect(logs.filter((l) => l.includes("last-reads"))).toEqual([]);
   });
 });
 

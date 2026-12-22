@@ -1995,8 +1995,9 @@ describe("createAppServer", () => {
       expect(r.isError).toBeFalsy();
       expect(touches).toBe(1);
       // The default store, under the test's own home directory.
-      const store = JSON.parse(readFileSync(join(a.dir, "Library/Application Support/ediabas-bridge/last-reads.json"), "utf8")) as Record<string, unknown>;
-      expect(Object.keys(store)).toEqual([`N62_TUE:${job}`]);
+      const folder = join(a.dir, "Library/Application Support/ediabas-bridge");
+      expect(new SessionLog(join(folder, "sessions")).newestVariant("N62_TUE")).toBe("N62_TUE");
+      expect(existsSync(join(folder, "last-reads.json"))).toBe(false);
     } finally {
       a.close();
     }
@@ -2097,7 +2098,7 @@ describe("createAppServer", () => {
     const replayHealth = () => nativeHealth({}, { state: "replay", port: "/rec/synthetic.jsonl", latency: null });
     const REFUSAL =
       "[config_error] The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
-      "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
+      "Set EDIABAS_DATA_DIR to the rehearsal's own folder, or set ediabasdPath to the installed engine. Nothing was sent. " +
       "A capturesDir in config.local.json must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.";
     /** One call of each ediabas_* tool that asks the engine anything, with arguments that pass the policy and its config checks. */
     const ENGINE_TOOLS: [string, Record<string, unknown>][] = [
@@ -2116,7 +2117,7 @@ describe("createAppServer", () => {
     const sweepConfig = { battery: { sweepStopBelowVolts: 11.5 }, expectedModules: { always: ["NVE_65"], byOption: {} } };
 
     it("refuses every ediabas_* tool on a replay build that would write the owner's store", async () => {
-      // Neither EDIABAS_DATA_DIR nor EDIABAS_HISTORY_FILE: the store is the owner's default one.
+      // No EDIABAS_DATA_DIR: the store is the owner's default one.
       const a = await app({ EDIABAS_BACKEND: "native" }, sweepConfig, ENGINE_TOOLS.map(() => ({ answer: { ok: true, result: replayHealth() } })));
       try {
         for (const [tool, args] of ENGINE_TOOLS) {
@@ -2128,17 +2129,16 @@ describe("createAppServer", () => {
         expect(a.methods(a.log())).toEqual(ENGINE_TOOLS.map(() => "health"));
         const { config } = loadConfig({ EDIABAS_BACKEND: "native" }, a.dir);
         expect(config.ownerStore).toBe(true);
-        expect(existsSync(config.historyPath!)).toBe(false);
         expect(existsSync(join(config.dataDir!, "sessions"))).toBe(false);
       } finally {
         a.close();
       }
     });
 
-    it("a replay build with its own data and history but the owner's audit log is refused; with its own audit log too it runs", async () => {
-      // The two data variables point into a temp folder of the test's own.
+    it("a replay build with its own data folder but the owner's audit log is refused; with its own audit log too it runs", async () => {
+      // The data folder is a temp folder of the test's own.
       const dir = mkdtempSync(join(tmpdir(), "replay-audit-"));
-      const own = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: join(dir, "data"), EDIABAS_HISTORY_FILE: join(dir, "last-reads.json") };
+      const own = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: join(dir, "data") };
       try {
         // EDIABAS_AUDIT_LOG blank: app() would set it otherwise; blank is unset, so the audit log is the default one (under app()'s temp home).
         const a = await app({ ...own, EDIABAS_AUDIT_LOG: "" }, {}, [{ answer: { ok: true, result: replayHealth() } }]);

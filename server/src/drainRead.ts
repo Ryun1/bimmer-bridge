@@ -178,6 +178,7 @@ export async function runDrain(d: DrainDeps, memory: DrainMemory, o: { ecus: str
     withArgs: (items) => d.car.withArgs(items),
     runJobs: (jobs, so) => d.car.runJobs(jobs, so),
     finalCode: () => d.car.finalCode(),
+    kept: (r) => d.car.kept(r),
   };
   const done: { step: DrainStep; text: string }[] = [];
   const cancelled = () => d.signal?.aborted === true;
