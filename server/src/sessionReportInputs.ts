@@ -5,6 +5,7 @@ import type { OdometerOffsets } from "./mileage.js";
 import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead, SnapshotStore } from "./snapshotStore.js";
 import { readTrendSeed, TREND_SEED_FILE, trendRows, type TrendRows } from "./trend.js";
+import { maskDeep, vinsIn } from "./vinMask.js";
 
 /**
  * What the stored-session reports are made from: a session with those of its read, the one before
@@ -15,7 +16,7 @@ import { readTrendSeed, TREND_SEED_FILE, trendRows, type TrendRows } from "./tre
  * The snapshot of a read: its first session (the one asked for) merged with the others of `starts`
  * (`sameRead`); a session file that cannot be read is left out. Null when the first cannot be read.
  */
-export function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot | null {
+export function loadRead(store: Sessions, starts: string[]): MergedSnapshot | null {
   const first = store.load(starts[0]!);
   if (!first) return null;
   return mergeSessions([first, ...starts.slice(1).flatMap((st) => store.load(st) ?? [])]);
@@ -27,7 +28,7 @@ export function loadRead(store: SnapshotStore, starts: string[]): MergedSnapshot
  * trend compare with it when the previous read lacks the job. A session is loaded only when a key
  * is asked for, once; one that cannot be read is skipped.
  */
-export function earlierReads(store: SnapshotStore, sessions: { start: string }[], read: string[]): (key: string) => SnapshotRead | undefined {
+export function earlierReads(store: Sessions, sessions: { start: string }[], read: string[]): (key: string) => SnapshotRead | undefined {
   const first = Math.min(...read.map((s) => Date.parse(s)).filter(Number.isFinite));
   const older = sessions.filter((s) => Date.parse(s.start) < first);
   const loaded = new Map<string, SessionSnapshot | null>();
@@ -39,6 +40,27 @@ export function earlierReads(store: SnapshotStore, sessions: { start: string }[]
     }
     return undefined;
   };
+}
+
+/** What the reports ask of the snapshot store. */
+type Sessions = Pick<SnapshotStore, "sessions" | "load">;
+
+/**
+ * The store for a report that is passed on: each session loaded once, a set or variant of the wrong
+ * type left out, and (unless `showVin`) the VIN taken out of every stored value before a view can
+ * shorten it. `vins`: those found in any stored session, not only the ones the report shows.
+ */
+export function visitStore(store: Sessions, showVin: boolean): { store: Sessions; vins: string[] } {
+  const loaded = new Map<string, SessionSnapshot>();
+  for (const { start } of store.sessions()) {
+    const s = store.load(start);
+    if (!s) continue;
+    const reads = Object.entries(s.reads).map(([k, r]) => [k, { ...r, variant: typeof r.variant === "string" ? r.variant : null, sets: r.sets.filter((x) => typeof x === "object" && x !== null && !Array.isArray(x)) }] as const);
+    loaded.set(start, { start: s.start, reads: Object.fromEntries(reads) });
+  }
+  const vins = vinsIn([...loaded.values()].flatMap((s) => Object.values(s.reads)));
+  if (!showVin) for (const [k, s] of loaded) loaded.set(k, maskDeep(s, vins));
+  return { store: { sessions: () => store.sessions(), load: (start) => loaded.get(start) ?? null }, vins };
 }
 
 /** A stored visit: the session with those of its read, and its comparison with the one before. */
@@ -53,7 +75,7 @@ export interface StoredVisit {
 }
 
 /** The visit of `session` (its start; default the newest), or `{ none }`: why there is none. */
-export function storedVisit(store: SnapshotStore, session: string | undefined, offsets: OdometerOffsets, events: CarEvent[]): StoredVisit | { none: string } {
+export function storedVisit(store: Sessions, session: string | undefined, offsets: OdometerOffsets, events: CarEvent[]): StoredVisit | { none: string } {
   const sessions = store.sessions();
   const pair = pickPair(sessions, session);
   // pickPair also errors for a real session with nothing to compare.
@@ -68,7 +90,7 @@ export function storedVisit(store: SnapshotStore, session: string | undefined, o
 }
 
 /** The trend's rows up to and with the read of `start`: at most `last` stored reads, and no hand-kept row after it. */
-export function trendUpTo(store: SnapshotStore, dataDir: string, start: string, last: number, events: CarEvent[]): { trend: TrendRows; reads: MergedSnapshot[] } {
+export function trendUpTo(store: Sessions, dataDir: string, start: string, last: number, events: CarEvent[]): TrendRows {
   const sessions = store.sessions().filter((s) => s.start <= start);
   const groups: string[][] = [];
   for (let rest = sessions; rest.length; ) {
@@ -82,11 +104,10 @@ export function trendUpTo(store: SnapshotStore, dataDir: string, start: string, 
   const oldest = groups[Math.min(last, groups.length - 1)];
   const day = localTime(new Date(start)).slice(0, 10);
   const seed = readTrendSeed(join(dataDir, TREND_SEED_FILE));
-  const trend = trendRows(reads, seed && "rows" in seed ? { rows: seed.rows.filter((r) => r.date <= day) } : null, [], {
+  return trendRows(reads, seed && "rows" in seed ? { rows: seed.rows.filter((r) => r.date <= day) } : null, [], {
     before: loaded[last] ?? undefined,
     olderReads: Math.max(0, groups.length - last),
     earlier: oldest ? earlierReads(store, sessions, oldest) : undefined,
     carLog: events,
   });
-  return { trend, reads };
 }

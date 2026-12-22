@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CarEvent } from "../src/carLog.js";
 import { visitLogs } from "../src/obd/visitLogs.js";
-import { storedVisit, trendUpTo } from "../src/sessionReportInputs.js";
+import { storedVisit, trendUpTo, visitStore } from "../src/sessionReportInputs.js";
 import { SnapshotStore } from "../src/snapshotStore.js";
 import { buildVisitReport, saveVisitReport, visitChanges, visitReportNote, type VisitLog, type VisitReport } from "../src/visitReport.js";
 import { renderVisitReport } from "../src/visitReportHtml.js";
+import { maskDeep, maskVin } from "../src/vinMask.js";
 import { DRIVE_FIXTURE } from "./obd/driveFixture.js";
 
 // Synthetic, no car's (the one scripts/check-public-tree.sh lets through).
@@ -29,18 +30,19 @@ const fault = (code: number, text: string, present = "Fehler momentan vorhanden"
 const volts = (v: number): Read => ["N62_TUE", "STATUS_IBS_MESSWERTE", "", [{ STAT_UBATT_IBS_WERT: v, STAT_UBATT_IBS_EINH: "V" }]];
 
 function report(o: { session?: string; vin?: boolean; obdLogs?: VisitLog[] | string | null; events?: CarEvent[] } = {}): VisitReport {
-  const store = new SnapshotStore(join(dir, "sessions"));
-  const visit = storedVisit(store, o.session, {}, o.events ?? []);
+  // As the tool does it (server.ts).
+  const { store, vins } = visitStore(new SnapshotStore(join(dir, "sessions")), o.vin ?? false);
+  const events = o.vin ? (o.events ?? []) : maskDeep(o.events ?? [], vins);
+  const visit = storedVisit(store, o.session, {}, events);
   if ("none" in visit) throw new Error(visit.none);
-  const { trend, reads } = trendUpTo(store, dir, visit.cur.start, 10, o.events ?? []);
   return buildVisitReport({
     cur: visit.cur,
     diff: visit.diff,
     prev: visit.prevStart,
     offsets: {},
-    trend,
+    trend: trendUpTo(store, dir, visit.cur.start, 10, events),
     obdLogs: o.obdLogs ?? null,
-    reads: [visit.cur, ...(visit.prev ? [visit.prev] : []), ...reads].flatMap((s) => Object.values(s.reads)),
+    vins,
     showVin: o.vin ?? false,
     now: new Date("2026-12-22T10:00:00Z"),
   });
@@ -127,6 +129,44 @@ describe("the visit report", () => {
     expect(renderVisitReport(report({ vin: true }))).toContain(`<dt>VIN</dt><dd>not in the stored reads</dd>`.replace("not in the stored reads", VIN));
   });
 
+  it("a VIN at a view's length limit is gone whole, and one known from another session only is found", async () => {
+    await session("2026-12-15T09:00:00Z", [["CAS", "FS_LESEN", "", [{ ...fault(1, `${"x".repeat(283)} ${VIN}`), F_UW1_TEXT: "t", F_UW1_WERT: `${"y".repeat(43)} ${VIN}`, F_Z: `Schluessel ${VIN.slice(-7)}` }]]]);
+    await session("2026-12-20T09:00:00Z", [["CAS", "STATUS_X", "", [{ OTHER_NAME: `${VIN}7` }]]]);
+    await mkdir(join(dir, "logs"));
+    await writeFile(join(dir, "logs", "a.jsonl"), `${JSON.stringify({ type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "a", started: "2026-12-15T09:30:00.000Z", label: `${"z".repeat(44)} ${VIN}`, preset: "warmup" })}\n`);
+    const obdLogs = visitLogs(join(dir, "logs"), ["2026-12-15T09:00:00Z"], (t) => maskVin(t, []));
+    const events = [{ id: "e1", kind: "note", at: "2026-12-14T12:00:00.000Z", note: `${"n".repeat(180)} ${VIN}`, added: "2026-12-14T12:00:00.000Z" }] as unknown as CarEvent[];
+    const html = renderVisitReport(report({ session: "2026-12-15T09:00:00Z", obdLogs, events }));
+    expect(html).not.toMatch(/WBASY|EST1234/i);
+  });
+
+  it("a module read by its name and through its group is one; a repeated code is one entry", async () => {
+    await session("2026-12-15T09:00:00Z", [["KGM_60", "FS_LESEN", "", [fault(1, "a"), fault(1, "a")]]]);
+    const file = join(dir, "sessions", "2026-12-15T09-00-00Z.json");
+    const s = JSON.parse(await readFile(file, "utf8")) as { reads: Record<string, unknown> };
+    s.reads["D_KGM:FS_LESEN"] = { ecu: "D_KGM", job: "FS_LESEN", args: "", at: "2026-12-15T09:01:00Z", variant: "KGM_60", sets: [fault(1, "a"), null] };
+    await writeFile(file, JSON.stringify(s));
+    expect(report().facts).toEqual(expect.arrayContaining([["Modules read for faults", "1"], ["Faults stored", "1 entry in 1 module: 1 present at the read"]]));
+  });
+
+  it("the figures: not read is not none; an entry with no state, or one that has not occurred, is said", async () => {
+    await session("2026-12-15T09:00:00Z", [["CAS", "IDENT", "", [{ A: 1 }]]]);
+    expect(report().facts).toContainEqual(["Faults stored", "not read at this visit"]);
+    await session("2026-12-15T09:00:00Z", [["CAS", "FS_LESEN", "", [{ F_ORT_NR: 1, F_ORT_TEXT: "a" }, fault(2, "b", "Fehler bisher nicht aufgetreten")]]]);
+    expect(report().facts.find(([k]) => k === "Faults stored")![1]).toMatch(/^2 entries in 1 module: 0 present at the read, .*1 with no state given$/);
+  });
+
+  it("a module the visit before did not read: says what it is compared with, or why it is not", async () => {
+    await session("2026-12-01T09:00:00Z", [["KGM_60", "FS_LESEN", "", [fault(7, "old")]]]);
+    await session("2026-12-13T19:00:00Z", [["CAS", "FS_LESEN", "", []]]);
+    await session("2026-12-15T09:00:00Z", [["KGM_60", "FS_LESEN", "", [fault(1, "new one")]]]);
+    const lines = report().changes.sections.find((s) => s.title === "Faults")!.lines;
+    expect(lines).toContainEqual(expect.stringMatching(/^ {2}KGM_60 \(not read at the visit before; compared with 2026-12-01 \d\d:00:00\)$/));
+    expect(lines).toContain("  not compared: CAS FS_LESEN not read in this session");
+    const only = visitChanges("I\n\nFaults\n  not compared: DWA FS_LESEN not read in this session (F51 out)");
+    expect(only.sections).toEqual([{ title: "Faults", lines: ["  not compared: DWA FS_LESEN not read in this session (F51 out)"] }]);
+  });
+
   it("asked for the VIN with none stored: says so", async () => {
     await twoVisits();
     expect(report({ vin: true }).facts).toContainEqual(["VIN", "not in the stored reads"]);
@@ -185,6 +225,6 @@ describe("the visit report", () => {
     expect(b).toMatch(/-2\.html$/);
     expect(await readFile(a, "utf8")).toBe("one");
     expect(await readdir(join(dir, "out"))).toHaveLength(2);
-    expect(visitReportNote(r, false)).toMatch(/2 entries in 1 module[\s\S]*read the file through before passing it on/);
+    expect(visitReportNote(r, false)).toMatch(/2 entries in 1 module: 2 present at the read[\s\S]*read the file through before passing it on/);
   });
 });

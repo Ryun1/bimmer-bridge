@@ -1,5 +1,5 @@
 import type { JobResult } from "./apiTypes.js";
-import { faultStatus } from "./faultStatus.js";
+import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, localTime, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { detailLines, faultCode, faultCodeOf, faultRow, findKey, isFaultSet, listDetailNote, type KmFormat } from "./formatEdiabas.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
@@ -7,7 +7,7 @@ import type { MergedSnapshot } from "./sessionDiff.js";
 import { saveNew } from "./sessionReport.js";
 import type { SnapshotRead } from "./snapshotStore.js";
 import type { TrendRows } from "./trend.js";
-import { maskDeep, vinsIn } from "./vinMask.js";
+import { maskDeep } from "./vinMask.js";
 
 /**
  * ediabas_visit_report's content as plain data (docs/history/specs/2026-12-22-visit-report-design.md):
@@ -67,8 +67,8 @@ export interface VisitInputs {
   /** Up to and with this visit, oldest first. */
   trend: TrendRows;
   obdLogs: VisitLog[] | string | null;
-  /** Every stored read behind the inputs, to find the VIN in. */
-  reads: Iterable<SnapshotRead>;
+  /** The VINs of the stored reads (visitStore). Without `showVin` the inputs are masked already; the report is once more. */
+  vins: readonly string[];
   showVin: boolean;
   now: Date;
 }
@@ -80,7 +80,14 @@ const noFieldNames = (t: string): string => t.replace(/ \(F_[A-Z]+(?: 0x[0-9A-F]
 const up = (s: string) => s.toUpperCase();
 
 function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: OdometerOffsets): VisitMemory | null {
-  const reads = Object.values(cur.reads).filter((r) => up(r.job) === job && r.args === "");
+  // One module can be read by its own name and through its group: its newest read counts.
+  const newest = new Map<string, SnapshotRead>();
+  for (const r of Object.values(cur.reads)) {
+    if (up(r.job) !== job || r.args !== "") continue;
+    const had = newest.get(up(r.variant ?? r.ecu));
+    if (!had || Date.parse(r.at) > Date.parse(had.at)) newest.set(up(r.variant ?? r.ecu), r);
+  }
+  const reads = [...newest.values()];
   if (reads.length === 0) return null;
   const out: VisitMemory = { modules: [], empty: [] };
   for (const r of reads) {
@@ -88,6 +95,12 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
     const name = cleanName(sgbd);
     const offsetEcu = offsetFor(offsets, r.variant ?? undefined, r.ecu)?.name ?? sgbd;
     const fmt: KmFormat = (km) => mileageText(km, offsetEcu, offsets);
+    // Each code once, as ediabas_changes lists them.
+    const seen = new Set<string>();
+    const once = (f: VisitFault) => {
+      const id = f.code === "(no code)" ? `${f.code} ${f.text}` : f.code;
+      return !seen.has(id) && seen.add(id);
+    };
     const faults = r.sets.filter(isFaultSet).map((full): VisitFault => {
       const set = noTelegrams(full);
       const code = faultCodeOf(set);
@@ -113,7 +126,7 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
         lines: all.filter((l) => l !== "" && !l.startsWith("other: ")),
         raw: all.filter((l) => l.startsWith("other: ")).map((l) => l.slice("other: ".length)),
       };
-    });
+    }).filter(once);
     if (faults.length > 0) out.modules.push({ name, readAt: storedTime(r.at), faults });
     else out.empty.push(name);
   }
@@ -127,9 +140,10 @@ function briefMemory(lines: string[]): string[] {
   let unchanged = 0;
   let head: string | null = null;
   for (const l of lines) {
-    const module = /^ {2}(\S+) [FI]S_LESEN .*:$/.exec(l);
+    const module = /^ {2}(\S+) [FI]S_LESEN \((.+?) → .*:$/.exec(l);
     if (module) {
-      head = `  ${module[1]}`;
+      // A module the visit before did not read is compared with an older read: the reader has to know which.
+      head = `  ${module[1]}${/\(not read in the session of /.test(l) ? ` (not read at the visit before; compared with ${module[2]})` : ""}`;
     } else if (l === "    none stored in either read" && head !== null) {
       empty.push(head.trim());
     } else if (/^ {4}still: /.test(l) && !l.includes(" → ")) {
@@ -160,7 +174,7 @@ export function visitChanges(diff: string): { intro: string; sections: { title: 
     const [title = "", ...lines] = b.split("\n");
     // An event's id ("[e7]") is for car_log_remove only.
     if (title === CAR_LOG) carLog = lines.map((l) => l.replace(/ {2}\[e\d+\]$/, ""));
-    else if (lines.length > 0 && lines.every((l) => l.startsWith("  not compared: "))) skipped.push(title);
+    else if (lines.length > 0 && lines.every((l) => l.startsWith("  not compared: ") && !/^ {2}not compared: \S+ [FI]S_LESEN /.test(l))) skipped.push(title);
     else sections.push({ title, lines: /^(Faults|Info memory)$/.test(title) ? briefMemory(lines) : lines });
   }
   if (skipped.length > 0) sections.push({ title: "Not compared", lines: [`  not read at one of the visits, or at both: ${skipped.join(", ")}`] });
@@ -192,28 +206,42 @@ function trendPart(t: TrendRows): VisitReport["trend"] {
   };
 }
 
+/** `26 entries in 15 modules: 9 present at the read, …`; the entries whose state says something else are the rest. */
+function faultFigures(m: VisitMemory | null): string {
+  if (m === null) return "not read at this visit";
+  const all = m.modules.flatMap((x) => x.faults);
+  if (all.length === 0) return "none";
+  const not = all.filter((f) => f.state === NOT_OCCURRED).length;
+  const unknown = all.filter((f) => f.state === undefined).length;
+  return [
+    `${plural(all.length, "entry", "entries")} in ${plural(m.modules.length, "module", "modules")}: ${all.filter((f) => f.now).length} present at the read`,
+    ...(not > 0 ? [`${not} the module lists as not having occurred`] : []),
+    ...(unknown > 0 ? [`${unknown} with no state given`] : []),
+  ].join(", ");
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function buildVisitReport(i: VisitInputs): VisitReport {
   const { cur } = i;
   const reads = Object.values(cur.reads);
-  const faults = memory(cur, "FS_LESEN", "FS_LESEN_DETAIL", i.offsets) ?? { modules: [], empty: [] };
+  const read = memory(cur, "FS_LESEN", "FS_LESEN_DETAIL", i.offsets);
+  const faults = read ?? { modules: [], empty: [] };
   const info = memory(cur, "IS_LESEN", "IS_LESEN_DETAIL", i.offsets);
   const { intro, sections, carLog } = visitChanges(i.diff);
 
   const times = reads.map((r) => Date.parse(r.at)).filter(Number.isFinite);
   const span = times.length === 0 ? storedTime(cur.start) : `${localTime(new Date(Math.min(...times))).slice(0, 16)} to ${localTime(new Date(Math.max(...times))).slice(0, 16)}`;
   const facts: [string, string][] = [["Read", span]];
-  const vins = vinsIn(i.reads);
+  const { vins } = i;
   if (i.showVin) facts.push(["VIN", vins.find((v) => v.length === 17) ?? vins[0] ?? "not in the stored reads"]);
   const row = i.trend.rows.filter((r) => !r.hand).at(-1);
   for (const [column, label, unit] of [["Dash mi", "Dash", " mi"], ["IBS V", "Battery sensor", ""]] as const) {
     const v = row?.cells[i.trend.head.indexOf(column)] ?? "";
     if (/^\d/.test(v)) facts.push([label, `${v}${unit}`]);
   }
-  const entries = faults.modules.flatMap((m) => m.faults);
   facts.push(["Modules read for faults", String(faults.modules.length + faults.empty.length)]);
-  facts.push(["Faults stored", entries.length === 0 ? "none" : `${plural(entries.length, "entry", "entries")} in ${plural(faults.modules.length, "module", "modules")}, ${entries.filter((f) => f.now).length} present at the read`]);
+  facts.push(["Faults stored", faultFigures(read)]);
 
   const report: VisitReport = {
     title: `Visit to the car, ${storedTime(cur.start).slice(0, 16)}`,

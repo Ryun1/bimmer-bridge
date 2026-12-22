@@ -53,9 +53,10 @@ import { MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefus
 import { TEXT_BUDGET, fitText } from "./textBudget.js";
 import { obdLogsSection } from "./obd/daySection.js";
 import { visitLogs } from "./obd/visitLogs.js";
-import { earlierReads, loadRead, storedVisit, trendUpTo } from "./sessionReportInputs.js";
+import { earlierReads, loadRead, storedVisit, trendUpTo, visitStore } from "./sessionReportInputs.js";
 import { buildVisitReport, saveVisitReport, visitReportNote } from "./visitReport.js";
 import { renderVisitReport } from "./visitReportHtml.js";
+import { maskDeep } from "./vinMask.js";
 import { ObdActions, registerObdTools, type ObdToolDeps } from "./obd/tools.js";
 import { WATCH_MAX_RUNS, WATCH_MAX_SECONDS, WATCH_RUN_TIMEOUT_SECONDS, watchJob } from "./watch.js";
 
@@ -1100,19 +1101,21 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_visit_report",
         async () => {
           policy.require();
-          const events = logEvents();
-          const visit = storedVisit(parts.snapshots, a.session, odometerOffsets, events);
+          // Before any view shortens a text: half a VIN would not be recognised.
+          const { store, vins } = visitStore(parts.snapshots, a.vin === true);
+          const mask = <T>(v: T): T => (a.vin === true ? v : maskDeep(v, vins));
+          const events = mask(logEvents());
+          const visit = storedVisit(store, a.session, odometerOffsets, events);
           if ("none" in visit) return visit.none;
           const { cur } = visit;
-          const { trend, reads } = trendUpTo(parts.snapshots, parts.dataDir, cur.start, 10, events);
           const report = buildVisitReport({
             cur,
             diff: visit.diff,
             prev: visit.prevStart,
             offsets: odometerOffsets,
-            trend,
-            obdLogs: parts.obd === undefined ? null : visitLogs(obdSessionsDir(parts.obd.dataDir), [cur.start, ...(cur.merged ?? [])]),
-            reads: [cur, ...(visit.prev ? [visit.prev] : []), ...reads].flatMap((s) => Object.values(s.reads)),
+            trend: trendUpTo(store, parts.dataDir, cur.start, 10, events),
+            obdLogs: parts.obd === undefined ? null : visitLogs(obdSessionsDir(parts.obd.dataDir), [cur.start, ...(cur.merged ?? [])], mask),
+            vins,
             showVin: a.vin === true,
             now: new Date(nowMs()),
           });

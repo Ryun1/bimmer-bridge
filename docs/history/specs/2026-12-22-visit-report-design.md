@@ -32,13 +32,14 @@ No verdict and no advice anywhere, and the file says that too.
 
 ## The VIN
 
-Three things keep it out:
+Four things keep it out:
 
-- Raw telegrams (`_TEL_…`) are dropped before anything is formatted.
-- The reads that can return it (`C_FG_LESEN`, `AIF_LESEN`) are not among the sections.
-- A last pass over every string of the report, before it becomes HTML, removes: a VIN found under a VIN field name in any stored read used, and its last seven characters; anything shaped like a VIN; and either of them written as hex bytes. It removes too much rather than too little: a 17-character part number would go as well.
+- **The stored values are cleaned before anything is formatted** (`visitStore`), with the car log's notes and the log labels. A view shortens long texts, and half a VIN would no longer be recognised: the first build cleaned the finished report only, and its review found 13 to 16 characters left at such a cut.
+- What is removed: every VIN found in any stored session (a BMW VIN in any field, in text or hex, and what a VIN field holds) with its last seven characters; anything shaped like a VIN; and any of them written as hex bytes. It removes too much rather than too little: a 17-character part number would go as well.
+- Raw telegrams (`_TEL_…`) are dropped, and the reads that return the VIN (`C_FG_LESEN`, `AIF_LESEN`) are not among the sections.
+- The finished report goes through the same removal once more.
 
-What it cannot do: recognise a VIN that the owner typed into a note with spaces in it, or a plate or a name. The tool's answer says to read the file through before passing it on.
+What it cannot do: recognise a VIN split over two fields, or the last seven characters alone, when no stored read holds the whole; or a plate or a name in a note. The tool's answer says to read the file through before passing it on.
 
 ## The file
 
@@ -49,7 +50,7 @@ One document: inline CSS, no script, no link, no image. A `Content-Security-Poli
 - `visitReport.ts`: `buildVisitReport(inputs)` gives plain data (`VisitReport`: strings, numbers and lists, no snapshot).
 - `visitReportHtml.ts`: `renderVisitReport(report)` gives the HTML and knows nothing of sessions or jobs.
 - `vinMask.ts`: `vinsIn(reads)`, `maskVin(text, vins)`, `maskDeep(value, vins)`.
-- `sessionReportInputs.ts`: collects a session, the one before and their changes from the store, for this tool and `ediabas_session_report`.
+- `sessionReportInputs.ts`: collects a session, the one before and their changes from the store, for this tool and `ediabas_session_report`; `visitStore` is the cleaned store.
 
 ## Not built
 

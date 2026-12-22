@@ -699,9 +699,10 @@ most the newest 10), each with up to three charts and their values. A section wi
 says so or is left out. Other reads (idents, status jobs) are not in it; the file gives their number.
 Readings only: no verdict and no advice.
 
-**The VIN** is left out unless `vin: true`: raw telegrams are dropped, and every text loses a VIN
-stored under a VIN field name, its last seven characters, anything shaped like a VIN (a
-17-character part number goes too) and any of them as hex bytes. Names, plates and other text typed
+**The VIN** is left out unless `vin: true`: raw telegrams are dropped, and every stored value, note
+and label loses a VIN that any stored session holds, its last seven characters, anything shaped like
+a VIN (a 17-character part number goes too) and any of them as hex bytes. The last seven alone are
+not recognised when no stored read holds the whole. Names, plates and other text typed
 into car log notes, hand-kept rows and log labels are shown as written.
 
 **Returns** `Saved to <path>.`, then what the file holds, a line each, and what to check before it is
