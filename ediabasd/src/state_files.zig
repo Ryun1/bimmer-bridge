@@ -11,6 +11,7 @@
 //! never panic.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = std.c;
 
 pub const E = c.E;
@@ -25,6 +26,8 @@ pub const Step = enum {
     close,
     hard_link,
     rename,
+    /// fsync(2) of the file or its folder (on macOS F_FULLFSYNC first).
+    fsync,
     /// unlink(2) of the temp file, once it is in place or the write failed.
     unlink,
 
@@ -49,8 +52,8 @@ pub const Failure = struct {
     }
 };
 
-/// The two steps that put a written temp file in place. Tests replace them to show what the
-/// writers do where a file system refuses one (no real exotic file system is needed).
+/// The steps that put a written temp file in place and make it last. Tests replace them to show
+/// what the writers do where a file system refuses one (no real exotic file system is needed).
 pub const Steps = struct {
     /// link(2) the temp file to the path: EEXIST when anything is at the path (a dangling
     /// symbolic link included); never replaces. .NET's LinkOrCopyFile starts the same way.
@@ -58,6 +61,8 @@ pub const Steps = struct {
     /// rename(2) the temp file over the path, replacing what is there: .NET's
     /// File.Move(overwrite: true) on Unix (FileSystem.Unix.cs MoveFile, Interop.Sys.Rename).
     rename: *const fn (temp: [*:0]const u8, path: [*:0]const u8) E,
+    /// Puts an open file's bytes, or an open folder's entries, on the disk itself.
+    sync: *const fn (fd: c.fd_t) E = sysSync,
 };
 
 pub const system_steps: Steps = .{ .hard_link = sysLink, .rename = sysRename };
@@ -76,6 +81,22 @@ fn sysRename(temp: [*:0]const u8, path: [*:0]const u8) E {
     }
 }
 
+/// fsync(2). On macOS that leaves the bytes in the drive's own cache, which a power cut empties, so
+/// F_FULLFSYNC is asked first; a file system without it gets the plain one.
+fn sysSync(fd: c.fd_t) E {
+    if (builtin.os.tag.isDarwin()) {
+        while (true) {
+            const e = c.errno(c.fcntl(fd, c.F.FULLFSYNC, @as(c_int, 0)));
+            if (e == .SUCCESS) return e;
+            if (e != .INTR) break;
+        }
+    }
+    while (true) {
+        const e = c.errno(c.fsync(fd));
+        if (e != .INTR) return e;
+    }
+}
+
 /// A temp file written beside `path`, ready to be linked or renamed into place, and removed by
 /// `remove` whatever happened (RefusalLatch.Write's `finally File.Delete(temp)`). Holds both
 /// paths NUL-terminated in its own buffers: needs no allocator. Not to be moved once made.
@@ -86,6 +107,10 @@ pub const Temp = struct {
     path_len: usize = 0,
     /// Where a removal that fails is reported (the process's stderr), or nowhere.
     log: ?*std.Io.Writer = null,
+    /// Set for a file that must outlive a power cut (the refusal latch): `create` syncs the
+    /// temp file before it returns, and `placed` its folder. A sync that fails is said on `log`
+    /// and changes nothing else: the file is written, and every reader sees it.
+    sync: ?*const fn (fd: c.fd_t) E = null,
 
     pub fn tempZ(self: *const Temp) [*:0]const u8 {
         return self.temp_buf[0..self.temp_len :0];
@@ -141,12 +166,41 @@ pub const Temp = struct {
             }
             rest = rest[@min(@as(usize, @intCast(n)), rest.len)..];
         }
+        // Before the file is put in place, so what is found at the path after a power cut is
+        // never a name without its text.
+        if (self.sync) |sync| self.noteSync(sync(fd));
         if (c.errno(c.close(fd)) != .SUCCESS) {
             // A close that fails after the writes may have lost them.
             self.remove();
             return .{ .step = .close, .errno = .IO };
         }
         return null;
+    }
+
+    /// The file is in place under its name: with `sync`, the folder that holds the name is
+    /// synced too.
+    pub fn placed(self: *Temp) void {
+        const sync = self.sync orelse return;
+        var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+        const dir = std.fs.path.dirname(self.path_buf[0..self.path_len]) orelse ".";
+        @memcpy(buf[0..dir.len], dir);
+        buf[dir.len] = 0;
+        const fd = while (true) {
+            const rc = c.openat(c.AT.FDCWD, buf[0..dir.len :0], .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true });
+            const e = c.errno(rc);
+            if (e == .SUCCESS) break rc;
+            if (e != .INTR) return self.noteSync(e);
+        };
+        defer _ = c.close(fd);
+        self.noteSync(sync(fd));
+    }
+
+    fn noteSync(self: *Temp, e: E) void {
+        if (e == .SUCCESS) return;
+        const w = self.log orelse return;
+        const failed: Failure = .{ .step = .fsync, .errno = e };
+        w.print("ediabasd: warning: {s} could not be synced to the disk ({f}): a power cut may lose it\n", .{ self.path_buf[0..self.path_len], failed }) catch {};
+        w.flush() catch {};
     }
 
     /// Removes the temp file; one already renamed away or never made is no error. A removal

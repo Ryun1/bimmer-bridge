@@ -211,7 +211,10 @@ pub const Latch = struct {
     /// that cannot be read is left and the refusal kept in memory; nothing there (a file system
     /// without hard links, a dangling symbolic link at the path, a latch cleared meanwhile) and
     /// the temp is renamed over the path, as the reference does. A rename that fails keeps the
-    /// refusal in memory too. No step can panic: state_files makes the system calls itself.
+    /// refusal in memory too. The file is synced before it is put in place and its folder after,
+    /// so a power cut right after a refusal does not lose the latch; a sync that fails is said on
+    /// `log` and the written latch stands. No step can panic: state_files makes the system calls
+    /// itself.
     pub fn set(self: *Latch, info: Info) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -235,11 +238,11 @@ pub const Latch = struct {
             break :blk big.written();
         };
 
-        var temp: state_files.Temp = .{ .log = self.log };
+        var temp: state_files.Temp = .{ .log = self.log, .sync = self.steps.sync };
         if (self.tempBeside(&temp, path, text)) |f| return self.keepUnwritten(info, path, null, f);
         defer temp.remove();
         const linked = self.steps.hard_link(temp.tempZ(), temp.pathZ());
-        if (linked == .SUCCESS) return;
+        if (linked == .SUCCESS) return temp.placed();
 
         _ = scratch.reset(.retain_capacity);
         switch (self.probe(scratch.allocator(), path)) {
@@ -248,7 +251,7 @@ pub const Latch = struct {
             .absent => {},
         }
         const renamed = self.steps.rename(temp.tempZ(), temp.pathZ());
-        if (renamed == .SUCCESS) return;
+        if (renamed == .SUCCESS) return temp.placed();
         self.keepUnwritten(info, path, if (linked == .EXIST) null else .{ .step = .hard_link, .errno = linked }, .{ .step = .rename, .errno = renamed });
     }
 
@@ -1191,6 +1194,62 @@ test "fromRefusal: a send, a concept and a break; concept as four hex digits; th
             std.debug.print("unix seconds {d}\n", .{c[0]});
             return e;
         };
+    }
+}
+
+/// A sync that notes what it was given and what stood at the latch's path then, and answers
+/// `answer`.
+const FakeSync = struct {
+    var path: []const u8 = "";
+    var answer: state_files.E = .SUCCESS;
+    var seen: [4][]const u8 = undefined;
+    var count: usize = 0;
+
+    fn sync(fd: std.c.fd_t) state_files.E {
+        const f: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        const st = f.stat(testing.io) catch return .IO;
+        const there = if (std.Io.Dir.cwd().access(testing.io, path, .{})) |_| true else |_| false;
+        if (count < seen.len) seen[count] = switch (st.kind) {
+            .file => if (there) "file after" else "file before",
+            .directory => if (there) "folder after" else "folder before",
+            else => "other",
+        };
+        count += 1;
+        return answer;
+    }
+
+    const with_link: state_files.Steps = .{ .hard_link = state_files.system_steps.hard_link, .rename = state_files.system_steps.rename, .sync = sync };
+    const with_rename: state_files.Steps = .{ .hard_link = FakeSteps.refuseLink, .rename = state_files.system_steps.rename, .sync = sync };
+};
+
+test "set: the file is synced before it is put in place and its folder after; a sync that fails is said and the latch stands" {
+    const s = try State.init();
+    defer s.deinit();
+    const text = try (try Golden.load(s.a())).latchText("RefusalLatchTests.Info()");
+    defer FakeSync.answer = .SUCCESS;
+    for ([_]*const state_files.Steps{ &FakeSync.with_link, &FakeSync.with_rename }, [_][]const u8{ "link", "rename" }) |steps, dir| {
+        for ([_]state_files.E{ .SUCCESS, .IO }) |answer| {
+            const rel = try std.fmt.allocPrint(s.a(), "{s}-{t}/latch.json", .{ dir, answer });
+            var log: std.Io.Writer.Allocating = .init(s.a());
+            FakeSync.path = try s.path(rel);
+            FakeSync.answer = answer;
+            FakeSync.count = 0;
+            var l: Latch = .init(testing.io, testing.allocator, FakeSync.path, &log.writer);
+            defer l.deinit();
+            l.steps = steps;
+            // The trial of the folder writes no latch, so it syncs nothing.
+            try testing.expect(l.folderWritable());
+            try testing.expectEqual(0, FakeSync.count);
+            l.set(testInfo("FS_LESEN"));
+            try testing.expectEqual(2, FakeSync.count);
+            try testing.expectEqualStrings("file before", FakeSync.seen[0]);
+            try testing.expectEqualStrings("folder after", FakeSync.seen[1]);
+            try testing.expectEqualStrings(text, try s.readText(rel));
+            try testing.expect(l.kept == null);
+            const said = try std.fmt.allocPrint(s.a(), "ediabasd: warning: {s} could not be synced to the disk (fsync: EIO): a power cut may lose it\n", .{FakeSync.path});
+            const want = if (answer == .SUCCESS) "" else try std.mem.concat(s.a(), u8, &.{ said, said });
+            try testing.expectEqualStrings(want, log.written());
+        }
     }
 }
 
