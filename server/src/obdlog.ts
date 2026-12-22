@@ -28,6 +28,7 @@ async function main(): Promise<number> {
   }
   const actions = new ObdActions({
     dataDir: config.dataDir,
+    capturesDir: config.capturesDir,
     reader: config.obdReader,
     bleHelperPath: config.obdBleHelperPath,
     warnBelowVolts: config.battery.warnBelowVolts,

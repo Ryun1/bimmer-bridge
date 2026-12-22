@@ -74,7 +74,8 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
  * ediabas_changes, or the reason there is none;
  * `prev` the start (ISO) of the session it compares with, for the heading. `block3Previous`: the
  * earlier KGM_60 block-3 read the comparison checked block 3 against (sessionDiff comparedBlock3),
- * so the Readings date blocks 1 and 3 with the same check as the Changes.
+ * so the Readings date blocks 1 and 3 with the same check as the Changes. `obdLogs`: the lines of
+ * the day's OBD logs (obd/daySection.ts); empty, no section.
  */
 export function sessionMarkdown(
   cur: MergedSnapshot,
@@ -84,6 +85,7 @@ export function sessionMarkdown(
   meanings?: ReadonlyMap<string, Map<string, Meaning>>,
   carLog: CarEvent[] = [],
   block3Previous?: SnapshotRead,
+  obdLogs: string[] = [],
 ): string {
   const out = [`# Bridge session ${storedTime(cur.start)}`, ""];
   if (cur.merged && cur.merged.length > 1) {
@@ -111,6 +113,8 @@ export function sessionMarkdown(
     );
   }
 
+  if (obdLogs.length > 0) out.push("## OBD logs", "", ...obdLogs, "");
+
   out.push(prev ? `## Changes since ${localTime(new Date(prev))}` : "## Changes", "", diff ?? "No comparison is available for this session.");
   return out.join("\n") + "\n";
 }
@@ -123,10 +127,14 @@ const pad = (n: number): string => String(n).padStart(2, "0");
  * overwritten. Creates the folder. Returns the path.
  */
 export function saveReport(dir: string, start: Date, text: string, prefix = "bridge-session"): string {
+  return saveNew(dir, `${prefix}-${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}-${pad(start.getHours())}${pad(start.getMinutes())}`, "md", text);
+}
+
+/** Writes `text` to a new file `<base>.<ext>` in `dir` (created if need be), then `-2`, `-3` … when the name is taken. Returns the path. */
+export function saveNew(dir: string, base: string, ext: string, text: string): string {
   mkdirSync(dir, { recursive: true });
-  const base = `${prefix}-${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}-${pad(start.getHours())}${pad(start.getMinutes())}`;
   for (let n = 1; n < 10_000; n++) {
-    const path = join(dir, n === 1 ? `${base}.md` : `${base}-${n}.md`);
+    const path = join(dir, n === 1 ? `${base}.${ext}` : `${base}-${n}.${ext}`);
     try {
       writeFileSync(path, text, { encoding: "utf8", flag: "wx" });
       return path;
