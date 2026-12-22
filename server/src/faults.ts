@@ -298,7 +298,7 @@ export async function runJobBatch(
       return v.text;
     }
     const name = `${cleanText(items[i]!.ecu, 80)} ${cleanText(items[i]!.job, 80)}`;
-    return `${name}: ${it.ok ? "no result returned" : (silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error))}`;
+    return `${name}: ${silentText(items[i]!.ecu, it.error, deps.expectedSilent ?? []) ?? itemErrorText(it.error)}`;
   }));
   const measured = measuredOffsetLine(batch, deps.odometerOffsets ?? {});
   const warning = lowVoltageWarning(batch, deps.warnBelowVolts);

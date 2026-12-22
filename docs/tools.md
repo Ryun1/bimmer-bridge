@@ -486,8 +486,8 @@ request of the call fails as a whole (any code), its ECUs show that error and th
 not sent: the answer ends "Details not read: a request of this call failed as a whole ([code];
 …)", with "the fault rows above have no details" only when a fault row is shown. If one module's
 read ends with a final-class error (the codes of [the sweep's final stop](#the-sweep),
-`job_timeout` say; an answer with neither a result nor an error counts as
-`ediabas_request_lost`, in every tool), the call sends nothing more either: what was read is kept,
+`job_timeout` say; an answer with neither a result nor an error counts as `ediabas_request_lost`, in
+every tool, and prints as that error), the call sends nothing more either: what was read is kept,
 that module shows its error, each read of a second request says "not read: an earlier request of
 this call ended with [code]; this one was not sent.", and with `details` the answer ends "Details
 not read: a request of this call ended with [code] (shown above), so nothing more was sent and the

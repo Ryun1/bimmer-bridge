@@ -336,7 +336,7 @@ describe("job results", () => {
 
   it("maps per-item errors, and unknown codes with their message", () => {
     expect(itemErrorText({ code: "weird_code", message: "something\nodd" })).toBe("[weird_code] something odd");
-    expect(itemErrorText(null)).toMatch(/no error/);
+    expect(itemErrorText(null)).toMatch(/^\[ediabas_request_lost\] /);
   });
 });
 
