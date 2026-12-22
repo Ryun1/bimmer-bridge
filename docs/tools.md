@@ -695,7 +695,8 @@ prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<da
 read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read
 through `D_MOTOR` counts for `N62_TUE`). The header of each code is `<ECU> <code> — <text>`: the
 text from the newest bridge read that had the code, else the seed note, else `(no text)`
-(`ediabas_fault_text` is not called). A bad seed file is named in the first line and not used.
+(`ediabas_fault_text` is not called). A frequency of -1 prints `not counted`. A bad seed file is
+named in the first line and not used.
 
 **Errors and refusals.** `invalid_arguments`: neither `ecu` nor `code`, or a `code` that is not hex.
 
@@ -814,7 +815,8 @@ Records one event.
 **Errors and refusals.** `invalid_arguments`: a time more than 5 minutes ahead (a date: after
 today), a local time that does not exist at a clock change (an ambiguous one takes the first), a
 fuse kind without `item`, `item` or `modules` on another kind. `config_error` when the file exists
-but is unusable or holds 2,000 events; the file is then left as it was.
+but is unusable or holds 2,000 events, or when another program keeps changing it; nothing is then
+recorded.
 
 ### `car_log_list`
 
@@ -848,7 +850,8 @@ Marks one event removed.
 **Returns** `Removed: <event line>`, then the `Out now:` line. The event stays in the file with
 `removed` set and is used nowhere.
 
-**Errors and refusals.** An unknown or already removed id is `invalid_arguments`.
+**Errors and refusals.** An unknown or already removed id is `invalid_arguments`; `config_error` as
+for `car_log_add`.
 
 <a id="obd-bluetooth-reader"></a>**OBD (Bluetooth reader).** An optional second way into the car: a
 Bluetooth ELM327 OBD-II reader in the car's OBD port, read either over the Mac's serial device for
@@ -1333,7 +1336,10 @@ needs to be on power and the Claude app open: see
 
 ### The car log file
 
-The file is a JSON list, written whole through a temporary file and a rename in the same folder:
+The file is a JSON list, written whole through a temporary file and a rename in the same folder.
+Just before the rename the file is read again: when another program (a second bridge server) changed
+it meanwhile, the change is made again on the new list, up to 5 times, then refused with
+`config_error` and nothing recorded:
 
 ```json
 [{ "id": "e7", "at": "2026-12-16T12:46:00Z", "day": false, "kind": "fuse_out", "item": "F36",
@@ -1559,8 +1565,8 @@ these jobs.
 `N62_TUE`: `ediabas_job` and `ediabas_jobs` print sections: `Battery:`, the five-day history,
 battery replacements (miles first), mileage history, charge balance, hours in charge bands, minutes
 in temperature bands, the closed-circuit current over the last 32 cycles (decoded with the SGBD's
-`STAT_RUHESTROM` table, earlier cycles grouped, the raw sequence shown), `Battery sensor:` and
-`Sensor error counters:` (non-zero ones by name, the zero ones counted). Every other field goes on
+`STAT_RUHESTROM` table by each value's leading code, earlier cycles grouped, the raw sequence
+shown), `Battery sensor:` and `Sensor error counters:` (non-zero ones by name, the zero ones counted). Every other field goes on
 an `other:` line. The names come from the SGBD file. A job status other than `OKAY` prints the
 generic view; `raw: true` shows every field.
 
@@ -1603,12 +1609,13 @@ appear only when there are new rows.
 row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The block
 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as `    about
 2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own time. When the
-newest row's counter advanced within 15 minutes of the clock since the earlier stored read, times
-print as `about …` and the note under the table names the check (`Times: the cluster's counter,
+earlier stored read is at least 6 h older, its newest row is not this read's newest row too, and the
+newest row's counter advanced within 15 minutes of the clock between the two, times print as
+`about …` and the note under the table names the check (`Times: the cluster's counter,
 anchored on the newest row as this read's own wake-up; checked against the read of 2026-12-04
-20:13: 2 min apart over 16.1 days.`); otherwise (no earlier read, a restart in between, a larger
-gap) they print as `no later than …` and the note says why. The counter restarts: going from the
-newest row to older ones, the first row with a higher counter than the row before it and every
+20:13: 2 min apart over 16.1 days.`); otherwise (no earlier read, one less than 6 h before, the same
+newest row, a restart in between, a larger gap) they print as `no later than …` and the note says
+why. The counter restarts: going from the newest row to older ones, the first row with a higher counter than the row before it and every
 older row print `–` ("Rows from row N on are older than a counter restart and are not dated."), as
 do placeholder counters (0xFF…). Block 1 rows are dated from the same call's block 3 anchor (no
 block 3 in the call: no column, and the note says so), only when the row's km is at or above the
@@ -1660,7 +1667,9 @@ could not be stored (see the server log)"; with an earlier read it is still comp
 without the fields the view compares. A `raw: true` read is stored and printed raw, not marked.
 
 A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that
-would drop its other keys; invalid JSON is replaced by the next read. The server always stores (a
+would drop its other keys; invalid JSON is replaced by the next read. An entry the server does not
+recognise (written by a newer server) is not used, stays in the file when it is rewritten until a
+new read takes its place, and is named once in the server log. The server always stores (a
 replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths are set; see
 [`bridge_health`](#bridge_health)). A second Mac server process that does use the store starts its
 own car session and can shift the stored earlier read: "new" can then be wrong. KGM block 2 record
@@ -1677,7 +1686,9 @@ answered and its result sets. Saved: job status `OKAY` from a module in the car,
 `ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` (including the detail reads),
 `ediabas_vehicle_status` and `ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with `results`,
 errors. The first read that opens a car session is saved. A file that exists but cannot be read is
-never overwritten; a failed write only goes to the server log.
+never overwritten; a failed write only goes to the server log. An entry the server does not
+recognise is not used, stays in the file when it is rewritten (a new read of the same key replaces
+it), and is named once in the server log.
 
 ### Distances and mileage stamps
 
@@ -2036,7 +2047,8 @@ The charge counters, after the `Battery` values:
 total discharge and discharge with the engine running, each old → new Ah with the difference, and
 `calculated: discharge with the engine off <Ah> over <h> between the reads = <mA> mA on average (the hours include any time the engine ran; counters from the DME, the division is the bridge's)`:
 the counters are the DME's, the subtraction and division the bridge's. No average, and a `not
-calculated: …` line saying why, when a counter was not read in one of the reads, a counter is lower
-than in the earlier read (a battery registration resets the counters), the reads are less than 6 h
+calculated: …` line saying why, when a battery was registered between the reads (the DME's last
+registration, `STAT_BATTERIETAUSCH_LETZTER_WERT`, differs; both are printed), a counter was not read
+in one of the reads, a counter is lower than in the earlier read (a battery registration resets the counters), the reads are less than 6 h
 apart, or the engine-running counter rose more than total discharge
 (`not calculated: discharge with the engine running grew more than total discharge`).

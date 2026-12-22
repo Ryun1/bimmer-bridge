@@ -58,6 +58,22 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
 ([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
 
+**Fixes in the stored views.**
+
+- A wake-up row's time says `about …` only when the counter was checked against a read at least 6 h
+  earlier that had another newest row. Two reads minutes apart always agreed, so times could be
+  hours late and still be called checked; they now print `no later than …`, and the note says why.
+- `ediabas_changes` and `ediabas_trend` give no engine-off average when a battery was registered
+  between the two reads (the DME's last registration differs), and `ediabas_changes` says so. Before,
+  only a counter that had gone down showed a reset.
+- The live battery view prints the closed-circuit cycles decoded, not in the DME's German, and
+  `ediabas_fault_history` prints a frequency of -1 as `not counted`, as the other views do.
+- An entry in a session file or in `last-reads.json` that the server does not recognise is kept when
+  the file is rewritten, and named once in the server log. It was dropped without a word.
+- The car log is not overwritten when a second server wrote it between this one's read and its
+  write: the change is made again on the new list, and after 5 tries it is refused with a message
+  ([tools.md](docs/tools.md#the-car-log-file)).
+
 ## What changed in 0.17.0
 
 The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job
