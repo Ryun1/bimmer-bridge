@@ -130,6 +130,31 @@ describe("HistoryStore", () => {
     expect(readFileSync(path, "utf8")).toBe(other);
   });
 
+  it("keeps what it does not recognise when it rewrites the file, uses none of it, and logs it once", () => {
+    const PM1 = "N62_TUE:STATUS_SYSTEMCHECK_PM_INFO_1";
+    const file = join(dir, "last-reads.json");
+    const entry = (session: number, n: number) => ({ at: new Date(session).toISOString(), session, sets: [{ A: n }] });
+    const newer = { at: 5, visit: "2026-12-01", results: { A: 1 } };
+    writeFileSync(file, JSON.stringify({ version: 2, [KEY]: { previous: newer, current: entry(DAY, 1), note: "x" }, [PM1]: { previous: entry(1, 1), current: newer } }));
+    const log = vi.fn();
+    const store = new HistoryStore(file, () => DAY + 5, log);
+    expect(store.latest(PM1)).toBeUndefined();
+    expect(store.baseline(KEY, DAY)).toBeUndefined();
+    // Same session as KEY's current: its unrecognised previous stays.
+    expect(store.record(KEY, DAY, [{ A: 2 }])).toBe(true);
+    let saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved.version).toBe(2);
+    expect(saved[KEY]).toEqual({ previous: newer, current: { at: new Date(DAY + 5).toISOString(), session: DAY, sets: [{ A: 2 }] }, note: "x" });
+    expect(saved[PM1]).toEqual({ previous: entry(1, 1), current: newer });
+    // An unrecognised current moves to previous, as any current of another session does.
+    expect(store.record(PM1, DAY, [{ A: 3 }])).toBe(true);
+    saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved[PM1].previous).toEqual(newer);
+    expect(saved[PM1].current.sets).toEqual([{ A: 3 }]);
+    expect(store.baseline(PM1, DAY)).toBeUndefined();
+    expect(log.mock.calls).toEqual([[`warning: ${file} holds 3 entries this server does not recognise (version, ${KEY} previous, ${PM1} current): kept in the file, not used.`]]);
+  });
+
   it("two records to different keys both survive", () => {
     const a = new HistoryStore(path);
     const b = new HistoryStore(path);

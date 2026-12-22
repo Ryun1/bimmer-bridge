@@ -138,6 +138,12 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** The stores' log line for stored entries they do not recognise (a newer server's, or a hand edit). */
+export function keptEntriesWarning(path: string, names: string[]): string {
+  const shown = names.slice(0, 5).map((n) => cleanName(n, 120)).join(", ");
+  return `warning: ${path} holds ${plural(names.length, "entry", "entries")} this server does not recognise (${shown}${names.length > 5 ? ", …" : ""}): kept in the file, not used.`;
+}
+
 /** First line of a job view: `ECU JOB: job status …, variant …, N ms, N result sets`. */
 export function jobHeader(r: JobResult): string {
   const facts = [

@@ -90,6 +90,30 @@ describe("SnapshotStore", () => {
     expect(logs.length).toBeGreaterThan(0);
   });
 
+  it("keeps what it does not recognise when it rewrites a file, uses none of it, and logs it once", () => {
+    const file = join(sessions, "2026-12-01T09-30-05Z.json");
+    mkdirSync(sessions, { recursive: true });
+    const known = { ecu: "N62_TUE", job: "A", args: "", at: "2026-12-01T09:30:05Z", variant: "N62_TUE", sets: [{ A: 1 }], outcome: "ok" };
+    const newer = { asked: "KGM_60", job: "B", readAt: 5, results: { B: 1 } };
+    writeFileSync(file, JSON.stringify({ version: 2, start: START, reads: { "N62_TUE:A": known, "KGM_60:B": newer, "X:Y": null } }));
+    const logs: string[] = [];
+    const store = new SnapshotStore(sessions, () => 5_000, (m) => logs.push(m));
+    expect(Object.keys(store.load(START)!.reads)).toEqual(["N62_TUE:A"]);
+    expect(store.record(T0, { ecu: "N62_TUE", job: "C" }, result([{ C: 1 }]))).toBe(true);
+    expect(store.record(T0, { ecu: "N62_TUE", job: "D" }, result([{ D: 1 }]))).toBe(true);
+    const saved = JSON.parse(readFileSync(file, "utf8")) as { version: number; start: string; reads: Record<string, unknown> };
+    expect(saved).toMatchObject({ version: 2, start: START });
+    expect(saved.reads["KGM_60:B"]).toEqual(newer);
+    expect(saved.reads["X:Y"]).toBeNull();
+    expect(saved.reads["N62_TUE:A"]).toEqual(known);
+    expect(Object.keys(saved.reads).sort()).toEqual(["KGM_60:B", "N62_TUE:A", "N62_TUE:C", "N62_TUE:D", "X:Y"]);
+    expect(Object.keys(store.load(START)!.reads).sort()).toEqual(["N62_TUE:A", "N62_TUE:C", "N62_TUE:D"]);
+    expect(logs).toEqual([`warning: ${file} holds 2 entries this server does not recognise (KGM_60:B, X:Y): kept in the file, not used.`]);
+    // A new read of the same key replaces it, as it replaces any earlier read of the session.
+    expect(store.record(T0, { ecu: "KGM_60", job: "B" }, result([{ B: 2 }]))).toBe(true);
+    expect(store.load(START)!.reads["KGM_60:B"]).toMatchObject({ sets: [{ B: 2 }] });
+  });
+
   it("newestVariant: the variant of the newest read sent to the name, from the newest session that has one", () => {
     let t = 1_000;
     const store = new SnapshotStore(sessions, () => (t += 1_000));

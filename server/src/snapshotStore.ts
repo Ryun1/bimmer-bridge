@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { JobResult } from "./apiTypes.js";
-import type { ResultSet } from "./formatCommon.js";
+import { keptEntriesWarning, type ResultSet } from "./formatCommon.js";
 
 /**
  * The snapshot store: every full car read of a car session, one JSON file per session
@@ -51,6 +51,8 @@ export class SnapshotStore {
   private readonly dir: string;
   private readonly now: () => number;
   private readonly log: (m: string) => void;
+  /** The files whose unrecognised entries were logged. */
+  private readonly keptLogged = new Set<string>();
 
   constructor(dir: string, now: () => number = Date.now, log: (m: string) => void = () => {}) {
     this.dir = dir;
@@ -62,29 +64,25 @@ export class SnapshotStore {
    * Stores a full read in the session that started at `sessionStart` (ms); true when written.
    * Only a job status of OKAY is stored, and not a read trimmed with `results`. A file that
    * exists but cannot be read is never overwritten: that would drop the session's other reads.
+   * What this server does not recognise in it (a newer server's fields and entries) is written back.
    */
   record(sessionStart: number, req: { ecu: string; job: string; args?: string; results?: string }, r: JobResult): boolean {
     if (r.jobStatus !== "OKAY" || (req.results ?? "").trim() !== "") return false;
     const start = startText(sessionStart);
     const path = join(this.dir, fileName(start));
-    const { snapshot, readable } = this.read(path, start);
+    const { stored, readable } = this.read(path, start);
     if (!readable) return false;
     const args = (req.args ?? "").trim();
     const ecu = req.ecu.toUpperCase();
     const job = req.job.toUpperCase();
-    snapshot.reads[args === "" ? `${ecu}:${job}` : `${ecu}:${job}:${args.toUpperCase()}`] = {
-      ecu,
-      job,
-      args,
-      at: new Date(this.now()).toISOString(),
-      variant: r.variant ?? null,
-      sets: r.sets,
-    };
+    const read: SnapshotRead = { ecu, job, args, at: new Date(this.now()).toISOString(), variant: r.variant ?? null, sets: r.sets };
+    const key = args === "" ? `${ecu}:${job}` : `${ecu}:${job}:${args.toUpperCase()}`;
+    const next = { ...stored, start, reads: { ...stored.reads, [key]: read } };
     try {
       mkdirSync(this.dir, { recursive: true });
       // Per write, so two server processes never rename each other's half-written file.
       const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      writeFileSync(tmp, JSON.stringify(snapshot, null, 2) + "\n", "utf8");
+      writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
       renameSync(tmp, path);
       return true;
     } catch (e) {
@@ -131,31 +129,43 @@ export class SnapshotStore {
     return Object.keys(snapshot.reads).length ? snapshot : null;
   }
 
-  /** The file's snapshot, and whether it may be rewritten: missing, invalid or misshapen reads as empty and may be replaced; any other read error may not. */
-  private read(path: string, start: string): { snapshot: SessionSnapshot; readable: boolean } {
-    const empty = (): SessionSnapshot => ({ start, reads: {} });
+  /**
+   * The file's snapshot, the file as `stored` (unrecognised entries included), and whether it may be
+   * rewritten: missing, invalid or misshapen reads as empty and may be replaced; any other read
+   * error may not.
+   */
+  private read(path: string, start: string): { snapshot: SessionSnapshot; stored: { reads: Record<string, unknown> }; readable: boolean } {
+    const empty = (readable: boolean) => ({ snapshot: { start, reads: {} }, stored: { reads: {} }, readable });
     let text: string;
     try {
       text = readFileSync(path, "utf8");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { snapshot: empty(), readable: true };
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return empty(true);
       this.log(`warning: could not read ${path} (${(e as Error).message}); it is not written until it can be read.`);
-      return { snapshot: empty(), readable: false };
+      return empty(false);
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
       this.log(`warning: ${path} is not valid JSON; the next read replaces it.`);
-      return { snapshot: empty(), readable: true };
+      return empty(true);
     }
     const reads = (parsed as { reads?: unknown } | null)?.reads;
     if (typeof reads !== "object" || reads === null || Array.isArray(reads)) {
       this.log(`warning: ${path} is not a snapshot; the next read replaces it.`);
-      return { snapshot: empty(), readable: true };
+      return empty(true);
     }
-    const out = empty();
-    for (const [k, v] of Object.entries(reads)) if (isRead(v)) out.reads[k] = v;
-    return { snapshot: out, readable: true };
+    const snapshot: SessionSnapshot = { start, reads: {} };
+    const unknown: string[] = [];
+    for (const [k, v] of Object.entries(reads)) {
+      if (isRead(v)) snapshot.reads[k] = v;
+      else unknown.push(k);
+    }
+    if (unknown.length && !this.keptLogged.has(path)) {
+      this.keptLogged.add(path);
+      this.log(keptEntriesWarning(path, unknown));
+    }
+    return { snapshot, stored: parsed as { reads: Record<string, unknown> }, readable: true };
   }
 }
