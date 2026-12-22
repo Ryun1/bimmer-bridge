@@ -29,14 +29,17 @@ describe("the reader's states", () => {
   const CLOSING: ReaderState = STATES.closing;
   const IDLE: ReaderState = STATES.idle;
 
+  /** A caller's mistake, and thrown as one. */
+  const TWICE = "taken twice";
+
   /** What each event changes; a state that is not named stays as it is, the same object. */
-  const CHANGES: { event: ReaderEvent; as?: string; to: Partial<Record<Name, ReaderState>> }[] = [
+  const CHANGES: { event: ReaderEvent; as?: string; to: Partial<Record<Name, ReaderState | typeof TWICE>> }[] = [
     { event: { type: "open", link: NEW, for: "one-shot" }, to: { idle: { name: "opening", link: NEW, for: "one-shot" } } },
     { event: { type: "open", link: NEW, for: "log" }, to: { idle: { name: "opening", link: NEW, for: "log" } } },
     { event: { type: "opened", link: L }, to: { "opening for a one-shot": STATES["ready, in use"], "opening for a log": STATES["logging, not begun"] } },
     { event: { type: "opened", link: NEW }, as: "another link opened", to: {} },
-    { event: { type: "take", for: "one-shot" }, to: { ready: STATES["ready, in use"], "ready, in use": STATES["ready, in use"] } },
-    { event: { type: "take", for: "log" }, to: { ready: STATES["logging, not begun"], "ready, in use": STATES["logging, not begun"] } },
+    { event: { type: "take", for: "one-shot" }, to: { ready: STATES["ready, in use"], "ready, in use": TWICE } },
+    { event: { type: "take", for: "log" }, to: { ready: STATES["logging, not begun"], "ready, in use": TWICE } },
     { event: { type: "done" }, to: { ready: STATES.ready, "ready, in use": STATES.ready } },
     { event: { type: "begun", log: LOG }, to: { "logging, not begun": STATES.logging } },
     { event: { type: "not begun", keep: true }, to: { "logging, not begun": STATES.ready } },
@@ -58,6 +61,10 @@ describe("the reader's states", () => {
   it.each(CHANGES.flatMap(({ event, as, to }) => (Object.keys(STATES) as Name[]).map((from) => ({ from, what: as ?? Object.values(event).filter((v) => typeof v !== "object").join(" "), event, to: to[from] }))))(
     "$from, $what",
     ({ from, event, to }) => {
+      if (to === TWICE) {
+        expect(() => nextState(STATES[from], event)).toThrow("in use");
+        return;
+      }
       const next = nextState(STATES[from], event);
       if (to === undefined) expect(next).toBe(STATES[from]);
       else expect(next).toEqual(to);

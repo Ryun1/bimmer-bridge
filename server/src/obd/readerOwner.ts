@@ -89,7 +89,9 @@ export function nextState(s: ReaderState, e: ReaderEvent): ReaderState {
     case "opened":
       return s.name === "opening" && s.link === e.link ? held(s.link, s.for) : s;
     case "take":
-      return s.name === "ready" ? held(s.link, e.for) : s;
+      if (s.name !== "ready") return s;
+      if (s.inUse) throw new Error("the open reader was taken while in use: every use has its turn in ReaderOwner.serial");
+      return held(s.link, e.for);
     case "done":
       return s.name === "ready" ? released(s.link) : s;
     case "begun":
@@ -279,9 +281,10 @@ export class ReaderOwner {
     return run;
   }
 
-  /** The open reader, taken for `use`: the one there is, or a new link once the last one is gone. */
-  private async reader(use: "one-shot" | "log"): Promise<{ link: ReaderLink; open: OpenReader }> {
+  /** The open reader, taken for `use`: the one there is, or a new link once the last one is gone. `check` throws when it is no longer wanted after that wait. */
+  private async reader(use: "one-shot" | "log", check: () => void = () => {}): Promise<{ link: ReaderLink; open: OpenReader }> {
     for (;;) {
+      check();
       const s = this.state;
       if (s.name === "shutdown") throw closing();
       if (s.name === "ready") {
@@ -329,7 +332,8 @@ export class ReaderOwner {
    * Gives the reader to a new log. `prepare` is awaited with the reader open; `begin` then makes the
    * log and starts it on the session it is given. A stop or a shutdown that comes before `begin`
    * (opening takes seconds) is not missed: it is looked for before and after each wait, and from the last
-   * look to the log nothing is awaited. A start that comes to nothing releases what it opened, and leaves open what was open before it.
+   * look to the log nothing is awaited. A reader that was open before is asked for the car first, as an open
+   * asks: the ignition may be off since, and a log that has started counts as recording. A start that comes to nothing releases what it opened, and leaves open what was open before it.
    */
   startLog<T>(prepare: () => Promise<void>, begin: (reader: OpenReader) => { log: RunningLog; result: T }): Promise<T> {
     const start: LogStart = { cancelled: false };
@@ -345,12 +349,15 @@ export class ReaderOwner {
       }
       // On classic Bluetooth only the first open after a pairing carries data: the log goes on with an open reader.
       const wasOpen = this.state.name === "ready";
-      const { link, open } = await this.reader("log").catch((e: unknown) => {
-        // A start the user stopped says so, whether or not the reader would have opened.
+      const unlessStopped = (e: unknown): never => {
+        // A start the user stopped says so, whether or not the reader would have opened, or the car answered.
         if (start.cancelled) check();
         throw e;
-      });
+      };
+      const { link, open } = await this.reader("log", check).catch(unlessStopped);
       try {
+        check();
+        if (wasOpen) await open.session.findCar().catch(unlessStopped);
         check();
         await prepare();
         check();

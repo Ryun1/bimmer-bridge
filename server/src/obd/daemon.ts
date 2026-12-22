@@ -681,8 +681,8 @@ class Daemon implements DaemonHandle {
       return last === null ? { stopped: false } : { stopped: false, session: last.session, endReason: last.endReason, summary: this.summary(last) };
     }
     await run.done;
-    await this.audit({ time: new Date(), tool: "obdlogd:logStop", outcome: "ok", durationMs: performance.now() - t0, job: run.session });
-    return { stopped: true, session: run.session, endReason: run.endReason, summary: this.summary(run) };
+    await this.audit({ time: new Date(), tool: "obdlogd:logStop", outcome: "ok", durationMs: performance.now() - t0, job: starting ? `${run.session} (starting)` : run.session });
+    return { stopped: true, ...(starting ? { starting } : {}), session: run.session, endReason: run.endReason, summary: this.summary(run) };
   }
 
   private summary(run: LogRun): string {
