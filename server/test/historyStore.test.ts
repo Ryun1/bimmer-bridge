@@ -146,12 +146,18 @@ describe("HistoryStore", () => {
     expect(saved.version).toBe(2);
     expect(saved[KEY]).toEqual({ previous: newer, current: { at: new Date(DAY + 5).toISOString(), session: DAY, sets: [{ A: 2 }] }, note: "x" });
     expect(saved[PM1]).toEqual({ previous: entry(1, 1), current: newer });
-    // An unrecognised current moves to previous, as any current of another session does.
+    // An unrecognised current is set aside: the good previous stays the one to compare with.
     expect(store.record(PM1, DAY, [{ A: 3 }])).toBe(true);
     saved = JSON.parse(readFileSync(file, "utf8"));
-    expect(saved[PM1].previous).toEqual(newer);
-    expect(saved[PM1].current.sets).toEqual([{ A: 3 }]);
-    expect(store.baseline(PM1, DAY)).toBeUndefined();
+    expect(saved[PM1]).toEqual({ previous: entry(1, 1), current: { at: new Date(DAY + 5).toISOString(), session: DAY, sets: [{ A: 3 }] }, unrecognised: [newer] });
+    expect(store.baseline(PM1, DAY)).toEqual({ at: entry(1, 1).at, sets: [{ A: 1 }] });
+    // A second one does not push out the first.
+    const again = { ...newer, at: 6 };
+    writeFileSync(file, JSON.stringify({ ...saved, [PM1]: { ...saved[PM1], current: again } }));
+    expect(store.record(PM1, DAY, [{ A: 4 }])).toBe(true);
+    saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved[PM1].unrecognised).toEqual([newer, again]);
+    expect(store.baseline(PM1, DAY)?.sets).toEqual([{ A: 1 }]);
     expect(log.mock.calls).toEqual([[`warning: ${file} holds 3 entries this server does not recognise (version, ${KEY} previous, ${PM1} current): kept in the file, not used.`]]);
   });
 

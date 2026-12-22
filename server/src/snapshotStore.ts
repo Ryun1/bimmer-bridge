@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { JobResult } from "./apiTypes.js";
-import { keptEntriesWarning, type ResultSet } from "./formatCommon.js";
+import { isObject, keptEntriesWarning, type ResultSet } from "./formatCommon.js";
 
 /**
  * The snapshot store: every full car read of a car session, one JSON file per session
@@ -42,9 +42,10 @@ function fileName(start: string): string {
 }
 
 function isRead(v: unknown): v is SnapshotRead {
-  if (typeof v !== "object" || v === null) return false;
-  const e = v as Record<string, unknown>;
-  return typeof e.ecu === "string" && typeof e.job === "string" && typeof e.args === "string" && typeof e.at === "string" && Array.isArray(e.sets);
+  if (!isObject(v)) return false;
+  // Every view scans all reads of a session, so one that passes here must not break them.
+  if (v.variant !== undefined && v.variant !== null && typeof v.variant !== "string") return false;
+  return typeof v.ecu === "string" && typeof v.job === "string" && typeof v.args === "string" && typeof v.at === "string" && Array.isArray(v.sets) && v.sets.every(isObject);
 }
 
 export class SnapshotStore {

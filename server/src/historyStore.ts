@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import type { JobResult } from "./apiTypes.js";
 import type { OdometerOffsets } from "./mileage.js";
-import { keptEntriesWarning, type ResultSet } from "./formatCommon.js";
+import { isObject, keptEntriesWarning, type ResultSet } from "./formatCommon.js";
 import type { CarEvent } from "./carLog.js";
 
 /**
@@ -93,8 +93,6 @@ export function historyKey(r: JobResult, requestedEcu: string): string | null {
   return HISTORY_JOBS[sgbd]?.includes(job) ? `${sgbd}:${job}` : null;
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-
 function isEntry(v: unknown): v is Entry {
   if (!isObject(v)) return false;
   const e = v;
@@ -137,18 +135,19 @@ export class HistoryStore {
    * Stores a full read; true when it was written. A read from a new car session moves `current`
    * to `previous` first. A file that exists but cannot be read (EACCES, EIO…) is never
    * overwritten: that would drop every other key in it. What this server does not recognise in
-   * the file (a newer server's fields and entries) is written back; an unrecognised `current`
-   * moves to `previous` as one of another session does.
+   * the file (a newer server's fields and entries) is written back; an unrecognised `current` goes
+   * to the slot's `unrecognised` list, so it does not push out the `previous` to compare with.
    */
   record(key: string, sessionStart: number, sets: ResultSet[]): boolean {
     // Re-read so that another server process's keys survive.
     const { stored, readable } = this.read();
     if (!readable) return false;
     const slot = isObject(stored[key]) ? stored[key] : {};
-    const sameSession = isObject(slot.current) && slot.current.session === sessionStart;
-    const previous = slot.current && !sameSession ? slot.current : slot.previous;
+    const old = isEntry(slot.current) ? slot.current : undefined;
+    const previous = old && old.session !== sessionStart ? old : slot.previous;
+    const aside = slot.current !== undefined && !old ? { unrecognised: [...(Array.isArray(slot.unrecognised) ? slot.unrecognised : []), slot.current] } : {};
     const current: Entry = { at: new Date(this.now()).toISOString(), session: sessionStart, sets };
-    const next = { ...stored, [key]: { ...slot, ...(previous ? { previous } : {}), current } };
+    const next = { ...stored, [key]: { ...slot, ...(previous ? { previous } : {}), current, ...aside } };
     try {
       mkdirSync(dirname(this.path), { recursive: true });
       // Per write, so two server processes never rename each other's half-written file.
