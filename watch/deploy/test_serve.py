@@ -540,29 +540,19 @@ class BindAndClients(unittest.TestCase):
             self.assertEqual(code, 2, bad)
             self.assertIsNone(cfg, bad)
 
-    def test_local_config_keys_match_the_mcp_server(self):
-        config_ts = (Path(__file__).resolve().parent.parent.parent / "server" / "src" / "config.ts"
-                     ).read_text(encoding="utf-8")
-        block = re.search(r"const LOCAL_KEYS = \[(.*?)\] as const;", config_ts, re.S).group(1)
-        self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
-        # The VM's default name: the MCP server no longer reads vmName (VM backend removed after
-        # 0.15.0); the watch server, which still finds the VM, holds the default serve.py shares.
+    def test_local_config_matches_the_watch_server(self):
+        # The two read the same keys of the same file, and share the VM's default name.
         watch_ts = (Path(__file__).resolve().parent.parent.parent / "watch" / "server" / "src" / "config.ts"
                     ).read_text(encoding="utf-8")
+        block = re.search(r"const WATCH_KEYS = \[(.*?)\] as const;", watch_ts, re.S).group(1)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', block)), serve.LOCAL_KEYS)
         self.assertIn('vmName: "%s"' % serve.VM_NAME_DEFAULT, watch_ts)
 
-    def test_retired_keys_match_the_mcp_server(self):
-        config_ts = (Path(__file__).resolve().parent.parent.parent / "server" / "src" / "config.ts"
-                     ).read_text(encoding="utf-8")
-        block = re.search(r"export const RETIRED_KEYS[^=]*= \{(.*?)\};", config_ts, re.S).group(1)
-        self.assertEqual(tuple(re.findall(r"^\s*(\w+):", block, re.M)), serve.RETIRED_KEYS)
-
-    def test_native_backend_keys_are_known_and_left_to_the_mcp_server(self):
+    def test_the_bridges_own_keys_never_warn(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "config.local.json"
             path.write_text(json.dumps({"vmName": "Win11", "backend": "native", "ediabasdPath": "/x/ediabasd",
-                                        "ediabasdConfig": "~/c.json", "dotnetRoot": 5,
-                                        "describeEnginePath": "/zig/ediabasd"}),
+                                        "dotnetRoot": 5, "obdReader": {}, "aSettingOfNextYear": [1]}),
                             encoding="utf-8")
             self.assertEqual(serve.read_local_config(path), ({"vmName": "Win11"}, []))
 
@@ -579,7 +569,7 @@ class BindAndClients(unittest.TestCase):
             local, warnings = serve.read_local_config(path)
             self.assertEqual(local, {})
             self.assertEqual(len(warnings), 3)
-            self.assertIn('unknown key "vmname"', warnings[0])
+            self.assertIn('unknown key "vmname" is ignored (did you mean "vmName"?', warnings[0])
             self.assertIn("vmMac must be a non-empty string", warnings[1])
             self.assertIn("agentPort must be a whole number", warnings[2])
             path.write_text("[1]", encoding="utf-8")
