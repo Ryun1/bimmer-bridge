@@ -19,7 +19,6 @@ const operand = @import("operand.zig");
 const errors = @import("errors.zig");
 const iface = @import("iface.zig");
 const ops_core = @import("ops_core.zig");
-const run = @import("run.zig");
 const Machine = machine.Machine;
 const Instruction = operand.Instruction;
 const Error = iface.Error;
@@ -36,19 +35,8 @@ pub const Buffers = struct {
 /// grow in, which lives as long as they do (never the machine's, which outlives every host).
 pub const Ctx = struct { interface: iface.Interface, buffers: *Buffers, arena: std.mem.Allocator };
 
-pub const mnemonics = [_][]const u8{ "xconnect", "xhangup", "xsetpar", "xawlen", "xsend", "xsendf", "xrequf", "xstopf", "xkeyb", "xstate", "xboot", "xreset", "xtype", "xvers", "xreps", "xbatt", "xgetport", "xignit", "xloopt", "xprog", "xraw", "xsetport", "xsireset" };
-
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void;
-/// The handler of each of `mnemonics`, in its order.
-const handlers = [mnemonics.len]Fn{ xconnect, xhangup, xsetpar, xawlen, xsend, xsendf, xrequf, xstopf, xkeyb, xstate, xboot, xreset, xtype, xvers, xreps, xbatt, xgetport, xignit, xloopt, xprog, xraw, xsetport, xsireset };
-
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) Error!void {
-    inline for (mnemonics, handlers) |name, h| {
-        if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
-    }
-    return error.NotPorted;
-}
+/// A handler of this file, as run.zig's opcode table names it.
+pub const Handler = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) Error!void;
 
 /// `if (!interfaceClass.Connected) SetError(EDIABAS_IFH_0056)`: whether the opcode goes on.
 /// SetError raises unless IFH-0056's trap is masked.
@@ -558,31 +546,11 @@ const Rig = struct {
         r.t.destroy();
     }
 
-    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
+    /// Runs the instruction at m.pc as the run loop does: a core opcode, or one of this file's.
     fn step(r: *Rig) !void {
-        return r.t.stepHost(exec, Ctx{ .interface = r.interface, .buffers = &r.buffers, .arena = r.t.arena.allocator() });
+        return r.t.stepHost(.iface, Ctx{ .interface = r.interface, .buffers = &r.buffers, .arena = r.t.arena.allocator() });
     }
 };
-
-test "exec: the 23 mnemonics are run.zig's host entries, each one ported" {
-    try testing.expectEqual(23, mnemonics.len);
-    var found: usize = 0;
-    for (0..operand.opcode_count) |c| {
-        const op = run.opcode(@intCast(c)).?;
-        const listed = for (mnemonics) |n| {
-            if (std.mem.eql(u8, n, op.mnemonic)) break true;
-        } else false;
-        if (listed) {
-            try testing.expect(op.kind == .host);
-            found += 1;
-        } else if (op.mnemonic[0] == 'x') {
-            // xor is a core opcode; the other x… are upstream's unimplemented ones (xopen,
-            // xsendr, …), which stay unimplemented.
-            try testing.expect(op.kind != .host);
-        }
-    }
-    try testing.expectEqual(23, found);
-}
 
 test "the ten opcodes that need a connection raise IFH-0056 on an interface that is not connected, and call nothing" {
     // Ops:2783 to :3266: xawlen xraw xreps xrequf xsend xsendf xsetpar xstopf xtype xvers check

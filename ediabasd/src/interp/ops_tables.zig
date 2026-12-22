@@ -122,20 +122,10 @@ pub const Cache = struct {
     }
 };
 
-pub const mnemonics = [_][]const u8{ "tabset", "tabseek", "tabget", "tabline", "tabseeku", "tabsetex", "tabcols", "tabrows" };
-
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
-const handlers = [mnemonics.len]Fn{ tabset, tabseek, tabget, tabline, tabseeku, tabsetex, tabcols, tabrows };
-
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted. Canceled comes only from
-/// tabsetex (a cancel inside the file's lookup or read, handed on: the run loop ends the job as
-/// cancelled).
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
-    inline for (mnemonics, handlers) |name, h| {
-        if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
-    }
-    return error.NotPorted;
-}
+/// A handler of this file, as run.zig's opcode table names it. Canceled comes only
+/// from tabsetex (a cancel inside the file's lookup or read, handed on: the run loop ends the job
+/// as cancelled).
+pub const Handler = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) run.HostError!void;
 
 /// The failures of a table that lies about itself (tables.Error.Corrupt): upstream's
 /// EndOfStreamException, OverflowException or ArgumentException.
@@ -387,9 +377,9 @@ const Rig = struct {
         return .{ .program = &r.program, .job = &r.job, .loader = r.folder orelse r.files.loader(), .cache = &r.cache, .selection = &r.selection };
     }
 
-    /// Runs the instruction at m.pc as the run loop does, a host opcode through this file's exec.
+    /// Runs the instruction at m.pc as the run loop does: a core opcode, or one of this file's.
     fn step(r: *Rig) !void {
-        return r.t.stepHost(exec, r.ctx());
+        return r.t.stepHost(.tables, r.ctx());
     }
 
     fn mask(r: *Rig, code: errors.Code) void {
@@ -407,28 +397,6 @@ fn putField(data: []u8, i: usize, at: usize, v: u32) void {
     var buf: [4]u8 = undefined;
     std.mem.writeInt(u32, &buf, v, .little);
     for (buf, data[list + 4 + i * 0x50 + at ..][0..4]) |b, *d| d.* = b ^ 0xF7;
-}
-
-test "exec: the 8 mnemonics are run.zig's host entries; another opcode is NotPorted" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    var b: SgbdBuilder = .init(arena.allocator());
-    var code: best_asm.Asm = .init(arena.allocator());
-    _ = code.op("ergs", str("X"), str("Y"));
-    const r = try Rig.create(&code, &.{b.build()}, 0, &.{});
-    defer r.destroy();
-    var found: usize = 0;
-    for (0..operand.opcode_count) |c| {
-        const op = run.opcode(@intCast(c)).?;
-        for (mnemonics) |n| {
-            if (std.mem.eql(u8, n, op.mnemonic)) {
-                try testing.expect(op.kind == .host);
-                found += 1;
-            }
-        }
-    }
-    try testing.expectEqual(8, found);
-    try testing.expectError(error.NotPorted, r.step());
 }
 
 test "tabset: a miss raises BIP-0010 and then selects the last table" {

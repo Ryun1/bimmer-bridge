@@ -592,8 +592,6 @@ pub const Engine = struct {
             .failed => |message| try self.keep(.{ .failed = message }),
             .cancelled => .cancelled,
             .step_limit => .step_limit,
-            // Not with a JobHost, which runs all 71 host opcodes.
-            .not_ported => |np| try self.keepFmt("executeJob: opcode 0x{X:0>2} at 0x{X:0>8} is not ported", .{ np.opcode, np.addr }),
         };
     }
 
@@ -873,7 +871,7 @@ pub const Engine = struct {
             error.Raised => .{ .raised = self.m.raised },
             error.OutOfMemory => error.OutOfMemory,
             error.WriteFailed => error.WriteFailed,
-            error.Failed, error.NotPorted => try self.keep(.{ .failed = self.m.failure }),
+            error.Failed => try self.keep(.{ .failed = self.m.failure }),
         };
         return null;
     }
@@ -1139,7 +1137,6 @@ const Steps = struct {
             .failed => "end failed",
             .cancelled => "end cancelled",
             .step_limit => "end steps",
-            .not_ported => "end not_ported",
         };
         try self.lines.append(self.arena, line);
     }

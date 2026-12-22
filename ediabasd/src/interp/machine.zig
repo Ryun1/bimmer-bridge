@@ -38,9 +38,8 @@ const container = @import("container.zig");
 const errors = @import("errors.zig");
 
 /// Raised: an EDIABAS error ended the job (Machine.raised holds it). Failed: any other upstream
-/// exception (Machine.failure holds its message). NotPorted: an opcode this engine does not run
-/// yet. WriteFailed: the trace writer failed.
-pub const OpError = error{ Raised, Failed, NotPorted, OutOfMemory, WriteFailed };
+/// exception (Machine.failure holds its message). WriteFailed: the trace writer failed.
+pub const OpError = error{ Raised, Failed, OutOfMemory, WriteFailed };
 pub const JobKind = enum { own, init, exit, ident };
 
 /// Upstream's Flags (EdiabasNet.cs:2161).

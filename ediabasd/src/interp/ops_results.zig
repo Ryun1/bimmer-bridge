@@ -30,18 +30,8 @@ pub const Ctx = struct {
     arena: std.mem.Allocator,
 };
 
-pub const mnemonics = [_][]const u8{ "ergb", "ergw", "ergd", "ergi", "ergr", "ergs", "ergy", "ergc", "ergl", "enewset", "ergsysi", "etag", "iupdate", "irange", "iincpos" };
-
-const Fn = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
-const handlers = [mnemonics.len]Fn{ ergb, ergw, ergd, ergi, ergr, ergs, ergy, ergc, ergl, enewset, ergsysi, etag, iupdate, irange, iincpos };
-
-/// Runs `op` if it is one of `mnemonics`; any other opcode is NotPorted.
-pub fn exec(ctx: Ctx, m: *Machine, op: *const run.Opcode, ins: *const Instruction) OpError!void {
-    inline for (mnemonics, handlers) |name, h| {
-        if (std.mem.eql(u8, op.mnemonic, name)) return h(ctx, m, ins);
-    }
-    return error.NotPorted;
-}
+/// A handler of this file, as run.zig's opcode table names it.
+pub const Handler = *const fn (ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void;
 
 /// The failures of the two caps (D17, D18), for the end of a job's own newSet too.
 pub const sets_cap_message = std.fmt.comptimePrint("results: more than {d} result sets in one job", .{results.max_sets});
@@ -186,7 +176,6 @@ pub fn iupdate(ctx: Ctx, m: *Machine, ins: *const Instruction) OpError!void {
 }
 
 const testing = std.testing;
-const errors = @import("errors.zig");
 const best_asm = @import("../testing/best_asm.zig");
 const reg = best_asm.reg;
 const TestRig = operand.TestRig;
@@ -216,14 +205,9 @@ const Rig = struct {
         return .{ .store = &r.store, .progress = &r.progress, .request_init = &r.request_init, .arena = r.t.arena.allocator() };
     }
 
-    /// Runs the instruction at m.pc as the run loop does: decode, pc past it, exec. Not
-    /// TestRig.stepHost, which runs a core opcode's handler: this file's exec is given every
-    /// opcode, so a core one is NotPorted (the exec test).
+    /// Runs the instruction at m.pc as the run loop does: a core opcode, or one of this file's.
     fn step(r: *Rig) !void {
-        const m = &r.t.m;
-        const i = try operand.decode(m, run.isNear);
-        m.pc = i.next;
-        try exec(r.ctx(), m, run.opcode(i.opcode).?, &i);
+        return r.t.stepHost(.results, r.ctx());
     }
 
     /// The open set as it would close.
@@ -234,27 +218,6 @@ const Rig = struct {
 
 fn str(comptime s: []const u8) best_asm.Arg {
     return .{ .imm_str = s ++ "\x00" };
-}
-
-test "exec: every mnemonic of the list is this file's, every other is NotPorted, and the list is run.zig's host entries for it" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    var a: best_asm.Asm = .init(arena.allocator());
-    _ = a.op("move", .{ .reg_l = reg.L0 }, .{ .imm8 = 1 });
-    const r = try Rig.create(&a, 1024);
-    defer r.destroy();
-    var found: usize = 0;
-    for (0..operand.opcode_count) |c| {
-        const op = run.opcode(@intCast(c)).?;
-        for (mnemonics) |n| {
-            if (std.mem.eql(u8, n, op.mnemonic)) {
-                try testing.expect(op.kind == .host);
-                found += 1;
-            }
-        }
-    }
-    try testing.expectEqual(15, found);
-    try testing.expectError(error.NotPorted, r.step()); // move is not this file's
 }
 
 test "erg*: each type stores the cast upstream makes" {
@@ -504,12 +467,15 @@ test "irange resets the position to -1; iupdate keeps the text" {
     try testing.expectEqualStrings("Next", p.text);
 }
 
-/// Runs the rig's job to its end through run.runJob, the result opcodes through exec.
+/// Runs the rig's job to its end through run.runJob, on a host that has only this file's opcodes.
 fn runAll(r: *Rig) !run.Outcome {
     const H = struct {
         fn execFn(c: *anyopaque, m: *Machine, op: *const run.Opcode, ins: *const Instruction) run.HostError!void {
             const rig: *Rig = @ptrCast(@alignCast(c));
-            return exec(rig.ctx(), m, op, ins);
+            return switch (op.kind) {
+                .results => |h| h(rig.ctx(), m, ins),
+                else => m.fail("the test's host has only the result opcodes"),
+            };
         }
     };
     return run.runJob(&r.t.m, .{ .host = .{ .ctx = r, .execFn = H.execFn } });
