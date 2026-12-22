@@ -39,9 +39,9 @@ const SILENT_MS = 30_000;
 const usable = (l: SampleLine) => typeof l.pid === "string" && Number.isFinite(l.v) && Number.isFinite(l.m) && Number.isFinite(Date.parse(l.t));
 const isoTime = (ms: number) => (Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : "");
 
-/** The readings of one bucket on one side of a gap. */
+/** The readings of one bucket within one part of the log. */
 interface Row {
-  segment: number;
+  part: number;
   bucket: number;
   /** The first and last reading's monotonic ms. */
   first: number;
@@ -50,23 +50,25 @@ interface Row {
 }
 
 /**
- * The readings in buckets, in file order. A gap line starts a new segment and a bucket never
- * spans two, so no value mixes the two sides of a gap: the monotonic clock alone cannot tell them
- * apart, as it stands still while the Mac sleeps.
+ * The readings in buckets, in file order. A gap line, or a silence of over SILENT_MS, starts a new
+ * part of the log and a bucket never spans two, so no value mixes the two sides of a gap: the
+ * monotonic clock alone cannot tell them apart, as it stands still while the Mac sleeps.
  */
 function rowsOf(s: Session, pids: ReadonlySet<string>, fromM: number, toM: number, bMs: number): { rows: Row[]; skews: number[] } {
   const rows: Row[] = [];
-  /** Per segment: the wall clock less the monotonic one. One value each, never going back, so a clock set during a log does not reorder rows. */
+  /** Per part: the wall clock less the monotonic one. One value each, never going back, so a clock set during a log does not reorder rows. */
   const skews: number[] = [];
-  let segment = 0;
+  let gapSince = true;
   for (const l of s.lines) {
-    if (isGap(l)) segment++;
+    if (isGap(l)) gapSince = true;
     if (!isSample(l) || !usable(l) || !pids.has(l.pid) || l.m < fromM || l.m > toM) continue;
-    skews[segment] ??= Math.max(Date.parse(l.t) - l.m, ...skews.filter((x) => x !== undefined).slice(-1));
-    const bucket = Math.floor(l.m / bMs);
     let row = rows[rows.length - 1];
-    if (row === undefined || row.segment !== segment || row.bucket !== bucket) {
-      row = { segment, bucket, first: l.m, last: l.m, cells: new Map() };
+    if (gapSince || row === undefined || l.m - row.last > SILENT_MS) skews.push(Math.max(Date.parse(l.t) - l.m, ...skews.slice(-1)));
+    gapSince = false;
+    const part = skews.length - 1;
+    const bucket = Math.floor(l.m / bMs);
+    if (row === undefined || row.part !== part || row.bucket !== bucket) {
+      row = { part, bucket, first: l.m, last: l.m, cells: new Map() };
       rows.push(row);
     }
     row.last = Math.max(row.last, l.m);
@@ -101,13 +103,13 @@ export function seriesText(s: Session, o: SeriesOptions): string {
   const bMs = sec * 1000;
   const { rows, skews } = rowsOf(s, new Set(shown), fromM, toM, bMs);
   const csv = [["time", "offset_s", ...shown.map((p) => pidInfo(p).key)].join(",")];
-  const line = (m: number, segment: number, cells: string[]) => csv.push([isoTime(m + (skews[segment] ?? 0)), String(Math.round(m) / 1000), ...cells].join(","));
+  const line = (m: number, part: number, cells: string[]) => csv.push([isoTime(m + (skews[part] ?? 0)), String(Math.round(m) / 1000), ...cells].join(","));
   rows.forEach((r, i) => {
     const prev = rows[i - 1];
-    const broken = prev !== undefined && prev.segment !== r.segment;
-    if (prev !== undefined && (broken || r.first - prev.last > SILENT_MS)) line(prev.last + 1, prev.segment, shown.map(() => ""));
-    // After a gap the bucket's start can lie before it: the row is timed at its first reading.
-    line(broken ? r.first : r.bucket * bMs, r.segment, shown.map((p) => {
+    const starts = prev === undefined || prev.part !== r.part;
+    if (prev !== undefined && starts) line(prev.last + 1, prev.part, shown.map(() => ""));
+    // A part can start inside a bucket, whose own start then lies in or before the gap.
+    line(starts ? r.first : r.bucket * bMs, r.part, shown.map((p) => {
       const c = r.cells.get(p);
       return c === undefined ? "" : CODED.has(p) ? String(c.last) : sig(c.sum / c.n);
     }));
@@ -120,7 +122,7 @@ export function seriesText(s: Session, o: SeriesOptions): string {
   });
   const out = [
     head,
-    `Mean per ${sec} s${note}; time is the bucket's start (UTC; after a gap, its first reading), offset_s the seconds from the log's start. An empty cell: no reading. A row with no values: a gap, or over ${SILENT_MS / 1000} s with no reading; never join a line across it.`,
+    `Mean per ${sec} s${note}; time is the bucket's start (UTC; first and after a gap, the first reading), offset_s the seconds from the log's start. An empty cell: no reading. A row with no values: a gap, or over ${SILENT_MS / 1000} s with no reading; never join a line across it.`,
     `Columns: ${columns.join("; ")}.`,
   ];
   if (absent.length > 0) out.push(`Left out, no reading in this window: ${absent.join(", ")}.`);

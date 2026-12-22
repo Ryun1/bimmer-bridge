@@ -1000,8 +1000,8 @@ start, ISO 8601 UTC), `offset_s` (seconds from the log's start) and one per PID 
 value the PID's mean in the bucket to four significant figures (`fuel_status`, `o2_present` and
 `obd_standard` are codes: the last reading). An empty cell is a bucket with no reading. A gap splits
 the bucket it falls in and leaves a row with no values, however short it is, so no value mixes its
-two sides and no line is joined across it; over 30 s with no reading leaves one too. The first row
-after a gap has the time of its first reading. After the Mac slept, `time` is the wall clock's and
+two sides and no line is joined across it; over 30 s with no reading does the same. The first row,
+and the first after a gap, has the time of its first reading. After the Mac slept, `time` is the wall clock's and
 `offset_s` the monotonic one's, which stood still: give `from` and `to` as offsets then. No reading of any PID asked for: a line saying so and what the
 window holds, no table.
 

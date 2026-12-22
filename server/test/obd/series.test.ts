@@ -54,6 +54,20 @@ describe("seriesText", () => {
     expect(table(seriesText(session([rd(0, "ATRV", 14), rd(10, "ATRV", 14), rd(20, "ATRV", 14)]), { pids: ["volts"], bucketSec: 5 }))).toHaveLength(4);
   });
 
+  it("over 30 s with no reading inside one bucket splits it too: no mean of both sides, no two rows with one time", () => {
+    expect(table(seriesText(session([rd(0, "05", 90), rd(4, "05", 90), rd(95, "05", 30), rd(130, "05", 28)]), { pids: ["coolant"], bucketSec: 120 }))).toEqual([
+      "time,offset_s,coolant", `${at(0)},0,90`, `${at(4001)},4.001,`, `${at(95_000)},95,30`, `${at(95_001)},95.001,`, `${at(130_000)},130,28`,
+    ]);
+    const near = table(seriesText(session([rd(59.999, "05", 1), rd(95, "05", 2)]), { pids: ["coolant"], bucketSec: 60 })).slice(1).map((r) => r.split(",")[0]);
+    expect(new Set(near).size).toBe(near.length);
+  });
+
+  it("the first row is never timed in or before a gap that comes before it", () => {
+    const s = session([gap(0, 3), ...ramp(3, 14), gap(14, 17), ...ramp(17, 20)]);
+    expect(table(seriesText(s, { pids: ["rpm"], bucketSec: 10 }))[1]).toBe(`${at(3000)},3,1006`);
+    expect(table(seriesText(s, { pids: ["rpm"], bucketSec: 10, from: "+00:15" }))).toEqual(["time,offset_s,rpm", `${at(17_000)},17,1018`]);
+  });
+
   it("a Mac that slept (no monotonic time passed): the two sides never share a mean, and the times after it are the wall clock's", () => {
     const hour = 3600;
     // As the logger writes it: the gap's m0 is the loop before the last reading.
