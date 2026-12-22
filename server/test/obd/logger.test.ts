@@ -390,7 +390,7 @@ describe("Logger", () => {
   });
 
   it("a reader that stopped answering is a lost link once its search time is over: gap, reconnect", async () => {
-    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(700)) })], { weights: { rpm: 1 }, maxDurationMs: 4_000 }, (i) => (i === 0 ? { dieOn: "010C" } : {}));
+    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(700)) })], { weights: { rpm: 1 }, maxDurationMs: 4_000 }, (i) => (i === 0 ? { dieOn: "010C" } : {}), 0, "", undefined, 100);
     await r.logger.run();
     const lines = r.lines();
     const status = ofType(lines, "error").map((e) => e.status);
