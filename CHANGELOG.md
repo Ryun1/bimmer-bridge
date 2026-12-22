@@ -58,6 +58,26 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
 ([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
 
+**Fixes in the server's checks around a send.**
+
+- **The approvals notice is not lost.** A call that reads the engine's `health` more than once (the
+  drain read, a vehicle order read with its decoder) could drop the `[approvals changed]` notice
+  and the audit line's `approvals_changed=1`. It now shows every change it saw, each once.
+- **The sweep and the census judge their limits as a request is written.** A request that waited
+  behind another tool's could go out after the call's time budget or the 10 min car-session limit
+  had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
+- **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
+  analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
+  the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
+  before, so it can now refuse a job for a send that comes after one. As before, each send is
+  judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
+  The saved verdicts are judged again once: warm the pre-flight cache at the desk
+  ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
+- **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
+  the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
+  sources are not sent. What was read is shown, and what was not sent is named
+  ([tools.md](docs/tools.md#ediabas_read_faults)).
+
 **An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
 `bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,
 in the captures folder or as `--out` names it, never over a file. `obd_log_read` takes `pids` (up to
