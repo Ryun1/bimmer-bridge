@@ -17,7 +17,7 @@ import { BridgeError, describeAgentError, engineError } from "../src/errors.js";
 import { loadConfig } from "../src/config.js";
 import { itemErrorText } from "../src/formatEdiabas.js";
 import { REPLAY_NOTICE, REPLAY_WARNING } from "../src/format.js";
-import { SnapshotStore } from "../src/snapshotStore.js";
+import { SessionLog } from "../src/sessionLog.js";
 import { VehicleOrderStore } from "../src/vehicleOrder.js";
 import type { KeepAwake } from "../src/keepAwake.js";
 import type { EnginePinCheck } from "../src/enginePin.js";
@@ -168,7 +168,7 @@ afterAll(() => {
 async function connect(parts: Partial<ServerParts> & Pick<ServerParts, "ediabas">) {
   const dataDir = parts.dataDir ?? mkdtempSync(join(tmpdir(), "native-tools-data-"));
   if (parts.dataDir === undefined) DATA_DIRS.push(dataDir);
-  const stores = { dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) };
+  const stores = { dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SessionLog(join(dataDir, "sessions")) };
   const server = buildServer({ policy, audit: { record: async () => {} }, log: () => {}, telegramsSha256: TELEGRAMS_SHA, nativeHealth: async () => nativeHealth(), ...stores, ...parts });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -1066,7 +1066,7 @@ describe("the session store is always there", () => {
     const backend = new StubBackend();
     const dataDir = mkdtempSync(join(tmpdir(), "native-report-"));
     onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
+    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SessionLog(join(dataDir, "sessions")) });
     const r = await call("ediabas_session_report", { save: true });
     expect(r.isError).toBeFalsy();
     expect(r.text).toMatch(/^No car session is stored on this Mac yet/);
@@ -1078,7 +1078,7 @@ describe("the session store is always there", () => {
     const backend = new StubBackend();
     const dataDir = mkdtempSync(join(tmpdir(), "native-trend-"));
     onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }));
-    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SnapshotStore(join(dataDir, "sessions")) });
+    const { call } = await connect({ ediabas: backend, dataDir, capturesDir: join(dataDir, "captures"), snapshots: new SessionLog(join(dataDir, "sessions")) });
     const r = await call("ediabas_trend");
     expect(r.isError).toBeFalsy();
     // The empty table: no stored read, no hand row, then the column sources.
@@ -1194,7 +1194,7 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     const backend = orderBackend();
     const logs: string[] = [];
     let healthCalls = 0;
-    const snapshots = new SnapshotStore(join(dataDir, "sessions"));
+    const snapshots = new SessionLog(join(dataDir, "sessions"));
     const c = await connect({
       ediabas: backend,
       nativeHealth: async () => health(++healthCalls),
@@ -1239,7 +1239,7 @@ describe("the vehicle order read from the car on native (vehicleOrder.ecu)", () 
     expect(touches).toBe(1);
     const sessions = t.snapshots.sessions();
     expect(sessions).toHaveLength(1);
-    expect(Object.keys(t.snapshots.load(sessions[0]!.start)!.reads)).toEqual(["CAS:C_FA_LESEN"]);
+    expect(t.snapshots.readings(sessions[0]!.start)!.map((r) => `${r.asked}:${r.job}`)).toEqual(["CAS:C_FA_LESEN"]);
   });
 
   // PE-R32: a latch found before the decoder is a final-class failure of its run: the call is an error, not a note.
@@ -2917,7 +2917,7 @@ describe("a tool's own time limit is judged again as its request is written (it 
     const now = () => clock.t;
     const dataDir = mkdtempSync(join(tmpdir(), "native-at-write-"));
     DATA_DIRS.push(dataDir);
-    const c = await connect({ ediabas: backend, now, dataDir, snapshots: new SnapshotStore(join(dataDir, "sessions"), now) });
+    const c = await connect({ ediabas: backend, now, dataDir, snapshots: new SessionLog(join(dataDir, "sessions"), now) });
     return { ...c, clock, backend };
   }
 

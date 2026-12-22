@@ -29,7 +29,7 @@ import { sessionsDir } from "../../src/obd/protocol.js";
 import { ObdActions, type ObdToolDeps } from "../../src/obd/tools.js";
 import { PolicyGuard } from "../../src/policy.js";
 import { buildServer, createAppServer } from "../../src/server.js";
-import { SnapshotStore } from "../../src/snapshotStore.js";
+import { SessionLog } from "../../src/sessionLog.js";
 import { FakeElm, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
@@ -127,7 +127,7 @@ async function connect(obd: ObdToolDeps | null = obdDeps()) {
     },
     dataDir: dir,
     capturesDir: join(dir, "captures"),
-    snapshots: new SnapshotStore(join(dir, "sessions")),
+    snapshots: new SessionLog(join(dir, "sessions")),
     battery: { warnBelowVolts: 12.2 },
     obd: obd ?? undefined,
   });

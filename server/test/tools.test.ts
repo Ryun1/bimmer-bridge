@@ -13,7 +13,7 @@ import { createAppServer } from "../src/server.js";
 import { loadConfig, type ExpectedModules, type ObdReaderSettings } from "../src/config.js";
 import { localTime } from "../src/formatCommon.js";
 import { PolicyGuard } from "../src/policy.js";
-import { SnapshotStore } from "../src/snapshotStore.js";
+import { SessionLog } from "../src/sessionLog.js";
 import { agentErr, defaultResponders, jobResult, jobsResponder, phase2Health, sendingCode, startStubEngine, type Reply, type Responder, type StubEngine } from "./stubEngine.js";
 
 let dir: string;
@@ -1100,15 +1100,19 @@ describe("the previous-read store", () => {
   });
 });
 
-describe("the snapshot store", () => {
+/** Each stored line of the one session file in `folder`, as `ASKED:JOB[:args]` with its sets. */
+async function storedReads(folder: string): Promise<{ key: string; sets: unknown[] }[]> {
+  const files = await readdir(folder);
+  expect(files).toEqual([expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ\.jsonl$/)]);
+  const lines = (await readFile(join(folder, files[0]!), "utf8")).split("\n").filter((l) => l !== "");
+  return lines.map((l) => JSON.parse(l) as { asked: string; job: string; args: string; sets: unknown[] }).map((r) => ({ key: `${r.asked}:${r.job}${r.args === "" ? "" : `:${r.args}`}`, sets: r.sets }));
+}
+const storedKeys = async (folder: string): Promise<string[]> => (await storedReads(folder)).map((r) => r.key).sort();
+
+describe("the session log", () => {
   const sessionsDir = () => join(dir, "data", "sessions");
   const withDir = () => ({ EDIABAS_DATA_DIR: join(dir, "data") });
   const bodies = () => toolRequests().map((r) => JSON.parse(r.body).items as Record<string, unknown>[]);
-  const snapshot = async () => {
-    const files = await readdir(sessionsDir());
-    expect(files).toHaveLength(1);
-    return JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { args: string }> };
-  };
 
   it("read_faults with details records FS_LESEN and each FS_LESEN_DETAIL", async () => {
     override("POST /ediabas/jobs", jobsResponder({ faults: { N62_TUE: [0x2ded, 0x2ef4] } }));
@@ -1117,7 +1121,7 @@ describe("the snapshot store", () => {
     expect(r.isError).toBeFalsy();
     expect(bodies()).toHaveLength(2);
     // The first read of the session is recorded too.
-    expect(Object.keys((await snapshot()).reads).sort()).toEqual(["N62_TUE:FS_LESEN", "N62_TUE:FS_LESEN_DETAIL:11757", "N62_TUE:FS_LESEN_DETAIL:12020"]);
+    expect(await storedKeys(sessionsDir())).toEqual(["N62_TUE:FS_LESEN", "N62_TUE:FS_LESEN_DETAIL:11757", "N62_TUE:FS_LESEN_DETAIL:12020"]);
   });
 
   it("ediabas_job records a read, but not a trimmed one or an interface one", async () => {
@@ -1128,7 +1132,7 @@ describe("the snapshot store", () => {
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT", results: "X" });
     await expect(readdir(sessionsDir())).rejects.toThrow();
     await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
-    expect(Object.keys((await snapshot()).reads)).toEqual(["NVE_65:IDENT"]);
+    expect(await storedKeys(sessionsDir())).toEqual(["NVE_65:IDENT"]);
   });
 });
 
@@ -2044,10 +2048,10 @@ describe("ediabas_watch", () => {
   };
   const ok = (sets: Record<string, unknown>[], job = "STATUS_TASTE"): Reply => ({ status: 200, body: jobResult("NVE_65", job, sets) });
 
-  it("each run extends the car session; only the last read is snapshotted", async () => {
+  it("each run extends the car session; only the last read is stored", async () => {
     const clock = { t: 0 };
     override("POST /ediabas/job", ticking(clock, (i) => ok([{ STAT_TASTE: i < 2 ? 0 : 1, JOB_STATUS: "OKAY" }])));
-    const record = vi.spyOn(SnapshotStore.prototype, "record");
+    const record = vi.spyOn(SessionLog.prototype, "record");
     const spawned: string[] = [];
     const keepAwake = new KeepAwake((cmd) => (spawned.push(cmd), { kill() {} }), () => {}, () => clock.t);
     const { call, auditLines } = await connect({ now: () => clock.t, keepAwake, env: { EDIABAS_DATA_DIR: join(dir, "data") } });
@@ -2061,9 +2065,7 @@ describe("ediabas_watch", () => {
     expect(r.text).toContain("(1 read without change)\n+00:02 STAT_TASTE 0 → 1\nRan 3 times in 3 s.\n\nCar session: 2 s since the first read from the car");
     // Only the last read is saved, with its value.
     expect(record).toHaveBeenCalledTimes(1);
-    const files = await readdir(sessionsDir());
-    const snap = JSON.parse(await readFile(join(sessionsDir(), files[0]!), "utf8")) as { reads: Record<string, { sets: unknown[] }> };
-    expect(snap.reads["NVE_65:STATUS_TASTE"]!.sets).toEqual([{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }]);
+    expect(await storedReads(sessionsDir())).toEqual([{ key: "NVE_65:STATUS_TASTE", sets: [{ STAT_TASTE: 1, JOB_STATUS: "OKAY" }] }]);
     expect(spawned.length).toBeGreaterThan(0);
     expect((await auditLines()).at(-1)).toMatch(/\tediabas_watch\tok\t\d+\tecu=NVE_65\tjob=STATUS_TASTE\tframes=\d+(\tframesSha=[0-9a-f]{12})?$/);
   });
@@ -2335,9 +2337,7 @@ describe("ediabas_sweep", () => {
     expect(r.text).toContain(`Vehicle order from the copied fa.trc (${join(dir, "fa.trc")}), written`);
     expect(r.text).toContain("Expected and answering (2): CAS (always), CDC_E65 ($672)");
     expect(r.text).toMatch(/\n\nCar session: /);
-    const files = await readdir(join(dataDir(), "sessions"));
-    const snap = JSON.parse(await readFile(join(dataDir(), "sessions", files[0]!), "utf8")) as { reads: Record<string, unknown> };
-    expect(Object.keys(snap.reads).sort()).toEqual(["CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
+    expect(await storedKeys(join(dataDir(), "sessions"))).toEqual(["CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
     const state = JSON.parse(await readFile(join(dataDir(), "sweep.json"), "utf8")) as { sessions: string[]; stopped: { final: boolean } };
     expect(state.sessions).toEqual(["2026-12-02T10:00:00Z"]);
     expect(state.stopped.final).toBe(true);
@@ -2617,9 +2617,7 @@ describe("ediabas_sweep", () => {
       expect(r.text).toContain("Swept 2 of 2 (0 left).");
       expect(r.text).toContain("Expected and answering (2): CAS (always), CDC_E65 ($1AA)");
       // The order read is a car read: kept in the session; the decoder is not.
-      const files = await readdir(join(dataDir(), "sessions"));
-      const snap = JSON.parse(await readFile(join(dataDir(), "sessions", files[0]!), "utf8")) as { reads: Record<string, unknown> };
-      expect(Object.keys(snap.reads).sort()).toEqual(["CAS:C_FA_LESEN", "CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
+      expect(await storedKeys(join(dataDir(), "sessions"))).toEqual(["CAS:C_FA_LESEN", "CAS:FS_LESEN", "CDC_E65:FS_LESEN", "N62_TUE:STATUS_IBS_MESSWERTE", "NVE_65:IDENT"]);
       // PE-R19: nothing the sweep prints or logs carries the stream.
       expect(r.text).not.toContain(ORDER_STREAM);
       expect(logs.join("\n")).not.toContain(ORDER_STREAM);

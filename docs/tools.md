@@ -439,7 +439,7 @@ one that waited behind another tool's request until the time was up is not sent.
 first run, the answer is `Stopped at +mm:ss: the watch's time was up while its first run waited
 behind another request; nothing was sent.` Each run sends `timeoutSeconds: 10`. Policy checked and
 `/health` read once; the pre-flight runs once before its first run. Every run extends the car
-session; only the last read is saved to the session snapshot; a low battery in any read prints the
+session; only the last read is stored ([The session log](#the-session-log)); a low battery in any read prints the
 warning once at the top.
 
 **Errors and refusals.** The first error ends it with `Stopped at +mm:ss: [code] …` after the lines
@@ -547,7 +547,7 @@ car-session line. When every module is done: a table of the idents, the count of
 answered, the changes since the previous stored census and where it was stored. With
 `vehicleOrder.ecu` set, a fresh run first reads the vehicle order from the car, as the sweep does
 (a final-class failure of the read or its decoder ends the call as an error and stops the run for
-good; the read's answer, `FAHRZEUGAUFTRAG` included, is in the car session's snapshot and so in
+good; the read's answer, `FAHRZEUGAUFTRAG` included, is stored with the car session and so in
 `ediabas_session_report`'s readings, as when the owner reads it by hand). A fresh start first
 prints where the vehicle order came from, as the sweep does. A module that does not answer is `no
 answer`, never reported as missing. The exact lines:
@@ -615,7 +615,7 @@ and by the code in its own set, whatever name it was sent to.
 ### `ediabas_changes`
 
 Compares the newest stored car session (or the one named) with the previous one. Engine request:
-none (reads the Mac's own session snapshots, `<dataDir>/sessions/`).
+none (reads the Mac's own stored sessions, `<dataDir>/sessions/`).
 
 **Arguments.**
 
@@ -673,7 +673,7 @@ car log unpowered at that read, ` (F51 out since 2026-12-16, car log)`.
 
 ### `ediabas_session_report`
 
-A stored car session as markdown. Engine request: none (reads the Mac's own session snapshots,
+A stored car session as markdown. Engine request: none (reads the Mac's own stored sessions,
 `<dataDir>/sessions/`).
 
 **Arguments.**
@@ -715,7 +715,7 @@ its place) is a `config_error` naming the folder and the failing path.
 ### `ediabas_visit_report`
 
 One HTML file of a stored visit, for a reader with neither Claude nor the bridge (a mechanic, the
-owner a year later). Engine request: none (reads the Mac's own files: the session snapshots, the car
+owner a year later). Engine request: none (reads the Mac's own files: the stored sessions, the car
 log, `trend-seed.json` and, with `obdReader` set, the OBD logs; no recorder is asked).
 
 **Arguments.**
@@ -753,7 +753,7 @@ passed on. No session stored says so and writes nothing.
 ### `ediabas_fault_history`
 
 One timeline per fault code across the hand-kept seed and the stored car sessions. Engine request:
-none (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the session snapshots).
+none (reads the Mac's own files: `<dataDir>/fault-history-seed.json` and the stored sessions).
 
 **Arguments.** At least one of `ecu` and `code`.
 
@@ -782,7 +782,7 @@ named in the first line and not used.
 ### `ediabas_module_check`
 
 The expected modules against the ones that answered. Engine request: none (reads the Mac's own
-files: the stored order, the copy `vehicleOrder.file` names, the session snapshots and
+files: the stored order, the copy `vehicleOrder.file` names, the stored sessions and
 `sweep.json`).
 
 **Arguments.**
@@ -810,7 +810,7 @@ counts every car session the sweep read in.
    cannot be read or is not a whole order, `Vehicle order: the copied fa.trc was not compared with
    the car's order: {why}.`).
 3. The sections `Expected and answering`, `Expected but silent` (silent in the sweep only; the
-   snapshots hold no failures), `Expected, not read in this session`, `Answering but not expected`,
+   stored sessions hold no failures), `Expected, not read in this session`, `Answering but not expected`,
    `expectedSilent`, `Option codes with no byOption entry`; an empty section is left out.
 4. One line per `optionChecks` entry in `config.local.json` (for example
    `[{ "code": "322", "label": "Comfort Access" }]`): `$322 Comfort Access: in the vehicle order
@@ -831,7 +831,7 @@ the stored ones.
 ### `ediabas_trend`
 
 A table of battery and wake-up values across the stored reads and the hand-kept rows. Engine
-request: none (reads the Mac's own files: the session snapshots, `<dataDir>/sessions/`, and
+request: none (reads the Mac's own files: the stored sessions, `<dataDir>/sessions/`, and
 `<dataDir>/trend-seed.json`).
 
 **Arguments.**
@@ -1211,7 +1211,7 @@ pre-flight, then the job with `timeoutSeconds: 10`; a would-latch verdict sends 
 note; the 10 min car-session limit and the budget are checked first, as for every job, and when
 either would stop it the call ends there with `Vehicle order not read from the car: <reason>.` and
 the loop's `Stopped: …` line, saving no run, so the next call is still a fresh run and reads the
-order first; it is kept in the session snapshot and extends the session; a final-class failure
+order first; it is stored and extends the session; a final-class failure
 stops the run for good, as on the first voltage read) and its offline decode (BMW's offline decoder
 `FA FA_STREAM2STRUCT` on this Mac, whose final-class failure does the same), then the expected list
 and the resume-or-start decision; without a car session nothing is sent and the call is refused as
@@ -1220,8 +1220,8 @@ module in the current car session (by `ediabas_job` or an earlier call) is used,
 `Vehicle order already read from the car in this car session (CAS C_FA_LESEN, <time>): not read again.`
 A refusal after the read went out (the first voltage read refused, say) says `Only the vehicle
 order read (CAS C_FA_LESEN) was sent.` in place of `Nothing was sent.`, and the order's lines follow
-it. The order read is a car read like any other: its answer, `FAHRZEUGAUFTRAG` included, is in the
-car session's snapshot and so in `ediabas_session_report`'s readings, as when the owner reads it by
+it. The order read is a car read like any other: its answer, `FAHRZEUGAUFTRAG` included, is stored
+with the car session and so in `ediabas_session_report`'s readings, as when the owner reads it by
 hand.
 
 **Groups.** The modules go to the engine in groups of up to six, each group one `jobs` request
@@ -1311,7 +1311,7 @@ the group's answer is in, while that module's answer is handled, and then the de
 details first) is shared by a module's fault and info details, and the rest are listed as not
 detailed. An `IS_LESEN` with no answer (`IFH-0009`) prints `no info memory (IS_LESEN not
 answered)`; any other `IS_LESEN` error prints its code and text in the module's line. Every read is
-saved to the session snapshot and extends the car session.
+stored and extends the car session.
 
 **With `census: true`** the sweep reads the census in the same pass, so the list is gone through
 once, not twice. After a group's request has been handled, and with no stop, one more request asks
@@ -1783,21 +1783,35 @@ are set; see [`bridge_health`](#bridge_health)). A second Mac server process tha
 starts its own car session and can shift the stored earlier read: "new" can then be wrong. KGM block
 2 record 0 is the open period: its counts grow during the day, so it shows as new on most reads.
 
-### Session snapshots
+### The session log
 
-Every full car read of a car session is also saved in `<EDIABAS_DATA_DIR>/sessions/` (default
+Every full car read of a car session is saved in `<EDIABAS_DATA_DIR>/sessions/` (default
 `~/Library/Application Support/ediabas-bridge/sessions/`; on Linux
-`$XDG_DATA_HOME/ediabas-bridge/sessions/`, or `~/.local/share/...`), one JSON file per session named
-by its start time (`YYYY-MM-DDTHH-mm-ssZ.json`, UTC), holding the last read of each `ECU:JOB` (or
-`ECU:JOB:args`, so each `FS_LESEN_DETAIL` code is its own entry) with its time, the SGBD that
-answered and its result sets. Saved: job status `OKAY` from a module in the car, from
-`ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` (including the detail reads),
-`ediabas_vehicle_status` and `ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with `results`,
-errors. The first read that opens a car session is saved. A file that exists but cannot be read is
-never overwritten; a failed write only goes to the server log. An entry the server does not
-recognise is not used, stays in the file when it is rewritten (a new read of the same key replaces
-it), and is named once in the server log.
+`$XDG_DATA_HOME/ediabas-bridge/sessions/`, or `~/.local/share/...`), one file per session named by
+its start time (`YYYY-MM-DDTHH-mm-ssZ.jsonl`, UTC), one line of JSON per read, in the order they
+were taken:
 
+`{"v":1,"at":"2026-12-22T10:00:07.000Z","asked":"D_MOTOR","variant":"N62_TUE","job":"FS_LESEN","args":"","sets":[…]}`
+
+`asked` is the name the job was sent to and `variant` the SGBD that answered (`null` when the engine
+did not name one). A job read again in a session is another line, so the earlier read stays; the
+views show the last. Saved: job status `OKAY` from a module in the car, from `ediabas_job`,
+`ediabas_jobs`, `ediabas_read_faults` (including the detail reads), `ediabas_vehicle_status` and
+`ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with
+`results`, errors. The first read that opens a car session is saved.
+
+**Nothing stored is changed.** A session file is only read or added to, one line in one write, so two
+servers can use the folder at once. There is no limit on the number or the size of the files and none
+is deleted. A line that is not whole (a write cut off by a crash or a full disk) is not used, and
+neither is a line of another version (`v`) or shape; each stays where it is and is named once in the
+server log, without its text. A write that fails goes to the server log only, and the read is shown
+all the same. The files hold the VIN where a job returned it; a new one can be read by its owner only.
+
+**Sessions stored by 0.17.0 and earlier** are `.json` files in the same folder, each with the last
+read of each `ECU:JOB[:args]`. They are read as before and never written: one that is not valid JSON
+or has another shape, or an entry the server does not recognise, stays as it is and is named once in
+the server log. A session can be in both kinds of file. An older server does not see the `.jsonl`
+files.
 ### Distances and mileage stamps
 
 **Distances are miles first**, km in brackets: `100,000 mi (160,935 km)`. Miles are rounded down. A

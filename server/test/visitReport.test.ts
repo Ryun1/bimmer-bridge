@@ -6,7 +6,7 @@ import type { CarEvent } from "../src/carLog.js";
 import { visitLogs } from "../src/obd/visitLogs.js";
 import { timelineOf } from "../src/readings.js";
 import { storedVisit, trendUpTo, visitStore } from "../src/sessionReportInputs.js";
-import { SnapshotStore } from "../src/snapshotStore.js";
+import { SessionLog } from "../src/sessionLog.js";
 import { buildVisitReport, saveVisitReport, visitChanges, visitReportNote, type VisitLog, type VisitReport } from "../src/visitReport.js";
 import { renderVisitReport } from "../src/visitReportHtml.js";
 import { maskDeep, maskVin } from "../src/vinMask.js";
@@ -32,7 +32,7 @@ const volts = (v: number): Read => ["N62_TUE", "STATUS_IBS_MESSWERTE", "", [{ ST
 
 function report(o: { session?: string; vin?: boolean; obdLogs?: VisitLog[] | string | null; events?: CarEvent[] } = {}): VisitReport {
   // As the tool does it (server.ts).
-  const { store, vins } = visitStore(new SnapshotStore(join(dir, "sessions")), o.vin ?? false);
+  const { store, vins } = visitStore(new SessionLog(join(dir, "sessions")), o.vin ?? false);
   const events = o.vin ? (o.events ?? []) : maskDeep(o.events ?? [], vins);
   const tl = timelineOf(store);
   const visit = storedVisit(tl, o.session, {}, events);
@@ -186,7 +186,7 @@ describe("the visit report", () => {
     await session("2026-12-01T09:00:00Z", [block3]);
     await session("2026-12-13T19:00:00Z", [["CAS", "FS_LESEN", "", []]]);
     await session("2026-12-15T09:00:00Z", [block3]);
-    const tl = timelineOf(new SnapshotStore(join(dir, "sessions")));
+    const tl = timelineOf(new SessionLog(join(dir, "sessions")));
     // The visit before lacks it: the newest earlier one, as in the changes.
     expect(storedVisit(tl, undefined, {}, [])).toMatchObject({ prevStart: "2026-12-13T19:00:00Z", block3Previous: { at: Date.parse("2026-12-01T09:00:00Z") } });
     expect(storedVisit(tl, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });

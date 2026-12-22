@@ -7,7 +7,7 @@ import { cleanText, configError } from "./errors.js";
 import { REPLAY_NOTICE } from "./format.js";
 import type { NativeHealth } from "./nativeClient.js";
 import { createPreflight, nativeHealthStamp, preflightDecision, preflightOrThrow, preflightStamp, safeCheck, type Preflight, type PreflightConfig, type StampHealth } from "./preflight.js";
-import type { SnapshotStore } from "./snapshotStore.js";
+import type { SessionLog } from "./sessionLog.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 
 /** What the SGBD says a job's results mean (valueMeanings.ts); reads its file when it is not held yet. Never throws. */
@@ -27,7 +27,7 @@ export interface EngineGuardDeps {
   backendError: string | undefined;
   approvals: ApprovalWatch;
   preflight: PreflightConfig;
-  snapshots: SnapshotStore;
+  snapshots: SessionLog;
   dataDir: string;
   now: () => number;
   log: (message: string) => void;

@@ -256,7 +256,7 @@ describe("CarCall", () => {
       const r = rig({
         ...(item ? { item } : {}),
         session: { record: (e) => void did.push(`session ${e}`), isCarEcu: (e) => e !== "TMODE", startedAt: () => 1 },
-        snapshots: { record: (_s, q) => (did.push(`stored ${q.ecu}:${q.job}`), true) },
+        snapshots: { record: (_s, q) => (did.push(`stored ${q.ecu}:${q.job}`), null) },
         keepAwake: { touch: () => void did.push("awake") },
       });
       return { ...r, did };

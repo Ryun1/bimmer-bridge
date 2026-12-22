@@ -6,7 +6,7 @@ import type { CarSession } from "./carSession.js";
 import { BridgeError, engineAnswerUnreadable, notSentAfterFinal } from "./errors.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { checkAll, type PolicyGuard } from "./policy.js";
-import type { SnapshotStore } from "./snapshotStore.js";
+import type { SessionLog } from "./sessionLog.js";
 
 /**
  * The only way a tool sends a job to the car. A `CarCall` lives for one tool call; it sends only
@@ -97,7 +97,7 @@ export interface CarCallDeps {
   policy: PolicyGuard;
   guard: SendGuard;
   session: Pick<CarSession, "record" | "isCarEcu" | "startedAt">;
-  snapshots: Pick<SnapshotStore, "record">;
+  snapshots: Pick<SessionLog, "record">;
   /** Held awake while a car session is open; default none. */
   keepAwake?: Pick<KeepAwake, "touch"> | undefined;
 }

@@ -25,7 +25,7 @@ import { OBD_NARROW, ObdActions, registerObdTools, type ObdToolDeps } from "./ob
 import { createOrderCapture } from "./orderCapture.js";
 import { PolicyGuard, fileSha256 } from "./policy.js";
 import type { PreflightConfig } from "./preflight.js";
-import { SnapshotStore } from "./snapshotStore.js";
+import { SessionLog } from "./sessionLog.js";
 import { TelegramRule } from "./telegramRule.js";
 import { READ_ONLY, registerTool, type ToolRuntime } from "./toolDef.js";
 import { carLogTools } from "./tools/carLog.js";
@@ -111,7 +111,7 @@ export interface ServerParts {
   /** The previous-read store for the history jobs; default none (nothing stored or compared). */
   history?: HistoryStore | undefined;
   /** Where every full car read of a car session is saved (<dataDir>/sessions); always set, as config always names dataDir. */
-  snapshots: SnapshotStore;
+  snapshots: SessionLog;
   /** The owner's car log (<dataDir>/car-log.json); default one in dataDir. */
   carLog?: CarLogStore | undefined;
   /** Where ediabas_session_report and ediabas_trend save (config capturesDir); always set. */
@@ -318,7 +318,7 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
     telegramsSha256,
     keepAwake: deps.keepAwake,
     history: new HistoryStore(config.historyPath, deps.now, log),
-    snapshots: new SnapshotStore(join(config.dataDir, "sessions"), deps.now, log),
+    snapshots: new SessionLog(join(config.dataDir, "sessions"), deps.now, log),
     carLog: new CarLogStore(join(config.dataDir, CAR_LOG_FILE), deps.now, log),
     capturesDir: config.capturesDir,
     ownerStore: config.ownerStore,

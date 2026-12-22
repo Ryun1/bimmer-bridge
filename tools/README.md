@@ -71,7 +71,7 @@ node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm
 Asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
 opens no cable, and its cache stamp is the engine's name and version, as the MCP server's is. A
 setting that asks for the VM is refused as the server refuses it. `regression` checks every
-`ECU:JOB` seen `OKAY` (the stored sessions, `last-reads.json`, the audit log) plus the jobs
+`ECU:JOB` seen `OKAY` (the stored sessions, the audit log) plus the jobs
 `ediabas_vehicle_status` sends, and prints the lines that are not `clear` and a count; `warm` fills
 the pre-flight cache with the modules of `skills/bimmer-bridge/references/ecu-map.md` before a car
 session (`FS_LESEN`, `IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL` and `IDENT` of each). It

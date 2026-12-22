@@ -335,7 +335,7 @@ Not a key: `ediabas_trend`'s hand-kept rows go in `<data dir>/trend-seed.json`, 
 `{ "date": "YYYY-MM-DD", "dashMi"?, "soc"?, "restingV"?, "ibsV"?, "note"?, "source": "…" }`, and
 `ediabas_fault_history`'s in `<data dir>/fault-history-seed.json`.
 
-**Where the server keeps its files.** The data directory (`<data dir>`: session snapshots, the
+**Where the server keeps its files.** The data directory (`<data dir>`: the stored car sessions, the
 sweep and census state, captures, the pre-flight cache, the stored vehicle order, the car log
 `car-log.json`, the OBD reader's session files in `obd-logs/` and its recorder's socket, lock and
 log in `obd/`) is

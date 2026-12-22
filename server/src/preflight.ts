@@ -9,7 +9,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { SgbdFiles } from "./backend.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { ANALYSER_VERSION, analyseJob, type SentTelegram } from "./sgbdCode.js";
-import type { SnapshotStore } from "./snapshotStore.js";
+import type { SessionLog } from "./sessionLog.js";
 import { CONCEPT_BMW_FAST, type TelegramRule } from "./telegramRule.js";
 import { sgbdFileSha256 } from "./sgbdFile.js";
 
@@ -522,7 +522,7 @@ export type StampHealth = { version?: string | undefined; telegramsSha256?: stri
  */
 export function createPreflight(o: {
   client: Pick<SgbdFiles, "describeFileJob">;
-  snapshots: Pick<SnapshotStore, "newestVariant"> | undefined;
+  snapshots: Pick<SessionLog, "newestVariant"> | undefined;
   rule: TelegramRule;
   dataDir: string | undefined;
   health: StampHealth | null;

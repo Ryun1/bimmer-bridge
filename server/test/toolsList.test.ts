@@ -10,7 +10,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { buildServer } from "../src/server.js";
 import type { EdiabasBackend } from "../src/backend.js";
 import { PolicyGuard } from "../src/policy.js";
-import { SnapshotStore } from "../src/snapshotStore.js";
+import { SessionLog } from "../src/sessionLog.js";
 
 it("tools/list is exactly the committed answer", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tools-list-"));
@@ -21,7 +21,7 @@ it("tools/list is exactly the committed answer", async () => {
     policy: PolicyGuard.load(),
     audit: { record: async () => {} },
     log: () => {},
-    snapshots: new SnapshotStore(join(dir, "sessions")),
+    snapshots: new SessionLog(join(dir, "sessions")),
     capturesDir: join(dir, "captures"),
     dataDir: dir,
     obd: { dataDir: dir, capturesDir: join(dir, "captures"), reader: { kind: "spp", path: "/dev/cu.OBDII" }, bleHelperPath: "/nonexistent/obd-ble" },

@@ -28,7 +28,7 @@ export function fakeCar(p: FakeCarParts): CarCall {
       policy: p.policy ?? ANY_JOB,
       guard: { health: async () => {}, preflight: async () => [], preflightOne: async () => ({ warning: null }), ...p.guard },
       session: p.session ?? { record: () => {}, isCarEcu: () => true, startedAt: () => null },
-      snapshots: p.snapshots ?? { record: () => true },
+      snapshots: p.snapshots ?? { record: () => null },
       keepAwake: p.keepAwake,
     },
     p.call ?? newCallState(),

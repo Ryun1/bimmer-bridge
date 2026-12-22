@@ -95,8 +95,8 @@ Every file is in `server/src/`.
 | repeated and whole-car reads | `watch.ts`, `carLoop.ts`, `sweep.ts`, `sweepState.ts`, `census.ts`, `batteryGuard.ts` | `ediabas_watch` (one status job run again for a short while); the guarded send loop of `ediabas_sweep` and `ediabas_census` (groups of up to six modules, one `jobs` request each; the sweep's `census: true` reads `IDENT` in the same pass), with the sweep's state file and the census of expected modules; the low-voltage warning |
 | drain read | `drainRead.ts`, `chargeAccounting.ts`, `wakeDating.ts` | `ediabas_drain_read`'s steps and their run; the engine-off discharge between two reads of the DME's charge counters; clock times for `KGM_60`'s wake-up rows |
 | car log | `carLog.ts`, `carLogViews.ts` | the owner's dated events (`car_log_*`) in `car-log.json`, and the car log in the other views |
-| previous reads and snapshots | `historyStore.ts`, `snapshotStore.ts`, `formatHistory.ts`, `formatBattery.ts` | keeps the last car read of each history job and each car read's snapshot, so the views can mark what is new since an earlier car session |
-| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `sessionReportInputs.ts`, `visitReport.ts`, `visitReportHtml.ts`, `vinMask.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files |
+| stored reads | `sessionLog.ts`, `snapshotStore.ts`, `readings.ts`, `historyStore.ts`, `formatHistory.ts`, `formatBattery.ts` | appends each car read to its session's file (`snapshotStore.ts` reads the files of 0.17.0 and earlier); `readings.ts` alone says which module a read is of, which sessions are one visit and which read is the earlier one; `historyStore.ts` keeps the last car read of each history job, so the views can mark what is new since an earlier car session |
+| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `sessionReportInputs.ts`, `visitReport.ts`, `visitReportHtml.ts`, `vinMask.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files, and compare as `readings.ts` says |
 | SGBD desk lookups | `faultText.ts`, `findJobs.ts`, `valueMeanings.ts` | `ediabas_fault_text`, `ediabas_find_jobs`; value meanings quoted from an SGBD's result descriptions |
 | vehicle order | `vehicleOrder.ts`, `orderCapture.ts`, `faTrc.ts`, `mileage.ts` | the vehicle order (FA), from the car or a copied `fa.trc`; module odometers against the dash (`odometerOffsets`) |
 | engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
@@ -238,7 +238,7 @@ What the MCP server and the OBD recorder write there (the tools that use each: [
 | File | Written by | Holds |
 |---|---|---|
 | `last-reads.json` | `historyStore.ts` | the last car read of each history job |
-| `sessions/` | `snapshotStore.ts` | each car session's snapshot |
+| `sessions/` | `sessionLog.ts` | every car read, one `.jsonl` file per car session, only ever added to; the `.json` files of 0.17.0 and earlier, read and never written ([tools.md](tools.md#the-session-log)) |
 | `preflight-cache.json` | `preflight.ts` | the pre-flight's verdicts ([safety.md](safety.md#the-pre-flight-telegram-check)) |
 | `car-log.json` | `carLog.ts` (`car_log_add`, `car_log_remove`) | the owner's dated events: a fuse out or in, locked, a drive |
 | `sweep.json`, `census/` | `sweepState.ts`, `census.ts` | the sweep's state; the census records |

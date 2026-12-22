@@ -144,8 +144,6 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   the registration.
 - The live battery view prints the closed-circuit cycles decoded, not in the DME's German, and
   `ediabas_fault_history` prints a frequency of -1 as `not counted`, as the other views do.
-- An entry in a session file or in `last-reads.json` that the server does not recognise is kept when
-  the file is rewritten, and named once in the server log. It was dropped without a word.
 - The car log is not overwritten when a second server wrote it between this one's read and its
   write: the change is made again on the new list, and after 5 tries it is refused with a message
   ([tools.md](docs/tools.md#the-car-log-file)).
@@ -157,6 +155,22 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - `ediabas_session_report` asks the engine nothing, as documented: it could read an SGBD table for a
   value's meaning, and so start an engine or wait behind a running sweep. It names the reads whose
   meanings may be missing for that reason.
+- A module read through its group (`D_MOTOR`) one day and by its own name (`N62_TUE`) the next is one
+  module in `ediabas_changes`, under its own name: it was two, each "not read" on one side or compared
+  with an older read. `ediabas_fault_history` with a group's name shows the module that answered and
+  says so; it said the group was never read.
+- A code's detail read is found whatever name of the module it was sent to, in the changes, the
+  reports and the frequencies. A list read through `D_KGM` with its details read from `KGM_60` was
+  shown without them, and an entry could be called "has not occurred" though its detail said it had.
+
+**Every read of a car session is kept.** The server adds each car read as a line to
+`sessions/<start>.jsonl` and never changes a line, so a job read again in a session no longer
+replaces the earlier read, and two servers can store at once without losing one. The `.json` files of
+0.17.0 and earlier are still read, and never written: a file or an entry the server does not
+recognise stays as it is and is named once in the server log, where the next read used to replace
+it. An older server does not show the sessions stored from now on
+([tools.md](docs/tools.md#the-session-log)).
+
 **`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
 failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and
