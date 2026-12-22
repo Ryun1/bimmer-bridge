@@ -56,6 +56,8 @@ export function chargeBetween(prev: SnapshotRead, cur: SnapshotRead): ChargeDelt
   const regB = counter(cur.sets, LAST_REGISTRATION)?.value;
   if (regA !== undefined && regB !== undefined && regA !== regB) {
     why = `not calculated: a battery was registered between the reads, which resets the counters (the DME's last registration, on its own scale: ${formatKm(regA)}, then ${formatKm(regB)})`;
+  } else if ((regA === undefined) !== (regB === undefined)) {
+    why = `not calculated: the last battery registration was not read in the ${regA === undefined ? "earlier" : "later"} read`;
   }
   for (const [label, key] of COUNTERS) {
     const a = counter(prev.sets, key);

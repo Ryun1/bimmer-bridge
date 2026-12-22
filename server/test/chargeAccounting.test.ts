@@ -7,13 +7,13 @@ interface Counters {
   charge?: number;
   discharge?: number;
   running?: number;
-  /** The last registration's km (default 204,000). */
-  registeredKm?: number;
+  /** The last registration's km (default 204,000); null: not in the read. */
+  registeredKm?: number | null;
 }
 
 /** A stored N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 read with the three charge counters (Ah) given. */
 function read(at: string, c: Counters): SnapshotRead {
-  const set: Record<string, unknown> = { STAT_BATTERIETAUSCH_LETZTER_WERT: c.registeredKm ?? 204_000 };
+  const set: Record<string, unknown> = c.registeredKm === null ? {} : { STAT_BATTERIETAUSCH_LETZTER_WERT: c.registeredKm ?? 204_000 };
   if (c.charge !== undefined) Object.assign(set, { STAT_BATTERIELADUNG_GESAMT_WERT: c.charge, STAT_BATTERIELADUNG_GESAMT_EINH: "Ah" });
   if (c.discharge !== undefined) Object.assign(set, { STAT_BATTERIEENTLADUNG_GESAMT_WERT: c.discharge, STAT_BATTERIEENTLADUNG_GESAMT_EINH: "Ah" });
   if (c.running !== undefined) Object.assign(set, { STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: c.running, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_EINH: "Ah" });
@@ -82,6 +82,18 @@ describe("chargeBetween", () => {
     // Named before a lower or missing counter: it is the cause.
     const lower = chargeBetween(read(T1, EARLIER), read(T2, { charge: 3.1, discharge: 1.2, registeredKm: 204_630 }));
     expect(lower.why).toMatch(/^not calculated: a battery was registered between the reads/);
+  });
+
+  it("no average when only one read has the last registration, naming the read that lacks it; neither: as without the check", () => {
+    const lacks = { registeredKm: null };
+    const earlier = chargeBetween(read(T1, { ...EARLIER, ...lacks }), read(T2, LATER));
+    expect(earlier.off).toBeUndefined();
+    expect(earlier.why).toBe("not calculated: the last battery registration was not read in the earlier read");
+    expect(earlier.lines).toHaveLength(3);
+    const later = chargeBetween(read(T1, EARLIER), read(T2, { ...LATER, ...lacks }));
+    expect(later.off).toBeUndefined();
+    expect(later.why).toBe("not calculated: the last battery registration was not read in the later read");
+    expect(chargeBetween(read(T1, { ...EARLIER, ...lacks }), read(T2, { ...LATER, ...lacks })).off?.mA).toBe(213);
   });
 
   it("no average when the engine-running counter rose more than the total discharge", () => {
