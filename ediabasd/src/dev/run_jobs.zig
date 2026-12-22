@@ -1,4 +1,4 @@
-//! `ediabasd-run run`: a coverage job list (reference/harness/coverage/*.json) through the Zig engine, one
+//! `ediabasd-run run`: a coverage job list (policy/cases/jobs/*.json) through the Zig engine, one
 //! JSONL record per job, byte for byte as `coverage run` (reference/harness/coverage/Program.cs) writes them
 //! for the .NET engine, so that `coverage compare --exact` can hold one engine to the other.
 //!
@@ -113,7 +113,7 @@ pub const lacks_sends = "the recording written lacks this send and every later s
 
 /// Upstream's test folder (the build's `-Dtest_ecu_dir`, by default the submodule's).
 pub const default_ecu: []const u8 = build_options.test_ecu_dir;
-/// reference/harness/coverage/jobs.json, corpus a.
+/// policy/cases/jobs/jobs.json, corpus a.
 pub const default_jobs: []const u8 = build_options.coverage_jobs;
 
 /// Upstream's own test SGBDs (Sgbds.Allowed), the only ones a run on upstream's folder may name.

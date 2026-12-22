@@ -64,7 +64,7 @@ public sealed class NumericCasesTests
 
     static double[] CastInputs() => [.. Reals, .. ExtraCasts];
 
-    /// "" first, then every distinct format of reference/harness/coverage/jobs.json's runs (the text after "="),
+    /// "" first, then every distinct format of policy/cases/jobs/jobs.json's runs (the text after "="),
     /// then the extra ones, each once, in that order.
     static List<string> Formats()
     {

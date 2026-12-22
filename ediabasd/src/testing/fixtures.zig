@@ -1,5 +1,5 @@
 //! The hand-assembled test SGBDs, for the ops upstream's own test SGBDs never run. The .NET
-//! engine runs them as the reference (reference/harness/coverage/fixture-jobs.json; golden files
+//! engine runs them as the reference (policy/cases/jobs/fixture-jobs.json; golden files
 //! policy/cases/golden/fixtures-offline.jsonl and trace-fixtures.txt.gz on the offline interface,
 //! fixtures-capture.jsonl, fixtures-capture-calls.jsonl and trace-fixtures-capture.txt.gz on the
 //! capture interface); the Zig engine is judged against what it gives.
