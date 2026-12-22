@@ -64,10 +64,12 @@ describe("judgeCode on code that jumps or cannot be followed", () => {
     expect(judgeCode(rule, Buffer.from([...START_ROUTINE, ...xsend, 0xff, 0x00])).verdict).toBe("would_latch");
   });
 
-  it("a read framed for KWP2000* is not would_latch: the gate allows it under that concept", () => {
+  // Every send is judged as BMW-FAST, though the gate allows this read under KWP2000* (010D). It
+  // stays: the replay does not know which concept the job sets, and a job refused today must not
+  // start to be sent on a guess about it. The error is on the side of blocking.
+  it("a wholly known read framed for KWP2000* is would_latch", () => {
     const v = judgeCode(rule, Buffer.from([...moveS0([0xb8, 0x12, 0xf1, 0x02, 0x1a, 0x80]), ...xsend, ...eoj]));
-    expect(v.verdict).toBe("not_checked");
-    expect(judgeCode(rule, Buffer.from([...moveS0([0xb8, 0x12, 0xf1, 0x02, 0x31, 0x05]), ...xsend, ...eoj])).verdict).toBe("would_latch");
+    expect(v).toEqual({ verdict: "would_latch", detail: "sends $1A 80 (ReadECUIdentification); the telegram gate refuses it" });
   });
 
   const NOT_FOLLOWED = "its code could not be followed to its end";

@@ -69,8 +69,9 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 - **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
   analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
   the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
-  before, so it can now refuse a job whose forbidden send came after one, which the frame gate
-  would have refused, with a latch. The saved verdicts are judged again once: warm the pre-flight cache at the desk
+  before, so it can now refuse a job for a send that comes after one. As before, each send is
+  judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
+  The saved verdicts are judged again once: warm the pre-flight cache at the desk
   ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
 - **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
   the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
