@@ -25,7 +25,7 @@ import { localTime, storedTime } from "./formatCommon.js";
 import { moduleCheck } from "./moduleCheck.js";
 import { captureOrder, copiedOrderBeside, DECODER, NOT_STORED, ORDER_JOB, orderLine, readVehicleOrder, VehicleOrderStore } from "./vehicleOrder.js";
 import { comparedBlock3, diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
-import { saveReport, sessionMarkdown } from "./sessionReport.js";
+import { missesMeaning, saveReport, sessionMarkdown } from "./sessionReport.js";
 import { readTrendSeed, saveTrend, TREND_SEED_FILE, trendTable, type TrendCode } from "./trend.js";
 import { SnapshotStore, type SessionSnapshot, type SnapshotRead } from "./snapshotStore.js";
 import { CAR_EVENT_KINDS, CAR_LOG_FILE, CarLogStore, carLogList, eventLine, openLine, type BridgeSpan } from "./carLog.js";
@@ -663,7 +663,7 @@ export function buildServer(parts: ServerParts): McpServer {
     const line = await captureOrder({ run, store: orderStore, now: parts.now ?? Date.now }, vehicleOrderEcu, read);
     return { warnings, line };
   };
-  const meaningsOf = (ecu: string, job: string, cachedOnly = false): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu, cachedOnly), cachedOnly);
+  const meaningsOf = (ecu: string, job: string, cachedOnly = false, notCached?: (result?: string) => void): Promise<Map<string, Meaning>> => meaningsFor(preflightOf(), ecu, job, readTableOf(ecu, cachedOnly), cachedOnly, notCached);
   const withWarnings = (warnings: string[], text: string): string => [...warnings, text].join("\n\n");
 
   /** What checkEngineHealth compares an engine's health with, for the pre-flight below. */
@@ -1084,13 +1084,16 @@ export function buildServer(parts: ServerParts): McpServer {
           }
           // Descriptions the pre-flight already holds only: a stored session reads nothing new.
           const meanings = new Map<string, Map<string, Meaning>>();
+          const leftOut = new Set<string>();
           for (const r of Object.values(cur.reads)) {
             if (/^[FI]S_LESEN/.test(r.job)) continue;
-            const m = await meaningsOf(r.ecu, r.job, true);
+            const m = await meaningsOf(r.ecu, r.job, true, (result) => {
+              if (missesMeaning(r, result)) leftOut.add(`${r.ecu} ${r.job}`);
+            });
             if (m.size) meanings.set(`${r.ecu}:${r.job}`, m);
           }
           const obdLogs = parts.obd === undefined ? [] : obdLogsSection(obdSessionsDir(parts.obd.dataDir), [start, ...(cur.merged ?? [])]);
-          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events, block3Previous, obdLogs);
+          const text = sessionMarkdown(cur, diff, odometerOffsets, prevStart, meanings, events, block3Previous, obdLogs, [...leftOut]);
           // First: a report over the text budget is cut at its tail, and the path must survive.
           if (!a.save) return text;
           const dir = parts.capturesDir;

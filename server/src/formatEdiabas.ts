@@ -453,10 +453,16 @@ export function meaningLines(set: ResultSet, meanings: Map<string, Meaning>): st
   return lines;
 }
 
+const isFunctionalIdent = (r: JobResult): boolean => r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s);
+const isFunctionalFaults = (r: JobResult): boolean => r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s);
+
+/** Whether `formatJobResult` has a view of its own for `r`; only the plain view shows the SGBD's value meanings. */
+export const hasOwnView = (r: JobResult): boolean => [isFunctionalIdent, isFunctionalFaults, isBatteryResult, isHistoryResult, isRingBufferResult].some((is) => is(r));
+
 /** `ctx`: the stored read to compare with and the rest of the batch, for the history views (historyStore.ts). */
 export function formatJobResult(r: JobResult, ctx?: ViewContext): string {
-  if (r.job.toUpperCase() === "IDENT_FUNKTIONAL" && r.sets.some((s) => "ECU_SGBD" in s)) return formatFunctionalIdent(r);
-  if (r.job.toUpperCase() === "FS_LESEN_FUNKTIONAL" && r.sets.some((s) => "F_ANZ" in s)) return formatFunctionalFaults(r);
+  if (isFunctionalIdent(r)) return formatFunctionalIdent(r);
+  if (isFunctionalFaults(r)) return formatFunctionalFaults(r);
   if (isBatteryResult(r)) return formatBatteryResult(r, ctx);
   if (isHistoryResult(r)) return formatHistoryResult(r, ctx);
   if (isRingBufferResult(r)) return formatRingBufferResult(r, ctx);

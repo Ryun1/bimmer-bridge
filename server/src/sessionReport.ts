@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JobResult } from "./apiTypes.js";
 import { cleanName, localTime, storedTime, type ResultSet } from "./formatCommon.js";
-import { detailLines, faultCodeOf, formatFaultTable, isFaultSet, formatJobResult, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
+import { detailLines, faultCodeOf, formatFaultTable, isFaultSet, formatJobResult, hasOwnView, hasStatusPart, type KmFormat } from "./formatEdiabas.js";
 import type { Meaning } from "./valueMeanings.js";
 import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
@@ -78,12 +78,25 @@ function memorySection(s: SessionSnapshot, r: SnapshotRead, label: string, detai
 }
 
 /**
+ * Whether a description or table that is not cached can cost `r` a value's meaning: its view shows
+ * meanings and it has a number, in the RESULT named `result` when the missing table is that one's.
+ */
+export function missesMeaning(r: SnapshotRead, result?: string): boolean {
+  const isNumber = (v: unknown): boolean => typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v.trim()));
+  return !hasOwnView(asResult(r)) && r.sets.some((s) => Object.entries(s).some(([k, v]) => (result === undefined || k.toUpperCase() === result.toUpperCase()) && isNumber(v)));
+}
+
+/** The reads named in the line on missing meanings; the rest are counted. */
+const MISSING_NAMED = 5;
+
+/**
  * The session as markdown (merged with the sessions of its read, if any). `diff` is the text of
  * ediabas_changes, or the reason there is none; it comes first, so a report cut to the text budget
  * keeps it. `prev` the start (ISO) of the session it compares with, for the heading. `block3Previous`: the
  * earlier KGM_60 block-3 read the comparison checked block 3 against (sessionDiff comparedBlock3),
  * so the Readings date blocks 1 and 3 with the same check as the Changes. `obdLogs`: the lines of
- * the day's OBD logs (obd/daySection.ts); empty, no section.
+ * the day's OBD logs (obd/daySection.ts); empty, no section. `leftOut`: the reads (`<ECU> <JOB>`)
+ * whose value meanings may be missing, since the report uses only what is cached.
  */
 export function sessionMarkdown(
   cur: MergedSnapshot,
@@ -94,6 +107,7 @@ export function sessionMarkdown(
   carLog: CarEvent[] = [],
   block3Previous?: SnapshotRead,
   obdLogs: string[] = [],
+  leftOut: string[] = [],
 ): string {
   const out = [`# Bridge session ${storedTime(cur.start)}`, ""];
   if (cur.merged && cur.merged.length > 1) {
@@ -112,6 +126,10 @@ export function sessionMarkdown(
   if (out.slice(tables).some((block) => block.split("\n").some(hasStatusPart))) out.push(STATUS_NOTE, "");
 
   out.push("## Readings", "");
+  if (leftOut.length) {
+    const more = leftOut.length - MISSING_NAMED;
+    out.push(`Value meanings may be missing for ${leftOut.slice(0, MISSING_NAMED).map((n) => cleanName(n, 200)).join(", ")}${more > 0 ? ` and ${more} more` : ""}: this server has not read the SGBD's description or table for them, and this report asks the engine nothing. A live read of the job with ediabas_job (without raw) fetches them.`, "");
+  }
   const others = Object.values(cur.reads).filter((r) => !(r.args === "" && (r.job === "FS_LESEN" || r.job === "IS_LESEN")) && !/^[FI]S_LESEN_DETAIL$/.test(r.job));
   if (!others.length) out.push("No other reads in this session.", "");
   for (const r of others) {

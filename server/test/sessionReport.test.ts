@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localTime } from "../src/formatCommon.js";
-import { saveReport, sessionMarkdown } from "../src/sessionReport.js";
+import { missesMeaning, saveReport, sessionMarkdown } from "../src/sessionReport.js";
 import { STATUS_NOTE } from "../src/faultStatus.js";
 import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
 
@@ -53,6 +53,24 @@ describe("sessionMarkdown", () => {
   it("the note on fault states is for the tables, not for the changes' text", () => {
     const line = "    new: 0x93CC Wake (present now, stored (F_VORHANDEN 0x23))";
     expect(sessionMarkdown(snap([read("N62_TUE", "FS_LESEN", [fault(1, "x")])]), line)).not.toContain(STATUS_NOTE);
+  });
+
+  it("names the reads whose meanings may be missing, once, under Readings", () => {
+    const s = snap([read("NVE_65", "STATUS_TASTE", [{ STAT_MODE: 1 }])]);
+    const names = ["A X", "B X", "C X", "D X", "E X", "F X", "G X"];
+    expect(sessionMarkdown(s, null, {}, undefined, undefined, [], undefined, [], names)).toContain("## Readings\n\nValue meanings may be missing for A X, B X, C X, D X, E X and 2 more: ");
+    expect(sessionMarkdown(s, null)).not.toContain("Value meanings may be missing");
+  });
+
+  it("a meaning can be missing only for a number in the plain view", () => {
+    const r = read("NVE_65", "STATUS_TASTE", [{ STAT_MODE: 1, STAT_TEXT: "an", JOB_STATUS: "OKAY" }]);
+    expect(missesMeaning(r)).toBe(true);
+    expect(missesMeaning(r, "stat_mode")).toBe(true);
+    expect(missesMeaning(r, "STAT_TEXT")).toBe(false);
+    expect(missesMeaning(r, "STAT_OTHER")).toBe(false);
+    expect(missesMeaning(read("NVE_65", "STATUS_TASTE", [{ JOB_STATUS: "OKAY" }]))).toBe(false);
+    // The block views decode their fields themselves.
+    expect(missesMeaning(read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", [{ STAT_VERURSACHER_1: 0x27, STAT_RELATIVZEIT_WERT_1: 5000, STAT_KM_STAND_WERT_1: 197000 }]))).toBe(false);
   });
 
   it("each fault table says when it was read", () => {

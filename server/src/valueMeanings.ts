@@ -123,15 +123,22 @@ type ReadTable = (name: string) => Promise<{ columns: string[]; rows: string[][]
  * Never throws and never waits on anything but the agent's file reads: any failure (agent
  * unreachable, no results, a group name) gives an empty map, and the output is then as without
  * meanings. `cachedOnly` reads nothing for the results (a stored session's report);
- * `readTable` must then read nothing either.
+ * `readTable` must then read nothing either. `notCached` is told what that left out: the job's
+ * description (no name), or the table of the RESULT named.
  */
-export async function meaningsFor(p: Pick<Preflight, "check" | "peek">, ecu: string, job: string, readTable: ReadTable, cachedOnly = false): Promise<Map<string, Meaning>> {
+export async function meaningsFor(p: Pick<Preflight, "check" | "peek">, ecu: string, job: string, readTable: ReadTable, cachedOnly = false, notCached?: (result?: string) => void): Promise<Map<string, Meaning>> {
   const out = new Map<string, Meaning>();
   try {
     const v = cachedOnly ? p.peek(ecu, job) : await p.check(ecu, job);
+    if (cachedOnly && !v) notCached?.();
     for (const r of v?.results ?? []) {
       if (!r.name || !r.comment) continue;
-      const m = await resolveTables(parseMeaning(r.comment), readTable).catch(() => parseMeaning(r.comment));
+      const read: ReadTable = async (name) => {
+        const t = await readTable(name);
+        if (cachedOnly && !t) notCached?.(r.name);
+        return t;
+      };
+      const m = await resolveTables(parseMeaning(r.comment), read).catch(() => parseMeaning(r.comment));
       out.set(r.name.toUpperCase(), m);
     }
   } catch {

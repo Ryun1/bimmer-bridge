@@ -3614,6 +3614,7 @@ describe("value meanings through the tools", () => {
     };
     both(named, run([{ STAT_MODE: 1, JOB_STATUS: "OKAY" }]));
     const { call } = await connect();
+    const LEFT_OUT = "\n## Readings\n\nValue meanings may be missing for NVE_65 STATUS_TASTE: ";
     // Raw: the pre-flight reads and keeps the description; no table is read.
     await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE", raw: true });
     let before = agent.requests.length;
@@ -3621,9 +3622,12 @@ describe("value meanings through the tools", () => {
     expect(agent.requests.slice(before)).toEqual([]);
     expect(cold.text).toContain("STAT_MODE=1");
     expect(cold.text).not.toContain("SGBD)");
+    expect(cold.text).toContain(LEFT_OUT);
     expect((await call("ediabas_job", { ecu: "NVE_65", job: "STATUS_TASTE" })).text).toContain("STAT_MODE=1 (= an; SGBD)");
     before = agent.requests.length;
-    expect((await call("ediabas_session_report")).text).toContain("STAT_MODE=1 (= an; SGBD)");
+    const warm = await call("ediabas_session_report");
+    expect(warm.text).toContain("STAT_MODE=1 (= an; SGBD)");
+    expect(warm.text).not.toContain("Value meanings may be missing");
     expect(agent.requests.slice(before)).toEqual([]);
   });
 
