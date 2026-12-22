@@ -14,7 +14,8 @@ import { makeTempRepo, type TempRepo } from "./tempRepo.js";
 // node_modules/ in its folder, as the real one does, then makes one that says it is new; the
 // other steps want that one there. `npm run build` writes into dist/ as tsc does, without clearing it.
 // The step $NPM_FAIL names (ci, typecheck, test, build) fails, the build after it has written; with
-// $NPM_SIGNAL the build then sends that signal to the script and to itself. A stub `uname` prints
+// $NPM_SIGNAL the build then sends that signal to the script and to itself; with $NPM_SIGNAL_SCRIPT
+// it sends it to the script alone, and writes into dist/ once more a second later. A stub `uname` prints
 // $UNAME_S (Linux when unset), so the macOS-only step, the obd-ble helper, runs only where a test
 // asks for Darwin: there a stub obd-ble/test.sh logs "obd-ble: test.sh" to $ZIG_LOG (with the
 // OBD_BLE_BT_TESTS it was given, when that is not empty) and exits $OBD_BLE_EXIT (default 0). A stub
@@ -48,6 +49,7 @@ if [ "$1" = run ]; then what="$2"; fi
 if [ "$what" = build ]; then
   mkdir -p dist && echo new > dist/which
   if [ -n "$NPM_SIGNAL" ]; then kill -"$NPM_SIGNAL" "$PPID"; kill -"$NPM_SIGNAL" $$; fi
+  if [ -n "$NPM_SIGNAL_SCRIPT" ]; then kill -"$NPM_SIGNAL_SCRIPT" "$PPID"; sleep 1; mkdir -p dist && echo new > dist/which; fi
 fi
 if [ "$NPM_FAIL" = "$what" ]; then exit 1; fi
 exit 0
@@ -306,6 +308,9 @@ describe("scripts/update-mac.sh and the live server's node_modules and dist", ()
     ["the build is stopped by SIGINT", { NPM_SIGNAL: "INT" }],
     ["the build is stopped by SIGTERM", { NPM_SIGNAL: "TERM" }],
     ["the build is stopped by SIGHUP", { NPM_SIGNAL: "HUP" }],
+    // spawnSync returns when the build, which holds the output open, has ended too.
+    ["SIGTERM reaches the script alone, and the build writes on", { NPM_SIGNAL_SCRIPT: "TERM" }],
+    ["SIGHUP reaches the script alone, and the build writes on", { NPM_SIGNAL_SCRIPT: "HUP" }],
   ])("keeps the old packages and the old dist when %s", (_what, env) => {
     putOld();
     const r = run(["--no-pull", "--no-engine"], env);

@@ -162,6 +162,10 @@ fi
 if [ "$server" = 1 ]; then
   cd "$repo/server"
   trap put_back_server EXIT
+  # With a trap of its own, a signal sent to this script alone waits for the running npm to end;
+  # without one bash exits at once, and that npm would write into the dist just put back.
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   mkdir -p "$work/previous"
   cp package.json package-lock.json "$work/"
   (cd "$work" && npm ci)
@@ -180,7 +184,7 @@ if [ "$server" = 1 ]; then
   # The new server stands from this rename on.
   mv "$work/previous" "$work/replaced"
   put_back_server # nothing to put back now: it clears the folder
-  trap - EXIT
+  trap - EXIT TERM HUP
 
   echo
   echo "Built: $repo/server/dist/index.js"
