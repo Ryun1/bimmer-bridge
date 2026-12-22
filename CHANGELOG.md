@@ -71,6 +71,10 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   the frame gate still judges it. No job is refused that was not before. The saved verdicts are
   judged again once: warm the pre-flight cache at the desk
   ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
+- **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
+  the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
+  sources are not sent. What was read is shown, and what was not sent is named
+  ([tools.md](docs/tools.md#ediabas_read_faults)).
 
 ## What changed in 0.17.0
 

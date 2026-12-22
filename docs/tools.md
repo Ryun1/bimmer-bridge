@@ -360,7 +360,11 @@ at start-up: restart Claude after changing it.
 
 **Errors and refusals.** An entry the job policy refuses is a start-up `config error` in the
 server's log, and the tool then refuses with `job_not_allowed` naming the entry, sending nothing,
-until it is fixed. The second request failing as a whole is shown against each voltage source.
+until it is fixed. The second request failing as a whole is shown against each voltage source. When
+a fixed reading ends with a final-class error (the codes of [the sweep's final stop](#the-sweep)),
+the second request is not sent: the fixed readings are shown and each voltage source reads
+"[not_run] Not sent: a reading of this call's first request ended with [code], so nothing more was
+sent."
 
 ### `ediabas_job`
 
@@ -472,7 +476,12 @@ code.
 refused, the whole call is refused and nothing is sent; so is a would-latch job. If the second
 request of the call fails as a whole (any code), its ECUs show that error and the detail request is
 not sent: the answer ends "Details not read: a request of this call failed as a whole ([code];
-…)".
+…)". If one module's read ends with a final-class error (the codes of [the sweep's final
+stop](#the-sweep), `job_timeout` say), the call sends nothing more either: what was read is kept,
+that module shows its error, each read of a second request says "not read: an earlier request of
+this call ended with [code]; this one was not sent.", and with `details` the answer ends "Details
+not read: a request of this call ended with [code] (shown above), so nothing more was sent and the
+fault rows above have no details."
 
 ### `ediabas_sweep`
 
@@ -1740,7 +1749,7 @@ text). Codes (also the audit outcome):
 | `gate_mismatch` | Mac | the engine's frame gate (libkline) is not built from this Mac's `policy/telegrams.json`, or does not report its allow-list; nothing was sent. The message ends "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry." |
 | `invalid_arguments` | Mac | the arguments were refused before anything was sent or read; the message says why. The causes: arguments that cannot go together (`tailBytes` with `offset`/`length`, or only one of `offset` and `length`; `table` with `job` or `fromFile: false`; `preset` with `pids`; neither `ecu` nor `code`); a value out of shape (a `bridge_logs_*` argument, a fault code that is not hex, an unknown OBD PID, an OBD log's `from`/`to`); a name that matches nothing stored (a `session`, a car log id, an OBD log); a file `bridge_logs_read` may not read; a job `ediabas_watch` does not watch; the car log's rules (a time ahead of now or that does not exist, a fuse kind without `item`, `item` or `modules` on another kind, an event already removed); and a call made at the wrong time (a sweep, census or drain read outside a car session; a sweep or census whose module list changed). Nothing is sent |
 | `bad_response`, `config_error`, `internal_error` | Mac; engine (`internal_error`) | `bad_response`: the engine answered a request that runs no job in a form this server cannot read (the two may be different versions). `internal_error`: a fault in the server itself, or the engine failed inside a request (below). `config_error`: a setting or the engine's state that the user fixes, then restarts Claude; no engine was started or nothing was sent. Every case: [below](#config_error-and-internal_error-in-full) |
-| `not_run` | engine | the engine did not start the job, or stopped it: the request's time budget ran out (time spent waiting behind another request counts), an earlier job did not stop after the break, or the request was abandoned. The message passes on the engine's reason. If the time limit was reached, ask again for that ECU on its own. Do not retry in a loop |
+| `not_run` | engine, or Mac | the engine did not start the job, or stopped it: the request's time budget ran out (time spent waiting behind another request counts), an earlier job did not stop after the break, or the request was abandoned. The message passes on the engine's reason. From the Mac: a voltage source `ediabas_vehicle_status` did not send after a final-class error. If the time limit was reached, ask again for that ECU on its own. Do not retry in a loop |
 | `job_not_allowed` | Mac or engine | refused by name under the job policy; the message names the rule. Do not look for another way |
 | `job_would_latch` | Mac | the pre-flight read the job's code from its SGBD file and found a request the engine's frame gate refuses (the message names each such job and what it sends); a refused telegram would latch the bridge until the owner clears it (`ediabasd unlatch`). Nothing was sent: in `ediabas_jobs`, `ediabas_read_faults` and `ediabas_vehicle_status` one such job refuses the whole call; `ediabas_sweep` and `ediabas_census` mark that module's line `[job_would_latch]` and go on. Never retry and never look for another way. A confirmed false alarm is the user's to allow: `preflightExceptions` (`[{"job": "ECU:JOB", "reason"}]`) or, as a last resort, `"preflight": "warn"` in `config.local.json`; the job then runs after a `WARNING: pre-flight …` line |
 | `job_needs_review` | engine | the job's description, or the description of its arguments, suggests it may not be a pure read, or is empty or only a label such as `Jobbeschreibung`; or the description of an approved job has changed. The message quotes it. The user decides (approving one job: [safety.md](safety.md#approving-one-job)). A job whose description this engine and EdiabasLib read differently is refused whatever `reviewedJobs` says: the message says no approval can change that |
