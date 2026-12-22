@@ -4,7 +4,7 @@ import { pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy } from "./policy.js";
 import { ENGINE_MODULE, sourceHex } from "./reply.js";
 import { WeightedScheduler } from "./scheduler.js";
-import { TIMEOUTS_FOR_LOST, type ElmSession } from "./session.js";
+import { UnsentError, type ElmSession } from "./session.js";
 import type { SessionLine, SessionWriter } from "./sessionFile.js";
 
 /**
@@ -13,9 +13,9 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
  * - A sample's `t` is the wall clock at the middle of the request, `lat` its round trip, `m`
  *   monotonic ms since the start. `ATRV` is sampled every `voltsEverySec` as pid `ATRV`.
  * - A reply is a sample only if a frame's data starts `41 <pid>` with the PID's bytes; anything
- *   else is an `error` line (`mismatch`, `no_data`, a status, `timeout`). When several modules
- *   answer it is the engine's; a value only another module gave carries that module as `src`.
- * - The link is lost when a write or the port fails, or after 3 timeouts in a row: a `gap` line,
+ *   else is an `error` line (`mismatch`, `no_data`, a status, `timeout`; `reader_busy` for a PID that
+ *   was not asked, the reader still being on an earlier line). When several modules answer it is the engine's; a value only another module gave carries that module as `src`.
+ * - The link is lost when a write or the port fails, or when the session says it is (`ElmSession.lost`): a `gap` line,
  *   then a new session through `deps.session()` with 1/2/4/8 s backoff (capped at 8); the gap
  *   line is written when the link is back (or the log ends), with `lastError` when an open failed.
  * - A Mac that slept is a `gap` `mac slept`, on either kind of monotonic clock. One that stops in
@@ -78,7 +78,8 @@ export interface LoggerStatus {
   gaps: number;
   /** Samples per second since the start, by the file's pid (`0C`, `ATRV`). */
   ratePerPid: Record<string, number>;
-  last: Record<string, { v: number; t: string }>;
+  /** The engine's last value when it has given one, else that of the first other module that did (`src`). */
+  last: Record<string, { v: number; t: string; src?: string }>;
 }
 
 interface PidRequest {
@@ -158,8 +159,7 @@ export class Logger {
   private samples = 0;
   private gaps = 0;
   private readonly counts = new Map<string, number>();
-  private readonly last = new Map<string, { v: number; t: string }>();
-  private timeouts = 0;
+  private readonly last = new Map<string, { v: number; t: string; src?: string }>();
   /** Monotonic ms since RPM read 0 (null: running or unknown). */
   private rpmZeroSince: number | null = null;
   /** Monotonic ms since the car last answered a PID (null: it answers). */
@@ -343,7 +343,6 @@ export class Logger {
   private async readPid(req: PidRequest): Promise<string | null> {
     const r = await this.timed((s) => s.send(req.line));
     if ("err" in r) return this.sendFailed(r.err, req.hex);
-    this.timeouts = 0;
     const got = currentValue(req.def, r.ok);
     if ("value" in got) {
       this.sample(req.hex, got.value, r.t, r.m, r.lat, got.source === ENGINE_MODULE ? undefined : sourceHex(got.source));
@@ -364,7 +363,6 @@ export class Logger {
   private async readVolts(): Promise<string | null> {
     const r = await this.timed((s) => s.volts());
     if ("err" in r) return this.sendFailed(r.err, "ATRV");
-    this.timeouts = 0;
     if (r.ok === null) {
       this.error("ATRV", "bad_reply", r.t, r.m);
       return null;
@@ -375,15 +373,14 @@ export class Logger {
     return null;
   }
 
-  /** A send that threw: a timeout (lost after 3 in a row), the link (lost), or a refusal (fatal, never retried). */
+  /** A send that threw: a timeout (the session says whether it is lost), the link (lost), or a refusal (fatal, never retried). */
   private sendFailed(e: unknown, pid: string): string | null {
     const { clock } = this.deps;
     if (e instanceof BridgeError && e.code === "obd_line_refused") throw e;
     this.quietSince ??= clock.mono();
     if (e instanceof BridgeError && e.code === "obd_timeout") {
-      this.timeouts++;
-      this.error(pid, "timeout", clock.now().toISOString(), Math.round(clock.mono() - this.startMono));
-      return this.timeouts >= TIMEOUTS_FOR_LOST ? `reader stopped answering (${TIMEOUTS_FOR_LOST} timeouts in a row)` : null;
+      this.error(pid, e instanceof UnsentError ? "reader_busy" : "timeout", clock.now().toISOString(), Math.round(clock.mono() - this.startMono));
+      return this.session?.lost === true ? "reader stopped answering" : null;
     }
     return `bluetooth link lost (${cleanText(codeOf(e), 80)})`;
   }
@@ -401,7 +398,6 @@ export class Logger {
       // Already closed.
     }
     this.session = null;
-    this.timeouts = 0;
     const waiting = this.oneShots;
     this.oneShots = [];
     for (const job of waiting) job.reject(reconnecting());
@@ -465,7 +461,8 @@ export class Logger {
     this.append({ t, m, pid, v, lat, ...(src === undefined ? {} : { src }) });
     this.samples++;
     this.counts.set(pid, (this.counts.get(pid) ?? 0) + 1);
-    this.last.set(pid, { v, t });
+    const shown = this.last.get(pid);
+    if (src === undefined || shown === undefined || shown.src === src) this.last.set(pid, { v, t, ...(src === undefined ? {} : { src }) });
   }
 
   private error(pid: string, status: string, t: string, m: number): void {

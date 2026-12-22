@@ -517,6 +517,7 @@ describe("Dashboard: the stream", () => {
     d.publish("gap", { m0: 1, m1: 2, reason: "x" });
     d.publish("readfail", { m: 3, pid: "05", status: "no_data" });
     d.publish("readfail", { m: 4, pid: "05", status: "timeout" });
+    d.publish("readfail", { m: 5, pid: "05", status: "reader_busy" });
     d.publish("link", { up: true });
     for (let i = 0; i < 20_000; i++) d.publish("sample", sample(10 + i));
     const s = await stream(d);

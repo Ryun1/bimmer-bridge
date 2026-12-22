@@ -11,9 +11,9 @@ import { parseReply, type Protocol, type Reply } from "./reply.js";
  * - any character written while the ELM works aborts it with `STOPPED` (#3): one line at a time
  *   (an in-process FIFO), and after a timeout nothing is written "to unstick" it;
  * - a reply that comes after its timeout is owed: it is read and dropped, never handed to the next
- *   command. The next command waits (up to one timeout) for that late prompt first, and when it has
- *   not come (a bus search can outlast both) times out unsent: written, it would abort the search,
- *   be lost itself, and get the search's `STOPPED` as its answer;
+ *   command. The next command waits (up to one timeout) for that late prompt first and, while a bus
+ *   search may still run, then fails unsent. Once the time a search is given is over the prompt counts as lost
+ *   and `recover` asks the reader for a new one, with `ATI` only; no answer to that is a lost session (`lost`);
  * - echo is on again after `ATZ` until `ATE0` (#9): the parser strips an echo of the sent line.
  */
 
@@ -35,8 +35,18 @@ export interface ElmInfo {
   dpn: string;
 }
 
-/** This many timeouts in a row are a lost link: the reader is dead or stuck, and only a new session can tell. */
-export const TIMEOUTS_FOR_LOST = 3;
+/**
+ * After a prompt that was not the `ATI`'s own, its answer follows within this part of a timeout
+ * (500 ms of 3 s: `ATI` needs no bus); else the reader dropped the `ATI` when it stopped the old line.
+ */
+const SETTLE_PART = 6;
+
+/** A line that was not written, because the reader still owes the prompt of an earlier one: an `[obd_timeout]`, but no sign of what the car would have answered. */
+export class UnsentError extends BridgeError {
+  constructor(message: string) {
+    super("obd_timeout", message);
+  }
+}
 
 const DEFAULT_TIMEOUT_MS = 3000;
 const DEFAULT_FIRST_TIMEOUT_MS = 12_000;
@@ -56,9 +66,15 @@ export class ElmSession {
   /** A command timed out: its `>` has not come yet, and everything up to it is dropped. */
   private owed = false;
   private owedWaiter: (() => void) | null = null;
+  /** When the last line was written (monotonic ms): an owed prompt is lost `firstTimeoutMs` after it. */
+  private writtenAt = 0;
+  /** `recover` is reading: what comes is kept also between two of its reads. */
+  private recovering = false;
+  private isLost = false;
+  /** `ATI`'s answer, from `init`. */
+  private identity = "";
   private queue: Promise<unknown> = Promise.resolve();
   private closedWhy: string | null = null;
-  private timeouts = 0;
   private readonly port: Port;
 
   constructor(port: Port, opts: ElmSessionOptions = {}) {
@@ -76,6 +92,7 @@ export class ElmSession {
     for (const line of ["ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", this.spLine]) await this.send(line);
     const ati = await this.send("ATI");
     const elm = ati.kind === "text" ? ati.lines.join(" ") : "";
+    this.identity = elm;
     const first = await this.send("0100", this.firstTimeoutMs);
     if (first.kind === "status" && (first.status === "bus_init_error" || first.status === "unable_to_connect")) {
       throw new BridgeError(
@@ -93,32 +110,29 @@ export class ElmSession {
   /**
    * Writes one line (after the lines queued before it) and returns its parsed reply. Throws
    * `[obd_line_refused]` from the port's gate (nothing written), `[obd_timeout]` when no prompt came
-   * in time (nothing more written) or while an earlier line's is still owed (this one not written),
+   * in time (nothing more written), an `UnsentError` (also `[obd_timeout]`) when an earlier line's is
+   * still owed or the session is lost (this one not written),
    * `[obd_reader_unavailable]` once the link is closed.
    */
   send(line: string, timeoutMs: number = this.timeoutMs): Promise<Reply> {
-    const run = this.queue.then(async () => {
-      try {
-        const reply = await this.exchange(line, timeoutMs);
-        this.timeouts = 0;
-        return reply;
-      } catch (e) {
-        if (e instanceof BridgeError && e.code === "obd_timeout") this.timeouts++;
-        throw e;
-      }
-    });
+    const run = this.queue.then(() => this.exchange(line, timeoutMs));
     this.queue = run.catch(() => {});
     return run;
   }
 
-  /** Sends that timed out since the last one that was answered. */
-  get timeoutsInARow(): number {
-    return this.timeouts;
+  /** The reader has stopped answering: only a new session can tell more. Its owner closes it. */
+  get lost(): boolean {
+    return this.isLost;
   }
 
-  /** The longest a `send` with the ordinary timeout takes: the wait for an owed prompt, then its own. */
+  /** A line timed out and its prompt has not come: the reader may still be working on it, so nothing is to be written. */
+  get promptOwed(): boolean {
+    return this.owed;
+  }
+
+  /** The longest a `send` with the ordinary timeout takes: the wait for an owed prompt, `recover`, then its own. */
   get longestSendMs(): number {
-    return 2 * this.timeoutMs;
+    return 3 * this.timeoutMs;
   }
 
   /** `ATRV` as volts; null when the reader's answer is not a voltage. */
@@ -135,15 +149,17 @@ export class ElmSession {
 
   private async exchange(line: string, timeoutMs: number): Promise<Reply> {
     if (this.closedWhy !== null) throw this.unavailable();
-    if (this.owed) await this.waitOwed(this.timeoutMs);
+    if (this.isLost) throw this.stoppedAnswering(line);
+    const searchLeft = this.owed ? this.writtenAt + this.firstTimeoutMs - performance.now() : 0;
+    if (this.owed && searchLeft > 0) await this.waitOwed(Math.min(this.timeoutMs, searchLeft));
     if (this.closedWhy !== null) throw this.unavailable();
-    if (this.owed) {
-      throw new BridgeError(
-        "obd_timeout",
+    if (this.owed && searchLeft > this.timeoutMs) {
+      throw new UnsentError(
         `The OBD reader is still working on an earlier line, so ${cleanText(line, 40)} was not sent (waited ${this.timeoutMs} ms). ` +
           "Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power.",
       );
     }
+    if (this.owed) await this.recover(line);
     // Whatever came after the last prompt (stray output) is not this line's.
     this.buf = "";
     const raw = await new Promise<string>((resolve, reject) => {
@@ -170,6 +186,7 @@ export class ElmSession {
       };
       try {
         this.port.write(line);
+        this.writtenAt = performance.now();
       } catch (e) {
         clearTimeout(timer);
         this.pending = null;
@@ -177,6 +194,76 @@ export class ElmSession {
       }
     });
     return parseReply(line, raw, this.protocol);
+  }
+
+  /**
+   * Gets a reader whose prompt is lost back to one, or finds that it has stopped answering. Only
+   * `ATI` is written: should the reader be working after all, it stops, and can drop the start of what
+   * it is sent, and what is then left of a request can be another one (of `0104`, `04`: clear codes),
+   * past the port's gate. No part of `ATI` is a request. Its answer names the reader, so a prompt that
+   * comes for the old line now is told apart: everything before that answer is dropped.
+   */
+  private async recover(line: string): Promise<void> {
+    const until = performance.now() + this.timeoutMs;
+    const own = this.identity === "" ? "ELM" : this.identity;
+    this.owed = false;
+    this.buf = "";
+    this.recovering = true;
+    try {
+      this.port.write("ATI");
+      let otherPrompt = false;
+      let askedAgain = false;
+      for (;;) {
+        const left = until - performance.now();
+        if (left <= 0) break;
+        const raw = await this.nextPrompt(otherPrompt ? Math.min(left, this.timeoutMs / SETTLE_PART) : left);
+        if (raw?.includes(own)) {
+          // Asked twice, the first answer may only have been slow: the second's is not the next line's.
+          if (askedAgain) await this.nextPrompt(this.timeoutMs / SETTLE_PART);
+          return;
+        }
+        if (raw !== null) otherPrompt = true;
+        else if (otherPrompt && performance.now() < until) {
+          // The reader is at its prompt and the ATI was dropped: ask again.
+          this.port.write("ATI");
+          askedAgain = true;
+          otherPrompt = false;
+        } else break;
+      }
+    } finally {
+      this.recovering = false;
+    }
+    this.owed = true;
+    this.isLost = true;
+    throw this.stoppedAnswering(line);
+  }
+
+  /** What comes up to the next `>`; null when none comes within `ms`. */
+  private nextPrompt(ms: number): Promise<string | null> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending = null;
+        resolve(null);
+      }, ms);
+      this.pending = {
+        resolve: (r) => {
+          clearTimeout(timer);
+          resolve(r);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      };
+      this.deliver();
+    });
+  }
+
+  private stoppedAnswering(line: string): UnsentError {
+    return new UnsentError(
+      `The OBD reader has stopped answering, so ${cleanText(line, 40)} was not sent. ` +
+        "Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power.",
+    );
   }
 
   /** Waits for a timed-out command's late prompt, writing nothing; gives up after `ms`. */
@@ -204,13 +291,18 @@ export class ElmSession {
       this.owedWaiter?.();
     }
     // Output with no command waiting (unsolicited, or after a prompt) is dropped.
-    if (this.pending === null) return;
+    if (this.pending === null && !this.recovering) return;
     this.buf += s;
-    const i = this.buf.indexOf(">");
-    if (i < 0) return;
-    const raw = this.buf.slice(0, i);
-    this.buf = "";
+    this.deliver();
+  }
+
+  /** Hands what came up to a `>` to the one that waits for it. */
+  private deliver(): void {
     const p = this.pending;
+    const i = this.buf.indexOf(">");
+    if (p === null || i < 0) return;
+    const raw = this.buf.slice(0, i);
+    this.buf = this.buf.slice(i + 1);
     this.pending = null;
     p.resolve(raw);
   }

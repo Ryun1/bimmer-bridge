@@ -17,7 +17,7 @@ import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
 import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
 import { answers, preferEngine, sourceHex, type Reply } from "./reply.js";
-import { ElmSession, TIMEOUTS_FOR_LOST, type ElmInfo } from "./session.js";
+import { ElmSession, UnsentError, type ElmInfo } from "./session.js";
 import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
@@ -31,7 +31,7 @@ import { readSession, summarise } from "./summary.js";
  * - While a log runs, one-shot ops (`read`, `dtcs`, `health`) go through `Logger.runOneShot`,
  *   between two logger requests. With no log, they run on the daemon's own session, opened on
  *   demand and closed (with `ATPC`) after `sessionIdleMs` without an op or before a log starts, or
- *   (nothing written) after three timeouts in a row, so the next op opens the reader afresh.
+ *   (nothing written) when the reader has stopped answering (`ElmSession.lost`), so the next op opens the reader afresh.
  * - Lines are built from numbers by `buildRequest`; the socket never carries a line.
  * - `caffeinate -i -w <pid>` while recording; exits after `idleExitMs` with no log and no client.
  * - Audit: one line per log start, stop and end, one-shot op and refusal (`tool: "obdlogd:<op>"`).
@@ -90,6 +90,8 @@ export interface DaemonOptions {
   protocolVersion?: number;
   /** Test seam: the per-line reply timeout of the daemon's sessions (default ElmSession's, 3000 ms). */
   lineTimeoutMs?: number;
+  /** Test seam: their timeout for a bus search (default ElmSession's, 12 000 ms). */
+  firstTimeoutMs?: number;
   /** The live page: absent, no listener (the Unix socket alone); `port`, the one to try first (else a free one). */
   dashboard?: { port?: number | undefined } | undefined;
   /** Test seam: starts the live page's listener (default `Dashboard.start`). */
@@ -145,7 +147,7 @@ function readerHeader(reader: DaemonReader, elm: string): Record<string, string>
 
 /**
  * An ElmSession that closes the protocol (`ATPC`, so the ELM stops its keep-alives on the K-line
- * and the DME can sleep) before it closes the port, unless its last line timed out: after a
+ * and the DME can sleep) before it closes the port, unless a line's prompt is still owed: after a
  * timeout nothing is written "to unstick" the reader (Review Focus 2). Its closing (tracked) ends
  * when the port is released (`Port.released`: the Bluetooth LE helper has exited), so the next
  * session never meets the last one's helper on the reader.
@@ -155,8 +157,12 @@ class GentleSession extends ElmSession {
   private readonly track: (p: Promise<void>) => void;
   private readonly link: Port;
 
-  constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number) {
-    super(port, { ...(protocol === undefined ? {} : { protocol }), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+  constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number, firstTimeoutMs?: number) {
+    super(port, {
+      ...(protocol === undefined ? {} : { protocol }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(firstTimeoutMs === undefined ? {} : { firstTimeoutMs }),
+    });
     this.track = track;
     this.link = port;
   }
@@ -169,7 +175,7 @@ class GentleSession extends ElmSession {
   override close(): void {
     if (this.closing !== null) return;
     const released = () => this.link.released ?? Promise.resolve();
-    if (this.timeoutsInARow > 0) {
+    if (this.promptOwed) {
       super.close();
       this.closing = released();
     } else {
@@ -704,7 +710,7 @@ class Daemon implements DaemonHandle {
     await Promise.all([...this.orphans]);
     await this.settle();
     const port = await this.openPort(this.opts.reader);
-    const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs);
+    const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs, this.opts.firstTimeoutMs);
     try {
       const info = await session.init();
       return { session, info, port };
@@ -751,7 +757,7 @@ class Daemon implements DaemonHandle {
       try {
         return await fn(own.session, own.info);
       } finally {
-        if (this.own === own && own.session.timeoutsInARow >= TIMEOUTS_FOR_LOST) {
+        if (this.own === own && own.session.lost) {
           this.closeOwn();
         } else if (this.own === own) {
           if (this.sessionTimer !== null) clearTimeout(this.sessionTimer);
@@ -788,7 +794,7 @@ class Daemon implements DaemonHandle {
           try {
             v = currentValue(r.def, await s.send(r.line));
           } catch (e) {
-            if (e instanceof BridgeError && e.code === "obd_timeout") v = { status: "timeout" };
+            if (e instanceof BridgeError && e.code === "obd_timeout") v = { status: e instanceof UnsentError ? "reader_busy" : "timeout" };
             else throw e;
           }
           values.push({

@@ -400,7 +400,7 @@ describe("the tools against obdlogd on FakeElm", () => {
 
     const status = await call("obd_log_status");
     expect(status.text).toMatch(new RegExp(`^OBD log running: ${session} \\(preset custom, label desk\\), started .+ so far\\.$`, "m"));
-    expect(status.text).toMatch(/^ {2}rpm \(0C\) Engine speed: [\d.]+ a second, last 800 rpm at /m);
+    expect(status.text).toMatch(/^ {2}rpm \(0C\) Engine speed: [\d.]+ a second, last 800 rpm \(module 10\) at /m);
 
     expect((await call("obd_log_list")).text).toContain(`- ${session}: label desk, preset custom, started `);
     expect((await call("obd_log_list")).text).toMatch(/recording now$/m);

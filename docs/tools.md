@@ -947,7 +947,8 @@ The running log. Recorder op: `logStatus`. Never starts a recorder.
 **Arguments.** None.
 
 **Returns** the running log: session, preset, label, start, time so far, samples, gaps, each PID's
-rate and last value; else how the last one ended; with no recorder, "No OBD log is running (the OBD
+rate and last value (the engine's; until it gives one, the first other module's that did, marked
+`(module 18)`); else how the last one ended; with no recorder, "No OBD log is running (the OBD
 recorder is not running)." While the live page is up, the running log's answer and the ended one's
 end with the line that gives its address ([the live page](#the-obd-recorder)).
 
@@ -998,7 +999,7 @@ end line).
 mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and
 min/mean/max per time bucket. Readings of a module other than the engine (`src` in the file) have a
 row and a bucket column of their own, `rpm/18` for module `18`'s `rpm`. For a `coldstart` log, after the events, `Cold start (readings
-only):` with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
+only):` (then a `Modules:` line when another module's readings were left out or used) with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
 time to 80 °C (or the last value), and fuel trims per minute for both banks (the exact rules, what is cut and the 30-minute cap:
 [obd.md](obd.md#a-cold-start-log)); "This log is still recording …" first when it is.
 
@@ -1405,8 +1406,13 @@ audit log and whether to serve the live page (and on which port), and writes its
 (`obdlogd:<op>`) beside the tools' own. It exits after five minutes with no log and no client.
 Session files are `<dataDir>/obd-logs/<session>.jsonl`. A sample line is `{t, m, pid, v, lat}`, with
 `src` (the module's address, `"18"`) only when the value is not the engine module's (`12`); files
-from before it have none. With no log running, a session on the reader that has timed out three times
-in a row is closed after the call, so the next one opens the reader afresh. A client that finds the
+from before it have none. After a line times out, the next
+ones wait for its prompt and fail unsent, as a bus search can take over 10 s. Once 12 s have passed
+since it was written, the recorder asks the reader its name (`ATI`): with an answer the session goes
+on, and with none (about 15 s after the line) the reader has stopped answering. A log then writes a
+gap (`reader stopped answering`) and reconnects; with no log running the session is closed after the
+call, so the next one opens the reader afresh. In a log an unsent PID is an error line with status
+`reader_busy`, one the reader did not answer in time `timeout`. A client that finds the
 recorder on its way out starts a new one, trying again each second for up to 3 s.
 
 **Read-only.** Tools pass PID keys or numbers, never a line: the recorder builds each line from
@@ -1801,7 +1807,7 @@ text). Codes (also the audit outcome):
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
 | `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log started by another bridge version is recording, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. The recorder goes on with the call, so its lines may still be sent and a log being started may still start (`obd_log_status` says). Ask again shortly |
 | `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Or it was closing when the request came, and did not do it. Ask again once; if it keeps failing, the user restarts Claude |
-| `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Or it was still working on an earlier line (a bus search can take over 10 s), and this one was not sent. Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out is `NO DATA` instead |
+| `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Or it was still working on an earlier line (a bus search can take over 10 s), and this one was not sent; or it has stopped answering. Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out or was not sent is `NO DATA` instead, with which |
 | `obd_version_mismatch` | recorder | between the server and a recorder of another bridge version: the server replaces an idle one by itself; it does not reach a tool (a recording one is `obd_busy`) |
 
 ### `engine_unavailable` in full

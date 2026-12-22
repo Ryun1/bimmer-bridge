@@ -14,7 +14,7 @@ import { readerLabel, startDaemon, type DaemonHandle, type DaemonOptions, type D
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import type { Port } from "../../src/obd/port.js";
 import { MAX_LINE_BYTES, obdDir, parseDaemonConfig, PROTOCOL_VERSION, socketPath, type Response } from "../../src/obd/protocol.js";
-import { FakeElm, type FakeReply } from "./fakeElm.js";
+import { FakeElm, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
 
@@ -461,12 +461,15 @@ describe("obdlogd", () => {
     });
   });
 
-  it("a session that times out three times in a row is closed (nothing written to it), so the next read opens afresh", async () => {
-    const silent: string[] = [];
+  it("a reader that stopped answering is closed (no ATPC written), so the next read opens afresh; what was not asked says so", async () => {
+    let dead = "";
     await daemon({
       lineTimeoutMs: 50,
+      firstTimeoutMs: 200,
       openPort: async () => {
-        const e = new FakeElm(SCRIPT, elms.length === 0 ? { delayMs: 1, silentFor: silent } : { delayMs: 1 });
+        const opts: FakeElmOptions = { delayMs: 1 };
+        if (elms.length === 0) Object.defineProperty(opts, "dieOn", { get: () => dead });
+        const e = new FakeElm(SCRIPT, opts);
         elms.push(e);
         return e;
       },
@@ -474,13 +477,34 @@ describe("obdlogd", () => {
     const c = await client();
     const read = () => c.call<{ values: { value: number | null; status?: string }[] }>("read", { pids: ["rpm"] });
     expect((await read()).values[0]?.value).toBe(800);
-    silent.push("ATRV", "010C");
-    // Two lines a read: the voltage and the PID.
-    expect((await read()).values[0]).toMatchObject({ value: null, status: "timeout" });
-    expect((await read()).values[0]).toMatchObject({ value: null, status: "timeout" });
-    expect((await read()).values[0]?.value).toBe(800);
+    dead = "ATRV";
+    // The voltage is the line that got no answer; the PID after it was never sent.
+    expect((await read()).values[0]).toMatchObject({ value: null, status: "reader_busy" });
+    for (let i = 0; i < 6 && elms.length === 1; i++) await read();
     expect(elms).toHaveLength(2);
+    expect((await read()).values[0]?.value).toBe(800);
     expect(elms[0]?.written).not.toContain("ATPC");
+    expect(elms[0]?.written.at(-1)).toBe("ATI");
+  });
+
+  it.each([150, 230])("one bus search of %i ms (the search time is 200) keeps the recorder's session, and the next read gets its own value", async (ms) => {
+    await daemon({
+      lineTimeoutMs: 40,
+      firstTimeoutMs: 200,
+      openPort: async () => {
+        const e = new FakeElm(SCRIPT, { delayFor: { "010C": (n) => (n === 1 ? ms : 1) } });
+        elms.push(e);
+        return e;
+      },
+    });
+    const c = await client();
+    const read = (pids: string[]) => c.call<{ values: { value: number | null; status?: string }[] }>("read", { pids });
+    expect((await read(["rpm", "coolant"])).values.map((v) => v.status)).toEqual(["timeout", "reader_busy"]);
+    let got: { value: number | null } | undefined;
+    for (let i = 0; i < 6 && got?.value == null; i++) got = (await read(["rpm"])).values[0];
+    expect(got?.value).toBe(800);
+    expect(elms).toHaveLength(1);
+    expect((elms[0]?.overlapped ?? []).filter((l) => l !== "ATI")).toEqual([]);
   });
 
   it("read and dtcs read the port voltage (ATRV) first, and return it", async () => {

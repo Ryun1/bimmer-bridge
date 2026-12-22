@@ -385,21 +385,18 @@ describe("Logger", () => {
     });
   });
 
-  it("three timeouts in a row count as a lost link: gap, reconnect, not polling at timeout pace", async () => {
-    const r = rig(
-      [(c) => ({ "010C": costs(c, 160, rpmReply(700)) }), (c) => ({ "010C": costs(c, 160, rpmReply(700)) })],
-      { weights: { rpm: 1 }, maxDurationMs: 4_000 },
-      (i) => (i === 0 ? { silentFor: ["010C"] } : {}),
-    );
+  it("a reader that stopped answering is a lost link once its search time is over: gap, reconnect", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(700)) })], { weights: { rpm: 1 }, maxDurationMs: 4_000 }, (i) => (i === 0 ? { dieOn: "010C" } : {}));
     await r.logger.run();
     const lines = r.lines();
-    const errors = ofType(lines, "error");
-    expect(errors.map((e) => e.status)).toEqual(["timeout", "timeout", "timeout"]);
-    const gaps = ofType(lines, "gap");
-    expect(gaps).toEqual([expect.objectContaining({ reason: expect.stringContaining("3 timeouts"), attempts: 1 })]);
+    const status = ofType(lines, "error").map((e) => e.status);
+    expect(status[0]).toBe("timeout");
+    expect(status.length).toBeGreaterThan(1);
+    // The PIDs whose turn came meanwhile were never asked.
+    expect(new Set(status.slice(1))).toEqual(new Set(["reader_busy"]));
+    expect(ofType(lines, "gap")).toEqual([expect.objectContaining({ reason: "reader stopped answering", attempts: 1 })]);
     expect(r.elms).toHaveLength(2);
-    // Written once: while the reader owes that line's prompt, nothing is written over it.
-    expect(r.elms[0]?.written.filter((l) => l === "010C")).toHaveLength(1);
+    expect(r.elms[0]?.written.slice(-2)).toEqual(["010C", "ATI"]);
     expect(samplesOf(lines, "0C").length).toBeGreaterThan(3);
   });
 
@@ -615,18 +612,48 @@ describe("Logger", () => {
     });
   });
 
-  it("a bus search longer than three timeouts reconnects: its late STOPPED is no answer and does not reset the count", async () => {
+  it.each([
+    ["shorter than the reader's search time", 150, []],
+    ["longer than it", 230, ["ATI"]],
+  ])("a bus search %s keeps the session: no gap, and the PIDs after it are read", async (_, ms, overlapped) => {
     const r = rig(
-      [(c) => ({ "010C": costs(c, 160, rpmReply(700)) })],
-      { weights: { rpm: 1 }, maxDurationMs: 4_000 },
-      (i) => (i === 0 ? { delayFor: { "010C": 2000 } } : {}),
+      [(c) => ({ "010C": costs(c, 160, (n) => (n === 2 ? "SEARCHING...\rUNABLE TO CONNECT" : rpmReply(700 + n))) })],
+      { weights: { rpm: 1 }, maxDurationMs: 2_000 },
+      () => ({ delayFor: { "010C": (n) => (n === 2 ? ms : 0) } }),
     );
     await r.logger.run();
     const lines = r.lines();
-    expect(ofType(lines, "error").map((e) => e.status)).toEqual(["timeout", "timeout", "timeout"]);
-    expect(ofType(lines, "gap")).toEqual([expect.objectContaining({ reason: expect.stringContaining("3 timeouts") })]);
-    expect(r.elms).toHaveLength(2);
-    expect(r.elms[0]?.overlapped).toEqual([]);
+    expect(r.elms).toHaveLength(1);
+    expect(ofType(lines, "gap")).toEqual([]);
+    expect(r.elms[0]?.overlapped).toEqual(overlapped);
+    const status = ofType(lines, "error").map((e) => e.status);
+    expect(status[0]).toBe("timeout");
+    expect(new Set(status.slice(1))).toEqual(new Set(["reader_busy"]));
+    // Each value is its own request's: 701, then from the third request on.
+    expect(samplesOf(lines, "0C").map((l) => l.v).slice(0, 4)).toEqual([701, 703, 704, 705]);
+  });
+
+  it("a prompt lost once does not cost a reconnect", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(700)) })], { weights: { rpm: 1 }, maxDurationMs: 2_000 }, () => ({ losePromptOf: ["010C", 2] }));
+    await r.logger.run();
+    expect(r.elms).toHaveLength(1);
+    expect(ofType(r.lines(), "gap")).toEqual([]);
+    expect(samplesOf(r.lines(), "0C").length).toBeGreaterThan(3);
+  });
+
+  it("status() gives the engine's last value when it has one, else the first other module's, and says which", async () => {
+    const from = (source: number, rpm: number) => {
+      const bytes = [0x84, 0xf1, source, 0x41, 0x0c, (rpm * 4) >> 8, (rpm * 4) & 0xff];
+      return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    };
+    const last = async (answers: string[]) => {
+      const r = rig([(c) => ({ "010C": costs(c, 1000, (n) => answers[n - 1] ?? "NO DATA") })], { weights: { rpm: 1 }, maxDurationMs: 6_000 });
+      await r.logger.run();
+      return r.logger.status().last["0C"];
+    };
+    expect(await last([from(0x18, 640), from(0x12, 750), from(0x18, 641)])).toMatchObject({ v: 750 });
+    expect(await last([from(0x12, 750), from(0x18, 641)])).not.toHaveProperty("src");
+    expect(await last([from(0x18, 640), from(0x19, 10)])).toMatchObject({ v: 640, src: "18" });
   });
 
   describe("two modules answer, the gearbox (18) before the engine (12)", () => {

@@ -243,7 +243,8 @@ export class Dashboard {
     else if (e?.event === "gap") this.before.gaps++;
     else if (e?.event === "readfail") {
       const { pid, status } = e.data as { pid?: unknown; status?: unknown };
-      if (typeof pid === "string") this.before.fails.set(pid, { n: (this.before.fails.get(pid)?.n ?? 0) + 1, last: String(status) });
+      // `reader_busy`: that PID was never asked, so it is no failed reading of it.
+      if (typeof pid === "string" && status !== "reader_busy") this.before.fails.set(pid, { n: (this.before.fails.get(pid)?.n ?? 0) + 1, last: String(status) });
     }
   }
 

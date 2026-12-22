@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../src/errors.js";
-import { ElmSession } from "../../src/obd/session.js";
-import { FakeElm, KWP_0100 } from "./fakeElm.js";
+import { ElmSession, UnsentError } from "../../src/obd/session.js";
+import { FakeElm, KWP_0100, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 
 /** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
 function kwp(data: number[]): string {
@@ -171,32 +171,98 @@ describe("ElmSession.send", () => {
   });
 });
 
-describe("ElmSession: a line the reader is still working on", () => {
-  // A bus search longer than the line's timeout and the next line's wait for its prompt together.
-  const search = () => new FakeElm({ "010C": "SEARCHING...\rUNABLE TO CONNECT", "010D": kwp([0x41, 0x0d, 0x2a]) }, { delayFor: { "010C": 700 } });
+describe("ElmSession: a prompt that is owed", () => {
+  const SPEED = { kind: "frames", frames: [{ source: 0x10, bytes: [0x41, 0x0d, 0x2a] }], searched: false };
+  const SCRIPT = { "010C": "SEARCHING...\rUNABLE TO CONNECT", "010D": kwp([0x41, 0x0d, 0x2a]) };
+  /** A session with the real timeouts (3 s a line, 12 s for a search) on fake time. */
+  function rig(opts: FakeElmOptions, script: Record<string, FakeReply> = SCRIPT) {
+    vi.useFakeTimers();
+    const elm = new FakeElm(script, opts);
+    const s = new ElmSession(elm);
+    const t0 = performance.now();
+    /** Sends and gives the reply or the error, and the fake ms since the start when it came. */
+    const send = async (line: string) => {
+      let out: { r?: unknown; e?: unknown; at: number } | null = null;
+      s.send(line).then(
+        (r) => (out = { r, at: performance.now() - t0 }),
+        (e: unknown) => (out = { e, at: performance.now() - t0 }),
+      );
+      for (let i = 0; out === null && i < 4000; i++) await vi.advanceTimersByTimeAsync(10);
+      return out as unknown as { r?: unknown; e?: unknown; at: number };
+    };
+    return { elm, s, send };
+  }
 
-  it("nothing is written over it: the next line is [obd_timeout] and unsent, and no STOPPED comes back as its answer", async () => {
-    const elm = search();
-    const s = new ElmSession(elm, { timeoutMs: 100 });
-    expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
-    const e = await s.send("010D").catch((x: unknown) => x);
-    expect(e).toMatchObject({ code: "obd_timeout", message: expect.stringMatching(/010D was not sent/) });
-    expect(elm.written).toEqual(["010C"]);
-    expect(elm.overlapped).toEqual([]);
-    expect(s.timeoutsInARow).toBe(2);
-  });
-
-  it("the late prompt frees it: dropped without resetting the count, and the next line gets its own answer", async () => {
-    const elm = search();
-    const s = new ElmSession(elm, { timeoutMs: 100 });
-    expect(await codeOf(s.send("010C"))).toBe("obd_timeout");
-    expect(await codeOf(s.send("010D"))).toBe("obd_timeout");
-    await new Promise((r) => setTimeout(r, 900));
-    expect(s.timeoutsInARow).toBe(2);
-    await expect(s.send("010D")).resolves.toEqual({ kind: "frames", frames: [{ source: 0x10, bytes: [0x41, 0x0d, 0x2a] }], searched: false });
-    expect(s.timeoutsInARow).toBe(0);
+  it("a search of 11 s: the lines after it wait and fail unsent, are no sign of a lost link, and the next one is answered", async () => {
+    const { elm, s, send } = rig({ delayFor: { "010C": 11_000 } });
+    expect((await send("010C")).e).toMatchObject({ code: "obd_timeout", message: expect.stringMatching(/did not answer 010C/) });
+    for (let i = 0; i < 2; i++) {
+      const { e } = await send("010D");
+      expect(e).toBeInstanceOf(UnsentError);
+      expect(e).toMatchObject({ code: "obd_timeout", message: expect.stringMatching(/010D was not sent/) });
+    }
+    expect(s.lost).toBe(false);
+    expect(s.promptOwed).toBe(true);
+    const { r, at } = await send("010D");
+    expect(r).toEqual(SPEED);
+    expect(at).toBeLessThan(11_200);
     expect(elm.written).toEqual(["010C", "010D"]);
     expect(elm.overlapped).toEqual([]);
+    expect(s.promptOwed).toBe(false);
+  });
+
+  it("a search of 14 s is ended after 12 s with ATI, never with a request; its STOPPED is no answer and the next line gets its own", async () => {
+    const { elm, s, send } = rig({ delayFor: { "010C": 14_000 } });
+    await send("010C");
+    await send("010D");
+    await send("010D");
+    const { r, at } = await send("010D");
+    expect(r).toEqual(SPEED);
+    expect(at).toBeGreaterThanOrEqual(12_000);
+    expect(at).toBeLessThan(13_500);
+    // The reader can lose the start of a line written while it works: what is left of 0104 is 04, clear codes.
+    expect(elm.overlapped).toEqual(["ATI"]);
+    expect(elm.written).toEqual(["010C", "ATI", "ATI", "010D"]);
+    expect(s.lost).toBe(false);
+  });
+
+  it("the old line's prompt that crosses the ATI is not taken as the next line's answer", async () => {
+    const { elm, send } = rig({ losePromptOf: ["010C", 1], delayFor: { ATI: 40 } });
+    await send("010C");
+    await send("010D");
+    await send("010D");
+    const next = send("010D");
+    while (!elm.written.includes("ATI")) await vi.advanceTimersByTimeAsync(1);
+    elm.push("41 0D FF\r\r>");
+    expect((await next).r).toEqual(SPEED);
+    expect(elm.overlapped).toEqual([]);
+  });
+
+  it("a prompt lost once: the session recovers on the same link", async () => {
+    const { elm, s, send } = rig({ losePromptOf: ["010C", 1] }, { ...SCRIPT, "010C": kwp([0x41, 0x0c, 0x0b, 0xb8]) });
+    await send("010C");
+    await send("010D");
+    await send("010D");
+    expect((await send("010D")).r).toEqual(SPEED);
+    expect((await send("010C")).r).toMatchObject({ kind: "frames" });
+    expect(s.lost).toBe(false);
+    expect(elm.written).toEqual(["010C", "ATI", "010D", "010C"]);
+  });
+
+  it("a reader that never prompts again is lost after 15 s, and a later line fails at once, unsent", async () => {
+    const { elm, s, send } = rig({ dieOn: "010C" });
+    const at: number[] = [];
+    while (!s.lost && at.length < 10) at.push((await send("010C")).at);
+    expect(at).toHaveLength(4);
+    expect(at[2]).toBeLessThan(9_100);
+    expect(at[3]).toBeGreaterThanOrEqual(14_900);
+    expect(at[3]).toBeLessThan(15_200);
+    const last = await send("010D");
+    expect(last.e).toBeInstanceOf(UnsentError);
+    expect(last.at - (at[3] ?? 0)).toBeLessThan(50);
+    expect(elm.written).toEqual(["010C", "ATI"]);
+    // The longest send there is: the wait, the ATI, then the line itself.
+    expect(s.longestSendMs).toBe(9_000);
   });
 });
 

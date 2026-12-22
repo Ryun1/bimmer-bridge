@@ -94,6 +94,36 @@ describe("DASHBOARD_CORE: the reducer", () => {
     expect(D.rates(s, "06", 1000)).toBe(0);
   });
 
+  it("a PID that was not asked (reader_busy) is no failed reading of it and no request", () => {
+    const D = core();
+    let s = started(D);
+    s = D.apply(s, "readfail", { t: "x", m: 1000, pid: "06", status: "reader_busy" }, 1000);
+    expect(s.pids["06"].fails).toBe(0);
+    expect(s.pids["06"].lastFail).toBeNull();
+    expect(D.rates(s, null, 1000)).toBe(0);
+    // The page's clock goes on.
+    expect(D.nowM(s, 1000)).toBe(1000);
+  });
+
+  it("a tile shows one module: the engine's values once it answers, and never another's after that", () => {
+    const D = core();
+    const from = (m: number, v: number, src: string) => ({ ...sample("0C", m, v), src });
+    const drawn = (s: { pids: Record<string, { vs: number[] }> }) => s.pids["0C"]?.vs;
+    let s = started(D);
+    s = D.apply(s, "sample", from(1000, 640, "18"), 1000);
+    s = D.apply(s, "sample", from(1100, 5, "19"), 1100);
+    expect(s.pids["0C"].last).toBe(640);
+    expect(s.pids["0C"].src).toBe("18");
+    s = D.apply(s, "sample", sample("0C", 2000, 750), 2000);
+    s = D.apply(s, "sample", from(3000, 641, "18"), 3000);
+    expect(s.pids["0C"].last).toBe(750);
+    expect(s.pids["0C"].lastM).toBe(2000);
+    expect(s.pids["0C"].src).toBeNull();
+    expect(drawn(s)).toEqual([750]);
+    // Each is still a sample of the log.
+    expect(s.samples).toBe(4);
+  });
+
   it("the status: recording, reconnecting with the reason, ended with the reason, not reachable", () => {
     const D = core();
     let s = started(D);

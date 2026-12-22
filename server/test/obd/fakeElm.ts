@@ -9,7 +9,11 @@ export interface FakeElmOptions {
   /** Delay before every reply, ms (default 0: the next macrotask). */
   delayMs?: number;
   /** Per-line delay that overrides `delayMs` (e.g. a reply that arrives after the session's timeout). */
-  delayFor?: Record<string, number>;
+  delayFor?: Record<string, number | ((n: number) => number)>;
+  /** `[line, n]`: the n-th time this line is sent its reply and prompt are lost; the reader itself is ready again. */
+  losePromptOf?: [string, number];
+  /** From the first time this line is sent on, nothing is answered at all: a dead reader. */
+  dieOn?: string;
   /** Lines that get no reply at all (no `>` either). */
   silentFor?: string[];
   /** What `ATDPN` answers when the script does not say (default `A5`, ISO 14230-4 fast init). */
@@ -47,6 +51,7 @@ export class FakeElm implements Port {
   private echo = true;
   private busy: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private dead = false;
   private readonly script: Record<string, FakeReply>;
   private readonly opts: FakeElmOptions;
 
@@ -74,9 +79,12 @@ export class FakeElm implements Port {
     const echoed = this.echo ? `${line}\r` : "";
     if (line === "ATZ") this.echo = true;
     if (line === "ATE0") this.echo = false;
-    if (this.opts.silentFor?.includes(line)) return;
+    if (line === this.opts.dieOn) this.dead = true;
+    if (this.dead || this.opts.silentFor?.includes(line)) return;
+    if (this.opts.losePromptOf?.[0] === line && this.opts.losePromptOf[1] === n) return;
     const text = this.replyFor(line, n);
-    const delay = this.opts.delayFor?.[line] ?? this.opts.delayMs ?? 0;
+    const own = this.opts.delayFor?.[line];
+    const delay = (typeof own === "function" ? own(n) : own) ?? this.opts.delayMs ?? 0;
     this.busy = setTimeout(() => {
       this.busy = null;
       this.emitReply(text, echoed);

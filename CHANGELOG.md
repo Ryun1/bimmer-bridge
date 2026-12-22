@@ -86,15 +86,18 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   `src`, a new optional field of the session file ([tools.md](docs/tools.md#obd_read_dtcs)).
 - A log with readings of two modules never mixes them: `obd_log_read` gives another module's readings
   rows of their own (`rpm/18`), its series, the cold-start tables and `obd_log_compare` use the
-  engine's when there are any (the series and the comparison say what they left out), and the CSV
-  export names the module in `note`.
+  engine's when there are any and say what they left out, and the CSV export names the module in
+  `note`. A tile of the live page and `obd_log_status` show the engine's values, else one other
+  module's, named.
 - A log notices that the Mac slept (`mac slept` gap). It compared two clocks that both run on in
   sleep on a Mac, so the sleep counted as time connected and lowered the rates.
-- A reader that has gone silent is opened afresh after three timeouts in a row with no log running
-  too, not only in a log. Until now each call within a minute of the last met the same dead session.
+- A reader that has gone silent is opened afresh with no log running too, not only in a log. Until
+  now each call within a minute of the last met the same dead session.
 - A bus search longer than a line's timeout is no longer broken off by the next line, whose answer
-  was then the search's `STOPPED` and kept a log from reconnecting. The next line waits, then
-  times out unsent.
+  was then the search's `STOPPED` and kept a log from reconnecting. The next lines wait
+  and fail unsent (`reader_busy` in a log). Only 12 s after the unanswered line, the time a
+  search is given, is the reader asked its name (`ATI`): an answer keeps the session, so one long search or
+  one lost prompt no longer costs a reconnect, and none (about 15 s) means it stopped answering.
 - A call that meets a recorder on its way out starts a new one, and no longer fails with
   `obd_no_daemon` when the old one is gone within about 2 s.
 - The live page says the log has ended when a full disk did not take its last line, and its counts
@@ -102,7 +105,7 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - The message for a call the recorder has not answered in time no longer says that nothing more was
   sent: the recorder goes on with the call.
 - The Bluetooth LE helper tries its first write even when macOS says there is no room for one, which
-  it may say until something has been written.
+  it may say until something has been written, and reports it (`forced-write`).
 
 ## What changed in 0.17.0
 

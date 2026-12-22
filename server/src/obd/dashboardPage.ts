@@ -43,7 +43,7 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
   }
 
   function pidEntry(meta) {
-    return { meta: meta, ms: [], vs: [], start: 0, last: null, lastM: null, prevM: null, fails: 0, lastFail: null };
+    return { meta: meta, ms: [], vs: [], start: 0, last: null, lastM: null, prevM: null, src: undefined, fails: 0, lastFail: null };
   }
 
   /** A pid's entry. The map has no prototype, so a pid named __proto__ or constructor is only a name. */
@@ -152,11 +152,17 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
       var m = num(d.m, null), v = num(d.v, null);
       if (m === null || v === null) return s;
       var p = pidOf(s, d.pid) || addPid(s, { pid: d.pid, key: d.pid, name: d.pid, unit: "", weight: 0 });
+      s.samples++;
+      request(s, m, nowMs);
+      // One module a tile, the engine's (no src) once it answers, else the first that did: two modules' values are no one line.
+      var module = typeof d.src === "string" ? d.src : null;
+      if (p.src === undefined) p.src = module;
+      else if (module === null && p.src !== null) {
+        p.src = null; p.ms = []; p.vs = []; p.start = 0; p.last = null; p.lastM = null; p.prevM = null;
+      } else if (module !== p.src) return s;
       pushSorted(p, m, v, true);
       if (p.lastM === null || m >= p.lastM) { p.prevM = p.lastM; p.last = v; p.lastM = m; }
       else if (p.prevM === null || m > p.prevM) p.prevM = m;
-      s.samples++;
-      request(s, m, nowMs);
       prune(p, s.anchorM - KEEP_MS, true);
       return s;
     }
@@ -165,6 +171,8 @@ export const DASHBOARD_CORE = String.raw`var DashCore = (function () {
       var fm = num(d.m, null);
       if (fm === null) return s;
       var f = pidOf(s, d.pid) || addPid(s, { pid: d.pid, key: d.pid, name: d.pid, unit: "", weight: 0 });
+      // That PID was never asked: no failed reading of it and no request, only the log's clock.
+      if (d.status === "reader_busy") { touch(s, fm, nowMs); return s; }
       f.fails++;
       f.lastFail = typeof d.status === "string" ? d.status : "failed";
       request(s, fm, nowMs);
@@ -510,6 +518,7 @@ const DASHBOARD_VIEW = String.raw`(function () {
     var flag = "";
     if (past === "above") flag = "\u25B2 Above " + DashCore.format(meta, meta.warnAbove) + (meta.unit ? " " + meta.unit : "");
     else if (past === "below") flag = "\u25BC Below " + DashCore.format(meta, meta.warnBelow) + (meta.unit ? " " + meta.unit : "");
+    if (p.src) flag = (flag ? flag + ". " : "") + "From module " + p.src + ", not the engine";
     if (stale) flag = (flag ? flag + ". " : "") + "Stale, " + ago(DashCore.nowM(state, nowMs) - p.lastM) + " old";
     setText(t.flag, flag);
     t.flag.hidden = !flag;

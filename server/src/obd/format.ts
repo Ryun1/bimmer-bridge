@@ -82,7 +82,7 @@ export interface LogStatusResult {
   elapsedMs?: number;
   samples: number;
   gaps: number;
-  pids: { pid: string; key: string; name: string; unit: string; ratePerSec: number; last?: { v: number; t: string } }[];
+  pids: { pid: string; key: string; name: string; unit: string; ratePerSec: number; last?: { v: number; t: string; src?: string } }[];
   endReason?: string | null;
   /** The live page's address, while the recorder serves it (also after the log has ended). */
   dashboardUrl?: string;
@@ -161,6 +161,7 @@ export function formatHealth(h: HealthResult, warnBelowVolts: number | undefined
 function noData(status: string | undefined): string {
   if (status === undefined || status === "no_data") return "NO DATA";
   if (status === "timeout") return "NO DATA (no answer in time)";
+  if (status === "reader_busy") return "NO DATA (not asked: the reader had not finished an earlier line)";
   if (status === "mismatch") return "NO DATA (the answer was not for this PID)";
   return `NO DATA (reader: ${t(status, 40).replace(/_/g, " ")})`;
 }
@@ -247,7 +248,7 @@ export function formatLogStatus(s: LogStatusResult | null): string {
   }
   const out = [`OBD log running: ${sessionLine(s)}, ${duration(s.elapsedMs ?? 0)} so far.`, counts];
   for (const p of s.pids) {
-    const last = p.last === undefined ? "no value yet" : `last ${withUnit(p.last.v, t(p.unit, 10))} at ${storedTime(p.last.t)}`;
+    const last = p.last === undefined ? "no value yet" : `last ${withUnit(p.last.v, t(p.unit, 10))}${p.last.src === undefined ? "" : ` (module ${t(p.last.src, 4)})`} at ${storedTime(p.last.t)}`;
     out.push(`  ${t(p.key, 20)} (${t(p.pid, 4)}) ${t(p.name)}: ${num(p.ratePerSec)} a second, ${last}`);
   }
   out.push(...liveLine(s.dashboardUrl));
