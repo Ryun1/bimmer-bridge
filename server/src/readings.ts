@@ -99,14 +99,40 @@ export function sameModule(a: Named, b: Named, groups: Groups): boolean {
   return a.asked === b.asked || (a.module === b.module && groups.get(a.module)?.apart !== true);
 }
 
+/** Who a read is from: the name asked, and the SGBD that answered (null: the engine did not say). */
+export type Answered = Pick<Reading, "asked" | "module" | "variant">;
+
+declare const sameSgbd: unique symbol;
+/**
+ * An earlier read answered by the SGBD that answered the later one: the only kind a difference, a
+ * rate or a distance may be worked out from. Only `earlierFor` makes one.
+ */
+export type EarlierRead = Reading & { readonly [sameSgbd]: true };
+
+/** The module's earlier read when another SGBD answered it: the module was replaced, and nothing is worked out between the two. */
+export interface Replaced {
+  replaced: Reading;
+  /** `the earlier read was answered by ME9_OLD`. */
+  why: string;
+}
+
+/**
+ * `earlier` as a read to work out differences from for the later read `cur`, or why it is not one. A
+ * read whose SGBD the engine did not name counts as the same one's: the name asked is all there is.
+ */
+export function earlierFor(cur: Pick<Reading, "variant">, earlier: Reading): { reading: EarlierRead } | Replaced {
+  if (cur.variant && earlier.variant && cur.variant.toUpperCase() !== earlier.variant.toUpperCase()) return { replaced: earlier, why: `the earlier read was answered by ${earlier.variant.toUpperCase()}` };
+  return { reading: earlier as EarlierRead };
+}
+
 /** The answer to a look-up by a variant's own name when its reads are of modules told apart. */
 export interface ToldApart {
   variant: string;
   /** The group names, sorted. */
   names: string[];
-  /** `SAME was read as D_A and D_B, which are told apart`. */
+  /** `SAME was read as D_A and D_B, which are told apart`: for a view that looks up a name of its own. */
   what: string;
-  /** `what`, and what to do about it. */
+  /** `what`, and what to do about it: where the user gave the name. */
   why: string;
 }
 
@@ -177,14 +203,16 @@ export interface Visit {
   groups(): Groups;
 }
 
-/** An earlier read to compare with. */
-export interface Earlier {
-  reading: Reading;
+/** Where the timeline found the earlier read. */
+export interface FoundAt {
   /** It is from a visit before the previous one, which lacks the read. */
   standIn: boolean;
   /** The group names of every visit looked at, the later one's included. */
   groups: Groups;
 }
+
+/** An earlier read to compare with. */
+export type Earlier = { reading: EarlierRead } & FoundAt;
 
 export interface Timeline {
   /** The stored car sessions, newest first: every one is loaded to tell. */
@@ -206,17 +234,18 @@ export interface Timeline {
   /** The visit before `v`. */
   previous(v: Pick<Visit, "start">): Visit | undefined;
   /**
-   * The read to compare `v`'s with, of the module that `who` (a read, or a name) is of: the previous
-   * visit's, else (`standIn`) the newest from a visit before that; or why the name does not say which.
+   * The read to compare `who`, a read of `v`, with: the previous visit's of its module, else
+   * (`standIn`) the newest from a visit before that. When another SGBD answered that one it comes as
+   * Replaced: no read from before it stands in. Or why the name does not say which module.
    * `wanted`: reads it refuses do not count. `groups`: of the whole comparison, when it looks at more
    * than `v` and the visits come to here.
    */
-  before(v: Pick<Visit, "start">, who: string | Named, job: string, o?: { args?: string; wanted?: (r: Reading) => boolean; groups?: Groups }): Earlier | ToldApart | undefined;
+  before(v: Pick<Visit, "start">, who: Answered, job: string, o?: { args?: string; wanted?: (r: Reading) => boolean; groups?: Groups }): Earlier | (Replaced & FoundAt) | ToldApart | undefined;
   /**
-   * The newest read that `wanted` takes of the module `who` is of, of every read stored: repeats
-   * within a session count too. `as`: how a read is named for the rule, default as stored.
+   * The newest read that `wanted` takes of the module `who`, a later read, is of, of every read
+   * stored: repeats within a session count too. `as`: how a read is named for the rule, default as stored.
    */
-  newest(who: Named, wanted: (r: Reading) => boolean, as?: (r: Reading) => Named): Found;
+  newest(who: Answered, wanted: (r: Reading) => boolean, as?: (r: Reading) => Named): { reading: EarlierRead } | Replaced | ToldApart | undefined;
 }
 
 /** `start` and the sessions that started less than VISIT_GAP_MS before it. `sessions` and the answer newest first. */
@@ -346,14 +375,13 @@ export function timelineOf(store: ReadStore): Timeline {
     earlier,
     previous: (v) => first(earlier(v)),
     before(v, who, job, { args = "", wanted = () => true, groups: within } = {}) {
-      const of = named(who);
       let groups = joined(within ?? new Map(), visit(v.start).groups());
       let standIn = false;
       let why: ToldApart | undefined;
       for (const w of earlier(v)) {
         groups = joined(groups, w.groups());
-        const found = w.latest(of, job, args, groups);
-        if (isReading(found) && wanted(found)) return { reading: found, standIn, groups };
+        const found = w.latest(who, job, args, groups);
+        if (isReading(found) && wanted(found)) return { ...earlierFor(who, found), standIn, groups };
         if (found && !isReading(found)) why = found;
         standIn = true;
       }
@@ -366,7 +394,7 @@ export function timelineOf(store: ReadStore): Timeline {
         const reads = v.sessions.flatMap((s) => load(s)!);
         groups = joined(groups, groupsIn(reads.map((r) => ({ ...as(r), job: r.job, args: r.args }))));
         const found = find(who, reads.filter((r) => Number.isFinite(r.at) && wanted(r)), groups, as);
-        if (isReading(found)) return found;
+        if (isReading(found)) return earlierFor(who, found);
         why = found ?? why;
       }
       return why;
@@ -383,7 +411,7 @@ export const faultSetOf = (r: Reading, code: number): ResultSet | undefined => r
  * asked for it. `groups`: of the whole comparison, default the visit's own.
  */
 export function detailOf(v: Pick<Visit, "readings" | "groups">, list: Reading, detailJob: string, code: number, groups: Groups = v.groups()): { read: Reading; set: ResultSet | undefined } | undefined {
-  const details = v.readings().filter((r) => r.job === detailJob && sameModule(r, list, groups));
+  const details = v.readings().filter((r) => r.job === detailJob && sameModule(r, list, groups) && "reading" in earlierFor(list, r));
   const read = newestOf(details.filter((r) => faultSetOf(r, code) !== undefined)) ?? newestOf(details.filter((r) => r.args === String(code)));
   return read && { read, set: faultSetOf(read, code) };
 }
@@ -403,4 +431,4 @@ export function namesNote(cur: Named, earlier: Named): string | null {
 }
 
 /** The reading as the earlier read a view compares with. */
-export const asStoredRead = (r: Reading): StoredRead => ({ at: Number.isFinite(r.at) ? new Date(r.at).toISOString() : NO_TIME, sets: r.sets });
+export const asStoredRead = (r: EarlierRead): StoredRead => ({ at: Number.isFinite(r.at) ? new Date(r.at).toISOString() : NO_TIME, sets: r.sets });

@@ -7,7 +7,7 @@ import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./f
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { addressNames, BLOCK3_CAPACITY, causerAddress, moduleGroup, parseBlock, rowKey, wrapLines, type Rec } from "./formatHistory.js";
 import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import { asResult, detailOf, faultSetOf, groupsOf, isFrom, isReading, moduleName, namesNote, newestOfEach, readingIn, sameModule, takenAt, VISIT_GAP_MS, type Groups, type Named, type Reading, type Timeline, type Visit } from "./readings.js";
+import { asResult, detailOf, earlierFor, faultSetOf, groupsOf, isFrom, isReading, moduleName, namesNote, newestOfEach, readingIn, sameModule, takenAt, VISIT_GAP_MS, type EarlierRead, type Groups, type Named, type Reading, type Replaced, type Timeline, type Visit } from "./readings.js";
 import { dateBlock3, sleepsSince, whenText } from "./wakeDating.js";
 
 /**
@@ -76,18 +76,26 @@ export interface Changes {
   sections: Section[];
 }
 
-interface Pair {
-  prev: Reading;
+/** Two reads of one module. */
+interface Two {
   cur: Reading;
-  /** `prev` is from a visit before the previous one, which lacks the read. */
+  /** `<earlier read> → <later read>`, local times. */
+  times: string;
+  /** The earlier read is from a visit before the previous one, which lacks the read. */
   standIn: boolean;
-  /** The group names of every visit looked at for `prev`. */
+  /** The group names of every visit looked at for the earlier read. */
   groups: Groups;
-  /** What the line that names the reads adds of them, each a few words: other names asked, another SGBD. */
+  /** What the line that names the reads adds of them, each a few words: other names asked. */
   notes: string[];
-  /** Another SGBD answered the earlier read: the codes and the counters are not the same module's. */
-  replaced: boolean;
 }
+
+/** Two reads one SGBD answered: they can be subtracted. */
+interface Pair extends Two {
+  prev: EarlierRead;
+}
+
+/** Another SGBD answered the earlier read: the codes and the counters are not the same module's. */
+type Swapped = Two & Replaced;
 
 /** Why there is no pair: a side lacks the read, or the name does not say which module. */
 type NoPair = { missing: "either" | "this" | "the previous" } | { why: string };
@@ -97,23 +105,27 @@ const times = (prev: Reading, cur: Reading): string => `${takenAt(prev)} → ${t
 const inBrackets = (notes: string[]): string => notes.map((n) => ` (${n})`).join("");
 
 /** What follows the two times: for a stand-in the visit that lacks the read, then the notes. */
-function pairNote(c: Compared, p: Pair): string {
+function pairNote(c: Compared, p: Two): string {
   return inBrackets([...(p.standIn ? [`not read in the session of ${local(c.prev.sessions.at(-1) ?? c.prev.start).slice(0, 16)}`] : []), ...p.notes]);
 }
-const span = (c: Compared, p: Pair): string => `(${times(p.prev, p.cur)})${pairNote(c, p)}`;
+const span = (c: Compared, p: Two): string => `(${p.times})${pairNote(c, p)}`;
 
 /** The later visit's read of a module's job (`who`: a read of the module, or its name) and the one it is compared with, or why there is none. */
-function pairOf(c: Compared, who: string | Named, job: string): Pair | NoPair {
+function pairOf(c: Compared, who: string | Named, job: string): Pair | Swapped | NoPair {
   const cur = c.cur.latest(who, job, "", c.groups);
   if (!cur) return { missing: c.prev.latest(who, job, "", c.groups) ? "this" : "either" };
-  if (!isReading(cur)) return { why: cur.why };
+  // Nobody gives ediabas_changes a name, so not what to do about it.
+  if (!isReading(cur)) return { why: cur.what };
   const before = c.tl.before(c.cur, cur, job, { groups: c.groups });
   if (!before) return { missing: "the previous" };
-  if (!("reading" in before)) return { why: before.why };
-  const { reading: prev, standIn, groups } = before;
-  const names = namesNote(cur, prev);
-  const replaced = prev.variant !== null && cur.variant !== null && prev.module !== cur.module;
-  return { prev, cur, standIn, groups, replaced, notes: [...(names ? [names] : []), ...(replaced ? [`the earlier read was answered by ${prev.module}`] : [])] };
+  if ("what" in before) return { why: before.what };
+  const { standIn, groups } = before;
+  const two = (prev: Reading): Two => {
+    const names = namesNote(cur, prev);
+    return { cur, times: times(prev, cur), standIn, groups, notes: names ? [names] : [] };
+  };
+  if ("replaced" in before) return { ...two(before.replaced), replaced: before.replaced, why: before.why };
+  return { ...two(before.reading), prev: before.reading };
 }
 
 function notCompared(c: Compared, module: string, job: string, no: NoPair): string {
@@ -123,10 +135,11 @@ function notCompared(c: Compared, module: string, job: string, no: NoPair): stri
   return line;
 }
 
-/** pairOf, or the line that says why there is none. */
-function pairOrLine(c: Compared, module: string, job: string): Pair | string {
+/** pairOf when the two can be subtracted, or the line that says why not. `label`: before the names, when several lines are of one read. */
+function pairOrLine(c: Compared, module: string, job: string, label = ""): Pair | string {
   const p = pairOf(c, module, job);
-  return "cur" in p ? p : notCompared(c, module, job, p);
+  if ("prev" in p) return p;
+  return "replaced" in p ? `  ${label}${module} ${job} ${span(c, p)}: not compared: ${p.why}` : notCompared(c, module, job, p);
 }
 
 /** A signed difference without float noise: `+0.2`, `-7.5`, `0`. */
@@ -252,20 +265,22 @@ function memorySection(title: string, job: string, detailJob: string, c: Compare
       skip(notCompared(c, name, job, pair) + ("missing" in pair && pair.missing !== "either" ? unpowered([...names], pair.missing) : ""));
       continue;
     }
+    const earlier = "replaced" in pair ? pair.replaced : pair.prev;
+    const notes = "replaced" in pair ? [...pair.notes, pair.why] : pair.notes;
     const { entries: found, notOccurred } = memoryEntries(c, pair, detailJob);
     if (notOccurred) memory.note = NOT_OCCURRED_NOTE;
     // An older read that stands in can be what tells the names apart.
     const named = moduleName(pair.cur, pair.groups);
-    memory.modules.push({ name: named, notes: pair.notes, ...(pair.standIn ? { standIn: takenAt(pair.prev) } : {}), empty: !found.length, entries: found });
-    lines.push(`  ${named} ${job} ${span(c, pair)}:`, ...(found.length ? found.map((e) => `    ${e.text}`) : ["    none stored in either read"]));
+    memory.modules.push({ name: named, notes, ...(pair.standIn ? { standIn: takenAt(earlier) } : {}), empty: !found.length, entries: found });
+    lines.push(`  ${named} ${job} ${span(c, { ...pair, notes })}:`, ...(found.length ? found.map((e) => `    ${e.text}`) : ["    none stored in either read"]));
   }
   if (memory.note) lines.push(memory.note);
   return { title, lines, memory };
 }
 
 /** The entries of the two list reads: new, gone, then those in both. `notOccurred`: one is new only in the list. */
-function memoryEntries(c: Compared, pair: Pair, detailJob: string): { entries: ModuleChange["entries"]; notOccurred: boolean } {
-  const before = entries(pair.prev);
+function memoryEntries(c: Compared, pair: Pair | Swapped, detailJob: string): { entries: ModuleChange["entries"]; notOccurred: boolean } {
+  const before = entries("replaced" in pair ? pair.replaced : pair.prev);
   const after = entries(pair.cur);
   const out: ModuleChange["entries"] = [];
   const add = (text: string, unchanged = false) => void out.push({ text, unchanged });
@@ -285,14 +300,14 @@ function memoryEntries(c: Compared, pair: Pair, detailJob: string): { entries: M
     const b = before.find((x) => x.id === e.id);
     if (!b) continue;
     // One number in two SGBDs can be two faults: nothing of the two entries is compared.
-    if (pair.replaced) {
+    if ("replaced" in pair) {
       add(`same code in both SGBDs: ${e.id} ${e.text}${state(e)}${stateNote(c, pair.cur, detailJob, e)}`);
       continue;
     }
     // From the detail reads when both visits have one, else from the list reads.
     const dWas = b.code === undefined ? undefined : frequencyIn(detailBefore(c, pair, detailJob, b.code));
     const dIs = e.code === undefined ? undefined : frequencyIn(detailOf(c.cur, pair.cur, detailJob, e.code, c.groups));
-    const fromDetail = dWas !== undefined && dIs !== undefined;
+    const fromDetail = dWas !== undefined && dIs !== undefined && "reading" in earlierFor(dIs.read, dWas.read);
     const was = fromDetail ? dWas.value : b.freq;
     const is = fromDetail ? dIs.value : e.freq;
     let line = `still: ${e.id} ${e.text}`;
@@ -343,7 +358,7 @@ function wakeUpLines(c: Compared, log: CarEvent[]): string[] {
     const fresh = dating.rows.filter((d) => isNew.has(d.rec));
     const byModule = new Map<string, number>();
     for (const { rec } of fresh) byModule.set(moduleGroup(rec), (byModule.get(moduleGroup(rec)) ?? 0) + 1);
-    out.push(`  Block 3 (${KGM}, ${times(p3.prev, p3.cur)})${pairNote(c, p3)}: ${fresh.length ? `${plural(fresh.length, "new row")}: ${counted(byModule)}` : "no new row"}`);
+    out.push(`  Block 3 (${KGM}, ${p3.times})${pairNote(c, p3)}: ${fresh.length ? `${plural(fresh.length, "new row")}: ${counted(byModule)}` : "no new row"}`);
     if (fresh.length) {
       for (const d of fresh) out.push(`    ${whenText(d, dating.quality)}  ${moduleGroup(d.rec)}${d.why ? ` (not dated: ${d.why})` : d.at !== null ? outNote(log, d.at) : ""}`);
       out.push(...wrapLines(prevRecs, curRecs, BLOCK3_CAPACITY).map((l) => `    ${l}`));
@@ -362,7 +377,7 @@ function wakeUpLines(c: Compared, log: CarEvent[]): string[] {
       const label = a === undefined ? "(no address)" : `0x${a.toString(16).toUpperCase().padStart(2, "0")}${names.has(a) ? ` ${names.get(a)}` : ""}`;
       byCauser.set(label, (byCauser.get(label) ?? 0) + 1);
     }
-    out.push(`  Block 1, caused by (${KGM}, ${times(p1.prev, p1.cur)})${pairNote(c, p1)}: ${fresh.length ? `${plural(fresh.length, "new record")}: ${counted(byCauser)}` : "no new record"}`);
+    out.push(`  Block 1, caused by (${KGM}, ${p1.times})${pairNote(c, p1)}: ${fresh.length ? `${plural(fresh.length, "new record")}: ${counted(byCauser)}` : "no new record"}`);
   }
   return out;
 }
@@ -394,7 +409,7 @@ function sleepWindows(c: Compared, p: Pair, before: unknown[], now: unknown[], l
   const n = newCycles(before, now);
   if ("text" in n || !n.fresh.length) return [];
   const p3 = pairOf(c, KGM, BLOCK_3);
-  if (!("cur" in p3)) return [];
+  if (!("prev" in p3)) return [];
   const not = (why: string) => [`  not paired with wake-ups: ${why}`];
   // The wake-up rows must cover the same span as the cycles.
   const apart = (a: Reading, b: Reading) => Math.abs(a.at - b.at) >= VISIT_GAP_MS;
@@ -412,13 +427,21 @@ function sleepWindows(c: Compared, p: Pair, before: unknown[], now: unknown[], l
 
 /** The DME's charge counters old → new, then the calculated engine-off average or why there is none. */
 function chargeLines(c: Compared): string {
-  const p = pairOrLine(c, DME, PM_INFO_1);
+  const p = pairOrLine(c, DME, PM_INFO_1, "Charge counters, ");
   if (typeof p === "string") return p;
   return [`  Charge counters, ${DME} ${PM_INFO_1} ${span(c, p)}:`, ...chargeText(chargeBetween(p.prev, p.cur))].join("\n");
 }
 
-/** `label, SGBD JOB (times): old → new unit (delta)`, or why not. */
+/** `label, SGBD JOB (times): old → new unit (delta)`, or why not. Of a replaced module both states, each with its SGBD, and no difference. */
 function valueLine(label: string, sgbd: string, job: string, field: string, c: Compared): string {
+  const found = pairOf(c, sgbd, job);
+  if ("replaced" in found) {
+    const state = (r: Reading) => {
+      const f = numberField(r.sets, field);
+      return `${f ? `${valueText(Math.round(f.value * 1000) / 1000)}${f.unit ? ` ${f.unit}` : ""}` : `no ${field}`} (${r.module})`;
+    };
+    return `  ${label}, ${sgbd} ${job} ${span(c, found)}: ${state(found.replaced)}, then ${state(found.cur)}; not compared: ${found.why}`;
+  }
   const p = pairOrLine(c, sgbd, job);
   if (typeof p === "string") return p;
   const head = `  ${label}, ${sgbd} ${job} ${span(c, p)}`;
@@ -435,7 +458,7 @@ function valueLine(label: string, sgbd: string, job: string, field: string, c: C
  * offset. A module's reading without one (`moduleScale`) says it is on the module's own scale.
  */
 function mileageLine(label: string, sgbd: string, job: string, field: string, c: Compared, offsets: OdometerOffsets, moduleScale = false): string {
-  const p = pairOrLine(c, sgbd, job);
+  const p = pairOrLine(c, sgbd, job, `${label}, `);
   if (typeof p === "string") return p;
   const head = `  ${label}, ${sgbd} ${job} ${span(c, p)}`;
   const a = numberField(p.prev.sets, field);
@@ -454,12 +477,12 @@ function readName(v: Visit): string {
 
 /**
  * The earlier block-3 read compareVisits checks the KGM's block 3 against, for the module `r` is of;
- * undefined when there is none. The session report asks it for its block views, so one document
+ * undefined when there is none, Replaced when another SGBD answered it. The session report asks it for its block views, so one document
  * gives one quality for one counter.
  */
-export function comparedBlock3(tl: Timeline, cur: Visit, r: Reading): Reading | undefined {
+export function comparedBlock3(tl: Timeline, cur: Visit, r: Reading): { reading: EarlierRead } | Replaced | undefined {
   const before = tl.before(cur, r, BLOCK_3);
-  return before && "reading" in before ? before.reading : undefined;
+  return before && !("what" in before) ? before : undefined;
 }
 
 /** The read times (ms) of the readings, finite only. */
@@ -477,7 +500,9 @@ function comparedWith(c: Compared): Reading[] {
     const list = /^([FI]S_LESEN)_DETAIL$/.exec(r.job)?.[1];
     if (list === undefined && (r.args !== "" || !(r.job === "FS_LESEN" || r.job === "IS_LESEN" || sections.some(([m, jobs]) => isFrom(r, m) && jobs.includes(r.job))))) return [];
     const before = c.tl.before(c.cur, r, r.job, { args: r.args, groups: c.groups });
-    if (!before || !("reading" in before)) return [];
+    if (!before || "what" in before) return [];
+    // Of a replaced module only the lists are compared, by code.
+    if ("replaced" in before) return r.job === "FS_LESEN" || r.job === "IS_LESEN" ? [before.replaced] : [];
     // A detail read stands in only beside its list's stand-in (detailBefore).
     if (list !== undefined && before.standIn) {
       const p = pairOf(c, r, list);

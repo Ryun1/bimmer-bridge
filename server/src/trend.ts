@@ -7,7 +7,7 @@ import { group, localTime, miles, numberField, storedTime, valueText } from "./f
 import { findKey } from "./formatEdiabas.js";
 import { BLOCK3_CAPACITY, moduleGroup, parseBlock, rowKey, wrapLines } from "./formatHistory.js";
 import { isNoStamp, type OdometerOffsets } from "./mileage.js";
-import { asResult, detailOf, groupsOf, isReading, type Groups, type Reading, type Timeline, type Visit } from "./readings.js";
+import { asResult, detailOf, groupsOf, isReading, nameIn, type EarlierRead, type Groups, type Named, type Reading, type Timeline, type Visit } from "./readings.js";
 import { entries } from "./sessionDiff.js";
 import { saveReport } from "./sessionReport.js";
 
@@ -111,31 +111,40 @@ const withUnit = (n: number, unit: string): string => (unit ? `${num(n)} ${unit}
 
 /** A cell of a module looked up by an SGBD's own name whose group names are told apart; the note under the table says why. */
 const TOLD_APART = "told apart";
+/** A cell worked out from an earlier read that another SGBD answered: the module was replaced. The note under the table says which. */
+const OTHER_SGBD = "other SGBD";
 
-/** One row's look-ups: by name, over the group names of every visit shown; a reason not to answer is kept in `why`. */
+/** One row's look-ups: by name, over the group names of every visit shown; `why` keeps the reason of a cell that does not answer, a sentence each. */
 interface Look {
   tl: Timeline;
   visit: Visit;
   groups: Groups;
+  /** The group names of every stored visit: which module a group's name means. */
+  names: Groups;
   why: Set<string>;
 }
 
-/** The visit's read, or the cell for want of one (`none`: when it was not read). */
-function look(l: Look, who: string, job: string, none: string): Reading | string {
+/** The visit's read, or the cell for want of one (`none`: when it was not read). `who`: a name of the table's own, or the one a trend code gives. */
+function look(l: Look, who: string | Named, job: string, none: string): Reading | string {
   const f = l.visit.latest(who, job, "", l.groups);
   if (isReading(f)) return f;
-  if (f) l.why.add(f.why);
+  if (f) l.why.add(`${TOLD_APART}: ${typeof who === "string" ? f.what : f.why}.`);
   return f ? TOLD_APART : none;
 }
 
 /** The earlier read of `sgbd job` that the row's is compared with, or `?`. `standsIn`: one from a visit before the previous one does too. */
-function earlierOf(l: Look, sgbd: string, job: string, standsIn: boolean): Reading | string {
+function earlierOf(l: Look, sgbd: string, job: string, standsIn: boolean): EarlierRead | string {
   const own = l.visit.latest(sgbd, job, "", l.groups);
-  const f = l.tl.before(l.visit, isReading(own) ? own : sgbd, job, { groups: l.groups });
+  const f = l.tl.before(l.visit, isReading(own) ? own : { asked: sgbd, module: sgbd, variant: null }, job, { groups: l.groups });
   if (!f) return "?";
-  if ("reading" in f) return f.standIn && !standsIn ? "?" : f.reading;
-  l.why.add(f.why);
-  return TOLD_APART;
+  if ("what" in f) {
+    l.why.add(`${TOLD_APART}: ${f.what}.`);
+    return TOLD_APART;
+  }
+  if (f.standIn && !standsIn) return "?";
+  if ("reading" in f) return f.reading;
+  l.why.add(`${OTHER_SGBD}: ${sgbd} not compared: ${f.why}.`);
+  return OTHER_SGBD;
 }
 
 /** `<value> <unit>` of `field` in the session's read of `sgbd job`, or `–`. */
@@ -169,7 +178,7 @@ function sleepCell(l: Look, seen: Map<string, string>): string {
  * The completed sleep cycles new since the earlier read `a` (the row's `pm1`): the count, then the codes
  * other than 0 (no violation, no standing consumer) with their counts; `?` when either read is missing.
  */
-function newCyclesCell(l: Look, a: Reading | string): string {
+function newCyclesCell(l: Look, a: EarlierRead | string): string {
   const b = look(l, DME, PM_INFO_1, "?");
   if (typeof b === "string") return b;
   if (typeof a === "string") return a;
@@ -188,7 +197,7 @@ function newCyclesCell(l: Look, a: Reading | string): string {
 }
 
 /** The calculated engine-off average since the earlier read `a` (the row's `pm1`), whole mA; `?` without one, `–` when it cannot be calculated. */
-function offDrainCell(l: Look, a: Reading | string): string {
+function offDrainCell(l: Look, a: EarlierRead | string): string {
   if (typeof a === "string") return a;
   const b = look(l, DME, PM_INFO_1, NOT_READ);
   if (typeof b === "string") return b;
@@ -227,7 +236,7 @@ function stateOf(p: string | undefined): string {
 
 /** `present` / `stored` / `absent` / `not read`; an info code adds its detail read's frequency. */
 function codeCell(l: Look, c: TrendCode): string {
-  const list = look(l, c.ecu, c.info ? "IS_LESEN" : "FS_LESEN", "not read");
+  const list = look(l, nameIn(c.ecu.toUpperCase(), l.names), c.info ? "IS_LESEN" : "FS_LESEN", "not read");
   if (typeof list === "string") return list;
   const code = parseInt(c.code, 16);
   const e = entries(list).find((x) => x.code === code);
@@ -287,8 +296,8 @@ export interface TrendRows {
   hand: number;
   /** Each sleep code seen, with its stored text. */
   sleepCodes: Map<string, string>;
-  /** Why cells say `told apart`, a sentence each. */
-  toldApart: string[];
+  /** Why cells say `told apart` or `other SGBD`, a sentence each. */
+  cellNotes: string[];
 }
 
 /**
@@ -296,7 +305,7 @@ export interface TrendRows {
  * first (a seed row before a bridge row on the same date), then one source line per column.
  */
 export function trendTable(tl: Timeline, reads: Visit[], seed: ReturnType<typeof readTrendSeed>, codes: TrendCode[], _offsets: OdometerOffsets, opts: TrendOptions = {}): string {
-  const { head, rows, hand: handCount, sleepCodes, toldApart } = trendRows(tl, reads, seed, codes, opts);
+  const { head, rows, hand: handCount, sleepCodes, cellNotes } = trendRows(tl, reads, seed, codes, opts);
   const out: string[] = [];
   const older = opts.olderReads ? ` (${opts.olderReads} older not shown)` : "";
   out.push(`Trend: ${reads.length} stored read${reads.length === 1 ? "" : "s"}${older} and ${handCount} hand-kept row${handCount === 1 ? "" : "s"}, oldest first. – = not read.`);
@@ -309,7 +318,7 @@ export function trendTable(tl: Timeline, reads: Visit[], seed: ReturnType<typeof
     const codes = [...sleepCodes.entries()].sort((a, b) => Number(a[0]) - Number(b[0]));
     out.push(`Sleep codes: ${codes.map(([k, t]) => `${k} = ${t}`).join("; ")} (the module's own text, as stored).`, "");
   }
-  for (const w of toldApart) out.push(`told apart: ${w}.`, "");
+  for (const w of cellNotes) out.push(w, "");
   out.push("Sources:");
   out.push(
     "- Date: the car session's start (local); hand rows: the seed's date",
@@ -337,11 +346,13 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
   const rows: TrendRow[] = [];
   const sleepCodes = new Map<string, string>();
   const groups = groupsOf(reads);
+  // Only a trend code gives a name that can be a group's.
+  const names = codes.length ? groupsOf(tl.visits()) : groups;
   const why = new Set<string>();
   for (const s of reads) {
     const when = storedTime(s.start).slice(0, 16);
     // The newest visit before it that holds the read, a bridge row or not.
-    const l: Look = { tl, visit: s, groups, why };
+    const l: Look = { tl, visit: s, groups, names, why };
     const pm1 = earlierOf(l, DME, PM_INFO_1, true);
     const previous = tl.previous(s);
     const notes = opts.carLog?.length && previous ? notesCell(opts.carLog, readEnd(previous), readEnd(s)) : "";
@@ -396,7 +407,7 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
   // Stable: a hand row sorts before a bridge row of the same date.
   rows.sort((a, b) => (a.key.slice(0, 10) !== b.key.slice(0, 10) ? (a.key < b.key ? -1 : 1) : a.hand !== b.hand ? Number(b.hand) - Number(a.hand) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
-  return { head, rows, hand: seedRows.length, sleepCodes, toldApart: [...why].sort() };
+  return { head, rows, hand: seedRows.length, sleepCodes, cellNotes: [...why].sort() };
 }
 
 /** Writes the trend to `dir` as `bridge-trend-YYYY-MM-DD-HHmm.md` (local `at`), never overwriting. Returns the path. */

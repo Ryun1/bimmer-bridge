@@ -191,7 +191,7 @@ describe("the visit report", () => {
     const v = storedVisit(tl, undefined, {}, []);
     if ("none" in v) throw new Error(v.none);
     expect(v.prevStart).toBe("2026-12-13T19:00:00Z");
-    expect(v.block3Previous!(v.cur.readings()[0]!)?.at).toBe(Date.parse("2026-12-01T09:00:00Z"));
+    expect(v.block3Previous!(v.cur.readings()[0]!)).toMatchObject({ reading: { at: Date.parse("2026-12-01T09:00:00Z") } });
     expect(storedVisit(tl, "2026-12-01T09:00:00Z", {}, [])).toMatchObject({ diff: "No earlier visit is stored to compare with.", why: expect.stringMatching(/^Only one car session is stored before this one/) });
   });
 

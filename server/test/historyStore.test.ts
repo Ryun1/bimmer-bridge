@@ -219,14 +219,15 @@ describe("runJobBatch marks what is new since an earlier visit", () => {
       expect((await rig().run([ring("00".repeat(64), 0)], cas)).text).toContain("Not compared with an earlier read: no earlier read stored");
     });
 
-    it("a second read in the same car session is compared with the first, also under another variant", async () => {
+    it("a second read in the same car session is compared with the first; one that another variant answered is not", async () => {
       const r = rig();
       await r.run([ring("00".repeat(64), 0)], cas);
-      const out = await r.run([ring("2301" + "00".repeat(62), 1, "CAS3")], cas);
+      const out = await r.run([ring("2301" + "00".repeat(62), 1)], cas);
       expect(out.baselines[0]?.sets[0]).toMatchObject({ BUFFER_POINTER: 0 });
       expect(out.text).toContain("1 slot changed (0); the pointer moved 1 slot (0x00 → 0x01)");
       // And a third with the second.
       expect((await r.run([ring("2301" + "00".repeat(62), 1)], cas)).baselines[0]?.sets[0]).toMatchObject({ BUFFER_POINTER: 1 });
+      expect((await r.run([ring("2301" + "00".repeat(62), 1, "CAS3")], cas)).text).toContain("Not compared with an earlier read: the earlier read was answered by CAS");
     });
   });
 });

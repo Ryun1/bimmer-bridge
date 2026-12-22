@@ -195,7 +195,7 @@ function block(
     lines.push(`  ${r.text}${gone ? ` (gone since ${last!.date}; ${why})` : ""}`);
     last = r;
   }
-  if (notRead.length) lines.push(`  not read in ${plural(notRead.length, "session")} (${notRead.join(", ")})`);
+  if (notRead.length) lines.push(`  ${notReadIn(m, all, notRead)}`);
   const seen = rows.filter((r) => r.inMemory || r.seed).map((r) => r.date);
   return { lines, activity: seen.length ? seen[seen.length - 1]! : "" };
 }
@@ -209,8 +209,14 @@ function modulesIn(reads: Reading[], seed: SeedEntry[], groups: Groups): Module[
   return out;
 }
 
-/** The history of one memory (fault or info): one block per module (`asked`, else every one) and code. `without`: the modules with no block. */
-function memory(asked: Module[] | undefined, code: number | undefined, jobs: { list: string; detail: string }, seed: SeedEntry[], all: Stored, offsets: OdometerOffsets): { lines: string[]; without: Module[] } {
+/** Whether the module's group names are told apart: a session can then hold a read of it under another name. */
+const isApart = (m: Module, all: Stored): boolean => toldApart(m.module, all.groups) !== undefined;
+
+/** `not read in 2 sessions (…)`, and `under this name` for a module told apart; `days`: of the sessions without its read. */
+const notReadIn = (m: Module, all: Stored, days: string[]): string => `not read ${isApart(m, all) ? "under this name " : ""}in ${plural(days.length, "session")} (${days.join(", ")})`;
+
+/** The history of one memory (fault or info): one block per module (`asked`, else every one) and code. `shown`: the modules with a block, `without`: those with none. */
+function memory(asked: Module[] | undefined, code: number | undefined, jobs: { list: string; detail: string }, seed: SeedEntry[], all: Stored, offsets: OdometerOffsets): { lines: string[]; shown: Module[]; without: Module[] } {
   const modules = asked ?? modulesIn(all.sessions.flatMap((s) => s.readings().filter((r) => r.job === jobs.list && r.args === "")), seed.filter((e) => parseInt(e.code, 16) === code), all.groups);
   const blocks: { lines: string[]; activity: string; name: string; code: number }[] = [];
   for (const m of modules) {
@@ -223,7 +229,8 @@ function memory(asked: Module[] | undefined, code: number | undefined, jobs: { l
     }
   }
   blocks.sort((a, b) => (a.activity < b.activity ? 1 : a.activity > b.activity ? -1 : a.name === b.name ? a.code - b.code : a.name < b.name ? -1 : 1));
-  return { lines: blocks.flatMap((b, i) => (i ? ["", ...b.lines] : b.lines)), without: modules.filter((m) => !blocks.some((b) => b.name === moduleName(m, all.groups))) };
+  const has = (m: Module) => blocks.some((b) => b.name === moduleName(m, all.groups));
+  return { lines: blocks.flatMap((b, i) => (i ? ["", ...b.lines] : b.lines)), shown: modules.filter(has), without: modules.filter((m) => !has(m)) };
 }
 
 /** For a module with no fault history: how many sessions read its fault memory, and which did not. */
@@ -231,8 +238,8 @@ function readCount(m: Module, all: Stored): string {
   const name = moduleName(m, all.groups);
   const notRead = all.sessions.filter((s) => listOf(all, s, m, "FS_LESEN") === undefined).map((s) => day(s.start));
   const read = all.sessions.length - notRead.length;
-  if (read === 0) return `${name}: not read in any stored session`;
-  return `${name}: read in ${plural(read, "session")}, no faults stored${notRead.length ? `; not read in ${plural(notRead.length, "session")} (${notRead.join(", ")})` : ""}`;
+  if (read === 0) return `${name}: not read ${isApart(m, all) ? "under this name " : ""}in any stored session`;
+  return `${name}: read in ${plural(read, "session")}, no faults stored${notRead.length ? `; ${notReadIn(m, all, notRead)}` : ""}`;
 }
 
 /**
@@ -273,15 +280,16 @@ export function faultHistory(q: HistoryQuery, seed: ReturnType<typeof readSeed>,
     const that = found.names.join() === found.answered.join() ? "that name" : found.names.join(", ");
     out.push(`${asked}: answered by ${found.answered.join(", ")}; the history is kept under ${that}.`, "");
   }
-  const apart = asked ? toldApart(asked, all.groups) : undefined;
-  if (apart) out.push(`${apart.what}: each has a history of its own.`, "");
   const fault = memory(found?.modules, code, { list: "FS_LESEN", detail: "FS_LESEN_DETAIL" }, seedRows, all, offsets);
+  const info = q.includeInfoMemory ? memory(found?.modules, code, { list: "IS_LESEN", detail: "IS_LESEN_DETAIL" }, [], all, offsets) : undefined;
+  // Whatever was asked for: a block told apart is not the SGBD's whole history.
+  const apart = new Set((found?.modules ?? [...fault.shown, ...(info?.shown ?? [])]).flatMap((m) => toldApart(m.module, all.groups)?.what ?? []));
+  for (const what of apart) out.push(`${what}: each has a history of its own.`, "");
   // Asked for a module: one with no fault says how often it was read.
-  const counts = code === undefined && found ? fault.without.flatMap((m, i) => [...(i || (apart && fault.lines.length) ? [""] : []), readCount(m, all)]) : [];
+  const counts = code === undefined && found ? fault.without.flatMap((m, i) => [...(i || (apart.size && fault.lines.length) ? [""] : []), readCount(m, all)]) : [];
   if (fault.lines.length || counts.length) out.push(...fault.lines, ...counts);
   else out.push("No fault history found for this ecu/code in the seed file or the stored car sessions.");
-  if (q.includeInfoMemory) {
-    const info = memory(found?.modules, code, { list: "IS_LESEN", detail: "IS_LESEN_DETAIL" }, [], all, offsets);
+  if (info) {
     out.push("", "info memory", ...(info.lines.length ? info.lines : ["  none found"]));
   }
   return out.join("\n");

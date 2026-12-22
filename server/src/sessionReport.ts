@@ -5,8 +5,9 @@ import { detailLines, formatFaultTable, formatJobResult, hasOwnView, hasStatusPa
 import type { Meaning } from "./valueMeanings.js";
 import { STATUS_NOTE } from "./faultStatus.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import { asResult, asStoredRead, detailOf, isFrom, readingIn, takenAt, type Reading, type Visit } from "./readings.js";
+import { asResult, asStoredRead, detailOf, earlierFor, isFrom, readingIn, takenAt, type Reading, type Visit } from "./readings.js";
 import { readBefore } from "./sessionDiff.js";
+import type { StoredVisit } from "./sessionReportInputs.js";
 import type { CarEvent } from "./carLog.js";
 import type { ViewContext } from "./historyStore.js";
 
@@ -26,14 +27,17 @@ const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
  * the time of that read (`block3ReadAt`: the two can be hours apart in one visit), with the same
  * check (`block3Previous`). Nothing for any other read.
  */
-function blockContext(v: Visit, r: Reading, earlierBlock3: ((r: Reading) => Reading | undefined) | undefined): Pick<ViewContext, "previous" | "batch" | "block3ReadAt" | "block3Previous"> {
+function blockContext(v: Visit, r: Reading, earlierBlock3: StoredVisit["block3Previous"]): Pick<ViewContext, "previous" | "batch" | "block3ReadAt" | "block3Previous" | "block3NotChecked"> {
   if (r.args !== "" || !isFrom(r, KGM)) return {};
   if (r.job !== BLOCK_1 && r.job !== BLOCK_3) return {};
   const before = earlierBlock3?.(r);
-  const previous = before ? asStoredRead(before) : undefined;
-  if (r.job === BLOCK_3) return previous ? { previous } : {};
-  const own = readingIn(v.latest(r, BLOCK_3));
-  return { ...(own ? { batch: [asResult(own)], block3ReadAt: own.at } : {}), ...(previous ? { block3Previous: previous } : {}) };
+  const previous = before && "reading" in before ? asStoredRead(before.reading) : undefined;
+  const not = before && "replaced" in before ? { block3NotChecked: before.why } : {};
+  if (r.job === BLOCK_3) return previous ? { previous } : not;
+  const block3 = readingIn(v.latest(r, BLOCK_3));
+  // Another SGBD's block 3 dates nothing of this one's.
+  const own = block3 && "reading" in earlierFor(r, block3) ? block3 : undefined;
+  return { ...not, ...(own ? { batch: [asResult(own)], block3ReadAt: own.at } : {}), ...(previous ? { block3Previous: previous } : {}) };
 }
 
 /** A fenced block whose fence is longer than any run of backticks inside. */
@@ -93,7 +97,7 @@ export function sessionMarkdown(
   prev?: string,
   meanings?: ReadonlyMap<string, Map<string, Meaning>>,
   carLog: CarEvent[] = [],
-  block3Previous?: (r: Reading) => Reading | undefined,
+  block3Previous?: StoredVisit["block3Previous"],
   obdLogs: string[] = [],
   leftOut: string[] = [],
 ): string {

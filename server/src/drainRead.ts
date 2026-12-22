@@ -74,10 +74,11 @@ function storedDetailCodes(r: Reading | undefined): number[] {
 export function drainReadsMissing(session: Pick<Visit, "latest"> | null, step: DrainStep, extraEcus: string[]): string[] {
   const get = (ecu: string, job: string, args = "") => session?.latest(ecu, job, args);
   const find = (ecu: string, job: string, args = "") => readingIn(get(ecu, job, args));
+  const asked = new Set(extraEcus.map((e) => e.toUpperCase()));
   /** The read as it is named when it is missing, with the reason when it is not that nobody read it. */
   const named = (ecu: string, job: string, args = "") => {
     const f = get(ecu, job, args);
-    return `${ecu}:${job}${args === "" ? "" : `:${args}`}${f && !isReading(f) ? ` (${f.why})` : ""}`;
+    return `${ecu}:${job}${args === "" ? "" : `:${args}`}${f && !isReading(f) ? ` (${asked.has(ecu) ? f.why : f.what})` : ""}`;
   };
   if (step === 1) return DRAIN_BATCH.filter((b) => find(b.ecu, b.job) === undefined).map((b) => named(b.ecu, b.job));
   const { ecus, info } = listStep(step, extraEcus);

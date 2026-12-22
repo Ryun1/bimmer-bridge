@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { chargeBetween, chargeText, MIN_CHARGE_SPAN_MS } from "../src/chargeAccounting.js";
+import { chargeBetween as between, chargeText, MIN_CHARGE_SPAN_MS } from "../src/chargeAccounting.js";
 import { cycleShiftText } from "../src/formatBattery.js";
-import type { Reading } from "../src/readings.js";
+import { earlierFor, type Reading } from "../src/readings.js";
 import { read as stored, reading } from "./stored.js";
 
 interface Counters {
@@ -20,6 +20,12 @@ function read(at: string, c: Counters): Reading {
   if (c.running !== undefined) Object.assign(set, { STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_WERT: c.running, STAT_BATTENTLADUNG_GESAMT_BEI_MOTOR_LAEUFT_EINH: "Ah" });
   return reading(at, stored("N62_TUE", "STATUS_SYSTEMCHECK_PM_INFO_1", [{}, set], at));
 }
+
+const chargeBetween = (prev: Reading, cur: Reading) => {
+  const e = earlierFor(cur, prev);
+  if (!("reading" in e)) throw new Error(e.why);
+  return between(e.reading, cur);
+};
 
 // The owner's reads of 2026-12-04 and 2026-12-20.
 const EARLIER = { charge: 832.744, discharge: 25.632, running: 0.878 };

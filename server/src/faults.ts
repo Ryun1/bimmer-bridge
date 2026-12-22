@@ -8,7 +8,7 @@ import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErro
 import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type StoredRead, type ViewContext } from "./historyStore.js";
 import { measuredOffsetLine, type OdometerOffsets } from "./mileage.js";
 import type { CarEvent } from "./carLog.js";
-import { asResult, asStoredRead, isReading, namesNote, readingIn, type Found, type Reading, type Timeline } from "./readings.js";
+import { asResult, asStoredRead, namesNote, type Reading, type Timeline } from "./readings.js";
 import { sessionStartText } from "./carSession.js";
 import { MIN_ANCHOR_SPAN_MS } from "./wakeDating.js";
 
@@ -114,26 +114,25 @@ export function historyView(history: History | undefined, r: JobResult, o: ViewR
       const full = (x: Reading) => x.sets.length > 0;
       const { kept } = o;
       // Named as the key names it: every CAS variant's ring buffer is one job.
-      const who = { asked: o.ecu.toUpperCase(), module };
-      const before = (j: string): Found => {
-        const f = stored.before({ start: sessionStartText(session) }, who, j, { wanted: full });
-        return f && "reading" in f ? f.reading : f;
-      };
+      const who = { asked: o.ecu.toUpperCase(), module, variant: r.variant ?? null };
+      const before = (j: string) => stored.before({ start: sessionStartText(session) }, who, j, { wanted: full });
       const keyOf = (x: Reading) => historyKey(asResult(x), x.asked);
       const previous = live
         ? stored.newest(who, (x) => full(x) && keyOf(x) === key && (kept === undefined || x.at < kept.at), (x) => ({ asked: x.asked, module: keyOf(x) === key ? module : x.module }))
         : before(job);
-      if (isReading(previous)) {
-        ctx.previous = asStoredRead(previous);
-        const names = namesNote(who, { asked: previous.asked, module });
+      if (previous && "reading" in previous) {
+        ctx.previous = asStoredRead(previous.reading);
+        const names = namesNote(who, { asked: previous.reading.asked, module });
         if (names) namesLine = `\n${module}: ${names}.`;
       } else ctx.notCompared = previous ? previous.why : !kept ? NOT_COMPARED_UNSTORED : live ? NOT_COMPARED_NONE : NOT_COMPARED_FIRST;
       // The cluster's counter is checked against the newest read old enough to check it, whichever
       // visit it is from: a second read ten minutes later keeps the check. Without one, the earlier
       // visit's read stands, and the note says why it does not do.
       if (module === KGM && (job === BLOCK_1 || job === BLOCK_3)) {
-        const check = readingIn(stored.newest(who, (x) => x.job === BLOCK_3 && full(x) && x.at <= readAt - MIN_ANCHOR_SPAN_MS)) ?? readingIn(before(BLOCK_3));
-        if (check) ctx.block3Previous = asStoredRead(check);
+        const old = stored.newest(who, (x) => x.job === BLOCK_3 && full(x) && x.at <= readAt - MIN_ANCHOR_SPAN_MS);
+        const check = old && "reading" in old ? old : (before(BLOCK_3) ?? old);
+        if (check && "reading" in check) ctx.block3Previous = asStoredRead(check.reading);
+        else if (check) ctx.block3NotChecked = check.why;
       }
     }
   }

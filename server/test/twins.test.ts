@@ -97,8 +97,8 @@ describe("two groups answered by one SGBD", () => {
     expect(both).toContain("SAME (asked as D_A) 4444 — Fault 4444");
     expect(both).not.toContain("SAME (asked as D_B) 4444");
     expect(both).toContain("\n\nSAME (asked as D_B): read in 2 sessions, no faults stored");
-    expect(history(TWINS, "D_A")).toMatch(/^D_A: answered by SAME; the history is kept under SAME \(asked as D_A\)\.\n\nSAME \(asked as D_A\) 4444/);
-    expect(history(TWINS, "D_A")).not.toContain("D_B");
+    expect(history(TWINS, "D_A")).toMatch(/^D_A: answered by SAME; the history is kept under SAME \(asked as D_A\)\.\n\nSAME was read as D_A and D_B, which are told apart: each has a history of its own\.\n\nSAME \(asked as D_A\) 4444/);
+    expect(history(TWINS, "D_A")).not.toContain("asked as D_B");
     expect(history(TWINS, "D_B")).toContain("SAME (asked as D_B): read in 2 sessions, no faults stored");
     const seeded = history(TWINS, "SAME", [{ ecu: "SAME", code: "4444", date: "2026-11-01", state: "present" }]);
     expect(seeded).toMatch(/\nSAME 4444 — \(no text\)\n {2}2026-11-01 \| hand-kept/);
@@ -124,15 +124,16 @@ describe("two groups answered by one SGBD", () => {
     const PM2 = "STATUS_SYSTEMCHECK_PM_INFO_2";
     const both = (start: string): SnapshotRead[] => ["D_A", "D_B"].flatMap((e, i) => [read(e, PM1, [{ STAT_KM_STAND_AKTUELL_WERT: 5 }], at(start, i), "", "N62_TUE"), read(e, PM2, [{ STAT_Q_SOC_AKTUELL_WERT: 5 }], at(start, i), "", "N62_TUE")]);
     const s: Stored = [{ start: V1, reads: both(V1) }, { start: V2, reads: both(V2) }];
-    const why = "N62_TUE was read as D_A and D_B, which are told apart: name one of them";
+    // Nobody gives a name there, so not what to do about it.
+    const why = "N62_TUE was read as D_A and D_B, which are told apart";
     const text = changes(s);
-    for (const job of [PM1, PM2]) expect(text).toContain(`  not compared: N62_TUE ${job}: ${why}`);
+    for (const job of [PM1, PM2]) expect(text).toContain(`  not compared: N62_TUE ${job}: ${why}\n`);
     // Not read at all is still not read.
     expect(text).toContain("  not compared: N62_TUE STATUS_IBS_MESSWERTE not read in either session");
     const tl = timelineOf(storeOf(s));
     const table = trendTable(tl, [tl.visit(V2)], null, [], {});
     expect(table.match(/told apart \|/g)).toHaveLength(5);
-    expect(table.split(why)).toHaveLength(2);
+    expect(table.split(`told apart: ${why}.`)).toHaveLength(2);
     const r = visitReport(s);
     expect(r.changes.sections.find((x) => x.title === "Sleep cycles")!.lines).toEqual([`  not compared: N62_TUE ${PM1}: ${why}`]);
     expect(r.trend?.notes.join("\n") ?? why).toContain(why);
@@ -140,7 +141,9 @@ describe("two groups answered by one SGBD", () => {
 
   it("the drain read: a read missing under the SGBD's own name says why", () => {
     const s = timelineOf(storeOf([{ start: V1, reads: [list("D_A", V1, 1, [], "N62_TUE"), list("D_B", V1, 2, [], "N62_TUE")] }])).session(V1);
-    expect(drainReadsMissing(s, 2, [])).toEqual(["N62_TUE:FS_LESEN (N62_TUE was read as D_A and D_B, which are told apart: name one of them)"]);
+    expect(drainReadsMissing(s, 2, [])).toEqual(["N62_TUE:FS_LESEN (N62_TUE was read as D_A and D_B, which are told apart)"]);
+    const extra = timelineOf(storeOf([{ start: V1, reads: [list("N62_TUE", V1, 1, [], "N62_TUE"), list("D_A", V1, 1, []), list("D_B", V1, 2, [])] }])).session(V1);
+    expect(drainReadsMissing(extra, 2, ["same"])).toEqual([`SAME:FS_LESEN (${APART}: name one of them)`]);
   });
 
   it("a live mark: compared with the same group's earlier read, checked against its counter", async () => {
@@ -201,7 +204,7 @@ describe("two groups answered by one SGBD", () => {
       { start: V1, reads: [read("CAS", "IDENT", [], at(V1, 1))] },
       { start: V2, reads: [list("SAME", V2, 1, [1])] },
     ];
-    expect(faults(changes(s))).toEqual([`  not compared: SAME FS_LESEN: ${APART}: name one of them`]);
+    expect(faults(changes(s))).toEqual([`  not compared: SAME FS_LESEN: ${APART}`]);
   });
 });
 

@@ -616,11 +616,17 @@ behind all of them (`server/src/readings.ts`), and behind the marks of
   (`D_A` and `D_B`, both answered by `SAME`), they are two modules, a left and a right one say. Each
   is then headed `SAME (asked as D_A)`, a read sent to `SAME` itself stands alone, and a look-up by
   `SAME` says `SAME was read as D_A and D_B, which are told apart: name one of them` (`told apart` in
-  a trend cell, the sentence under the table). That visit counts when the view looks at it: the
+  a trend cell, the sentence under the table; without `name one of them` where the view looks up a
+  name of its own, as in the DME and KGM sections). That visit counts when the view looks at it: the
   visits compared, or shown; for the fault history every stored one.
   A name that another SGBD answered at the earlier read is still one module (replaced since); the
   line says `(the earlier read was answered by <SGBD>)`, and a code both hold prints `same code in both
   SGBDs: <code> <text>`, with no state or frequency compared: the number can mean another fault there.
+  Nothing else is worked out between reads that two SGBDs answered (no counter, rate, distance, new
+  row or new cycle), in any view: it prints `not compared: the earlier read was answered by <SGBD>`
+  (`other SGBD` in a trend cell, the sentence under the table), and no older read stands in. SOC and
+  IBS voltage give both states, each with its SGBD. A read whose SGBD the engine did not name counts
+  as answered by the same one.
 - **One visit.** Car sessions that started less than 6 h apart are one visit; the earlier read is the
   previous visit's, else the newest from a visit before that. A session file with no read that can
   be used (empty or cut off by a full disk, or unreadable) is not a session: it is never shown,
@@ -792,7 +798,9 @@ read `<ECU>: not read in any stored session`. A module counts by the variant tha
 through `D_MOTOR` counts for `N62_TUE`), and a group name as `ecu` shows the modules that answered to
 it, after a line `D_MOTOR: answered by N62_TUE; the history is kept under that name.` Two groups
 told apart ("One module", above `ediabas_changes`) have a block each; asked for by their SGBD's name,
-both are shown, also one without faults, after a line that says why there are two. A row of a session
+both are shown, also one without faults. A line above such blocks says why there are two, whatever
+was asked for, and they say `not read under this name in N sessions`: such a session can hold a read
+of the module under another name. A row of a session
 where another SGBD answered the name ends `answered by <SGBD>`, and a code gone since then says `the
 module was replaced, or answers under another SGBD`. The header of each code is `<ECU> <code> — <text>`: the
 text from the newest bridge read that had the code, else the seed note, else `(no text)`
@@ -1793,7 +1801,8 @@ What is not compared, and the line the view prints (`Not compared with an earlie
 trimmed with `results` (neither stored nor marked: "trimmed with results"); a job status other than
 `OKAY`, or none ("job status not reported as OKAY"); `OKAY` with no result sets ("no result sets
 returned"); no stored read from an earlier visit ("no read from an earlier visit stored"); a read sent
-to an SGBD's own name whose groups are told apart ("One module" above `ediabas_changes`: "KGM_60 was read as …"); a read
+to an SGBD's own name whose groups are told apart ("One module" above `ediabas_changes`: "KGM_60 was read as …"); an earlier read that another SGBD answered ("the earlier read was answered
+by …", also for the CAS ring buffer and for the check of the wake-up times); a read
 that could not be written and has no earlier read ("the read could not be stored (see the server
 log)"; with an earlier read it is still compared); and a result without the fields the view
 compares. A `raw: true` read is stored and printed raw, not marked. KGM block 2 record 0 is the open

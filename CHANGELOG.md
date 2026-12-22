@@ -170,7 +170,9 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   so a fault of the one could be missing, or shown with the other's details.
 - When another SGBD answers a module than at the earlier read, a code both hold is shown as `same code
   in both SGBDs`, with no counts compared, and the fault history no longer calls the old codes
-  "cleared or self-healed". The visit report keeps the note that the module was replaced.
+  "cleared or self-healed". The visit report keeps the note that the module was replaced. Nothing is
+  subtracted between the two: no charge, engine-off drain, distance, new cycle or wake-up row, in any
+  view, which says `not compared: the earlier read was answered by <SGBD>`.
 - A session file with no usable read, left by a full disk or a crash, is not a session: it no longer
   hides the good reads of its visit, or stands as the visit to compare with. A view that passed over
   a newer one says so in one line ([tools.md](docs/tools.md#ediabas_changes)).

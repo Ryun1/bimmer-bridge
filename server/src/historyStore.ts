@@ -33,6 +33,8 @@ export interface ViewContext {
   block3ReadAt?: number;
   /** KGM blocks 1 and 3: the earlier read of block 3 that the counter is checked against, one for both tables. Default for block 3: `previous`. */
   block3Previous?: StoredRead;
+  /** Why the counter is not checked, when there is an earlier read of block 3 but not one to check against. */
+  block3NotChecked?: string;
   /** The car log's live events: a dated wake-up row names the fuses out at its time; none: nothing added. */
   carLog?: CarEvent[];
 }

@@ -7,6 +7,8 @@ const D2 = "2026-12-02T09:00:00Z";
 const D2B = "2026-12-02T09:20:00Z";
 const D3 = "2026-12-03T09:00:00Z";
 const at = (start: string, min: number) => new Date(Date.parse(start) + min * 60_000).toISOString();
+/** A later read by this name, its SGBD not named. */
+const by = (name: string) => ({ asked: name, module: name, variant: null });
 const starts = (vs: { start: string }[]) => vs.map((v) => v.start);
 
 describe("a visit", () => {
@@ -44,7 +46,7 @@ describe("a visit", () => {
     expect([newest.newestVisit!.start, newest.newestVisit!.sessions, newest.passedOver, starts([...newest.sessions])]).toEqual([D2, [D2], [D2B], [D2, D1]]);
     expect([newest.holds(D2B), newest.holds(D2), newest.holds(D3)]).toEqual(["nothing", "reads", "no file"]);
     expect(newest.previous({ start: D3 })!.start).toBe(D2);
-    expect(newest.before({ start: D3 }, "B", "J")).toMatchObject({ standIn: false });
+    expect(newest.before({ start: D3 }, by("B"), "J")).toMatchObject({ standIn: false });
     const other = without(D2);
     expect([other.newestVisit!.sessions, other.passedOver]).toEqual([[D2B], []]);
     const none = without(D1, D2, D2B);
@@ -70,17 +72,18 @@ describe("a timeline", () => {
 
   it("before: the previous visit's read by module, else an older one's, which stands in", () => {
     const v = t.visits()[0]!;
-    expect(t.before(v, "N62_TUE", "J")).toMatchObject({ standIn: false, reading: { asked: "D_MOTOR", sets: [{ N: 2 }] } });
-    expect(t.before(v, "KGM_60", "B3")).toMatchObject({ standIn: true, reading: { session: D1 } });
-    expect(t.before(v, "KGM_60", "B3", { wanted: () => false })).toBeUndefined();
-    expect(t.before(v, "ACC2", "J")).toBeUndefined();
+    expect(t.before(v, by("N62_TUE"), "J")).toMatchObject({ standIn: false, reading: { asked: "D_MOTOR", sets: [{ N: 2 }] } });
+    expect(t.before(v, by("KGM_60"), "B3")).toMatchObject({ standIn: true, reading: { session: D1 } });
+    expect(t.before(v, by("KGM_60"), "B3", { wanted: () => false })).toBeUndefined();
+    expect(t.before(v, by("ACC2"), "J")).toBeUndefined();
   });
 
-  const CAS = { asked: "CAS", module: "CAS" };
+  const CAS = by("CAS");
+  const earlier = (f: ReturnType<typeof t.newest>) => (f && "reading" in f ? f.reading.sets : f);
   it("newest: of every read, a repeat in one session included", () => {
     const r = timeline({ start: D1, reads: [read("CAS", "J", [{ N: 1 }], at(D1, 1)), read("CAS", "J", [{ N: 2 }], at(D1, 2)), read("CAS", "J", [{ N: 3 }], "no time")] });
-    expect(readingIn(r.newest(CAS, (x) => x.job === "J"))?.sets).toEqual([{ N: 2 }]);
-    expect(readingIn(r.newest(CAS, (x) => x.at < Date.parse(at(D1, 2))))?.sets).toEqual([{ N: 1 }]);
+    expect(earlier(r.newest(CAS, (x) => x.job === "J"))).toEqual([{ N: 2 }]);
+    expect(earlier(r.newest(CAS, (x) => x.at < Date.parse(at(D1, 2))))).toEqual([{ N: 1 }]);
     expect(r.newest(CAS, () => false)).toBeUndefined();
   });
 
@@ -90,8 +93,8 @@ describe("a timeline", () => {
     const l = timelineOf({ sessions: store.sessions, readings: (s) => (asked.push(s), store.readings(s)) });
     expect(asked).toEqual([]);
     const v = l.newestVisit!;
-    l.before(v, "A", "J");
-    l.before(v, "A", "J");
+    l.before(v, by("A"), "J");
+    l.before(v, by("A"), "J");
     v.readings();
     // D1 is never come to.
     expect(asked).toEqual([D3, D2]);

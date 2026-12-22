@@ -443,7 +443,7 @@ const tableRow = (cells: string[]): string => `| ${cells.join(" | ")} |`;
  */
 function dating(r: JobResult, block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext): { rows?: Map<Rec, DatedRow>; quality: Dating["quality"]; note: string } {
   const byRec = (rows: DatedRow[]) => new Map(rows.map((x) => [x.rec, x]));
-  const checkOf = (r: JobResult, p: StoredRead | undefined) => (p ? { records: parseBlock({ ...r, systemResults: null, sets: p.sets }).records, readAt: Date.parse(p.at) } : undefined);
+  const checkOf = (r: JobResult, p: StoredRead | undefined) => (p ? { records: parseBlock({ ...r, systemResults: null, sets: p.sets }).records, readAt: Date.parse(p.at) } : ctx.block3NotChecked);
   if (block === 3) {
     const d = dateBlock3(own, readAt, checkOf(r, ctx.block3Previous ?? ctx.previous));
     return { rows: byRec(d.rows), quality: d.quality, note: d.note };

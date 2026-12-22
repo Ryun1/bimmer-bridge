@@ -41,7 +41,7 @@ export interface StoredVisit {
   /** The start (ISO) of the visit compared with; undefined: none. */
   prevStart?: string;
   /** The earlier block-3 read `diff` is checked against, for the views of blocks 1 and 3: of the module the read given is of. */
-  block3Previous?: (r: Reading) => Reading | undefined;
+  block3Previous?: (r: Reading) => ReturnType<typeof comparedBlock3>;
 }
 
 /** One line on the session files newer than every session, or none: a read may be missing from what is shown. */

@@ -1,5 +1,5 @@
 import { formatKm, numberField } from "./formatCommon.js";
-import type { Reading } from "./readings.js";
+import type { EarlierRead, Reading } from "./readings.js";
 
 /**
  * The charge counters of two stored `N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1` reads and the average
@@ -33,7 +33,7 @@ const num = (n: number): string => String(Math.round(n * 1000) / 1000);
 const signed = (n: number): string => (Math.round(n * 1000) / 1000 > 0 ? `+${num(n)}` : num(n));
 
 /** `prev` and `cur` are the stored N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1 reads. */
-export function chargeBetween(prev: Reading, cur: Reading): ChargeDelta {
+export function chargeBetween(prev: EarlierRead, cur: Reading): ChargeDelta {
   const lines: string[] = [];
   const deltas: number[] = [];
   let why: string | undefined;

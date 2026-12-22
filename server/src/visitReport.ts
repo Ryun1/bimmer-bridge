@@ -184,7 +184,7 @@ function trendPart(t: TrendRows): VisitReport["trend"] {
   return {
     head: columns.map((c) => c.shown),
     rows: t.rows.map((r) => columns.map((c) => (c.name === "Date" && r.hand ? `${r.cells[c.i]} (by hand)` : (r.cells[c.i] ?? "")))),
-    notes: [...columns.map((c) => c.note).filter((n) => n !== ""), "–: not read.", ...(t.rows.some((r) => columns.some((c) => r.cells[c.i] === "?")) ? ["?: no earlier read to calculate it from."] : []), ...t.toldApart.map((w) => `told apart: ${w}.`), ...(hand ? ["(by hand): a row the owner wrote down, not a read of the bridge."] : [])],
+    notes: [...columns.map((c) => c.note).filter((n) => n !== ""), "–: not read.", ...(t.rows.some((r) => columns.some((c) => r.cells[c.i] === "?")) ? ["?: no earlier read to calculate it from."] : []), ...t.cellNotes, ...(hand ? ["(by hand): a row the owner wrote down, not a read of the bridge."] : [])],
   };
 }
 
