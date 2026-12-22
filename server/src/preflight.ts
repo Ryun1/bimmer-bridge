@@ -6,7 +6,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
-import type { EdiabasBackend } from "./backend.js";
+import type { SgbdFiles } from "./backend.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { ANALYSER_VERSION, analyseJob, type SentTelegram } from "./sgbdCode.js";
 import type { SnapshotStore } from "./snapshotStore.js";
@@ -521,7 +521,7 @@ export type StampHealth = { version?: string | undefined; telegramsSha256?: stri
  * Ecu folder; each verdict then keeps its SGBD file's hash).
  */
 export function createPreflight(o: {
-  client: Pick<EdiabasBackend, "describeFileJob">;
+  client: Pick<SgbdFiles, "describeFileJob">;
   snapshots: Pick<SnapshotStore, "newestVariant"> | undefined;
   rule: TelegramRule;
   dataDir: string | undefined;

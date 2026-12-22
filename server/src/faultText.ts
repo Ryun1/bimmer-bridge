@@ -5,7 +5,7 @@
  */
 
 import type { FileTable } from "./apiTypes.js";
-import type { EdiabasBackend } from "./backend.js";
+import type { SgbdFiles } from "./backend.js";
 import { BridgeError, cleanText, errorText, isGroupFile, toBridgeError } from "./errors.js";
 import type { PolicyGuard } from "./policy.js";
 
@@ -13,7 +13,7 @@ import type { PolicyGuard } from "./policy.js";
 const CANDIDATES_MAX = 3;
 
 export interface FaultTextDeps {
-  client: Pick<EdiabasBackend, "describeFileTable" | "listEcus">;
+  client: Pick<SgbdFiles, "describeFileTable" | "listEcus">;
   policy: Pick<PolicyGuard, "checkShape">;
 }
 

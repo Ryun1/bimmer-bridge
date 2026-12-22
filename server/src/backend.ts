@@ -1,6 +1,7 @@
 /**
- * What the ediabas_* tools need from the engine (NativeClient, `ediabasd serve` as a child
- * process), in docs/api.md's shapes.
+ * What the server asks of the engine (NativeClient, `ediabasd serve` as a child process), in
+ * docs/api.md's shapes, in two halves: `SgbdFiles` reads files and sends nothing; `JobPort` is the
+ * only way to the car. Only carCall.ts and the server's wiring (server.ts) name `JobPort`.
  */
 import type { DescribeFileJob, DescribeFileList, DescribeJob, DescribeList, EcuList, FileTable, JobResult, JobsResponse } from "./apiTypes.js";
 
@@ -28,7 +29,8 @@ export class StoppedAtWrite extends Error {
   }
 }
 
-export interface EdiabasBackend {
+/** The SGBD files and the engine's own describe: nothing here is sent to the car. */
+export interface SgbdFiles {
   listEcus(filter?: string): Promise<EcuList>;
   describeJobs(q: { ecu: string; filter?: string | undefined; comments?: boolean | undefined }): Promise<DescribeList>;
   describeJob(q: { ecu: string; job: string }): Promise<DescribeJob>;
@@ -38,6 +40,10 @@ export interface EdiabasBackend {
   describeFileJob(q: { ecu: string; job: string }): Promise<DescribeFileJob>;
   /** One table of the SGBD file, rows filtered by `filter` (any cell). */
   describeFileTable(q: { ecu: string; table: string; filter?: string | undefined }): Promise<FileTable>;
+}
+
+/** The engine's job requests: every call here may reach the car. */
+export interface JobPort {
   /** One job. A job request has no start limit of its own: only `atWrite`'s stop counts. */
   runJob(body: { ecu: string; job: string; args?: string | undefined; results?: string | undefined; timeoutSeconds?: number | undefined }, atWrite?: AtWrite): Promise<JobResult>;
   /**
@@ -47,3 +53,6 @@ export interface EdiabasBackend {
    */
   runJobs(items: JobRequest[], timeoutSeconds?: number, atWrite?: AtWrite): Promise<JobsResponse>;
 }
+
+/** The whole engine, as NativeClient is and the wiring gets it. */
+export interface EdiabasBackend extends SgbdFiles, JobPort {}
