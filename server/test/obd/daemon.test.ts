@@ -782,39 +782,83 @@ describe("ObdClient", () => {
     expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
   });
 
-  it("replaces an idle daemon of another protocol version", async () => {
-    const old = await daemon({ protocolVersion: 99 });
-    let spawns = 0;
-    const c = await ObdClient.connect({
-      dataDir: dir,
-      spawnIfMissing: true,
-      daemonConfig: { dataDir: dir, reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" }, policyPath: defaultObdPolicyPath() },
-      spawn: () => {
+  describe("a recorder and a client of two versions of the bridge", () => {
+    /** A client of this version that may start a recorder: the one it starts is of this version too. */
+    const connectHere = (spawn: () => void) => ObdClient.connect({ ...SPAWNING, dataDir: dir, spawn }).then((c) => (clients.push(c), c));
+    const mustNotSpawn = () => {
+      throw new Error("must not spawn");
+    };
+
+    it("this version is not 0.17.0's (1): its recorder can say the check-engine light is off when it is on", () => {
+      expect(PROTOCOL_VERSION).toBeGreaterThan(1);
+    });
+
+    it("an idle recorder of 0.17.0 is replaced once, and the next client uses the new one", async () => {
+      const old = await daemon({ protocolVersion: 1 });
+      let spawns = 0;
+      const spawn = () => {
         spawns++;
         void daemon();
-      },
+      };
+      const c = await connectHere(spawn);
+      await old.done;
+      expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
+      await connectHere(spawn);
+      expect(spawns).toBe(1);
     });
-    clients.push(c);
-    await old.done;
-    expect(spawns).toBe(1);
-    expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
-  });
 
-  it("refuses to replace a daemon of another version while it records: obd_busy", async () => {
-    await daemon({ protocolVersion: 99 });
-    const r = await rawCall({ v: 99, id: 1, op: "logStart", args: { pids: ["rpm"] } });
-    expect(r.ok).toBe(true);
-    await expect(
-      ObdClient.connect({
-        dataDir: dir,
-        spawnIfMissing: true,
-        daemonConfig: { dataDir: dir, reader: { kind: "spp", path: "/dev/cu.FAKE-OBD" }, policyPath: defaultObdPolicyPath() },
-        spawn: () => {
-          throw new Error("must not spawn");
+    it("two clients that meet an idle recorder of 0.17.0 at once both end on the new one", async () => {
+      await daemon({ protocolVersion: 1 });
+      const both = await Promise.all([connectHere(() => void daemon()), connectHere(() => void daemon())]);
+      for (const c of both) expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
+      expect(handles.filter((h) => h.listening)).toHaveLength(2);
+    });
+
+    it("an old recorder that drops the connection in place of answering the shutdown has gone: a new one is started", async () => {
+      const { server } = await fakeRecorder(
+        (s) => s.write(`${JSON.stringify({ v: 1, id: 1, ok: false, code: "obd_version_mismatch", message: "", running: false })}\n`),
+        (s) => {
+          server.close();
+          s.destroy();
         },
-      }),
-    ).rejects.toMatchObject({ code: "obd_busy", message: expect.stringMatching(/^An OBD log started by another version of the bridge is still recording/) });
-    expect((await rawCall({ v: 99, id: 2, op: "logStop" })).ok).toBe(true);
+      );
+      const c = await connectHere(() => void daemon());
+      expect((await c.call<StatusResult>("logStatus")).running).toBe(false);
+    });
+
+    it("a log running in a recorder of 0.17.0 is left alone: obd_busy, how it ends and how to stop it", async () => {
+      await daemon({ protocolVersion: 1 });
+      const r = await rawCall({ v: 1, id: 1, op: "logStart", args: { pids: ["rpm"] } });
+      expect(r.ok).toBe(true);
+      for (let i = 0; i < 2; i++) {
+        const e = await connectHere(mustNotSpawn).catch((x: unknown) => x);
+        expect(e).toMatchObject({ code: "obd_busy" });
+        const text = (e as Error).message;
+        expect(text).toMatch(/recorder of an earlier version of the bridge/);
+        expect(text).toMatch(/ends by itself at its time limit, or when the engine has been off for 10 minutes/);
+        expect(text).toMatch(/obd_log_stop in a Claude session that was open before the update and has not been restarted/);
+      }
+      expect(await rawCall({ v: 1, id: 2, op: "logStatus" })).toMatchObject({ ok: true, result: { running: true } });
+      // The session that started it can still stop it.
+      expect(await rawCall({ v: 1, id: 3, op: "logStop" })).toMatchObject({ ok: true, result: { stopped: true } });
+    });
+
+    it("a client of 0.17.0 is told to restart Claude, in a code it neither replaces the recorder on nor takes for no recorder", async () => {
+      await daemon();
+      const idle = await rawCall({ v: 1, id: 1, op: "logStatus" });
+      // 0.17.0 shuts an idle recorder down on obd_version_mismatch, and reads obd_no_daemon as "no log is running".
+      expect(idle).toMatchObject({ v: PROTOCOL_VERSION, id: 1, ok: false, code: "obd_busy" });
+      expect((idle as { message: string }).message).toMatch(/earlier version of the bridge.*restart Claude/);
+      expect((idle as { message: string }).message).not.toMatch(/log is running/);
+
+      await (await client()).call("logStart", { pids: ["rpm"] });
+      const busy = await rawCall({ v: 1, id: 2, op: "logStatus" });
+      expect(busy).toMatchObject({ ok: false, code: "obd_busy" });
+      expect((busy as { message: string }).message).toMatch(/restart Claude.*An OBD log is running: it goes on/);
+      expect(await rawCall({ v: 1, id: 3, op: "shutdown" })).toMatchObject({ ok: false, code: "obd_busy" });
+      expect((await (await client()).call<StatusResult>("logStatus")).running).toBe(true);
+      await (await client()).call("logStop");
+    });
   });
 
   it("a daemon error comes back as a BridgeError with its code", async () => {

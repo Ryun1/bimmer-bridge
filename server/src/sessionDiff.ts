@@ -503,10 +503,12 @@ function comparedWith(c: Compared): Reading[] {
     if (!before || "what" in before) return [];
     // Of a replaced module only the lists are compared, by code.
     if ("replaced" in before) return r.job === "FS_LESEN" || r.job === "IS_LESEN" ? [before.replaced] : [];
-    // A detail read stands in only beside its list's stand-in (detailBefore).
-    if (list !== undefined && before.standIn) {
+    if (list !== undefined) {
       const p = pairOf(c, r, list);
-      if (!("cur" in p) || !p.standIn) return [];
+      // The lists are of two SGBDs: compared by code, no detail with them.
+      if ("replaced" in p) return [];
+      // A detail read stands in only beside its list's stand-in (detailBefore).
+      if (before.standIn && (!("cur" in p) || !p.standIn)) return [];
     }
     return [before.reading];
   });

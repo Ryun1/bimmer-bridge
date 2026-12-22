@@ -81,7 +81,7 @@ Every file is in `server/src/`.
 |---|---|---|
 | entry | `index.ts`, `deps.ts`, `versions.ts` | starts the server on stdio (stdout is the MCP channel); the system access it is given (keeping the Mac awake, stderr); the version in the server files on disk |
 | wiring | `server.ts` | makes the engine, the stores and the checks from the settings, and registers the tools |
-| tools | `toolDef.ts`, `tools/` (`health.ts`, `files.ts`, `car.ts`, `moduleRun.ts`, `drain.ts`, `stored.ts`, `carLog.ts`, `deps.ts`) | each tool as data with its handler. Its `reach` says how far it goes: `local` (this Mac's files), `engine` (SGBD files through the engine) or `car`. Its annotations (all `readOnlyHint` but the two that write the car log file), the health check, the one-call rule, the car-session line and what the handler is given follow from it |
+| tools | `toolDef.ts`, `tools/` (`health.ts`, `files.ts`, `car.ts`, `moduleRun.ts`, `drain.ts`, `stored.ts`, `carLog.ts`, `deps.ts`) | each `ediabas_*`, `bridge_*` and `car_log_*` tool as data with its handler. Its `reach` says how far it goes: `local` (this Mac's files), `engine` (SGBD files through the engine) or `car`. Its annotations (all `readOnlyHint` but the two that write the car log file), the health check, the one-call rule, the car-session line and what the handler is given follow from it. The `obd_*` tools are not made this way: `registerObdTools` (`obd/tools.ts`) registers them, with no `reach` and no one-call rule, as the recorder owns the reader and puts their calls in order |
 | one call | `callPipeline.ts`, `callState.ts` | runs every tool call: refuses a second call of a car tool, cuts the answer to the text budget, writes the audit line; one cancel, one list of notices and one final error per call |
 | sending | `carCall.ts`, `engineGuard.ts`, `engineHealth.ts` | the only way a tool sends a job: a `CarCall` admits it (job policy, then the engine's health, then the pre-flight) and sends only what it admitted, then keeps the car session and the stored read; after a final-class error it sends nothing more. `checkEngineHealth` is the health check |
 | errors | `errors.ts` | the typed errors and their user-facing messages ([tools.md](tools.md#errors)) |
@@ -176,7 +176,8 @@ sequenceDiagram
    (`server/src/sentCheck.ts`) judges each frame with its own copy of the telegram rule; a
    refusal, or a record it cannot read, latches the bridge (`server/src/macLatch.ts`).
 9. The MCP server formats the result (fault tables, miles first), cuts it to the text budget,
-   notes the car session, keeps the read if it is a history job, and writes its audit line.
+   notes the car session, stores the read when a module of the car answered it in full with `OKAY`
+   (`server/src/sessionLog.ts`), and writes its audit line.
 
 Tools that read SGBD files (`ediabas_list_ecus`, `ediabas_describe`, `ediabas_fault_text`,
 `ediabas_find_jobs`) take steps 1 to 3 and answer through the engine from the Ecu folder, without
@@ -250,7 +251,7 @@ What the MCP server and the OBD recorder write there (the tools that use each: [
 | `car-log.json` | `carLog.ts` (`car_log_add`, `car_log_remove`) | the owner's dated events: a fuse out or in, locked, a drive |
 | `sweep.json`, `census/` | `sweepState.ts`, `census.ts` | the sweep's state; the census records |
 | `vehicle-order.json` | `vehicleOrder.ts` | the vehicle order read from the car |
-| `captures/` | `sessionReport.ts`, `trend.ts`, `obd/tools.ts` | saved reports (`save: true`) and the OBD logs the CLI exports as CSV; `capturesDir` moves it |
+| `captures/` | `sessionReport.ts`, `trend.ts`, `visitReport.ts`, `obd/tools.ts` | saved reports (`save: true`), the visit reports and the OBD logs the CLI exports as CSV; `capturesDir` moves it |
 | `obd-logs/` | the recorder (`server/src/obd/sessionFile.ts`) | one session file per OBD log, `<session>.jsonl` |
 | `obd/` | the recorder (`server/src/obd/daemon.ts`) | `obdlogd.lock`, `obdlogd.sock` and the recorder's own log, `obdlogd.log` |
 

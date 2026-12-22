@@ -114,21 +114,23 @@ const TOLD_APART = "told apart";
 /** A cell worked out from an earlier read that another SGBD answered: the module was replaced. The note under the table says which. */
 const OTHER_SGBD = "other SGBD";
 
-/** One row's look-ups: by name, over the group names of every visit shown; `why` keeps the reason of a cell that does not answer, a sentence each. */
+/** One row's look-ups: by name, over the group names of every visit shown. */
 interface Look {
   tl: Timeline;
   visit: Visit;
   groups: Groups;
   /** The group names of every stored visit: which module a group's name means. */
   names: Groups;
-  why: Set<string>;
+  /** Why a cell does not answer: a sentence by its reason, so that one reason is told once. */
+  why: Map<string, string>;
 }
 
 /** The visit's read, or the cell for want of one (`none`: when it was not read). `who`: a name of the table's own, or the one a trend code gives. */
 function look(l: Look, who: string | Named, job: string, none: string): Reading | string {
   const f = l.visit.latest(who, job, "", l.groups);
   if (isReading(f)) return f;
-  if (f) l.why.add(`${TOLD_APART}: ${typeof who === "string" ? f.what : f.why}.`);
+  // What to do about it goes with the reason when a trend code gave the name.
+  if (f && (typeof who !== "string" || !l.why.has(f.what))) l.why.set(f.what, `${TOLD_APART}: ${typeof who === "string" ? f.what : f.why}.`);
   return f ? TOLD_APART : none;
 }
 
@@ -138,12 +140,12 @@ function earlierOf(l: Look, sgbd: string, job: string, standsIn: boolean): Earli
   const f = l.tl.before(l.visit, isReading(own) ? own : { asked: sgbd, module: sgbd, variant: null }, job, { groups: l.groups });
   if (!f) return "?";
   if ("what" in f) {
-    l.why.add(`${TOLD_APART}: ${f.what}.`);
+    if (!l.why.has(f.what)) l.why.set(f.what, `${TOLD_APART}: ${f.what}.`);
     return TOLD_APART;
   }
   if (f.standIn && !standsIn) return "?";
   if ("reading" in f) return f.reading;
-  l.why.add(`${OTHER_SGBD}: ${sgbd} not compared: ${f.why}.`);
+  l.why.set(`${sgbd} ${f.why}`, `${OTHER_SGBD}: ${sgbd} not compared: ${f.why}.`);
   return OTHER_SGBD;
 }
 
@@ -348,7 +350,7 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
   const groups = groupsOf(reads);
   // Only a trend code gives a name that can be a group's.
   const names = codes.length ? groupsOf(tl.visits()) : groups;
-  const why = new Set<string>();
+  const why = new Map<string, string>();
   for (const s of reads) {
     const when = storedTime(s.start).slice(0, 16);
     // The newest visit before it that holds the read, a bridge row or not.
@@ -407,7 +409,7 @@ export function trendRows(tl: Timeline, reads: Visit[], seed: ReturnType<typeof 
   // Stable: a hand row sorts before a bridge row of the same date.
   rows.sort((a, b) => (a.key.slice(0, 10) !== b.key.slice(0, 10) ? (a.key < b.key ? -1 : 1) : a.hand !== b.hand ? Number(b.hand) - Number(a.hand) : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
-  return { head, rows, hand: seedRows.length, sleepCodes, cellNotes: [...why].sort() };
+  return { head, rows, hand: seedRows.length, sleepCodes, cellNotes: [...why.values()].sort() };
 }
 
 /** Writes the trend to `dir` as `bridge-trend-YYYY-MM-DD-HHmm.md` (local `at`), never overwriting. Returns the path. */

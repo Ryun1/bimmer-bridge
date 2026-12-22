@@ -7,13 +7,22 @@ import { BLE_SERVICE, isBleName } from "./bleRules.js";
  * The socket protocol between `obdlogd` (daemon.ts) and its clients (client.ts): one JSON object
  * per line each way. A request is `{v, id, op, args?}`; its response carries the same `id` and
  * either `ok: true` with a `result` or `ok: false` with a bracket-free `code` and a `message`.
- * A request whose `v` is not the daemon's own is answered `obd_version_mismatch` with `running`
- * (whether a log is running), except `shutdown`, which every version accepts, so a client of a
- * newer bridge can replace an idle daemon of an older one (design §7). Clients never send a line
+ * The newer side wins (design §7). A request of a newer `v` than the daemon's own is answered
+ * `obd_version_mismatch` with `running` (whether a log is running), and `shutdown` is taken from every
+ * version, so a client of a newer bridge can replace an idle daemon of an older one. A request of an
+ * older `v` is answered `obd_busy` with words for the user: a 0.17.0 client replaces an idle daemon on
+ * `obd_version_mismatch`, so two open sessions of two versions would replace each other's recorder at
+ * every call, and it shows any other code's message as it is. Clients never send a line
  * for the reader: `read` takes PID keys or hex, and the daemon builds the line with `buildRequest`.
  */
 
-export const PROTOCOL_VERSION = 1;
+/**
+ * Raise it when the meaning of a recorder's answer changes, or a safety rule of its session with the
+ * reader does, not only when the messages change shape: a recorder outlives the server that started
+ * it, and one of the same version is used as it is after an update. 1 was 0.17.0's; since 2 the
+ * warning light and freeze frame are per module, and no request goes to a reader that is out of step.
+ */
+export const PROTOCOL_VERSION = 2;
 
 export const OPS = ["health", "read", "dtcs", "logStart", "logStop", "logStatus", "shutdown"] as const;
 export type Op = (typeof OPS)[number];

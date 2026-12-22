@@ -1,6 +1,7 @@
 // The obd_* tools and the bimmer-bridge-obdlog CLI against obdlogd started in this process
 // (startDaemon with FakeElm as the reader): no real reader, and no detached daemon is ever spawned.
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -25,7 +26,7 @@ import {
   type LogStatusResult,
 } from "../../src/obd/format.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
-import { sessionsDir } from "../../src/obd/protocol.js";
+import { sessionsDir, socketPath } from "../../src/obd/protocol.js";
 import { ObdActions, type ObdToolDeps } from "../../src/obd/tools.js";
 import { PolicyGuard } from "../../src/policy.js";
 import { buildServer, createAppServer } from "../../src/server.js";
@@ -354,6 +355,42 @@ describe("the tools against obdlogd on FakeElm", () => {
     const r = await call("obd_health");
     expect(r.text.split("\n")[0]).toBe("WARNING: battery 11.8 V (ATRV, at the OBD port) is below 12.2 V: keep this read short; there is no charger at the car.");
     expect(r.text.split("\n").at(-1)).toBe(UNPLUG_LINE);
+  });
+
+  it("an idle recorder left from 0.17.0 is replaced once, and obd_read_dtcs gives the new recorder's answer", async () => {
+    // The old one's answer: the light off and no codes, as 0.17.0 said when the gearbox answered first.
+    await daemon({ ...SCRIPT, "0101": kwp([0x41, 0x01, 0x00, 0x07, 0x65, 0x00]) }, false, undefined, { protocolVersion: 1 });
+    const { call } = await connect(
+      obdDeps({
+        spawn: (p) => {
+          spawned.push(p);
+          void daemon();
+        },
+      }),
+    );
+    for (let i = 0; i < 2; i++) {
+      const r = await call("obd_read_dtcs");
+      expect(r.isError, r.text).toBe(false);
+      expect(r.text).toContain("MIL (check engine light): on; 1 stored code (01 01).");
+    }
+    expect(spawned).toHaveLength(1);
+  });
+
+  it("a log running in a recorder of 0.17.0: every tool that asks it says what the user can do, and none stops it", async () => {
+    await daemon(SCRIPT, false, undefined, { protocolVersion: 1 });
+    const old = createConnection(socketPath(dir));
+    const reply = new Promise<string>((r) => old.once("data", (d) => r(d.toString("utf8"))));
+    old.write(`${JSON.stringify({ v: 1, id: 1, op: "logStart", args: { pids: ["rpm"] } })}\n`);
+    expect(await reply).toContain('"ok":true');
+    old.destroy();
+    const { call } = await connect();
+    for (const tool of ["obd_read_dtcs", "obd_health", "obd_log_start", "obd_log_status", "obd_log_stop"]) {
+      const r = await call(tool);
+      expect(r.isError, tool).toBe(true);
+      expect(r.text, tool).toMatch(/^\[obd_busy\] An OBD log is still recording in a recorder of an earlier version of the bridge/);
+    }
+    expect(spawned).toEqual([]);
+    expect(readFileSync(join(sessionsDir(dir), readdirSync(sessionsDir(dir))[0] ?? ""), "utf8")).not.toContain('"type":"end"');
   });
 
   it("obd_read and obd_read_dtcs: a port voltage below battery.warnBelowVolts starts the answer with the battery warning", async () => {

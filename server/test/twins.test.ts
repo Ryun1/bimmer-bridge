@@ -134,6 +134,12 @@ describe("two groups answered by one SGBD", () => {
     const table = trendTable(tl, [tl.visit(V2)], null, [], {});
     expect(table.match(/told apart \|/g)).toHaveLength(5);
     expect(table.split(`told apart: ${why}.`)).toHaveLength(2);
+    // A code that names the DME by its SGBD: the note is there once, with what to do about it.
+    const lists = timelineOf(storeOf(s.map((x) => ({ ...x, reads: [...Object.values(x.reads), ...["D_A", "D_B"].map((e, i) => list(e, x.start, 5 + i, [1], "N62_TUE"))] }))));
+    const named = trendTable(lists, [lists.visit(V2)], null, [{ ecu: "N62_TUE", code: "4444", label: "S" }], {});
+    expect(named.match(/told apart \|/g)).toHaveLength(6);
+    expect(named.split(why)).toHaveLength(2);
+    expect(named).toContain(`told apart: ${why}: name one of them.`);
     const r = visitReport(s);
     expect(r.changes.sections.find((x) => x.title === "Sleep cycles")!.lines).toEqual([`  not compared: N62_TUE ${PM1}: ${why}`]);
     expect(r.trend?.notes.join("\n") ?? why).toContain(why);

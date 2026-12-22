@@ -239,9 +239,12 @@ on the path to the car.
   the engine running), then ask again once.
 - **`[obd_busy]`**: the message says which of these it is:
   - a log is already running: stop it with `obd_log_stop` first, if the user wants a new one;
-  - a log started by another bridge version is recording, and this version cannot talk to it: it
-    ends by itself when the engine has been off for 10 minutes or at its time limit. Tell the
-    user: ask again after that, or they stop it with the bridge version that started it;
+  - a log is still recording in a recorder of an earlier bridge version, and this version cannot
+    talk to it: it ends by itself when the engine has been off for 10 minutes or at its time
+    limit. Tell the user: ask again after that, or ask for `obd_log_stop` in a Claude session that
+    was open before the update and has not been restarted (a restarted one cannot stop it);
+  - this session runs an earlier bridge version than the recorder: the user restarts Claude. A log
+    that is running goes on;
   - the recorder is still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs`
     and `obd_health`): the reader is slow or stopped answering. The recorder goes on with the call,
     so a log being started may still start: check `obd_log_status`. Ask again shortly, once.
@@ -257,9 +260,9 @@ on the path to the car.
 - **`[obd_line_refused]`**: the bridge's OBD line policy refuses the line (clearing codes, any
   service it does not list, a header command); nothing was sent. A refusal: never retry it or
   look for another way to send it.
-- `obd_version_mismatch` is between the bridge and a recorder of another version; the bridge
-  replaces an idle one by itself, and the code does not reach a tool (a recording one is
-  `[obd_busy]`).
+- `obd_version_mismatch` is between the bridge and a recorder of an earlier version; the bridge
+  replaces an idle one by itself, and the code does not reach a tool (a recording one, or one of a
+  later version, is `[obd_busy]`).
 
 ## `bimmer-vm-watch`'s errors (the `vm_*` tools)
 

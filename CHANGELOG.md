@@ -9,6 +9,28 @@ link targets are updated, so links still resolve). For the current layout and st
 
 On main since 0.17.0; the version stays 0.17.0 until a release is made.
 
+**Update from 0.17.0** (a source checkout; the other installs:
+[install.md](docs/install.md#updating)).
+
+1. Stop any OBD log first (`obd_log_stop`). A log that still runs in the old recorder is not cut
+   off, but a restarted Claude cannot stop it: it ends at its time limit, or when the engine has been
+   off for 10 minutes, and until then the `obd_*` tools that need the recorder answer `obd_busy`.
+2. Run `scripts/update-mac.sh`. This first time the old script still does the whole run, and it does not
+   put the old build back when a step fails; from the next run on the new one does. If it fails, run
+   it again.
+3. Restart Claude Desktop (Cmd+Q, then open it) and every Claude Code session. One that was not
+   restarted still runs the old version, and its `obd_*` tools say so once the new recorder runs.
+4. At the desk, before the next visit to the car, warm the pre-flight cache from the repo root:
+   `node --import ./tools/ts-resolve.mjs tools/preflight-check.ts warm`. It opens no cable
+   ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
+5. Build the skills again with `skills/install.sh --no-link` and upload the new `bimmer-bridge` one on
+   claude.ai (**Upload new version**).
+6. `EDIABAS_HISTORY_FILE` can go from the config, if it is there: nothing uses it.
+
+The stored car sessions and OBD logs of 0.17.0 and earlier are still read. An OBD log of 0.17.0 does
+not say which module answered, so its tables can hold another module's value (the gearbox's, say) as
+if it were the engine's.
+
 **Fixes in the engine and the cable layer**, from a review of the whole repo
 ([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D79, each to be confirmed). Not run at
 the car.
@@ -94,8 +116,7 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   the frame gate still judges it. The analyser also reads most of the opcodes 0x95 to 0xB7 it
   stopped at before (ten of them still end the reading), so it can now refuse a job for a send that comes after one. As before, each send is
   judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
-  The saved verdicts are judged again once: warm the pre-flight cache at the desk
-  ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
+  The saved verdicts are judged again once (step 4 above).
 - **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
   the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
   sources are not sent. What was read is shown, and what was not sent is named
@@ -130,11 +151,17 @@ out unless `vin: true`. It reads the Mac's own files and sends nothing
 seconds, up to about 20 over Bluetooth LE, and until it was open nothing knew a log was on its
 way: a recorder told to close then started the log all the same and exited under it (a session
 file with no `end` line), and `obd_log_stop` answered that nothing was running, after which the log
-ran. Now a closing recorder refuses the start (`obd_no_daemon`), and `obd_log_stop` answers at once
-that the log was stopped before it recorded anything (the start answers `cancelled`); either way
-the reader is closed and no session file is left. A closing recorder also refuses reads that
-arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
-bridge ([tools.md](docs/tools.md#obd_log_stop)).
+ran. Now a recorder told to close refuses the start (`obd_no_daemon`), and `obd_log_stop` answers at
+once that the log was stopped before it recorded anything (the start answers `cancelled`); either way
+the reader is closed and no session file is left. A recorder told to close also refuses the reads it
+is still sent. `obd_log_stop` also names a new log that was waiting for the stopped one to close, and
+was stopped with it ([tools.md](docs/tools.md#obd_log_stop)).
+
+**The OBD recorder is replaced after an update.** It goes on running when Claude is restarted, and a
+new server used the old one as it was, with its old answers. An idle recorder of an earlier version
+is now replaced at the first call. One that is recording is left alone, and the message says how its
+log ends. A Claude session that still runs the earlier version is told to restart, and does not
+replace the newer recorder.
 
 **OBD reader and recorder fixes.** Tested at the desk with a fake reader; not yet run at the car.
 
@@ -147,8 +174,7 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - A log with readings of two modules never mixes them: `obd_log_read` gives another module's readings
   rows of their own (`rpm/18`), its series, the cold-start tables and `obd_log_compare` use the
   engine's when there are any and say what they left out, and the CSV export names the module in
-  `note`. A tile of the live page and `obd_log_status` show the engine's values, else one other
-  module's, named.
+  `note`. `obd_log_status` shows the engine's values, else one other module's, named.
 - A log notices that the Mac slept (`mac slept` gap). It compared two clocks that both run on in
   sleep on a Mac, so the sleep counted as time connected and lowered the rates.
 - A reader that has gone silent is opened afresh with no log running too, not only in a log. Until
@@ -165,24 +191,20 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
   start of a line, and what is left of a request can be another one. Opening takes about a
   second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`, and
   one that gives a name the bridge does not know as an ELM327's fails with that name in the message.
-- A call that meets a recorder on its way out starts a new one, and no longer fails with
+- A new call that finds the recorder on its way out starts another one, and no longer fails with
   `obd_no_daemon` when the old one is gone within about 2 s.
 - `obd_log_start` goes on with the reader that is open, where it closed it and opened it again. Over the
   Veepeak's Bluetooth serial port only the first open after a pairing carries data, so no log could
   start after `obd_health` ([obd.md](docs/obd.md#pairing-the-veepeak-spp)). It asks the car first, so
   with the ignition off since it still fails with `obd_bus_init_failed`.
-- `obd_log_stop` names a new log that was waiting for the stopped one to close, and was stopped too.
 - A reader that restarts by itself in a log, as a voltage dip while the engine is cranked can make it, is
   set up again on the same link. The log notes a gap `reader restarted` and goes on; it logged
   `no_data` for every PID until it ended.
-- Who holds the open reader is one value in the recorder with one function that changes it
-  ([architecture.md](docs/architecture.md#inside-the-mcp-server)); it was spread over six flags.
-- The live page says the log has ended when a full disk did not take its last line, and its counts
-  are the whole log's when it is opened late in a long one.
 - The message for a call the recorder has not answered in time no longer says that nothing more was
   sent: the recorder goes on with the call.
 - The Bluetooth LE helper tries its first write even when macOS says there is no room for one, which
   it may say until something has been written, and reports it (`forced-write`).
+
 **Fixes in the stored views.**
 
 - A wake-up row's time says `about …` only when the counter was checked against a read at least 6 h
@@ -215,13 +237,13 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - Two groups that one SGBD answers are two modules (a left and a right one, say) in every view when
   one visit sent the same job to both: each is headed with the SGBD and the name asked, and a look-up
   by the SGBD's own name says that there are two. Otherwise they are two names of one module, compared
-  with both names given. The visit report and the fault history took them for one,
-  so a fault of the one could be missing, or shown with the other's details.
+  with both names given. The fault history took them for one, so a fault of the one could be
+  missing, or shown with the other's details.
 - When another SGBD answers a module than at the earlier read, a code both hold is shown as `same code
   in both SGBDs`, with no counts compared, and the fault history no longer calls the old codes
-  "cleared or self-healed". The visit report keeps the note that the module was replaced. Nothing is
-  subtracted between the two: no charge, engine-off drain, distance, new cycle or wake-up row, in any
-  view, which says `not compared: the earlier read was answered by <SGBD>`.
+  "cleared or self-healed". Nothing is subtracted between the two: no charge, engine-off drain,
+  distance, new cycle or wake-up row, in any view, which says `not compared: the earlier read was
+  answered by <SGBD>`.
 - A session file with no usable read, left by a full disk or a crash, is not a session: it no longer
   hides the good reads of its visit, or stands as the visit to compare with. A view that passed over
   a newer one says so in one line ([tools.md](docs/tools.md#ediabas_changes)).
@@ -240,7 +262,7 @@ sessions less than 6 h apart are one visit. A read repeated after a pause of a f
 with the read just before it and marked nothing. Wake-up rows are checked against the newest block 3
 read at least 6 h old, so that repeated read also keeps its `about …` times. The CAS ring buffer still
 compares with the last read. `last-reads.json`, a second copy of these reads, is no longer read or
-written and stays on the disk; `EDIABAS_HISTORY_FILE` is accepted, does nothing, and gives one
+written and stays on the disk; `EDIABAS_HISTORY_FILE`, which named it, does nothing and gives one
 warning at the start. A replay build now needs only `EDIABAS_DATA_DIR` and `EDIABAS_AUDIT_LOG` set
 ([tools.md](docs/tools.md#new-since-the-last-visit)).
 
