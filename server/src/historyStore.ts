@@ -135,8 +135,9 @@ export class HistoryStore {
    * Stores a full read; true when it was written. A read from a new car session moves `current`
    * to `previous` first. A file that exists but cannot be read (EACCES, EIO…) is never
    * overwritten: that would drop every other key in it. What this server does not recognise in
-   * the file (a newer server's fields and entries) is written back; an unrecognised `current` goes
-   * to the slot's `unrecognised` list, so it does not push out the `previous` to compare with.
+   * the file (a newer server's fields and entries) is written back; one that a new
+   * read replaces goes to the slot's `unrecognised` list first, and an unrecognised `current` does
+   * not push out the `previous` to compare with.
    */
   record(key: string, sessionStart: number, sets: ResultSet[]): boolean {
     // Re-read so that another server process's keys survive.
@@ -145,7 +146,8 @@ export class HistoryStore {
     const slot = isObject(stored[key]) ? stored[key] : {};
     const old = isEntry(slot.current) ? slot.current : undefined;
     const previous = old && old.session !== sessionStart ? old : slot.previous;
-    const aside = slot.current !== undefined && !old ? { unrecognised: [...(Array.isArray(slot.unrecognised) ? slot.unrecognised : []), slot.current] } : {};
+    const replaced = [...(previous !== slot.previous ? [slot.previous] : []), slot.current].filter((e) => e !== undefined && !isEntry(e));
+    const aside = replaced.length ? { unrecognised: [...(Array.isArray(slot.unrecognised) ? slot.unrecognised : []), ...replaced] } : {};
     const current: Entry = { at: new Date(this.now()).toISOString(), session: sessionStart, sets };
     const next = { ...stored, [key]: { ...slot, ...(previous ? { previous } : {}), current, ...aside } };
     try {
