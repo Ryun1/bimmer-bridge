@@ -70,6 +70,23 @@ describe("saveReport", () => {
     expect(bad).not.toMatch(/NaN|Invalid Date/);
   });
 
+  it("block 1 is dated from block 3's own read, taken hours after or before it", () => {
+    const b1 = { STAT_VERURSACHER_1: 0x27, STAT_RELATIVZEIT_WERT_1: 5000, STAT_KM_STAND_WERT_1: 197000 };
+    const b3 = { STAT_WECKER_CAN_ID_1: 0x4e0, STAT_WECKER_SG_ANZAHL_1: 1, STAT_WECKER_SG_ID_1_1: 0x27, STAT_WECKER_SG_NAME_1_1: "PGS", STAT_RELATIVZEIT_BEGINN_WERT_1: 5000, STAT_KM_STAND_WERT_1: 197000 };
+    const minute = (ms: number) => localTime(new Date(ms)).slice(0, 16);
+    const block1 = (hours: number, row = b1): string => {
+      const at = new Date(Date.parse(START) + hours * 3_600_000).toISOString();
+      const md = sessionMarkdown(snap([read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", [row]), { ...read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3", [b3]), at }]), null);
+      return md.split("### KGM_60 STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1")[1]!.split("\n### ")[0]!;
+    };
+    // The same counter value as block 3's newest row: the same time as there.
+    for (const hours of [4, -4]) expect(block1(hours)).toContain(`| no later than ${minute(Date.parse(START) + hours * 3_600_000)} |`);
+    // A row written after block 3 was read has a higher counter: not said to be older than a restart.
+    const later = block1(-4, { ...b1, STAT_RELATIVZEIT_WERT_1: 9000 });
+    expect(later).toContain("| – |");
+    expect(later).toContain("Rows with a counter above the anchor's are not dated: they are newer than block 3's read or older than a counter restart.");
+  });
+
   it("save never overwrites (-2 suffix), and creates the folder", async () => {
     const folder = join(dir, "a", "captures");
     const start = new Date(2026, 11, 2, 9, 5);

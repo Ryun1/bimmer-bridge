@@ -458,7 +458,10 @@ function dating(block: 1 | 3, own: Rec[], readAt: number, ctx: ViewContext, prev
   if (d3.check === undefined) return { rows: byRec(rows), quality: d3.quality, note: d3.note.replace(/^Times: /, "Times, from block 3: ") };
   const notes = [`${anchorHead("block 3's newest row")}; ${d3.check}${upperText(d3.quality)}.`];
   if (rows.some((x) => x.why === "mileage below the dated rows")) notes.push("Rows below the oldest dated block-3 row's km are not dated (they may be older than a counter restart).");
-  if (rows.some((x) => x.why === "restart")) notes.push("Rows with a counter above the anchor's are older than a counter restart and are not dated.");
+  if (rows.some((x) => x.why === "restart")) {
+    const early = ctx.block3ReadAt !== undefined && ctx.block3ReadAt < readAt;
+    notes.push(early ? "Rows with a counter above the anchor's are not dated: they are newer than block 3's read or older than a counter restart." : "Rows with a counter above the anchor's are older than a counter restart and are not dated.");
+  }
   if (rows.some((x) => x.why === "no counter")) notes.push("Rows without a counter (0xFF…) are not dated.");
   if (rows.some((x) => x.why === "no mileage")) notes.push("Rows without a km are not dated.");
   return { rows: byRec(rows), quality: d3.quality, note: notes.join(" ") };

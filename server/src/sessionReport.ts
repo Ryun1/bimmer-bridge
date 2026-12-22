@@ -33,17 +33,18 @@ const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 
 /**
  * The KGM block views' context, as a live call gives it: block 3 is checked against the comparison's
- * earlier block-3 read (`previous`); block 1 is dated from the session's own block 3 (`batch`) with
- * the same check (`block3Previous`). Nothing for any other read.
+ * earlier block-3 read (`previous`); block 1 is dated from the session's own block 3 (`batch`) and
+ * the time of that read (`block3ReadAt`: the two can be hours apart in one session), with the same
+ * check (`block3Previous`). Nothing for any other read.
  */
-function blockContext(s: SessionSnapshot, r: SnapshotRead, block3Previous: SnapshotRead | undefined): Pick<ViewContext, "previous" | "batch" | "block3Previous"> {
+function blockContext(s: SessionSnapshot, r: SnapshotRead, block3Previous: SnapshotRead | undefined): Pick<ViewContext, "previous" | "batch" | "block3ReadAt" | "block3Previous"> {
   if (r.args !== "" || ![r.ecu, r.variant].some((n) => n?.toUpperCase() === "KGM_60")) return {};
   const job = r.job.toUpperCase();
   const previous = block3Previous ? { at: block3Previous.at, sets: block3Previous.sets as ResultSet[] } : undefined;
   if (job === BLOCK_3) return previous ? { previous } : {};
   if (job !== BLOCK_1) return {};
   const own = s.reads[`${r.ecu}:${BLOCK_3}`];
-  return { ...(own ? { batch: [asResult(own)] } : {}), ...(previous ? { block3Previous: previous } : {}) };
+  return { ...(own ? { batch: [asResult(own)], block3ReadAt: Date.parse(own.at) } : {}), ...(previous ? { block3Previous: previous } : {}) };
 }
 
 /** A fenced block whose fence is longer than any run of backticks inside. */

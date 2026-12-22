@@ -1631,21 +1631,22 @@ appear only when there are new rows.
 `KOMB60`, `CAS`, `N62_TUE`), but block 3's newest row is the wake-up the read itself caused, so a
 row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The block
 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as `    about
-2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own time. When the
-earlier stored read is at least 6 h older, its newest row is not this read's newest row too, and the
-newest row's counter advanced within 15 minutes of the clock between the two, times print as `about
-…` and the note under the table names the check (`Times: the cluster's counter, anchored on the
-newest row as this read's own wake-up; checked against the read of 2026-12-04 20:13: 2 min apart
-over 16.1 days.`); otherwise (no earlier read, one less than 6 h before, the same newest row, a
-restart in between, a larger gap) they print as `no later than …` and the note says why. The counter
-restarts: going from the newest row to older ones, the first row with a higher counter than the row
-before it and every older row print `–` ("Rows from row N on are older than a counter restart and
-are not dated."), as do placeholder counters (0xFF…). Block 1 rows are dated from the same call's
-block 3 anchor (no block 3 in the call: no column, and the note says so), only when the row's km is
-at or above the oldest dated block 3 row's (a row with no km is not dated), with the same check
-against block 3's earlier stored read, so both tables say `about` or both say `no later than`. While
-the table has times, the `Highest rel. time` line is left out (after a counter restart it can name
-an old row). A view given no read time prints no times and keeps the `Highest rel. time` line.
+2026-12-16 07:37  PGS`, and the session report dates each stored read from its own time, block 1
+from the time block 3 was read (the two can be hours apart in one session). When the earlier stored
+read is at least 6 h older, its newest row is not this read's newest row too, and the newest row's
+counter advanced within 15 minutes of the clock between the two, times print as `about …` and the
+note under the table names the check (`Times: the cluster's counter, anchored on the newest row as
+this read's own wake-up; checked against the read of 2026-12-04 20:13: 2 min apart over 16.1
+days.`); otherwise (no earlier read, one less than 6 h before, the same newest row, a restart in
+between, a larger gap) they print as `no later than …` and the note says why. The counter restarts:
+going from the newest row to older ones, the first row with a higher counter than the row before it
+and every older row print `–` ("Rows from row N on are older than a counter restart and are not
+dated."), as do placeholder counters (0xFF…). Block 1 rows are dated from the same call's block 3
+anchor (no block 3 in the call: no column, and the note says so), only when the row's km is at or
+above the oldest dated block 3 row's (a row with no km is not dated), with the same check against
+block 3's earlier stored read, so both tables say `about` or both say `no later than`. While the
+table has times, the `Highest rel. time` line is left out (after a counter restart it can name an
+old row). A view given no read time prints no times and keeps the `Highest rel. time` line.
 
 ### `CAS` `STATUS_ZVFH_RINGBUFFER`
 

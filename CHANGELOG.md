@@ -92,6 +92,8 @@ bridge ([tools.md](docs/tools.md#obd_log_stop)).
 - The car log is not overwritten when a second server wrote it between this one's read and its
   write: the change is made again on the new list, and after 5 tries it is refused with a message
   ([tools.md](docs/tools.md#the-car-log-file)).
+- The session report dates the cluster's block 1 from the time block 3 was read, not block 1's own:
+  read hours apart, block 1's `no later than …` could be hours too early.
 
 ## What changed in 0.17.0
 
