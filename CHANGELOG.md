@@ -10,7 +10,7 @@ link targets are updated, so links still resolve). For the current layout and st
 On main since 0.17.0; the version stays 0.17.0 until a release is made.
 
 **Fixes in the engine and the cable layer**, from a review of the whole repo
-([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D78, each to be confirmed). Not run at
+([ediabasd/DIFFERENCES.md](ediabasd/DIFFERENCES.md), D76 to D79, each to be confirmed). Not run at
 the car.
 
 - A job the SGBD does not have answers `SYS-0008`, also when the job before it in the same request
@@ -19,6 +19,8 @@ the car.
   (D77).
 - `describe` of a group shows a job as refused when the policy refuses it for the group's variant,
   as the run does (D78).
+- After a job that does not stop, the engine's error says to restart Claude and that the bridge is
+  latched until `ediabasd unlatch`; it spoke of an agent and of restarting Windows (D79).
 - An engine that runs out of memory after a job that does not stop still writes the latch and
   exits 3.
 - `latch.json` is synced to the disk once it is in place, so a power cut after a refusal is much

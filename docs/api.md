@@ -12,7 +12,7 @@ module. `ediabasd-net` is `reference/engine/ediabasd-net`, the .NET reference en
 ported from, which runs the service in `reference/engine/Core` on EdiabasLib and
 libkline and is never installed. Both are called `ediabasd`, take the same command line and
 config, and share the state directory. Each way the engine differs from the reference has a
-number, D1 to D78, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
+number, D1 to D79, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
 them by number (D69, D70, …), and the ones a client can see are under
 [Differences from the .NET reference engine](#differences-from-the-net-reference-engine).
 
@@ -379,7 +379,7 @@ each code: [tools.md](tools.md#errors).
 | `cable_unsupported` | the serial device is not an FTDI FT232R (USB `0403:6001`) | `{ errorCode, errorText }` | item |
 | `cable_permission` | the device cannot be opened for lack of permission (on Linux, the udev rule) | `{ errorCode, errorText }` | item |
 | `ediabas_error` | EDIABAS reported an error for the job; or the job finished but its results could not be read (message "The job finished but its results could not be read.", with whatever EDIABAS reported in `details` and `resultsUnread: true` there); or IFH-0003, no valid echo ([IFH-0003](#ifh-0003-no-valid-echo)) | `{ errorCode: 19, errorText: "IFH-0009: …" }`; plus `resultsUnread: true` only in the unread-results case | item |
-| `ediabas_unavailable` | `ecus`: the Ecu folder cannot be read (message "The Ecu folder cannot be read.", reason "Ecu folder cannot be read"). `job`, `jobs`: an earlier job in this process did not stop after the break, so no job starts until the process is replaced. `no_interpreter` is a reason only an older engine gave, one built before it could run jobs; this engine never gives it, and the Mac still reads it | `{ reason }` | whole |
+| `ediabas_unavailable` | `ecus`: the Ecu folder cannot be read (message "The Ecu folder cannot be read.", reason "Ecu folder cannot be read"). `job`, `jobs`: an earlier job in this process did not stop after the break, so no job starts until the process is replaced: the message and the reason say to restart Claude and that the bridge is latched until the owner runs `ediabasd unlatch` (D79). `no_interpreter` is a reason only an older engine gave, one built before it could run jobs; this engine never gives it, and the Mac still reads it | `{ reason }` | whole |
 | `not_run` | the engine did not start the job, or stopped it: the request's budget ran out, an earlier job did not stop after the break, or the request reached its `startWithinSeconds`. The message says which | `null` | item |
 | `job_timeout` | the job was still busy at its timeout; it was broken off | `{ timeoutSeconds }` | item |
 | `frame_refused` | see [`frame_refused`](#frame_refused) below | `{ errorCode: 9005, errorText }`, or while latched `{ what, reason, concept, frame, latched: true }` | whole |
@@ -795,7 +795,7 @@ of `_JOBCOMMENTS`. Checked against seven of the E61's files, a group file among 
 ## Differences from the .NET reference engine
 
 Where the engine answers otherwise than the .NET reference. Each is a numbered difference (D1 to
-D78) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
+D79) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
 contract can see:
 - **D69, a refusal at the request's end.** A request at whose end the cable is latched by a
   frame-gate refusal, in its `ENDE` or in a job that ran out of time and stopped, is answered
@@ -808,6 +808,9 @@ contract can see:
   `describe` of a group does the same with the cached variant (D78).
 - **D72, the Mac's latch** names the Mac in the `frame_refused` message
   ([A latch the Mac server writes](#a-latch-the-mac-server-writes)).
+- **D79, a stuck engine's words.** The `ediabas_unavailable` answer after a job that did not stop
+  names this engine, a restart of Claude and `ediabasd unlatch`, where the .NET engine's names the
+  VM's agent and a restart of Windows. The code, the status and the fields are the same.
 - **Audit lines** give `zig-stdio` or `zig-cli` as the remote address, where the .NET engine
   gives `stdio` or `cli`.
 - **`describe` of an unreadable file.** `describe` of a file the Ecu folder's listing shows but

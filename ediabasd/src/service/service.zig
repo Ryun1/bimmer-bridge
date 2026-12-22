@@ -98,10 +98,12 @@ pub const Options = struct {
     log: ?*std.Io.Writer = null,
 };
 
-/// EdiabasService.StuckReason and StuckMessage.
-const stuck_reason = "an earlier job did not stop after apiBreak; the agent must be restarted";
-const stuck_message = "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. " ++
-    "The agent must be restarted (restart Windows in the VM).";
+/// What a request is answered once a job did not stop. The words are this engine's (README D79):
+/// the reference's name the VM's agent and a restart of Windows. The Mac server shows its user the
+/// reason, not the message, so the reason says what to do as well.
+const stuck_reason = "an earlier job did not stop after its break; restart Claude; the bridge is latched until the owner runs \"ediabasd unlatch\" in a terminal";
+const stuck_message = "The engine (ediabasd) starts no more jobs: an earlier job did not stop after its break. " ++
+    "Restart Claude; the bridge is latched until the owner runs \"ediabasd unlatch\" in a terminal. Do not run it yourself.";
 const earlier_job_message = "An earlier job did not stop after apiBreak; no further jobs are started.";
 
 /// The info job whose read resolved a group on the reference (ReadDescription's `_JOBCOMMENTS`):
@@ -394,7 +396,7 @@ pub const Service = struct {
         const since = self.nowMs();
         while (runs.state() == .busy) {
             if (self.nowMs() -| since >= break_grace_ms) {
-                self.warn("{s} {s}: still busy {d} ms after apiBreak; no apiEnd, api32.dll stays loaded and EDIABAS is not used again until the agent restarts", .{ ecu, job, break_grace_ms });
+                self.warn("{s} {s}: still busy {d} ms after its break; it is left running, and this engine starts no more jobs", .{ ecu, job, break_grace_ms });
                 session.poisoned = true;
                 self.is_stuck = true;
                 return;
@@ -860,8 +862,35 @@ fn forEveryRequest(state: anytype, comptime check: fn (@TypeOf(state), *Case, Ob
     return .{ .first = firsts, .next = nexts, .skipped = skipped };
 }
 
-fn checkWhole(_: void, c: *Case, observed: Observed, want: Value) anyerror!void {
-    try expectSameExpect(c.name, want, observed.expect);
+/// D79: the texts of the reference that this engine says in its own words (EdiabasService's
+/// StuckReason and StuckMessage), each with this engine's.
+const d79 = [_]struct { reference: []const u8, zig: []const u8 }{
+    .{ .reference = "an earlier job did not stop after apiBreak; the agent must be restarted", .zig = stuck_reason },
+    .{ .reference = "EDIABAS cannot be used: an earlier job did not stop after apiBreak, so the agent no longer touches EDIABAS. The agent must be restarted (restart Windows in the VM).", .zig = stuck_message },
+};
+
+/// `v`, a case's expect, with each whole string of `d79` in this engine's words. Counts them.
+fn mapD79(v: *Value, mapped: *usize) void {
+    switch (v.*) {
+        .object => |*o| for (o.values()) |*x| mapD79(x, mapped),
+        .array => |*l| for (l.items) |*x| mapD79(x, mapped),
+        .string => |s| for (d79) |d| {
+            if (!std.mem.eql(u8, s, d.reference)) continue;
+            v.* = .{ .string = d.zig };
+            mapped.* += 1;
+            return;
+        },
+        else => {},
+    }
+}
+
+fn checkWhole(mapped: *usize, c: *Case, observed: Observed, want: Value) anyerror!void {
+    var ours = want;
+    // `next` is a request of its own, checked (and counted) when it has run.
+    if (ours == .object) for (ours.object.keys(), ours.object.values()) |k, *x| {
+        if (!std.mem.eql(u8, k, "next")) mapD79(x, mapped);
+    };
+    try expectSameExpect(c.name, ours, observed.expect);
     try expectStartedWithTheirArgs(observed);
 }
 
@@ -890,7 +919,11 @@ test "every case of service-cases.json: the response, the jobs started, the brea
     // The 47 cases' first requests and 5 of their 6 next requests (the sixth is a describe:
     // describe_next), each compared whole with its expect: response, started, breaks, begins,
     // ended, ends, stuck, elapsedMs and audit.
-    const ran = try forEveryRequest({}, checkWhole);
+    var mapped: usize = 0;
+    const ran = try forEveryRequest(&mapped, checkWhole);
+    // The four answers of a stuck service that run here (the fifth is the describe), a message and
+    // a reason each, are held to this engine's words (README D79).
+    try testing.expectEqual(8, mapped);
     try testing.expectEqual(47, ran.first);
     try testing.expectEqual(5, ran.next);
     try testing.expectEqual(1, ran.skipped);

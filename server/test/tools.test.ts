@@ -924,15 +924,16 @@ describe("ediabas_job", () => {
     expect((await auditLines())[0]).toContain("\tnot_found\t");
   });
 
-  it("shows that the agent must be restarted when EDIABAS is stuck", async () => {
+  it("shows what to do when the engine is stuck", async () => {
     override("POST /ediabas/job", () =>
-      agentErr(503, "ediabas_unavailable", "EDIABAS cannot be used", {
-        reason: "an earlier job did not stop after apiBreak; the agent must be restarted",
+      agentErr(503, "ediabas_unavailable", "The engine (ediabasd) starts no more jobs", {
+        reason:
+          'an earlier job did not stop after its break; restart Claude; the bridge is latched until the owner runs "ediabasd unlatch" in a terminal',
       }),
     );
     const { call } = await connect();
     const r = await call("ediabas_job", { ecu: "NVE_65", job: "IDENT" });
-    expect(r.text).toMatch(/did not stop after apiBreak; the agent must be restarted/);
+    expect(r.text).toMatch(/did not stop after its break; restart Claude; the bridge is latched until the owner runs "ediabasd unlatch" in a terminal/);
   });
 });
 
