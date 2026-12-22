@@ -54,15 +54,14 @@ right (a value of 32 or more means it counts bytes). Describe it at the car befo
    - **Row times are estimates.** The rel. time is the instrument cluster's own counter, and no
      job reads its current value; the bridge anchors it on block 3's newest row, the wake-up the
      read itself caused, and prints a `When` column. `about 2026-12-16 07:37` means the counter
-     kept pace with the clock (within 15 minutes) since the earlier stored read, as the note
-     under the table says; `no later than …` means it was not checked or the check failed (the
-     note says which): the row happened at that time or earlier. `–` is a row older than a
-     counter restart, or with no counter: never give it a time. Block 1's times come from block 3's
-     newest row in the same call, with the same check, so both tables say `about` or both say
-     `no later than`. Report the times as printed, with
-     `about` / `no later than`; `+N h of cluster time after the newest earlier row` is the same
-     counter. Tie a row to an opening or a fuse change only as "about the same time", never as
-     its cause.
+     kept pace with the clock (within 15 minutes) since a stored read at least 6 h earlier with
+     another newest row, as the note under the table says; `no later than …` means it was not
+     checked or the check failed (the note says which): the row happened at that time or earlier.
+     `–` is a row older than a counter restart, or with no counter: never give it a time. Block
+     1's times come from block 3's newest row in the same call, with the same check, so both
+     tables say `about` or both say `no later than`. Report the times as printed, with `about` /
+     `no later than`; `+N h of cluster time after the newest earlier row` is the same counter. Tie
+     a row to an opening or a fuse change only as "about the same time", never as its cause.
 
 Each read is short; keep the whole step 3 under a minute. Nothing here clears or changes the
 car's logs.

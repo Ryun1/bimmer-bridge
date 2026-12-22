@@ -377,11 +377,11 @@ export function formatBatteryResult(r: JobResult, ctx?: ViewContext): string {
     const hasNow = cycleNo(raw[0]!.key.toUpperCase()) === 0;
     const earlier = hasNow ? raw.slice(1) : raw;
     out.push(`Closed-circuit current, last 32 cycles${mode !== undefined ? ` (mode ${mode})` : ""}:`);
-    if (hasNow) out.push(`  now: ${ruhestromText(raw[0]!.value)}`);
+    if (hasNow) out.push(`  now: ${cycleText(raw[0]!.value)}`);
     if (earlier.length) {
       const counts = new Map<string, number>();
       for (const e of earlier) {
-        const t = ruhestromText(e.value);
+        const t = cycleText(e.value);
         counts.set(t, (counts.get(t) ?? 0) + 1);
       }
       const grouped = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${n}× ${t}`);

@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import type { JobResult } from "./apiTypes.js";
 import type { OdometerOffsets } from "./mileage.js";
-import type { ResultSet } from "./formatCommon.js";
+import { isObject, keptEntriesWarning, type ResultSet } from "./formatCommon.js";
 import type { CarEvent } from "./carLog.js";
 
 /**
@@ -41,6 +41,8 @@ export interface ViewContext {
   meanings?: Map<string, Meaning>;
   /** When the read was taken (ms since the epoch), for the KGM wake-up rows' times; without it no time is printed. */
   readAt?: number;
+  /** KGM block 1: when the block 3 in `batch` was read (ms), when that is not `readAt`: its newest row is the wake-up of that read. */
+  block3ReadAt?: number;
   /** KGM block 1: block 3's read to compare with (as `previous` is for block 3), so both tables check one counter alike. */
   block3Previous?: StoredRead;
   /** The car log's live events: a dated wake-up row names the fuses out at its time; none: nothing added. */
@@ -92,13 +94,13 @@ export function historyKey(r: JobResult, requestedEcu: string): string | null {
 }
 
 function isEntry(v: unknown): v is Entry {
-  if (typeof v !== "object" || v === null) return false;
-  const e = v as Record<string, unknown>;
+  if (!isObject(v)) return false;
+  const e = v;
   return (
     typeof e.at === "string" &&
     typeof e.session === "number" &&
     Array.isArray(e.sets) &&
-    e.sets.every((s) => typeof s === "object" && s !== null && !Array.isArray(s))
+    e.sets.every(isObject)
   );
 }
 
@@ -107,6 +109,7 @@ export class HistoryStore {
   private readonly now: () => number;
   private readonly log: (m: string) => void;
   private corruptLogged = false;
+  private keptLogged = false;
 
   constructor(path: string, now: () => number = Date.now, log: (m: string) => void = () => {}) {
     this.path = path;
@@ -131,23 +134,27 @@ export class HistoryStore {
   /**
    * Stores a full read; true when it was written. A read from a new car session moves `current`
    * to `previous` first. A file that exists but cannot be read (EACCES, EIO…) is never
-   * overwritten: that would drop every other key in it.
+   * overwritten: that would drop every other key in it. What this server does not recognise in
+   * the file (a newer server's fields and entries) is written back; one that a new
+   * read replaces goes to the slot's `unrecognised` list first, and an unrecognised `current` does
+   * not push out the `previous` to compare with.
    */
   record(key: string, sessionStart: number, sets: ResultSet[]): boolean {
     // Re-read so that another server process's keys survive.
-    const { file, readable } = this.read();
+    const { stored, readable } = this.read();
     if (!readable) return false;
-    const slot = file[key] ?? {};
-    const previous = slot.current && slot.current.session !== sessionStart ? slot.current : slot.previous;
-    file[key] = {
-      ...(previous ? { previous } : {}),
-      current: { at: new Date(this.now()).toISOString(), session: sessionStart, sets },
-    };
+    const slot = isObject(stored[key]) ? stored[key] : {};
+    const old = isEntry(slot.current) ? slot.current : undefined;
+    const previous = old && old.session !== sessionStart ? old : slot.previous;
+    const replaced = [...(previous !== slot.previous ? [slot.previous] : []), slot.current].filter((e) => e !== undefined && !isEntry(e));
+    const aside = replaced.length ? { unrecognised: [...(Array.isArray(slot.unrecognised) ? slot.unrecognised : []), ...replaced] } : {};
+    const current: Entry = { at: new Date(this.now()).toISOString(), session: sessionStart, sets };
+    const next = { ...stored, [key]: { ...slot, ...(previous ? { previous } : {}), current, ...aside } };
     try {
       mkdirSync(dirname(this.path), { recursive: true });
       // Per write, so two server processes never rename each other's half-written file.
       const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", "utf8");
+      writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
       renameSync(tmp, this.path);
       return true;
     } catch (e) {
@@ -162,39 +169,48 @@ export class HistoryStore {
   }
 
   /**
-   * The whole file, and whether it may be rewritten: a missing file, invalid JSON or the wrong
+   * The whole file, the file as `stored` (unrecognised entries included), and whether it may be
+   * rewritten: a missing file, invalid JSON or the wrong
    * shape reads as empty and may be replaced; any other read error (EACCES, EIO…) may not.
    */
-  private read(): { file: FileShape; readable: boolean } {
+  private read(): { file: FileShape; stored: Record<string, unknown>; readable: boolean } {
     let text: string;
     try {
       text = readFileSync(this.path, "utf8");
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { file: {}, readable: true };
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { file: {}, stored: {}, readable: true };
       this.warnOnce(`could not read ${this.path} (${(e as Error).message}); it is not written until it can be read`);
-      return { file: {}, readable: false };
+      return { file: {}, stored: {}, readable: false };
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
       this.warnOnce(`${this.path} is not valid JSON`);
-      return { file: {}, readable: true };
+      return { file: {}, stored: {}, readable: true };
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    if (!isObject(parsed)) {
       this.warnOnce(`${this.path} is not a JSON object`);
-      return { file: {}, readable: true };
+      return { file: {}, stored: {}, readable: true };
     }
     const out: FileShape = {};
-    for (const [key, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v !== "object" || v === null) continue;
-      const slot = v as Record<string, unknown>;
+    const unknown: string[] = [];
+    for (const [key, slot] of Object.entries(parsed)) {
+      if (!isObject(slot)) {
+        unknown.push(key);
+        continue;
+      }
+      for (const part of ["previous", "current"]) if (slot[part] !== undefined && !isEntry(slot[part])) unknown.push(`${key} ${part}`);
       out[key] = {
         ...(isEntry(slot.previous) ? { previous: slot.previous } : {}),
         ...(isEntry(slot.current) ? { current: slot.current } : {}),
       };
     }
-    return { file: out, readable: true };
+    if (unknown.length && !this.keptLogged) {
+      this.keptLogged = true;
+      this.log(keptEntriesWarning(this.path, unknown));
+    }
+    return { file: out, stored: parsed, readable: true };
   }
 
   private warnOnce(why: string): void {

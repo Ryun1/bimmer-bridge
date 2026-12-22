@@ -361,7 +361,11 @@ at start-up: restart Claude after changing it.
 
 **Errors and refusals.** An entry the job policy refuses is a start-up `config error` in the
 server's log, and the tool then refuses with `job_not_allowed` naming the entry, sending nothing,
-until it is fixed. The second request failing as a whole is shown against each voltage source.
+until it is fixed. The second request failing as a whole is shown against each voltage source. When
+a fixed reading ends with a final-class error (the codes of [the sweep's final stop](#the-sweep)),
+the second request is not sent: the fixed readings are shown and each voltage source reads
+"[not_run] Not sent: a reading of this call's first request ended with [code], so nothing more was
+sent."
 
 ### `ediabas_job`
 
@@ -473,7 +477,12 @@ code.
 refused, the whole call is refused and nothing is sent; so is a would-latch job. If the second
 request of the call fails as a whole (any code), its ECUs show that error and the detail request is
 not sent: the answer ends "Details not read: a request of this call failed as a whole ([code];
-…)".
+…)". If one module's read ends with a final-class error (the codes of [the sweep's final
+stop](#the-sweep), `job_timeout` say), the call sends nothing more either: what was read is kept,
+that module shows its error, each read of a second request says "not read: an earlier request of
+this call ended with [code]; this one was not sent.", and with `details` the answer ends "Details
+not read: a request of this call ended with [code] (shown above), so nothing more was sent and the
+fault rows above have no details." (the last part only when a fault row is shown).
 
 ### `ediabas_sweep`
 
@@ -613,10 +622,13 @@ earlier first). Fewer than two usable sessions says so. Then, in order:
   answered in this session: log fuse_in if the fuse is back`.
 - **`Faults` and `Info memory`** per ECU (`new`, `gone`, `still` with code and text; a still code's
   frequency when it changed: from the detail read when both sessions have one, else from the list
-  read's `F_HFK`). A new entry whose state in the module's own words is "has not occurred", and
-  whose detail read in that session (if any) states no other state, prints `new entry, has not
-  occurred: <code> <text>` in place of `new:`, and its section (`Faults` or `Info memory`) then
-  ends with a note that the entry is new but the module does not say the fault has happened.
+  read's `F_HFK`). A detail read of the session that states another state than the list is quoted on
+  the line: `(the detail read says: …)`, or, when it was read before the list, `(a detail read at
+  <local time>, before this list, says: …)`, since the state may have changed in between. A new
+  entry whose state in the module's own words is "has not occurred", and for which no detail read of
+  the session, earlier or later, states another, prints `new entry, has not occurred: <code> <text>`
+  in place of `new:`, and its section (`Faults` or `Info memory`) then ends with a note that the
+  entry is new but the module does not say the fault has happened.
 - **`KGM wake-ups`** (block 3 rows not in the earlier read, by module; block 1 new records by
   address). A dated new wake-up row adds `; out: F36` for the fuses the car log has out at its time.
 - **`Sleep cycles`** (`N62_TUE STATUS_SYSTEMCHECK_PM_INFO_1`: `N new (count exact: K cycles
@@ -656,15 +668,24 @@ A stored car session as markdown. Engine request: none (reads the Mac's own sess
 | `save` | boolean | false | also save the report to the captures folder |
 
 **Returns** `# Bridge session <local start>`, a line naming the car sessions merged into it when the
-read was split by a pause (less than 6 h before it; their reads are shown too), `## Faults` (one
-`###` per ECU: the fault table in a fenced block, each code's stored detail under its row), `## Info
-memory`, `## Readings` (every other read in its usual view, in a fenced block; `KGM_60` block 3
-checked against the earlier block-3 read the Changes section compares it with, and block 1 dated
-from the session's own block 3 with the same check, so both sections give one quality for one
-counter), `## OBD logs` (only with `obdReader` set, and only when a log was started on the same
-local day as the session or one merged into it: a line per log, oldest first, with its name, label,
-preset, start, length and whether it has an end line; the recorder is not asked) and `## Changes since <local time of the previous session>` (the text of
-`ediabas_changes`, or why there is none). No session stored says so.
+read was split by a pause (less than 6 h before it; their reads are shown too), then:
+
+- `## Changes since <local time of the previous session>`: the text of `ediabas_changes`, or why
+  there is none. It comes first, so a report cut to the text budget keeps it.
+- `## Faults`: one `###` per ECU with `Read <local time>.`, the time of its `FS_LESEN`, and the fault
+  table in a fenced block, each code's stored detail under its row. A detail read before the table
+  is headed `detail (read <local time>, before this table):`, and a different state in it is not
+  noted as a disagreement: the state may have changed in between.
+- `## Info memory`: the same for `IS_LESEN`.
+- `## Readings`: every other read in its usual view, in a fenced block; `KGM_60` block 3 checked
+  against the earlier block-3 read the Changes section compares it with, and block 1 dated from the
+  session's own block 3 with the same check, so both sections give one quality for one counter. A
+  line under the heading names the reads whose [value meanings](#value-meanings) may be missing.
+- `## OBD logs`: only with `obdReader` set, and only when a log was started on the same local day as
+  the session or one merged into it: a line per log, oldest first, with its name, label, preset,
+  start, length and whether it has an end line; the recorder is not asked.
+
+No session stored says so.
 
 With `save: true` the result starts `Saved to <path>.` (first, so a report cut to the text budget
 keeps it; the file holds all of it): the file is `bridge-session-YYYY-MM-DD-HHmm.md` (the session
@@ -689,15 +710,17 @@ log, `trend-seed.json` and, with `obdReader` set, the OBD logs; no recorder is a
 | `vin` | boolean | false | show the VIN, when a stored read holds it |
 
 **The file** is `bridge-visit-YYYY-MM-DD-HHmm.html` (the session start, local time) in the captures
-folder, then `-2`, `-3` … when the name is taken; never over a file. It opens offline in any browser:
-no script, no link, no image, and a content policy under which nothing is loaded. In order: the visit
-in figures; Faults and, when it was read, Info memory (each entry's code, the module's own text, its
-state, frequency, mileage, conditions and stored detail); the changes since the visit before (new,
-gone and changed entries; the unchanged ones as a count); the car log between the two; battery and
+folder, then `-2`, `-3` … when the name is taken; never over a file. It opens offline in any
+browser: no script, no link, no image, and a content policy under which nothing is loaded. In order:
+the visit in figures; Faults and, when it was read, Info memory (each entry's code, the module's own
+text, its state, frequency, mileage, conditions and stored detail; a detail read before the list
+says so, with its state when that differs, and an entry the list calls "has not occurred" but a
+detail read does not is counted apart in the figures); the changes since the visit before (new, gone
+and changed entries; the unchanged ones as a count); the car log between the two; battery and
 voltage over the last 10 stored reads up to this visit; and the OBD logs of the same local day (at
 most the newest 10), each with up to three charts and their values. A section with nothing to show
-says so or is left out. Other reads (idents, status jobs) are not in it; the file gives their number.
-Readings only: no verdict and no advice.
+says so or is left out. Other reads (idents, status jobs) are not in it; the file gives their
+number. Readings only: no verdict and no advice.
 
 **The VIN** is left out unless `vin: true`: raw telegrams are dropped, and every stored value, note
 and label loses a VIN that any stored session holds, its last seven characters, anything shaped like
@@ -734,7 +757,8 @@ prints `<ECU>: read in N sessions, no faults stored; not read in M sessions (<da
 read `<ECU>: not read in any stored session`. A module counts by the variant that answered (a read
 through `D_MOTOR` counts for `N62_TUE`). The header of each code is `<ECU> <code> — <text>`: the
 text from the newest bridge read that had the code, else the seed note, else `(no text)`
-(`ediabas_fault_text` is not called). A bad seed file is named in the first line and not used.
+(`ediabas_fault_text` is not called). A frequency of -1 prints `not counted`. A bad seed file is
+named in the first line and not used.
 
 **Errors and refusals.** `invalid_arguments`: neither `ecu` nor `code`, or a `code` that is not hex.
 
@@ -853,7 +877,8 @@ Records one event.
 **Errors and refusals.** `invalid_arguments`: a time more than 5 minutes ahead (a date: after
 today), a local time that does not exist at a clock change (an ambiguous one takes the first), a
 fuse kind without `item`, `item` or `modules` on another kind. `config_error` when the file exists
-but is unusable or holds 2,000 events; the file is then left as it was.
+but is unusable or holds 2,000 events, or when another program keeps changing it; nothing is then
+recorded.
 
 ### `car_log_list`
 
@@ -887,7 +912,8 @@ Marks one event removed.
 **Returns** `Removed: <event line>`, then the `Out now:` line. The event stays in the file with
 `removed` set and is used nowhere.
 
-**Errors and refusals.** An unknown or already removed id is `invalid_arguments`.
+**Errors and refusals.** An unknown or already removed id is `invalid_arguments`; `config_error` as
+for `car_log_add`.
 
 <a id="obd-bluetooth-reader"></a>**OBD (Bluetooth reader).** An optional second way into the car: a
 Bluetooth ELM327 OBD-II reader in the car's OBD port, read either over the Mac's serial device for
@@ -1119,7 +1145,8 @@ enforces, and refuses with `job_would_latch` before the gate would latch. A job 
 request the gate would refuse is not sent (`job_would_latch`, under [Errors](#errors)); one it
 cannot read is sent as before. The verdict is cached per `ECU:JOB` in
 `<data dir>/preflight-cache.json`, dropped when the engine's name and version, the `telegrams.json`
-hash or the engine's Ecu folder changes; a verdict is also judged again when its SGBD file's content
+hash, the server's code analyser or the engine's Ecu folder changes;
+a verdict is also judged again when its SGBD file's content
 changes ([safety.md](safety.md#the-pre-flight-telegram-check)). `config.local.json`
 `preflightExceptions` lets a named job run after a `WARNING: pre-flight would block this (…);
 allowed by preflightExceptions: <reason>` line, and `"preflight": "warn"` lets every such job run
@@ -1226,7 +1253,11 @@ job would latch was never sent and keeps its own `[job_would_latch]` line and ma
 error.
 
 **Stops**, checked before every request (each counted at its 10 s worst case against the budget,
-and at 30 s, with the engine's break and `ENDE` graces, against the car session):
+and at 30 s, with the engine's break and `ENDE` graces, against the car session), and again just
+before it is written to the engine, since it may have waited there behind another tool's request.
+A request stopped then was not sent: the call ends with the same stop, its modules stay to do, and
+`startWithinSeconds` is counted from the same moment. The voltage reading a request rests on is from
+the same call, so the budget bounds its age too:
 
 - the call's `budgetSeconds` is used, counted from the start of the call so the vehicle order read
   and the health check count (call again);
@@ -1359,8 +1390,9 @@ last seen>: added <entries, or none>; removed <entries, or none>; now <n> pinned
 should change it.` (on an error it follows the error's `[code]` text instead; at most 20 entries
 are shown in each list, each cut to 80 characters, then `... and N more`), and the Mac audit line
 gets the field `approvals_changed=1`. The engine re-reads its config before each request, so the
-first call after an edit is the one flagged. The first call after the server starts only sets the
-baseline.
+first call after an edit is the one flagged. A call that reads `health` more than once (the drain
+read before each step, the vehicle order decoder) shows every change it saw, each once. The first
+call after the server starts only sets the baseline.
 
 ### Car session
 
@@ -1388,7 +1420,10 @@ needs to be on power and the Claude app open: see
 
 ### The car log file
 
-The file is a JSON list, written whole through a temporary file and a rename in the same folder:
+The file is a JSON list, written whole through a temporary file and a rename in the same folder.
+Just before the rename the file is read again: when another program (a second bridge server) changed
+it meanwhile, the change is made again on the new list, up to 5 times, then refused with
+`config_error` and nothing recorded:
 
 ```json
 [{ "id": "e7", "at": "2026-12-16T12:46:00Z", "day": false, "kind": "fuse_out", "item": "F36",
@@ -1619,8 +1654,8 @@ these jobs.
 `N62_TUE`: `ediabas_job` and `ediabas_jobs` print sections: `Battery:`, the five-day history,
 battery replacements (miles first), mileage history, charge balance, hours in charge bands, minutes
 in temperature bands, the closed-circuit current over the last 32 cycles (decoded with the SGBD's
-`STAT_RUHESTROM` table, earlier cycles grouped, the raw sequence shown), `Battery sensor:` and
-`Sensor error counters:` (non-zero ones by name, the zero ones counted). Every other field goes on
+`STAT_RUHESTROM` table by each value's leading code, earlier cycles grouped, the raw sequence
+shown), `Battery sensor:` and `Sensor error counters:` (non-zero ones by name, the zero ones counted). Every other field goes on
 an `other:` line. The names come from the SGBD file. A job status other than `OKAY` prints the
 generic view; `raw: true` shows every field.
 
@@ -1662,20 +1697,22 @@ appear only when there are new rows.
 `KOMB60`, `CAS`, `N62_TUE`), but block 3's newest row is the wake-up the read itself caused, so a
 row's time is the read's time minus the counter difference (`server/src/wakeDating.ts`). The block
 3 and block 1 tables get a `When` column; `ediabas_changes` lists each new block 3 row as `    about
-2026-12-16 07:37  PGS`, and the session report dates its stored reads from their own time. When the
-newest row's counter advanced within 15 minutes of the clock since the earlier stored read, times
-print as `about …` and the note under the table names the check (`Times: the cluster's counter,
-anchored on the newest row as this read's own wake-up; checked against the read of 2026-12-04
-20:13: 2 min apart over 16.1 days.`); otherwise (no earlier read, a restart in between, a larger
-gap) they print as `no later than …` and the note says why. The counter restarts: going from the
-newest row to older ones, the first row with a higher counter than the row before it and every
-older row print `–` ("Rows from row N on are older than a counter restart and are not dated."), as
-do placeholder counters (0xFF…). Block 1 rows are dated from the same call's block 3 anchor (no
-block 3 in the call: no column, and the note says so), only when the row's km is at or above the
-oldest dated block 3 row's (a row with no km is not dated), with the same check against block 3's
-earlier stored read, so both tables say `about` or both say `no later than`. While the table has
-times, the `Highest rel. time` line is left out (after a counter restart it can name an old row). A
-view given no read time prints no times and keeps the `Highest rel. time` line.
+2026-12-16 07:37  PGS`, and the session report dates each stored read from its own time, block 1
+from the time block 3 was read (the two can be hours apart in one session). When the earlier stored
+read is at least 6 h older, its newest row is not this read's newest row too, and the newest row's
+counter advanced within 15 minutes of the clock between the two, times print as `about …` and the
+note under the table names the check (`Times: the cluster's counter, anchored on the newest row as
+this read's own wake-up; checked against the read of 2026-12-04 20:13: 2 min apart over 16.1
+days.`); otherwise (no earlier read, one less than 6 h before, the same newest row, a restart in
+between, a larger gap) they print as `no later than …` and the note says why. The counter restarts:
+going from the newest row to older ones, the first row with a higher counter than the row before it
+and every older row print `–` ("Rows from row N on are older than a counter restart and are not
+dated."), as do placeholder counters (0xFF…). Block 1 rows are dated from the same call's block 3
+anchor (no block 3 in the call: no column, and the note says so), only when the row's km is at or
+above the oldest dated block 3 row's (a row with no km is not dated), with the same check against
+block 3's earlier stored read, so both tables say `about` or both say `no later than`. While the
+table has times, the `Highest rel. time` line is left out (after a counter restart it can name an
+old row). A view given no read time prints no times and keeps the `Highest rel. time` line.
 
 ### `CAS` `STATUS_ZVFH_RINGBUFFER`
 
@@ -1720,11 +1757,14 @@ could not be stored (see the server log)"; with an earlier read it is still comp
 without the fields the view compares. A `raw: true` read is stored and printed raw, not marked.
 
 A store file that exists but cannot be read (permissions, I/O) is never overwritten, since that
-would drop its other keys; invalid JSON is replaced by the next read. The server always stores (a
-replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths are set; see
-[`bridge_health`](#bridge_health)). A second Mac server process that does use the store starts its
-own car session and can shift the stored earlier read: "new" can then be wrong. KGM block 2 record
-0 is the open period: its counts grow during the day, so it shows as new on most reads.
+would drop its other keys; invalid JSON is replaced by the next read. An entry the server does not
+recognise (written by a newer server) is not used, stays in the file when it is rewritten, and is
+named once in the server log; one that a new read replaces moves to the key's `unrecognised` list
+first, and an unrecognised `current` leaves `previous` as the read to compare with. The server
+always stores (a replay build is refused unless `EDIABAS_HISTORY_FILE` and the other rehearsal paths
+are set; see [`bridge_health`](#bridge_health)). A second Mac server process that does use the store
+starts its own car session and can shift the stored earlier read: "new" can then be wrong. KGM block
+2 record 0 is the open period: its counts grow during the day, so it shows as new on most reads.
 
 ### Session snapshots
 
@@ -1737,7 +1777,9 @@ answered and its result sets. Saved: job status `OKAY` from a module in the car,
 `ediabas_job`, `ediabas_jobs`, `ediabas_read_faults` (including the detail reads),
 `ediabas_vehicle_status` and `ediabas_watch` (its last read only). Not saved: `TMODE` and `UTILITY` reads, reads trimmed with `results`,
 errors. The first read that opens a car session is saved. A file that exists but cannot be read is
-never overwritten; a failed write only goes to the server log.
+never overwritten; a failed write only goes to the server log. An entry the server does not
+recognise is not used, stays in the file when it is rewritten (a new read of the same key replaces
+it), and is named once in the server log.
 
 ### Distances and mileage stamps
 
@@ -1766,7 +1808,9 @@ neighbour's text. The German is printed as the SGBD has it. Ten or more numbered
 shape (`KEY1`…`KEY10`, `FBD01_UBAT_*`…`FBD10_UBAT_*`) print as one small table, one row per slot,
 with the description once in the heading. Raw values are never replaced; a meaning is only what the
 SGBD says. The descriptions come with the pre-flight's file read (cached), plus one read per
-referenced table per server life.
+referenced table per server life. The session report asks the engine nothing: a description or table
+that is not cached gives no meaning there, and a line under `## Readings` names the reads this may
+concern. A live read of the job (not `raw`) fetches both; `ediabas_describe` does not.
 
 ## Errors
 
@@ -1794,7 +1838,7 @@ text). Codes (also the audit outcome):
 | `gate_mismatch` | Mac | the engine's frame gate (libkline) is not built from this Mac's `policy/telegrams.json`, or does not report its allow-list; nothing was sent. The message ends "Rebuild or reinstall the bridge so the server and the engine come from the same build (from a source checkout: scripts/update-mac.sh) and restart Claude. Do not retry." |
 | `invalid_arguments` | Mac | the arguments were refused before anything was sent or read; the message says why. The causes: arguments that cannot go together (`tailBytes` with `offset`/`length`, or only one of `offset` and `length`; `table` with `job` or `fromFile: false`; `preset` with `pids`; neither `ecu` nor `code`); a value out of shape (a `bridge_logs_*` argument, a fault code that is not hex, an unknown OBD PID, an OBD log's `from`/`to`); a name that matches nothing stored (a `session`, a car log id, an OBD log); a file `bridge_logs_read` may not read; a job `ediabas_watch` does not watch; the car log's rules (a time ahead of now or that does not exist, a fuse kind without `item`, `item` or `modules` on another kind, an event already removed); and a call made at the wrong time (a sweep, census or drain read outside a car session; a sweep or census whose module list changed). Nothing is sent |
 | `bad_response`, `config_error`, `internal_error` | Mac; engine (`internal_error`) | `bad_response`: the engine answered a request that runs no job in a form this server cannot read (the two may be different versions). `internal_error`: a fault in the server itself, or the engine failed inside a request (below). `config_error`: a setting or the engine's state that the user fixes, then restarts Claude; no engine was started or nothing was sent. Every case: [below](#config_error-and-internal_error-in-full) |
-| `not_run` | engine | the engine did not start the job, or stopped it: the request's time budget ran out (time spent waiting behind another request counts), an earlier job did not stop after the break, or the request was abandoned. The message passes on the engine's reason. If the time limit was reached, ask again for that ECU on its own. Do not retry in a loop |
+| `not_run` | engine, or Mac | the engine did not start the job, or stopped it: the request's time budget ran out (time spent waiting behind another request counts), an earlier job did not stop after the break, or the request was abandoned. The message passes on the engine's reason. From the Mac: a voltage source `ediabas_vehicle_status` did not send after a final-class error. If the time limit was reached, ask again for that ECU on its own. Do not retry in a loop |
 | `job_not_allowed` | Mac or engine | refused by name under the job policy; the message names the rule. Do not look for another way |
 | `job_would_latch` | Mac | the pre-flight read the job's code from its SGBD file and found a request the engine's frame gate refuses (the message names each such job and what it sends); a refused telegram would latch the bridge until the owner clears it (`ediabasd unlatch`). Nothing was sent: in `ediabas_jobs`, `ediabas_read_faults` and `ediabas_vehicle_status` one such job refuses the whole call; `ediabas_sweep` and `ediabas_census` mark that module's line `[job_would_latch]` and go on. Never retry and never look for another way. A confirmed false alarm is the user's to allow: `preflightExceptions` (`[{"job": "ECU:JOB", "reason"}]`) or, as a last resort, `"preflight": "warn"` in `config.local.json`; the job then runs after a `WARNING: pre-flight …` line |
 | `job_needs_review` | engine | the job's description, or the description of its arguments, suggests it may not be a pure read, or is empty or only a label such as `Jobbeschreibung`; or the description of an approved job has changed. The message quotes it. The user decides (approving one job: [safety.md](safety.md#approving-one-job)). A job whose description this engine and EdiabasLib read differently is refused whatever `reviewedJobs` says: the message says no approval can change that |
@@ -2096,7 +2140,9 @@ The charge counters, after the `Battery` values:
 total discharge and discharge with the engine running, each old → new Ah with the difference, and
 `calculated: discharge with the engine off <Ah> over <h> between the reads = <mA> mA on average (the hours include any time the engine ran; counters from the DME, the division is the bridge's)`:
 the counters are the DME's, the subtraction and division the bridge's. No average, and a `not
-calculated: …` line saying why, when a counter was not read in one of the reads, a counter is lower
-than in the earlier read (a battery registration resets the counters), the reads are less than 6 h
-apart, or the engine-running counter rose more than total discharge
+calculated: …` line saying why, when a battery was registered between the reads (the DME's last
+registration, `STAT_BATTERIETAUSCH_LETZTER_WERT`, differs; both are printed), a counter or the last
+registration was not read in one of the reads, a counter is lower than in the earlier read (a
+battery registration resets the counters), the reads are less than 6 h apart, or the engine-running
+counter rose more than total discharge
 (`not calculated: discharge with the engine running grew more than total discharge`).

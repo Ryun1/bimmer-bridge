@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { CarEvent } from "./carLog.js";
 import { localTime } from "./formatCommon.js";
 import type { OdometerOffsets } from "./mileage.js";
-import { diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
+import { comparedBlock3, diffSessions, mergeSessions, pickPair, sameRead, type MergedSnapshot } from "./sessionDiff.js";
 import type { SessionSnapshot, SnapshotRead, SnapshotStore } from "./snapshotStore.js";
 import { readTrendSeed, TREND_SEED_FILE, trendRows, type TrendRows } from "./trend.js";
 import { maskDeep, vinsIn } from "./vinMask.js";
@@ -46,17 +46,16 @@ export function earlierReads(store: Sessions, sessions: { start: string }[], rea
 type Sessions = Pick<SnapshotStore, "sessions" | "load">;
 
 /**
- * The store for a report that is passed on: each session loaded once, a set or variant of the wrong
- * type left out, and (unless `showVin`) the VIN taken out of every stored value before a view can
- * shorten it. `vins`: those found in any stored session, not only the ones the report shows.
+ * The store for a report that is passed on: each session loaded once, and (unless `showVin`) the VIN
+ * taken out of every stored value before a view can shorten it. `vins`: those found in any stored
+ * session, not only the ones the report shows.
  */
 export function visitStore(store: Sessions, showVin: boolean): { store: Sessions; vins: string[] } {
   const loaded = new Map<string, SessionSnapshot>();
   for (const { start } of store.sessions()) {
     const s = store.load(start);
     if (!s) continue;
-    const reads = Object.entries(s.reads).map(([k, r]) => [k, { ...r, variant: typeof r.variant === "string" ? r.variant : null, sets: r.sets.filter((x) => typeof x === "object" && x !== null && !Array.isArray(x)) }] as const);
-    loaded.set(start, { start: s.start, reads: Object.fromEntries(reads) });
+    loaded.set(start, s);
   }
   const vins = vinsIn([...loaded.values()].flatMap((s) => Object.values(s.reads)));
   // Cleaned when asked for: a report shows a few of the sessions.
@@ -73,12 +72,16 @@ export function visitStore(store: Sessions, showVin: boolean): { store: Sessions
 /** A stored visit: the session with those of its read, and its comparison with the one before. */
 export interface StoredVisit {
   cur: MergedSnapshot;
-  /** The text of ediabas_changes, or why there is none. */
+  /** The text of ediabas_changes, or why there is none, for a reader who does not know the bridge. */
   diff: string;
+  /** Why there is no comparison, as ediabas_changes says it (sessions and their times); only without one. */
+  why?: string;
   /** The start (ISO) of the session compared with; undefined: none. */
   prevStart?: string;
   /** The snapshot compared with. */
   prev?: MergedSnapshot;
+  /** The earlier KGM_60 block-3 read `diff` is checked against, for the views of blocks 1 and 3. */
+  block3Previous?: SnapshotRead;
 }
 
 /** The visit of `session` (its start; default the newest), or `{ none }`: why there is none. */
@@ -90,10 +93,12 @@ export function storedVisit(store: Sessions, session: string | undefined, offset
   if (start === undefined) return { none: "error" in pair ? pair.error : "No car session is stored on this Mac yet." };
   const cur = loadRead(store, sameRead(sessions, start));
   if (!cur) return { none: `The session file of ${start} could not be read or holds no reads.` };
-  if ("error" in pair) return { cur, diff: "No earlier visit is stored to compare with." };
+  if ("error" in pair) return { cur, diff: "No earlier visit is stored to compare with.", why: pair.error };
   const prev = loadRead(store, pair.prevRead);
-  if (!prev) return { cur, diff: "The visit before this one could not be read, so nothing is compared." };
-  return { cur, prev, prevStart: pair.prev, diff: diffSessions(cur, prev, offsets, { carLog: events, earlier: earlierReads(store, sessions, pair.prevRead) }) };
+  if (!prev) return { cur, diff: "The visit before this one could not be read, so nothing is compared.", why: `The session file of ${pair.prev} could not be read or holds no reads; nothing to compare.` };
+  const earlier = earlierReads(store, sessions, pair.prevRead);
+  const block3Previous = comparedBlock3(cur, prev, earlier);
+  return { cur, prev, prevStart: pair.prev, diff: diffSessions(cur, prev, offsets, { carLog: events, earlier }), ...(block3Previous ? { block3Previous } : {}) };
 }
 
 /** The trend's rows up to and with the read of `start`: at most `last` stored reads, and no hand-kept row after it. */

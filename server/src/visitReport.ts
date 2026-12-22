@@ -3,7 +3,7 @@ import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { cleanName, localTime, storedTime, valueText, type ResultSet } from "./formatCommon.js";
 import { detailLines, faultCode, faultCodeOf, faultRow, findKey, isFaultSet, listDetailNote, type KmFormat } from "./formatEdiabas.js";
 import { mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import type { MergedSnapshot } from "./sessionDiff.js";
+import { readBefore, type MergedSnapshot } from "./sessionDiff.js";
 import { saveNew } from "./sessionReport.js";
 import type { SnapshotRead } from "./snapshotStore.js";
 import type { TrendRows } from "./trend.js";
@@ -20,6 +20,8 @@ export interface VisitFault {
   text: string;
   /** The module's state for it (faultStatus.ts), when it gives one. */
   state?: string;
+  /** The module's detail read of the visit, earlier or later than the list, gives another state. */
+  detailDiffers?: true;
   /** Present at the read, as the module says. */
   now: boolean;
   lines: string[];
@@ -114,13 +116,13 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
       const detailSet = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === code);
       const state = faultStatus(set).presence;
       // A detail read before the list can be of an earlier state: said, and not held against it.
-      const older = detail !== undefined && Date.parse(detail.at) < Date.parse(r.at);
-      const note = detailSet && !older ? listDetailNote(set, detailSet) : null;
+      const older = detail !== undefined && readBefore(detail, r);
+      const note = detailSet ? listDetailNote(set, detailSet) : null;
       const result = (d: SnapshotRead): JobResult => ({ ecu: d.ecu, job: d.job, variant: d.variant, jobStatus: "OKAY", sets: d.sets.map(noTelegrams) });
       const all = [
         ...faultRow(set, 1, sgbd, fmt).slice(1),
-        ...(note ? [note] : []),
-        ...(detail && older ? [`its detail was read ${storedTime(detail.at)}, before this list`] : []),
+        ...(note && !older ? [note] : []),
+        ...(detail && older ? [`its detail was read ${storedTime(detail.at)}, before this list${note && detailSet ? `, and says: ${faultStatus(detailSet).presence}` : ""}`] : []),
         ...(detail ? detailLines({ ok: true, result: result(detail) }, sgbd, fmt) : []),
       ].map((l) => noFieldNames(l.trim()));
       // The state stands beside the text already.
@@ -129,6 +131,7 @@ function memory(cur: MergedSnapshot, job: string, detailJob: string, offsets: Od
         code: codeKey === undefined ? "(no code)" : faultCode(set[codeKey]),
         text: textKey === undefined ? "(no text)" : valueText(set[textKey]),
         ...(state === undefined ? {} : { state }),
+        ...(note ? { detailDiffers: true as const } : {}),
         now: state !== undefined && state.startsWith("present now"),
         lines: all.filter((l) => l !== "" && !l.startsWith("other: ")),
         raw: all.filter((l) => l.startsWith("other: ")).map((l) => l.slice("other: ".length)),
@@ -218,11 +221,13 @@ function faultFigures(m: VisitMemory | null): string {
   if (m === null) return "not read at this visit";
   const all = m.modules.flatMap((x) => x.faults);
   if (all.length === 0) return "none";
-  const not = all.filter((f) => f.state === NOT_OCCURRED).length;
+  const listed = all.filter((f) => f.state === NOT_OCCURRED);
+  const not = listed.filter((f) => !f.detailDiffers).length;
   const unknown = all.filter((f) => f.state === undefined).length;
   return [
     `${plural(all.length, "entry", "entries")} in ${plural(m.modules.length, "module", "modules")}: ${all.filter((f) => f.now).length} present at the read`,
     ...(not > 0 ? [`${not} the module lists as not having occurred`] : []),
+    ...(listed.length > not ? [`${listed.length - not} listed so though the detail read says otherwise`] : []),
     ...(unknown > 0 ? [`${unknown} with no state given`] : []),
   ].join(", ");
 }

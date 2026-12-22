@@ -79,6 +79,26 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
 ([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
 
+**Fixes in the server's checks around a send.**
+
+- **The approvals notice is not lost.** A call that reads the engine's `health` more than once (the
+  drain read, a vehicle order read with its decoder) could drop the `[approvals changed]` notice
+  and the audit line's `approvals_changed=1`. It now shows every change it saw, each once.
+- **The sweep and the census judge their limits as a request is written.** A request that waited
+  behind another tool's could go out after the call's time budget or the 10 min car-session limit
+  had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
+- **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
+  analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
+  the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
+  before, so it can now refuse a job for a send that comes after one. As before, each send is
+  judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
+  The saved verdicts are judged again once: warm the pre-flight cache at the desk
+  ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
+- **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
+  the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
+  sources are not sent. What was read is shown, and what was not sent is named
+  ([tools.md](docs/tools.md#ediabas_read_faults)).
+
 **An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
 `bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,
 in the captures folder or as `--out` names it, never over a file. `obd_log_read` takes `pids` (up to
@@ -104,6 +124,30 @@ the reader is closed and no session file is left. A closing recorder also refuse
 arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
 bridge ([tools.md](docs/tools.md#obd_log_stop)).
 
+**Fixes in the stored views.**
+
+- A wake-up row's time says `about …` only when the counter was checked against a read at least 6 h
+  earlier that had another newest row. Two reads minutes apart always agreed, so times could be
+  hours late and still be called checked; they now print `no later than …`, and the note says why.
+- `ediabas_changes` and `ediabas_trend` give no engine-off average when a battery was registered
+  between the two reads (the DME's last registration differs), and `ediabas_changes` says so. Before,
+  only a counter that had gone down showed a reset. Nor is there one when only one of the reads has
+  the registration.
+- The live battery view prints the closed-circuit cycles decoded, not in the DME's German, and
+  `ediabas_fault_history` prints a frequency of -1 as `not counted`, as the other views do.
+- An entry in a session file or in `last-reads.json` that the server does not recognise is kept when
+  the file is rewritten, and named once in the server log. It was dropped without a word.
+- The car log is not overwritten when a second server wrote it between this one's read and its
+  write: the change is made again on the new list, and after 5 tries it is refused with a message
+  ([tools.md](docs/tools.md#the-car-log-file)).
+- The session report dates the cluster's block 1 from the time block 3 was read, not block 1's own:
+  read hours apart, block 1's `no later than …` could be hours too early.
+- The session report puts `## Changes` first, so a report cut to the text budget keeps it, and gives
+  each fault table's read time. A detail read before its table says so, and a different state in it
+  is no longer called a disagreement; `ediabas_changes` quotes it with its time.
+- `ediabas_session_report` asks the engine nothing, as documented: it could read an SGBD table for a
+  value's meaning, and so start an engine or wait behind a running sweep. It names the reads whose
+  meanings may be missing for that reason.
 **`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
 failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and

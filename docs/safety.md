@@ -425,8 +425,8 @@ terminal, and they do not pass all of them; on macOS, so can the OBD reader's LE
   own latch is not synced either.
 - If the latch file cannot be written, the process stays latched from memory and says so on
   stderr; that latch lasts only as long as the process.
-- The pre-flight sees only what a job's code shows; a send it cannot read is `not_checked` and
-  goes on to the frame gate, which judges it.
+- The pre-flight sees only what a job's code shows; a send it cannot read, or code it cannot follow
+  to its end, is `not_checked` and goes on to the frame gate, which judges it.
 
 ## The job policy in plain words
 
@@ -551,12 +551,20 @@ the Mac judges the code first (`server/src/preflight.ts`).
   count as wildcards: the send is `would_latch` only when **no** allowed telegram could match its
   known bytes. So a `00` target that matches a reviewed exact telegram for some address is clear.
   Jumps are not followed, so every send in the code counts, whatever the arguments: one verdict
-  per job, which errs toward blocking.
+  per job. For the set of sends that errs toward blocking; for their bytes it does not, since a
+  jump can bring other bytes to a send than the code read in order leaves there. So `clear` needs
+  more than the code in order: at every address a jump goes to, each register counts as unknown;
+  every instruction that can be reached must have been read (an unknown opcode, a call
+  of a subroutine or a plugin, an opcode the engine does not run, a jump to an address it cannot
+  tell, or no code at all fails this); and the rule must allow every
+  send on those terms. Otherwise the verdict is `not_checked`. `would_latch` comes from the code in
+  order alone.
 - **Verdicts.** `clear`: sent. `would_latch`: refused with `[job_would_latch]`, nothing sent; in a
   batch (`ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`) the whole call is
   refused and the message names every such job, and the sweep and census mark that module
-  `[job_would_latch]` and go on. `not_checked` (a send the analyser could not read, a DS2 or other
-  non-request send, a group with no stored variant): sent, and the frame gate and the second check
+  `[job_would_latch]` and go on. `not_checked` (a send the analyser could not read, code it could
+  not follow to its end, a DS2 or other non-request send, a group with no stored variant): sent, and
+  the frame gate and the second check
   still apply. A failure of the pre-flight itself is logged and counts as
   `not_checked`; it never refuses. It fails open only when it cannot see the request.
 - **A false alarm.** `config.local.json` `preflightExceptions: [{ "job": "ECU:JOB", "reason": "…" }]`
@@ -567,7 +575,8 @@ the Mac judges the code first (`server/src/preflight.ts`).
 - **Cache.** Verdicts are kept in memory and in `<dataDir>/preflight-cache.json`, keyed `ECU:JOB`
   (verdict, detail, variant and the job's result descriptions, which the value meanings use). The
   whole file is dropped when its stamp changes: the engine's name and version, the
-  `telegrams.json` hash and the engine's Ecu folder (`ecuPath`). A cached check costs one read and
+  `telegrams.json` hash, the analyser's version (`ANALYSER_VERSION`) and the engine's Ecu folder
+  (`ecuPath`). A cached check costs one read and
   hash of one SGBD file. A running server reads the file again before asking the engine on a
   miss, and merges what it holds under the same stamp when it saves, so a warm done while Claude
   is open is used and kept. A cold entry costs one file read, which the sweep and census count

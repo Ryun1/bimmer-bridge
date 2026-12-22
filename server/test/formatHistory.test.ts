@@ -502,12 +502,12 @@ describe("wake-up row times (wakeDating.ts)", () => {
   });
 
   it("one call with blocks 1 and 3 and an earlier block-3 read inside the tolerance: about in both, the same check", () => {
-    const b3 = block3([{ can: 0x4e0, senders: [PGS], km: 160100, rel: 200010 }, { can: 0x4e0, senders: [KBM], km: 160092, rel: 199000 }]);
+    const b3 = block3([{ can: 0x4e0, senders: [PGS], km: 160100, rel: 200010 }, { can: 0x4e0, senders: [KBM], km: 160092, rel: 173000 }]);
     const b1 = block1([0x27, 0x72]); // rel 200001, 200002; km 160101, 160102
-    const earlier = block3([{ can: 0x4e0, senders: [KBM], km: 160092, rel: 199000 }]);
-    const prevAt = readAt - 1010_000 - 120_000; // the counter 1010 s on, the clock 1130 s: 2 min apart
+    const earlier = block3([{ can: 0x4e0, senders: [KBM], km: 160092, rel: 173000 }]);
+    const prevAt = readAt - 27_010_000 - 120_000; // the counter 27010 s on, the clock 27130 s: 2 min apart
     const previous = { at: new Date(prevAt).toISOString(), sets: earlier.sets };
-    const check = `checked against the read of ${minute(prevAt)}: 2 min apart over 0.0 days.`;
+    const check = `checked against the read of ${minute(prevAt)}: 2 min apart over 0.3 days.`;
     const t3 = formatHistoryResult(b3, { batch: [b1, b3], readAt, previous });
     const t1 = formatHistoryResult(b1, { batch: [b1, b3], readAt, block3Previous: previous });
     expect(t3).toContain(`| about ${minute(readAt)} |`);
@@ -516,6 +516,18 @@ describe("wake-up row times (wakeDating.ts)", () => {
     expect(t1).toContain(`Times: the cluster's counter, anchored on block 3's newest row as this read's own wake-up; ${check}`);
     // Without an earlier block-3 read both tables are upper bounds.
     expect(formatHistoryResult(b1, { batch: [b1, b3], readAt })).toContain(`| no later than ${minute(readAt - 9_000)} |`);
+  });
+
+  it("block 1 is dated from block 3's own read time when block 3 was read at another time", () => {
+    const b3 = block3([{ can: 0x4e0, senders: [PGS], km: 160100, rel: 200010 }]);
+    const b1 = block1([0x27]); // rel 200001, 9 s before block 3's newest row
+    const block3ReadAt = readAt + 4 * 3_600_000;
+    const t = formatHistoryResult(b1, { batch: [b1, b3], readAt, block3ReadAt });
+    expect(t).toMatch(new RegExp(`^\\| 1 \\| .* \\| 200001 \\| no later than ${minute(block3ReadAt - 9_000)} \\|$`, "m"));
+    // Its time not known: nothing dated from block 1's time instead.
+    const unknown = formatHistoryResult(b1, { batch: [b1, b3], readAt, block3ReadAt: Number.NaN });
+    expect(unknown).toContain("Times, from block 3: not dated: the read's time is not known.");
+    expect(unknown).not.toContain("no later than");
   });
 
   it("block 1 with block 3 in the call but no row in it: block 3's own note", () => {
@@ -527,11 +539,15 @@ describe("wake-up row times (wakeDating.ts)", () => {
   });
 
   it("block 3 checked against the earlier read: about, and the check named", () => {
-    const earlier = earlierRead(sets, 2, false); // its newest row is slot 3: rel 181561, 18288 s before slot 1
-    const prevAt = readAt - 18288_000 - 60_000;
+    // Its newest row is the first one at least 6 h before slot 1.
+    const rels = sets.flatMap((s) => Object.entries(s)).filter(([k]) => /^STAT_RELATIVZEIT_BEGINN_WERT_\d+$/.test(k)).map(([k, v]) => [Number(/\d+$/.exec(k)![0]), Number(v)] as const).sort((a, b) => a[0] - b[0]);
+    const lost = rels.findIndex(([, rel]) => rels[0]![1] - rel >= 6 * 3600);
+    const advance = rels[0]![1] - rels[lost]![1];
+    const earlier = earlierRead(sets, lost, false);
+    const prevAt = readAt - advance * 1000 - 60_000;
     const t = formatHistoryResult(result(BLOCK3_JOB, sets), { readAt, previous: { at: new Date(prevAt).toISOString(), sets: earlier } });
     expect(t).toMatch(new RegExp(`^\\| 1\\* \\| .* \\| about ${minute(readAt)} \\|$`, "m"));
-    expect(t).toContain(`checked against the read of ${minute(prevAt)}: 1 min apart over 0.2 days.`);
+    expect(t).toContain(`checked against the read of ${minute(prevAt)}: 1 min apart over ${((advance + 60) / 86_400).toFixed(1)} days.`);
     expect(t).not.toContain("cannot be dated");
   });
 
