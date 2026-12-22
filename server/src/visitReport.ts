@@ -170,7 +170,7 @@ const TREND_COLUMNS: [column: string, shown: string, note: string][] = [
   ["Q SOC (Ah)", "Charge", "Charge: the battery charge the engine computer calculates."],
   ["SOC % (hand)", "Charge (%)", "Charge (%): written down by hand."],
   ["SOC fit", "SOC fit", "SOC fit: a state-of-charge figure of the engine computer (STAT_SOC_FIT)."],
-  ["Off-drain mA (calc)", "Drain (mA)", "Drain (mA): the average current with the engine off since the row before that has one, calculated from the engine computer's counters, not measured."],
+  ["Off-drain mA (calc)", "Drain (mA)", "Drain (mA): the average current with the engine off since the last earlier visit that read the counters, which may not be shown here; calculated from the engine computer's counters, not measured."],
   ["IBS V", "Battery sensor", "Battery sensor: the voltage at the battery sensor at the read, with whatever was switched on then; not a resting voltage."],
   ["Resting V", "Resting", "Resting: measured by hand."],
   ["Notes", "Notes", ""],
