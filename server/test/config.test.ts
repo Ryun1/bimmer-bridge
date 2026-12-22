@@ -12,7 +12,6 @@ describe("loadConfig", () => {
     const { config, warnings } = loadConfig({}, "/Users/test");
     expect(config).toEqual({
       auditLogPath: "/Users/test/Library/Logs/ediabas-bridge/audit.log",
-      historyPath: "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
       dataDir: "/Users/test/Library/Application Support/ediabas-bridge",
       capturesDir: "/Users/test/Library/Application Support/ediabas-bridge/captures",
       ownerStore: true,
@@ -84,24 +83,24 @@ describe("loadConfig", () => {
   });
 
   it("reads every variable", () => {
-    const { config } = loadConfig({ EDIABAS_AUDIT_LOG: "~/x/audit.log", EDIABAS_HISTORY_FILE: "~/x/last-reads.json" }, "/Users/test");
+    const { config } = loadConfig({ EDIABAS_AUDIT_LOG: "~/x/audit.log" }, "/Users/test");
     expect(config.auditLogPath).toBe("/Users/test/x/audit.log");
-    expect(config.historyPath).toBe("/Users/test/x/last-reads.json");
   });
 
-  it("always keeps previous reads: a leftover EDIABAS_AGENT_URL beside native turns nothing off", () => {
-    const store = "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json";
-    expect(loadConfig({}, "/Users/test").config.historyPath).toBe(store);
-    expect(loadConfig({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765", EDIABAS_BACKEND: "native" }, "/Users/test").config.historyPath).toBe(store);
-    expect(loadConfig({ EDIABAS_AGENT_URL: "  " }, "/Users/test").config.historyPath).toBe(store);
+  it("EDIABAS_HISTORY_FILE is accepted, changes nothing and is one start-up line", () => {
+    const r = loadConfig({ EDIABAS_HISTORY_FILE: "/x/last-reads.json" }, "/Users/test");
+    expect(r.config).toEqual(loadConfig({}, "/Users/test").config);
+    expect(r.fatal).toBeUndefined();
+    expect(r.warnings).toEqual(["EDIABAS_HISTORY_FILE is no longer used: the earlier read comes from the stored car sessions (EDIABAS_DATA_DIR). Unset it; the file it names is left as it is."]);
+    expect(loadConfig({ EDIABAS_HISTORY_FILE: " " }, "/Users/test").warnings).toEqual([]);
   });
 });
 
 describe("a HOME that is empty or not absolute (B6)", () => {
-  const ALL = { EDIABAS_DATA_DIR: "/srv/bb/data", EDIABAS_AUDIT_LOG: "/srv/bb/audit.log", EDIABAS_HISTORY_FILE: "/srv/bb/last-reads.json", XDG_CONFIG_HOME: "/srv/bb/xdg" };
+  const ALL = { EDIABAS_DATA_DIR: "/srv/bb/data", EDIABAS_AUDIT_LOG: "/srv/bb/audit.log", XDG_CONFIG_HOME: "/srv/bb/xdg" };
   const fatal = (home: string) =>
     `HOME ${home === "" ? "is empty" : `is "${home}"`}, not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ` +
-    "set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in config.local.json (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set.";
+    "set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG and ediabasdConfig in config.local.json (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set.";
 
   it.each([["rel"], [""]])("HOME %j with no path set: the server must not start, and the line names HOME and each setting, the engine's config included", (home) => {
     const r = loadConfig({}, home);
@@ -114,14 +113,13 @@ describe("a HOME that is empty or not absolute (B6)", () => {
     expect(r.config).toMatchObject({
       dataDir: "/srv/bb/data",
       auditLogPath: "/srv/bb/audit.log",
-      historyPath: "/srv/bb/last-reads.json",
       capturesDir: "/srv/bb/data/captures",
       ediabasdConfig: "/srv/bb/xdg/bimmer-bridge/config.json",
     });
   });
 
   it("names only what is missing, and a ~/ setting, which HOME cannot expand", () => {
-    expect(loadConfig({ ...ALL, EDIABAS_AUDIT_LOG: "~/audit.log", EDIABAS_HISTORY_FILE: undefined }, "rel").fatal).toMatch(/: set EDIABAS_AUDIT_LOG and EDIABAS_HISTORY_FILE to absolute paths, /);
+    expect(loadConfig({ ...ALL, EDIABAS_AUDIT_LOG: "~/audit.log" }, "rel").fatal).toMatch(/: set EDIABAS_AUDIT_LOG to absolute paths, /);
     expect(loadConfig({ ...ALL, XDG_CONFIG_HOME: undefined }, "rel").fatal).toMatch(/: set ediabasdConfig in config\.local\.json \(or XDG_CONFIG_HOME\) to absolute paths, /);
   });
 
@@ -472,7 +470,7 @@ describe("config.local.json", () => {
       writeFileSync(bridge, "{}");
       expect(loadConfig(env, "rel", path).fatal).toBe(
         'HOME is "rel", not an absolute path, so the paths this server keeps its files at would be relative to the folder it was started in: ' +
-          `set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG, EDIABAS_HISTORY_FILE and ediabasdConfig in ${bridge} (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set.`,
+          `set EDIABAS_DATA_DIR, EDIABAS_AUDIT_LOG and ediabasdConfig in ${bridge} (or XDG_CONFIG_HOME) to absolute paths, or start it with HOME set.`,
       );
       // Without the variable, the checkout's file keeps its name.
       write({ backend: "x" });
@@ -693,33 +691,21 @@ describe("new config.local.json keys", () => {
     expect(withDir.capturesDir).toBe("/d/captures");
   });
 
-  it("ownerStore is false only when EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE are both set", () => {
+  it("ownerStore is false only when EDIABAS_DATA_DIR and EDIABAS_AUDIT_LOG are both set", () => {
     const own = (env: Record<string, string>) => loadConfig({ EDIABAS_BACKEND: "native", ...env }, "/h").config.ownerStore;
     expect(own({})).toBe(true);
     expect(own({ EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
-    expect(own({ EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
-    expect(own({ EDIABAS_DATA_DIR: "  ", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
-    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "" })).toBe(true);
+    expect(own({ EDIABAS_AUDIT_LOG: "/r/audit.log" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "  ", EDIABAS_AUDIT_LOG: "/r/audit.log" })).toBe(true);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_AUDIT_LOG: "  " })).toBe(true);
     // An agent URL changes where a VM server files its reads, not whether the two are set.
     expect(own({ EDIABAS_AGENT_URL: "http://127.0.0.1:8765" })).toBe(true);
-    // The audit log must be the rehearsal's own too (the test below); set here so both variables decide.
-    const audit = { EDIABAS_AUDIT_LOG: "/r/audit.log" };
-    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data" })).toBe(true);
-    expect(own({ ...audit, EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(true);
-    expect(own({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" })).toBe(false);
-    expect(own({ ...audit, EDIABAS_DATA_DIR: "~/r", EDIABAS_HISTORY_FILE: "~/r/last-reads.json" })).toBe(false);
-    expect(loadConfig({ ...audit, EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" }, "/h").config.ownerStore).toBe(false);
-  });
-
-  it("ownerStore stays true without EDIABAS_AUDIT_LOG, even with both data variables set", () => {
-    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json" };
-    expect(loadConfig(both, "/h").config.ownerStore).toBe(true);
-    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "  " }, "/h").config.ownerStore).toBe(true);
-    expect(loadConfig({ ...both, EDIABAS_AUDIT_LOG: "/r/audit.log" }, "/h").config.ownerStore).toBe(false);
+    expect(own({ EDIABAS_DATA_DIR: "/r/data", EDIABAS_AUDIT_LOG: "/r/audit.log" })).toBe(false);
+    expect(own({ EDIABAS_DATA_DIR: "~/r", EDIABAS_AUDIT_LOG: "/r/audit.log" })).toBe(false);
   });
 
   it("ownerStore stays true when config.local.json's capturesDir is outside EDIABAS_DATA_DIR, even with both variables set", () => {
-    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_HISTORY_FILE: "/r/last-reads.json", EDIABAS_AUDIT_LOG: "/r/audit.log" };
+    const both = { EDIABAS_BACKEND: "native", EDIABAS_DATA_DIR: "/r/data", EDIABAS_AUDIT_LOG: "/r/audit.log" };
     const own = (capturesDir: string, env: Record<string, string> = both) => {
       write({ capturesDir });
       return loadConfig(env, "/h", path).config.ownerStore;
@@ -946,17 +932,14 @@ describe("path style", () => {
     const { config } = loadConfig({}, "/home/t", undefined, "xdg");
     expect(config.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
     expect(config.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
-    expect(config.historyPath).toBe("/home/t/.local/share/ediabas-bridge/last-reads.json");
     expect(config.capturesDir).toBe("/home/t/.local/share/ediabas-bridge/captures");
   });
   it("xdg: absolute XDG_DATA_HOME and XDG_STATE_HOME win; a relative or blank one is ignored", () => {
     const abs = loadConfig({ XDG_DATA_HOME: "/d", XDG_STATE_HOME: "/s" }, "/home/t", undefined, "xdg").config;
     expect(abs.dataDir).toBe("/d/ediabas-bridge");
-    expect(abs.historyPath).toBe("/d/ediabas-bridge/last-reads.json");
     expect(abs.auditLogPath).toBe("/s/ediabas-bridge/audit.log");
     const rel = loadConfig({ XDG_DATA_HOME: "d", XDG_STATE_HOME: " " }, "/home/t", undefined, "xdg").config;
     expect(rel.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
-    expect(rel.historyPath).toBe("/home/t/.local/share/ediabas-bridge/last-reads.json");
     expect(rel.auditLogPath).toBe("/home/t/.local/state/ediabas-bridge/audit.log");
     const empty = loadConfig({ XDG_DATA_HOME: "", XDG_STATE_HOME: "~/s" }, "/home/t", undefined, "xdg").config;
     expect(empty.dataDir).toBe("/home/t/.local/share/ediabas-bridge");
@@ -967,22 +950,10 @@ describe("path style", () => {
     expect(c.dataDir).toBe("/home/t/x");
     expect(c.capturesDir).toBe("/home/t/x/captures");
     expect(c.auditLogPath).toBe("/a.log");
-    expect(loadConfig({ EDIABAS_HISTORY_FILE: "~/h.json" }, "/home/t", undefined, "xdg").config.historyPath).toBe("/home/t/h.json");
-  });
-  it("EDIABAS_DATA_DIR does not move the history file, in either style", () => {
-    // The history file's default is the style's default data folder, as it was on macOS before
-    // path styles existed, not wherever EDIABAS_DATA_DIR points.
-    expect(loadConfig({ EDIABAS_DATA_DIR: "/x" }, "/home/t", undefined, "xdg").config.historyPath).toBe(
-      "/home/t/.local/share/ediabas-bridge/last-reads.json",
-    );
-    expect(loadConfig({ EDIABAS_DATA_DIR: "/x" }, "/Users/test").config.historyPath).toBe(
-      "/Users/test/Library/Application Support/ediabas-bridge/last-reads.json",
-    );
   });
   it("the default style is macos whatever the host, and XDG variables mean nothing to it", () => {
     const c = loadConfig({ XDG_DATA_HOME: "/d", XDG_STATE_HOME: "/s" }, "/Users/test").config;
     expect(c.dataDir).toBe("/Users/test/Library/Application Support/ediabas-bridge");
-    expect(c.historyPath).toBe("/Users/test/Library/Application Support/ediabas-bridge/last-reads.json");
     expect(c.auditLogPath).toBe("/Users/test/Library/Logs/ediabas-bridge/audit.log");
     expect(loadConfig({ XDG_DATA_HOME: "/d" }, "/Users/test", undefined, "macos").config).toEqual(c);
   });

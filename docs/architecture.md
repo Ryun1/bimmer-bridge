@@ -16,7 +16,7 @@ flowchart LR
     Rec["obdlogd<br/>OBD recorder (Node), optional"]
     BLE["obd-ble<br/>LE helper (Swift, macOS)"]
     Browser["a browser<br/>the recorder's live page, optional"]
-    MacFiles[("audit.log, and the data folder:<br/>last-reads.json, sessions/,<br/>preflight-cache.json, obd-logs/, …")]
+    MacFiles[("audit.log, and the data folder:<br/>sessions/,<br/>preflight-cache.json, obd-logs/, …")]
     State[("state folder<br/>latch.json, audit.log, variants.json")]
     Ecu[("Ecu folder<br/>SGBD files, the owner's")]
     Claude -- "MCP over stdio<br/>MCP tools" --> MCP
@@ -95,8 +95,8 @@ Every file is in `server/src/`.
 | repeated and whole-car reads | `watch.ts`, `carLoop.ts`, `sweep.ts`, `sweepState.ts`, `census.ts`, `batteryGuard.ts` | `ediabas_watch` (one status job run again for a short while); the guarded send loop of `ediabas_sweep` and `ediabas_census` (groups of up to six modules, one `jobs` request each; the sweep's `census: true` reads `IDENT` in the same pass), with the sweep's state file and the census of expected modules; the low-voltage warning |
 | drain read | `drainRead.ts`, `chargeAccounting.ts`, `wakeDating.ts` | `ediabas_drain_read`'s steps and their run; the engine-off discharge between two reads of the DME's charge counters; clock times for `KGM_60`'s wake-up rows |
 | car log | `carLog.ts`, `carLogViews.ts` | the owner's dated events (`car_log_*`) in `car-log.json`, and the car log in the other views |
-| previous reads and snapshots | `historyStore.ts`, `snapshotStore.ts`, `formatHistory.ts`, `formatBattery.ts` | keeps the last car read of each history job and each car read's snapshot, so the views can mark what is new since an earlier car session |
-| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `sessionReportInputs.ts`, `visitReport.ts`, `visitReportHtml.ts`, `vinMask.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files |
+| stored reads | `sessionLog.ts`, `snapshotStore.ts`, `readings.ts`, `historyStore.ts`, `formatHistory.ts`, `formatBattery.ts` | appends each car read to its session's file (`snapshotStore.ts` reads the files of 0.17.0 and earlier); `readings.ts` alone says which reads are of one module (one SGBD is one module, but for two groups that one visit sent the same job to), which files are a session (one with a usable read), which sessions are one visit and which read is the earlier one, for the stored views and for the marks of what is new in a history job's view (`historyStore.ts` names those jobs) |
+| stored-session views | `sessionDiff.ts`, `sessionReport.ts`, `sessionReportInputs.ts`, `visitReport.ts`, `visitReportHtml.ts`, `vinMask.ts`, `faultHistory.ts`, `trend.ts`, `moduleCheck.ts` | `ediabas_changes`, `ediabas_session_report`, `ediabas_visit_report`, `ediabas_fault_history`, `ediabas_trend` and `ediabas_module_check`: they read only the Mac's own files, and compare as `readings.ts` says |
 | SGBD desk lookups | `faultText.ts`, `findJobs.ts`, `valueMeanings.ts` | `ediabas_fault_text`, `ediabas_find_jobs`; value meanings quoted from an SGBD's result descriptions |
 | vehicle order | `vehicleOrder.ts`, `orderCapture.ts`, `faTrc.ts`, `mileage.ts` | the vehicle order (FA), from the car or a copied `fa.trc`; module odometers against the dash (`odometerOffsets`) |
 | engine logs | `bridgeLogs.ts` | `bridge_logs_list` and `bridge_logs_read`: the engine's own files, read only |
@@ -207,7 +207,7 @@ no part ([safety.md](safety.md#the-obd-reader-optional-obdreader)).
 | `latch.json` in the engine's state folder | the engine (`ediabasd/src/latch.zig`) or the MCP server (`server/src/macLatch.ts`) | the refusal that stops every job, until `ediabasd unlatch` ([safety.md](safety.md#the-latch); its fields: [api.md](api.md#the-latch)) |
 | `variants.json` in the engine's state folder | `ediabasd/src/variants.zig` | the variant each group file last resolved to at the car |
 | `traceDir`, `recordDir` (engine config, optional) | the engine | one job's interface trace (`ifh.trc`); recordings of the cable's bytes. Both hold the VIN |
-| the data folder: `~/Library/Application Support/ediabas-bridge/` on macOS, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/ediabas-bridge/`) on Linux (`EDIABAS_DATA_DIR`; `EDIABAS_HISTORY_FILE` moves `last-reads.json`) | the MCP server; the OBD recorder for `obd-logs/` and `obd/` | the files [below](#the-data-folder) |
+| the data folder: `~/Library/Application Support/ediabas-bridge/` on macOS, `$XDG_DATA_HOME/ediabas-bridge/` (else `~/.local/share/ediabas-bridge/`) on Linux (`EDIABAS_DATA_DIR`) | the MCP server; the OBD recorder for `obd-logs/` and `obd/` | the files [below](#the-data-folder) |
 | stderr (in the desktop app: `~/Library/Logs/Claude/mcp-server-bimmer-bridge.log`) | the MCP server and the engine | start-up, warnings, the engine's own messages |
 
 `bridge_logs_list` and `bridge_logs_read` read the engine's audit log, traces and recordings.
@@ -237,8 +237,7 @@ What the MCP server and the OBD recorder write there (the tools that use each: [
 
 | File | Written by | Holds |
 |---|---|---|
-| `last-reads.json` | `historyStore.ts` | the last car read of each history job |
-| `sessions/` | `snapshotStore.ts` | each car session's snapshot |
+| `sessions/` | `sessionLog.ts` | every car read, one `.jsonl` file per car session, only ever added to; the `.json` files of 0.17.0 and earlier, read and never written ([tools.md](tools.md#the-session-log)) |
 | `preflight-cache.json` | `preflight.ts` | the pre-flight's verdicts ([safety.md](safety.md#the-pre-flight-telegram-check)) |
 | `car-log.json` | `carLog.ts` (`car_log_add`, `car_log_remove`) | the owner's dated events: a fuse out or in, locked, a drive |
 | `sweep.json`, `census/` | `sweepState.ts`, `census.ts` | the sweep's state; the census records |
@@ -246,6 +245,8 @@ What the MCP server and the OBD recorder write there (the tools that use each: [
 | `captures/` | `sessionReport.ts`, `trend.ts`, `obd/tools.ts` | saved reports (`save: true`) and the OBD logs the CLI exports as CSV; `capturesDir` moves it |
 | `obd-logs/` | the recorder (`server/src/obd/sessionFile.ts`) | one session file per OBD log, `<session>.jsonl` |
 | `obd/` | the recorder (`server/src/obd/daemon.ts`) | `obdlogd.lock`, `obdlogd.sock` and the recorder's own log, `obdlogd.log` |
+
+`last-reads.json` is left over from 0.17.0 and earlier: nothing reads or writes it.
 
 Two hand-kept files sit there too, read and never written: `trend-seed.json` (`ediabas_trend`)
 and `fault-history-seed.json` (`ediabas_fault_history`).

@@ -7,7 +7,7 @@ import type { SilentEcu } from "../formatEdiabas.js";
 import type { OdometerOffsets } from "../mileage.js";
 import type { OrderCapture } from "../orderCapture.js";
 import type { PolicyGuard } from "../policy.js";
-import type { SnapshotStore } from "../snapshotStore.js";
+import type { ReadStore } from "../readings.js";
 import type { TrendCode } from "../trend.js";
 
 /**
@@ -23,8 +23,9 @@ export interface ToolDeps {
   settingsFile: string;
   /** Only CarCall records in it. */
   session: Pick<CarSession, "startedAt" | "isCarEcu" | "isOfflineDecoder">;
-  snapshots: SnapshotStore;
-  history: History | undefined;
+  /** The stored reads, to read only. */
+  snapshots: ReadStore;
+  history: History;
   carLog: CarLogStore;
   /** The car log's live events; [] when the file cannot be used (the store logs why). */
   logEvents: () => CarEvent[];

@@ -12,9 +12,7 @@ export function carLogTools(d: ToolDeps): Tool[] {
   const bridgeSpans = (): BridgeSpan[] => {
     const spans: BridgeSpan[] = [];
     for (const s of d.snapshots.sessions()) {
-      const times = Object.values(d.snapshots.load(s.start)?.reads ?? {})
-        .map((r) => Date.parse(r.at))
-        .filter(Number.isFinite);
+      const times = (d.snapshots.readings(s.start) ?? []).map((r) => r.at).filter(Number.isFinite);
       if (times.length) spans.push({ from: new Date(Math.min(...times)).toISOString(), to: new Date(Math.max(...times)).toISOString(), what: "cable session" });
     }
     try {

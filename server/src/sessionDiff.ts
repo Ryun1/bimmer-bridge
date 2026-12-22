@@ -2,112 +2,144 @@ import type { CarEvent } from "./carLog.js";
 import { carLogSection, outNote, pairLines, unpoweredNote } from "./carLogViews.js";
 import { chargeBetween, chargeText } from "./chargeAccounting.js";
 import { completedCycleValues, cycleShiftText, newCycles } from "./formatBattery.js";
-import { formatKm, localTime, plural, storedTime, valueText, type ResultSet } from "./formatCommon.js";
+import { formatKm, localTime, numberField, plural, valueText } from "./formatCommon.js";
 import { faultCode, faultCodeOf, findKey, isFaultSet, listDetailNote } from "./formatEdiabas.js";
 import { faultStatus, NOT_OCCURRED } from "./faultStatus.js";
 import { addressNames, BLOCK3_CAPACITY, causerAddress, moduleGroup, parseBlock, rowKey, wrapLines, type Rec } from "./formatHistory.js";
 import { isNoStamp, stampText, mileageText, offsetFor, type OdometerOffsets } from "./mileage.js";
-import type { SessionSnapshot, SnapshotRead } from "./snapshotStore.js";
+import { asResult, detailOf, earlierFor, faultSetOf, groupsOf, isFrom, isReading, moduleName, namesNote, newestOfEach, readingIn, sameModule, takenAt, VISIT_GAP_MS, type EarlierRead, type Groups, type Named, type Reading, type Replaced, type Timeline, type Visit } from "./readings.js";
 import { dateBlock3, sleepsSince, whenText } from "./wakeDating.js";
 
 /**
- * ediabas_changes: what changed between two stored car sessions (snapshotStore.ts). Reads only the
+ * ediabas_changes: what changed between two stored visits to the car (readings.ts). Reads only the
  * Mac's own files; nothing is sent to the car. Every comparison names the two reads it compares
  * (local times, earlier first), and says why when it cannot compare.
  */
 
-/**
- * Sessions that started less than this before a session are part of the same read (a drain read
- * split by a pause): they are merged into it, and never used as the read before it.
- */
-export const MIN_SESSION_GAP_MS = 6 * 3_600_000;
-
 const local = (iso: string): string => localTime(new Date(iso));
 
-/** A session's snapshot with the sessions of the same read merged in. */
-export interface MergedSnapshot extends SessionSnapshot {
-  /** The starts of the sessions merged, newest first (the session's own first); absent for one session. */
-  merged?: string[];
-}
-
-/** `start` and the sessions that started less than MIN_SESSION_GAP_MS before it, newest first. `sessions` newest first. */
-export function sameRead(sessions: { start: string }[], start: string): string[] {
-  const ms = Date.parse(start);
-  return sessions.filter((s) => s.start === start || (s.start < start && ms - Date.parse(s.start) < MIN_SESSION_GAP_MS)).map((s) => s.start);
-}
-
-/** One snapshot from several (the first's start): the newest read of each key wins. */
-export function mergeSessions(snaps: SessionSnapshot[]): MergedSnapshot {
-  const reads: Record<string, SnapshotRead> = {};
-  for (const s of snaps) for (const [k, r] of Object.entries(s.reads)) if (!(k in reads) || Date.parse(r.at) > Date.parse(reads[k]!.at)) reads[k] = r;
-  return snaps.length > 1 ? { start: snaps[0]!.start, reads, merged: snaps.map((s) => s.start) } : { start: snaps[0]!.start, reads };
-}
+/** Why a session file is no session. */
+export const noRead = (start: string): string => `The session file of ${start} holds no read that can be used: it is empty, cut off or unreadable (see the server log).`;
 
 /**
- * The session to show (`chosen`, else the newest) and the newest stored session that started at
- * least MIN_SESSION_GAP_MS before it, each with the sessions of its read (`sameRead`): `curRead`
- * and `prevRead`, newest first, the session itself first. `sessions` newest first, as
- * `SnapshotStore.sessions()` gives them.
+ * The visit to show (of the session `chosen`, else the newest) and the one before it, as the timeline
+ * has them, or in words why there is none. `cur` stands beside the error when only the earlier
+ * visit is missing.
  */
-export function pickPair(sessions: { start: string }[], chosen?: string): { cur: string; prev: string; curRead: string[]; prevRead: string[] } | { error: string } {
-  if (!sessions.length) return { error: "No car session is stored on this Mac yet: a session is stored when a read from a car module runs." };
-  const i = chosen === undefined ? 0 : sessions.findIndex((s) => s.start === chosen.trim());
-  if (i < 0) {
-    const list = sessions.slice(0, 10).map((s) => `${s.start} (${local(s.start)})`);
-    return { error: `No car session started at ${chosen}. Stored sessions, newest first: ${list.join(", ")}${sessions.length > 10 ? ", …" : ""}.` };
+export function pickPair(tl: Timeline, chosen?: string): { cur: Visit; prev: Visit } | { cur?: Visit; error: string } {
+  const start = chosen?.trim();
+  const newest = tl.newestVisit;
+  if (!newest) return { error: "No car session is stored on this Mac yet: a session is stored when a read from a car module runs." };
+  if (start !== undefined && tl.holds(start) !== "reads") {
+    if (tl.holds(start) === "nothing") return { error: noRead(start) };
+    const list = tl.sessions.slice(0, 10).map((s) => `${s.start} (${local(s.start)})`);
+    return { error: `No car session started at ${chosen}. Stored sessions, newest first: ${list.join(", ")}${tl.sessions.length > 10 ? ", …" : ""}.` };
   }
-  const cur = sessions[i]!.start;
-  const older = sessions.slice(i + 1);
-  if (!older.length) return { error: `Only one car session is stored${i === 0 ? "" : " before this one"} (${local(cur)}): there is nothing to compare it with.` };
-  const curMs = Date.parse(cur);
-  const j = older.findIndex((s) => curMs - Date.parse(s.start) >= MIN_SESSION_GAP_MS);
-  if (j < 0) {
-    return {
-      error: `No car session started at least 6 h before the session of ${local(cur)} (${plural(older.length, "session")} less than 6 h before it, part of the same read).`,
-    };
-  }
-  const prev = older[j]!.start;
-  return { cur, prev, curRead: sameRead(sessions, cur), prevRead: sameRead(sessions, prev) };
+  const cur = start === undefined ? newest : tl.visit(start);
+  const prev = tl.previous(cur);
+  if (prev) return { cur, prev };
+  const older = tl.sessions.filter((s) => s.start < cur.start).length;
+  if (!older) return { cur, error: `Only one car session is stored${cur.start === newest.start ? "" : " before this one"} (${local(cur.start)}): there is nothing to compare it with.` };
+  return { cur, error: `No car session started at least 6 h before the session of ${local(cur.start)} (${plural(older, "session")} less than 6 h before it, part of the same read).` };
 }
 
 // ---------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------
 
-/** The read of `job` with `args` (default none) from `sgbd`, by the requested name or the variant that answered. */
-export function findRead(s: SessionSnapshot, sgbd: string, job: string, args = ""): SnapshotRead | undefined {
-  return Object.values(s.reads).find((r) => r.args === args && r.job.toUpperCase() === job && [r.ecu, r.variant].some((n) => n?.toUpperCase() === sgbd));
+/** Two visits to compare. */
+interface Compared {
+  tl: Timeline;
+  cur: Visit;
+  prev: Visit;
+  /** The group names of both visits: which names are one module (readings.ts sameModule). */
+  groups: Groups;
+  /** The "not compared" lines written for want of a read, not for another reason. */
+  notRead: Set<string>;
 }
 
-/**
- * The earlier reads that stand in for a read the previous session lacks (DiffExtras.earlier), each
- * with the previous session's start (to the minute) for the line's note.
- */
-const fellBack = new WeakMap<SnapshotRead, string>();
-/** ` (not read in the session of 2026-12-13 19:09)` for a read taken from an earlier session, else nothing. */
-const fallbackNote = (r: SnapshotRead): string => (fellBack.has(r) ? ` (not read in the session of ${fellBack.get(r)})` : "");
+/** One section of the comparison. */
+export interface Section {
+  title: string;
+  lines: string[];
+  /** Every line says that a side lacks the read. */
+  notRead?: boolean;
+  /** The fault and the info memory's lines as data. */
+  memory?: MemoryChanges;
+}
+
+/** What changed between two visits, as its sections. */
+export interface Changes {
+  intro: string;
+  /** The Car log section's text; null without a car log. */
+  carLog: string | null;
+  sections: Section[];
+}
+
+/** Two reads of one module. */
+interface Two {
+  cur: Reading;
+  /** `<earlier read> → <later read>`, local times. */
+  times: string;
+  /** The earlier read is from a visit before the previous one, which lacks the read. */
+  standIn: boolean;
+  /** The group names of every visit looked at for the earlier read. */
+  groups: Groups;
+  /** What the line that names the reads adds of them, each a few words: other names asked. */
+  notes: string[];
+}
+
+/** Two reads one SGBD answered: they can be subtracted. */
+interface Pair extends Two {
+  prev: EarlierRead;
+}
+
+/** Another SGBD answered the earlier read: the codes and the counters are not the same module's. */
+type Swapped = Two & Replaced;
+
+/** Why there is no pair: a side lacks the read, or the name does not say which module. */
+type NoPair = { missing: "either" | "this" | "the previous" } | { why: string };
 
 /** `<earlier read> → <later read>`, local times. */
-const times = (prev: SnapshotRead, cur: SnapshotRead): string => `${storedTime(prev.at)} → ${storedTime(cur.at)}`;
-const span = (prev: SnapshotRead, cur: SnapshotRead): string => `(${times(prev, cur)})${fallbackNote(prev)}`;
+const times = (prev: Reading, cur: Reading): string => `${takenAt(prev)} → ${takenAt(cur)}`;
+const inBrackets = (notes: string[]): string => notes.map((n) => ` (${n})`).join("");
 
-/** The pair, or the line that says which side lacks the read. */
-function pairOf(prev: SnapshotRead | undefined, cur: SnapshotRead | undefined, name: string): { prev: SnapshotRead; cur: SnapshotRead } | string {
-  if (prev && cur) return { prev, cur };
-  const which = !prev && !cur ? "either" : !cur ? "this" : "the previous";
-  return `  not compared: ${name} not read in ${which} session`;
+/** What follows the two times: for a stand-in the visit that lacks the read, then the notes. */
+function pairNote(c: Compared, p: Two): string {
+  return inBrackets([...(p.standIn ? [`not read in the session of ${local(c.prev.sessions.at(-1) ?? c.prev.start).slice(0, 16)}`] : []), ...p.notes]);
+}
+const span = (c: Compared, p: Two): string => `(${p.times})${pairNote(c, p)}`;
+
+/** The later visit's read of a module's job (`who`: a read of the module, or its name) and the one it is compared with, or why there is none. */
+function pairOf(c: Compared, who: string | Named, job: string): Pair | Swapped | NoPair {
+  const cur = c.cur.latest(who, job, "", c.groups);
+  if (!cur) return { missing: c.prev.latest(who, job, "", c.groups) ? "this" : "either" };
+  // Nobody gives ediabas_changes a name, so not what to do about it.
+  if (!isReading(cur)) return { why: cur.what };
+  const before = c.tl.before(c.cur, cur, job, { groups: c.groups });
+  if (!before) return { missing: "the previous" };
+  if ("what" in before) return { why: before.what };
+  const { standIn, groups } = before;
+  const two = (prev: Reading): Two => {
+    const names = namesNote(cur, prev);
+    return { cur, times: times(prev, cur), standIn, groups, notes: names ? [names] : [] };
+  };
+  if ("replaced" in before) return { ...two(before.replaced), replaced: before.replaced, why: before.why };
+  return { ...two(before.reading), prev: before.reading };
 }
 
-/** The first number under `key` (any case) and its `_EINH` unit. */
-function numberField(sets: ResultSet[], key: string): { value: number; unit: string } | undefined {
-  for (const set of sets) {
-    const k = findKey(set, key);
-    const v = k === undefined ? undefined : set[k];
-    if (typeof v !== "number" || !Number.isFinite(v)) continue;
-    const u = findKey(set, key.replace(/_WERT$/, "_EINH"));
-    return { value: v, unit: u !== undefined && typeof set[u] === "string" ? valueText(set[u], 20).trim() : "" };
-  }
-  return undefined;
+function notCompared(c: Compared, module: string, job: string, no: NoPair): string {
+  if ("why" in no) return `  not compared: ${module} ${job}: ${no.why}`;
+  const line = `  not compared: ${module} ${job} not read in ${no.missing} session`;
+  c.notRead.add(line);
+  return line;
+}
+
+/** pairOf when the two can be subtracted, or the line that says why not. `label`: before the names, when several lines are of one read. */
+function pairOrLine(c: Compared, module: string, job: string, label = ""): Pair | string {
+  const p = pairOf(c, module, job);
+  if ("prev" in p) return p;
+  return "replaced" in p ? `  ${label}${module} ${job} ${span(c, p)}: not compared: ${p.why}` : notCompared(c, module, job, p);
 }
 
 /** A signed difference without float noise: `+0.2`, `-7.5`, `0`. */
@@ -131,7 +163,7 @@ export interface Entry {
 }
 
 /** The faults of a stored list read, each code once. */
-export function entries(r: SnapshotRead): Entry[] {
+export function entries(r: Reading): Entry[] {
   const out: Entry[] = [];
   for (const set of r.sets) {
     if (!isFaultSet(set)) continue;
@@ -146,34 +178,41 @@ export function entries(r: SnapshotRead): Entry[] {
   return out;
 }
 
-/** The frequency of `e` from the session's detail read of its code, with that read; undefined when there is none. */
-function detailFrequency(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e: Entry): { value: unknown; read: SnapshotRead } | undefined {
-  if (e.code === undefined) return undefined;
-  const detail = s.reads[`${list.ecu.toUpperCase()}:${detailJob}:${e.code}`];
-  const set = detail?.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
-  const k = set ? findKey(set, "F_HFK") : undefined;
-  return detail && set && k !== undefined ? { value: set[k], read: detail } : undefined;
+/** A detail read and the frequency its set gives; undefined when there is none. */
+function frequencyIn(d: ReturnType<typeof detailOf>): { value: unknown; read: Reading } | undefined {
+  const k = d?.set ? findKey(d.set, "F_HFK") : undefined;
+  return d?.set && k !== undefined ? { value: d.set[k], read: d.read } : undefined;
+}
+
+/**
+ * The detail read that goes with the earlier list of `p`: the previous visit's, and only for a list
+ * that stands in, the newest from a visit before that.
+ */
+function detailBefore(c: Compared, p: Pair, detailJob: string, code: number): ReturnType<typeof detailOf> {
+  for (const v of p.standIn ? c.tl.earlier(c.cur) : [c.prev]) {
+    const d = detailOf(v, p.prev, detailJob, code, p.groups);
+    if (d) return d;
+  }
+  return undefined;
 }
 
 /**
  * Whether `detail` was read before `list`: a module whose state changed in between does not
  * contradict itself, so the two are not compared.
  */
-export const readBefore = (detail: SnapshotRead, list: SnapshotRead): boolean => Date.parse(detail.at) < Date.parse(list.at);
+export const readBefore = (detail: Reading, list: Reading): boolean => detail.at < list.at;
 
 /**
- * What the session's own detail read of `e` says that its list read does not, or "" (leading space).
+ * What the visit's own detail read of `e` says that its list read does not, or "" (leading space).
  * A detail read before the list is no disagreement: its state is given with its time.
  */
-function stateNote(s: SessionSnapshot, list: SnapshotRead, detailJob: string, e: Entry): string {
+function stateNote(c: Compared, list: Reading, detailJob: string, e: Entry): string {
   if (e.code === undefined) return "";
-  const detail = s.reads[`${list.ecu.toUpperCase()}:${detailJob}:${e.code}`];
-  if (!detail) return "";
-  const dset = detail.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
-  const lset = list.sets.find((x) => isFaultSet(x) && faultCodeOf(x) === e.code);
-  if (!dset || !lset) return "";
-  const note = listDetailNote(lset, dset);
-  if (note && readBefore(detail, list)) return ` (a detail read at ${local(detail.at)}, before this list, says: ${faultStatus(dset).presence})`;
+  const detail = detailOf(c.cur, list, detailJob, e.code, c.groups);
+  const lset = faultSetOf(list, e.code);
+  if (!detail?.set || !lset) return "";
+  const note = listDetailNote(lset, detail.set);
+  if (note && readBefore(detail.read, list)) return ` (a detail read at ${takenAt(detail.read)}, before this list, says: ${faultStatus(detail.set).presence})`;
   return note ? ` ${note}` : "";
 }
 
@@ -182,57 +221,110 @@ export const freqText = (v: unknown): string => (v === -1 ? "not counted" : valu
 /** The last line of a section that lists a new entry whose state is NOT_OCCURRED. */
 const NOT_OCCURRED_NOTE = `  "${NOT_OCCURRED}" is the module's own state for an entry in its list: the entry is new, but the module does not say the fault has happened.`;
 
-/** Per ECU: new, gone, still (code and text), a still code's frequency when it changed. */
-function memorySection(title: string, job: string, detailJob: string, cur: SessionSnapshot, prev: SessionSnapshot): string {
-  const ecus = new Map<string, true>();
-  for (const s of [cur, prev]) for (const r of Object.values(s.reads)) if (r.args === "" && r.job.toUpperCase() === job) ecus.set(r.ecu.toUpperCase(), true);
-  if (!ecus.size) return `${title}\n  not compared: no ${job} read in either session`;
-  const out = [title];
-  let notOccurred = false;
-  for (const ecu of [...ecus.keys()].sort()) {
-    const pair = pairOf(prev.reads[`${ecu}:${job}`], cur.reads[`${ecu}:${job}`], `${ecu} ${job}`);
-    if (typeof pair === "string") {
-      out.push(pair);
+/** What changed in one module's fault or info memory. */
+export interface ModuleChange {
+  /** The module and what to know of the two reads: for a heading. */
+  name: string;
+  notes: string[];
+  /** When the earlier read was taken, when the previous visit lacks it. */
+  standIn?: string;
+  /** Neither read holds an entry. */
+  empty: boolean;
+  /** One line each; `unchanged`: there before, and nothing of it differs. */
+  entries: { text: string; unchanged: boolean }[];
+}
+
+/** The fault or the info memory of every module: what changed, or the line why it is not compared. */
+export interface MemoryChanges {
+  modules: (ModuleChange | string)[];
+  /** The line that explains a state, when an entry has it. */
+  note?: string;
+}
+
+/**
+ * Per module: new, gone, still (code and text), a still code's frequency when it changed.
+ * `unpowered`: what the car log says of a module (its names) that one side did not read.
+ */
+function memorySection(title: string, job: string, detailJob: string, c: Compared, unpowered: (names: string[], side: "this" | "the previous") => string): Section {
+  const lists = (v: Visit) => v.readings().filter((r) => r.args === "" && r.job === job);
+  const now = lists(c.cur);
+  const then = lists(c.prev);
+  // Each module of the later visit, then those only the previous one has.
+  const modules = [...newestOfEach(now, c.groups), ...newestOfEach(then.filter((p) => !now.some((r) => sameModule(r, p, c.groups))), c.groups)].map((r) => ({ r, name: moduleName(r, c.groups) }));
+  const memory: MemoryChanges = { modules: [] };
+  const lines: string[] = [];
+  const skip = (line: string) => {
+    memory.modules.push(line);
+    lines.push(line);
+  };
+  if (!modules.length) skip(`  not compared: no ${job} read in either session`);
+  for (const { r, name } of modules.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const pair = pairOf(c, r, job);
+    if (!("cur" in pair)) {
+      const names = new Set([r.module, ...[...now, ...then].filter((x) => sameModule(x, r, c.groups)).map((x) => x.asked)]);
+      skip(notCompared(c, name, job, pair) + ("missing" in pair && pair.missing !== "either" ? unpowered([...names], pair.missing) : ""));
       continue;
     }
-    out.push(`  ${ecu} ${job} ${span(pair.prev, pair.cur)}:`);
-    const before = entries(pair.prev);
-    const now = entries(pair.cur);
-    const lines: string[] = [];
-    const state = (e: Entry): string => (e.presence ? ` (${e.presence})` : "");
-    for (const e of now) {
-      if (before.some((b) => b.id === e.id)) continue;
-      const note = stateNote(cur, pair.cur, detailJob, e);
-      // The module lists the entry but says it has not happened, and no detail read of the session, earlier or later, says otherwise: new in the list, not a new fault.
-      if (e.presence === NOT_OCCURRED && note === "") {
-        notOccurred = true;
-        lines.push(`    new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}`);
-      } else lines.push(`    new: ${e.id} ${e.text}${state(e)}${note}`);
-    }
-    for (const b of before) if (!now.some((e) => e.id === b.id)) lines.push(`    gone: ${b.id} ${b.text}${state(b)}`);
-    for (const e of now) {
-      const b = before.find((x) => x.id === e.id);
-      if (!b) continue;
-      // From the detail reads when both sessions have one, else from the list reads.
-      const dWas = detailFrequency(prev, pair.prev, detailJob, b);
-      const dIs = detailFrequency(cur, pair.cur, detailJob, e);
-      const fromDetail = dWas !== undefined && dIs !== undefined;
-      const was = fromDetail ? dWas.value : b.freq;
-      const is = fromDetail ? dIs.value : e.freq;
-      let line = `    still: ${e.id} ${e.text}`;
-      if (b.presence !== undefined && e.presence !== undefined && b.presence !== e.presence) line += `; ${b.presence} → ${e.presence}`;
-      else if (e.presence !== undefined) line += ` (${e.presence})`;
-      if (was !== undefined && is !== undefined && valueText(was) !== valueText(is)) {
-        line += `; frequency ${freqText(was)} → ${freqText(is)}`;
-        // A frequency from the detail reads names them.
-        if (fromDetail) line += ` (${detailJob} ${times(dWas.read, dIs.read)})`;
-      }
-      lines.push(line + stateNote(cur, pair.cur, detailJob, e));
-    }
-    out.push(...(lines.length ? lines : ["    none stored in either read"]));
+    const earlier = "replaced" in pair ? pair.replaced : pair.prev;
+    const notes = "replaced" in pair ? [...pair.notes, pair.why] : pair.notes;
+    const { entries: found, notOccurred } = memoryEntries(c, pair, detailJob);
+    if (notOccurred) memory.note = NOT_OCCURRED_NOTE;
+    // An older read that stands in can be what tells the names apart.
+    const named = moduleName(pair.cur, pair.groups);
+    memory.modules.push({ name: named, notes, ...(pair.standIn ? { standIn: takenAt(earlier) } : {}), empty: !found.length, entries: found });
+    lines.push(`  ${named} ${job} ${span(c, { ...pair, notes })}:`, ...(found.length ? found.map((e) => `    ${e.text}`) : ["    none stored in either read"]));
   }
-  if (notOccurred) out.push(NOT_OCCURRED_NOTE);
-  return out.join("\n");
+  if (memory.note) lines.push(memory.note);
+  return { title, lines, memory };
+}
+
+/** The entries of the two list reads: new, gone, then those in both. `notOccurred`: one is new only in the list. */
+function memoryEntries(c: Compared, pair: Pair | Swapped, detailJob: string): { entries: ModuleChange["entries"]; notOccurred: boolean } {
+  const before = entries("replaced" in pair ? pair.replaced : pair.prev);
+  const after = entries(pair.cur);
+  const out: ModuleChange["entries"] = [];
+  const add = (text: string, unchanged = false) => void out.push({ text, unchanged });
+  let notOccurred = false;
+  const state = (e: Entry): string => (e.presence ? ` (${e.presence})` : "");
+  for (const e of after) {
+    if (before.some((b) => b.id === e.id)) continue;
+    const note = stateNote(c, pair.cur, detailJob, e);
+    // The module lists the entry but says it has not happened, and no detail read of the session, earlier or later, says otherwise: new in the list, not a new fault.
+    if (e.presence === NOT_OCCURRED && note === "") {
+      notOccurred = true;
+      add(`new entry, ${NOT_OCCURRED}: ${e.id} ${e.text}`);
+    } else add(`new: ${e.id} ${e.text}${state(e)}${note}`);
+  }
+  for (const b of before) if (!after.some((e) => e.id === b.id)) add(`gone: ${b.id} ${b.text}${state(b)}`);
+  for (const e of after) {
+    const b = before.find((x) => x.id === e.id);
+    if (!b) continue;
+    // One number in two SGBDs can be two faults: nothing of the two entries is compared.
+    if ("replaced" in pair) {
+      add(`same code in both SGBDs: ${e.id} ${e.text}${state(e)}${stateNote(c, pair.cur, detailJob, e)}`);
+      continue;
+    }
+    // From the detail reads when both visits have one, else from the list reads.
+    const dWas = b.code === undefined ? undefined : frequencyIn(detailBefore(c, pair, detailJob, b.code));
+    const dIs = e.code === undefined ? undefined : frequencyIn(detailOf(c.cur, pair.cur, detailJob, e.code, c.groups));
+    const fromDetail = dWas !== undefined && dIs !== undefined && "reading" in earlierFor(dIs.read, dWas.read);
+    const was = fromDetail ? dWas.value : b.freq;
+    const is = fromDetail ? dIs.value : e.freq;
+    let line = `still: ${e.id} ${e.text}`;
+    let unchanged = true;
+    if (b.presence !== undefined && e.presence !== undefined && b.presence !== e.presence) {
+      line += `; ${b.presence} → ${e.presence}`;
+      unchanged = false;
+    } else if (e.presence !== undefined) line += ` (${e.presence})`;
+    if (was !== undefined && is !== undefined && valueText(was) !== valueText(is)) {
+      line += `; frequency ${freqText(was)} → ${freqText(is)}`;
+      unchanged = false;
+      // A frequency from the detail reads names them.
+      if (fromDetail) line += ` (${detailJob} ${times(dWas.read, dIs.read)})`;
+    }
+    add(line + stateNote(c, pair.cur, detailJob, e), unchanged);
+  }
+  return { entries: out, notOccurred };
 }
 
 // ---------------------------------------------------------------------------
@@ -243,53 +335,51 @@ const KGM = "KGM_60";
 const BLOCK_1 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
 const BLOCK_3 = "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
 
-const asJob = (r: SnapshotRead) => ({ ecu: r.ecu, job: r.job, jobStatus: "OKAY", variant: r.variant, systemResults: null, sets: r.sets });
-
 /** The records of the later read (`cur`, parsed) whose identity (rel. time, id, km) is not among the earlier read's. */
 function newRecords(prev: Rec[], cur: Rec[]): Rec[] {
   const before = new Set(prev.map(rowKey));
   return cur.filter((r) => !before.has(rowKey(r)));
 }
 
-const recordsOf = (r: SnapshotRead): Rec[] => parseBlock(asJob(r)).records;
+const recordsOf = (r: Reading): Rec[] => parseBlock(asResult(r)).records;
 
 const counted = (counts: Map<string, number>): string => [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(", ");
 
-function wakeUpSection(cur: SessionSnapshot, prev: SessionSnapshot, log: CarEvent[]): string {
-  const out = ["KGM wake-ups"];
-  const p3 = pairOf(findRead(prev, KGM, BLOCK_3), findRead(cur, KGM, BLOCK_3), `${KGM} ${BLOCK_3}`);
+function wakeUpLines(c: Compared, log: CarEvent[]): string[] {
+  const out: string[] = [];
+  const p3 = pairOrLine(c, KGM, BLOCK_3);
   if (typeof p3 === "string") out.push(p3);
   else {
     const prevRecs = recordsOf(p3.prev);
     const curRecs = recordsOf(p3.cur);
     const isNew = new Set(newRecords(prevRecs, curRecs));
     // Times from the later read's newest row, checked against the earlier read (wakeDating.ts).
-    const dating = dateBlock3(curRecs, Date.parse(p3.cur.at), { records: prevRecs, readAt: Date.parse(p3.prev.at) });
+    const dating = dateBlock3(curRecs, p3.cur.at, { records: prevRecs, readAt: p3.prev.at });
     const fresh = dating.rows.filter((d) => isNew.has(d.rec));
     const byModule = new Map<string, number>();
     for (const { rec } of fresh) byModule.set(moduleGroup(rec), (byModule.get(moduleGroup(rec)) ?? 0) + 1);
-    out.push(`  Block 3 (${KGM}, ${times(p3.prev, p3.cur)})${fallbackNote(p3.prev)}: ${fresh.length ? `${plural(fresh.length, "new row")}: ${counted(byModule)}` : "no new row"}`);
+    out.push(`  Block 3 (${KGM}, ${p3.times})${pairNote(c, p3)}: ${fresh.length ? `${plural(fresh.length, "new row")}: ${counted(byModule)}` : "no new row"}`);
     if (fresh.length) {
       for (const d of fresh) out.push(`    ${whenText(d, dating.quality)}  ${moduleGroup(d.rec)}${d.why ? ` (not dated: ${d.why})` : d.at !== null ? outNote(log, d.at) : ""}`);
       out.push(...wrapLines(prevRecs, curRecs, BLOCK3_CAPACITY).map((l) => `    ${l}`));
       out.push(`    ${dating.note}`);
     }
   }
-  const p1 = pairOf(findRead(prev, KGM, BLOCK_1), findRead(cur, KGM, BLOCK_1), `${KGM} ${BLOCK_1}`);
+  const p1 = pairOrLine(c, KGM, BLOCK_1);
   if (typeof p1 === "string") out.push(p1);
   else {
     const fresh = newRecords(recordsOf(p1.prev), recordsOf(p1.cur));
-    const b3 = findRead(cur, KGM, BLOCK_3);
-    const names = addressNames(b3 ? [asJob(b3)] : []);
+    const b3 = readingIn(c.cur.latest(p1.cur, BLOCK_3, "", c.groups));
+    const names = addressNames(b3 ? [asResult(b3)] : []);
     const byCauser = new Map<string, number>();
     for (const r of fresh) {
       const a = causerAddress(r);
       const label = a === undefined ? "(no address)" : `0x${a.toString(16).toUpperCase().padStart(2, "0")}${names.has(a) ? ` ${names.get(a)}` : ""}`;
       byCauser.set(label, (byCauser.get(label) ?? 0) + 1);
     }
-    out.push(`  Block 1, caused by (${KGM}, ${times(p1.prev, p1.cur)})${fallbackNote(p1.prev)}: ${fresh.length ? `${plural(fresh.length, "new record")}: ${counted(byCauser)}` : "no new record"}`);
+    out.push(`  Block 1, caused by (${KGM}, ${p1.times})${pairNote(c, p1)}: ${fresh.length ? `${plural(fresh.length, "new record")}: ${counted(byCauser)}` : "no new record"}`);
   }
-  return out.join("\n");
+  return out;
 }
 
 const DME = "N62_TUE";
@@ -297,18 +387,17 @@ const PM_INFO_1 = "STATUS_SYSTEMCHECK_PM_INFO_1";
 const PM_INFO_2 = "STATUS_SYSTEMCHECK_PM_INFO_2";
 const IBS = "STATUS_IBS_MESSWERTE";
 
-function sleepSection(cur: SessionSnapshot, prev: SessionSnapshot, log: CarEvent[]): string {
-  const name = `${DME} ${PM_INFO_1}`;
-  const p = pairOf(findRead(prev, DME, PM_INFO_1), findRead(cur, DME, PM_INFO_1), name);
-  if (typeof p === "string") return `Sleep cycles\n${p}`;
+function sleepLines(c: Compared, log: CarEvent[]): string[] {
+  const p = pairOrLine(c, DME, PM_INFO_1);
+  if (typeof p === "string") return [p];
   const before = completedCycleValues(p.prev.sets);
   const now = completedCycleValues(p.cur.sets);
   let tail: string;
-  if (!before.length || !now.length) tail = `not compared: the read of ${storedTime((before.length ? p.cur : p.prev).at)} has no completed-cycle values (VOR_1 … VOR_31)`;
+  if (!before.length || !now.length) tail = `not compared: the read of ${takenAt(before.length ? p.cur : p.prev)} has no completed-cycle values (VOR_1 … VOR_31)`;
   else if (before.length !== now.length) tail = `not compared: the earlier read had ${plural(before.length, "completed-cycle value")}, the later one ${now.length}`;
   else tail = cycleShiftText(before, now).replace(/\n/g, "\n  "); // the numbered cycles and totals under this line
-  const windows = before.length && before.length === now.length ? sleepWindows(cur, prev, p, before, now, log) : [];
-  return [`Sleep cycles\n  ${name} ${span(p.prev, p.cur)}: ${tail}`, ...windows].join("\n");
+  const windows = before.length && before.length === now.length ? sleepWindows(c, p, before, now, log) : [];
+  return [`  ${DME} ${PM_INFO_1} ${span(c, p)}: ${tail}`, ...windows];
 }
 
 /**
@@ -316,20 +405,20 @@ function sleepSection(cur: SessionSnapshot, prev: SessionSnapshot, log: CarEvent
  * block 3 was read on both sides, did not wrap and the counts agree; else one line why not.
  * Nothing when block 3 is missing on a side or no cycle is new.
  */
-function sleepWindows(cur: SessionSnapshot, prev: SessionSnapshot, p: { prev: SnapshotRead; cur: SnapshotRead }, before: unknown[], now: unknown[], log: CarEvent[]): string[] {
+function sleepWindows(c: Compared, p: Pair, before: unknown[], now: unknown[], log: CarEvent[]): string[] {
   const n = newCycles(before, now);
   if ("text" in n || !n.fresh.length) return [];
-  const p3 = pairOf(findRead(prev, KGM, BLOCK_3), findRead(cur, KGM, BLOCK_3), "");
-  if (typeof p3 === "string") return [];
+  const p3 = pairOf(c, KGM, BLOCK_3);
+  if (!("prev" in p3)) return [];
   const not = (why: string) => [`  not paired with wake-ups: ${why}`];
   // The wake-up rows must cover the same span as the cycles.
-  const apart = (a: SnapshotRead, b: SnapshotRead) => Math.abs(Date.parse(a.at) - Date.parse(b.at)) >= MIN_SESSION_GAP_MS;
+  const apart = (a: Reading, b: Reading) => Math.abs(a.at - b.at) >= VISIT_GAP_MS;
   if (apart(p3.prev, p.prev) || apart(p3.cur, p.cur)) return not(`block 3 and ${PM_INFO_1} come from different reads`);
   const prevRecs = recordsOf(p3.prev);
   const curRecs = recordsOf(p3.cur);
   if (wrapLines(prevRecs, curRecs, BLOCK3_CAPACITY).length) return not("block 3 wrapped since the earlier read (rows are missing)");
-  const since = Date.parse(p3.prev.at);
-  const dating = dateBlock3(curRecs, Date.parse(p3.cur.at), { records: prevRecs, readAt: since });
+  const since = p3.prev.at;
+  const dating = dateBlock3(curRecs, p3.cur.at, { records: prevRecs, readAt: since });
   if (!dating.rows.some((r) => r.at !== null)) return not(`${plural(n.fresh.length, "new cycle")}; ${dating.note.replace(/^Times: /, "")}`);
   const sleeps = sleepsSince(dating.rows, since);
   if (sleeps.length !== n.fresh.length) return not(`${plural(n.fresh.length, "new cycle")}, ${plural(sleeps.length, "sleep")} between dated wake-ups`);
@@ -337,20 +426,28 @@ function sleepWindows(cur: SessionSnapshot, prev: SessionSnapshot, p: { prev: Sn
 }
 
 /** The DME's charge counters old → new, then the calculated engine-off average or why there is none. */
-function chargeLines(cur: SessionSnapshot, prev: SessionSnapshot): string {
-  const p = pairOf(findRead(prev, DME, PM_INFO_1), findRead(cur, DME, PM_INFO_1), `${DME} ${PM_INFO_1}`);
+function chargeLines(c: Compared): string {
+  const p = pairOrLine(c, DME, PM_INFO_1, "Charge counters, ");
   if (typeof p === "string") return p;
-  return [`  Charge counters, ${DME} ${PM_INFO_1} ${span(p.prev, p.cur)}:`, ...chargeText(chargeBetween(p.prev, p.cur))].join("\n");
+  return [`  Charge counters, ${DME} ${PM_INFO_1} ${span(c, p)}:`, ...chargeText(chargeBetween(p.prev, p.cur))].join("\n");
 }
 
-/** `label, SGBD JOB (times): old → new unit (delta)`, or why not. */
-function valueLine(label: string, sgbd: string, job: string, field: string, cur: SessionSnapshot, prev: SessionSnapshot): string {
-  const p = pairOf(findRead(prev, sgbd, job), findRead(cur, sgbd, job), `${sgbd} ${job}`);
+/** `label, SGBD JOB (times): old → new unit (delta)`, or why not. Of a replaced module both states, each with its SGBD, and no difference. */
+function valueLine(label: string, sgbd: string, job: string, field: string, c: Compared): string {
+  const found = pairOf(c, sgbd, job);
+  if ("replaced" in found) {
+    const state = (r: Reading) => {
+      const f = numberField(r.sets, field);
+      return `${f ? `${valueText(Math.round(f.value * 1000) / 1000)}${f.unit ? ` ${f.unit}` : ""}` : `no ${field}`} (${r.module})`;
+    };
+    return `  ${label}, ${sgbd} ${job} ${span(c, found)}: ${state(found.replaced)}, then ${state(found.cur)}; not compared: ${found.why}`;
+  }
+  const p = pairOrLine(c, sgbd, job);
   if (typeof p === "string") return p;
-  const head = `  ${label}, ${sgbd} ${job} ${span(p.prev, p.cur)}`;
+  const head = `  ${label}, ${sgbd} ${job} ${span(c, p)}`;
   const a = numberField(p.prev.sets, field);
   const b = numberField(p.cur.sets, field);
-  if (!a || !b) return `${head}: not compared: no ${field} in the read of ${storedTime((a ? p.cur : p.prev).at)}`;
+  if (!a || !b) return `${head}: not compared: no ${field} in the read of ${takenAt(a ? p.cur : p.prev)}`;
   const unit = b.unit || a.unit;
   const shown = (n: number) => valueText(Math.round(n * 1000) / 1000);
   return `${head}: ${shown(a.value)} → ${shown(b.value)}${unit ? ` ${unit}` : ""} (${delta(b.value - a.value)})`;
@@ -360,127 +457,109 @@ function valueLine(label: string, sgbd: string, job: string, field: string, cur:
  * `label, SGBD JOB (times): old → new; driven …`, distances on the dash scale when the SGBD has an
  * offset. A module's reading without one (`moduleScale`) says it is on the module's own scale.
  */
-function mileageLine(label: string, sgbd: string, job: string, field: string, cur: SessionSnapshot, prev: SessionSnapshot, offsets: OdometerOffsets, moduleScale = false): string {
-  const p = pairOf(findRead(prev, sgbd, job), findRead(cur, sgbd, job), `${sgbd} ${job}`);
+function mileageLine(label: string, sgbd: string, job: string, field: string, c: Compared, offsets: OdometerOffsets, moduleScale = false): string {
+  const p = pairOrLine(c, sgbd, job, `${label}, `);
   if (typeof p === "string") return p;
-  const head = `  ${label}, ${sgbd} ${job} ${span(p.prev, p.cur)}`;
+  const head = `  ${label}, ${sgbd} ${job} ${span(c, p)}`;
   const a = numberField(p.prev.sets, field);
   const b = numberField(p.cur.sets, field);
-  if (!a || !b) return `${head}: not compared: no ${field} in the read of ${storedTime((a ? p.cur : p.prev).at)}`;
+  if (!a || !b) return `${head}: not compared: no ${field} in the read of ${takenAt(a ? p.cur : p.prev)}`;
   if (isNoStamp(a.value) || isNoStamp(b.value)) return `${head}: not compared: ${isNoStamp(a.value) ? stampText(a.value, sgbd, offsets) : stampText(b.value, sgbd, offsets)}`;
   const scale = moduleScale && !offsetFor(offsets, sgbd) ? " (module's own scale; no odometerOffsets entry)" : "";
   const driven = b.value < a.value ? "lower than the earlier read" : `driven ${formatKm(b.value - a.value)}`;
   return `${head}: ${mileageText(a.value, sgbd, offsets)} → ${mileageText(b.value, sgbd, offsets)}${scale}; ${driven}`;
 }
 
-/** `<time>`, or `the read of <first start> (N car sessions merged)` for a merged snapshot. */
-function readName(s: MergedSnapshot): string {
-  return s.merged && s.merged.length > 1 ? `the read of ${local(s.merged.at(-1)!)} (${s.merged.length} car sessions merged)` : local(s.start);
-}
-
-export interface DiffExtras {
-  /** The car log's live events (carLog.ts); none or empty: no Car log section and no fuse notes. */
-  carLog?: CarEvent[];
-  /**
-   * The newest stored read of a key (`ECU:JOB` or `ECU:JOB:ARGS`, as `reads` is keyed) from the
-   * sessions older than the previous read, newest first: it stands in for a read the previous
-   * session lacks, and the line says so.
-   */
-  earlier?: (key: string) => SnapshotRead | undefined;
+/** `<time>`, or `the read of <first start> (N car sessions merged)` for a visit of several sessions. */
+function readName(v: Visit): string {
+  return v.sessions.length > 1 ? `the read of ${local(v.sessions.at(-1)!)} (${v.sessions.length} car sessions merged)` : local(v.start);
 }
 
 /**
- * `prev` with, for each read `cur` has and `prev` lacks, the newest earlier read of it
- * (`earlier`), marked in `fellBack`. A detail read stands in only beside its list read's stand-in.
+ * The earlier block-3 read compareVisits checks the KGM's block 3 against, for the module `r` is of;
+ * undefined when there is none, Replaced when another SGBD answered it. The session report asks it for its block views, so one document
+ * gives one quality for one counter.
  */
-function withEarlier(prev: MergedSnapshot, cur: SessionSnapshot, earlier: DiffExtras["earlier"]): MergedSnapshot {
-  if (!earlier) return prev;
-  const label = local(prev.merged?.at(-1) ?? prev.start).slice(0, 16);
-  const reads: Record<string, SnapshotRead> = { ...prev.reads };
-  const keys = Object.keys(cur.reads).filter((k) => !(k in prev.reads));
-  const listKey = (k: string) => k.replace(/^([^:]*:[FI]S_LESEN)_DETAIL:.*$/, "$1");
-  for (const k of [...keys.filter((x) => listKey(x) === x), ...keys.filter((x) => listKey(x) !== x)]) {
-    if (listKey(k) !== k && !(reads[listKey(k)] && fellBack.has(reads[listKey(k)]!))) continue;
-    let r: SnapshotRead | undefined;
-    try {
-      r = earlier(k);
-    } catch {
-      r = undefined; // A store error leaves the line as it was.
+export function comparedBlock3(tl: Timeline, cur: Visit, r: Reading): { reading: EarlierRead } | Replaced | undefined {
+  const before = tl.before(cur, r, BLOCK_3);
+  return before && !("what" in before) ? before : undefined;
+}
+
+/** The read times (ms) of the readings, finite only. */
+const readTimes = (reads: Reading[]): number[] => reads.map((r) => r.at).filter(Number.isFinite);
+
+/**
+ * The earlier read of each read of the later visit that the report's sections compare: a fault or
+ * info list (no arguments) or one of their details, KGM_60 blocks 1 and 3, N62_TUE PM_INFO_1,
+ * PM_INFO_2 and STATUS_IBS_MESSWERTE, or the dash mileage. Only these set the Car log section's
+ * start: a one-off job read is compared by no line.
+ */
+function comparedWith(c: Compared): Reading[] {
+  const sections: [module: string, jobs: string[]][] = [[KGM, [BLOCK_1, BLOCK_3]], [DME, [PM_INFO_1, PM_INFO_2, IBS]], ["KOMB60", ["STATUS_GWSZ_ANZEIGE"]]];
+  return c.cur.readings().flatMap((r) => {
+    const list = /^([FI]S_LESEN)_DETAIL$/.exec(r.job)?.[1];
+    if (list === undefined && (r.args !== "" || !(r.job === "FS_LESEN" || r.job === "IS_LESEN" || sections.some(([m, jobs]) => isFrom(r, m) && jobs.includes(r.job))))) return [];
+    const before = c.tl.before(c.cur, r, r.job, { args: r.args, groups: c.groups });
+    if (!before || "what" in before) return [];
+    // Of a replaced module only the lists are compared, by code.
+    if ("replaced" in before) return r.job === "FS_LESEN" || r.job === "IS_LESEN" ? [before.replaced] : [];
+    // A detail read stands in only beside its list's stand-in (detailBefore).
+    if (list !== undefined && before.standIn) {
+      const p = pairOf(c, r, list);
+      if (!("cur" in p) || !p.standIn) return [];
     }
-    if (!r) continue;
-    const copy = { ...r };
-    fellBack.set(copy, label);
-    reads[k] = copy;
-  }
-  return { ...prev, reads };
+    return [before.reading];
+  });
 }
 
 /**
- * The earlier KGM_60 block-3 read diffSessions checks block 3 against: the previous read's, or the
- * newest earlier one it falls back to (`earlier`); undefined when there is none. The session report
- * passes it to its block views, so one document gives one quality for one counter.
+ * What changed from the visit before `cur` to `cur`: faults, info memory, KGM wake-ups, sleep
+ * cycles, battery and mileage. A read the previous visit lacks is compared with the newest earlier
+ * one, and its line says so. With `log`, the car log's live events, a Car log section and the fuses
+ * out at the dated rows. Throws when there is no visit before `cur`: pickPair says so in words.
  */
-export function comparedBlock3(cur: SessionSnapshot, prevRead: MergedSnapshot, earlier?: DiffExtras["earlier"]): SnapshotRead | undefined {
-  return findRead(withEarlier(prevRead, cur, earlier), KGM, BLOCK_3);
-}
-
-/** The read times (ms) of a snapshot's reads, finite only. */
-const readTimes = (reads: SnapshotRead[]): number[] => reads.map((r) => Date.parse(r.at)).filter(Number.isFinite);
-
-/**
- * Is `r` a read this report's sections compare: a fault or info list (no arguments) or one of their
- * details, KGM_60 blocks 1 and 3, N62_TUE PM_INFO_1, PM_INFO_2 and STATUS_IBS_MESSWERTE, or the
- * dash mileage? Only these set the Car log section's start: a one-off job read is compared by no line.
- */
-function comparedRead(r: SnapshotRead): boolean {
-  const job = r.job.toUpperCase();
-  if (/^[FI]S_LESEN_DETAIL$/.test(job)) return true;
-  if (r.args !== "") return false;
-  if (job === "FS_LESEN" || job === "IS_LESEN") return true;
-  const from = (ecu: string) => [r.ecu, r.variant].some((n) => n?.toUpperCase() === ecu);
-  return (from(KGM) && (job === BLOCK_1 || job === BLOCK_3)) || (from(DME) && (job === PM_INFO_1 || job === PM_INFO_2 || job === IBS)) || (from("KOMB60") && job === "STATUS_GWSZ_ANZEIGE");
-}
-
-/** Does any read of `s` come from `ecu` (by the name asked or the variant that answered)? */
-const answeredIn = (s: SessionSnapshot, ecu: string): boolean => Object.values(s.reads).some((r) => [r.ecu, r.variant].some((n) => n?.toUpperCase() === ecu.toUpperCase()));
-
-/**
- * What changed from session `prev` to session `cur` (either merged with the sessions of its read):
- * faults, info memory, KGM wake-ups, sleep cycles, battery and mileage. With `extras.carLog`, a
- * Car log section and the fuses out at the dated rows; with `extras.earlier`, a read the previous
- * session lacks is compared with the newest earlier one.
- */
-export function diffSessions(cur: MergedSnapshot, prevRead: MergedSnapshot, offsets: OdometerOffsets, extras: DiffExtras = {}): string {
-  const curName = cur.merged && cur.merged.length > 1 ? readName(cur) : `the car session of ${local(cur.start)}`;
-  const prev = withEarlier(prevRead, cur, extras.earlier);
-  const log = extras.carLog ?? [];
-  // From the earliest read any line compared with to the later session's latest read. Only the
-  // reads the sections compare count (comparedRead), so a stand-in for a one-off job read does
-  // not move the start; with none, the previous session's own reads (no stand-in).
-  const paired = readTimes(Object.entries(prev.reads).filter(([k, r]) => k in cur.reads && comparedRead(r)).map(([, r]) => r));
-  const from = paired.length ? Math.min(...paired) : Math.min(Date.parse(prevRead.start), ...readTimes(Object.values(prevRead.reads)));
-  const curTimes = readTimes(Object.values(cur.reads));
+export function compareVisits(tl: Timeline, cur: Visit, offsets: OdometerOffsets, log: CarEvent[] = []): Changes {
+  const prev = tl.previous(cur);
+  if (!prev) throw new Error("no visit before this one");
+  const c: Compared = { tl, cur, prev, groups: groupsOf([cur, prev]), notRead: new Set() };
+  const curName = cur.sessions.length > 1 ? readName(cur) : `the car session of ${local(cur.start)}`;
+  // From the earliest read any line compared with to the later visit's latest read; when no line
+  // compares any, from the previous visit's own reads.
+  const paired = readTimes(comparedWith(c));
+  const from = paired.length ? Math.min(...paired) : Math.min(Date.parse(prev.start), ...readTimes(prev.readings()));
+  const curTimes = readTimes(cur.readings());
   const to = curTimes.length ? Math.max(...curTimes) : Date.parse(cur.start);
-  // A module not read in the previous session is checked at that session's own latest read, not at a stand-in's.
-  const prevTimes = readTimes(Object.values(prevRead.reads));
-  const prevAt = prevTimes.length ? Math.max(...prevTimes) : Date.parse(prevRead.start);
-  const withFuse = (text: string): string =>
-    log.length && Number.isFinite(prevAt) && Number.isFinite(to)
-      ? text.replace(/^( {2}not compared: (\S+) [FI]S_LESEN not read in (this|the previous) session)$/gm, (line, _l: string, ecu: string, side: string) => line + unpoweredNote(log, ecu, side === "this" ? to : prevAt))
-      : text;
-  const logSection = log.length && Number.isFinite(from) && Number.isFinite(to) ? [carLogSection(log, from, to, (ecu) => answeredIn(cur, ecu))] : [];
-  return [
-    `Comparing ${curName} with ${readName(prevRead)}.`,
-    ...logSection,
-    withFuse(memorySection("Faults", "FS_LESEN", "FS_LESEN_DETAIL", cur, prev)),
-    withFuse(memorySection("Info memory", "IS_LESEN", "IS_LESEN_DETAIL", cur, prev)),
-    wakeUpSection(cur, prev, log),
-    sleepSection(cur, prev, log),
-    ["Battery", valueLine("SOC", DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT", cur, prev), valueLine("IBS voltage", DME, IBS, "STAT_UBATT_IBS_WERT", cur, prev), chargeLines(cur, prev)].join("\n"),
-    [
-      "Mileage",
-      mileageLine("Dash", "KOMB60", "STATUS_GWSZ_ANZEIGE", "STAT_GWSZ_ANZEIGE_WERT", cur, prev, offsets),
-      mileageLine("DME", DME, PM_INFO_1, "STAT_KM_STAND_AKTUELL_WERT", cur, prev, offsets, true),
-    ].join("\n"),
-  ].join("\n\n");
+  // A module not read in the previous visit is checked at that visit's own latest read, not at a stand-in's.
+  const prevTimes = readTimes(prev.readings());
+  const prevAt = prevTimes.length ? Math.max(...prevTimes) : Date.parse(prev.start);
+  const unpowered = (names: string[], side: "this" | "the previous"): string => {
+    for (const n of log.length ? names : []) {
+      const note = unpoweredNote(log, n, side === "this" ? to : prevAt);
+      if (note) return note;
+    }
+    return "";
+  };
+  const block = (title: string, ...parts: string[]): Section => {
+    const lines = parts.flatMap((p) => p.split("\n"));
+    return { title, lines, notRead: lines.every((l) => c.notRead.has(l)) };
+  };
+  return {
+    intro: `Comparing ${curName} with ${readName(prev)}.`,
+    carLog: log.length ? carLogSection(log, from, to, (ecu) => cur.readings().some((r) => isFrom(r, ecu.toUpperCase()))) : null,
+    sections: [
+      memorySection("Faults", "FS_LESEN", "FS_LESEN_DETAIL", c, unpowered),
+      memorySection("Info memory", "IS_LESEN", "IS_LESEN_DETAIL", c, unpowered),
+      block("KGM wake-ups", ...wakeUpLines(c, log)),
+      block("Sleep cycles", ...sleepLines(c, log)),
+      block("Battery", valueLine("SOC", DME, PM_INFO_2, "STAT_Q_SOC_AKTUELL_WERT", c), valueLine("IBS voltage", DME, IBS, "STAT_UBATT_IBS_WERT", c), chargeLines(c)),
+      block("Mileage", mileageLine("Dash", "KOMB60", "STATUS_GWSZ_ANZEIGE", "STAT_GWSZ_ANZEIGE_WERT", c, offsets), mileageLine("DME", DME, PM_INFO_1, "STAT_KM_STAND_AKTUELL_WERT", c, offsets, true)),
+    ],
+  };
 }
+
+/** compareVisits as ediabas_changes prints it. */
+export function changesAsText(d: Changes): string {
+  return [d.intro, ...(d.carLog === null ? [] : [d.carLog]), ...d.sections.map((s) => [s.title, ...s.lines].join("\n"))].join("\n\n");
+}
+
+export const diffVisits = (...args: Parameters<typeof compareVisits>): string => changesAsText(compareVisits(...args));

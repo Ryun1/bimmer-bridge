@@ -109,11 +109,6 @@ export interface CarLoop {
    * batch the engine rejects as malformed (`bad_request`) is a final stop too (batchBadRequestStop).
    */
   errorStopFor(e: BridgeError, what: string): Stop | null;
-  /**
-   * The first final-class code of the call (CarCall.finalCode: FINAL_CODES; for a whole batch of
-   * the loop also BATCH_FINAL_CODES), else null.
-   */
-  firstFinalCode(): string | null;
 }
 
 /**
@@ -451,7 +446,6 @@ export function createCarLoop(deps: CarLoopDeps, o: CarLoopOptions): CarLoop {
     reads,
     errorStop: (e, req) => errorStop(e, req, w),
     errorStopFor: (e, what) => (BATCH_FINAL_CODES.has(e.code) ? batchBadRequestStop(e, what, w) : errorStopFor(e, what, w)),
-    firstFinalCode: () => deps.car.finalCode(),
   };
 }
 
@@ -530,8 +524,6 @@ export interface ModuleRunResult {
   finished: boolean;
   /** Every successful read, the voltage reads included. */
   reads: JobResult[];
-  /** The code of the first final-class error of this call's requests (CarLoop.firstFinalCode), for the audit line; null when none. */
-  finalCode: string | null;
 }
 
 /** True when a job error is EDIABAS's "no answer" (IFH-0009): the module is silent. */
@@ -1159,5 +1151,5 @@ export async function runModules(deps: ModuleRunDeps, state: SweepState, spec: M
   const alsoLeft = finished || stop!.final ? [] : alsoOwed();
   if (alsoLeft.length > 0) lines.push(`${spec.also!.job} owed: ${alsoLeft.map((ecu) => cleanName(ecu)).join(", ")}.`);
   lines.push(finished ? spec.finishedLine : `Stopped: ${stop!.reason} — ${stop!.advice}`);
-  return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads, finalCode: loop.firstFinalCode() };
+  return { state, lines, stop: finished ? null : { reason: stop!.reason, final: stop!.final }, finished, reads };
 }

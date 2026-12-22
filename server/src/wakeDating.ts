@@ -52,8 +52,9 @@ export const upperText = (quality: Dating["quality"]): string => (quality === "c
 const minute = (ms: number): string => localTime(new Date(ms)).slice(0, 16);
 
 /** Why the anchor cannot be trusted as "about", or the check's result when it can. */
-function checkAnchor(records: Rec[], rel1: number, readAt: number, check?: { records: Rec[]; readAt: number }): { ok: boolean; text: string } {
+function checkAnchor(records: Rec[], rel1: number, readAt: number, check?: { records: Rec[]; readAt: number } | string): { ok: boolean; text: string } {
   if (!check) return { ok: false, text: "not checked: no earlier read to check the counter against" };
+  if (typeof check === "string") return { ok: false, text: `not checked: ${check}` };
   if (!Number.isFinite(check.readAt)) return { ok: false, text: "not checked: the earlier read's time is not known" };
   const then = minute(check.readAt);
   const relThen = check.records[0] ? relOf(check.records[0]) : undefined;
@@ -70,8 +71,8 @@ function checkAnchor(records: Rec[], rel1: number, readAt: number, check?: { rec
   return { ok: true, text: `checked against the read of ${then}: ${apart}` };
 }
 
-/** `records` newest first, as parseBlock gives block 3. `check`: an earlier read's block 3 and its time. */
-export function dateBlock3(records: Rec[], readAt: number, check?: { records: Rec[]; readAt: number }): Dating {
+/** `records` newest first, as parseBlock gives block 3. `check`: an earlier read's block 3 and its time, or why there is none to check against. */
+export function dateBlock3(records: Rec[], readAt: number, check?: { records: Rec[]; readAt: number } | string): Dating {
   if (!records.length) return { rows: [], quality: "upper-bound", note: "Times: no row to date." };
   if (!Number.isFinite(readAt)) {
     return { rows: records.map((rec) => ({ rec, at: null })), quality: "upper-bound", note: "Times: not dated: the read's time is not known." };

@@ -13,7 +13,7 @@ import type { TelegramRule } from "./telegramRule.js";
 /** Every ediabas_* tool's refusal on a replay build whose reads would go to the owner's store; `settings` names the settings file. */
 const replayOwnerStore = (settings: string) =>
   "The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
-  "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
+  "Set EDIABAS_DATA_DIR to the rehearsal's own folder, or set ediabasdPath to the installed engine. Nothing was sent. " +
   `A capturesDir in ${settings} must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.`;
 
 /** A car tool's refusal on native when the engine's state folder is not from its config (`stateDir`). */

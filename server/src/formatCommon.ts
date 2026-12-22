@@ -75,6 +75,18 @@ export function valueText(v: unknown, max = VALUE_MAX): string {
   return cleanText(JSON.stringify(v) ?? "null", max);
 }
 
+/** The first finite number under `key` (upper case; the field in any case) and its `_EINH` unit. */
+export function numberField(sets: readonly ResultSet[], key: string): { value: number; unit: string } | undefined {
+  const field = (set: ResultSet, name: string): unknown => Object.entries(set).find(([k]) => k.toUpperCase() === name)?.[1];
+  for (const set of sets) {
+    const v = field(set, key);
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    const unit = field(set, key.replace(/_WERT$/, "_EINH"));
+    return { value: v, unit: typeof unit === "string" ? valueText(unit, 20).trim() : "" };
+  }
+  return undefined;
+}
+
 /** For a line of several key=value pairs: quote strings that contain spaces or are empty. */
 export function inlineValue(v: unknown): string {
   const t = valueText(v);

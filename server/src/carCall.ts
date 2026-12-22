@@ -6,7 +6,8 @@ import type { CarSession } from "./carSession.js";
 import { BridgeError, engineAnswerUnreadable, notSentAfterFinal } from "./errors.js";
 import type { KeepAwake } from "./keepAwake.js";
 import { checkAll, type PolicyGuard } from "./policy.js";
-import type { SnapshotStore } from "./snapshotStore.js";
+import type { Reading } from "./readings.js";
+import type { SessionLog } from "./sessionLog.js";
 
 /**
  * The only way a tool sends a job to the car. A `CarCall` lives for one tool call; it sends only
@@ -76,6 +77,8 @@ export interface CarCall {
   runJobs(jobs: readonly Admitted[], o?: SendOptions): Promise<BatchItem[]>;
   /** Stores a read sent with `store: false`. */
   keep(job: Admitted, r: JobResult): void;
+  /** The read a result of this call was stored as; undefined when it was not stored. */
+  kept(r: JobResult): Reading | undefined;
   /** The first final-class code a request of this call ended with, else null. */
   finalCode(): string | null;
   /** A code that only the caller's own rule makes final (a module run's rejected batch): as one CarCall saw itself. */
@@ -97,7 +100,7 @@ export interface CarCallDeps {
   policy: PolicyGuard;
   guard: SendGuard;
   session: Pick<CarSession, "record" | "isCarEcu" | "startedAt">;
-  snapshots: Pick<SnapshotStore, "record">;
+  snapshots: Pick<SessionLog, "record">;
   /** Held awake while a car session is open; default none. */
   keepAwake?: Pick<KeepAwake, "touch"> | undefined;
 }
@@ -105,6 +108,7 @@ export interface CarCallDeps {
 export function createCarCall(d: CarCallDeps, call: CallState): CarCall {
   /** The jobs this call admitted: a job another call admitted (whose checks are of another moment) is not sent. */
   const mine = new WeakSet<Admitted>();
+  const stored = new WeakMap<JobResult, Reading>();
   let healthy = false;
 
   const health = async () => {
@@ -134,7 +138,10 @@ export function createCarCall(d: CarCallDeps, call: CallState): CarCall {
   };
   const store = (req: JobRequest, r: JobResult) => {
     const start = d.session.startedAt();
-    if (start !== null && d.session.isCarEcu(req.ecu)) d.snapshots.record(start, req, r);
+    if (start !== null && d.session.isCarEcu(req.ecu)) {
+      const reading = d.snapshots.record(start, req, r);
+      if (reading) stored.set(r, reading);
+    }
   };
   /**
    * One request; an error that ends it is noted before it is thrown. The final-error stop is asked
@@ -202,6 +209,7 @@ export function createCarCall(d: CarCallDeps, call: CallState): CarCall {
       return items;
     },
     keep: (job, r) => store(body(job), r),
+    kept: (r) => stored.get(r),
     finalCode: () => call.finalCode,
     noteFinal: (code) => void (call.finalCode ??= code),
   };

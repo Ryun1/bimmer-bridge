@@ -7,14 +7,16 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localTime } from "../src/formatCommon.js";
 import { missesMeaning, saveReport, sessionMarkdown } from "../src/sessionReport.js";
 import { STATUS_NOTE } from "../src/faultStatus.js";
-import type { SessionSnapshot, SnapshotRead } from "../src/snapshotStore.js";
+import type { Visit } from "../src/readings.js";
+import type { SnapshotRead } from "../src/snapshotStore.js";
+import { reading, snap as stored, visit } from "./stored.js";
 
 const START = "2026-12-02T09:00:00Z";
 
 function read(ecu: string, job: string, sets: Record<string, unknown>[], args = ""): SnapshotRead {
   return { ecu, job, args, at: START, variant: null, sets };
 }
-const snap = (reads: SnapshotRead[]): SessionSnapshot => ({ start: START, reads: Object.fromEntries(reads.map((r) => [r.args ? `${r.ecu}:${r.job}:${r.args}` : `${r.ecu}:${r.job}`, r])) });
+const snap = (reads: SnapshotRead[]): Visit => visit(stored(START, reads));
 const fault = (code: number, text: string) => ({ F_ORT_NR: code, F_ORT_TEXT: text });
 
 describe("sessionMarkdown", () => {
@@ -63,14 +65,15 @@ describe("sessionMarkdown", () => {
   });
 
   it("a meaning can be missing only for a number in the plain view", () => {
-    const r = read("NVE_65", "STATUS_TASTE", [{ STAT_MODE: 1, STAT_TEXT: "an", JOB_STATUS: "OKAY" }]);
+    const of = (...r: Parameters<typeof read>) => reading(START, read(...r));
+    const r = of("NVE_65", "STATUS_TASTE", [{ STAT_MODE: 1, STAT_TEXT: "an", JOB_STATUS: "OKAY" }]);
     expect(missesMeaning(r)).toBe(true);
     expect(missesMeaning(r, "stat_mode")).toBe(true);
     expect(missesMeaning(r, "STAT_TEXT")).toBe(false);
     expect(missesMeaning(r, "STAT_OTHER")).toBe(false);
-    expect(missesMeaning(read("NVE_65", "STATUS_TASTE", [{ JOB_STATUS: "OKAY" }]))).toBe(false);
+    expect(missesMeaning(of("NVE_65", "STATUS_TASTE", [{ JOB_STATUS: "OKAY" }]))).toBe(false);
     // The block views decode their fields themselves.
-    expect(missesMeaning(read("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", [{ STAT_VERURSACHER_1: 0x27, STAT_RELATIVZEIT_WERT_1: 5000, STAT_KM_STAND_WERT_1: 197000 }]))).toBe(false);
+    expect(missesMeaning(of("KGM_60", "STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1", [{ STAT_VERURSACHER_1: 0x27, STAT_RELATIVZEIT_WERT_1: 5000, STAT_KM_STAND_WERT_1: 197000 }]))).toBe(false);
   });
 
   it("each fault table says when it was read", () => {
@@ -157,5 +160,9 @@ describe("list vs detail note (N14)", () => {
   it("the report's list line carries the note", () => {
     const s = snap([read("KGM_60", "IS_LESEN", fx.list.sets), read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, "37965")]);
     expect(sessionMarkdown(s, "d")).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
+    // The list read through the group: the detail is still the module's.
+    const g = snap([{ ...read("D_KGM", "IS_LESEN", fx.list.sets), variant: "KGM_60" }, { ...read("KGM_60", "IS_LESEN_DETAIL", fx.detail.sets, "37965"), variant: "KGM_60" }]);
+    expect(sessionMarkdown(g, "d")).toContain("(the detail read says: not present now, stored; the module sent status 00 in the list and 21 in the detail)");
+    expect(sessionMarkdown(g, "d")).toContain("detail:");
   });
 });

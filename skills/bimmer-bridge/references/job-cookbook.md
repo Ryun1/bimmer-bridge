@@ -161,7 +161,7 @@ sends `$22 20 00` then `$22 20 <pos>`: plain reads). `ediabas_read_faults` with 
 - "Relativzeit" is the instrument cluster's seconds counter ("Kombi Relativzeit"). The SGBD does not
   say what it counts from, and no `KOMB60` job reads its current value.
 - The bridge's views (`ediabas_job` and `ediabas_jobs`) print these as tables and mark rows not in the
-  read from the last earlier car session; block 1 takes names from block 3 when both are in the call.
+  read from the last earlier visit (at least 6 h before); block 1 takes names from block 3 when both are in the call.
   Addresses still in `ecu-map.md` (0x27 PGS, 0x72 KBM).
 
 **`N62_TUE` fault details** (`FS_LESEN_DETAIL`, `$17`): `F_UW_KM` is a 16-bit value x 8 km (8 km steps). The

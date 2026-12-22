@@ -71,7 +71,7 @@ node --import ./tools/ts-resolve.mjs tools/preflight-check.ts regression|warm
 Asks the engine at `ediabasdPath` only `health` and `describeFile`, so it reads SGBD files and
 opens no cable, and its cache stamp is the engine's name and version, as the MCP server's is. A
 setting that asks for the VM is refused as the server refuses it. `regression` checks every
-`ECU:JOB` seen `OKAY` (the stored sessions, `last-reads.json`, the audit log) plus the jobs
+`ECU:JOB` seen `OKAY` (the stored sessions, the audit log) plus the jobs
 `ediabas_vehicle_status` sends, and prints the lines that are not `clear` and a count; `warm` fills
 the pre-flight cache with the modules of `skills/bimmer-bridge/references/ecu-map.md` before a car
 session (`FS_LESEN`, `IS_LESEN`, `FS_LESEN_DETAIL`, `IS_LESEN_DETAIL` and `IDENT` of each). It
@@ -339,11 +339,11 @@ tool is not called again.
 
 The server gets this process's whole environment, so the caller chooses the backend, the engine
 and every place the server writes. For example, a fault read (`zig-faults`), with the Mac
-server's data, history and audit log in its own folders under `~/m2/e`:
+server's data and audit log in its own folders under `~/m2/e`:
 
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIG XDG_CONFIG_HOME=$E/xdg-mcp EDIABAS_DATA_DIR=$E/mcp-data \
-  EDIABAS_HISTORY_FILE=$E/mcp-data/last-reads.json EDIABAS_AUDIT_LOG=$E/mcp-audit.log \
+  EDIABAS_AUDIT_LOG=$E/mcp-audit.log \
   node --import ./tools/ts-resolve.mjs tools/mcp-call.ts --engine ediabasd-zig --must-pass \
   --tool ediabas_read_faults --args '{"ecus":["NVE_65"]}' --out $E/zig-faults.txt
 ```
@@ -405,7 +405,7 @@ backend, the engine (`EDIABASD_PATH`, a replay build) and every folder the serve
 the server starts it requires `EDIABAS_BACKEND=native` and `EDIABASD_PATH`, `EDIABAS_AUDIT_LOG`,
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` set, else exit 2 naming what is missing, so a forgotten
 export cannot write to the owner's audit log (`~/Library/Logs/ediabas-bridge/audit.log`) or state
-folders. `EDIABAS_DATA_DIR` and `EDIABAS_HISTORY_FILE` are not required: without a data folder a
+folders. `EDIABAS_DATA_DIR` is not required: without a data folder a
 replay build's server answers every `ediabas_*` call `[config_error]`, which a desk session can
 check on purpose. To show nothing reached the owner's folders, list
 `~/.local/state/bimmer-bridge`, `~/Library/Application Support/ediabas-bridge` and
@@ -413,7 +413,7 @@ check on purpose. To show nothing reached the owner's folders, list
 
 ```sh
 EDIABAS_BACKEND=native EDIABASD_PATH=$ZIGR XDG_CONFIG_HOME=… XDG_STATE_HOME=… EDIABAS_DATA_DIR=… \
-  EDIABAS_HISTORY_FILE=… EDIABAS_AUDIT_LOG=… \
+  EDIABAS_AUDIT_LOG=… \
   node --import ./tools/ts-resolve.mjs tools/mcp-desk.ts --calls calls.json --out DIR
 ```
 

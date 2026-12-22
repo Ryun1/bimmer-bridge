@@ -42,7 +42,7 @@ right (a value of 32 or more means it counts bytes). Describe it at the car befo
    - The ring buffer's last line: `No change since the read of <time>` (the CAS logged no new
      action), or how many slots changed and how far the pointer moved. Unlocking with the blade
      key itself may add an entry; count the presses against the change, and say so.
-   - Rows marked `*` are new since the last earlier car session; the `When` column dates them
+   - Rows marked `*` are new since the last earlier visit; the `When` column dates them
      (below). Without times, block 3's `Highest rel. time` line names the most recent wake-up's
      module and km.
    - **Block 3 is a ring of 26 rows.** A line `buffer wrapped since the earlier read: <k> of its

@@ -274,8 +274,8 @@ arguments. An installed engine refuses a config naming a recording (`replay`, an
 exit 78). The dev replay build is installed only by `zig build replay`, into `zig-out/dev/`,
 never `zig-out/bin`; it refuses a state folder that is not its own, so a recording's refusal never
 latches the installed engine. The MCP server warns on it in `bridge_health`, marks every answer
-from it, and refuses every `ediabas_*` tool on it unless `EDIABAS_DATA_DIR`, `EDIABAS_HISTORY_FILE`
-and `EDIABAS_AUDIT_LOG` are all set and `capturesDir` is inside the data folder
+from it, and refuses every `ediabas_*` tool on it unless `EDIABAS_DATA_DIR` and
+`EDIABAS_AUDIT_LOG` are both set and `capturesDir` is inside the data folder
 (`server/src/engineHealth.ts`), so a recording's reads never reach the owner's store.
 
 **The engine pin.** In a checkout, `scripts/update-mac.sh` pins the one binary it builds,
@@ -604,8 +604,8 @@ the Mac judges the code first (`server/src/preflight.ts`).
   replaced in the moment between the engine's read and the Mac's hash keeps the older verdict
   until it changes again; the frame gate still judges every telegram.
 - **Regression check (release step).** `node --import ./tools/ts-resolve.mjs tools/preflight-check.ts
-  regression` runs the pre-flight over every `ECU:JOB` that read `OKAY` in the stored sessions and
-  `last-reads.json`, plus the jobs `ediabas_vehicle_status` sends, and lists the jobs the audit log
+  regression` runs the pre-flight over every `ECU:JOB` that read `OKAY` in the stored
+  sessions, plus the jobs `ediabas_vehicle_status` sends, and lists the jobs the audit log
   names in calls that returned (weaker evidence, shown apart). It exits 1 if a proven job is
   `would_latch`: a job that ran OKAY cannot have sent a refused telegram, so that would be an
   analyser or port bug, and the release waits until it is explained. Many jobs come out

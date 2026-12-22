@@ -6,6 +6,8 @@ import { newCallState, type CallState } from "../src/callState.js";
 import { createCarCall, type CarCall, type CarCallDeps, type SendGuard } from "../src/carCall.js";
 import type { BatchDeps } from "../src/faults.js";
 import type { PolicyGuard } from "../src/policy.js";
+import { timelineOf } from "../src/readings.js";
+import type { SessionLog } from "../src/sessionLog.js";
 
 const ANY_JOB = { evaluate: () => ({ allowed: true }) } as unknown as PolicyGuard;
 const unused = () => Promise.reject(new Error("the test's fake car has no such request"));
@@ -28,7 +30,7 @@ export function fakeCar(p: FakeCarParts): CarCall {
       policy: p.policy ?? ANY_JOB,
       guard: { health: async () => {}, preflight: async () => [], preflightOne: async () => ({ warning: null }), ...p.guard },
       session: p.session ?? { record: () => {}, isCarEcu: () => true, startedAt: () => null },
-      snapshots: p.snapshots ?? { record: () => true },
+      snapshots: p.snapshots ?? { record: () => null },
       keepAwake: p.keepAwake,
     },
     p.call ?? newCallState(),
@@ -36,11 +38,20 @@ export function fakeCar(p: FakeCarParts): CarCall {
 }
 
 /** The batch tools' dependencies as a test gives them: the engine's jobs request and the policy in place of a CarCall. */
-export type BatchFakes = Omit<BatchDeps, "car"> & {
+export type BatchFakes = Omit<BatchDeps, "car" | "history"> & {
+  /** Where the reads are stored and compared from; default nowhere. */
+  store?: { log: SessionLog; sessionStart: number | null; now?: () => number };
   client: { runJobs: (items: JobRequest[], timeoutSeconds?: number, atWrite?: AtWrite) => Promise<JobsResponse> };
   policy: PolicyGuard;
 };
 
-export function batchDeps({ client, policy, ...rest }: BatchFakes): BatchDeps {
-  return { ...rest, car: fakeCar({ port: { runJobs: (items, t, w) => client.runJobs(items, t, w) }, policy }) };
+export function batchDeps({ client, policy, store, ...rest }: BatchFakes): BatchDeps {
+  const port = { runJobs: (items: JobRequest[], t?: number, w?: AtWrite) => client.runJobs(items, t, w) };
+  if (!store) return { ...rest, car: fakeCar({ port, policy }) };
+  const { log, sessionStart, now } = store;
+  return {
+    ...rest,
+    car: fakeCar({ port, policy, snapshots: log, session: { record: () => {}, isCarEcu: () => true, startedAt: () => sessionStart } }),
+    history: { timeline: () => timelineOf(log), sessionStart: () => sessionStart, ...(now ? { now } : {}) },
+  };
 }
