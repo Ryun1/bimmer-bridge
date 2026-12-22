@@ -2190,6 +2190,47 @@ test "traceDir: each live job's instruction lines are appended to ifh.trc; with 
     }
 }
 
+/// p.prg: TRAP leaves every error masked and gives X; STRAY loads an index past the string's
+/// limit from S1 through that same index, so reading its operand again after the step is
+/// BIP-0001; STRAY_MASKED is STRAY with the error masked, then raises what the trap bit names.
+fn strayFile(a: Allocator) []const u8 {
+    const mask_all: best_asm.Arg = .{ .imm32 = @bitCast(@as(i32, -1)) };
+    const load: best_asm.Arg = .{ .idx_reg = .{ .r = reg.S1, .ri = reg.I0 } };
+    var p: SgbdBuilder = .init(a);
+    return p.info("ECU:P\n")
+        .job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }}))
+        .job("ENDE", "", jobCode(a, &.{}))
+        .job("TRAP", "", jobCode(a, &.{ .{ "settmr", mask_all, .none }, .{ "ergs", str("X"), str("x") } }))
+        .job("STRAY", "", jobCode(a, &.{
+            .{ "move", .{ .reg_s = reg.S1 }, .{ .imm_str = "\xFF\xFF" } },
+            .{ "clear", .{ .reg_i = reg.I0 }, .none },
+            .{ "move", .{ .reg_i = reg.I0 }, load },
+            .{ "ergw", str("X"), .{ .reg_i = reg.I0 } },
+        }))
+        .job("STRAY_MASKED", "", jobCode(a, &.{
+            .{ "settmr", mask_all, .none },
+            .{ "move", .{ .reg_s = reg.S1 }, .{ .imm_str = "\xFF\xFF" } },
+            .{ "clear", .{ .reg_i = reg.I0 }, .none },
+            .{ "move", .{ .reg_i = reg.I0 }, load },
+            .{ "eerr", .none, .none },
+            .{ "ergw", str("X"), .{ .reg_i = reg.I0 } },
+        }))
+        .build();
+}
+
+test "a job the SGBD lacks is SYS-0008 with no sets, also after a job that left every error masked (README D76)" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/p.prg", .data = strayFile(t.arena.allocator()) });
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "P", .job = "TRAP" }));
+    try testing.expectEqualStrings("x", t.rr().sets().?[1].get("X").?.value.text);
+    try t.expectFailed(.{ .ecu = "P", .job = "NOPE" }, 98, "SYS-0008: JOB NOT FOUND");
+    try testing.expectEqual(null, t.rr().sets());
+    // The request goes on.
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "P", .job = "TRAP" }));
+}
+
 test "every way out of a request hands back what it opened: opens equal closes (P5-R27)" {
     const Way = struct { []const u8, ?[]const u8, u32 };
     const ways = [_]Way{
