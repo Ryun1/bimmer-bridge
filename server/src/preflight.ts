@@ -10,7 +10,7 @@ import type { EdiabasBackend } from "./backend.js";
 import { BridgeError, cleanText, toBridgeError } from "./errors.js";
 import { ANALYSER_VERSION, analyseJob, type SentTelegram } from "./sgbdCode.js";
 import type { SnapshotStore } from "./snapshotStore.js";
-import { CONCEPT_BMW_FAST, type TelegramRule } from "./telegramRule.js";
+import { CONCEPT_BMW_FAST, CONCEPT_KWP2000_STAR, type TelegramRule } from "./telegramRule.js";
 import { sgbdFileSha256 } from "./sgbdFile.js";
 
 export type Verdict = "clear" | "would_latch" | "not_checked";
@@ -94,7 +94,7 @@ function fastFrame(target: number, data: number[]): Uint8Array | null {
  * is a wildcard: any reviewed address, or an ordinary ECU.
  *
  * Seen whole (header length matches the bytes, no tail of unknown length): every byte known is
- * compared exactly (`clear` or `would_latch`); bytes the replay could not follow are wildcards
+ * compared exactly (`clear` or `would_latch`; `unknown_bytes` when only KWP2000* allows it); bytes the replay could not follow are wildcards
  * (`unknown_bytes` if a fill could pass, else `would_latch`).
  *
  * Not seen whole (the job completes the header length when it runs, or appends a string of
@@ -121,7 +121,12 @@ function judgeSend(rule: TelegramRule, t: SentTelegram): SendVerdict {
     const passes = (fill: (i: number) => number) => targets.some((target) => allows(build(target, fill)));
     if (t.known.every((k, i) => k || i === 1)) {
       // Every byte but perhaps the target is known: compared exactly.
-      if (!passes((i) => t.bytes[i]!)) return "would_latch";
+      if (!passes((i) => t.bytes[i]!)) {
+        // Refused as BMW-FAST; but the job may send it under KWP2000*, whose header has the length
+        // in its fourth byte (B8), and which concept it sets is not known here.
+        const asStar = targets.some((target) => rule.evaluate(CONCEPT_KWP2000_STAR, build(target, (i) => t.bytes[i]!)).allowed);
+        return asStar ? "unknown_bytes" : "would_latch";
+      }
       return t.known[1] ? "clear" : "unknown_bytes";
     }
     if (passes((i) => t.bytes[i]!)) return "unknown_bytes";

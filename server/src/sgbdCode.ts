@@ -179,8 +179,18 @@ function readOperand(code: Buffer, pos: number, mode: number): [Operand, number]
   }
 }
 
-/** The last opcode the replay reads (EdiabasNet.OcList has more, up to 0xB7): code with a higher one is not followed past it. */
-const LAST_OPCODE = 0x94;
+/** The last opcode there is (EdiabasNet.OcList; the engine's run.zig). */
+const LAST_OPCODE = 0xb7;
+/**
+ * Opcodes reading stops at, as at one that does not exist: the plugin calls (plink, pcall, plinkv,
+ * pjtsr), which leave the job's own code, and xopen to xrecvex, which the engine does not run.
+ */
+const STOPS_READING = new Set([0x9f, 0xa0, 0xa2, 0xa9, 0xaf, 0xb0, 0xb1, 0xb2, 0xb3, 0xb4]);
+/**
+ * jtsr and ret: a subroutine changes registers the code after its call keeps, and the replay does
+ * not go into one (the engine runs neither). Code with one is read on but is not followed.
+ */
+const SUBROUTINE = new Set([0x0c, 0x0d]);
 const MAX_STR = 4096;
 const OP = { move: 0x00, clear: 0x01, subb: 0x03, adds: 0x04, push: 0x1e, pop: 0x1f, scat: 0x21, scut: 0x22, spaste: 0x24, serase: 0x25, xsend: 0x2a, xsendf: 0x2b, xraw: 0x75, xsendr: 0x84 } as const;
 /**
@@ -196,6 +206,8 @@ const KEEPS_ARG0 = new Set([
   0x02, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1c, 0x1d, 0x1e, 0x20,
   0x2b, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3f, 0x41, 0x47, 0x48, 0x4b, 0x4c, 0x4d, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e,
   0x5f, 0x6a, 0x6b, 0x81, 0x82,
+  // ergsysi, iupdate, irange, iincpos, tabseeku, fcomp, ppush, ppushflt, ppushy, tabsetex, generr, waitex
+  0x95, 0x97, 0x98, 0x99, 0x9a, 0xa1, 0xa3, 0xa5, 0xa7, 0xaa, 0xac, 0xae,
 ]);
 
 /** String registers S0-S7 (0x1C-0x23) and S8-SF (0x2C-0x33). */
@@ -251,7 +263,8 @@ export interface JobAnalysis extends Sends {
   onEveryPath: Sends;
   /**
    * Every instruction that can be reached was read: there is code, it ends in one the next is
-   * never reached from (an eoj or a jump), and every jump goes to an instruction that was read.
+   * never reached from (an eoj or a jump), every jump goes to an instruction that was read, and
+   * no subroutine is called.
    */
   followed: boolean;
 }
@@ -272,7 +285,7 @@ function decodeJob(code: Buffer): { instructions: Instruction[]; targets: Readon
   let pc = 0;
   while (pc + 2 <= code.length) {
     const op = code[pc]!;
-    if (op > LAST_OPCODE) break;
+    if (op > LAST_OPCODE || STOPS_READING.has(op)) break;
     const a0 = readOperand(code, pc + 2, code[pc + 1]! >> 4);
     if (!a0) break;
     const a1 = readOperand(code, a0[1], code[pc + 1]! & 0x0f);
@@ -280,6 +293,7 @@ function decodeJob(code: Buffer): { instructions: Instruction[]; targets: Readon
     starts.add(pc);
     instructions.push({ pc, op, x: a0[0], y: a1[0] });
     pc = a1[1];
+    if (SUBROUTINE.has(op)) known = false;
     if (!NEAR.has(op)) continue;
     // A target taken from a register is not known here.
     if (a0[0].mode === M.Imm32) targets.add(pc + (a0[0].imm! | 0));

@@ -68,8 +68,9 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   had passed. It is now stopped with that limit's own reason, nothing sent and no module marked.
 - **The pre-flight says `clear` only about code it followed.** Bytes carried across a jump, code the
   analyser cannot read to its end and empty code now give `not_checked`: the job is still sent and
-  the frame gate still judges it. No job is refused that was not before. The saved verdicts are
-  judged again once: warm the pre-flight cache at the desk
+  the frame gate still judges it. The analyser also reads the opcodes 0x95 to 0xB7 it stopped at
+  before, so it can now refuse a job whose forbidden send came after one, which the frame gate
+  would have refused, with a latch. The saved verdicts are judged again once: warm the pre-flight cache at the desk
   ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
 - **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
   the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage

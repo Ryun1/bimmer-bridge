@@ -539,10 +539,12 @@ the Mac judges the code first (`server/src/preflight.ts`).
   per job. For the set of sends that errs toward blocking; for their bytes it does not, since a
   jump can bring other bytes to a send than the code read in order leaves there. So `clear` needs
   more than the code in order: at every address a jump goes to, each register counts as unknown;
-  every instruction that can be reached must have been read (an opcode the analyser does not know,
-  a jump to an address it cannot tell, or no code at all fails this); and the rule must allow every
+  every instruction that can be reached must have been read (an unknown opcode, a call
+  of a subroutine or a plugin, an opcode the engine does not run, a jump to an address it cannot
+  tell, or no code at all fails this); and the rule must allow every
   send on those terms. Otherwise the verdict is `not_checked`. `would_latch` comes from the code in
-  order alone.
+  order alone, and not for a request the rule allows under KWP2000* (concept `010D`): which
+  concept the job sets is not known, so that is `not_checked`.
 - **Verdicts.** `clear`: sent. `would_latch`: refused with `[job_would_latch]`, nothing sent; in a
   batch (`ediabas_jobs`, `ediabas_read_faults`, `ediabas_vehicle_status`) the whole call is
   refused and the message names every such job, and the sweep and census mark that module

@@ -64,7 +64,43 @@ describe("judgeCode on code that jumps or cannot be followed", () => {
     expect(judgeCode(rule, Buffer.from([...START_ROUTINE, ...xsend, 0xff, 0x00])).verdict).toBe("would_latch");
   });
 
+  it("a read framed for KWP2000* is not would_latch: the gate allows it under that concept", () => {
+    const v = judgeCode(rule, Buffer.from([...moveS0([0xb8, 0x12, 0xf1, 0x02, 0x1a, 0x80]), ...xsend, ...eoj]));
+    expect(v.verdict).toBe("not_checked");
+    expect(judgeCode(rule, Buffer.from([...moveS0([0xb8, 0x12, 0xf1, 0x02, 0x31, 0x05]), ...xsend, ...eoj])).verdict).toBe("would_latch");
+  });
+
   const NOT_FOLLOWED = "its code could not be followed to its end";
+
+  it("a subroutine that changes the request between its load and the send is never clear", () => {
+    // S0 = the read; jtsr SUB; xsend; eoj; SUB: S0 = $31; ret.
+    const v = judgeCode(rule, Buffer.from([...READ_LOCAL, ...near(0x0c, xsend.length + eoj.length), ...xsend, ...eoj, ...START_ROUTINE, 0x0d, 0x00]));
+    expect(v).toEqual({ verdict: "not_checked", detail: NOT_FOLLOWED });
+  });
+
+  // One string-register or no operand each: S0 (0x1c) holds the read when the opcode runs.
+  const S0 = [0x10, 0x1c];
+  it.each([
+    ["ergsysi", 0x95], ["iupdate", 0x97], ["irange", 0x98], ["iincpos", 0x99], ["tabseeku", 0x9a], ["fcomp", 0xa1], ["ppush", 0xa3],
+    ["ppushflt", 0xa5], ["ppushy", 0xa7], ["tabsetex", 0xaa], ["generr", 0xac], ["waitex", 0xae],
+  ])("%s only reads its first operand: the read after it is clear", (_name, op) => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, op, ...S0, ...xsend, ...eoj])).verdict).toBe("clear");
+  });
+
+  it.each([
+    ["flt2fix", 0x96], ["flt2y4", 0x9b], ["flt2y8", 0x9c], ["y42flt", 0x9d], ["y82flt", 0x9e], ["ppop", 0xa4], ["ppopflt", 0xa6], ["ppopy", 0xa8],
+    ["ufix2dez", 0xab], ["ticks", 0xad], ["ssize", 0xb5], ["tabcols", 0xb6], ["tabrows", 0xb7],
+  ])("%s writes its first operand: a request in it is not known after, one loaded later is", (_name, op) => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, op, ...S0, ...xsend, ...eoj])).verdict).toBe("not_checked");
+    expect(judgeCode(rule, Buffer.from([op, ...S0, ...READ_LOCAL, ...xsend, ...eoj])).verdict).toBe("clear");
+  });
+
+  it.each([
+    ["plink", 0x9f], ["pcall", 0xa0], ["plinkv", 0xa2], ["pjtsr", 0xa9], ["xopen", 0xaf], ["xclose", 0xb0], ["xcloseex", 0xb1], ["xswitch", 0xb2],
+    ["xsendex", 0xb3], ["xrecvex", 0xb4], ["no opcode", 0xb8],
+  ])("%s ends the following", (_name, op) => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, op, 0x00, ...eoj]))).toEqual({ verdict: "not_checked", detail: NOT_FOLLOWED });
+  });
   it.each([
     ["an unknown opcode before the send", [0xff, 0x00, ...START_ROUTINE, ...xsend, ...eoj]],
     ["an operand cut off by the end", [...READ_LOCAL, ...xsend, 0x00, 0x18, 0x1c, 0x09, 0x00, 0x83]],
