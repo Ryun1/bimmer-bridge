@@ -58,6 +58,24 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
 ([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
 
+**An OBD log as a spreadsheet, as a chart, and in the session report** (issues #163 and #42).
+`bimmer-bridge-obdlog export <session>` saves a log as CSV, one row per reading with its own time,
+in the captures folder or as `--out` names it, never over a file. `obd_log_read` takes `pids` (up to
+six) and then answers with a table of their mean per bucket, which Claude can chart as it is; a gap
+always leaves a row with no values, however short, so no line is drawn across it.
+`ediabas_session_report` lists the OBD logs of the same day under `## OBD logs` when `obdReader` is
+set. All three read files only ([tools.md](docs/tools.md#obd_log_read), [obd.md](docs/obd.md#session-files)).
+
+**An OBD log that is still starting can be stopped** (issue #181). Opening the reader takes
+seconds, up to about 20 over Bluetooth LE, and until it was open nothing knew a log was on its
+way: a recorder told to close then started the log all the same and exited under it (a session
+file with no `end` line), and `obd_log_stop` answered that nothing was running, after which the log
+ran. Now a closing recorder refuses the start (`obd_no_daemon`), and `obd_log_stop` answers at once
+that the log was stopped before it recorded anything (the start answers `cancelled`); either way
+the reader is closed and no session file is left. A closing recorder also refuses reads that
+arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
+bridge ([tools.md](docs/tools.md#obd_log_stop)).
+
 **`scripts/update-mac.sh` in a source checkout.** After a pull that brought something it goes on
 with the `update-mac.sh` it pulled, so a new build step is not left out until the next run. A
 failed or interrupted `npm ci`, typecheck, test or build now leaves the server's old packages and

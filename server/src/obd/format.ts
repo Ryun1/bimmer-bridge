@@ -86,6 +86,8 @@ export interface LogStatusResult {
 
 export interface LogStopResult {
   stopped: boolean;
+  /** No log was running yet, but one was starting: it was cancelled. */
+  starting?: boolean;
   session?: string;
   endReason?: string | null;
   summary?: string;
@@ -251,6 +253,7 @@ export function formatLogStop(r: LogStopResult | null): string {
     const head = `OBD log stopped: ${t(r.session ?? "", 120)} (${t(r.endReason ?? "stopped", 80)}).`;
     return [head, ...(r.summary === undefined || r.summary === "" ? [] : [r.summary]), STOP_UNPLUG_LINE].join("\n\n");
   }
+  if (r.starting === true) return `The OBD log was still starting (the reader was being opened), so it was stopped before it recorded anything.\n\n${STOP_UNPLUG_LINE}`;
   const out = "No OBD log was running, so nothing was stopped.";
   if (r.session === undefined || r.summary === undefined) return `${out}\n\n${STOP_UNPLUG_LINE}`;
   return `${out}\n\nThe last log, ${t(r.session, 120)}, had already ended (${t(r.endReason ?? "reason not recorded", 80)}). Its summary:\n\n${r.summary}\n\n${STOP_UNPLUG_LINE}`;

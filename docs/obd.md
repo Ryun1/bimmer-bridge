@@ -172,7 +172,7 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 | `obd_log_status` | the running log: time so far, samples, gaps, rates, last values, and the live page's address |
 | `obd_log_stop` | stops the log and returns its summary |
 | `obd_log_list` | the recorded sessions, newest first |
-| `obd_log_read` | the summary of any session, optionally a time window and bucket size |
+| `obd_log_read` | the summary of any session, optionally a time window and bucket size; with `pids`, a table of up to 6 PIDs over time to draw a chart from |
 | `obd_log_compare` | the fuel trims of two sessions side by side, by engine speed and load |
 
 | Preset | PIDs |
@@ -212,6 +212,7 @@ bimmer-bridge-obdlog status
 bimmer-bridge-obdlog stop
 bimmer-bridge-obdlog list
 bimmer-bridge-obdlog summary <session>
+bimmer-bridge-obdlog export <session>
 ```
 
 Also `read <pid…>`, `dtcs` and `--max-minutes N`. In a checkout it is
@@ -323,6 +324,18 @@ The summary (`obd_log_stop`, `obd_log_read`, the CLI's `summary`) is what Claude
 one row per PID (count, rate, min, mean, max, last), events in time order (thresholds crossed,
 sudden steps, gaps, how the log ended) and min/mean/max per time bucket. Claude can file it with
 your own car notes and compare drives.
+
+**A chart.** Ask Claude to chart a log: `obd_log_read` with `pids` gives it up to six PIDs as a
+table, the mean per bucket, with an empty row wherever the log has a gap.
+
+**A spreadsheet.** `bimmer-bridge-obdlog export <session>` saves the whole log as
+`<session>.csv` in the captures folder (`capturesDir`), or as the file `--out` names; it never
+writes over a file. It has one row per reading, not a column per PID: the car answers one PID at a
+time, so no two readings share a time. Filter or pivot on the `key` column to get one PID, and
+plot `value` against `offset_s` (seconds from the start). A gap is a row with no value and its
+length and reason in `note`. The file holds no VIN and no location.
+
+**The session report** (`ediabas_session_report`) lists the logs of the same day.
 
 **Comparing two logs.** Two drives never line up by time, so `obd_log_compare` (the CLI's
 `compare <a> <b>`) compares the fuel trims of two sessions by operating condition: for each bank
