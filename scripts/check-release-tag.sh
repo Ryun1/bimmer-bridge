@@ -14,8 +14,7 @@
 # The second half reads this checkout only (no fetch): it needs the whole history, which
 # release.yml's checkouts fetch (fetch-depth: 0, which also brings every branch). In a shallow
 # checkout a commit of main can look as if it were not on main, and the check then fails: closed.
-# It does not ask whether CI passed on the commit: `scripts/release.sh` green on the commit, then the
-# tag, is the owner's order at the desk (docs/development.md, "Releasing").
+# Whether CI passed on the commit is scripts/check-ci-passed.sh's question, which release.yml asks next.
 set -euo pipefail
 
 [ $# -eq 1 ] || { echo "usage: scripts/check-release-tag.sh REF" >&2; exit 2; }
