@@ -124,7 +124,11 @@ final class Relay: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 chunkQueue = chunks(line, size: writeBytes)
             }
             if writeType == .withoutResponse {
-                guard writeGate.mayWrite(hasRoom: p.canSendWriteWithoutResponse) else { return }  // peripheralIsReady resumes
+                switch writeGate.ask(hasRoom: p.canSendWriteWithoutResponse) {
+                case .wait: return  // peripheralIsReady resumes
+                case .goWithoutRoom: emit([("event", .text("forced-write")), ("bytes", .number(chunkQueue[0].count))])
+                case .go: break
+                }
                 p.writeValue(Data(chunkQueue.removeFirst()), for: w, type: .withoutResponse)
             } else {
                 guard !awaitingResponse else { return }  // didWriteValueFor resumes

@@ -161,12 +161,13 @@ func chunks(_ line: [UInt8], size: Int) -> [[UInt8]] {
 /// false on a fresh connection until something has been written, and `peripheralIsReady` then never
 /// comes: so the first write is tried whatever it says, and every later one waits for room.
 struct WriteGate {
+    enum Answer { case go, goWithoutRoom, wait }
     private var tried = false
 
-    mutating func mayWrite(hasRoom: Bool) -> Bool {
-        guard hasRoom || !tried else { return false }
+    mutating func ask(hasRoom: Bool) -> Answer {
+        guard hasRoom || !tried else { return .wait }
         tried = true
-        return true
+        return hasRoom ? .go : .goWithoutRoom
     }
 }
 
@@ -336,12 +337,12 @@ func runSelfTest() -> Bool {
 
     do {
         var g = WriteGate()
-        check("write gate: the first write goes without room", g.mayWrite(hasRoom: false))
-        check("write gate: the second waits for room", !g.mayWrite(hasRoom: false))
-        check("write gate: it goes once there is room", g.mayWrite(hasRoom: true))
-        check("write gate: then waits again", !g.mayWrite(hasRoom: false))
+        check("write gate: the first write goes without room", g.ask(hasRoom: false) == .goWithoutRoom)
+        check("write gate: the second waits for room", g.ask(hasRoom: false) == .wait)
+        check("write gate: it goes once there is room", g.ask(hasRoom: true) == .go)
+        check("write gate: then waits again", g.ask(hasRoom: false) == .wait)
         var h = WriteGate()
-        check("write gate: a first write with room uses up the free one", h.mayWrite(hasRoom: true) && !h.mayWrite(hasRoom: false))
+        check("write gate: a first write with room uses up the free one", h.ask(hasRoom: true) == .go && h.ask(hasRoom: false) == .wait)
     }
 
     check("json: event with escaped text",
