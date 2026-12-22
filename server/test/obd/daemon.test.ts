@@ -18,9 +18,9 @@ import { FakeElm, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
 
-/** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
+/** An ISO 14230-4 frame from the engine module (0x12), spaces on, checksum right. */
 function kwp(data: number[]): string {
-  const bytes = [0x80 | data.length, 0xf1, 0x10, ...data];
+  const bytes = [0x80 | data.length, 0xf1, 0x12, ...data];
   return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 }
 const RPM_800 = kwp([0x41, 0x0c, (800 * 4) >> 8, (800 * 4) & 0xff]);
@@ -382,8 +382,8 @@ describe("obdlogd", () => {
     }>("dtcs");
     expect(d.mil).toBe(true);
     expect(d.count).toBe(1);
-    expect(d.stored).toEqual([{ source: "10", codes: ["P0171"] }]);
-    expect(d.pending).toEqual([{ source: "10", codes: [] }]);
+    expect(d.stored).toEqual([{ source: "12", codes: ["P0171"] }]);
+    expect(d.pending).toEqual([{ source: "12", codes: [] }]);
     expect(d.freezeFrame.dtc).toBe("P0171");
     expect(d.freezeFrame.values.find((v) => v.key === "rpm")?.value).toBe(1500);
     expect(JSON.stringify(d)).not.toMatch(/lean|mixture/i);
@@ -405,6 +405,60 @@ describe("obdlogd", () => {
     expect(d.freezeFrame).toMatchObject({ dtc: "P0171", values: [], incomplete: true });
     const asked = (elms[0]?.written ?? []).filter((l) => /^02..00$/.test(l) && l !== "020200");
     expect(asked).toEqual(["020300"]);
+  });
+
+  describe("two modules answer, in the car's order: the gearbox (18), then the engine (12)", () => {
+    const from = (source: number, data: number[]) => {
+      const bytes = [0x80 | data.length, 0xf1, source, ...data];
+      return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    };
+    const both = (gearbox: number[], engine: number[]) => `${from(0x18, gearbox)}\r${from(0x12, engine)}`;
+    const TWO: Record<string, FakeReply> = {
+      "0100": both([0x41, 0x00, 0x80, 0x18, 0x00, 0x11], [0x41, 0x00, 0x98, 0x02, 0x20, 0x11]),
+      "0101": both([0x41, 0x01, 0x00, 0x04, 0x00, 0x00], [0x41, 0x01, 0x82, 0x07, 0x61, 0x00]),
+      "03": both([0x43, 0, 0, 0, 0, 0, 0], [0x43, 0x01, 0x28, 0x03, 0x00, 0, 0]),
+      "07": "NO DATA",
+      "020200": both([0x42, 0x02, 0x00, 0x00, 0x00], [0x42, 0x02, 0x00, 0x01, 0x28]),
+      "020C00": both([0x42, 0x0c, 0x00, 0x00, 0x00], [0x42, 0x0c, 0x00, 0x17, 0x70]),
+      // Only the gearbox answers this one: no value of the engine's freeze frame.
+      "020D00": from(0x18, [0x42, 0x0d, 0x00, 0x30]),
+      "010C": both([0x41, 0x0c, 0x00, 0x00], [0x41, 0x0c, 0x0b, 0xb8]),
+    };
+
+    interface Dtcs {
+      mil: boolean | null;
+      count: number | null;
+      modules?: { source: string; mil: boolean; count: number }[];
+      freezeFrame: { dtc: string | null; source?: string; values: { key: string; value: number | null }[] };
+    }
+
+    it("dtcs: the MIL is lit when any module says so, with each module's own; the freeze frame is the module's that has one", async () => {
+      await daemon({}, TWO);
+      const d = await (await client()).call<Dtcs>("dtcs");
+      expect(d).toMatchObject({
+        mil: true,
+        count: 2,
+        modules: [
+          { source: "18", mil: false, count: 0 },
+          { source: "12", mil: true, count: 2 },
+        ],
+      });
+      expect(d.freezeFrame).toMatchObject({ dtc: "P0128", source: "12" });
+      expect(d.freezeFrame.values.map((v) => [v.key, v.value])).toEqual([["rpm", 1500]]);
+    });
+
+    it("dtcs: no module with a freeze frame is none stored, and no answer to 01 01 is no MIL", async () => {
+      await daemon({}, { ...TWO, "0101": "NO DATA", "020200": both([0x42, 0x02, 0x00, 0x00, 0x00], [0x42, 0x02, 0x00, 0x00, 0x00]) });
+      const d = await (await client()).call<Dtcs>("dtcs");
+      expect(d).toMatchObject({ mil: null, count: null, modules: [], freezeFrame: { dtc: null, values: [] } });
+      expect("source" in d.freezeFrame).toBe(false);
+    });
+
+    it("read gives the engine's value, not the first module's", async () => {
+      await daemon({}, TWO);
+      const r = await (await client()).call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] });
+      expect(r.values[0]?.value).toBe(750);
+    });
   });
 
   it("a session that times out three times in a row is closed (nothing written to it), so the next read opens afresh", async () => {

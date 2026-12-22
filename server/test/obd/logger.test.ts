@@ -12,9 +12,9 @@ import { FakeElm, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
 const START = Date.parse("2026-12-15T09:00:00.000Z");
 
-/** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
+/** An ISO 14230-4 frame from the engine module (0x12), spaces on, checksum right. */
 function kwp(data: number[]): string {
-  const bytes = [0x80 | data.length, 0xf1, 0x10, ...data];
+  const bytes = [0x80 | data.length, 0xf1, 0x12, ...data];
   return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 }
 const rpmReply = (rpm: number) => kwp([0x41, 0x0c, (rpm * 4) >> 8, (rpm * 4) & 0xff]);
@@ -629,6 +629,31 @@ describe("Logger", () => {
     expect(r.elms[0]?.overlapped).toEqual([]);
   });
 
+  describe("two modules answer, the gearbox (18) before the engine (12)", () => {
+    const from = (source: number, data: number[]) => {
+      const bytes = [0x80 | data.length, 0xf1, source, ...data];
+      return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    };
+    const rpmFrom = (source: number, rpm: number) => from(source, [0x41, 0x0c, (rpm * 4) >> 8, (rpm * 4) & 0xff]);
+
+    it("a sample is the engine's; one only another module answered carries that module as src", async () => {
+      const r = rig(
+        [(c) => ({ "010C": costs(c, 160, (n) => (n === 2 ? rpmFrom(0x18, 640) : `${rpmFrom(0x18, 640)}\r${rpmFrom(0x12, 750)}`)) })],
+        { weights: { rpm: 1 }, maxDurationMs: 1_000 },
+      );
+      await r.logger.run();
+      const rpm = samplesOf(r.lines(), "0C");
+      expect(rpm.length).toBeGreaterThan(3);
+      expect(rpm.map((l) => [l.v, l.src]).slice(0, 4)).toEqual([
+        [750, undefined],
+        [640, "18"],
+        [750, undefined],
+        [750, undefined],
+      ]);
+      expect("src" in (rpm[0] ?? {})).toBe(false);
+    });
+  });
+
   it("a one-shot during logging gets its reply and runs between two logger requests", async () => {
     const r = rig(
       [(c) => ({ "010C": costs(c, 160, rpmReply(750)), "0105": costs(c, 160, coolantReply(90)) })],
@@ -641,7 +666,7 @@ describe("Logger", () => {
       const b = await s.send("0105");
       return [a, b];
     });
-    expect(reply[0]).toMatchObject({ kind: "frames", frames: [{ source: 0x10, bytes: [0x41, 0x05, 130] }] });
+    expect(reply[0]).toMatchObject({ kind: "frames", frames: [{ source: 0x12, bytes: [0x41, 0x05, 130] }] });
     await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(8));
     r.logger.stop("stopped by user");
     await run;

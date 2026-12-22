@@ -301,9 +301,10 @@ describe("the tools against obdlogd on FakeElm", () => {
     expect(r.text).toBe(
       [
         "MIL (check engine light): on; 1 stored code (01 01).",
+        "  module 10: on, 1 stored code",
         "Stored codes (03): P0171 (module 10)",
         "Pending codes (07): none",
-        "Freeze frame (02, frame 00), stored with P0171:",
+        "Freeze frame (02, frame 00) of module 10, stored with P0171:",
         "  Engine speed (rpm, 0C): 1500 rpm",
       ].join("\n"),
     );

@@ -9,14 +9,14 @@ import { BridgeError, cleanText } from "../errors.js";
 import { openBlePort } from "./blePort.js";
 import { Dashboard, type DashboardEvent, type DashboardOptions } from "./dashboard.js";
 import { dashboardPids } from "./dashboardMeta.js";
-import { decodeDtcs, decodeVin, supportedPids } from "./decode.js";
+import { currentValue, decodeDtcs, decodeVin, pidValue, supportedPids } from "./decode.js";
 import { LogEndedError, Logger, type LoggerObserver, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy, type ObdRequest } from "./policy.js";
 import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
 import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
-import type { Reply } from "./reply.js";
+import { answers, preferEngine, sourceHex, type Reply } from "./reply.js";
 import { ElmSession, TIMEOUTS_FOR_LOST, type ElmInfo } from "./session.js";
 import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
@@ -117,7 +117,6 @@ const MAX_PIDS = 12;
 const FREEZE_KEYS = ["fuel_status", "load", "coolant", "stft_b1", "ltft_b1", "stft_b2", "ltft_b2", "map", "rpm", "speed", "timing", "iat", "maf", "throttle"];
 
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
-const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : "internal_error");
 
 /** A session file's line as the live page's event: an `error` line is `readfail` (never `error`); the `type` is dropped; the header is not sent. */
@@ -331,19 +330,6 @@ function describe(r: ObdRequest): string {
   return `service ${s}${r.pid === undefined ? "" : ` PID ${Number.isInteger(r.pid) ? hex2(r.pid) : "??"}`}`;
 }
 
-/** A PID value from a `4x <pid> [frame] data…` reply, or why there is none. */
-function pidValue(def: PidDef, reply: Reply, service: number, frame?: number): { value: number } | { status: string } {
-  if (reply.kind === "status") return { status: reply.status };
-  if (reply.kind !== "frames") return { status: "mismatch" };
-  if (reply.frames.length === 0) return { status: "no_data" };
-  const skip = frame === undefined ? 2 : 3;
-  const f = reply.frames.find(
-    (fr) => fr.bytes[0] === 0x40 + service && fr.bytes[1] === def.pid && (frame === undefined || fr.bytes[2] === frame) && fr.bytes.length >= skip + def.bytes,
-  );
-  if (!f) return { status: "mismatch" };
-  return { value: round3(def.decode(f.bytes.slice(skip, skip + def.bytes))) };
-}
-
 /** `ATRV` at the start of an op (design §5.9): the port voltage, or null when the reader gave none in time. */
 async function opVolts(s: ElmSession): Promise<number | null> {
   try {
@@ -353,8 +339,6 @@ async function opVolts(s: ElmSession): Promise<number | null> {
     throw e;
   }
 }
-
-const sourceHex = (n: number) => n.toString(16).toUpperCase().padStart(n > 0xff ? 3 : 2, "0");
 
 export async function startDaemon(opts: DaemonOptions): Promise<DaemonHandle> {
   const sock = socketPath(opts.dataDir);
@@ -802,7 +786,7 @@ class Daemon implements DaemonHandle {
         for (const r of reqs) {
           let v: { value: number } | { status: string };
           try {
-            v = pidValue(r.def, await s.send(r.line), 0x01);
+            v = currentValue(r.def, await s.send(r.line));
           } catch (e) {
             if (e instanceof BridgeError && e.code === "obd_timeout") v = { status: "timeout" };
             else throw e;
@@ -848,20 +832,23 @@ class Daemon implements DaemonHandle {
 
     const volts = await opVolts(s);
     const milDef = pidDef("dtc_count");
-    const milFrames = await frames(line(p, { service: 0x01, pid: milDef.pid }));
-    const milFrame = milFrames.find((f) => f.bytes[0] === 0x41 && f.bytes[1] === 0x01 && f.bytes.length >= 3);
-    const a = milFrame?.bytes[2];
+    const mil = await s.send(line(p, { service: 0x01, pid: milDef.pid }));
+    // Bit 7 of the first byte is the module's MIL, the rest its stored-code count.
+    const modules = answers(mil, { service: 0x01, pid: milDef.pid }).flatMap(({ source, data: [a] }) =>
+      a === undefined ? [] : [{ source: sourceHex(source), mil: (a & 0x80) !== 0, count: a & 0x7f }],
+    );
     const stored = perSource(decodeDtcs(await frames(line(p, { service: 0x03 })), protocol));
     const pending = perSource(decodeDtcs(await frames(line(p, { service: 0x07 })), protocol));
 
-    // The freeze frame: PID 02 is the DTC that stored it; 0000 means there is none.
-    const ffFrames = await frames(line(p, { service: 0x02, pid: 0x02, frame: 0x00 }));
-    const ff = ffFrames.find((f) => f.bytes[0] === 0x42 && f.bytes[1] === 0x02 && f.bytes[2] === 0x00 && f.bytes.length >= 5);
+    // The freeze frame: PID 02 is the DTC that stored it; 0000 means that module has none.
+    const ffReply = await s.send(line(p, { service: 0x02, pid: 0x02, frame: 0x00 }));
+    const holders = answers(ffReply, { service: 0x02, pid: 0x02, frame: 0x00 }).filter(({ data: [hi, lo] }) => (hi ?? 0) !== 0 || (lo ?? 0) !== 0);
+    const ff = preferEngine(holders, 2);
     let dtc: string | null = null;
     const values: { pid: string; key: string; name: string; unit: string; value: number | null; status?: string }[] = [];
     let incomplete = false;
-    if (ff && (ff.bytes[3] !== 0 || ff.bytes[4] !== 0)) {
-      dtc = decodeDtcs([{ source: ff.source, bytes: [0x43, ff.bytes[3] ?? 0, ff.bytes[4] ?? 0] }], "kwp")[0]?.codes[0] ?? null;
+    if (ff) {
+      dtc = decodeDtcs([{ source: ff.source, bytes: [0x43, ...ff.data.slice(0, 2)] }], "kwp")[0]?.codes[0] ?? null;
       for (const key of FREEZE_KEYS) {
         const def = pidDef(key);
         let reply: Reply;
@@ -875,17 +862,19 @@ class Daemon implements DaemonHandle {
           }
           throw e;
         }
-        const v = pidValue(def, reply, 0x02, 0x00);
-        if ("value" in v) values.push({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, value: v.value });
+        // Only that module's: another's value is not from the moment this code was stored.
+        const a = answers(reply, { service: 0x02, pid: def.pid, frame: 0x00 }).find((x) => x.source === ff.source && x.data.length >= def.bytes);
+        if (a) values.push({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, value: pidValue(def, a) });
       }
     }
     return {
       volts,
-      mil: a === undefined ? null : (a & 0x80) !== 0,
-      count: a === undefined ? null : a & 0x7f,
+      mil: modules.length === 0 ? null : modules.some((m) => m.mil),
+      count: modules.length === 0 ? null : modules.reduce((n, m) => n + m.count, 0),
+      modules,
       stored,
       pending,
-      freezeFrame: { dtc, values, ...(incomplete ? { incomplete: true } : {}) },
+      freezeFrame: { dtc, ...(ff ? { source: sourceHex(ff.source) } : {}), values, ...(incomplete ? { incomplete: true } : {}) },
     };
   }
 

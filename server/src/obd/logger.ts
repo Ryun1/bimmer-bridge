@@ -1,7 +1,8 @@
 import { BridgeError, cleanText } from "../errors.js";
+import { currentValue } from "./decode.js";
 import { pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy } from "./policy.js";
-import type { Reply } from "./reply.js";
+import { ENGINE_MODULE, sourceHex } from "./reply.js";
 import { WeightedScheduler } from "./scheduler.js";
 import { TIMEOUTS_FOR_LOST, type ElmSession } from "./session.js";
 import type { SessionLine, SessionWriter } from "./sessionFile.js";
@@ -12,7 +13,8 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
  * - A sample's `t` is the wall clock at the middle of the request, `lat` its round trip, `m`
  *   monotonic ms since the start. `ATRV` is sampled every `voltsEverySec` as pid `ATRV`.
  * - A reply is a sample only if a frame's data starts `41 <pid>` with the PID's bytes; anything
- *   else is an `error` line (`mismatch`, `no_data`, a status, `timeout`).
+ *   else is an `error` line (`mismatch`, `no_data`, a status, `timeout`). When several modules
+ *   answer it is the engine's; a value only another module gave carries that module as `src`.
  * - The link is lost when a write or the port fails, or after 3 timeouts in a row: a `gap` line,
  *   then a new session through `deps.session()` with 1/2/4/8 s backoff (capped at 8); the gap
  *   line is written when the link is back (or the log ends), with `lastError` when an open failed.
@@ -102,7 +104,6 @@ const BACKOFF_CAP_MS = 8000;
 const LAST_ERROR_MAX = 160;
 
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
-const round3 = (v: number) => Math.round(v * 1000) / 1000;
 /** A service-01 request for a PID key or hex, built from numbers by `buildRequest`. */
 function pidRequest(policy: ObdPolicy, key: string): PidRequest {
   const def = pidByKey(key);
@@ -343,30 +344,20 @@ export class Logger {
     const r = await this.timed((s) => s.send(req.line));
     if ("err" in r) return this.sendFailed(r.err, req.hex);
     this.timeouts = 0;
-    const value = this.valueOf(req, r.ok);
-    if (typeof value === "number") {
-      this.sample(req.hex, value, r.t, r.m, r.lat);
+    const got = currentValue(req.def, r.ok);
+    if ("value" in got) {
+      this.sample(req.hex, got.value, r.t, r.m, r.lat, got.source === ENGINE_MODULE ? undefined : sourceHex(got.source));
       this.quietSince = null;
       if (req.def.key === "rpm") {
-        if (value > 0) this.rpmZeroSince = null;
+        if (got.value > 0) this.rpmZeroSince = null;
         else this.rpmZeroSince ??= this.deps.clock.mono();
       }
     } else {
-      this.error(req.hex, value, r.t, r.m);
+      this.error(req.hex, got.status, r.t, r.m);
       // A status (NO DATA, bus errors) or an empty reply is the car not answering; a mismatch is an answer.
-      if (value !== "mismatch") this.quietSince ??= this.deps.clock.mono();
+      if (got.status !== "mismatch") this.quietSince ??= this.deps.clock.mono();
     }
     return null;
-  }
-
-  /** The decoded value, or the error status for the `error` line. */
-  private valueOf(req: PidRequest, reply: Reply): number | string {
-    if (reply.kind === "status") return reply.status;
-    if (reply.kind !== "frames") return "mismatch";
-    if (reply.frames.length === 0) return "no_data";
-    const f = reply.frames.find((fr) => fr.bytes[0] === 0x41 && fr.bytes[1] === req.def.pid && fr.bytes.length >= 2 + req.def.bytes);
-    if (!f) return "mismatch";
-    return round3(req.def.decode(f.bytes.slice(2, 2 + req.def.bytes)));
   }
 
   /** Reads `ATRV`; returns a link-lost reason, or null. */
@@ -470,8 +461,8 @@ export class Logger {
     }
   }
 
-  private sample(pid: string, v: number, t: string, m: number, lat: number): void {
-    this.append({ t, m, pid, v, lat });
+  private sample(pid: string, v: number, t: string, m: number, lat: number, src?: string): void {
+    this.append({ t, m, pid, v, lat, ...(src === undefined ? {} : { src }) });
     this.samples++;
     this.counts.set(pid, (this.counts.get(pid) ?? 0) + 1);
     this.last.set(pid, { v, t });

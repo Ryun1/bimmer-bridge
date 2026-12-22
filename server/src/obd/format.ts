@@ -49,12 +49,16 @@ export interface ReadResult {
 
 export interface DtcResult {
   volts?: number | null;
+  /** Lit when any module says so; null when none answered `01 01`. */
   mil: boolean | null;
+  /** The modules' stored-code counts together. */
   count: number | null;
+  /** What each module that answered `01 01` said; absent from an older recorder, which gave the first module's only. */
+  modules?: { source: string; mil: boolean; count: number }[];
   stored: { source: string; codes: string[] }[];
   pending: { source: string; codes: string[] }[];
-  /** `incomplete`: the reader stopped answering part-way, so the rest was not asked. */
-  freezeFrame: { dtc: string | null; values: ReadValue[]; incomplete?: boolean };
+  /** `source`: the module it is from (absent from an older recorder). `incomplete`: the reader stopped answering part-way, so the rest was not asked. */
+  freezeFrame: { dtc: string | null; source?: string; values: ReadValue[]; incomplete?: boolean };
 }
 
 export interface LogStartResult {
@@ -176,17 +180,21 @@ function codesBySource(list: { source: string; codes: string[] }[]): string {
   return withCodes.map((x) => `${x.codes.map((c) => t(c, 8)).join(", ")} (module ${t(x.source, 4)})`).join("; ");
 }
 
+const storedCodes = (n: number) => `${n} stored code${n === 1 ? "" : "s"}`;
+
 export function formatDtcs(d: DtcResult, warnBelowVolts: number | undefined): string {
   const out: string[] = [];
   const warning = portVoltsWarning(d.volts ?? null, warnBelowVolts);
   if (warning !== null) out.push(warning);
   if (d.mil === null) out.push("MIL (check engine light): not read (no answer to 01 01).");
-  else out.push(`MIL (check engine light): ${d.mil ? "on" : "off"}; ${d.count ?? 0} stored code${d.count === 1 ? "" : "s"} (01 01).`);
+  else out.push(`MIL (check engine light): ${d.mil ? "on" : "off"}; ${storedCodes(d.count ?? 0)} (01 01).`);
+  for (const m of d.modules ?? []) out.push(`  module ${t(m.source, 4)}: ${m.mil ? "on" : "off"}, ${storedCodes(m.count)}`);
   out.push(`Stored codes (03): ${codesBySource(d.stored)}`);
   out.push(`Pending codes (07): ${codesBySource(d.pending)}`);
   if (d.freezeFrame.dtc === null) out.push("Freeze frame (02, frame 00): none stored.");
   else {
-    out.push(`Freeze frame (02, frame 00), stored with ${t(d.freezeFrame.dtc, 8)}:`);
+    const of = d.freezeFrame.source === undefined ? "" : ` of module ${t(d.freezeFrame.source, 4)}`;
+    out.push(`Freeze frame (02, frame 00)${of}, stored with ${t(d.freezeFrame.dtc, 8)}:`);
     if (d.freezeFrame.values.length === 0) out.push("  no values answered");
     for (const v of d.freezeFrame.values) out.push(`  ${valueLine(v)}`);
     if (d.freezeFrame.incomplete === true) out.push("  the reader stopped answering, so the rest of the freeze frame was not asked");

@@ -34,6 +34,37 @@ export type Reply =
 
 export type Protocol = "iso9141" | "kwp" | "can";
 
+/**
+ * The engine module's (DME's) K-line address on the E61 this was built on: its replies carry source
+ * `12`, the gearbox module's `18`, and the gearbox answers first (at the car, 2026-12-20:
+ * docs/history/results/2026-12-20-obd-first-run.md).
+ */
+export const ENGINE_MODULE = 0x12;
+
+/** One module's answer to a request: the data bytes after the service, the PID and any frame number. */
+export interface Answer {
+  source: number;
+  data: number[];
+}
+
+/** Every positive answer in `reply` to `service` `pid` (and `frame`, for service 02), with the module it came from, in the order they came. */
+export function answers(reply: Reply, q: { service: number; pid: number; frame?: number }): Answer[] {
+  if (reply.kind !== "frames") return [];
+  const head = [0x40 + q.service, q.pid, ...(q.frame === undefined ? [] : [q.frame])];
+  return reply.frames.filter((f) => head.every((b, i) => f.bytes[i] === b)).map((f) => ({ source: f.source, data: f.bytes.slice(head.length) }));
+}
+
+/** The engine's answer when it gave one of at least `bytes` data bytes, else the first module's that did. */
+export function preferEngine(list: Answer[], bytes: number): Answer | undefined {
+  const whole = list.filter((a) => a.data.length >= bytes);
+  return whole.find((a) => a.source === ENGINE_MODULE) ?? whole[0];
+}
+
+/** A module's address as the tools and the session file give it: `12`, or a CAN id's three digits. */
+export function sourceHex(source: number): string {
+  return source.toString(16).toUpperCase().padStart(source > 0xff ? 3 : 2, "0");
+}
+
 const STATUSES: readonly [RegExp, Status][] = [
   [/^NO DATA$/, "no_data"],
   [/^STOPPED$/, "stopped"],
