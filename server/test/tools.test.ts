@@ -768,6 +768,7 @@ describe("ediabas_job", () => {
       ["ediabas_read_faults", { ecus: ["NVE_65"] }],
       ["ediabas_changes", {}],
       ["ediabas_session_report", {}],
+      ["ediabas_visit_report", {}],
     ] as const) {
       const r = await call(tool, args);
       expect(r.isError, tool).toBe(true);
@@ -1158,6 +1159,32 @@ describe("ediabas_changes", () => {
     const r = await call("ediabas_changes");
     expect(r.isError).toBeFalsy();
     expect(r.text).toMatch(/^Only one car session is stored/);
+  });
+});
+
+describe("ediabas_visit_report", () => {
+  it("writes one HTML file, answers with its path and what it holds, and sends nothing", async () => {
+    await mkdir(join(dir, "data", "sessions"), { recursive: true });
+    const at = "2026-12-02T09:00:00Z";
+    await writeFile(join(dir, "data", "sessions", "2026-12-02T09-00-00Z.json"), JSON.stringify({ reads: { "CAS:FS_LESEN": { ecu: "CAS", job: "FS_LESEN", args: "", at, variant: null, sets: [{ F_ORT_NR: 1, F_ORT_TEXT: "Fault 1" }] } } }));
+    const { call, auditLines } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    const r = await call("ediabas_visit_report");
+    expect(r.isError).toBeFalsy();
+    const path = /^Saved to (.*bridge-visit-2026-12-02-\d{4}\.html)\.\n/.exec(r.text)?.[1];
+    expect(await readFile(path!, "utf8")).toMatch(/^<!DOCTYPE html>[\s\S]*Fault 1/);
+    expect(r.text).toContain("- OBD logs: no OBD reader is set");
+    expect((await call("ediabas_visit_report", { session: "2020-01-01T00:00:00Z" })).text).toMatch(/^No car session started at 2020/);
+    expect(await readdir(join(dir, "data", "captures"))).toHaveLength(1);
+    expect(agent.requests).toHaveLength(0);
+    expect((await auditLines())[0]).toMatch(/\tediabas_visit_report\tok\t\d+\tjob=\(visit report\)$/);
+  });
+
+  it("a captures folder that cannot be written: a config_error naming it", async () => {
+    await mkdir(join(dir, "data", "sessions"), { recursive: true });
+    await writeFile(join(dir, "data", "sessions", "2026-12-02T09-00-00Z.json"), JSON.stringify({ reads: { "CAS:FS_LESEN": { ecu: "CAS", job: "FS_LESEN", args: "", at: "2026-12-02T09:00:00Z", variant: null, sets: [] } } }));
+    await writeFile(join(dir, "data", "captures"), "not a folder");
+    const { call } = await connect({ env: { EDIABAS_DATA_DIR: join(dir, "data") } });
+    expect((await call("ediabas_visit_report")).text).toMatch(/^\[config_error\] The visit report could not be saved in the captures folder /);
   });
 });
 

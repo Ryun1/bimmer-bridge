@@ -74,7 +74,7 @@ function documentedArgs(section: string): string[] {
   return [...part.matchAll(/^\| `([A-Za-z]+)` \|/gm)].map((m) => m[1]!).sort();
 }
 
-const WORDS: Record<string, number> = { three: 3, eight: 8, nine: 9, seventeen: 17, "twenty-three": 23, "thirty-one": 31, "thirty-two": 32 };
+const WORDS: Record<string, number> = { three: 3, eight: 8, nine: 9, seventeen: 17, "twenty-three": 23, "twenty-four": 24, eighteen: 18, "thirty-one": 31, "thirty-two": 32 };
 /** A count as the docs write it: digits or one of the words above. */
 function count(text: string): number {
   const n = /^\d+$/.test(text) ? Number(text) : WORDS[text.toLowerCase()];

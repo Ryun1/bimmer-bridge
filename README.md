@@ -1,8 +1,8 @@
 # bimmer-bridge
 
 A read-only bridge that lets Claude read diagnostics from a BMW through EDIABAS's SGBD files. A
-local MCP server (`server/`, TypeScript) gives Claude Code and the Claude desktop app twenty-three
-tools: the seventeen `ediabas_*` tools (`ediabas_drain_read` is the daily battery-drain read in
+local MCP server (`server/`, TypeScript) gives Claude Code and the Claude desktop app twenty-four
+tools: the eighteen `ediabas_*` tools (`ediabas_drain_read` is the daily battery-drain read in
 one tool); `bridge_health`, `bridge_logs_list` and `bridge_logs_read`; and `car_log_add`,
 `car_log_list` and `car_log_remove`, the owner's dated log of what was done to the car (a file on
 the Mac). Setting `obdReader` adds nine `obd_*` tools for a Bluetooth OBD reader
