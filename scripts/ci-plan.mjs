@@ -37,7 +37,7 @@ const pullRequest = event === "pull_request";
 const macos = !pullRequest || paths.length === 0 || !paths.every(isDoc);
 
 // Folders the parity job reads nothing of, but for the files in PARITY_READS and every project file
-// (.csproj): a test of the reference reads all of the repo's, watch/agent/'s too.
+// (.csproj): a test of the reference reads all of the repo's, the watch side's too.
 const PARITY_NEVER_READS = ["ediabasd/", "Formula/", "obd-ble/", "scripts/", "server/", "skills/", "tools/", "watch/"];
 const PARITY_READS = new Set([
   // The fixture SGBDs both engines run: `zig build fixtures` and the files that make their bytes.
