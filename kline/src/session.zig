@@ -349,7 +349,9 @@ const Diag = struct {
 
 pub const Session = struct {
     alloc: std.mem.Allocator,
-    device: union(enum) { port: Port, replay: Replay },
+    /// The port itself, past the gate. Zig has no private fields, so the name is used nowhere else:
+    /// ediabasd's structure tests refuse the word in every file of the engine.
+    ungated_device: union(enum) { port: Port, replay: Replay },
     /// Only ever a concept the gate accepts; a refused one latches instead of being stored.
     concept: ?u32 = null,
     latched: bool = false,
@@ -378,37 +380,6 @@ pub const Session = struct {
     /// A device send has written its bytes since the last receive: the next receive, when
     /// recorded, notes the tty's output queue at its start (outq_start).
     sent_since_receive: bool = false,
-
-    /// Opens the cable (FTDI 0403:6001 only) with its lock, exclusive access and the latency
-    /// asked for (1 or 16 ms; the caller checks the value).
-    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-    /// (ediabasd/src/testing/symbols.zig).
-    pub noinline fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
-        return openDeviceOpts(alloc, path, record_dir, lock_dir, true, latency_ms);
-    }
-
-    /// openDevice, with the FTDI check optional (tests open ptys).
-    /// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
-    /// (ediabasd/src/testing/symbols.zig).
-    pub noinline fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
-        var p = try Port.open(path, .{ .require_ftdi = require_ftdi, .lock_dir = lock_dir });
-        errdefer p.close();
-        const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
-        const s = try alloc.create(Session);
-        s.* = .{ .alloc = alloc, .device = .{ .port = p } };
-        s.latency_label = labelFor(latency_ms, latency_ok, port_mod.reportedLatencyMs(path));
-        if (record_dir) |d| {
-            // The open succeeds without its recording, but sends nothing (decision 6).
-            if (recording.Writer.create(d)) |w| s.rec = w else |_| {
-                s.rec_failed = true;
-            }
-        }
-        if (s.rec) |*w| {
-            var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
-            w.event(.open, ",\"path\":{s},\"latency\":\"{s}\",\"v\":{d}", .{ recording.jsonString(&buf, path), s.latency_label, recording.format_version });
-        }
-        return s;
-    }
 
     /// The latency the open applied ("1ms", "16ms" or "unsupported"); "" for a replay.
     /// On Linux "applied" is what the driver reports back, when it reports (labelFor).
@@ -441,14 +412,14 @@ pub const Session = struct {
         var writer: ?recording.Writer = if (opts.record_dir) |d| try recording.Writer.create(d) else null;
         errdefer if (writer) |*w| w.close();
         const s = try alloc.create(Session);
-        s.* = .{ .alloc = alloc, .device = .{ .replay = .{ .alloc = alloc, .rec = r, .strict = opts.strict } }, .rec = writer };
+        s.* = .{ .alloc = alloc, .ungated_device = .{ .replay = .{ .alloc = alloc, .rec = r, .strict = opts.strict } }, .rec = writer };
         if (s.rec) |*w| w.event(.open, ",\"path\":\"replay\",\"v\":{d}", .{recording.format_version});
         return s;
     }
 
     /// A replay's first mismatch, as text; null when there is none or on a device.
     pub fn replayMismatch(self: *const Session) ?[]const u8 {
-        return switch (self.device) {
+        return switch (self.ungated_device) {
             .port => null,
             .replay => |*r| if (r.mismatch) |m| m else if (r.broken) "replay mismatch (no memory for its text)" else null,
         };
@@ -457,7 +428,7 @@ pub const Session = struct {
     /// The replay's events not yet used: strict, those after the cursor other than open, close,
     /// refused and sendfail; lenient, the sends not yet matched. 0 on a device.
     pub fn replayRemaining(self: *const Session) usize {
-        return switch (self.device) {
+        return switch (self.ungated_device) {
             .port => 0,
             .replay => |*r| r.remaining(),
         };
@@ -473,7 +444,7 @@ pub const Session = struct {
     pub fn close(self: *Session) void {
         for (self.sent.items) |f| self.alloc.free(f.bytes);
         self.sent.deinit(self.alloc);
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.close(),
             .replay => |*r| r.deinit(),
         }
@@ -524,7 +495,7 @@ pub const Session = struct {
     pub fn setLine(self: *Session, s: LineSettings) Reason {
         if (self.latched) return self.done(.gate_refused);
         if (gate.lineRefusal(self.concept, s)) |refusal| return self.latch(.line, refusal, self.concept, &.{});
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setLine(s) catch |e| {
                 self.line_concept = null;
                 return self.done(reasonOf(e));
@@ -545,7 +516,7 @@ pub const Session = struct {
 
     pub fn setDtr(self: *Session, on: bool) Reason {
         if (self.latched) return self.done(.gate_refused);
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setDtr(on) catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .dtr, .on = on });
@@ -558,7 +529,7 @@ pub const Session = struct {
 
     pub fn setRts(self: *Session, on: bool) Reason {
         if (self.latched) return self.done(.gate_refused);
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setRts(on) catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .rts, .on = on });
@@ -571,7 +542,7 @@ pub const Session = struct {
 
     /// A DSR read is recorded with what it read.
     pub fn getDsr(self: *Session, out: *bool) Reason {
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| out.* = p.getDsr() catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.dsr(out);
@@ -589,7 +560,7 @@ pub const Session = struct {
             if (self.latched) return self.done(.gate_refused);
             if (gate.conceptRefusal(self.concept)) |refusal| return self.latch(.@"break", refusal, self.concept, &.{});
         }
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.setBreak(on) catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .@"break", .on = on });
@@ -607,7 +578,7 @@ pub const Session = struct {
             if (self.latched) return self.done(.gate_refused);
             if (gate.conceptRefusal(params[0])) |refusal| return self.latch(.concept, refusal, params[0], &.{});
         }
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => {},
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .concept, .params = params });
@@ -620,7 +591,7 @@ pub const Session = struct {
     }
 
     pub fn setInterByte(self: *Session, ms: u32) Reason {
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => {},
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .interbyte, .ms = ms });
@@ -654,7 +625,7 @@ pub const Session = struct {
         if (self.cancelled.load(.acquire)) return self.done(.cancelled);
         if (!self.logSend(bytes)) return self.done(.not_recorded);
         const entry = &self.sent.items[self.sent.items.len - 1];
-        switch (self.device) {
+        switch (self.ungated_device) {
             .replay => |*r| {
                 // A replay writes nothing; a mismatched call is not recorded (kline.h).
                 const res = r.send(bytes);
@@ -773,7 +744,7 @@ pub const Session = struct {
         const after_send = self.sent_since_receive;
         self.sent_since_receive = false;
         var diag: Diag = .{};
-        switch (self.device) {
+        switch (self.ungated_device) {
             .replay => |*r| {
                 res = r.receive(buf, timeout_ms, tel_end_ms, &got);
                 if (res == .replay_mismatch) return self.done(res);
@@ -809,7 +780,7 @@ pub const Session = struct {
     }
 
     pub fn purge(self: *Session) Reason {
-        switch (self.device) {
+        switch (self.ungated_device) {
             .port => |*p| p.purge() catch |e| return self.done(reasonOf(e)),
             .replay => |*r| {
                 const res = r.call(.{ .t_us = 0, .op = .purge });
@@ -826,6 +797,40 @@ pub const Session = struct {
     }
 };
 
+// The device open, outside Session: `kline` exports the session type to the whole engine, and
+// only `kline_device` (device.zig) exports openDevice.
+
+/// Opens the cable (FTDI 0403:6001 only) with its lock, exclusive access and the latency
+/// asked for (1 or 16 ms; the caller checks the value).
+/// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+/// (ediabasd/src/testing/symbols.zig).
+pub noinline fn openDevice(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, latency_ms: u8) OpenError!*Session {
+    return openDeviceOpts(alloc, path, record_dir, lock_dir, true, latency_ms);
+}
+
+/// openDevice, with the FTDI check optional (tests open ptys).
+/// `noinline`: ediabasd's symbol checks find it by name in a binary, ReleaseSafe included
+/// (ediabasd/src/testing/symbols.zig).
+pub noinline fn openDeviceOpts(alloc: std.mem.Allocator, path: []const u8, record_dir: ?[]const u8, lock_dir: ?[]const u8, require_ftdi: bool, latency_ms: u8) OpenError!*Session {
+    var p = try Port.open(path, .{ .require_ftdi = require_ftdi, .lock_dir = lock_dir });
+    errdefer p.close();
+    const latency_ok = if (p.setLatency(latency_ms)) |_| true else |_| false;
+    const s = try alloc.create(Session);
+    s.* = .{ .alloc = alloc, .ungated_device = .{ .port = p } };
+    s.latency_label = labelFor(latency_ms, latency_ok, port_mod.reportedLatencyMs(path));
+    if (record_dir) |d| {
+        // The open succeeds without its recording, but sends nothing (decision 6).
+        if (recording.Writer.create(d)) |w| s.rec = w else |_| {
+            s.rec_failed = true;
+        }
+    }
+    if (s.rec) |*w| {
+        var buf: [std.fs.max_path_bytes * 2]u8 = undefined;
+        w.event(.open, ",\"path\":{s},\"latency\":\"{s}\",\"v\":{d}", .{ recording.jsonString(&buf, path), s.latency_label, recording.format_version });
+    }
+    return s;
+}
+
 // ---------------------------------------------------------------- tests
 
 const bmw_fast_params = [_]u32{ 0x010F, 115200, 800, 20, 10, 2, 5000 };
@@ -833,7 +838,7 @@ const ident = [_]u8{ 0x82, 0x12, 0xF1, 0x1A, 0x80, 0x9F };
 const clear_faults = [_]u8{ 0x83, 0x12, 0xF1, 0x14, 0xFF, 0xFF };
 
 fn openPty(pty: *Pty, lock: *TmpDir, record_dir: ?[]const u8) !*Session {
-    return Session.openDeviceOpts(testing.allocator, pty.slave_path, record_dir, lock.path, false, 1);
+    return openDeviceOpts(testing.allocator, pty.slave_path, record_dir, lock.path, false, 1);
 }
 
 /// Reads up to n bytes from the pty master within timeout_ms.
@@ -1402,7 +1407,7 @@ test "open records the latency asked for, or unsupported" {
     var rec = try TmpDir.create();
     defer rec.cleanup();
     {
-        const s = try Session.openDeviceOpts(testing.allocator, pty.slave_path, rec.path, lock.path, false, 16);
+        const s = try openDeviceOpts(testing.allocator, pty.slave_path, rec.path, lock.path, false, 16);
         defer s.close();
         try testing.expectEqualStrings("unsupported", s.latencyLabel());
     }
@@ -2459,7 +2464,7 @@ test "a Port's write is called only from writePaced, and from the CLI's loopback
     try testing.expect(found.items.len > 0);
     for (found.items) |f| try testing.expectEqualStrings("writePaced", f);
     found.clearRetainingCapacity();
-    try portWrites(@embedFile("capi.zig"), &found);
+    for ([_][]const u8{ @embedFile("capi.zig"), @embedFile("core.zig"), @embedFile("root.zig"), @embedFile("device.zig") }) |text| try portWrites(text, &found);
     try testing.expectEqual(@as(usize, 0), found.items.len);
     try portWrites(@embedFile("cli.zig"), &found);
     try testing.expectEqual(@as(usize, 1), found.items.len);

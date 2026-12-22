@@ -30,7 +30,7 @@ beforeEach(() => {
   copyFileSync(join(root, "scripts", "release.sh"), join(repo.dir, "scripts", "release.sh"));
   chmodSync(join(repo.dir, "scripts", "release.sh"), 0o755);
   versions("1.2.3");
-  repo.put("kline/src/root.zig", 'pub const version = "0.1.0";\n');
+  repo.put("kline/src/core.zig", 'pub const version = "0.1.0";\n');
   repo.git("add", "-A");
   repo.git("commit", "-q", "-m", "scratch");
   fakeBin = join(repo.dir, "..", `${repo.dir.split("/").pop()}-bin`);

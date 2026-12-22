@@ -10,6 +10,9 @@ const Allocator = std.mem.Allocator;
 /// does (or that it could not be checked).
 pub const Holders = union(enum) { none, busy: []const u8 };
 
+/// What an opener answers (the link's), for the device opener, which is in a module of its own.
+pub const OpenResult = live.OpenResult;
+
 /// The cable a front is given.
 pub const Cable = struct {
     ctx: *anyopaque,

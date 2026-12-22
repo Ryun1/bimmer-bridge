@@ -100,7 +100,7 @@ check_version "VERSION" "$VERSION"
 check_version "server/package.json" "$PKG_VERSION"
 check_version "server/package-lock.json" "$LOCK_VERSION"
 check_version "server/package-lock.json packages[\"\"]" "$LOCK_ROOT_VERSION"
-KLINE_VERSION="$(sed -n 's/^pub const version = "\([^"]*\)";.*/\1/p' kline/src/root.zig 2>/dev/null | head -n 1)"
+KLINE_VERSION="$(sed -n 's/^pub const version = "\([^"]*\)";.*/\1/p' kline/src/core.zig 2>/dev/null | head -n 1)"
 echo "  (libkline ${KLINE_VERSION:-unknown}, its own version: printed, not compared)"
 if [ "$VERSIONS_OK" -ne 1 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then

@@ -1,7 +1,7 @@
 //! kline: desk bring-up for the K+DCAN cable. Never run against a car.
 
 const std = @import("std");
-const kline = @import("kline");
+const kline = @import("kline_core");
 const Port = kline.Port;
 const identity = kline.identity;
 const libc = kline.sys.libc;

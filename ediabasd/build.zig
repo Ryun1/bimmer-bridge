@@ -20,7 +20,7 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "test_ecu_dir", b.option([]const u8, "test_ecu_dir", "Folder of upstream's test SGBD files") orelse
         b.pathFromRoot("../third_party/ediabaslib/EdiabasLib/Test/Ecu"));
     options.addOption(bool, "require_test_ecu", b.option(bool, "require_test_ecu", "Fail, not skip, the tests that need upstream's test SGBDs when their folder is missing") orelse false);
-    // This engine's own sources, scanned by the D1 test in src/root.zig.
+    // This engine's own sources, scanned by the structure tests in src/structure_test.zig.
     options.addOption([]const u8, "src_dir", b.pathFromRoot("src"));
     // Corpus a's job list, the dev runner's default for `run --jobs` (src/dev/run_jobs.zig).
     options.addOption([]const u8, "coverage_jobs", b.pathFromRoot("../policy/cases/jobs/jobs.json"));
@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
-    addEngineImports(b, mod, target, optimize, options);
+    const kline = addEngineImports(b, mod, target, optimize, options);
 
     const tests = b.addTest(.{ .filters = test_filters, .root_module = mod });
     const test_step = b.step("test", "Run unit tests");
@@ -43,17 +43,38 @@ pub fn build(b: *std.Build) void {
     const core_tests = b.step("core-tests", "Run the unit tests, without the dev runner's");
     core_tests.dependOn(&b.addRunArtifact(tests).step);
 
+    // The device opener: the one module given libkline's device open, and given only to the
+    // installed executable (src/structure_test.zig holds this file to that).
+    const device_mod = b.createModule(.{
+        .root_source_file = b.path("src/service/device.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = mod },
+            .{ .name = "kline", .module = kline.module("kline") },
+            .{ .name = "kline_device", .module = kline.module("kline_device") },
+        },
+    });
+    // Its tests are not given the open: one that names it does not compile.
+    const device_tests = b.addTest(.{ .filters = test_filters, .root_module = deviceTests(b, mod, kline, target, optimize) });
+    test_step.dependOn(&b.addRunArtifact(device_tests).step);
+    core_tests.dependOn(&b.addRunArtifact(device_tests).step);
+
     const exe = b.addExecutable(.{
         .name = "ediabasd",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "ediabasd", .module = mod }},
+            .imports = &.{
+                .{ .name = "ediabasd", .module = mod },
+                .{ .name = "device", .module = device_mod },
+            },
         }),
     });
 
     // The CLI's tests run the compiled executable (not the installed one) as a child process.
+    // They are not given the device opener.
     const cli_options = b.addOptions();
     cli_options.addOptionPath("exe_path", exe.getEmittedBin());
     const cli_tests = b.addTest(.{ .filters = test_filters, .root_module = b.createModule(.{
@@ -163,10 +184,12 @@ pub fn build(b: *std.Build) void {
     runner_options.addOptionPath("fixture_jobs", b.path("../policy/cases/jobs/fixture-jobs.json"));
     runner_options.addOptionPath("fixture_jobs_replay", b.path("../policy/cases/jobs/fixture-jobs-replay.json"));
     runner_options.addOptionPath("fixtures_ecu", fixtures_dir);
-    // The two artifacts no test of their own can read by symbol: the CLI's test binary (its
-    // main.zig cannot import the symbol check) and the fixtures executable, whose module is its
-    // test's. The runner's tests hold them to the symbol check (src/testing/symbols.zig).
+    // The artifacts no test of their own reads by symbol: the CLI's test binary (its main.zig
+    // cannot import the symbol check), the device opener's, and the fixtures executable, whose
+    // module is its test's. The runner's tests hold them to the symbol check
+    // (src/testing/symbols.zig).
     runner_options.addOptionPath("cli_tests_bin", cli_tests.getEmittedBin());
+    runner_options.addOptionPath("device_tests_bin", device_tests.getEmittedBin());
     runner_options.addOptionPath("fixtures_exe", fixtures_exe.getEmittedBin());
     // The installed ediabasd, whose memset the runner's tests also read (src/libc_memset.zig).
     runner_options.addOptionPath("ediabasd_exe", exe.getEmittedBin());
@@ -235,6 +258,29 @@ pub fn build(b: *std.Build) void {
     install_replay.step.dependOn(test_step);
     if (installs) replay_step.dependOn(&install_replay.step);
 
+    // What no module but the device opener's can name: a file naming it, compiled with the very
+    // imports of each module above, must fail to compile, with these errors and no other. A module
+    // of this package that is not in this list is one src/structure_test.zig does not know. Not in
+    // it: `device_mod`, which has the open by design; libkline does not publish `kline_core`, and
+    // src/structure_test.zig holds what device.zig imports.
+    const boundary = [_]Boundary{
+        .{ .name = "engine", .module = mod, .kline = true },
+        .{ .name = "device-tests", .module = device_tests.root_module, .kline = true, .engine = true },
+        .{ .name = "main", .module = exe.root_module, .device = true, .engine = true },
+        .{ .name = "main-tests", .module = cli_tests.root_module, .engine = true },
+        .{ .name = "fixtures", .module = fixtures_mod, .engine = true },
+        .{ .name = "job-cases", .module = job_cases_mod, .engine = true },
+        .{ .name = "runner", .module = runner.root_module, .engine = true },
+        .{ .name = "runner-tests", .module = runner_tests.root_module, .engine = true },
+        .{ .name = "replay", .module = replay_exe.root_module, .engine = true },
+        .{ .name = "replay-tests", .module = replay_tests_mod, .engine = true },
+    };
+    for (boundary) |m| {
+        const refused = refusedBuild(b, m, target, optimize);
+        test_step.dependOn(&refused.step);
+        core_tests.dependOn(&refused.step);
+    }
+
     const run_cmd = b.addRunArtifact(exe);
     if (b.args) |args| run_cmd.addArgs(args);
     // `zig build run` runs the tests first, as an install does (sweep M15). With -Dtest-filter it
@@ -254,21 +300,101 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
-        addEngineImports(b, linux_mod, linux_target, optimize, options);
+        const linux_kline = addEngineImports(b, linux_mod, linux_target, optimize, options);
         const linux_tests = b.addTest(.{ .filters = test_filters, .root_module = linux_mod });
         check_linux.dependOn(&linux_tests.step);
+        const linux_device_tests = b.addTest(.{ .filters = test_filters, .root_module = deviceTests(b, linux_mod, linux_kline, linux_target, optimize) });
+        check_linux.dependOn(&linux_device_tests.step);
     }
 }
 
+/// A module of this package, and which of the modules a boundary keeps apart it is given.
+const Boundary = struct {
+    name: []const u8,
+    module: *std.Build.Module,
+    engine: bool = false,
+    kline: bool = false,
+    device: bool = false,
+};
+
+/// Compiles, with `m`'s own imports, a file that names every way to the cable `m` must not have,
+/// each in a test of its own, and requires the compiler to refuse each by name: libkline's device
+/// open and its device opener as modules, libkline's core, and through `kline` and the engine
+/// module their members. A name that compiles (an import given to `m`, an export added to `kline`)
+/// leaves its error out, and the step fails.
+fn refusedBuild(b: *std.Build, m: Boundary, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    var text: std.ArrayList(u8) = .empty;
+    var errors: std.ArrayList([]const u8) = .empty;
+    const oom = "out of memory";
+    const modules = [_]struct { name: []const u8, given: bool }{
+        .{ .name = "kline_device", .given = false },
+        .{ .name = "kline_core", .given = false },
+        .{ .name = "device", .given = m.device },
+        .{ .name = "kline", .given = m.kline },
+    };
+    for (modules) |module| {
+        if (module.given) continue;
+        text.appendSlice(b.allocator, b.fmt("test {{ _ = @import(\"{s}\"); }}\n", .{module.name})) catch @panic(oom);
+        errors.append(b.allocator, b.fmt(":?:?: error: no module named '{s}' available within module 'root'", .{module.name})) catch @panic(oom);
+    }
+    const Member = struct { given: bool, of: []const u8, member: []const u8, message: []const u8 };
+    const members = [_]Member{
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "Port", .message = "root source file struct 'root' has no member named 'Port'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "port", .message = "root source file struct 'root' has no member named 'port'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "sys", .message = "root source file struct 'root' has no member named 'sys'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "recording", .message = "root source file struct 'root' has no member named 'recording'" },
+        .{ .given = m.kline, .of = "@import(\"kline\").gate", .member = "Refusal", .message = "struct 'root.gate' has no member named 'Refusal'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "testing", .message = "root source file struct 'root' has no member named 'testing'" },
+        .{ .given = m.kline, .of = "@import(\"kline\")", .member = "openDevice", .message = "root source file struct 'root' has no member named 'openDevice'" },
+        .{ .given = m.kline, .of = "@import(\"kline\").session", .member = "openDevice", .message = "struct 'root.session' has no member named 'openDevice'" },
+        .{ .given = m.kline, .of = "@import(\"kline\").Session", .member = "openDevice", .message = "struct 'session.Session' has no member named 'openDevice'" },
+        .{ .given = m.engine, .of = "@import(\"ediabasd\")", .member = "device", .message = "root source file struct 'root' has no member named 'device'" },
+        .{ .given = m.engine, .of = "@import(\"ediabasd\").service", .member = "device", .message = "struct 'root.service' has no member named 'device'" },
+    };
+    for (members) |member| {
+        if (!member.given) continue;
+        text.appendSlice(b.allocator, b.fmt("test {{ _ = {s}.{s}; }}\n", .{ member.of, member.member })) catch @panic(oom);
+        errors.append(b.allocator, b.fmt(":?:?: error: {s}", .{member.message})) catch @panic(oom);
+        errors.append(b.allocator, ":?:?: note: struct declared here") catch @panic(oom);
+    }
+    const file = b.addWriteFiles().add("refused.zig", text.items);
+    const refused = b.addTest(.{
+        .name = b.fmt("refused-{s}", .{m.name}),
+        .root_module = b.createModule(.{ .root_source_file = file, .target = target, .optimize = optimize }),
+    });
+    for (m.module.import_table.keys(), m.module.import_table.values()) |name, module| refused.root_module.addImport(name, module);
+    refused.expect_errors = .{ .exact = errors.items };
+    return refused;
+}
+
+/// The device opener's test build: src/service/device.zig without `kline_device`.
+fn deviceTests(
+    b: *std.Build,
+    engine: *std.Build.Module,
+    kline: *std.Build.Dependency,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/service/device.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ediabasd", .module = engine },
+            .{ .name = "kline", .module = kline.module("kline") },
+        },
+    });
+}
+
 /// The engine module's imports and options, the same for every target: the shared fixtures and
-/// golden files, the built-in policy, and the cable layer built for that target.
+/// golden files, the built-in policy, and the cable layer built for that target, which it returns.
 fn addEngineImports(
     b: *std.Build,
     mod: *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     options: *std.Build.Step.Options,
-) void {
+) *std.Build.Dependency {
     // Shared fixtures, also run by the C# tests (the C# result is the reference).
     mod.addAnonymousImport("win1252_cases", .{ .root_source_file = b.path("../policy/cases/win1252-cases.json") });
     mod.addAnonymousImport("policy_cases", .{ .root_source_file = b.path("../policy/cases/policy-cases.json") });
@@ -330,10 +456,11 @@ fn addEngineImports(
     // For health: the release, and the telegram rule libkline's frame gate must match.
     mod.addAnonymousImport("version", .{ .root_source_file = b.path("../VERSION") });
     mod.addAnonymousImport("telegrams_json", .{ .root_source_file = b.path("../policy/telegrams.json") });
-    // The cable layer, for health only: the cable's state, its holders and the gate's identity.
-    // Nothing here opens the cable.
+    // The cable layer's gated surface: the link's session, and for health the cable's state, its
+    // holders and the gate's identity. The device open is not in it (`kline_device`, above).
     const kline = b.dependency("kline", .{ .target = target, .optimize = optimize });
     mod.addImport("kline", kline.module("kline"));
 
     mod.addOptions("build_options", options);
+    return kline;
 }

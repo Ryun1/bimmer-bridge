@@ -125,12 +125,14 @@ time (`ediabas_request_lost`), so a job cannot run twice because the engine was 
   A parameter block longer than 1,024 elements is refused with IFH-0041 before it is parsed or
   declared (`setCommParameter` in `ediabasd/src/link/live.zig`, `obd.max_comm_parameters`).
 - **The latch.** The first refusal latches the session, and every later send, concept, line
-  setting, DTR, RTS and break is refused without touching the port. The engine writes the refusal
-  to `latch.json` (`Latch.set`, `ediabasd/src/latch.zig`, from `EngineRunner.latchFrom` in
-  `ediabasd/src/service/engine_runner.zig`), and from then on refuses every `job` and `jobs`
-  before anything else (`ediabasd/src/front.zig`) and opens no device (`Device.openFn`,
-  `ediabasd/src/service/device.zig`) until the owner runs `ediabasd unlatch`
-  ([The latch](#the-latch)).
+  setting, DTR, RTS and break is refused without touching the port. That rests on the session's
+  `latched` field, which nothing but the session's own code should write (what the tests do not
+  see: [below](#the-installed-engine)). The engine writes the refusal to `latch.json` (`Latch.set`,
+  `ediabasd/src/latch.zig`, from `EngineRunner.latchFrom` in
+  `ediabasd/src/service/engine_runner.zig`), and from then on refuses every `job` and `jobs` before
+  anything else (`ediabasd/src/front.zig`) and opens no device (`Device.openFn`,
+  `ediabasd/src/service/device.zig`) until the owner runs `ediabasd unlatch` ([The
+  latch](#the-latch)).
 - **The gate's identity.** The engine refuses every job when libkline's rule is not its own
   (`gate_mismatch`, `ediabasd/src/front.zig`), and the Mac refuses every tool that asks the
   engine when the engine's gate is not built from the Mac's `policy/telegrams.json`
@@ -261,21 +263,58 @@ its tests and in the dev replay build `ediabasd-replay`, whose cable is a record
 `ediabasd/src/main.zig` gives the front the device's cable (`ediabasd/src/service/device.zig`),
 whose opener checks the latch, that the latch's folder can be written, the gate's identity, the
 port and the holders, in that order, before it opens the device; the front checks the latch and
-the gate's identity before the job service too. Tests in `ediabasd/src/root.zig` and
-`ediabasd/src/main.zig` hold that: libkline's device open is named once, in `service/device.zig`,
-and that name only there and in `main.zig`, never in a test; `Device.init` is the only function
-there that takes the device function, and it takes the latch, the gate's identity and the holder
-check with it; `main.zig` names nothing of the link, the interpreter, the dev builds or the test
-helpers, and gives the command line only the device's cable; the word replay appears in no source
-file outside `link/`, `interp/`, `dev/` and `testing/`, so no switch in the installed binary can
-turn on a recording; and the compiled binary holds the device opener and no opener of a recording
-(a check of its symbols). No test opens the device: each is given a function that records its
-arguments. An installed engine refuses a config naming a recording (`replay`, an unknown key,
-exit 78). The dev replay build is installed only by `zig build replay`, into `zig-out/dev/`,
-never `zig-out/bin`; it refuses a state folder that is not its own, so a recording's refusal never
-latches the installed engine. The MCP server warns on it in `bridge_health`, marks every answer
-from it, and refuses every `ediabas_*` tool on it unless `EDIABAS_DATA_DIR` and
-`EDIABAS_AUDIT_LOG` are both set and `capturesDir` is inside the data folder
+the gate's identity before the job service too.
+
+What enforces that:
+
+- **The compiler: who can name the open.** libkline is three Zig modules over one set of files
+  (`kline/build.zig`). The engine is built on `kline`, which exports the gated session and named
+  items beside it, no file of libkline whole, and neither the port, the system calls nor the device
+  open. The open is alone in `kline_device`, which `ediabasd/build.zig` gives only to the module
+  whose root is `service/device.zig`, and that module only to the installed executable's. In the
+  engine module, the dev tools, the test helpers and every test, code that names one of them does
+  not compile. `zig build test` and every install compile, for each of those modules, a file that
+  names them all, and fail unless the compiler refuses each (`refusedBuild`, `ediabasd/build.zig`).
+- **Tests that read the source** (`ediabasd/src/structure_test.zig`): what the compiler cannot
+  hold. `build.zig` gives those modules to nothing else. A module is its root file and every file
+  that imports, so: only `service/device.zig` imports the open, only `main.zig` imports the opener,
+  and `service/device.zig` imports no file. `service/device.zig` names the open once, and
+  `Device.init` is the only function there that takes the device function, which it keeps in a
+  field; it takes the latch, the gate's identity and the holder check with it. That field
+  (`open_fn`) is named in no other file, and in `service/device.zig` only declared, set in `init`
+  and called, never handed on. Zig has no private fields, so a `Session` still holds the port, in
+  its field `ungated_device`, past the frame gate: no file of the engine, test or comment, may hold
+  that word. libkline's own test (`kline/src/core.zig`) holds that no other field and no public
+  function of a session reaches the port, by its type. Only the link, the recording opener and
+  `service/device.zig` name libkline's session, and the first two only a stated list of its
+  members.
+- **A check of the compiled binaries' symbols** (`ediabasd/src/testing/symbols.zig`, and
+  `ediabasd/src/main.zig` for the installed one): no device open is linked into the dev tools or
+  the test binaries it reads, however it was reached.
+
+What these do not see, each a deliberate edit of one of the engine's own files:
+
+- a raw open of the device path through the operating system, written by hand;
+- a session's memory read through a pointer cast;
+- a field taken by its place through a standard container, such as `std.MultiArrayList`;
+- an engine file that writes a session's own fields: `latched`, `concept`, `line`, `line_concept`.
+
+What still holds then: the gate judges every frame sent through the session, but not one written to
+the port itself, which the first three can reach. And a refusal the engine has recorded is already
+in `latch.json`, so the next request and the next open are refused, whatever the session's
+`latched` says. These edits are left to review.
+
+The same source tests hold that `main.zig` names nothing of the link, the interpreter, the dev
+builds or the test helpers, and gives the command line only the device's cable; the word replay
+appears in no source file outside `link/`, `interp/`, `dev/` and `testing/`, so no switch in the
+installed binary can turn on a recording; and the compiled binary holds the device opener and no
+opener of a recording (a check of its symbols). No test opens the device: each is given a function
+that records its arguments. An installed engine refuses a config naming a recording (`replay`, an
+unknown key, exit 78). The dev replay build is installed only by `zig build replay`, into
+`zig-out/dev/`, never `zig-out/bin`; it refuses a state folder that is not its own, so a
+recording's refusal never latches the installed engine. The MCP server warns on it in
+`bridge_health`, marks every answer from it, and refuses every `ediabas_*` tool on it unless
+`EDIABAS_DATA_DIR` and `EDIABAS_AUDIT_LOG` are both set and `capturesDir` is inside the data folder
 (`server/src/engineHealth.ts`), so a recording's reads never reach the owner's store.
 
 **The engine pin.** In a checkout, `scripts/update-mac.sh` pins the one binary it builds,

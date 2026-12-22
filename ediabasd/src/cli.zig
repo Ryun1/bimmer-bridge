@@ -15,7 +15,7 @@
 //! What a binary runs here is its `Setup`: the function that makes its cable from the config
 //! (the installed `ediabasd`'s, src/main.zig, makes the device, service/device.zig), and for a
 //! dev build the extra config keys it reads and its audit origins. This file makes no cable
-//! itself and names nothing of how one is made (the structure tests in src/root.zig hold that).
+//! itself and names nothing of how one is made (the structure tests in src/structure_test.zig hold that).
 
 const std = @import("std");
 const api = @import("api.zig");
