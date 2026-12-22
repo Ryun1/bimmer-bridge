@@ -879,7 +879,9 @@ pub const Engine = struct {
     }
 
     /// SetError for a job that was not run (executeNamed): unless the call is recursive, the mask
-    /// the last job left does not count for it, so it is always raised.
+    /// the last job left does not count for it, so it is always raised. That includes the ENDE of a
+    /// re-entered close() (closeSgbdFs) when the SGBD opened again has none: the close then fails
+    /// where upstream's trapped error is passed over, with no effect on an answer.
     fn notRun(self: *Engine, code: errors.Code, recursive: bool) Error!?Failure {
         const mask = self.m.trap_mask;
         defer self.m.trap_mask = mask;

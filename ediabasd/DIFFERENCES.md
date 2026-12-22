@@ -693,8 +693,10 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   job's name. The reference does the same. `Engine.executeNamed` (`src/interp/engine.zig`,
   `notRun`) leaves the mask out for these two errors, for a caller's job and for a group's
   `IDENTIFIKATION` (whose `VARIANTE` upstream would then take from the last job's results). A
-  missing `INITIALISIERUNG` (upstream's recursive call), and every error raised while a job runs,
-  keep upstream's trap. No golden case drives it. Held by the tests named "README D76"
+  re-entered `close()` whose reopened SGBD has no `ENDE` ignores the mask too: the close fails
+  where upstream's would not, with no effect on an answer. A missing `INITIALISIERUNG`
+  (upstream's recursive call), and every error raised while a job runs, keep upstream's trap. No
+  golden case drives it. Held by the tests named "README D76"
   (`engine_runner.zig`, `engine.zig`) and "a missing job is SYS-0008" (`engine.zig`). The cost if
   rejected: within one request, one job's values can be answered as another's. Kept wrongly: none
   known; a request that names a missing job is told so.
