@@ -530,7 +530,7 @@ const JobLines = struct {
     name: std.ArrayList(u8) = .empty,
 
     fn sink(self: *JobLines) interp.engine.JobSink {
-        return .{ .ctx = self, .beginFn = begin, .endFn = end };
+        return .{ .ctx = self, .reads = .upstream, .beginFn = begin, .endFn = end };
     }
 
     fn begin(ctx: *anyopaque, file: []const u8, job: []const u8, kind: interp.machine.JobKind, args: []const u8) anyerror!?*std.Io.Writer {

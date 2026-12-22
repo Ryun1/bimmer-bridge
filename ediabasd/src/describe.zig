@@ -84,7 +84,7 @@ pub const Service = struct {
         var jobs = std.json.Array.init(arena);
         for (opened.file.jobs) |j| {
             if (!matchesFilter(j.name, filter)) continue;
-            const verdict = try self.policy.evaluate(arena, opened.ecu, j.name, null, null);
+            const verdict = try self.onVariant(arena, try self.policy.evaluate(arena, opened.ecu, j.name, null, null), opened.variant, j.name);
             const comment = if (comments) try joinedOrNull(arena, j.comment) else null;
             const fetch: screen.Fetch = if (comments) .read else .skipped;
             try jobs.append(try object(arena, &.{
@@ -127,11 +127,24 @@ pub const Service = struct {
             .{ "job", str(upper_job) },
             .{ "comment", optStr(comment) },
             .{ "descriptionHash", try hashOf(arena, comment) },
-            .{ "verdict", try self.verdictValue(arena, verdict, .read, comment) },
+            .{ "verdict", try self.verdictValue(arena, try self.onVariant(arena, verdict, opened.variant, upper_job), .read, comment) },
             .{ "arguments", try parameters(arena, found.arguments) },
             .{ "results", try parameters(arena, found.results) },
             .{ "durationMs", self.elapsedMs(start) },
         }) };
+    }
+
+    /// `verdict`, or the refusal the ECU rules give `job` on the `variant` a group stands for:
+    /// the check a run makes once it knows the variant (README D70, D78). For a .prg it is the
+    /// name `verdict` was made for, and changes nothing.
+    fn onVariant(self: *const Service, arena: Allocator, verdict: policy.Verdict, variant: []const u8, job: []const u8) Allocator.Error!policy.Verdict {
+        if (!verdict.allowed) return verdict;
+        const rule = try self.policy.ecuRule(arena, variant, job) orelse return verdict;
+        var refusal = verdict;
+        refusal.allowed = false;
+        refusal.rule = rule;
+        refusal.screen = false;
+        return refusal;
     }
 
     /// ReadJobList: the policy for `_JOBS`, then the file. A .prg is read as it is; a .grp
@@ -977,6 +990,32 @@ test "describe: a group whose cached variant has a hyphen in its name is describ
     try expectInt(5, r, "jobCount");
     const one = try ok(try s.describe(f.a(), "G", "INFO", null, true, &audit));
     try expectString("A-V", one, "variant");
+}
+
+test "describe: a group's job is judged by the ECU rules of the variant it stands for, as a run judges it (README D78)" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const s = f.service();
+    const group = "group file bytes";
+    try f.file("D_X.grp", group);
+    var b: SgbdBuilder = .init(f.a());
+    try f.file("NVE_65.prg", b.info("ECU:NVE\n")
+        .job("STATUS_PAIRING", "JOBCOMMENT:Status lesen\n", null)
+        .job("STATUS_LESEN", "JOBCOMMENT:Status lesen\n", null)
+        .job("FS_LOESCHEN", "JOBCOMMENT:Fehler\n", null)
+        .build());
+    try f.cache("D_X", &sha256Hex(group), "NVE_65");
+    var audit: Audit = .{};
+
+    const list = try items(try ok(try s.describe(f.a(), "D_X", null, null, true, &audit)), "jobs");
+    try expectVerdict(false, "deny.ecuJob", "not_required", try entry(list, "STATUS_PAIRING"));
+    try expectVerdict(true, "allow.pattern", "passed", try entry(list, "STATUS_LESEN"));
+    // What the group's own name refuses keeps its rule.
+    try expectVerdict(false, "deny.substring:LOESCH", "not_required", try entry(list, "FS_LOESCHEN"));
+
+    const one = try ok(try s.describe(f.a(), "D_X", "STATUS_PAIRING", null, true, &audit));
+    try expectVerdict(false, "deny.ecuJob", "not_required", one);
+    try expectVerdict(true, "allow.pattern", "passed", try ok(try s.describe(f.a(), "D_X", "STATUS_LESEN", null, true, &audit)));
 }
 
 test "describe: a file that does not parse is sgbd_unreadable" {

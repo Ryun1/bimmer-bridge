@@ -44,6 +44,7 @@
 //! (host.Options.ecu_folder checks the same for each job's user files).
 
 const std = @import("std");
+const trace_mod = @import("trace.zig");
 const machine = @import("machine.zig");
 const container = @import("container.zig");
 const errors = @import("errors.zig");
@@ -94,6 +95,9 @@ pub const JobResult = union(enum) { ok: []const results.Set, failure: Failure };
 /// running, and a call from inside it could reset the open SGBD's memory the running job uses.
 pub const JobSink = struct {
     ctx: *anyopaque,
+    /// `.quiet` for a trace of a live job, which must run as it would untraced; `.upstream` for
+    /// one held to upstream's own trace. No default: whoever makes a sink says which it is.
+    reads: trace_mod.Reads,
     beginFn: *const fn (ctx: *anyopaque, file: []const u8, job: []const u8, kind: machine.JobKind, args: []const u8) anyerror!?*std.Io.Writer,
     endFn: *const fn (ctx: *anyopaque, outcome: run.Outcome) anyerror!void,
 };
@@ -493,9 +497,10 @@ pub const Engine = struct {
 
     /// ExecuteJobPrivate(jobName, recursive) (Net:5604): the pending close, the open, the BIP
     /// version (BIP-0009), the job (a virtual job when the SGBD has none of the name, else
-    /// SYS-0008), then the job
-    /// itself. A SetError trapped by the mask the last job left goes on as upstream's does:
-    /// the call ends with no job run and nothing failed.
+    /// SYS-0008), then the job itself. Not recursive, BIP-0009 and SYS-0008 fail the call
+    /// whatever the last job masked (README D76): upstream's trapped SetError ends it with no
+    /// job run and nothing failed, so the caller would take the last job's sets for this one's.
+    /// INITIALISIERUNG's own call (recursive) keeps upstream's trap.
     fn executeNamed(self: *Engine, name: []const u8, kind: machine.JobKind, recursive: bool) Error!?Failure {
         // A guard, not the bound: see `nesting`.
         if (self.nesting >= max_nesting) return try self.keep(.{ .failed = nesting_message });
@@ -511,12 +516,12 @@ pub const Engine = struct {
             .failure => |f| return f,
         };
         if (o.program.units.len == 0) return try self.keep(.{ .failed = open_failed_message });
-        if (o.program.units[0].bip_version > ediabas_bip_version) return self.setError(errors.bip_0009);
+        if (o.program.units[0].bip_version > ediabas_bip_version) return self.notRun(errors.bip_0009, recursive);
         const job = o.program.job(name) orelse {
             // VJobList (Net:5658): the three ported; the other four are SYS-0008 with no
             // INITIALISIERUNG run, its request left set (README D29, ruling R-vjobnoinit).
             if (vjobs.find(name)) |which| return self.executeVJob(o, which);
-            return self.setError(errors.sys_0008);
+            return self.notRun(errors.sys_0008, recursive);
         };
         return self.executeJobInfo(o, job, kind, recursive);
     }
@@ -571,6 +576,7 @@ pub const Engine = struct {
             .kind = if (self.std_exit) .exit else if (kind == .exit) .init else kind,
             .args = args,
             .trace = trace,
+            .trace_reads = if (self.options.sink) |k| k.reads else .upstream,
             .max_steps = self.options.max_steps,
             .cancel = if (self.disposing) null else self.options.cancel,
             .group = self.group_name.items,
@@ -670,10 +676,10 @@ pub const Engine = struct {
     /// arguments; its failure as ExecuteIdentJob's catch passes it on (an EDIABAS error as it
     /// is, any other exception as "executeIdentJob"; a cancel and the step bound as they are,
     /// README D27). Then set 1's FAMILIE and VARIANTE when each is a text (`OpData is
-    /// string`), "" otherwise: read from the last result sets, whatever ran (a trapped SetError
-    /// runs nothing and leaves the last job's; none at all is .NET's NullReferenceException,
-    /// thrown outside the catch, so not wrapped). Both are decoded from Windows-1252 and copied
-    /// into `sa` before anything else runs (ruling R-resultlife).
+    /// string`), "" otherwise: read from the last result sets (a missing IDENTIFIKATION has
+    /// failed by then, README D76, where upstream may read the last job's; none at all is .NET's
+    /// NullReferenceException, thrown outside the catch, so not wrapped). Both are decoded from
+    /// Windows-1252 and copied into `sa` before anything else runs (ruling R-resultlife).
     fn executeIdentJob(self: *Engine, sa: Allocator) Error!Ident {
         if (try self.executeNamed(job_ident, .ident, false)) |f| return .{ .failure = switch (f) {
             .failed => try self.keep(.{ .failed = ident_wrapper_message }),
@@ -870,6 +876,17 @@ pub const Engine = struct {
             error.Failed, error.NotPorted => try self.keep(.{ .failed = self.m.failure }),
         };
         return null;
+    }
+
+    /// SetError for a job that was not run (executeNamed): unless the call is recursive, the mask
+    /// the last job left does not count for it, so it is always raised. That includes the ENDE of a
+    /// re-entered close() (closeSgbdFs) when the SGBD opened again has none: the close then fails
+    /// where upstream's trapped error is passed over, with no effect on an answer.
+    fn notRun(self: *Engine, code: errors.Code, recursive: bool) Error!?Failure {
+        const mask = self.m.trap_mask;
+        defer self.m.trap_mask = mask;
+        if (!recursive) self.m.trap_mask = 0;
+        return self.setError(code);
     }
 
     /// SetError empties _sgbdFileResolveLast (Net:4156).
@@ -1101,7 +1118,7 @@ const Steps = struct {
     lines: std.ArrayList([]const u8) = .empty,
 
     fn sink(self: *Steps) JobSink {
-        return .{ .ctx = self, .beginFn = begin, .endFn = end };
+        return .{ .ctx = self, .reads = .upstream, .beginFn = begin, .endFn = end };
     }
 
     fn begin(ctx: *anyopaque, file: []const u8, job: []const u8, kind: machine.JobKind, args: []const u8) anyerror!?*std.Io.Writer {
@@ -1524,7 +1541,7 @@ test "a base-file job runs with the base file's string size; set 0's OBJECT is t
 }
 
 test "a missing job is SYS-0008; a file newer than EDIABAS 7.7.3 is BIP-0009; neither runs INITIALISIERUNG" {
-    // ExecuteJobPrivate (Net:5645, :5654). Trapped, the call ends with no job run.
+    // ExecuteJobPrivate (Net:5645, :5654), whatever the last job masked (README D76).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1540,13 +1557,17 @@ test "a missing job is SYS-0008; a file newer than EDIABAS 7.7.3 is BIP-0009; ne
     try t.resolve("new");
     try testing.expectEqualStrings("EDIABAS_BIP_0009", try t.job("J"));
     try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg J own; end ok", try t.steps.take());
-    // A mask the last job left traps it: the call ends with no job run, nothing failed.
+    // A mask the last job left does not trap either: upstream would end the call with no job
+    // run, nothing failed, and the last job's sets.
     try t.resolve("t");
     try testing.expectEqualStrings("ok", try t.job("MASK"));
+    try testing.expectEqualStrings("EDIABAS_SYS_0008", try t.job("NONE"));
+    try testing.expectEqual(errors.sys_0008, t.e.errorLast());
+    try testing.expectEqualStrings("ok", try t.job("MASK"));
     try t.resolve("new");
-    try testing.expectEqualStrings("ok", try t.job("J"));
-    try testing.expectEqual(errors.trapBit(errors.bip_0009), t.e.m.trap_bit);
-    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg MASK own; end ok", try t.steps.take());
+    try testing.expectEqualStrings("EDIABAS_BIP_0009", try t.job("J"));
+    try testing.expectEqual(errors.bip_0009, t.e.errorLast());
+    try testing.expectEqualStrings("job t.prg INITIALISIERUNG init; end ok; job t.prg MASK own; end ok; job t.prg MASK own; end ok", try t.steps.take());
 }
 
 test "set 0 is kept after a raise and given by resultSets; a job that fails before its loop leaves none" {
@@ -2442,6 +2463,24 @@ test "resolve: IDENTIFIKATION without VARIANTE, or naming a missing file, fails 
     _ = try t.steps.take();
     try testing.expectEqualStrings(open_failed_message, try t.job("J"));
     try testing.expectEqual(null, t.e.open);
+}
+
+test "resolve: a group without IDENTIFIKATION is SYS-0008 also after a job that masked every error, never that job's VARIANTE (README D76)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stale = asm_(a);
+    _ = stale.op("settmr", .{ .imm32 = 0xFFFFFFFF }, .none).op("ergs", str("VARIANTE"), str("t"));
+    const t = try Rig.create(&.{
+        .{ .name = "t.prg", .jobs = &.{ .{ "INITIALISIERUNG", initDone(a, 1) }, .{ "STALE", eoj(&stale) } } },
+        group(a, "none.grp", null),
+    });
+    defer t.destroy();
+    try t.resolve("t");
+    try testing.expectEqualStrings("ok", try t.job("STALE"));
+    const f = (try t.e.resolveSgbd("none")) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(errors.sys_0008, f.raised);
+    try testing.expect(t.e.groups.get("none") == null);
 }
 
 test "resolve: a name with no .prg and no .grp fails as upstream's GetFileType does" {

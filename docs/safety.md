@@ -421,6 +421,20 @@ terminal, and they do not pass all of them; on macOS, so can the OBD reader's LE
   stops only another open through libkline. The exclusive open (`TIOCEXCL`, `kline/src/port.zig`)
   is set after the device is opened: it refuses a later open by another process, but does not
   remove one that had the device open before.
+- The engine does not notice that its client has gone while a request runs: it reads its input
+  again only when the request has ended. The MCP server kills the engine when it closes, but if
+  the server itself is killed, the engine goes on reading the car until the request ends: at
+  most the request's budget (`maxJobTimeoutSeconds`, never above 60 s), then the 10 s grace a
+  job, and `ENDE`, get to stop. What it sends in that time passes the same policy, gate and latch;
+  then it finds its input closed and exits. A way to cancel from outside would be one more path
+  into a live cable, a larger risk than a bounded read-only tail.
+- `latch.json` is put in place first, so a kill finds it, then synced to the disk, then its
+  folder (`Latch.set`, `ediabasd/src/latch.zig`). A power cut before the syncs end can still lose
+  it, and so can one soon after the state folder itself was made, whose own name is not synced. A
+  file the power cut left empty or cut short counts as a latch. A sync that fails is said on
+  stderr and the latch stands. The write before a stuck exit is not synced, so the exit does not
+  wait for a sync; a disk that hangs in a plain read or write can still hold it. The Mac server's
+  own latch is not synced either.
 - If the latch file cannot be written, the process stays latched from memory and says so on
   stderr; that latch lasts only as long as the process.
 - The pre-flight sees only what a job's code shows; a send it cannot read, or code it cannot follow

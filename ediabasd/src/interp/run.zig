@@ -62,6 +62,8 @@ pub const Options = struct {
     /// "SetError: NAME" lines (Machine.setError writes them to Machine.trace, which runJob sets
     /// to this for the length of the job). Null: no trace, and nothing is built for one.
     trace: ?*std.Io.Writer = null,
+    /// How the ">" and "<" lines read their operands: as upstream, or without a trace on the job.
+    trace_reads: trace.Reads = .upstream,
     /// Steps run before the job is stopped as step_limit; null: no limit (upstream has none).
     max_steps: ?u64 = null,
     /// The job's Io: checked for a cancel request before each instruction runs, where upstream
@@ -96,7 +98,7 @@ pub const Outcome = union(enum) {
 /// table fails before its operands are read, as upstream's), m.pc moves past it, an opcode with
 /// no upstream function fails ("Function not implemented") before any line is logged, then the
 /// ">" line, the opcode, and the "<" line with the new m.pc. An opcode that raises or fails
-/// leaves no "<" line; building a line can itself raise (trace.logStep).
+/// leaves no "<" line; building a line can itself raise (trace.logStep, with `.upstream` reads).
 pub fn runJob(m: *Machine, options: Options) error{ OutOfMemory, WriteFailed }!Outcome {
     const saved = m.trace;
     m.trace = options.trace;
@@ -136,7 +138,7 @@ fn step(m: *Machine, options: Options, code: *u8) HostError!void {
     }
     const not_implemented = "executeJob: Function not implemented";
     if (op.kind == .unimplemented) return m.fail(not_implemented);
-    try trace.logStep(m, '>', addr, op.mnemonic, &ins.a0, &ins.a1);
+    try trace.logStep(m, options.trace_reads, '>', addr, op.mnemonic, &ins.a0, &ins.a1);
     switch (op.kind) {
         .core => |h| try h(m, &ins),
         .host => {
@@ -145,7 +147,7 @@ fn step(m: *Machine, options: Options, code: *u8) HostError!void {
         },
         .unimplemented => return m.fail(not_implemented),
     }
-    try trace.logStep(m, '<', m.pc, op.mnemonic, &ins.a0, &ins.a1);
+    try trace.logStep(m, options.trace_reads, '<', m.pc, op.mnemonic, &ins.a0, &ins.a1);
 }
 
 /// OcList. Every `.host` entry names the ops file host.zig's JobHost runs it with (the test

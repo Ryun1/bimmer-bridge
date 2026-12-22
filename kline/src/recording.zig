@@ -296,6 +296,34 @@ pub const Writer = struct {
         self.writeAll("}\n");
     }
 
+    /// An event carrying a list of numbers (concept), whole whatever its length: a list cut short
+    /// would replay as another block. Written in pieces when it is longer than the buffer.
+    pub fn paramsEvent(self: *Writer, op: Op, params: []const u32) void {
+        const t_us = (libc.monotonicNs() - self.start_ns) / std.time.ns_per_us;
+        var buf: [1024]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        // The buffer holds the head, and is emptied before a number that might not fit with the end.
+        w.print("{{\"t_us\":{d},\"op\":\"{s}\",\"params\":[", .{ t_us, @tagName(op) }) catch {
+            self.failed = true;
+            return;
+        };
+        for (params, 0..) |v, i| {
+            if (buf.len - w.end < ",4294967295]}\n".len) {
+                self.writeAll(w.buffered());
+                w.end = 0;
+            }
+            w.print("{s}{d}", .{ if (i == 0) "" else ",", v }) catch {
+                self.failed = true;
+                return;
+            };
+        }
+        w.writeAll("]}\n") catch {
+            self.failed = true;
+            return;
+        };
+        self.writeAll(w.buffered());
+    }
+
     fn writeAll(self: *Writer, bytes: []const u8) void {
         if (self.fd < 0) return;
         var rest = bytes;

@@ -261,11 +261,15 @@ if [ -n "$DIRTY" ]; then NOT_RELEASE="$NOT_RELEASE the git tree is not clean"; f
 # A run that is not a release writes no file named like one.
 ARCHIVE="release/bimmer-bridge-$VERSION$([ -n "$NOT_RELEASE" ] && echo '-not-a-release' || true).tar.gz"
 STAGE="release/stage"
+ENGINE="release/engine"
 HEALTH_DIR="release/health"
 if [ "$NO_BUILD" -eq 0 ]; then
   step "Building the engines in ReleaseSafe (each runs its tests first and installs nothing if one fails)"
   run_line "(cd kline && zig build -Doptimize=ReleaseSafe)"
-  run_line "(cd ediabasd && zig build -Doptimize=ReleaseSafe)"
+  # Not into ediabasd/zig-out: a checkout whose own server Claude runs has that engine pinned
+  # (engine-pin.json, scripts/update-mac.sh), and another build there makes the server refuse it.
+  run rm -rf "$ENGINE"
+  run_line "(cd ediabasd && zig build -Doptimize=ReleaseSafe --prefix ../$ENGINE)"
 
   # macOS only: there the stage requires obd-ble/out/obd-ble (on Linux there is no helper).
   # obd-ble/test.sh builds it (obd-ble/build.sh) and checks it against its contract with no reader
@@ -291,7 +295,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
 
   step "Staging the installed layout ($STAGE)"
   run rm -rf "$STAGE"
-  run scripts/stage-install.sh --prefix "$STAGE"
+  run scripts/stage-install.sh --prefix "$STAGE" --engine-prefix "$ENGINE"
 
   # On a config that names no device: health never opens the cable, and the bare environment
   # shows the binary needs nothing from this one.

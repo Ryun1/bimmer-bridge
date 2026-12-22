@@ -543,9 +543,15 @@ fn openLockFile(path: [:0]const u8) OpenError!c_int {
         }
     };
     errdefer _ = std.c.close(fd);
-    const info = fileInfo(fd) orelse return error.Io;
-    if (info.mode & S_IFMT != S_IFREG or info.nlink != 1) return error.Io;
+    if (!isLockFile(fd)) return error.Io;
     return fd;
+}
+
+/// Whether the open file may be a lock file: a regular file with one name. cableState asks it of
+/// the file it tests, so the check trusts at the path what a session would, and nothing else.
+pub fn isLockFile(fd: c_int) bool {
+    const info = fileInfo(fd) orelse return false;
+    return info.mode & S_IFMT == S_IFREG and info.nlink == 1;
 }
 
 /// fstat's mode and link count. Zig's std has no fstat on Linux libc, so statx there.
