@@ -2,6 +2,7 @@ import type { Meaning } from "./valueMeanings.js";
 import { lowVoltageWarning } from "./batteryGuard.js";
 import type { BatchItem, JobResult, JobsResponse } from "./apiTypes.js";
 import type { EdiabasBackend } from "./backend.js";
+import { FINAL_CODES } from "./carLoop.js";
 import { BridgeError, cleanText, engineAnswerUnreadable, errorText, toBridgeError } from "./errors.js";
 import { detailCodes, formatFaultReport, formatJobRaw, formatJobResult, itemErrorText, MAX_DETAILS, silentText, type FaultReport, type SilentEcu } from "./formatEdiabas.js";
 import { comparesWithLastRead, historyKey, NOT_COMPARED_EMPTY, NOT_COMPARED_FIRST, NOT_COMPARED_NONE, NOT_COMPARED_STATUS, NOT_COMPARED_TRIMMED, NOT_COMPARED_UNSTORED, type HistoryStore, type StoredRead, type ViewContext } from "./historyStore.js";
@@ -61,6 +62,12 @@ export interface BatchDeps {
 
 /** An item of ediabas_read_faults not sent because the client cancelled the call before its request. */
 const CANCELLED_ITEM = "not read: the client cancelled this call before this request; it was not sent.";
+
+/**
+ * The first final-class code (FINAL_CODES) among a request's items, else null: after one the call
+ * sends nothing more, as the sweep does (carLoop.ts): the cause must be dealt with first.
+ */
+const finalCodeOf = (items: BatchItem[]): string | null => items.find((it) => !it.ok && it.error && FINAL_CODES.has(it.error.code))?.error?.code ?? null;
 
 const KGM_BLOCK_1 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_1";
 const KGM_BLOCK_3 = "KGM_60:STATUS_HISTORIENSPEICHER_LESEN_BLOCK_3";
@@ -183,8 +190,14 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   // The client's cancel is looked at before each request (the first included), never during one.
   const cancelled = () => deps.signal?.aborted === true;
   let stoppedByCancel = false;
+  /** The final-class code an item of a request ended with. */
+  let finalCode: string | null = null;
   for (let start = 0; start < items.length; start += BATCH_MAX) {
     const chunk = items.slice(start, start + BATCH_MAX);
+    if (finalCode !== null) {
+      for (let i = 0; i < chunk.length; i++) results.push({ error: `not read: an earlier request of this call ended with [${finalCode}]; this one was not sent.` });
+      continue;
+    }
     if (!failure && (stoppedByCancel || cancelled())) {
       stoppedByCancel = true;
       for (let i = 0; i < chunk.length; i++) results.push({ error: CANCELLED_ITEM });
@@ -195,6 +208,7 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
         const got = (await runChunk(deps, chunk)).items;
         for (const it of got) if (!it.ok && it.error) deps.onError?.(it.error.code);
         results.push(...got);
+        finalCode = finalCodeOf(got);
         continue;
       } catch (e) {
         const err = toBridgeError(e);
@@ -220,16 +234,20 @@ export async function readFaults(deps: BatchDeps, ecusIn: string[], includeInfo:
   });
 
   // A request of this call failed as a whole (the engine may have been replaced, the bridge may be
-  // latched, the cable taken): nothing more is sent, as the sweep stops (carLoop.ts errorStop).
-  if (details && !failure && cancelled()) stoppedByCancel = true;
+  // latched, the cable taken), or one of its items ended with a final-class error: nothing more is
+  // sent, as the sweep stops (carLoop.ts errorStop).
+  if (details && !failure && finalCode === null && cancelled()) stoppedByCancel = true;
+  const rowsShown = reports.some((r) => detailCodes(r.faults).length > 0 || (r.info !== undefined && detailCodes(r.info).length > 0));
   let notSent = details && failure
     ? `Details not read: a request of this call failed as a whole ([${failure.code}]; its ECUs show the error above), so nothing more was sent and the fault rows above have no details.`
-    : details && stoppedByCancel
-      ? results.some((r) => !("error" in r && r.error === CANCELLED_ITEM))
-        ? "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details."
-        : "Details not read: the client cancelled this call, so nothing was sent."
-      : null;
-  if (details && !failure && !stoppedByCancel) {
+    : details && finalCode !== null
+      ? `Details not read: a request of this call ended with [${finalCode}] (shown above), so nothing more was sent${rowsShown ? " and the fault rows above have no details" : ""}.`
+      : details && stoppedByCancel
+        ? results.some((r) => !("error" in r && r.error === CANCELLED_ITEM))
+          ? "Details not read: the client cancelled this call, so nothing more was sent and the fault rows above have no details."
+          : "Details not read: the client cancelled this call, so nothing was sent."
+        : null;
+  if (details && !failure && finalCode === null && !stoppedByCancel) {
     // The codes of every FS_LESEN (then IS_LESEN) that read OKAY, each once per ECU, in report order:
     // all fault details first, then the info details, under one cap.
     const kinds = [
@@ -325,7 +343,8 @@ export async function runJobBatch(
  * ediabas_vehicle_status on the native backend: the fixed readings (ignition, battery, the
  * cable's KL30 and KL15) in one request, then the voltage sources in a second. The engine's
  * frame gate fails a whole request, so a refused source must not take the fixed readings with
- * it; a whole-request failure of the second request stands in for each source. Answers in
+ * it; a whole-request failure of the second request stands in for each source, and after a fixed
+ * reading that ended with a final-class error the second is not sent (each source says so). Answers in
  * vehicleBatch's order, as formatVehicle reads it.
  */
 export async function runVehicleSplit(deps: BatchDeps, sources: JobRequest[]): Promise<Pick<JobsResponse, "items"> & { warnings: string[] }> {
@@ -341,7 +360,11 @@ export async function runVehicleSplit(deps: BatchDeps, sources: JobRequest[]): P
   const warnings = (await deps.preflight?.([...fixed, ...sources])) ?? [];
   const f = (await runChunk(deps, fixed)).items;
   let s: BatchItem[] = [];
-  if (sources.length) {
+  const final = finalCodeOf(f);
+  if (sources.length && final !== null) {
+    const text = `Not sent: a reading of this call's first request ended with [${final}], so nothing more was sent.`;
+    s = sources.map(() => ({ ok: false, result: null, error: { code: "not_run", message: text, text } }));
+  } else if (sources.length) {
     try {
       s = (await runChunk(deps, sources)).items;
     } catch (e) {

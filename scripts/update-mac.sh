@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Brings this Mac's bridge up to date in one step. In this order:
-#   1. pull (unless --no-pull);
+#   1. pull (unless --no-pull); when that moved the checkout, the update-mac.sh it brought does the
+#      rest, with --no-pull and the same other flags;
 #   2. the native engine: kline/, then ediabasd/, each `zig build -Doptimize=ReleaseSafe`, which runs
 #      its tests first and installs nothing if one fails (skipped with --no-engine, which rebuilds
 #      only the Mac server beside the engine built before); then pins the ediabasd it built in
@@ -8,7 +9,9 @@
 #      Mac server checks before each engine start; then, on macOS only, the OBD reader's Bluetooth
 #      LE helper: obd-ble/test.sh builds obd-ble/out/obd-ble and checks it, never its Bluetooth
 #      checks (needs swiftc, from the Xcode Command Line Tools);
-#   3. the Mac server: install, typecheck, test, build server/dist (skipped with --engine-only);
+#   3. the Mac server: install, typecheck, test, build server/dist (skipped with --engine-only).
+#      The packages are installed in server/.npm-update/ (git-ignored) and swapped in when they are
+#      complete; if a later step fails, the old server/node_modules and server/dist are put back;
 #   4. prints the version the engine's `health` reports beside the Mac server's (server/package.json).
 # The Mac server is built last on purpose: a failed engine build stops the script before it, so a
 # new Mac server never runs beside an old engine; the old server stays in place.
@@ -40,12 +43,48 @@ for arg in "$@"; do
 done
 if [ "$engine" = 0 ] && [ "$server" = 0 ]; then usage; fi
 
+# The live server is server/dist with server/node_modules, and Claude may start it at any time: the two
+# are kept or replaced together. The server step moves the old ones into $work/previous, node_modules
+# before the checks (which need the new packages) and dist before the build. One rule covers every
+# failure: what is in $work/previous goes back, until the finished build renames that folder. The
+# step's EXIT trap does it, on Ctrl-C too; after a kill -9 the next run does it, before anything
+# else. Such a kill leaves, until that next run:
+#   in npm ci          the old server, whole
+#   in the checks      the old dist on the new packages (or on none, between the two renames)
+#   in the build       the new packages with no dist or a part of one
+#   after the build    the new server, whole; if $work/previous was not yet renamed, the old one is
+#                      put back all the same
+work="$repo/server/.npm-update"
+put_back_server() {
+  local part aside
+  [ -d "$work" ] || return 0
+  for part in node_modules dist; do
+    [ -e "$work/previous/$part" ] || continue
+    if [ -e "$repo/server/$part" ]; then
+      aside="$(mktemp -d "$work/aside.XXXXXX")"
+      mv "$repo/server/$part" "$aside/"
+    fi
+    mv "$work/previous/$part" "$repo/server/$part"
+  done
+  rm -rf "$work"
+}
+put_back_server
+
 if [ "$pull" = 1 ]; then
   if [ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ]; then
     echo "Refusing to pull: the working tree has uncommitted changes. Commit or stash them, or run with --no-pull." >&2
     exit 1
   fi
+  before="$(git -C "$repo" rev-parse HEAD)"
   git -C "$repo" pull --ff-only
+  # bash goes on with the file it opened, so the rest of this run would be the old script's.
+  if [ "$(git -C "$repo" rev-parse HEAD)" != "$before" ]; then
+    echo "The pull moved this checkout: going on with its scripts/update-mac.sh."
+    rest=(--no-pull)
+    if [ "$engine" = 0 ]; then rest+=(--no-engine); fi
+    if [ "$server" = 0 ]; then rest+=(--engine-only); fi
+    exec bash "$repo/scripts/update-mac.sh" "${rest[@]}"
+  fi
 fi
 
 if [ "$engine" = 1 ]; then
@@ -115,17 +154,37 @@ if [ "$engine" = 1 ]; then
   # reader present and never its Bluetooth checks, whatever the caller exported, so an update is the
   # same with Bluetooth off. A failure stops the script here.
   if [ "$obd_ble" = 1 ]; then
-    OBD_BLE_BT_TESTS= "$repo/obd-ble/test.sh"
+    OBD_BLE_BT_TESTS="" "$repo/obd-ble/test.sh"
     echo "Built: $repo/obd-ble/out/obd-ble"
   fi
 fi
 
 if [ "$server" = 1 ]; then
   cd "$repo/server"
-  npm ci
+  trap put_back_server EXIT
+  # With a trap of its own, a signal sent to this script alone waits for the running npm to end;
+  # without one bash exits at once, and that npm would write into the dist just put back.
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  mkdir -p "$work/previous"
+  cp package.json package-lock.json "$work/"
+  (cd "$work" && npm ci)
+  if [ ! -d "$work/node_modules" ]; then
+    echo "update-mac.sh: npm ci left no $work/node_modules; server/node_modules is as it was." >&2
+    exit 1
+  fi
+  mkdir -p node_modules # so that there is always one to put back, on a fresh clone an empty one
+  mv node_modules "$work/previous/node_modules"
+  mv "$work/node_modules" node_modules
   npm run typecheck
   npm test
+  mkdir -p dist
+  mv dist "$work/previous/dist"
   npm run build
+  # The new server stands from this rename on.
+  mv "$work/previous" "$work/replaced"
+  put_back_server # nothing to put back now: it clears the folder
+  trap - EXIT TERM HUP
 
   echo
   echo "Built: $repo/server/dist/index.js"

@@ -1,5 +1,6 @@
 // tools/test/release.test.ts
-// scripts/release.sh, tested the way it can be without building anything: only with --dry-run, and only on
+// scripts/release.sh, tested the way it can be without building anything: with --dry-run, stopping at its
+// first suite, or once to its end with every tool and script it calls a stub, and only on
 // a scratch copy in a throwaway repository (tempRepo.ts), so its git checks read that repository
 // and nothing it might write lands in the checkout. A fake `zig` first on PATH prints $ZIG_VERSION.
 // A fake `uname` beside it prints $FAKE_UNAME when that is set (the real one otherwise), and a fake
@@ -84,6 +85,49 @@ describe("release.sh on a scratch copy, stopping at its first suite (nothing is 
   });
 });
 
+describe("release.sh on a scratch copy, run to its end with every tool it calls a stub", () => {
+  /** Writes an executable stub into the scratch copy. */
+  const stub = (path: string, body: string) => {
+    repo.put(path, `#!/bin/sh\n${body}\n`);
+    chmodSync(join(repo.dir, path), 0o755);
+  };
+  it("leaves ediabasd/zig-out, the engine the checkout's server is pinned to, as it was, and stages the engine it built", () => {
+    for (const s of ["check-skips", "check-no-bmw-files", "check-public-tree"]) stub(`scripts/${s}.sh`, "exit 0");
+    stub("skills/install.sh", "exit 0");
+    // $2 is the stage, $4 the engine's prefix.
+    stub("scripts/stage-install.sh", '[ "$1 $3" = "--prefix --engine-prefix" ] || exit 64\nmkdir -p "$2/bin" && cp "$4/bin/ediabasd" "$2/bin/ediabasd"');
+    repo.put("scripts/check-staged-server.mjs", "");
+    // --out release --name NAME
+    stub("scripts/make-source-archive.sh", 'tar -czf "$2/$4.tar.gz" VERSION');
+    writeFileSync(join(fakeBin, "npm"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(fakeBin, "npm"), 0o755);
+    // As zig does: an engine build installs into --prefix, or zig-out/ without one.
+    writeFileSync(
+      join(fakeBin, "zig"),
+      `#!/bin/sh
+if [ "$1" = version ]; then echo "$ZIG_VERSION"; exit 0; fi
+[ "$(basename "$PWD")" = ediabasd ] && [ "$2" = -Doptimize=ReleaseSafe ] || exit 0
+to=zig-out
+if [ "$3" = --prefix ]; then to="$4"; fi
+mkdir -p "$to/bin"
+cat > "$to/bin/ediabasd" <<'ENGINE'
+#!/bin/sh
+echo '{"engine": "ediabasd-zig", "version": "1.2.3", "kline": "0.1.0", "policyVersion": 1, "gate": {"matches": true, "ruleVersion": 1}}'
+ENGINE
+chmod 755 "$to/bin/ediabasd"
+`,
+    );
+    repo.put("gate/build.zig", "");
+    repo.put(".gitattributes", "/watch export-ignore\n");
+    repo.put("ediabasd/zig-out/bin/ediabasd", "the pinned engine");
+    const r = release(["--no-reference", "--allow-dirty"], "0.16.0", { FAKE_UNAME: "Linux" });
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(join(repo.dir, "ediabasd/zig-out/bin/ediabasd"), "utf8")).toBe("the pinned engine");
+    expect(readFileSync(join(repo.dir, "release/stage/bin/ediabasd"), "utf8")).toContain("ediabasd-zig");
+    expect(r.out).toContain("ediabasd-zig 1.2.3");
+  }, 30_000);
+});
+
 describe("release.sh --dry-run", () => {
   it("exits 0 on a clean tree and prints every step, running none", () => {
     const r = release(["--dry-run"]);
@@ -105,9 +149,9 @@ describe("release.sh --dry-run", () => {
       "scripts/check-public-tree.sh",
       `rm -rf ${repo.dir}/server/dist`,
       "(cd server && npm run build)",
-      "(cd ediabasd && zig build -Doptimize=ReleaseSafe)",
+      "(cd ediabasd && zig build -Doptimize=ReleaseSafe --prefix ../release/engine)",
       "skills/install.sh --no-link",
-      "scripts/stage-install.sh --prefix release/stage",
+      "scripts/stage-install.sh --prefix release/stage --engine-prefix release/engine",
       "release/stage/bin/ediabasd health",
       "node scripts/check-staged-server.mjs release/stage",
       "scripts/make-source-archive.sh --out release --name bimmer-bridge-1.2.3",
@@ -115,7 +159,7 @@ describe("release.sh --dry-run", () => {
     ])
       expect(r.out, step).toContain(step);
     expect(existsSync(join(repo.dir, "release")), "a dry run writes no release/").toBe(false);
-  });
+  }, 30_000);
 
   it("builds the replay engine and the fixture SGBDs before the tools suite, whose MCP session test skips without them (pin: 0)", () => {
     const r = release(["--dry-run"]);
@@ -170,7 +214,7 @@ describe("release.sh --dry-run", () => {
     expect(r.out).toContain("Checking swiftc");
     const helper = r.out.indexOf("+ OBD_BLE_BT_TESTS= obd-ble/test.sh");
     expect(helper, r.out).toBeGreaterThan(0);
-    expect(helper).toBeGreaterThan(r.out.indexOf("+ (cd ediabasd && zig build -Doptimize=ReleaseSafe)"));
+    expect(helper).toBeGreaterThan(r.out.indexOf("+ (cd ediabasd && zig build -Doptimize=ReleaseSafe --prefix ../release/engine)"));
     expect(helper).toBeLessThan(r.out.indexOf("+ scripts/stage-install.sh --prefix release/stage"));
     // The one line that runs the helper's script empties the variable that turns its Bluetooth checks on.
     expect(r.out.match(/obd-ble\/(test|build)\.sh/g)).toEqual(["obd-ble/test.sh"]);

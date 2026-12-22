@@ -250,7 +250,7 @@ pub const EngineRunner = struct {
     /// job may still be running; a refusal is latched at the refusal itself in any case.
     pub fn latchIfRefused(self: *EngineRunner) void {
         const b = self.live_box orelse return;
-        self.latchFrom(&b.cable_live.?, self.live_ecu, self.live_job);
+        self.latchFrom(&b.cable_live.?, self.live_ecu, self.live_job, .at_exit);
     }
 
     /// NativeEdiabasApi.Dispose: a job still running is left alone, with everything it can
@@ -470,7 +470,7 @@ pub const EngineRunner = struct {
             return;
         }
         self.joinFinished();
-        self.latchFrom(&b.cable_live.?, self.live_ecu, "ENDE");
+        self.latchFrom(&b.cable_live.?, self.live_ecu, "ENDE", .synced);
         // The cable's reason is sticky once latched (Obd.lastReason), so this is any refusal of
         // the request: ENDE's, or a job's that the job's own answer did not carry (a timeout).
         const reason = b.cable_live.?.lastReason();
@@ -681,7 +681,7 @@ pub const EngineRunner = struct {
             if (p.kind != .ende) {
                 const l = &b.cable_live.?;
                 // A refusal latches whatever became of the job (even one the caller gave up on).
-                self.latchFrom(l, p.ecu, p.job);
+                self.latchFrom(l, p.ecu, p.job, .synced);
                 o = self.applyCableReason(o, l.lastReason());
             }
         }
@@ -791,17 +791,21 @@ pub const EngineRunner = struct {
         return m;
     }
 
+    /// Whether a latch is synced to the disk once written: not before a stuck exit, which must
+    /// not wait for a disk that hangs.
+    const LatchWrite = enum { synced, at_exit };
+
     /// LatchIfRefused(cable, ecu, job): the cable's refusal, if it refused.
-    fn latchFrom(self: *EngineRunner, l: *live.Live, ecu: ?[]const u8, job: ?[]const u8) void {
+    fn latchFrom(self: *EngineRunner, l: *live.Live, ecu: ?[]const u8, job: ?[]const u8, how: LatchWrite) void {
         const reason = l.lastReason();
         if (!live.latches(reason)) return;
-        self.latchRefusal(reason, l.refusal(), ecu, job);
+        self.latchRefusal(reason, l.refusal(), ecu, job, how);
     }
 
     /// The latch for what latched the cable: a gate refusal from its info (an unknown send
     /// when there is none); a send libkline could not log or record (README D73) as a send
     /// refused for `not_recorded`, with no frame.
-    fn latchRefusal(self: *EngineRunner, reason: live.Reason, info: ?live.RefusalInfo, ecu: ?[]const u8, job: ?[]const u8) void {
+    fn latchRefusal(self: *EngineRunner, reason: live.Reason, info: ?live.RefusalInfo, ecu: ?[]const u8, job: ?[]const u8, how: LatchWrite) void {
         var scratch = std.heap.ArenaAllocator.init(self.options.gpa);
         defer scratch.deinit();
         var frame: [64]u8 = undefined;
@@ -817,14 +821,17 @@ pub const EngineRunner = struct {
             entry.frame = "";
             entry.frameLength = 0;
         }
-        self.options.latch.set(entry);
+        switch (how) {
+            .synced => self.options.latch.set(entry),
+            .at_exit => self.options.latch.setAtExit(entry),
+        }
     }
 
     /// The Live's onRefused (KlineTransport.OnRefused): latch at the refusal itself, so a kill
     /// before the job ends still leaves the file. On the worker, inside the interface call.
     fn onRefused(ctx: *anyopaque, reason: live.Reason, info: ?live.RefusalInfo) void {
         const self = of(ctx);
-        self.latchRefusal(reason, info, self.live_ecu, self.live_job);
+        self.latchRefusal(reason, info, self.live_ecu, self.live_job, .synced);
     }
 
     // ---- engines ----------------------------------------------------------------------------
@@ -1034,7 +1041,7 @@ const Trace = struct {
     pub const cut_line = "ediabasd: the trace of this job was cut at 64 MiB\n";
 
     fn sink(t: *Trace) engine.JobSink {
-        return .{ .ctx = t, .beginFn = beginJob, .endFn = endJob };
+        return .{ .ctx = t, .reads = .quiet, .beginFn = beginJob, .endFn = endJob };
     }
 
     fn beginJob(ctx: *anyopaque, _: []const u8, _: []const u8, _: machine.JobKind, _: []const u8) anyerror!?*std.Io.Writer {
@@ -2111,17 +2118,35 @@ const HoldHooks = struct {
     }
 };
 
+const state_files = @import("../state_files.zig");
+
+/// The system's steps with a sync that only counts.
+const CountedSync = struct {
+    var count: std.atomic.Value(usize) = .init(0);
+    const steps: state_files.Steps = .{ .hard_link = state_files.system_steps.hard_link, .rename = state_files.system_steps.rename, .sync = sync };
+
+    fn sync(_: std.c.fd_t) state_files.E {
+        _ = count.fetchAdd(1, .monotonic);
+        return .SUCCESS;
+    }
+};
+
 test "a job that never stops: deinit joins nothing and closes nothing, and latchIfRefused writes what the cable refused" {
     // The job refused a send and waits, held by the clock (blocked, not spinning; preflight
     // P5-F15). The latch the refusal wrote is removed, to see latchIfRefused write it again.
     const t = try Rig.create(.{});
     defer t.destroy();
+    CountedSync.count.store(0, .monotonic);
+    t.latch.steps = &CountedSync.steps;
     t.held.block.store(true, .release);
     t.rr().begin();
     t.rr().start(.{ .ecu = "T", .job = "REFUSE_WAIT" });
     t.held.sleeping.waitUncancelable(testing.io);
+    try testing.expectEqual(2, CountedSync.count.load(.monotonic));
     try testing.expect(try latch.clear(testing.io, t.latch_path));
     t.r.latchIfRefused();
+    // The exit waits for no disk: this write is not synced.
+    try testing.expectEqual(2, CountedSync.count.load(.monotonic));
     try testing.expectEqualStrings("REFUSE_WAIT", (try t.latched()).?.job.?);
     t.r.deinit();
     try testing.expect(t.r.stuck());
@@ -2187,6 +2212,67 @@ test "traceDir: each live job's instruction lines are appended to ifh.trc; with 
         defer dir.close(io);
         var it = dir.iterate();
         try testing.expectEqual(null, try it.next(io));
+    }
+}
+
+/// p.prg: TRAP leaves every error masked and gives X; STRAY loads an index past the string's
+/// limit from S1 through that same index, so reading its operand again after the step is
+/// BIP-0001; STRAY_MASKED is STRAY with the error masked, then raises what the trap bit names.
+fn strayFile(a: Allocator) []const u8 {
+    const mask_all: best_asm.Arg = .{ .imm32 = @bitCast(@as(i32, -1)) };
+    const load: best_asm.Arg = .{ .idx_reg = .{ .r = reg.S1, .ri = reg.I0 } };
+    var p: SgbdBuilder = .init(a);
+    return p.info("ECU:P\n")
+        .job("INITIALISIERUNG", "", jobCode(a, &.{.{ "ergi", str("DONE"), .{ .imm16 = 1 } }}))
+        .job("ENDE", "", jobCode(a, &.{}))
+        .job("TRAP", "", jobCode(a, &.{ .{ "settmr", mask_all, .none }, .{ "ergs", str("X"), str("x") } }))
+        .job("STRAY", "", jobCode(a, &.{
+            .{ "move", .{ .reg_s = reg.S1 }, .{ .imm_str = "\xFF\xFF" } },
+            .{ "clear", .{ .reg_i = reg.I0 }, .none },
+            .{ "move", .{ .reg_i = reg.I0 }, load },
+            .{ "ergw", str("X"), .{ .reg_i = reg.I0 } },
+        }))
+        .job("STRAY_MASKED", "", jobCode(a, &.{
+            .{ "settmr", mask_all, .none },
+            .{ "move", .{ .reg_s = reg.S1 }, .{ .imm_str = "\xFF\xFF" } },
+            .{ "clear", .{ .reg_i = reg.I0 }, .none },
+            .{ "move", .{ .reg_i = reg.I0 }, load },
+            .{ "eerr", .none, .none },
+            .{ "ergw", str("X"), .{ .reg_i = reg.I0 } },
+        }))
+        .build();
+}
+
+test "a job the SGBD lacks is SYS-0008 with no sets, also after a job that left every error masked (README D76)" {
+    const t = try Rig.create(.{});
+    defer t.destroy();
+    try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/p.prg", .data = strayFile(t.arena.allocator()) });
+    t.rr().begin();
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "P", .job = "TRAP" }));
+    try testing.expectEqualStrings("x", t.rr().sets().?[1].get("X").?.value.text);
+    try t.expectFailed(.{ .ecu = "P", .job = "NOPE" }, 98, "SYS-0008: JOB NOT FOUND");
+    try testing.expectEqual(null, t.rr().sets());
+    // The request goes on.
+    try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "P", .job = "TRAP" }));
+}
+
+test "traceDir changes no job: an operand whose text cannot be read leaves the outcome and the trap as they are (README D77)" {
+    for ([_]bool{ false, true }) |traced| {
+        const t = try Rig.create(.{ .trace = traced });
+        defer t.destroy();
+        try t.tmp.dir.writeFile(testing.io, .{ .sub_path = "ecu/p.prg", .data = strayFile(t.arena.allocator()) });
+        t.rr().begin();
+        for ([_][]const u8{ "STRAY", "STRAY_MASKED" }) |job| {
+            try testing.expectEqual(runner_mod.State.ready, t.run(.{ .ecu = "P", .job = job }));
+            try testing.expectEqual(0xFFFF, t.rr().sets().?[1].get("X").?.value.integer);
+        }
+        if (!traced) continue;
+        const a = t.arena.allocator();
+        const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ t.trace_path, "ifh.trc" }), a, .unlimited);
+        // Both of each job's lines for the step are there, the second with no bytes to show, and
+        // no SetError line: the job set no error.
+        try testing.expectEqual(2, std.mem.count(u8, text, "move I0: $FFFF, S1[I0: $FFFF]: { }\n"));
+        try testing.expectEqual(null, std.mem.indexOf(u8, text, "SetError"));
     }
 }
 

@@ -3278,8 +3278,10 @@ const front_test_helpers = [_]struct { file: []const u8, helper: []const u8 }{
     .{ .file = "front.zig", .helper = "testing/cable_rig.zig" },
     .{ .file = "cli.zig", .helper = "testing/scripted_runner.zig" },
     .{ .file = "cli.zig", .helper = "testing/cable_rig.zig" },
+    .{ .file = "cli.zig", .helper = "testing/dry_once_stuck.zig" },
     .{ .file = "stdio.zig", .helper = "testing/scripted_runner.zig" },
     .{ .file = "stdio.zig", .helper = "testing/cable_rig.zig" },
+    .{ .file = "stdio.zig", .helper = "testing/dry_once_stuck.zig" },
 };
 
 /// The command line (task 11): it imports service/cable.zig for the Cable type of its setup's

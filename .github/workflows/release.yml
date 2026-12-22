@@ -5,15 +5,17 @@
 #
 # Every job first holds the ref to the tag v + VERSION and the tag's commit to main
 # (scripts/check-release-tag.sh; it needs the whole history, so every checkout has fetch-depth: 0): a
-# tag on a commit main never pointed at builds nothing. It does not ask whether CI passed on it.
+# tag on a commit main never pointed at builds nothing. The first job, which the others wait for,
+# then asks GitHub whether CI passed on that commit (scripts/check-ci-passed.sh) and stops if not: if CI
+# is still running, let it finish and re-run the failed job.
 #
 # Every step but the last job's draft-release step runs one script under scripts/, and each script is
 # run by CI on every change before it is merged (ci.yml's "Release build" runs make-source-archive,
 # make-skill-files, make-tarball, fetch-zig and write-sha256sums with the same arguments, on
 # x86_64 and on aarch64 Linux) or by its tests (tools/test/packaging.test.ts: check-release-tag,
-# check-release-assets and every mode of write-sha256sums). What only a tag runs: those scripts'
-# calls here, the artifact upload and download between jobs, and the draft-release step (the check
-# that no release of the tag exists, then `gh release create --draft`). tools/test/packaging.test.ts
+# check-ci-passed, check-release-assets and every mode of write-sha256sums). What only a tag runs:
+# those scripts' calls here, the artifact upload and download between jobs, and the draft-release step
+# (the check that no release of the tag exists, then `gh release create --draft`). tools/test/packaging.test.ts
 # holds this list true: a run: that is not one scripts/ script call fails it, but for that one step.
 #
 # Each build job writes a .sha256 beside every file it uploads; the linux job checks the source
@@ -47,6 +49,9 @@ jobs:
     name: Source archive and skill files
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,6 +59,10 @@ jobs:
           fetch-depth: 0
       - name: The tag is v + VERSION
         run: scripts/check-release-tag.sh "$GITHUB_REF"
+      - name: CI passed on the tag's commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/check-ci-passed.sh "$GITHUB_REF"
       - name: Source archive (git archive of the tag, checked)
         run: scripts/make-source-archive.sh --out "$RUNNER_TEMP/assets"
       - name: Skill files, one per skill

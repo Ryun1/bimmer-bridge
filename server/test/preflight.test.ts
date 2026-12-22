@@ -24,6 +24,112 @@ const CAS_DIAGNOSE = [0x83, 0x40, 0xf1, 0x30, 0x01, 0x01];
 const READ_IDENT = [0x82, 0x12, 0xf1, 0x1a, 0x80];
 const READ_DTC = [0x84, 0x12, 0xf1, 0x18, 0x02, 0xff, 0xff];
 
+/** An opcode whose first operand is a near imm32 (jump 0B, jz 10, etag 41): it goes `by` bytes from the next instruction. */
+const near = (op: number, by: number) => {
+  const at = Buffer.alloc(4);
+  at.writeInt32LE(by);
+  return [op, 0x70, ...at];
+};
+const JUMP = 0x0b;
+const JZ = 0x10;
+const eoj = [0x1d, 0x00];
+
+describe("judgeCode on code that jumps or cannot be followed", () => {
+  const START_ROUTINE = moveS0([0x83, 0x12, 0xf1, 0x31, 0x01, 0x01]);
+  const READ_LOCAL = moveS0([0x83, 0x12, 0xf1, 0x21, 0x01, 0x01]);
+
+  it.each([["jump", JUMP], ["jz", JZ], ["etag", 0x41]])("a %s over the read's bytes to a shared send is never clear: the path taken starts a routine", (_name, op) => {
+    const v = judgeCode(rule, Buffer.from([...START_ROUTINE, ...near(op, READ_LOCAL.length), ...READ_LOCAL, ...xsend, ...eoj]));
+    expect(v.verdict).toBe("not_checked");
+    expect(v.detail).toBe("1 send could not be read past a jump; the telegram gate may refuse it");
+  });
+
+  it("a backward jump makes its target's registers unknown too", () => {
+    // S0 = the read; L: send; S0 = $31; jz L.
+    const back = -(xsend.length + START_ROUTINE.length + 6);
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, ...START_ROUTINE, ...near(JZ, back), ...eoj])).verdict).toBe("not_checked");
+  });
+
+  it("a send whose request is built after the jump's target is still clear", () => {
+    const v = judgeCode(rule, Buffer.from([...START_ROUTINE, ...near(JZ, 0), ...READ_LOCAL, ...xsend, ...eoj]));
+    expect(v).toEqual({ verdict: "clear", detail: "1 request checked; the telegram gate allows each" });
+  });
+
+  it("a would_latch seen in code order stays would_latch behind a jump's target", () => {
+    const v = judgeCode(rule, Buffer.from([...START_ROUTINE, ...near(JZ, 0), ...xsend, ...eoj]));
+    expect(v).toEqual({ verdict: "would_latch", detail: "sends $31 01 (StartRoutineByLocalIdentifier); the telegram gate refuses it" });
+  });
+
+  it("a would_latch before code that cannot be followed stays would_latch", () => {
+    expect(judgeCode(rule, Buffer.from([...START_ROUTINE, ...xsend, 0xff, 0x00])).verdict).toBe("would_latch");
+  });
+
+  // Every send is judged as BMW-FAST, though the gate allows this read under KWP2000* (010D). It
+  // stays: the replay does not know which concept the job sets, and a job refused today must not
+  // start to be sent on a guess about it. The error is on the side of blocking.
+  it("a wholly known read framed for KWP2000* is would_latch", () => {
+    const v = judgeCode(rule, Buffer.from([...moveS0([0xb8, 0x12, 0xf1, 0x02, 0x1a, 0x80]), ...xsend, ...eoj]));
+    expect(v).toEqual({ verdict: "would_latch", detail: "sends $1A 80 (ReadECUIdentification); the telegram gate refuses it" });
+  });
+
+  const NOT_FOLLOWED = "its code could not be followed to its end";
+
+  it("a subroutine that changes the request between its load and the send is never clear", () => {
+    // S0 = the read; jtsr SUB; xsend; eoj; SUB: S0 = $31; ret.
+    const v = judgeCode(rule, Buffer.from([...READ_LOCAL, ...near(0x0c, xsend.length + eoj.length), ...xsend, ...eoj, ...START_ROUTINE, 0x0d, 0x00]));
+    expect(v).toEqual({ verdict: "not_checked", detail: NOT_FOLLOWED });
+  });
+
+  // One string-register or no operand each: S0 (0x1c) holds the read when the opcode runs.
+  const S0 = [0x10, 0x1c];
+  it.each([
+    ["ergsysi", 0x95], ["iupdate", 0x97], ["irange", 0x98], ["iincpos", 0x99], ["tabseeku", 0x9a], ["fcomp", 0xa1], ["ppush", 0xa3],
+    ["ppushflt", 0xa5], ["ppushy", 0xa7], ["tabsetex", 0xaa], ["generr", 0xac], ["waitex", 0xae],
+  ])("%s only reads its first operand: the read after it is clear", (_name, op) => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, op, ...S0, ...xsend, ...eoj])).verdict).toBe("clear");
+  });
+
+  it.each([
+    ["flt2fix", 0x96], ["flt2y4", 0x9b], ["flt2y8", 0x9c], ["y42flt", 0x9d], ["y82flt", 0x9e], ["ppop", 0xa4], ["ppopflt", 0xa6], ["ppopy", 0xa8],
+    ["ufix2dez", 0xab], ["ticks", 0xad], ["ssize", 0xb5], ["tabcols", 0xb6], ["tabrows", 0xb7],
+  ])("%s writes its first operand: a request in it is not known after, one loaded later is", (_name, op) => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, op, ...S0, ...xsend, ...eoj])).verdict).toBe("not_checked");
+    expect(judgeCode(rule, Buffer.from([op, ...S0, ...READ_LOCAL, ...xsend, ...eoj])).verdict).toBe("clear");
+  });
+
+  it.each([
+    ["plink", 0x9f], ["pcall", 0xa0], ["plinkv", 0xa2], ["pjtsr", 0xa9], ["xopen", 0xaf], ["xclose", 0xb0], ["xcloseex", 0xb1], ["xswitch", 0xb2],
+    ["xsendex", 0xb3], ["xrecvex", 0xb4], ["no opcode", 0xb8],
+  ])("%s ends the following", (_name, op) => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, op, 0x00, ...eoj]))).toEqual({ verdict: "not_checked", detail: NOT_FOLLOWED });
+  });
+  it.each([
+    ["an unknown opcode before the send", [0xff, 0x00, ...START_ROUTINE, ...xsend, ...eoj]],
+    ["an operand cut off by the end", [...READ_LOCAL, ...xsend, 0x00, 0x18, 0x1c, 0x09, 0x00, 0x83]],
+    ["a last byte that is no instruction", [...READ_LOCAL, ...xsend, 0x1d]],
+    ["code that runs off its end with no eoj", [...READ_LOCAL, ...xsend]],
+    ["a jump past the end", [...READ_LOCAL, ...xsend, ...near(JZ, 100), ...eoj]],
+    ["a jump into the middle of an instruction", [...near(JZ, 1), ...READ_LOCAL, ...xsend, ...eoj]],
+    ["a jump to an address in a register", [...READ_LOCAL, ...xsend, JZ, 0x40, 0x18, ...eoj]],
+    ["a jump into bytes that are no code", [...READ_LOCAL, ...xsend, ...near(JZ, 2), ...eoj, 0xf7, 0xf7]],
+  ])("%s is not_checked", (_name, bytes) => {
+    expect(judgeCode(rule, Buffer.from(bytes))).toEqual({ verdict: "not_checked", detail: NOT_FOLLOWED });
+  });
+
+  it("no code at all is not_checked", () => {
+    expect(judgeCode(rule, Buffer.alloc(0))).toEqual({ verdict: "not_checked", detail: "its SGBD file gives no code for it" });
+  });
+
+  it("the file's padding after the last eoj, which nothing reaches, does not count", () => {
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, ...eoj, 0xf7, 0xf7, 0xf7])).verdict).toBe("clear");
+    expect(judgeCode(rule, Buffer.from([...READ_LOCAL, ...xsend, ...eoj, 0x00, 0x00, 0x00])).verdict).toBe("clear");
+  });
+
+  it("a job that sends nothing is clear", () => {
+    expect(judgeCode(rule, Buffer.from(eoj)).verdict).toBe("clear");
+  });
+});
+
 describe("judgeCode", () => {
   it("NVE_65 STATUS_BORDNETZSPANNUNG 30 91 01 01 is clear", () => {
     expect(judgeCode(rule, code(send(READ_IDENT), send(NVE_BORDNETZ))).verdict).toBe("clear");

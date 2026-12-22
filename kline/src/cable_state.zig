@@ -39,17 +39,20 @@ pub fn cableStateOpts(path: []const u8, lock_dir: ?[]const u8, require_ftdi: boo
 
     var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
     const lock_path = port.lockPath(&lock_buf, lock_dir orelse port.default_lock_dir, path_z) catch return .io;
-    // Never created here: no lock file means nobody has held the cable since boot.
-    const fd = std.c.open(lock_path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NOFOLLOW = true });
+    // Never created here: no lock file means nobody has held the cable since boot. Not waited
+    // for: /tmp is shared, and a FIFO put at the path would hold a plain open until a writer came.
+    const fd = std.c.open(lock_path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true, .NOFOLLOW = true });
     if (fd < 0) return switch (libc.errno()) {
         .NOENT => .free,
         else => .io,
     };
     defer _ = std.c.close(fd);
-    // Tested by taking the lock and releasing it at once. A Port.open that meets it in that
-    // instant tries again for up to port.lock_wait_ns, so the check never makes a job's open
-    // report the cable as held.
-    if (std.c.flock(fd, std.c.LOCK.EX | std.c.LOCK.NB) != 0) return switch (libc.errno()) {
+    if (!port.isLockFile(fd)) return .io;
+    // Tested by taking the lock and releasing it at once: shared, which a session's exclusive
+    // lock refuses and another check's does not, so two checks at once do not see each other as
+    // a session. A Port.open that meets it in that instant tries again for up to
+    // port.lock_wait_ns, so the check never makes a job's open report the cable as held.
+    if (std.c.flock(fd, std.c.LOCK.SH | std.c.LOCK.NB) != 0) return switch (libc.errno()) {
         .AGAIN => .locked,
         else => .io,
     };
@@ -89,6 +92,74 @@ test "locked while another fd holds the lock" {
     try testing.expectEqual(CableState.locked, cableStateOpts(pty.slave_path, lock.path, false));
     _ = std.c.flock(fd, std.c.LOCK.UN);
     try testing.expectEqual(CableState.free, cableStateOpts(pty.slave_path, lock.path, false));
+}
+
+test "free while another check holds its own test of the lock, so two at once both say free" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = std.mem.span(std.c.realpath(pty.slave_path, &real_buf).?);
+    const lp = try port.lockPath(&buf, lock.path, real);
+    const fd = std.c.open(lp, .{ .ACCMODE = .RDWR, .CREAT = true }, @as(std.c.mode_t, 0o600));
+    try testing.expect(fd >= 0);
+    defer _ = std.c.close(fd);
+    // What the check itself takes, held here as a second check would at the same instant.
+    try testing.expectEqual(@as(c_int, 0), std.c.flock(fd, std.c.LOCK.SH));
+    try testing.expectEqual(CableState.free, cableStateOpts(pty.slave_path, lock.path, false));
+}
+
+/// Opens a FIFO's write end once `after_ns` has passed without `done`, so a reader blocked in
+/// open() gets on and its test fails instead of hanging.
+const FifoRelease = struct {
+    const after_ns = 2 * std.time.ns_per_s;
+    path: [*:0]const u8,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *FifoRelease) void {
+        const start = libc.monotonicNs();
+        while (libc.monotonicNs() - start < after_ns) {
+            if (self.done.load(.acquire)) return;
+            libc.sleepNs(10 * std.time.ns_per_ms);
+        }
+        const fd = std.c.open(self.path, .{ .ACCMODE = .WRONLY, .NONBLOCK = true });
+        if (fd >= 0) _ = std.c.close(fd);
+    }
+};
+
+test "a lock path that is not a plain file of its own is io, at once" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const real = std.mem.span(std.c.realpath(pty.slave_path, &real_buf).?);
+    const lp = try port.lockPath(&buf, lock.path, real);
+
+    // A FIFO nobody writes to: a plain open for reading would wait for a writer.
+    try testing.expectEqual(@as(c_int, 0), libc.mkfifo(lp, 0o600));
+    var release: FifoRelease = .{ .path = lp };
+    const t = try std.Thread.spawn(.{}, FifoRelease.run, .{&release});
+    const start = libc.monotonicNs();
+    const state = cableStateOpts(pty.slave_path, lock.path, false);
+    const took = libc.monotonicNs() - start;
+    release.done.store(true, .release);
+    t.join();
+    try testing.expectEqual(CableState.io, state);
+    try testing.expect(took < FifoRelease.after_ns / 2);
+    _ = std.c.unlink(lp);
+
+    // A second name of someone's file, which a session would refuse to lock too.
+    var other_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const other = try std.fmt.bufPrintZ(&other_buf, "{s}/other", .{lock.path});
+    const fd = std.c.open(other, .{ .ACCMODE = .RDWR, .CREAT = true }, @as(std.c.mode_t, 0o600));
+    try testing.expect(fd >= 0);
+    _ = std.c.close(fd);
+    try testing.expectEqual(@as(c_int, 0), std.c.link(other, lp));
+    try testing.expectEqual(CableState.io, cableStateOpts(pty.slave_path, lock.path, false));
 }
 
 test "locked while a port holds the cable, free once it closes" {

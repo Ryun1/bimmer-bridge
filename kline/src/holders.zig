@@ -233,37 +233,65 @@ fn skipped() error{Io}!?[]const darwin.proc_fdinfo {
     };
 }
 
-/// Every /proc/<pid>/fd/<n> link that names the path. A process whose fd directory cannot be
-/// read (another user's, or one that has exited) is skipped.
+/// Every /proc/<pid>/fd/<n> link that names the path. Fails closed, as scanDarwin does: a process
+/// is skipped only when it has exited or this user may not inspect it, a descriptor only when it
+/// was closed since (passedOver); any other failure is error.Io, so a caller refuses the cable
+/// rather than miss a holder.
 fn listLinux(real: [:0]const u8, out: []i32) error{Io}!usize {
     const me = std.c.getpid();
     const proc = std.c.opendir("/proc") orelse return error.Io;
     defer _ = std.c.closedir(proc);
     var count: usize = 0;
-    while (std.c.readdir(proc)) |ent| {
+    while (nextEntry(proc)) |ent| {
         const name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&ent.name)), 0);
         const pid = std.fmt.parseInt(i32, name, 10) catch continue;
         if (pid == me or pid <= 0) continue;
         var dir_buf: [64]u8 = undefined;
-        const dir_path = std.fmt.bufPrintZ(&dir_buf, "/proc/{d}/fd", .{pid}) catch continue;
-        const fds = std.c.opendir(dir_path) orelse continue;
+        const dir_path = std.fmt.bufPrintZ(&dir_buf, "/proc/{d}/fd", .{pid}) catch return error.Io;
+        const fds = std.c.opendir(dir_path) orelse {
+            if (passedOver(libc.errno())) continue;
+            return error.Io;
+        };
         defer _ = std.c.closedir(fds);
-        while (std.c.readdir(fds)) |fe| {
+        while (nextEntry(fds)) |fe| {
             const fd_name = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(&fe.name)), 0);
             if (std.mem.eql(u8, fd_name, ".") or std.mem.eql(u8, fd_name, "..")) continue;
             var link_buf: [96]u8 = undefined;
-            const link = std.fmt.bufPrintZ(&link_buf, "/proc/{d}/fd/{s}", .{ pid, fd_name }) catch continue;
+            const link = std.fmt.bufPrintZ(&link_buf, "/proc/{d}/fd/{s}", .{ pid, fd_name }) catch return error.Io;
             var target: [std.fs.max_path_bytes]u8 = undefined;
             const n = std.c.readlink(link, &target, target.len);
-            if (n < 0) continue;
+            if (n < 0) {
+                if (passedOver(libc.errno())) continue;
+                return error.Io;
+            }
             if (std.mem.eql(u8, target[0..@intCast(n)], real)) {
                 if (count < out.len) out[count] = pid;
                 count += 1;
                 break;
             }
+        } else {
+            const e = libc.errno();
+            if (e != .SUCCESS and !passedOver(e)) return error.Io;
         }
-    }
+    } else if (libc.errno() != .SUCCESS) return error.Io;
     return count;
+}
+
+/// The directory's next entry, or null: at its end with errno SUCCESS, else for a failure
+/// (readdir answers null for both, so errno is cleared first).
+fn nextEntry(dir: *std.c.DIR) ?*std.c.dirent {
+    std.c._errno().* = 0;
+    return std.c.readdir(dir);
+}
+
+/// The errors of a /proc lookup that mean there is nothing for this user to see: the process may
+/// not be inspected (another user's), or it, or the descriptor, has gone. Running out of
+/// descriptors or memory is not among them: it says nothing about who holds the cable.
+fn passedOver(e: std.c.E) bool {
+    return switch (e) {
+        .ACCES, .PERM, .NOENT, .SRCH => true,
+        else => false,
+    };
 }
 
 // ---------------------------------------------------------------- tests
@@ -577,6 +605,11 @@ test "scan: either node is a match; the caller, pid 0, a pid listed twice and no
     try testing.expectEqual(@as(i32, 11), all[0]);
     // No room: still the whole count.
     try testing.expectEqual(@as(usize, 2), try scanDarwin(Fake, &both_nodes, 9, all[0..0]));
+}
+
+test "a /proc lookup passes over what has gone or may not be inspected, and nothing else" {
+    for ([_]std.c.E{ .ACCES, .PERM, .NOENT, .SRCH }) |e| try testing.expect(passedOver(e));
+    for ([_]std.c.E{ .MFILE, .NFILE, .NOMEM, .IO, .INVAL, .LOOP, .SUCCESS }) |e| try testing.expect(!passedOver(e));
 }
 
 test "the sibling of a cu. node is its tty. node and the reverse; other names have none" {
