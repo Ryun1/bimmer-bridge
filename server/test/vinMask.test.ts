@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { maskDeep, maskVin, VIN_REMOVED, vinsIn } from "../src/vinMask.js";
+import type { SnapshotRead } from "../src/snapshotStore.js";
+
+// Synthetic, no car's (the one scripts/check-public-tree.sh lets through).
+const VIN = "WBASYNTH0TEST1234";
+const hex = (t: string, sep = "") => [...t].map((c) => c.charCodeAt(0).toString(16).toUpperCase()).join(sep);
+const read = (set: Record<string, unknown>): SnapshotRead => ({ ecu: "CAS", job: "C_FG_LESEN", args: "", at: "2026-12-20T10:00:00Z", variant: null, sets: [set] });
+
+describe("vinMask", () => {
+  it("finds a VIN and a short VIN under a VIN field name only", () => {
+    expect(vinsIn([read({ FG_NR: VIN.toLowerCase(), X: "ABCDEFG" }), read({ AIF_FG_NR: "EST1234", STAT_WERT: "1234567" })])).toEqual([VIN, "EST1234"]);
+    expect(vinsIn([read({ FG_NR: "" }), read({ FG_NR: null })])).toEqual([]);
+  });
+
+  it.each([
+    ["the VIN", `FG_NR=${VIN}.`],
+    ["lower case", `x ${VIN.toLowerCase()} y`],
+    ["its last seven", "car EST1234, key 2"],
+    ["hex", `_X=${hex(VIN)}`],
+    ["hex with spaces", `(not text; hex) 02 ${hex(VIN, " ")} 00`],
+    ["the last seven in hex", hex("EST1234", " ")],
+    ["with characters against it", `A${VIN}B`],
+  ])("removes %s when the VIN is known", (_n, text) => {
+    const out = maskVin(text, [VIN]);
+    expect(out).toContain(VIN_REMOVED);
+    expect(out).not.toMatch(/EST1234/i);
+    expect(out.replace(/ /g, "")).not.toContain(hex("EST1234"));
+  });
+
+  it("with no VIN known, still removes what is shaped like one, in text and in hex", () => {
+    for (const t of [VIN, `note: ${VIN}`, hex(VIN), `02 ${hex(VIN, " ")}`]) expect(maskVin(t, []), t).toContain(VIN_REMOVED);
+  });
+
+  it("leaves codes, times, km, telegram-free hex and long words alone", () => {
+    const text = "0x93CC F_HEX_CODE=93CC61 2026-12-20 22:28:58 196,968 km 12345678901234567 Funktionsstoerungen 02 41 34 16 95 64 7F BA 85 52 42 15 13 D5 68 A1 41 04";
+    expect(maskVin(text, [VIN])).toBe(text);
+  });
+
+  it("reaches every string at any depth and nothing else", () => {
+    expect(maskDeep({ a: [VIN, 1, null], b: { c: `x ${VIN}`, d: true } }, [])).toEqual({ a: [VIN_REMOVED, 1, null], b: { c: `x ${VIN_REMOVED}`, d: true } });
+  });
+});
