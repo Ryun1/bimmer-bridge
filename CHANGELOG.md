@@ -68,6 +68,30 @@ the reader is closed and no session file is left. A closing recorder also refuse
 arrive meanwhile, and a recorder whose log is starting is not replaced by another version of the
 bridge ([tools.md](docs/tools.md#obd_log_stop)).
 
+**OBD reader and recorder fixes.** Tested at the desk with a fake reader; not yet run at the car.
+
+- `obd_read_dtcs` took the first module's answer, and on the E61 the gearbox answers before the
+  engine: it could say the warning light was off with it on, and that no freeze frame was stored when
+  the engine held one. It now gives the light (on when any module says so) and the code count per
+  module, and the freeze frame of the module that has one, by name. `obd_read` and a log's samples
+  are the engine's values when it answers; a sample only another module gave carries that module as
+  `src`, a new optional field of the session file ([tools.md](docs/tools.md#obd_read_dtcs)).
+- A log notices that the Mac slept (`mac slept` gap). It compared two clocks that both run on in
+  sleep on a Mac, so the sleep counted as time connected and lowered the rates.
+- A reader that has gone silent is opened afresh after three timeouts in a row with no log running
+  too, not only in a log. Until now each call within a minute of the last met the same dead session.
+- A bus search longer than a line's timeout is no longer broken off by the next line, whose answer
+  was then the search's `STOPPED` and kept a log from reconnecting. The next line waits, then
+  times out unsent.
+- A call that meets a recorder on its way out starts a new one, and no longer fails with
+  `obd_no_daemon` when the old one is gone within about 2 s.
+- The live page says the log has ended when a full disk did not take its last line, and its counts
+  are the whole log's when it is opened late in a long one.
+- The message for a call the recorder has not answered in time no longer says that nothing more was
+  sent: the recorder goes on with the call.
+- The Bluetooth LE helper tries its first write even when macOS says there is no room for one, which
+  it may say until something has been written.
+
 ## What changed in 0.17.0
 
 The first release with the optional Bluetooth OBD reader, the car log and the drain read. The job
