@@ -60,18 +60,11 @@ VM_MAC_ENV = "EDIABAS_VM_MAC"
 VM_NAME_ENV = "EDIABAS_VM_NAME"
 VM_NAME_DEFAULT = "Windows"
 LOCAL_CONFIG_PATH = REPO_ROOT / "config.local.json"
-# Keys config.local.json may set (keys starting with "_" are comments). agentPort and
-# the keys after them (the native backend's included) are for the MCP server; serve.py accepts
-# them without using them (it serves the VM only).
-NATIVE_KEYS = ("backend", "ediabasdPath", "ediabasdConfig")
-LOCAL_KEYS = ("vmName", "vmMac", "agentPort", "voltageSources", "odometerOffsets", "battery",
-              "expectedSilent", "pinNotes", "capturesDir", "expectedModules", "preflight",
-              "preflightExceptions", "trend", "moduleLabels", "optionChecks") + NATIVE_KEYS + (
-              "vehicleOrder", "obdReader")
-MCP_ONLY_KEYS = LOCAL_KEYS[3:]
-# Keys an older config.local.json may still hold (config.ts RETIRED_KEYS): skipped without a
-# warning, as the MCP server gives one.
-RETIRED_KEYS = ("dotnetRoot", "describeEnginePath")
+# The keys of config.local.json this script reads. The file is shared with the bridge's own MCP
+# server: every other key is the bridge's and is passed over in silence, so no setting of the
+# bridge's ever warns here (watch/server/src/config.ts does the same). A key that differs from one
+# of these only by case is a warning.
+LOCAL_KEYS = ("vmName", "vmMac", "agentPort")
 UTM_DOCUMENTS = Path.home() / "Library" / "Containers" / "com.utmapp.UTM" / "Data" / "Documents"
 
 
@@ -233,13 +226,11 @@ def read_local_config(path):
         return {}, ["%s must hold one JSON object; it is ignored." % path]
     out, warnings = {}, []
     for key, value in data.items():
-        if key.startswith("_") or key in RETIRED_KEYS:
-            continue
         if key not in LOCAL_KEYS:
-            warnings.append('%s: unknown key "%s" is ignored (known keys: %s).'
-                            % (path, key, ", ".join(LOCAL_KEYS)))
-        elif key in MCP_ONLY_KEYS:
-            continue  # the MCP server checks it
+            meant = next((k for k in LOCAL_KEYS if k.lower() == key.lower()), None)
+            if meant is not None:
+                warnings.append('%s: unknown key "%s" is ignored (did you mean "%s"? Key names are '
+                                'case-sensitive).' % (path, key, meant))
         elif key == "agentPort":
             if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535:
                 out[key] = value
