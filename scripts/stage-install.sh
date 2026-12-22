@@ -22,7 +22,7 @@
 #   <prefix>/share/bimmer-bridge/          config.local.example.json, skills/*.skill
 #   <prefix>/share/doc/bimmer-bridge/      LICENSE, NOTICE.md, README.md
 #
-# Usage: scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH]
+# Usage: scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH] [--engine-prefix DIR]
 #        scripts/stage-install.sh --check-only DIR
 #        scripts/stage-install.sh --check-list < LISTING
 #   --prefix DIR   where to lay it out: a folder that does not exist yet, or an empty one
@@ -32,6 +32,8 @@
 #   --node PATH    the launcher runs this node (an absolute path to an executable file) rather than
 #                  the node on PATH: the Homebrew formula's, since Claude starts the launcher with a
 #                  PATH that usually lacks Homebrew's bin/
+#   --engine-prefix DIR  the engine is DIR/bin/ediabasd, built with zig build --prefix DIR, not
+#                  ediabasd/zig-out/bin/ediabasd (release.sh's, which leaves the checkout's own alone)
 #   --check-only DIR  write nothing: only hold an already staged tree to what a release must not
 #                  hold (the one definition of it: release.sh, CI and the tests use this)
 #   --check-list   the same, over the paths read from stdin, one per line, relative to the tree's
@@ -45,7 +47,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH] | --check-only DIR | --check-list < LISTING" >&2
+  echo "usage: scripts/stage-install.sh --prefix DIR [--absolute] [--node PATH] [--engine-prefix DIR] | --check-only DIR | --check-list < LISTING" >&2
   exit 2
 }
 
@@ -54,11 +56,13 @@ absolute=0
 check_only=""
 check_list=0
 node_path=""
+engine_prefix=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --prefix) [ $# -ge 2 ] || usage; prefix="$2"; shift 2 ;;
     --absolute) absolute=1; shift ;;
     --node) [ $# -ge 2 ] || usage; node_path="$2"; shift 2 ;;
+    --engine-prefix) [ $# -ge 2 ] && [ -n "$2" ] || usage; engine_prefix="$2"; shift 2 ;;
     --check-only) [ $# -ge 2 ] || usage; check_only="$2"; shift 2 ;;
     --check-list) check_list=1; shift ;;
     *) usage ;;
@@ -98,7 +102,7 @@ report_bad() {
 }
 
 if [ -n "$check_only" ] || [ "$check_list" -eq 1 ]; then
-  [ -z "$prefix" ] && [ "$absolute" -eq 0 ] && [ -z "$node_path" ] || usage
+  [ -z "$prefix" ] && [ "$absolute" -eq 0 ] && [ -z "$node_path" ] && [ -z "$engine_prefix" ] || usage
   [ -z "$check_only" ] || [ "$check_list" -eq 0 ] || usage
   if [ "$check_list" -eq 1 ]; then
     listing="$(grep -v '^$' || true)"
@@ -126,9 +130,10 @@ fi
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+engine="${engine_prefix:-$repo/ediabasd/zig-out}/bin/ediabasd"
+
 # What the tree must hold, relative to the repo: each is checked before anything is written.
 required=(
-  ediabasd/zig-out/bin/ediabasd
   kline/zig-out/bin/kline
   VERSION
   policy/policy.json
@@ -154,8 +159,8 @@ if [ "$(uname -s)" = Darwin ]; then
   helper=1
   required+=(obd-ble/out/obd-ble)
 fi
-for f in "${required[@]}"; do
-  [ -e "$repo/$f" ] || die "not built, or missing: $repo/$f (build first: zig build -Doptimize=ReleaseSafe in kline/ and ediabasd/, npm ci && npm run build in server/, obd-ble/build.sh on macOS)"
+for f in "$engine" "${required[@]/#/$repo/}"; do
+  [ -e "$f" ] || die "not built, or missing: $f (build first: zig build -Doptimize=ReleaseSafe in kline/ and ediabasd/, npm ci && npm run build in server/, obd-ble/build.sh on macOS)"
 done
 command -v npm >/dev/null 2>&1 || die "npm not found (it takes the dev packages out of the staged node_modules)"
 
@@ -211,7 +216,7 @@ share="$prefix/share/bimmer-bridge"
 doc="$prefix/share/doc/bimmer-bridge"
 mkdir -p "$prefix/bin" "$lib/policy" "$lib/server" "$share" "$doc"
 
-cp "$repo/ediabasd/zig-out/bin/ediabasd" "$repo/kline/zig-out/bin/kline" "$prefix/bin/"
+cp "$engine" "$repo/kline/zig-out/bin/kline" "$prefix/bin/"
 chmod 755 "$prefix/bin/ediabasd" "$prefix/bin/kline"
 cp "$repo/VERSION" "$lib/VERSION"
 # The helper under libexec/, never bin/ (see the layout above).

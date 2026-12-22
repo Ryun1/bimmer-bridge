@@ -59,10 +59,9 @@ brew tap ryun1/bimmer-bridge https://github.com/Ryun1/bimmer-bridge
 brew install bimmer-bridge
 ```
 
-The formula on `main` names one release's source archive and its SHA-256, which a commit sets
-after that release is published. Between the release and that commit, `brew install` stops at
-the download or at the checksum, before anything is built: wait for the commit, or install from
-source (below).
+The formula on `main` names one release's source archive and its SHA-256, which one commit sets
+together after that release is published. Until that commit, `brew install` installs the release
+before it.
 
 The formula builds from the release's source archive with its own pinned Zig 0.16.0 (not
 Homebrew's `zig`), runs the cable layer's and the engine's tests first (it installs nothing if
@@ -358,9 +357,12 @@ written) unless every path it would derive from `HOME` is set absolutely.
   (`scripts/stage-install.sh` refuses a folder that is not empty).
 
 `scripts/update-mac.sh` pulls (it refuses on a tree with uncommitted changes; `--no-pull` skips
-the pull), builds and pins the engine, then builds the server, last on purpose, so a failed
-engine build never leaves a new server beside an old engine. `--no-engine` skips the engine (and
-on a Mac the LE helper) and leaves the pin as it is; `--engine-only` builds only the engine (and
+the pull; when the pull brought something, the script it brought does the rest), builds and pins
+the engine, then builds the server, last on purpose, so a failed engine build never leaves a new
+server beside an old engine. The server's packages are installed in `server/.npm-update/` and
+swapped in when they are complete. If a later step fails, `server/node_modules` and `server/dist`
+are both put back as they were, so the old server can still start; after a kill that leaves no time
+for that, the next run does it first. `--no-engine` skips the engine (and on a Mac the LE helper) and leaves the pin as it is; `--engine-only` builds only the engine (and
 the helper); the two together are a usage error. With no `zig`, or one that is not 0.16.0, it
 stops before building anything. Coming from a checkout whose own server you ran, see
 [Coming from an older checkout](#coming-from-an-older-checkout).
@@ -485,11 +487,11 @@ with every setting at its default.
 with a note saying so. Delete that folder, and change a Claude Desktop config or `claude mcp`
 registration that names `<repo>/mac-mcp/dist/index.js` to name `<repo>/server/dist/index.js`.
 
-**A stale build.** `scripts/update-mac.sh` never clears `server/dist`, so the build of a source
-file that was later removed stays there, and `scripts/stage-install.sh` then refuses with
-"server/dist holds files that are not the build of a source under server/src (a stale build:
-delete server/dist and build again)". Run `rm -rf server/dist && scripts/update-mac.sh --no-pull`
-in the checkout, then stage again.
+**A stale build.** `scripts/update-mac.sh` builds `server/dist` afresh, but `npm run build` on its
+own never clears it, so the build of a source file that was later removed stays there, and
+`scripts/stage-install.sh` then refuses with "server/dist holds files that are not the build of a
+source under server/src (a stale build: delete server/dist and build again)". Run
+`scripts/update-mac.sh --no-pull` in the checkout, then stage again.
 
 ## If you used the VM backend
 

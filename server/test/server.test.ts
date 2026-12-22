@@ -70,7 +70,7 @@ describe("MCP server", () => {
   it("lists the tools with read-only annotations, titles and descriptions", async () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(24);
     // The tools that send jobs to the car; ediabas_describe reads the SGBD file or the engine's describe, never the car.
     const sendsJobs = ["ediabas_census", "ediabas_drain_read", "ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_sweep", "ediabas_vehicle_status", "ediabas_watch"];
     // The tools that write the Mac's car log file (nothing sent to the car): not read-only, not idempotent.
@@ -120,6 +120,7 @@ describe("MCP server", () => {
         "ediabas_sweep",
         "ediabas_trend",
         "ediabas_vehicle_status",
+        "ediabas_visit_report",
         "ediabas_watch",
       ].sort(),
     );
