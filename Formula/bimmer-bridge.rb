@@ -1,4 +1,4 @@
-# url and sha256 name the source archive of release v0.17.0, the sha256 from that release's
+# url and sha256 name the source archive of the last published release, the sha256 from that release's
 # SHA256SUMS. This repository is the tap, so a version bump changes neither: one commit on main
 # sets both once the new release is published, and until then `brew install` installs the release
 # before (docs/development.md, "The release workflow, the tarballs and the Homebrew formula").

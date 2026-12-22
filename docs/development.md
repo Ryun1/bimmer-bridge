@@ -422,7 +422,9 @@ The order of a release, all of it the owner's (each step is explained below):
    the formula alone: it names the last published release until step 8.
 2. Give the release its section in [CHANGELOG.md](../CHANGELOG.md): the release's notes come from it.
 3. Merge that to `main`.
-4. Run `scripts/release.sh` on that commit of `main`, in a clean tree: it must pass. Before the
+4. Run `scripts/release.sh` on that commit of `main`, in a clean tree: it must pass. Run it in a
+   worktree or clone of its own, not in the checkout whose server Claude runs: it reinstalls
+   `server/node_modules` and rebuilds `server/dist` in place. Before the
    tag, `tools/preflight-check.ts regression` (from a checkout, on the machine that holds the
    stored sessions; files only) must list no `would_latch` among the jobs that ran `OKAY`
    ([safety.md](safety.md#the-pre-flight-telegram-check)).
@@ -652,7 +654,9 @@ and a `stateDir`, the cable's switch on K-line, the `claude mcp add` line for
 A formula cannot hold the hash of the tag that holds it, so its `url` (the release asset
 `…/releases/download/vX.Y.Z/bimmer-bridge-X.Y.Z.tar.gz`) and its `sha256` change in one commit on
 `main`, after that release is published. A version bump touches neither: until that commit `brew
-install` installs the release before. (An older formula's `sha256`:
+install` installs the release before. So the `install` block on `main` must still build the archive
+its `url` names, the last release's, as well as this commit's, which CI builds: a change to it
+between releases keeps the old way beside the new until the next release is published. (An older formula's `sha256`:
 [older setups](history/research/2026-12-older-setups.md#the-formulas-sha256-before-0160).) CI's "Homebrew formula" job proves the formula without a release, on every push but a pull request that changes only docs:
 `scripts/formula-for-archive.mjs` writes a copy whose `url` is the commit's source archive
 (`file://`) and whose `sha256` is its SHA-256 into a scratch tap, then `brew install

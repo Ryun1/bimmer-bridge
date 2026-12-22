@@ -623,7 +623,10 @@ describe("Formula/bimmer-bridge.rb", () => {
     expect(dev).not.toMatch(/the version in the formula's `url`/);
     // In both lists of the release's steps.
     expect(dev.match(/the formula's `url` and `sha256` together/g)).toHaveLength(2);
-    expect(formula.slice(0, formula.indexOf("class BimmerBridge"))).toContain("a version bump changes neither");
+    // The header names no version, which that commit would leave stale.
+    const header = formula.slice(0, formula.indexOf("class BimmerBridge"));
+    expect(header).toContain("a version bump changes neither");
+    expect(header).not.toMatch(/\d+\.\d+\.\d+/);
   });
   it("has a desc of at most 80 characters, and points its caveats at the opt_ paths, which survive an upgrade", () => {
     const desc = /^ {2}desc "([^"]*)"$/m.exec(formula)?.[1] ?? "";
