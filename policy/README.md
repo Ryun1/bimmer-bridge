@@ -1,9 +1,9 @@
 # policy: the rule files
 
 The four rule files (`policy.json`, `telegrams.json`, `obd.json`, `deny-reasons.json`) are here; the
-shared case files every side runs are in `cases/`, and the golden files the Zig engine is judged
-against are in `cases/golden/` ([its README](cases/golden/README.md)). A release installs only the
-four rule files.
+shared case files every side runs are in `cases/`, the parity harness's job lists in `cases/jobs/`,
+and the golden files the Zig engine is judged against in `cases/golden/`
+([its README](cases/golden/README.md)). A release installs only the four rule files.
 
 ## The files
 
@@ -20,6 +20,7 @@ four rule files.
 | `cases/win1252-cases.json` | each Windows-1252 byte as .NET sees it: its character, invariant upper and lower case, and `char.IsLower`, `IsLetterOrDigit` and `IsWhiteSpace`. Written and checked by `reference/engine/Core.Tests/Win1252CasesTests.cs` (`BIMMER_WRITE_FIXTURES=1` rewrites it); the Zig engine's table (`ediabasd/src/win1252.zig`) is checked against it |
 | `obd.json` | the Bluetooth OBD reader's read-only line policy, version 1: the `AT` and `ST` commands, OBD services and PIDs that may be written to the reader, judged on the exact line; everything else is refused, and services `04`, `05`, `06`, `08` and `0A` with a reason each ([the transport spike, §4](../docs/history/spikes/2026-12-05-obd-reader-and-transport.md#4-the-policy-files-draft)). The MCP server's OBD recorder reads it (`server/src/obd/policy.ts`) |
 | `cases/obd-cases.json` | lines with the expected `allowed` and `reason`, and requests (as numbers) with the line built or the reason refused; run by `server/test/obd/policy.test.ts`. As with the job policy, a change to `obd.json` without a case change here is a bug |
+| `cases/jobs/` | the parity harness's job lists, which `coverage run` runs on the .NET engine and `ediabasd-run run` and the Zig engine's tests on the Zig one: `jobs.json` (upstream's test SGBDs), `tail-jobs.json` (what the first list's trace does not hold), `fixture-jobs.json` and `fixture-jobs-replay.json` (this repo's fixture SGBDs). Changing one: [cases/golden/README.md](cases/golden/README.md#changing-the-job-list) |
 | `cases/golden/` | the parity harness's golden files ([its README](cases/golden/README.md)) |
 
 The three parsers' tests (`reference/engine/Core.Tests/JobPolicyTests.cs`,

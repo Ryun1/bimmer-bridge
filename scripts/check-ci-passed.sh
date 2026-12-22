@@ -7,7 +7,8 @@
 # commit REF names, in the repository $GITHUB_REPOSITORY (owner/name).
 # Exit 0 when one of them, from a push or a manual run, finished with success. A pull request's run
 # does not count: it can leave jobs out (scripts/ci-plan.mjs), and it tests the merge into main, not this
-# commit. 1 when there is none (the runs found are named), REF is not in this checkout, or GitHub
+# commit. Nor does the weekly scheduled run, which tests whatever main is that day; a failed one
+# holds up no release. 1 when there is none (the runs found are named), REF is not in this checkout, or GitHub
 # gives no answer or one that cannot be read; 2 on a usage error.
 set -euo pipefail
 
