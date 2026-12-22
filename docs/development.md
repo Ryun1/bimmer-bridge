@@ -103,7 +103,7 @@ package's own `watch/server/…` stays allowed; and the folder's old name), so t
 | `config.ts` | `config.ts` | `vmName`, `vmMac`, `agentPort`, the five environment variables and the Keychain item; other keys are passed over |
 | `errors.ts` | `errors.ts` | the errors the client, the finder, the token reader and the server can raise |
 | `format.ts` | `format.ts`, `textBudget.ts` | the agent lines of the health view, the windows, caption and log formatters, the file-text fence (`fileTextTag`, `formatLogRead`), and `fitText` |
-| `server.ts` | `server.ts`, `bridgeLogs.ts` | the five `vm_*` tools and `run()`, without audit, notice or footer; `logRange` |
+| `server.ts` | `server.ts`, `callPipeline.ts`, `bridgeLogs.ts` | the five `vm_*` tools and `run()` (now the pipeline), without audit, notice or footer; `logRange` |
 | `index.ts` | `index.ts`, `deps.ts` | the stdio start-up and `execFile`, with no shell |
 
 `tools/test/vm-watch-copies.test.ts` checks that each source names its copy, and that the text

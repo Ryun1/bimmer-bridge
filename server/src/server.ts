@@ -1,7 +1,5 @@
 // A cut copy of part of this file is watch/server/src/server.ts (docs/development.md): a change to the shared part is made in both.
 import { lowVoltageWarning } from "./batteryGuard.js";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, type Hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -9,11 +7,14 @@ import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/
 import { z } from "zod";
 import type { DescribeList, JobResult } from "./apiTypes.js";
 import type { EdiabasBackend } from "./backend.js";
+import { announce, type CallState } from "./callState.js";
+import { createPipeline, type AuditInfo, type ToolOutput } from "./callPipeline.js";
+import { callCancelledCheck, checkEngineHealth, sentChecker, type EngineChecks } from "./engineHealth.js";
 import { ApprovalWatch } from "./approvalWatch.js";
 import { AuditLog, type AuditSink } from "./audit.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { diskVersion as readDiskVersion } from "./versions.js";
-import { BridgeError, callCancelled, cleanText, configError, enginePolicyMismatch, engineWithoutPolicy, engineWithoutSentLog, errorText, gateMismatch, invalidArguments, isGroupFile, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable, toBridgeError } from "./errors.js";
+import { BridgeError, cleanText, configError, errorText, invalidArguments, isGroupFile, toBridgeError } from "./errors.js";
 import { type OdometerOffsets } from "./mileage.js";
 import { BATCH_MAX, historyView, readFaults, runJobBatch, runVehicleSplit, type History } from "./faults.js";
 import { lookupFaultTexts } from "./faultText.js";
@@ -39,18 +40,16 @@ import { FINAL_CODES, SWEEP_WORDS, createCarLoop, type LoopWords, type Stop } fr
 import { decide, isFinalStop, isResumable, stoppedBeforeStart, SweepStore, type SweepState } from "./sweepState.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
 import { REPLAY_NOTICE, enginePinLine, formatBridgeHealth, formatLogList, formatLogRead } from "./format.js";
-import { NativeClient, gateMatches, type NativeClientOptions, type NativeHealth, type SpawnFn } from "./nativeClient.js";
+import { NativeClient, type NativeHealth, type SpawnFn } from "./nativeClient.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable, formatJobResult, formatVehicle, silentText, vehicleBatch } from "./formatEdiabas.js";
 import { PolicyGuard, fileSha256, type JobRequest } from "./policy.js";
 import { meaningsFor, type Meaning } from "./valueMeanings.js";
 import { Preflight, createPreflight, nativeHealthStamp, preflightStamp, preflightDecision, preflightOrThrow, safeCheck, type PreflightConfig, type StampHealth } from "./preflight.js";
 import { TelegramRule } from "./telegramRule.js";
-import { framesDigest, judgeSent, sentFrames, type SentFinding } from "./sentCheck.js";
 import { BRIDGE_LOG_MAX, ISO_8601, VIN_NOTE, listBridgeLogs, logRange, readBridgeLog, type LogRoots } from "./bridgeLogs.js";
 import { CarSession } from "./carSession.js";
 import type { KeepAwake } from "./keepAwake.js";
-import { MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefusal, memoryLatchWarning, noPersistentLatchRefusal, requestLostLatchedSentence } from "./macLatch.js";
-import { TEXT_BUDGET, fitText } from "./textBudget.js";
+import { MacLatch, bridgeStoppedSentence, latchedRefusal, memoryLatchWarning, requestLostLatchedSentence } from "./macLatch.js";
 import { obdLogsSection } from "./obd/daySection.js";
 import { visitLogs } from "./obd/visitLogs.js";
 import { earlierReads, loadRead, storedVisit, trendUpTo, visitStore } from "./sessionReportInputs.js";
@@ -201,48 +200,20 @@ export interface ServerParts {
   obd?: ObdToolDeps | undefined;
 }
 
-/** Per call: what run() adds to the result besides the tool's own text. */
-interface CallContext {
-  /**
-   * What the call's health checks announced (the approvals watch, a replay engine), each once, in
-   * order: first in a result, after the text of an error. Only added to (`announce`): the watch
-   * reports a change once, so a later check of the same call must not clear it.
-   */
-  readonly notices: string[];
-  /** The MCP client's cancel of this call (extra.signal); the car loops stop between requests once it is aborted. */
-  signal?: AbortSignal | undefined;
-  /**
-   * The audit line's outcome for a call whose answer is not an error but whose run ended in a
-   * final-class error part-way (FINAL_CODES: the first such code); unset means `ok`.
-   */
-  outcome?: string | undefined;
-}
-
 /**
  * A sweep's or census's final code (ModuleRunResult.finalCode, final by construction: FINAL_CODES,
  * or a batch the engine rejected as bad_request) as the call's audit outcome, when none is set.
  */
-function noteRunFinal(ctx: CallContext, code: string | null): void {
-  if (ctx.outcome === undefined && code !== null) ctx.outcome = code;
+function noteRunFinal(call: CallState, code: string | null): void {
+  call.finalCode ??= code;
 }
 
 /** Keeps the first final-class code (FINAL_CODES) as the call's audit outcome. */
-function noteFinal(ctx: CallContext, code: string | null | undefined): void {
-  if (ctx.outcome === undefined && code != null && FINAL_CODES.has(code)) ctx.outcome = code;
+function noteFinal(call: CallState, code: string | null | undefined): void {
+  if (code != null && FINAL_CODES.has(code)) call.finalCode ??= code;
 }
 
-/** Adds a notice to the call's result, unless the call has it already. */
-function announce(ctx: CallContext, notice: string | null): void {
-  if (notice !== null && !ctx.notices.includes(notice)) ctx.notices.push(notice);
-}
 
-type ToolOutput = string | { text: string; image: { data: string; mimeType: string } };
-
-/** What the audit line records about an ediabas_* call. */
-interface AuditInfo {
-  ecu?: string;
-  job?: string;
-}
 
 /** The closing line of a result cut to the text budget: how to narrow that tool's call. */
 const NARROW_HINT: Record<string, string> = {
@@ -269,26 +240,12 @@ const NARROW_HINT: Record<string, string> = {
   ediabas_trend: "Use a smaller last.",
   car_log_list: "Use a smaller last, or since.",
 };
-const DEFAULT_HINT = "Ask for less.";
 
 /** Tools whose results end with the car-session line. */
 const CAR_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_sweep", "ediabas_census", "ediabas_drain_read"]);
 
-/**
- * The car tools that run one call at a time each: a second call of the same tool while one runs
- * (Claude Desktop gave up waiting and called again) is refused before anything, a health request
- * included, is sent. The sweep and the census have their own guard (oneRun), shared between them,
- * with the same refusal.
- */
-const ONE_CALL_TOOLS = new Set(["ediabas_job", "ediabas_jobs", "ediabas_read_faults", "ediabas_vehicle_status", "ediabas_watch", "ediabas_drain_read"]);
-
-/** The refusal of a second call of a car tool while one runs (ONE_CALL_TOOLS). */
-function toolBusy(tool: string): BridgeError {
-  return new BridgeError(
-    "ediabas_busy",
-    `Another ${tool} call is still running on this Mac; nothing was sent for this one. Wait for the other call's answer, then ask again once if the result is still needed.`,
-  );
-}
+/** The place a car tool's call holds while it runs (CallShape.exclusive): one of its own each, but the sweep's and the census's, which is one. */
+const EXCLUSIVE: Record<string, string> = { ...Object.fromEntries([...CAR_TOOLS].map((t) => [t, t])), ediabas_sweep: "module-run", ediabas_census: "module-run" };
 
 /** A car-session start as SnapshotStore names its files: `YYYY-MM-DDTHH:mm:ssZ`. */
 function sessionStartText(ms: number): string {
@@ -302,181 +259,6 @@ const NOTHING_SENT = "Nothing was sent.";
 const emptyExpected = (settings: string) =>
   `expectedModules in ${settings} lists no module: fill "always" (and "byOption" for option codes) on the Mac and restart the MCP server (restart Claude). Nothing was sent.`;
 
-/** Every ediabas_* tool's refusal on a replay build whose reads would go to the owner's store; `settings` names the settings file. */
-const replayOwnerStore = (settings: string) =>
-  "The engine is a replay build (its cable is a recording), and this server would file what it reads in the owner's store. " +
-  "Set EDIABAS_DATA_DIR and EDIABAS_HISTORY_FILE to the rehearsal's own, or set ediabasdPath to the installed engine. Nothing was sent. " +
-  `A capturesDir in ${settings} must be inside EDIABAS_DATA_DIR too, and EDIABAS_AUDIT_LOG must name the rehearsal's own audit log.`;
-
-/** A car tool's refusal on native when the engine's state folder is not from its config (`stateDir`). */
-function stateFromEnvironment(stateDir: string, configPath: string | undefined): string {
-  return (
-    `The engine's state folder (${stateDir}) comes from the environment, not from its config, so a run from a terminal with other settings would keep another latch for the same cable. ` +
-    `Nothing was sent. Tell the user to add "stateDir": "${stateDir}" to ${configPath ?? "the engine's config"} and restart Claude (the engine reads stateDir only when it starts), then try again.`
-  );
-}
-
-/**
- * A car tool's refusal on native when the engine reports no `stateDirFrom`: it was built before the
- * `stateDir` key, which it would refuse as unknown (exit 78), so it must be rebuilt before the key is added.
- */
-function engineBeforeStateDir(engine: string, version: string, stateDir: string | null, configPath: string | undefined): string {
-  const config = configPath ?? "the engine's config";
-  const line = stateDir !== null ? `"stateDir": "${stateDir}"` : `"stateDir" (an absolute folder for its latch)`;
-  return (
-    `This engine (${engine} ${version}) is older than the stateDir key: it would refuse that key as unknown and not start. Nothing was sent. ` +
-    `Tell the user to rebuild every engine that reads ${config} (the .NET engine with DOTNET_ROOT=/opt/homebrew/opt/dotnet@10/libexec /opt/homebrew/opt/dotnet@10/bin/dotnet build -c Release reference/engine/ediabasd-net, the Zig engine by rebuilding or reinstalling the bridge, from a source checkout with scripts/update-mac.sh; ` +
-    `docs/development.md, "Running the bridge from a checkout"), then add ${line} to ${config} and restart Claude.`
-  );
-}
-
-/** What an engine's health is checked against (checkEngineHealth). */
-export interface EngineChecks {
-  /** SHA-256 of this Mac's policy/policy.json; null when unreadable. */
-  policySha256: string | null;
-  /** SHA-256 of this Mac's policy/telegrams.json; null when unreadable. */
-  telegramsSha256: string | null;
-  /** The reads would go to the owner's own store (ServerParts.ownerStore). */
-  ownerStore: boolean;
-  macLatch: MacLatch;
-  unlatchCommand: string;
-  engineConfigPath: string | undefined;
-  /** How messages name the settings file (Config.settingsName); default config.local.json. */
-  settingsName?: string | undefined;
-  /** The Mac's telegram rule, loaded once on first use. */
-  telegramRule: () => TelegramRule;
-}
-
-/**
- * The checks of an engine's health before anything is sent: the one function the pre-flight of
- * every ediabas_* tool and the check of a fresh engine before its first job (NativeClient
- * onFreshChild) both apply. Throws the refusal (nothing sent). The policy and gate always; with
- * `sendsJobs` (a car tool, or a job line) also the latch, the state folder and the second check's
- * needs. Observes the engine's latch into this Mac's (macLatch.observe) on the way.
- */
-export function checkEngineHealth(h: NativeHealth, c: EngineChecks, sendsJobs: boolean): { replay: boolean } {
-  // Compared whole, not by version: two files with the same version can still differ. An engine
-  // that reports no hash cannot be compared, so it is refused too.
-  const macSha = c.policySha256;
-  if (!h.policySha256) throw engineWithoutPolicy(h.engine, h.version);
-  if (macSha && h.policySha256.toLowerCase() !== macSha) throw enginePolicyMismatch(h.engine, h.policySha256.toLowerCase(), macSha);
-  const macTelegrams = c.telegramsSha256;
-  if (!gateMatches(h.gate, macTelegrams)) throw gateMismatch(h.gate?.list ?? null, macTelegrams ? macTelegrams.slice(0, 12).toLowerCase() : null);
-  // A replay build's answers are a recording's: never filed in the owner's store, and marked on every answer.
-  const replay = h.cable.state === "replay";
-  if (replay && c.ownerStore) throw configError(replayOwnerStore(c.settingsName ?? "config.local.json"));
-  // A tool that sends jobs (CAR_TOOLS), in this order: the latch checks first (a latched bridge
-  // always answers as latched), then where the state folder comes from, then that the latch can
-  // be kept on disk. A replay build's state folder is the rehearsal's own, from its environment.
-  if (sendsJobs) {
-    c.macLatch.observe(h);
-    const latched = latchedRefusal(h.latch, c.macLatch, c.unlatchCommand);
-    if (latched !== null) throw new BridgeError("frame_refused", latched);
-    if (!replay && h.stateDirFrom === undefined)
-      throw configError(engineBeforeStateDir(cleanText(h.engine), cleanText(h.version), h.stateDir ? cleanText(h.stateDir) : null, c.engineConfigPath));
-    if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", c.engineConfigPath));
-    const noLatch = noPersistentLatchRefusal(h.latchPath, c.engineConfigPath);
-    if (noLatch !== null) throw configError(noLatch);
-    // The Mac's second check (C5) needs the engine's record of what it sent, and its own rule.
-    if (h.sentLog !== 1) throw engineWithoutSentLog(h.engine, h.version);
-    const rule = c.telegramRule();
-    if (rule.loadError !== null) throw telegramRuleUnavailable(rule.loadError);
-  }
-  return { replay };
-}
-
-/** S3's `{why}` for a record the second check could not use. */
-function unusableWhy(f: Exclude<SentFinding, { kind: "refused" }>): string {
-  switch (f.kind) {
-    case "no_record":
-      return "no record in its answer";
-    case "incomplete":
-      return "the record is incomplete";
-    case "unreadable":
-      return `the record cannot be read: ${f.detail}`;
-  }
-}
-
-/** One tool call's tally of the frames the second check was shown (the audit line's frames= and framesSha=). */
-interface FrameTally {
-  /** Records read; records it could not read. */
-  records: number;
-  unreadable: number;
-  /** Frames listed as sent (hashed), and as failed or cancelled. */
-  frames: number;
-  failed: number;
-  hash: Hash;
-}
-
-/** One tool call, as the engine's hooks see it: run() opens one per call. */
-interface CallScope {
-  /** sentChecker adds to it. */
-  tally: FrameTally;
-  /** The MCP client's cancel of this call (extra.signal). */
-  signal: AbortSignal | undefined;
-  /** A job line of this call has been written. */
-  sentAny: boolean;
-}
-
-/** The scope of the tool call whose request is being written or answered. */
-const callScope = new AsyncLocalStorage<CallScope>();
-
-/**
- * NativeClient beforeJobWrite: once the call's client has cancelled, no job line of it is written
- * (callCancelled, code cancelled); a line already written runs to its answer. One place for
- * every car tool, the loops' own checks between requests included.
- */
-function callCancelledCheck(): void {
-  const scope = callScope.getStore();
-  if (scope === undefined) return;
-  if (scope.signal?.aborted === true) throw callCancelled(scope.sentAny);
-  scope.sentAny = true;
-}
-
-/**
- * The audit line's frames=, framesSha= and framesFailed= for a tally: nothing when no record was
- * judged; frames=? alone when one could not be read (its count is not known).
- */
-function frameFields(t: FrameTally): { frames?: number | "?"; framesSha?: string; framesFailed?: number } {
-  if (t.unreadable > 0) return { frames: "?" };
-  if (t.records === 0) return {};
-  return {
-    frames: t.frames,
-    ...(t.frames > 0 ? { framesSha: t.hash.digest("hex").slice(0, 12) } : {}),
-    ...(t.failed > 0 ? { framesFailed: t.failed } : {}),
-  };
-}
-
-/**
- * The job engine's checkSent (C5): the Mac's own rule judges what the engine says it sent, for
- * every job or jobs answer, ok or not. A finding latches (S2) before it is returned, so nothing
- * more is written to the engine.
- */
-function sentChecker(rule: TelegramRule, macLatch: MacLatch, unlatch: string): NonNullable<NativeClientOptions["checkSent"]> {
-  return (a) => {
-    // Counted whatever the verdict: a refused frame was sent too.
-    const tally = callScope.getStore()?.tally;
-    if (tally !== undefined) {
-      const frames = sentFrames(a.sent);
-      if (frames === null) tally.unreadable++;
-      else {
-        tally.records++;
-        tally.frames += frames.sent.length;
-        tally.failed += frames.failed;
-        for (const b of frames.sent) framesDigest(tally.hash, b);
-      }
-    }
-    const f = judgeSent(rule, a.sent);
-    if (f === null) return null;
-    if (f.kind === "refused") {
-      macLatch.set({ what: "mac_check", reason: f.reason, ecu: a.ecu, job: a.job, concept: f.concept, frame: f.frame });
-      const more = f.frame.length > 64 ? ` … (${f.frame.length} bytes)` : "";
-      return sentFrameRefused(`${latchFrame(f.frame)}${more}`, latchConcept(f.concept) ?? "none", f.reason, bridgeStoppedSentence(macLatch, unlatch));
-    }
-    macLatch.set({ what: "mac", reason: "no_record", ecu: a.ecu, job: a.job });
-    return sentRecordUnusable(unusableWhy(f), bridgeStoppedSentence(macLatch, unlatch));
-  };
-}
 
 // Argument shapes. Names are only length-limited here: the job policy decides, so that a bad
 // name gets the policy's refusal and an audit line.
@@ -620,7 +402,7 @@ export function buildServer(parts: ServerParts): McpServer {
    * not kept as a read. A final-class failure of the decoder's run (FINAL_CODES) fails the call
    * with that error (PE-R32); every other failure is the "not stored" line.
    */
-  const captureAfter = async (ctx: CallContext, req: JobRequest, read: JobResult): Promise<string | null> => {
+  const captureAfter = async (ctx: CallState, req: JobRequest, read: JobResult): Promise<string | null> => {
     let c;
     try {
       c = await captureParts(ctx, req, read);
@@ -634,7 +416,7 @@ export function buildServer(parts: ServerParts): McpServer {
     return c === null ? null : [...c.warnings, c.line].join("\n\n");
   };
   /** captureAfter's pre-flight warnings and its line, apart; throws the decoder run's final-class error (captureOrder). */
-  const captureParts = async (ctx: CallContext, req: JobRequest, read: JobResult): Promise<{ warnings: string[]; line: string } | null> => {
+  const captureParts = async (ctx: CallState, req: JobRequest, read: JobResult): Promise<{ warnings: string[]; line: string } | null> => {
     // readsOrder checked both already; repeated here only so the compiler narrows them for captureOrder.
     if (!readsOrder(req) || vehicleOrderEcu === undefined) return null;
     const warnings: string[] = [];
@@ -670,7 +452,7 @@ export function buildServer(parts: ServerParts): McpServer {
    * A tool that sends jobs (`sendsJobs`: every tool in CAR_TOOLS) also needs the engine's state
    * folder to come from its config, so a terminal run with the same config keeps the same latch.
    */
-  async function preflight(ctx: CallContext, { sendsJobs = false }: { sendsJobs?: boolean } = {}): Promise<void> {
+  async function preflight(ctx: CallState, { sendsJobs = false }: { sendsJobs?: boolean } = {}): Promise<void> {
     if (parts.backendError !== undefined) throw configError(parts.backendError);
     const h = await nativeHealth();
     const macTelegrams = parts.telegramsSha256 ?? null;
@@ -682,63 +464,9 @@ export function buildServer(parts: ServerParts): McpServer {
     announce(ctx, watch.observe(h.approvals, new Date((parts.now ?? Date.now)())));
   }
 
-  /** The ONE_CALL_TOOLS with a call running now. */
-  const running = new Set<string>();
-
-  async function run(tool: string, body: (ctx: CallContext) => Promise<ToolOutput>, info?: AuditInfo, signal?: AbortSignal): Promise<CallToolResult> {
-    const started = performance.now();
-    let outcome = "ok";
-    let rule: string | undefined;
-    let result: CallToolResult;
-    let footer: string | null = null;
-    const ctx: CallContext = { notices: [], signal };
-    // This call holds its tool's place until it ends; a second one is refused (toolBusy).
-    const mine = ONE_CALL_TOOLS.has(tool) && !running.has(tool);
-    const tally: FrameTally = { records: 0, unreadable: 0, frames: 0, failed: 0, hash: createHash("sha256") };
-    // The car-session line is added after the cut, so it is always the last line. The approvals
-    // notice goes first, except on an error: the model keys on an error's leading [code], so there
-    // the notice follows the error text.
-    const fit = (text: string, isError = false) => {
-      const notice = ctx.notices.length > 0 ? ctx.notices.join("\n") : null;
-      // Each notice is capped (approvalWatch NOTICE_MAX), so this stays well above 0; the floor is a backstop.
-      const budget = Math.max(0, TEXT_BUDGET - (footer ? footer.length + 2 : 0) - (notice ? notice.length + 2 : 0));
-      const t = fitText(text, NARROW_HINT[tool] ?? DEFAULT_HINT, budget);
-      return (isError ? [t, notice, footer] : [notice, t, footer]).filter((x) => x !== null).join("\n\n");
-    };
-    try {
-      if (ONE_CALL_TOOLS.has(tool) && !mine) throw toolBusy(tool);
-      if (mine) running.add(tool);
-      const out = await callScope.run({ tally, signal, sentAny: false }, () => body(ctx));
-      // A cancelled call that still answered (the loops stop between requests) is audited as cancelled.
-      outcome = ctx.outcome ?? (signal?.aborted === true ? "cancelled" : "ok");
-      if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
-      if (typeof out === "string") {
-        result = { content: [{ type: "text", text: fit(out) }] };
-      } else {
-        result = {
-          content: [
-            { type: "image", data: out.image.data, mimeType: out.image.mimeType },
-            { type: "text", text: fit(out.text) },
-          ],
-        };
-      }
-    } catch (e) {
-      const err = toBridgeError(e);
-      outcome = err.code;
-      rule = err.rule;
-      if (err.code === "internal_error") parts.log(`${tool}: ${err.message}`);
-      if (CAR_TOOLS.has(tool)) footer = car.line(parts.battery?.ignitionOnAmps);
-      result = { isError: true, content: [{ type: "text", text: fit(errorText(err.code, err.message), true) }] };
-    } finally {
-      if (mine) running.delete(tool);
-    }
-    try {
-      await parts.audit.record({ time: new Date(), tool, outcome, durationMs: performance.now() - started, ...info, rule, ...frameFields(tally), approvalsChanged: ctx.notices.some((n) => n !== REPLAY_NOTICE) });
-    } catch (e) {
-      parts.log(`warning: audit failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    return result;
-  }
+  const pipeline = createPipeline({ audit: parts.audit, log: parts.log, sessionLine: () => car.line(parts.battery?.ignitionOnAmps) });
+  const run = (tool: string, body: (ctx: CallState) => Promise<ToolOutput>, info?: AuditInfo, signal?: AbortSignal): Promise<CallToolResult> =>
+    pipeline({ name: tool, narrow: NARROW_HINT[tool], exclusive: EXCLUSIVE[tool], sessionLine: CAR_TOOLS.has(tool) }, body, info, signal);
 
   // -------------------------------------------------------------------------
   // The engine's health and its log files
@@ -1367,9 +1095,6 @@ export function buildServer(parts: ServerParts): McpServer {
   // The whole-car sweep, the fault history and the expected-module check
   // -------------------------------------------------------------------------
 
-  /** Which car run (sweep or census) has a call running now (this process only); null when none. */
-  let carRun: "sweep" | "census" | null = null;
-
   /**
    * The steps ediabas_drain_read ran to their end (no throw) in the current car session, keyed by
    * its start, each with the extra modules it read (step 2) and its "Not stored in step N: …" line
@@ -1428,7 +1153,7 @@ export function buildServer(parts: ServerParts): McpServer {
    * and a would-latch verdict (nothing sent), is one "Vehicle order not refreshed" note and the
    * run goes on with the order readVehicleOrder then gives.
    */
-  const readOrderFirst = async (w: LoopWords, p: PreparedRun, ctx: CallContext, budget: { budgetSeconds: number; startedAt: number }): Promise<OrderFirst> => {
+  const readOrderFirst = async (w: LoopWords, p: PreparedRun, ctx: CallState, budget: { budgetSeconds: number; startedAt: number }): Promise<OrderFirst> => {
     const none = { notes: [], sent: false };
     if (vehicleOrderEcu === undefined) return none;
     const sessionStart = car.startedAt();
@@ -1524,7 +1249,7 @@ export function buildServer(parts: ServerParts): McpServer {
    * and the resume-or-start decision (startRun). The module loop then checks the car session and
    * reads the battery voltage before its first module.
    */
-  const beginRun = async (w: LoopWords, restart: boolean, ctx: CallContext, budget: { budgetSeconds: number; startedAt: number }) => {
+  const beginRun = async (w: LoopWords, restart: boolean, ctx: CallState, budget: { budgetSeconds: number; startedAt: number }) => {
     const p = prepareRun(w, restart);
     await preflight(ctx, { sendsJobs: true });
     const order = await readOrderFirst(w, p, ctx, budget);
@@ -1608,21 +1333,6 @@ export function buildServer(parts: ServerParts): McpServer {
     return [formatCensus(record, prev, parts.moduleLabels ?? {}, parts.settingsName), "", path === null ? "This census could not be stored (see the server log); the next one is compared with an older one." : `Stored: ${path}`];
   };
 
-  /**
-   * One sweep or census call at a time: a second (Claude Desktop gave up waiting and called again)
-   * would send after the first one's stop and overwrite its state; the two share the car session.
-   */
-  const oneRun = async <T>(kind: "sweep" | "census", body: () => Promise<T>): Promise<T> => {
-    // The same code and text as every other car tool's second call (toolBusy), naming the one running.
-    if (carRun !== null) throw toolBusy(`ediabas_${carRun}`);
-    carRun = kind;
-    try {
-      return await body();
-    } finally {
-      carRun = null;
-    }
-  };
-
   server.registerTool(
     "ediabas_sweep",
     {
@@ -1650,7 +1360,7 @@ export function buildServer(parts: ServerParts): McpServer {
         async (ctx) => {
           // The budget runs from here, so the vehicle order read and preflight count.
           const startedAt = (parts.now ?? Date.now)();
-          return oneRun("sweep", async () => {
+          return (async () => {
             const begun = await beginRun(SWEEP_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             if (begun.kind === "stopped") return begun.text;
             const { cfg, fa, store, notes, state, stopBelowVolts, order, resumed, dataDir } = begun;
@@ -1681,7 +1391,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
             return warning ? `${warning}\n\n${text}` : text;
-          });
+          })();
         },
         { job: "(sweep)" },
         extra.signal,
@@ -1709,7 +1419,7 @@ export function buildServer(parts: ServerParts): McpServer {
         "ediabas_census",
         async (ctx) => {
           const startedAt = (parts.now ?? Date.now)();
-          return oneRun("census", async () => {
+          return (async () => {
             const begun = await beginRun(CENSUS_WORDS, a.restart === true, ctx, { budgetSeconds: a.budgetSeconds ?? 25, startedAt });
             if (begun.kind === "stopped") return begun.text;
             const { store, notes, state, stopBelowVolts, dataDir, order } = begun;
@@ -1722,7 +1432,7 @@ export function buildServer(parts: ServerParts): McpServer {
             const warning = lowVoltageWarning(res.reads, warnBelowVolts);
             const text = out.join("\n");
             return warning ? `${warning}\n\n${text}` : text;
-          });
+          })();
         },
         { job: "(census)" },
         extra.signal,
@@ -1817,8 +1527,8 @@ export function buildServer(parts: ServerParts): McpServer {
             // to its end: not remembered, so the next call runs it again; no further step starts.
             // After a final-class code the Stopped line says not to call again, so its Not stored
             // line does not invite the next call.
-            if (cancelled() || ctx.outcome !== undefined) {
-              unfinished.set(step, notStored(ctx.outcome === undefined ? "the next call runs this step again" : null));
+            if (cancelled() || ctx.finalCode !== null) {
+              unfinished.set(step, notStored(ctx.finalCode === null ? "the next call runs this step again" : null));
               break;
             }
             // Run to its end: remembered for this car session, with what it did not store.
@@ -1828,8 +1538,8 @@ export function buildServer(parts: ServerParts): McpServer {
           const head = warnings.length ? `${warnings.join("\n\n")}\n\n` : "";
           const notStoredOf = (st: DrainStep) => (unfinished.has(st) ? unfinished.get(st)! : (ran.get(st)?.notStored ?? null));
           const withNotStored = done.flatMap((d) => [`Step ${d.step} done: ${d.text}.`, ...(notStoredOf(d.step) !== null ? [notStoredOf(d.step)!] : [])]);
-          if (ctx.outcome !== undefined) {
-            withNotStored.push(`Stopped: step ${done.at(-1)!.step} ended with [${ctx.outcome}]. Do not call ediabas_drain_read again until the cause is dealt with (run bridge_health on its own and follow what it says).`);
+          if (ctx.finalCode !== null) {
+            withNotStored.push(`Stopped: step ${done.at(-1)!.step} ended with [${ctx.finalCode}]. Do not call ediabas_drain_read again until the cause is dealt with (run bridge_health on its own and follow what it says).`);
             return head + withNotStored.join("\n");
           }
           const left = toRun(held);
