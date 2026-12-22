@@ -107,10 +107,6 @@ pub const Temp = struct {
     path_len: usize = 0,
     /// Where a removal that fails is reported (the process's stderr), or nowhere.
     log: ?*std.Io.Writer = null,
-    /// Set for a file that must outlive a power cut (the refusal latch): `create` syncs the
-    /// temp file before it returns, and `placed` its folder. A sync that fails is said on `log`
-    /// and changes nothing else: the file is written, and every reader sees it.
-    sync: ?*const fn (fd: c.fd_t) E = null,
 
     pub fn tempZ(self: *const Temp) [*:0]const u8 {
         return self.temp_buf[0..self.temp_len :0];
@@ -166,41 +162,12 @@ pub const Temp = struct {
             }
             rest = rest[@min(@as(usize, @intCast(n)), rest.len)..];
         }
-        // Before the file is put in place, so what is found at the path after a power cut is
-        // never a name without its text.
-        if (self.sync) |sync| self.noteSync(sync(fd));
         if (c.errno(c.close(fd)) != .SUCCESS) {
             // A close that fails after the writes may have lost them.
             self.remove();
             return .{ .step = .close, .errno = .IO };
         }
         return null;
-    }
-
-    /// The file is in place under its name: with `sync`, the folder that holds the name is
-    /// synced too.
-    pub fn placed(self: *Temp) void {
-        const sync = self.sync orelse return;
-        var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
-        const dir = std.fs.path.dirname(self.path_buf[0..self.path_len]) orelse ".";
-        @memcpy(buf[0..dir.len], dir);
-        buf[dir.len] = 0;
-        const fd = while (true) {
-            const rc = c.openat(c.AT.FDCWD, buf[0..dir.len :0], .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true });
-            const e = c.errno(rc);
-            if (e == .SUCCESS) break rc;
-            if (e != .INTR) return self.noteSync(e);
-        };
-        defer _ = c.close(fd);
-        self.noteSync(sync(fd));
-    }
-
-    fn noteSync(self: *Temp, e: E) void {
-        if (e == .SUCCESS) return;
-        const w = self.log orelse return;
-        const failed: Failure = .{ .step = .fsync, .errno = e };
-        w.print("ediabasd: warning: {s} could not be synced to the disk ({f}): a power cut may lose it\n", .{ self.path_buf[0..self.path_len], failed }) catch {};
-        w.flush() catch {};
     }
 
     /// Removes the temp file; one already renamed away or never made is no error. A removal
@@ -220,6 +187,29 @@ pub const Temp = struct {
         self.temp_len = 0;
     }
 };
+
+/// Syncs what stands at `path` with `sync`: the file itself, or the folder that holds it (that one
+/// only: its own name in its parent is not synced). SUCCESS too when it is no longer there, a file
+/// removed since it was put in place. Never waits in the open.
+pub fn syncAt(sync: *const fn (fd: c.fd_t) E, path: []const u8, what: enum { file, folder }) E {
+    const name = switch (what) {
+        .file => path,
+        .folder => std.fs.path.dirname(path) orelse ".",
+    };
+    var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+    if (name.len > std.fs.max_path_bytes) return .NAMETOOLONG;
+    @memcpy(buf[0..name.len], name);
+    buf[name.len] = 0;
+    const fd = while (true) {
+        const rc = c.openat(c.AT.FDCWD, buf[0..name.len :0], .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .DIRECTORY = what == .folder, .CLOEXEC = true });
+        const e = c.errno(rc);
+        if (e == .SUCCESS) break rc;
+        if (e == .NOENT) return .SUCCESS;
+        if (e != .INTR) return e;
+    };
+    defer _ = c.close(fd);
+    return sync(fd);
+}
 
 /// mkdir(2) with mode 0700 for each missing directory of the first `len` bytes of `buf` (a
 /// path), as Directory.CreateDirectory(path, UnixFileMode 0700) makes each missing one; one

@@ -211,21 +211,54 @@ pub const Latch = struct {
     /// that cannot be read is left and the refusal kept in memory; nothing there (a file system
     /// without hard links, a dangling symbolic link at the path, a latch cleared meanwhile) and
     /// the temp is renamed over the path, as the reference does. A rename that fails keeps the
-    /// refusal in memory too. The file is synced before it is put in place and its folder after,
-    /// so a power cut right after a refusal does not lose the latch; a sync that fails is said on
-    /// `log` and the written latch stands. No step can panic: state_files makes the system calls
-    /// itself.
+    /// refusal in memory too. No step can panic: state_files makes the system calls itself.
+    ///
+    /// Then the file is synced, and its folder, so a power cut after that does not lose the latch.
+    /// In that order: a sync takes as long as the disk does, and a kill meanwhile must find the
+    /// latch in place. A power cut meanwhile may leave the name with no text or part of it, which
+    /// reads as a latch (`unreadable`). A sync that fails is said on `log` and the latch stands.
     pub fn set(self: *Latch, info: Info) void {
+        if (self.place(info)) self.syncPlaced();
+    }
+
+    /// `set` with no sync: for a process about to exit, which must not wait for a disk that hangs.
+    pub fn setAtExit(self: *Latch, info: Info) void {
+        _ = self.place(info);
+    }
+
+    /// The latch's file, just put in place, and its folder synced. With the mutex free: a stuck
+    /// exit takes it, and a disk may hang here.
+    fn syncPlaced(self: *Latch) void {
+        const path = self.path orelse return;
+        const file = state_files.syncAt(self.steps.sync, path, .file);
+        const folder = state_files.syncAt(self.steps.sync, path, .folder);
+        // The mutex also guards the log's buffer.
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.kept != null) return;
-        const path = self.path orelse return self.keep(info);
+        for ([_]state_files.E{ file, folder }) |e| if (e != .SUCCESS) {
+            const failed: state_files.Failure = .{ .step = .fsync, .errno = e };
+            self.warn("ediabasd: warning: {s} could not be synced to the disk ({f}): a power cut may lose it\n", .{ path, failed });
+        };
+    }
+
+    /// set's write; whether this call put the file in place.
+    fn place(self: *Latch, info: Info) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.kept != null) return false;
+        const path = self.path orelse {
+            self.keep(info);
+            return false;
+        };
 
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();
         switch (self.probe(scratch.allocator(), path)) {
-            .latch => return,
-            .unreadable => return self.keepUnread(info, path),
+            .latch => return false,
+            .unreadable => {
+                self.keepUnread(info, path);
+                return false;
+            },
             .absent => {},
         }
 
@@ -234,25 +267,35 @@ pub const Latch = struct {
         var fixed: std.Io.Writer = .fixed(&small);
         var big: std.Io.Writer.Allocating = .init(scratch.allocator());
         const text: []const u8 = if (writeLatch(&fixed, info)) |_| fixed.buffered() else |_| blk: {
-            writeLatch(&big.writer, info) catch return self.keepUnwritten(info, path, null, .{ .step = .write, .errno = .NOMEM });
+            writeLatch(&big.writer, info) catch {
+                self.keepUnwritten(info, path, null, .{ .step = .write, .errno = .NOMEM });
+                return false;
+            };
             break :blk big.written();
         };
 
-        var temp: state_files.Temp = .{ .log = self.log, .sync = self.steps.sync };
-        if (self.tempBeside(&temp, path, text)) |f| return self.keepUnwritten(info, path, null, f);
+        var temp: state_files.Temp = .{ .log = self.log };
+        if (self.tempBeside(&temp, path, text)) |f| {
+            self.keepUnwritten(info, path, null, f);
+            return false;
+        }
         defer temp.remove();
         const linked = self.steps.hard_link(temp.tempZ(), temp.pathZ());
-        if (linked == .SUCCESS) return temp.placed();
+        if (linked == .SUCCESS) return true;
 
         _ = scratch.reset(.retain_capacity);
         switch (self.probe(scratch.allocator(), path)) {
-            .latch => return,
-            .unreadable => return self.keepUnread(info, path),
+            .latch => return false,
+            .unreadable => {
+                self.keepUnread(info, path);
+                return false;
+            },
             .absent => {},
         }
         const renamed = self.steps.rename(temp.tempZ(), temp.pathZ());
-        if (renamed == .SUCCESS) return temp.placed();
+        if (renamed == .SUCCESS) return true;
         self.keepUnwritten(info, path, if (linked == .EXIST) null else .{ .step = .hard_link, .errno = linked }, .{ .step = .rename, .errno = renamed });
+        return false;
     }
 
     /// Whether a refusal could be written now: false with no path (a latch kept in memory only),
@@ -1197,10 +1240,12 @@ test "fromRefusal: a send, a concept and a break; concept as four hex digits; th
     }
 }
 
-/// A sync that notes what it was given and what stood at the latch's path then, and answers
-/// `answer`.
+/// A sync that notes what it was given, what stood at the latch's path then and whether the
+/// latch's mutex was held, and answers `answer`.
 const FakeSync = struct {
     var path: []const u8 = "";
+    var of: *Latch = undefined;
+    var held: bool = false;
     var answer: state_files.E = .SUCCESS;
     var seen: [4][]const u8 = undefined;
     var count: usize = 0;
@@ -1215,6 +1260,7 @@ const FakeSync = struct {
             else => "other",
         };
         count += 1;
+        if (of.mutex.tryLock()) of.mutex.unlock(testing.io) else held = true;
         return answer;
     }
 
@@ -1222,7 +1268,7 @@ const FakeSync = struct {
     const with_rename: state_files.Steps = .{ .hard_link = FakeSteps.refuseLink, .rename = state_files.system_steps.rename, .sync = sync };
 };
 
-test "set: the file is synced before it is put in place and its folder after; a sync that fails is said and the latch stands" {
+test "set: the latch is put in place, then synced, then its folder, with the mutex free; a sync that fails is said and the latch stands" {
     const s = try State.init();
     defer s.deinit();
     const text = try (try Golden.load(s.a())).latchText("RefusalLatchTests.Info()");
@@ -1234,16 +1280,20 @@ test "set: the file is synced before it is put in place and its folder after; a 
             FakeSync.path = try s.path(rel);
             FakeSync.answer = answer;
             FakeSync.count = 0;
+            FakeSync.held = false;
             var l: Latch = .init(testing.io, testing.allocator, FakeSync.path, &log.writer);
             defer l.deinit();
+            FakeSync.of = &l;
             l.steps = steps;
             // The trial of the folder writes no latch, so it syncs nothing.
             try testing.expect(l.folderWritable());
             try testing.expectEqual(0, FakeSync.count);
             l.set(testInfo("FS_LESEN"));
             try testing.expectEqual(2, FakeSync.count);
-            try testing.expectEqualStrings("file before", FakeSync.seen[0]);
+            try testing.expectEqualStrings("file after", FakeSync.seen[0]);
             try testing.expectEqualStrings("folder after", FakeSync.seen[1]);
+            // A stuck exit takes the mutex: it must not wait for a disk that hangs.
+            try testing.expect(!FakeSync.held);
             try testing.expectEqualStrings(text, try s.readText(rel));
             try testing.expect(l.kept == null);
             const said = try std.fmt.allocPrint(s.a(), "ediabasd: warning: {s} could not be synced to the disk (fsync: EIO): a power cut may lose it\n", .{FakeSync.path});
