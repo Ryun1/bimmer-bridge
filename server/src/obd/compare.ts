@@ -1,7 +1,7 @@
 import { cleanText } from "../errors.js";
 import { localTime } from "../formatCommon.js";
 import type { GapLine, SessionLine } from "./sessionFile.js";
-import { clock, columns, isEnd, isGap, isSample, lastM, startWall, type Session } from "./summary.js";
+import { clock, columns, isEnd, isGap, isSample, lastM, oneModulePerPid, startWall, type Session } from "./summary.js";
 
 /**
  * Compares the fuel trims of two OBD logs by operating cell
@@ -31,6 +31,9 @@ const BANKS = [
   { bank: 2, stft: "08", ltft: "09" },
 ] as const;
 
+/** Every PID the comparison reads. */
+const USED_PIDS = new Set<string>([...Object.values(PID), ...BANKS.flatMap((b) => [b.stft, b.ltft])]);
+
 const RPM_BANDS = ["idle <1000", "1000–1999", "2000–2999", "3000+"];
 const LOAD_BANDS = ["load <30", "load 30–59", "load 60+"];
 const rpmBand = (rpm: number) => (rpm < 1000 ? 0 : rpm < 2000 ? 1 : rpm < 3000 ? 2 : 3);
@@ -50,15 +53,20 @@ interface Log {
   series: Map<string, Series>;
   /** The gap lines, in time order. */
   gaps: GapLine[];
+  /** Whose readings were used or left out, when any was not the engine's (summary.ts `oneModulePerPid`). */
+  notes: string[];
 }
 
 function readLog(lines: SessionLine[]): Log {
   const rows = new Map<string, { m: number; v: number }[]>();
-  for (const l of lines) {
-    if (!isSample(l)) continue;
-    // A line of another shape, or a value that is not a number, is not a reading.
-    if (typeof l.pid !== "string" || typeof l.m !== "number" || typeof l.v !== "number" || !Number.isFinite(l.m) || !Number.isFinite(l.v)) continue;
-    const pid = l.pid.toUpperCase();
+  // A line of another shape, or a value that is not a number, is not a reading.
+  const readings = lines
+    .filter(isSample)
+    .filter((l) => typeof l.pid === "string" && Number.isFinite(l.m) && Number.isFinite(l.v))
+    .map((l) => ({ ...l, pid: l.pid.toUpperCase() }));
+  const { kept, notes } = oneModulePerPid(readings.filter((l) => USED_PIDS.has(l.pid)));
+  for (const l of kept) {
+    const pid = l.pid;
     const list = rows.get(pid) ?? [];
     list.push({ m: l.m, v: l.v });
     rows.set(pid, list);
@@ -70,7 +78,7 @@ function readLog(lines: SessionLine[]): Log {
   }
   const gaps = lines.filter(isGap).filter((g) => typeof g.m0 === "number" && typeof g.m1 === "number");
   gaps.sort((x, y) => x.m0 - y.m0);
-  return { series, gaps };
+  return { series, gaps, notes };
 }
 
 /** Whether a gap lies between the two times. */
@@ -244,6 +252,7 @@ export function compareSessions(a: Session, b: Session): string {
   const la = readLog(a.lines);
   const lb = readLog(b.lines);
   const out = ["OBD log comparison: fuel trims by operating cell (readings only). Difference = b − a.", logLine("a", a, la), logLine("b", b, lb)];
+  for (const [id, log] of [["a", la], ["b", lb]] as const) if (log.notes.length > 0) out.push(`${id}, modules: ${log.notes.join("; ")}.`);
   if (hasAny(la, PID.coolant) !== hasAny(lb, PID.coolant) || hasAny(la, PID.fuel_status) !== hasAny(lb, PID.fuel_status)) {
     out.push("Note: the two logs are not filtered alike.");
   }

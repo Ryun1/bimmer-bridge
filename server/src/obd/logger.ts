@@ -1,9 +1,10 @@
 import { BridgeError, cleanText } from "../errors.js";
+import { currentValue } from "./decode.js";
 import { pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy } from "./policy.js";
-import type { Reply } from "./reply.js";
+import { ENGINE_MODULE, sourceHex } from "./reply.js";
 import { WeightedScheduler } from "./scheduler.js";
-import type { ElmSession } from "./session.js";
+import { UnsentError, type ElmSession } from "./session.js";
 import type { SessionLine, SessionWriter } from "./sessionFile.js";
 
 /**
@@ -12,11 +13,14 @@ import type { SessionLine, SessionWriter } from "./sessionFile.js";
  * - A sample's `t` is the wall clock at the middle of the request, `lat` its round trip, `m`
  *   monotonic ms since the start. `ATRV` is sampled every `voltsEverySec` as pid `ATRV`.
  * - A reply is a sample only if a frame's data starts `41 <pid>` with the PID's bytes; anything
- *   else is an `error` line (`mismatch`, `no_data`, a status, `timeout`).
- * - The link is lost when a write or the port fails, or after 3 timeouts in a row: a `gap` line,
+ *   else is an `error` line (`mismatch`, `no_data`, a status, `timeout`; `reader_busy` for a PID that
+ *   was not asked, the reader still being on an earlier line). When several modules answer it is the engine's; a value only another module gave carries that module as `src`.
+ * - The link is lost when a write or the port fails, or when the session says it is (`ElmSession.lost`): a `gap` line,
  *   then a new session through `deps.session()` with 1/2/4/8 s backoff (capped at 8); the gap
  *   line is written when the link is back (or the log ends), with `lastError` when an open failed.
- * - The wall clock jumping more than 5 s beyond the monotonic delta is a `gap` `mac slept`.
+ * - A Mac that slept is a `gap` `mac slept`, on either kind of monotonic clock. One that stops in
+ *   sleep: the wall clock jumps more than 5 s beyond it. One that runs on (Node's on a Mac): a loop
+ *   turn takes over 5 s longer than its lines' timeouts allow; one-shots, which have no such limit, do not count.
  * - Engine off: RPM 0 (read with every `ATRV` when the weights have no RPM), or no answer from the car (no data, bus errors, timeouts, no link) for
  *   `engineOffStopMs` → `end` `engine off`; with volts below `warnBelowVolts` for `lowVoltStopMs`
  *   while the engine is off → `end` `engine off, low voltage`.
@@ -34,7 +38,7 @@ export interface LoggerClock {
  * the log: a throw from it is swallowed, so a logger with an observer behaves as one without.
  */
 export interface LoggerObserver {
-  /** Every line the logger appends to the session file, after it is written. */
+  /** Every line the logger appends to the session file, after it is written; the `end` line also when it could not be. */
   line(l: SessionLine): void;
   /** The link to the reader: false when it is lost (a reconnect begins), true when a new session is open. */
   link(up: boolean, reason?: string): void;
@@ -74,7 +78,8 @@ export interface LoggerStatus {
   gaps: number;
   /** Samples per second since the start, by the file's pid (`0C`, `ATRV`). */
   ratePerPid: Record<string, number>;
-  last: Record<string, { v: number; t: string }>;
+  /** The engine's last value when it has given one, else that of the first other module that did (`src`). */
+  last: Record<string, { v: number; t: string; src?: string }>;
 }
 
 interface PidRequest {
@@ -93,13 +98,13 @@ interface OneShot {
 export const DEFAULT_ENGINE_OFF_STOP_MS = 600_000;
 
 const SLEEP_JUMP_MS = 5000;
-const TIMEOUTS_FOR_LOST = 3;
+/** The most lines one loop turn sends (one-shots aside): `ATRV`, then RPM when it is not in the weights. */
+const LINES_PER_TURN = 2;
 const BACKOFF_CAP_MS = 8000;
 /** The longest `lastError` on a gap line. */
 const LAST_ERROR_MAX = 160;
 
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
-const round3 = (v: number) => Math.round(v * 1000) / 1000;
 /** A service-01 request for a PID key or hex, built from numbers by `buildRequest`. */
 function pidRequest(policy: ObdPolicy, key: string): PidRequest {
   const def = pidByKey(key);
@@ -125,6 +130,11 @@ const reconnecting = () =>
   new BridgeError("obd_reader_unavailable", "The OBD log is reconnecting to the reader, so this read could not run. Ask again shortly.");
 
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : e instanceof Error ? e.message : String(e));
+/** Why a log failed: a system error by its code alone, since its message can hold a file's path and the live page shows the reason. */
+const failureOf = (e: unknown) => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : codeOf(e);
+};
 
 export class Logger {
   private readonly deps: LoggerDeps;
@@ -149,14 +159,16 @@ export class Logger {
   private samples = 0;
   private gaps = 0;
   private readonly counts = new Map<string, number>();
-  private readonly last = new Map<string, { v: number; t: string }>();
-  private timeouts = 0;
+  private readonly last = new Map<string, { v: number; t: string; src?: string }>();
   /** Monotonic ms since RPM read 0 (null: running or unknown). */
   private rpmZeroSince: number | null = null;
   /** Monotonic ms since the car last answered a PID (null: it answers). */
   private quietSince: number | null = null;
   /** Monotonic ms since the voltage first read below `warnBelowVolts`. */
   private lowSince: number | null = null;
+  /** Both clocks when `noteSleep` last looked. */
+  private seenWall = 0;
+  private seenMono = 0;
   private stopReason: string | null = null;
   private wakeStop: () => void = () => {};
   private readonly stopped: Promise<void>;
@@ -196,7 +208,7 @@ export class Logger {
     try {
       reason = await this.loop();
     } catch (e) {
-      this.finish(`error (${codeOf(e)})`);
+      this.finish(`error (${failureOf(e)})`);
       throw e;
     }
     this.finish(reason);
@@ -241,21 +253,16 @@ export class Logger {
   private async loop(): Promise<string> {
     const { clock } = this.deps;
     let nextVolts = clock.mono();
-    let prevWall = clock.now().getTime();
-    let prevMono = clock.mono();
+    this.lookAtClocks();
     for (;;) {
+      // Before the stop rules: a sleep can run past one of them, and the file must say why.
+      this.noteSleep(this.longestTurnMs());
       const stop = this.checkStop();
       if (stop !== null) return stop;
 
-      const wall = clock.now().getTime();
       const mono = clock.mono();
-      if (wall - prevWall - (mono - prevMono) > SLEEP_JUMP_MS) {
-        this.gap(new Date(prevWall), new Date(wall), prevMono, mono, "mac slept", 0);
-      }
-      prevWall = wall;
-      prevMono = mono;
-
       await this.drainOneShots();
+      this.noteSleep(Infinity);
 
       let lost: string | null;
       if (mono >= nextVolts) {
@@ -266,11 +273,33 @@ export class Logger {
         lost = await this.readPid(this.scheduledRequest(this.scheduler.next()));
       }
       if (lost !== null) {
+        // The link may be lost because the Mac slept: the reconnect's gap starts after the sleep's.
+        this.noteSleep(this.longestTurnMs());
         const end = await this.reconnect(lost);
         if (end !== null) return end;
-        prevWall = clock.now().getTime();
-        prevMono = clock.mono();
+        this.lookAtClocks();
       }
+    }
+  }
+
+  private lookAtClocks(): void {
+    this.seenWall = this.deps.clock.now().getTime();
+    this.seenMono = this.deps.clock.mono();
+  }
+
+  /** The longest a turn's own lines can take, with slack for a busy Mac. */
+  private longestTurnMs(): number {
+    return LINES_PER_TURN * (this.session?.longestSendMs ?? 0) + SLEEP_JUMP_MS;
+  }
+
+  /** Writes a `mac slept` gap when the time since the last look is a sleep: longer than `limitMs`, or the wall clock ran on without the monotonic one. */
+  private noteSleep(limitMs: number): void {
+    const wall0 = this.seenWall;
+    const mono0 = this.seenMono;
+    this.lookAtClocks();
+    const passed = this.seenMono - mono0;
+    if (passed > limitMs || this.seenWall - wall0 - passed > SLEEP_JUMP_MS) {
+      this.gap(new Date(wall0), new Date(this.seenWall), mono0, this.seenMono, "mac slept", 0);
     }
   }
 
@@ -314,38 +343,26 @@ export class Logger {
   private async readPid(req: PidRequest): Promise<string | null> {
     const r = await this.timed((s) => s.send(req.line));
     if ("err" in r) return this.sendFailed(r.err, req.hex);
-    this.timeouts = 0;
-    const value = this.valueOf(req, r.ok);
-    if (typeof value === "number") {
-      this.sample(req.hex, value, r.t, r.m, r.lat);
+    const got = currentValue(req.def, r.ok);
+    if ("value" in got) {
+      this.sample(req.hex, got.value, r.t, r.m, r.lat, got.source === ENGINE_MODULE ? undefined : sourceHex(got.source));
       this.quietSince = null;
       if (req.def.key === "rpm") {
-        if (value > 0) this.rpmZeroSince = null;
+        if (got.value > 0) this.rpmZeroSince = null;
         else this.rpmZeroSince ??= this.deps.clock.mono();
       }
     } else {
-      this.error(req.hex, value, r.t, r.m);
+      this.error(req.hex, got.status, r.t, r.m);
       // A status (NO DATA, bus errors) or an empty reply is the car not answering; a mismatch is an answer.
-      if (value !== "mismatch") this.quietSince ??= this.deps.clock.mono();
+      if (got.status !== "mismatch") this.quietSince ??= this.deps.clock.mono();
     }
     return null;
-  }
-
-  /** The decoded value, or the error status for the `error` line. */
-  private valueOf(req: PidRequest, reply: Reply): number | string {
-    if (reply.kind === "status") return reply.status;
-    if (reply.kind !== "frames") return "mismatch";
-    if (reply.frames.length === 0) return "no_data";
-    const f = reply.frames.find((fr) => fr.bytes[0] === 0x41 && fr.bytes[1] === req.def.pid && fr.bytes.length >= 2 + req.def.bytes);
-    if (!f) return "mismatch";
-    return round3(req.def.decode(f.bytes.slice(2, 2 + req.def.bytes)));
   }
 
   /** Reads `ATRV`; returns a link-lost reason, or null. */
   private async readVolts(): Promise<string | null> {
     const r = await this.timed((s) => s.volts());
     if ("err" in r) return this.sendFailed(r.err, "ATRV");
-    this.timeouts = 0;
     if (r.ok === null) {
       this.error("ATRV", "bad_reply", r.t, r.m);
       return null;
@@ -356,15 +373,14 @@ export class Logger {
     return null;
   }
 
-  /** A send that threw: a timeout (lost after 3 in a row), the link (lost), or a refusal (fatal, never retried). */
+  /** A send that threw: a timeout (the session says whether it is lost), the link (lost), or a refusal (fatal, never retried). */
   private sendFailed(e: unknown, pid: string): string | null {
     const { clock } = this.deps;
     if (e instanceof BridgeError && e.code === "obd_line_refused") throw e;
     this.quietSince ??= clock.mono();
     if (e instanceof BridgeError && e.code === "obd_timeout") {
-      this.timeouts++;
-      this.error(pid, "timeout", clock.now().toISOString(), Math.round(clock.mono() - this.startMono));
-      return this.timeouts >= TIMEOUTS_FOR_LOST ? `reader stopped answering (${TIMEOUTS_FOR_LOST} timeouts in a row)` : null;
+      this.error(pid, e instanceof UnsentError ? "reader_busy" : "timeout", clock.now().toISOString(), Math.round(clock.mono() - this.startMono));
+      return this.session?.lost === true ? "reader stopped answering" : null;
     }
     return `bluetooth link lost (${cleanText(codeOf(e), 80)})`;
   }
@@ -382,7 +398,6 @@ export class Logger {
       // Already closed.
     }
     this.session = null;
-    this.timeouts = 0;
     const waiting = this.oneShots;
     this.oneShots = [];
     for (const job of waiting) job.reject(reconnecting());
@@ -442,11 +457,12 @@ export class Logger {
     }
   }
 
-  private sample(pid: string, v: number, t: string, m: number, lat: number): void {
-    this.append({ t, m, pid, v, lat });
+  private sample(pid: string, v: number, t: string, m: number, lat: number, src?: string): void {
+    this.append({ t, m, pid, v, lat, ...(src === undefined ? {} : { src }) });
     this.samples++;
     this.counts.set(pid, (this.counts.get(pid) ?? 0) + 1);
-    this.last.set(pid, { v, t });
+    const shown = this.last.get(pid);
+    if (src === undefined || shown === undefined || shown.src === src) this.last.set(pid, { v, t, ...(src === undefined ? {} : { src }) });
   }
 
   private error(pid: string, status: string, t: string, m: number): void {
@@ -489,16 +505,19 @@ export class Logger {
     this.running = false;
     const { clock } = this.deps;
     this.endMono = clock.mono();
+    const end: SessionLine = {
+      type: "end",
+      t: clock.now().toISOString(),
+      m: Math.round(this.endMono - this.startMono),
+      reason,
+      samples: this.samples,
+      gaps: this.gaps,
+    };
     try {
-      this.append({
-        type: "end",
-        t: clock.now().toISOString(),
-        m: Math.round(this.endMono - this.startMono),
-        reason,
-        samples: this.samples,
-        gaps: this.gaps,
-      });
+      this.deps.writer.append(end);
     } finally {
+      // Told even when a full disk took no end line: the log is over, and a page must not go on saying it records.
+      this.observe((o) => o.line(end));
       this.deps.writer.close();
       try {
         this.session?.close();

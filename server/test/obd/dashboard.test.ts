@@ -510,6 +510,27 @@ describe("Dashboard: the stream", () => {
     s.close();
   });
 
+  it("hello says what the ring no longer holds, so a late viewer's counts are the whole log's; a new log starts again", async () => {
+    const d = await start();
+    d.beginLog(LOG);
+    d.publish("sample", sample(0));
+    d.publish("gap", { m0: 1, m1: 2, reason: "x" });
+    d.publish("readfail", { m: 3, pid: "05", status: "no_data" });
+    d.publish("readfail", { m: 4, pid: "05", status: "timeout" });
+    d.publish("readfail", { m: 5, pid: "05", status: "reader_busy" });
+    d.publish("link", { up: true });
+    for (let i = 0; i < 20_000; i++) d.publish("sample", sample(10 + i));
+    const s = await stream(d);
+    await s.until((m) => events(m).length >= 1);
+    expect(events(s.messages)[0]?.data).toEqual({ v: 1, running: true, before: { samples: 1, gaps: 1, fails: { "05": { n: 2, last: "timeout" } } } });
+    s.close();
+    d.beginLog(LOG);
+    const t = await stream(d);
+    await t.until((m) => events(m).length >= 1);
+    expect(events(t.messages)[0]?.data).toEqual({ v: 1, running: true });
+    t.close();
+  });
+
   it("sends a heartbeat comment every heartbeatMs", async () => {
     const d = await start({ heartbeatMs: 30 });
     const s = await stream(d);

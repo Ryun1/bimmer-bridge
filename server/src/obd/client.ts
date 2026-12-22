@@ -24,6 +24,8 @@ export interface ObdClientOptions {
 
 const CONNECT_WINDOW_MS = 3000;
 const RETRY_MS = 50;
+/** Start another recorder when none answers this long after the last start: one that met a closing recorder's lock has exited. A surplus one meets the lock too, and exits. */
+const RESPAWN_MS = 1000;
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
 /** Ops that send many lines: dtcs (MIL, 03, 07, a freeze frame of up to 14 PIDs) and health (the PID bitmaps, the VIN). */
 const LONG_CALL_TIMEOUT_MS = 120_000;
@@ -60,7 +62,7 @@ function stillBusy(op: string, timeoutMs: number): BridgeError {
   return new BridgeError(
     "obd_busy",
     `The OBD recorder is still working on ${cleanText(op, 20)} (no answer within ${Math.round(timeoutMs / 1000)} s): the reader is slow or has stopped answering. ` +
-      "Nothing more was sent for this call. Ask again shortly.",
+      "It goes on with it, so the reader may still be sent this call's lines, and a log being started may still start (obd_log_status says). Ask again shortly.",
   );
 }
 
@@ -87,6 +89,8 @@ export class ObdClient {
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private closedWhy: string | null = null;
+  /** The other end closed the connection (not `close()`, not a reply this client could not read). */
+  private dropped = false;
   private readonly closed: Promise<void>;
 
   private constructor(socket: Socket, dataDir: string) {
@@ -97,18 +101,37 @@ export class ObdClient {
       () => this.fail("a reply line was too long"),
     );
     socket.on("data", (c) => splitter.push(c));
-    socket.on("error", (e) => this.fail(e.message));
+    const drop = (why: string) => {
+      if (this.closedWhy === null) this.dropped = true;
+      this.fail(why);
+    };
+    socket.on("error", (e) => drop(e.message));
     this.closed = new Promise((resolve) => socket.on("close", () => resolve()));
-    socket.on("close", () => this.fail("the connection closed"));
+    socket.on("close", () => drop("the connection closed"));
   }
 
+  /** Connects, starting a recorder when none answers or the one that did is on its way out (its socket gone or dropped, its lock perhaps still held). */
   static async connect(opts: ObdClientOptions): Promise<ObdClient> {
     const path = socketPath(opts.dataDir);
     const start = () => {
       if (opts.daemonConfig === undefined) throw new BridgeError("internal_error", "ObdClient: spawnIfMissing needs daemonConfig.");
       (opts.spawn ?? spawnDetached)(opts.daemonPath ?? defaultDaemonPath(), JSON.stringify(opts.daemonConfig));
     };
-    let spawnedAt: number | null = null;
+    let firstStart: number | null = null;
+    let lastStart = 0;
+    const started = () => {
+      start();
+      lastStart = Date.now();
+      firstStart ??= lastStart;
+    };
+    /** Starts a recorder if one is due, then waits a little; throws once the window is over. */
+    const startAndWait = async () => {
+      if (firstStart !== null && Date.now() - firstStart > CONNECT_WINDOW_MS) {
+        throw noDaemon(opts.dataDir, `it did not start within ${CONNECT_WINDOW_MS / 1000} s`);
+      }
+      if (firstStart === null || Date.now() - lastStart >= RESPAWN_MS) started();
+      await new Promise((r) => setTimeout(r, RETRY_MS));
+    };
     let replaced = false;
     for (;;) {
       let socket: Socket;
@@ -118,13 +141,7 @@ export class ObdClient {
         const code = (e as NodeJS.ErrnoException).code;
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw noDaemon(opts.dataDir, cleanText(e instanceof Error ? e.message : String(e), 120));
         if (!opts.spawnIfMissing) throw noDaemon(opts.dataDir, "it is not running");
-        if (spawnedAt === null) {
-          start();
-          spawnedAt = Date.now();
-        } else if (Date.now() - spawnedAt > CONNECT_WINDOW_MS) {
-          throw noDaemon(opts.dataDir, `it did not start within ${CONNECT_WINDOW_MS / 1000} s`);
-        }
-        await new Promise((r) => setTimeout(r, RETRY_MS));
+        await startAndWait();
         continue;
       }
       const client = new ObdClient(socket, opts.dataDir);
@@ -134,6 +151,10 @@ export class ObdClient {
       } catch (e) {
         // A failed handshake leaves no connection open: the recorder exits when it has no client.
         client.close();
+        if (client.dropped && opts.spawnIfMissing) {
+          await startAndWait();
+          continue;
+        }
         throw e;
       }
       if (hello === true) return client;
@@ -148,8 +169,8 @@ export class ObdClient {
       }
       await client.shutdownOld();
       replaced = true;
-      start();
-      spawnedAt = Date.now();
+      firstStart = null;
+      started();
     }
   }
 

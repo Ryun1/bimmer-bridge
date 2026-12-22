@@ -6,15 +6,15 @@ import { BridgeError } from "../../src/errors.js";
 import { Logger, type LoggerObserver, type LoggerOptions } from "../../src/obd/logger.js";
 import { defaultObdPolicyPath, loadObdPolicy } from "../../src/obd/policy.js";
 import { ElmSession } from "../../src/obd/session.js";
-import { SessionWriter, slugLabel } from "../../src/obd/sessionFile.js";
+import { SessionWriter, slugLabel, type SessionLine } from "../../src/obd/sessionFile.js";
 import { FakeElm, type FakeElmOptions, type FakeReply } from "./fakeElm.js";
 
 const POLICY = loadObdPolicy(defaultObdPolicyPath());
 const START = Date.parse("2026-12-15T09:00:00.000Z");
 
-/** An ISO 14230-4 frame from the engine ECU (0x10), spaces on, checksum right. */
+/** An ISO 14230-4 frame from the engine module (0x12), spaces on, checksum right. */
 function kwp(data: number[]): string {
-  const bytes = [0x80 | data.length, 0xf1, 0x10, ...data];
+  const bytes = [0x80 | data.length, 0xf1, 0x12, ...data];
   return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 }
 const rpmReply = (rpm: number) => kwp([0x41, 0x0c, (rpm * 4) >> 8, (rpm * 4) & 0xff]);
@@ -180,7 +180,7 @@ describe("Logger", () => {
     expect(r.logger.status().running).toBe(false);
     // Every line went through the builder: no hand-built text, no overlap.
     expect(r.elms[0]?.overlapped).toEqual([]);
-    expect(new Set(r.elms[0]?.written.slice(10))).toEqual(new Set(["ATRV", "010C", "0105"]));
+    expect(new Set(r.elms[0]?.written.slice(11))).toEqual(new Set(["ATRV", "010C", "0105"]));
   });
 
   it("status reports counts, rates per PID and the last values", async () => {
@@ -385,20 +385,18 @@ describe("Logger", () => {
     });
   });
 
-  it("three timeouts in a row count as a lost link: gap, reconnect, not polling at timeout pace", async () => {
-    const r = rig(
-      [(c) => ({ "010C": costs(c, 160, rpmReply(700)) }), (c) => ({ "010C": costs(c, 160, rpmReply(700)) })],
-      { weights: { rpm: 1 }, maxDurationMs: 4_000 },
-      (i) => (i === 0 ? { silentFor: ["010C"] } : {}),
-    );
+  it("a reader that stopped answering is a lost link once its search time is over: gap, reconnect", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(700)) })], { weights: { rpm: 1 }, maxDurationMs: 4_000 }, (i) => (i === 0 ? { dieOn: "010C" } : {}));
     await r.logger.run();
     const lines = r.lines();
-    const errors = ofType(lines, "error");
-    expect(errors.map((e) => e.status)).toEqual(["timeout", "timeout", "timeout"]);
-    const gaps = ofType(lines, "gap");
-    expect(gaps).toEqual([expect.objectContaining({ reason: expect.stringContaining("3 timeouts"), attempts: 1 })]);
+    const status = ofType(lines, "error").map((e) => e.status);
+    expect(status[0]).toBe("timeout");
+    expect(status.length).toBeGreaterThan(1);
+    // The PIDs whose turn came meanwhile were never asked.
+    expect(new Set(status.slice(1))).toEqual(new Set(["reader_busy"]));
+    expect(ofType(lines, "gap")).toEqual([expect.objectContaining({ reason: "reader stopped answering", attempts: 1 })]);
     expect(r.elms).toHaveLength(2);
-    expect(r.elms[0]?.written.filter((l) => l === "010C")).toHaveLength(3);
+    expect(r.elms[0]?.written.slice(-3)).toEqual(["010C", "ATI", "ATI"]);
     expect(samplesOf(lines, "0C").length).toBeGreaterThan(3);
   });
 
@@ -543,6 +541,146 @@ describe("Logger", () => {
     expect(Date.parse(gaps[0]?.to as string) - Date.parse(gaps[0]?.from as string)).toBeGreaterThanOrEqual(3_600_000);
   });
 
+  describe("a sleep the monotonic clock runs through (as Node's does on a Mac)", () => {
+    const HOUR = 3_600_000;
+
+    it("a loop turn far longer than its timeouts is a 'mac slept' gap over the whole sleep", async () => {
+      const r = rig(
+        [
+          (c) => ({
+            "010C": costs(c, 160, (n) => {
+              if (n === 4) c.advance(HOUR);
+              if (n === 8) r.logger.stop("stopped by user");
+              return rpmReply(750);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 } },
+      );
+      await r.logger.run();
+      const gaps = ofType(r.lines(), "gap");
+      expect(gaps).toEqual([expect.objectContaining({ reason: "mac slept", attempts: 0 })]);
+      expect((gaps[0]?.m1 as number) - (gaps[0]?.m0 as number)).toBeGreaterThanOrEqual(HOUR);
+      expect(Date.parse(gaps[0]?.to as string) - Date.parse(gaps[0]?.from as string)).toBeGreaterThanOrEqual(HOUR);
+    });
+
+    it("is noted before the link it cost: 'mac slept', then the reconnect's gap", async () => {
+      const r = rig(
+        [
+          (c, i) => ({
+            "010C": costs(c, 160, (n) => {
+              if (i === 0 && n === 4) {
+                c.advance(HOUR);
+                queueMicrotask(() => r.elms[0]?.drop());
+              }
+              if (i === 1 && n === 4) r.logger.stop("stopped by user");
+              return rpmReply(750);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 } },
+      );
+      await r.logger.run();
+      const gaps = ofType(r.lines(), "gap");
+      expect(gaps.map((g) => g.reason)).toEqual(["mac slept", expect.stringContaining("bluetooth link lost")]);
+      expect(gaps[1]?.m0).toBe(gaps[0]?.m1);
+    });
+
+    it("is noted before the time limit it ran past ends the log", async () => {
+      const r = rig(
+        [(c) => ({ "010C": costs(c, 160, (n) => (n === 4 ? (c.advance(HOUR), rpmReply(750)) : rpmReply(750))) })],
+        { weights: { rpm: 1 }, maxDurationMs: 60_000 },
+      );
+      await r.logger.run();
+      expect(ofType(r.lines(), "gap").map((g) => g.reason)).toEqual(["mac slept"]);
+      expect(lastLine(r.lines())).toMatchObject({ type: "end", reason: "duration reached", gaps: 1 });
+    });
+
+    it("a slow reply and a long one-shot are no sleep", async () => {
+      const r = rig(
+        [(c) => ({ "010C": costs(c, 160, (n) => (n === 4 ? (c.advance(4000), rpmReply(750)) : rpmReply(750))) })],
+        { weights: { rpm: 1 } },
+      );
+      const run = r.logger.run();
+      await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(5));
+      await r.logger.runOneShot(async () => r.clock.advance(120_000));
+      const after = r.logger.status().samples;
+      await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(after + 2));
+      r.logger.stop("stopped by user");
+      await run;
+      expect(ofType(r.lines(), "gap")).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["shorter than the reader's search time", 150, []],
+    ["longer than it", 230, ["ATI"]],
+  ])("a bus search %s keeps the session: no gap, and the PIDs after it are read", async (_, ms, overlapped) => {
+    const r = rig(
+      [(c) => ({ "010C": costs(c, 160, (n) => (n === 2 ? "SEARCHING...\rUNABLE TO CONNECT" : rpmReply(700 + n))) })],
+      { weights: { rpm: 1 }, maxDurationMs: 2_000 },
+      () => ({ delayFor: { "010C": (n) => (n === 2 ? ms : 0) } }),
+    );
+    await r.logger.run();
+    const lines = r.lines();
+    expect(r.elms).toHaveLength(1);
+    expect(ofType(lines, "gap")).toEqual([]);
+    expect(r.elms[0]?.overlapped).toEqual(overlapped);
+    const status = ofType(lines, "error").map((e) => e.status);
+    expect(status[0]).toBe("timeout");
+    expect(new Set(status.slice(1))).toEqual(new Set(["reader_busy"]));
+    // Each value is its own request's: 701, then from the third request on.
+    expect(samplesOf(lines, "0C").map((l) => l.v).slice(0, 4)).toEqual([701, 703, 704, 705]);
+  });
+
+  it("a prompt lost once does not cost a reconnect", async () => {
+    const r = rig([(c) => ({ "010C": costs(c, 160, rpmReply(700)) })], { weights: { rpm: 1 }, maxDurationMs: 2_000 }, () => ({ losePromptOf: ["010C", 2] }));
+    await r.logger.run();
+    expect(r.elms).toHaveLength(1);
+    expect(ofType(r.lines(), "gap")).toEqual([]);
+    expect(samplesOf(r.lines(), "0C").length).toBeGreaterThan(3);
+  });
+
+  it("status() gives the engine's last value when it has one, else the first other module's, and says which", async () => {
+    const from = (source: number, rpm: number) => {
+      const bytes = [0x84, 0xf1, source, 0x41, 0x0c, (rpm * 4) >> 8, (rpm * 4) & 0xff];
+      return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    };
+    const last = async (answers: string[]) => {
+      const r = rig([(c) => ({ "010C": costs(c, 1000, (n) => answers[n - 1] ?? "NO DATA") })], { weights: { rpm: 1 }, maxDurationMs: 6_000 });
+      await r.logger.run();
+      return r.logger.status().last["0C"];
+    };
+    expect(await last([from(0x18, 640), from(0x12, 750), from(0x18, 641)])).toMatchObject({ v: 750 });
+    expect(await last([from(0x12, 750), from(0x18, 641)])).not.toHaveProperty("src");
+    expect(await last([from(0x18, 640), from(0x19, 10)])).toMatchObject({ v: 640, src: "18" });
+  });
+
+  describe("two modules answer, the gearbox (18) before the engine (12)", () => {
+    const from = (source: number, data: number[]) => {
+      const bytes = [0x80 | data.length, 0xf1, source, ...data];
+      return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+    };
+    const rpmFrom = (source: number, rpm: number) => from(source, [0x41, 0x0c, (rpm * 4) >> 8, (rpm * 4) & 0xff]);
+
+    it("a sample is the engine's; one only another module answered carries that module as src", async () => {
+      const r = rig(
+        [(c) => ({ "010C": costs(c, 160, (n) => (n === 2 ? rpmFrom(0x18, 640) : `${rpmFrom(0x18, 640)}\r${rpmFrom(0x12, 750)}`)) })],
+        { weights: { rpm: 1 }, maxDurationMs: 1_000 },
+      );
+      await r.logger.run();
+      const rpm = samplesOf(r.lines(), "0C");
+      expect(rpm.length).toBeGreaterThan(3);
+      expect(rpm.map((l) => [l.v, l.src]).slice(0, 4)).toEqual([
+        [750, undefined],
+        [640, "18"],
+        [750, undefined],
+        [750, undefined],
+      ]);
+      expect("src" in (rpm[0] ?? {})).toBe(false);
+    });
+  });
+
   it("a one-shot during logging gets its reply and runs between two logger requests", async () => {
     const r = rig(
       [(c) => ({ "010C": costs(c, 160, rpmReply(750)), "0105": costs(c, 160, coolantReply(90)) })],
@@ -555,7 +693,7 @@ describe("Logger", () => {
       const b = await s.send("0105");
       return [a, b];
     });
-    expect(reply[0]).toMatchObject({ kind: "frames", frames: [{ source: 0x10, bytes: [0x41, 0x05, 130] }] });
+    expect(reply[0]).toMatchObject({ kind: "frames", frames: [{ source: 0x12, bytes: [0x41, 0x05, 130] }] });
     await vi.waitFor(() => expect(r.logger.status().samples).toBeGreaterThan(8));
     r.logger.stop("stopped by user");
     await run;
@@ -715,6 +853,34 @@ describe("Logger", () => {
       r.logger.stop("stopped by user");
       await run;
       expect(links).toEqual([[false, expect.stringContaining("bluetooth link lost")]]);
+    });
+
+    it("is told of the end even when the end line cannot be written, with the error's code and no file path", async () => {
+      const seen: SessionLine[] = [];
+      const links: boolean[] = [];
+      const r: Rig = rig(
+        [
+          (c) => ({
+            "010C": costs(c, 160, (n) => {
+              if (n === 3) {
+                r.writer.append = () => {
+                  throw Object.assign(new Error("ENOSPC: no space left on device, open '/data/someone/log.jsonl'"), { code: "ENOSPC" });
+                };
+              }
+              return rpmReply(800);
+            }),
+          }),
+        ],
+        { weights: { rpm: 1 }, maxDurationMs: 5_000 },
+        () => ({}),
+        0,
+        "fake: no link",
+        { line: (l) => seen.push(l), link: (up) => links.push(up) },
+      );
+      await expect(r.logger.run()).rejects.toThrow(/ENOSPC/);
+      expect(seen.at(-1)).toMatchObject({ type: "end", reason: "error (ENOSPC)", samples: 2 + samplesOf(r.lines(), "ATRV").length });
+      expect(ofType(r.lines(), "end")).toEqual([]);
+      expect(r.logger.status().running).toBe(false);
     });
 
     it("an observer that throws changes nothing: the same lines are written as with no observer", async () => {

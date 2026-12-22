@@ -9,15 +9,15 @@ import { BridgeError, cleanText } from "../errors.js";
 import { openBlePort } from "./blePort.js";
 import { Dashboard, type DashboardEvent, type DashboardOptions } from "./dashboard.js";
 import { dashboardPids } from "./dashboardMeta.js";
-import { decodeDtcs, decodeVin, supportedPids } from "./decode.js";
+import { currentValue, decodeDtcs, decodeVin, pidValue, supportedPids } from "./decode.js";
 import { LogEndedError, Logger, type LoggerObserver, type LoggerStatus } from "./logger.js";
 import { PIDS, pidByKey, type PidDef } from "./pids.js";
 import { buildRequest, type ObdPolicy, type ObdRequest } from "./policy.js";
 import { lineRefused, openSppPort, O_EXLOCK, type Port } from "./port.js";
 import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
-import type { Reply } from "./reply.js";
-import { ElmSession, type ElmInfo } from "./session.js";
+import { answers, preferEngine, sourceHex, type Reply } from "./reply.js";
+import { ElmSession, UnsentError, type ElmInfo } from "./session.js";
 import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
@@ -30,7 +30,8 @@ import { readSession, summarise } from "./summary.js";
  * It owns the reader: never two sessions on the port at once.
  * - While a log runs, one-shot ops (`read`, `dtcs`, `health`) go through `Logger.runOneShot`,
  *   between two logger requests. With no log, they run on the daemon's own session, opened on
- *   demand and closed (with `ATPC`) after `sessionIdleMs` without an op or before a log starts.
+ *   demand and closed (with `ATPC`) after `sessionIdleMs` without an op or before a log starts, or
+ *   (nothing written) when the reader has stopped answering (`ElmSession.lost`), so the next op opens the reader afresh.
  * - Lines are built from numbers by `buildRequest`; the socket never carries a line.
  * - `caffeinate -i -w <pid>` while recording; exits after `idleExitMs` with no log and no client.
  * - Audit: one line per log start, stop and end, one-shot op and refusal (`tool: "obdlogd:<op>"`).
@@ -89,6 +90,8 @@ export interface DaemonOptions {
   protocolVersion?: number;
   /** Test seam: the per-line reply timeout of the daemon's sessions (default ElmSession's, 3000 ms). */
   lineTimeoutMs?: number;
+  /** Test seam: their timeout for a bus search (default ElmSession's, 12 000 ms). */
+  firstTimeoutMs?: number;
   /** The live page: absent, no listener (the Unix socket alone); `port`, the one to try first (else a free one). */
   dashboard?: { port?: number | undefined } | undefined;
   /** Test seam: starts the live page's listener (default `Dashboard.start`). */
@@ -116,7 +119,6 @@ const MAX_PIDS = 12;
 const FREEZE_KEYS = ["fuel_status", "load", "coolant", "stft_b1", "ltft_b1", "stft_b2", "ltft_b2", "map", "rpm", "speed", "timing", "iat", "maf", "throttle"];
 
 const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, "0");
-const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : "internal_error");
 
 /** A session file's line as the live page's event: an `error` line is `readfail` (never `error`); the `type` is dropped; the header is not sent. */
@@ -145,19 +147,22 @@ function readerHeader(reader: DaemonReader, elm: string): Record<string, string>
 
 /**
  * An ElmSession that closes the protocol (`ATPC`, so the ELM stops its keep-alives on the K-line
- * and the DME can sleep) before it closes the port, unless its last line timed out: after a
+ * and the DME can sleep) before it closes the port, unless a line's prompt is still owed: after a
  * timeout nothing is written "to unstick" the reader (Review Focus 2). Its closing (tracked) ends
  * when the port is released (`Port.released`: the Bluetooth LE helper has exited), so the next
  * session never meets the last one's helper on the reader.
  */
 class GentleSession extends ElmSession {
-  private lastTimedOut = false;
   private closing: Promise<void> | null = null;
   private readonly track: (p: Promise<void>) => void;
   private readonly link: Port;
 
-  constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number) {
-    super(port, { ...(protocol === undefined ? {} : { protocol }), ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+  constructor(port: Port, protocol: string | undefined, track: (p: Promise<void>) => void, timeoutMs?: number, firstTimeoutMs?: number) {
+    super(port, {
+      ...(protocol === undefined ? {} : { protocol }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(firstTimeoutMs === undefined ? {} : { firstTimeoutMs }),
+    });
     this.track = track;
     this.link = port;
   }
@@ -167,23 +172,10 @@ class GentleSession extends ElmSession {
     return this.closing ?? Promise.resolve();
   }
 
-  override send(line: string, timeoutMs?: number): Promise<Reply> {
-    const p = timeoutMs === undefined ? super.send(line) : super.send(line, timeoutMs);
-    p.then(
-      () => {
-        this.lastTimedOut = false;
-      },
-      (e: unknown) => {
-        this.lastTimedOut = e instanceof BridgeError && e.code === "obd_timeout";
-      },
-    );
-    return p;
-  }
-
   override close(): void {
     if (this.closing !== null) return;
     const released = () => this.link.released ?? Promise.resolve();
-    if (this.lastTimedOut) {
+    if (this.promptOwed) {
       super.close();
       this.closing = released();
     } else {
@@ -344,19 +336,6 @@ function describe(r: ObdRequest): string {
   return `service ${s}${r.pid === undefined ? "" : ` PID ${Number.isInteger(r.pid) ? hex2(r.pid) : "??"}`}`;
 }
 
-/** A PID value from a `4x <pid> [frame] data…` reply, or why there is none. */
-function pidValue(def: PidDef, reply: Reply, service: number, frame?: number): { value: number } | { status: string } {
-  if (reply.kind === "status") return { status: reply.status };
-  if (reply.kind !== "frames") return { status: "mismatch" };
-  if (reply.frames.length === 0) return { status: "no_data" };
-  const skip = frame === undefined ? 2 : 3;
-  const f = reply.frames.find(
-    (fr) => fr.bytes[0] === 0x40 + service && fr.bytes[1] === def.pid && (frame === undefined || fr.bytes[2] === frame) && fr.bytes.length >= skip + def.bytes,
-  );
-  if (!f) return { status: "mismatch" };
-  return { value: round3(def.decode(f.bytes.slice(skip, skip + def.bytes))) };
-}
-
 /** `ATRV` at the start of an op (design §5.9): the port voltage, or null when the reader gave none in time. */
 async function opVolts(s: ElmSession): Promise<number | null> {
   try {
@@ -366,8 +345,6 @@ async function opVolts(s: ElmSession): Promise<number | null> {
     throw e;
   }
 }
-
-const sourceHex = (n: number) => n.toString(16).toUpperCase().padStart(n > 0xff ? 3 : 2, "0");
 
 export async function startDaemon(opts: DaemonOptions): Promise<DaemonHandle> {
   const sock = socketPath(opts.dataDir);
@@ -733,7 +710,7 @@ class Daemon implements DaemonHandle {
     await Promise.all([...this.orphans]);
     await this.settle();
     const port = await this.openPort(this.opts.reader);
-    const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs);
+    const session = new GentleSession(port, this.opts.reader.protocol, this.track, this.opts.lineTimeoutMs, this.opts.firstTimeoutMs);
     try {
       const info = await session.init();
       return { session, info, port };
@@ -780,7 +757,9 @@ class Daemon implements DaemonHandle {
       try {
         return await fn(own.session, own.info);
       } finally {
-        if (this.own === own) {
+        if (this.own === own && own.session.lost) {
+          this.closeOwn();
+        } else if (this.own === own) {
           if (this.sessionTimer !== null) clearTimeout(this.sessionTimer);
           this.sessionTimer = setTimeout(() => {
             this.sessionTimer = null;
@@ -813,9 +792,9 @@ class Daemon implements DaemonHandle {
         for (const r of reqs) {
           let v: { value: number } | { status: string };
           try {
-            v = pidValue(r.def, await s.send(r.line), 0x01);
+            v = currentValue(r.def, await s.send(r.line));
           } catch (e) {
-            if (e instanceof BridgeError && e.code === "obd_timeout") v = { status: "timeout" };
+            if (e instanceof BridgeError && e.code === "obd_timeout") v = { status: e instanceof UnsentError ? "reader_busy" : "timeout" };
             else throw e;
           }
           values.push({
@@ -859,20 +838,23 @@ class Daemon implements DaemonHandle {
 
     const volts = await opVolts(s);
     const milDef = pidDef("dtc_count");
-    const milFrames = await frames(line(p, { service: 0x01, pid: milDef.pid }));
-    const milFrame = milFrames.find((f) => f.bytes[0] === 0x41 && f.bytes[1] === 0x01 && f.bytes.length >= 3);
-    const a = milFrame?.bytes[2];
+    const mil = await s.send(line(p, { service: 0x01, pid: milDef.pid }));
+    // Bit 7 of the first byte is the module's MIL, the rest its stored-code count.
+    const modules = answers(mil, { service: 0x01, pid: milDef.pid }).flatMap(({ source, data: [a] }) =>
+      a === undefined ? [] : [{ source: sourceHex(source), mil: (a & 0x80) !== 0, count: a & 0x7f }],
+    );
     const stored = perSource(decodeDtcs(await frames(line(p, { service: 0x03 })), protocol));
     const pending = perSource(decodeDtcs(await frames(line(p, { service: 0x07 })), protocol));
 
-    // The freeze frame: PID 02 is the DTC that stored it; 0000 means there is none.
-    const ffFrames = await frames(line(p, { service: 0x02, pid: 0x02, frame: 0x00 }));
-    const ff = ffFrames.find((f) => f.bytes[0] === 0x42 && f.bytes[1] === 0x02 && f.bytes[2] === 0x00 && f.bytes.length >= 5);
+    // The freeze frame: PID 02 is the DTC that stored it; 0000 means that module has none.
+    const ffReply = await s.send(line(p, { service: 0x02, pid: 0x02, frame: 0x00 }));
+    const holders = answers(ffReply, { service: 0x02, pid: 0x02, frame: 0x00 }).filter(({ data: [hi, lo] }) => (hi ?? 0) !== 0 || (lo ?? 0) !== 0);
+    const ff = preferEngine(holders, 2);
     let dtc: string | null = null;
     const values: { pid: string; key: string; name: string; unit: string; value: number | null; status?: string }[] = [];
     let incomplete = false;
-    if (ff && (ff.bytes[3] !== 0 || ff.bytes[4] !== 0)) {
-      dtc = decodeDtcs([{ source: ff.source, bytes: [0x43, ff.bytes[3] ?? 0, ff.bytes[4] ?? 0] }], "kwp")[0]?.codes[0] ?? null;
+    if (ff) {
+      dtc = decodeDtcs([{ source: ff.source, bytes: [0x43, ...ff.data.slice(0, 2)] }], "kwp")[0]?.codes[0] ?? null;
       for (const key of FREEZE_KEYS) {
         const def = pidDef(key);
         let reply: Reply;
@@ -886,17 +868,19 @@ class Daemon implements DaemonHandle {
           }
           throw e;
         }
-        const v = pidValue(def, reply, 0x02, 0x00);
-        if ("value" in v) values.push({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, value: v.value });
+        // Only that module's: another's value is not from the moment this code was stored.
+        const a = answers(reply, { service: 0x02, pid: def.pid, frame: 0x00 }).find((x) => x.source === ff.source && x.data.length >= def.bytes);
+        if (a) values.push({ pid: hex2(def.pid), key: def.key, name: def.name, unit: def.unit, value: pidValue(def, a) });
       }
     }
     return {
       volts,
-      mil: a === undefined ? null : (a & 0x80) !== 0,
-      count: a === undefined ? null : a & 0x7f,
+      mil: modules.length === 0 ? null : modules.some((m) => m.mil),
+      count: modules.length === 0 ? null : modules.reduce((n, m) => n + m.count, 0),
+      modules,
       stored,
       pending,
-      freezeFrame: { dtc, values, ...(incomplete ? { incomplete: true } : {}) },
+      freezeFrame: { dtc, ...(ff ? { source: sourceHex(ff.source) } : {}), values, ...(incomplete ? { incomplete: true } : {}) },
     };
   }
 
