@@ -69,7 +69,7 @@ public class TelegramRuleTests
     [Fact]
     public void Fixture_HasEveryCase()
     {
-        Assert.Equal(91, Cases().Count);
+        Assert.Equal(105, Cases().Count);
     }
 
     [Fact]
