@@ -54,6 +54,6 @@ labels from a fresh screenshot.
     cylinder, `F5` lambda; `F10` End.
   - `Shift`+`F1` FS freeze frame; `Shift`+`F2` power management; `Shift`+`F3` FGR;
     `Shift`+`F4` Oil values. `Shift`+`F4` is only on the button bar, not in the list on the screen.
-- **The oil level** is on `Shift`+`F4`. The bridge refuses the DME's job for it
-  (`N62_TUE` `STATUS_MESSWERTE_OEL`): it also sends a `$30` telegram that is not on the reviewed list.
+- **The oil level** is on `Shift`+`F4`. The bridge's job for it is `N62_TUE`
+  `STATUS_MESSWERTE_OEL`, not yet compared with this page.
 - **Seen:** 2026-12-24, at the car, by the user; from the session's notes, no screenshot.

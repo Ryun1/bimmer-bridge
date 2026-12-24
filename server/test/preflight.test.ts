@@ -37,8 +37,10 @@ const eoj = [0x1d, 0x00];
 describe("gateRefusal (ediabas_describe, ediabas_find_jobs)", () => {
   const b64 = (...sends: number[][]) => code(...sends).toString("base64");
   it("names the send the gate refuses; null for one it allows, for one it cannot read whole, and with no code", () => {
-    // The DME's oil job: `30 0E 01` is not among the reviewed telegrams.
-    expect(gateRefusal(rule, b64(send([0x83, 0x12, 0xf1, 0x30, 0x0e, 0x01])))).toBe("sends $30 0E (InputOutputControlByLocalIdentifier); the telegram gate refuses it");
+    expect(gateRefusal(rule, b64(send([0x83, 0x12, 0xf1, 0x30, 0x0f, 0x01])))).toBe("sends $30 0F (InputOutputControlByLocalIdentifier); the telegram gate refuses it");
+    // The DME's oil job: `22 40 00`, then `30 0E 01`, a reviewed exact telegram.
+    expect(gateRefusal(rule, b64(send([0x83, 0x12, 0xf1, 0x22, 0x40, 0x00]), send([0x83, 0x12, 0xf1, 0x30, 0x0e, 0x01])))).toBeNull();
+    expect(gateRefusal(rule, b64(send([0x83, 0x12, 0xf1, 0x30, 0x0e, 0x07])))).toContain("$30 0E");
     expect(gateRefusal(rule, b64(send(READ_IDENT)))).toBeNull();
     expect(gateRefusal(rule, b64(send(NVE_BORDNETZ)))).toBeNull();
     expect(gateRefusal(rule, b64(send(READ_IDENT, 1)))).toBeNull();

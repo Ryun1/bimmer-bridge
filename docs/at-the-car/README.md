@@ -156,6 +156,27 @@ at the car: [history/](../history/README.md).
       plugged into the car overnight. Log it with `car_log_add` (the charger off, the car locked,
       a fuse back in).
 
+## The DME's oil values: first run
+
+**Not yet run.** The telegram rule's entry for `30 0E 01` to the DME rests on the SGBD files
+([safety.md](../safety.md)). This checks it against INPA. INPA's trace comes first: it shows the bytes
+before the bridge sends them. INPA and the bridge never have the cable at the same time.
+
+- [ ] In the VM, the owner sets `IfhTrace = 3` in `C:\EDIABAS\BIN\EDIABAS.INI` if it is not (INPA closed).
+- [ ] The engine warm, at idle or just stopped with the ignition on, the car level. The cable passed to the VM.
+- [ ] Start INPA, go straight to the DME's Oil values page (`F5` Status, then `Shift`+`F4`), write down every
+      value with its unit, and close INPA.
+- [ ] Copy `C:\EDIABAS\TRACE\ifh.trc` at once: the next tool can overwrite it. It can hold the VIN, so it
+      stays on this Mac.
+- [ ] In the trace, the requests to the DME (`8x 12 F1 …`) while the page was open. Watch for:
+      `83 12 F1 30 0E 01`. If INPA sent another `$30` telegram for the page, or none, stop here: the entry
+      is reviewed again before the bridge runs the job.
+- [ ] The cable back to the Mac, `bridge_health`, `ediabas_vehicle_status`, then `ediabas_job` `N62_TUE`
+      `STATUS_MESSWERTE_OEL`. Watch for: `JOB_STATUS` `OKAY` and five `STAT_OEL…_WERT` values near INPA's.
+  - `[frame_refused]`: the job sent something else. Stop as [above](#ignition-on).
+- [ ] Write both sets of values, and the trace's request lines, into the skill's job cookbook and
+      the note of the entry in `policy/telegrams.json`.
+
 ## Afterwards
 
 - [ ] `bridge_health` at the desk. Watch for: a `WARNING: LATCHED` line; if there is one, decide

@@ -206,6 +206,104 @@
   },
   {
    "concept": "010F",
+   "frame": "83 12 F1 30 0E 01",
+   "allowed": true,
+   "reason": null,
+   "note": "exact: N62_TUE STATUS_MESSWERTE_OEL, the DME's oil sensor"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 0E 01 C5",
+   "allowed": true,
+   "reason": null,
+   "note": "the same with its checksum byte"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 0E 00",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's oil sensor id with return control to the ECU: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 0E 02",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's oil sensor id with report another state: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 0E 04",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's oil sensor id with reset to default: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 0E 07",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's oil sensor id with short term adjustment: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 0E 08",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's oil sensor id with long term adjustment: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "85 12 F1 30 0E 07 FF 00",
+   "allowed": false,
+   "reason": "service",
+   "note": "an adjustment of the same id with a value"
+  },
+  {
+   "concept": "010F",
+   "frame": "82 12 F1 30 0E",
+   "allowed": false,
+   "reason": "service",
+   "note": "the oil sensor id with no control parameter"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 12 F1 30 0E 01 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the exact data plus one more byte is not exact"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 0F 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "report current state of another id of the DME: not on the exact list"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 78 F1 30 0E 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's telegram to the IHKA (its auxiliary fan stage): not on the exact list"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 45 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the IHKA's telegram to the DME"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 67 F1 30 0E 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's telegram to the controller, where it switches on a test mode (zbe_60_2)"
+  },
+  {
+   "concept": "010F",
    "frame": "82 57 F1 31 FA",
    "allowed": false,
    "reason": "service",

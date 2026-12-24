@@ -54,6 +54,14 @@ the car.
 - On Linux, a scan for programs holding the cable that runs out of descriptors or memory refuses
   the cable, as on a Mac, instead of missing a holder.
 
+**The DME's oil values can be read.** The telegram rule has a third reviewed `$30` telegram: `30 0E 01`
+to the engine computer (address `12`), the oil sensor's current state. With it `N62_TUE`
+`STATUS_MESSWERTE_OEL` is no longer refused: it gives the short- and long-term mean oil level, the
+sensor's level, the oil temperature and the permittivity. The entry rests on the SGBD files, not on a
+trace; not run at the car ([safety.md](docs/safety.md), [the first
+run](docs/at-the-car/README.md#the-dmes-oil-values-first-run)). The engine and the server must be of the
+same build: run `scripts/update-mac.sh` and restart Claude.
+
 **From the reader's log at the car on 2026-12-24.** None of it has been run at the car yet.
 
 - A stopped log, and one that reached its time limit, leave the OBD reader open for the next call; the
@@ -66,7 +74,7 @@ the car.
 - `ediabas_describe` and `ediabas_find_jobs` ask the pre-flight telegram check too: a job it would stop
   shows `would be refused before sending: …` with the send, is not counted as runnable, and
   `allowedOnly` hides it. `N62_TUE` `STATUS_MESSWERTE_OEL` (oil values, which also sends `$30 0E 01`) was shown as
-  runnable; a run was always stopped before sending. No rule has changed.
+  runnable; a run was always stopped before sending.
 - A preset `warmidle`; PIDs 34 to 3B, the wide-band O2 sensors that report a current.
 - `fuel_status` prints what it means, and fuel trims read or logged in open loop are pointed out.
 - `obd_log_status` says how long a log with a time limit has left; `obd_log_stop` and the summary say when
