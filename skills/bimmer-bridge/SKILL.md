@@ -411,6 +411,16 @@ protocol, the port voltage, the supported PIDs); `obd_read` (1–12 PIDs once), 
   Bluetooth off, as the reader takes one connection. Every failure to reach the reader is
   `[obd_reader_unavailable]` with the cause and its fix in the message: relay the fix, and ask
   again only once the user says it is done (`references/errors.md`).
+- **One pairing, one open (`spp`).** The Veepeak answers only on the first open after a pairing. Calls
+  less than five minutes apart, a log and the reads after its `obd_log_stop` share that open: do all
+  you need in one go, and do not leave a long pause.
+- **A log with a time limit ends by itself.** `obd_log_status` says how much is left: do not call
+  `obd_log_stop` before that unless the user asks.
+- **Fuel trims:** read `fuel_status` with them. In open loop (1, 4 or 8) the engine does not correct by
+  its O2 sensors, so trims say little then: wait for closed loop (2). For a warm engine at idle use
+  `preset: "warmidle"`.
+- **The VIN** prints as its last four characters; `obd_health` with `fullVin: true` only when the user
+  asks for the whole of it.
 - **Before interpreting a drive,** call `obd_log_stop` (a running log) or `obd_log_read` (a
   finished one, a session name from `obd_log_list`) and work from that summary, not from
   `obd_log_status`'s last values. A session that "ended without an end line" was cut off: say so.

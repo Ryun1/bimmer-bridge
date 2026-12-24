@@ -242,12 +242,12 @@ describe("ediabas_list_ecus", () => {
 describe("ediabas_describe", () => {
   // On native ediabas_describe reads the SGBD file through the engine by default (describe-file
   // with code=true, as on the VM); ediabas_find_jobs asks for detail, not code.
-  it("ediabas_find_jobs does not ask for job code; ediabas_describe reads the file with code", async () => {
+  it("ediabas_find_jobs and ediabas_describe read the file with its jobs' code, for the telegram check", async () => {
     const { call } = await connect();
     await call("ediabas_find_jobs", { ecus: ["N62_TUE"], terms: ["FBD"] });
     const find = toolRequests().filter((q) => q.path.startsWith("/ediabas/describe-file"));
     expect(find.length).toBeGreaterThan(0);
-    for (const q of find) expect(q.path).not.toContain("code=");
+    for (const q of find) expect(q.path).toContain("code=true");
     expect(find[0]!.path).toContain("detail=true");
     await call("ediabas_describe", { ecu: "N62_TUE" });
     expect(toolRequests().at(-1)!.path).toBe("/ediabas/describe-file?ecu=N62_TUE&code=true");

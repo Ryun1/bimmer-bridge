@@ -36,6 +36,14 @@ function lambda(pid: number, bank: number, sensor: number): PidDef {
   };
 }
 
+/**
+ * PIDs 34–3B: the same ratio, from a wide-band sensor whose current (C, D: not decoded) is given in place of its
+ * voltage. The owner's DME lists 34 and 38; that they are its two sensors before the cats is to be confirmed.
+ */
+function lambdaByCurrent(pid: number, bank: number, sensor: number): PidDef {
+  return { ...lambda(pid, bank, sensor), name: `Wideband O2 equivalence ratio bank ${bank} sensor ${sensor} (current type)`, key: `lambda_i_b${bank}s${sensor}` };
+}
+
 export const PIDS: readonly PidDef[] = [
   { pid: 0x01, name: "Stored DTC count (MIL in bit 7 of A)", key: "dtc_count", unit: "", bytes: 4, decode: (b) => A(b) & 0x7f },
   { pid: 0x03, name: "Fuel system status (bank 1, bit-coded)", key: "fuel_status", unit: "", bytes: 2, decode: A },
@@ -74,9 +82,37 @@ export const PIDS: readonly PidDef[] = [
   lambda(0x2b, 2, 4),
   { pid: 0x2f, name: "Fuel tank level", key: "fuel_level", unit: "%", bytes: 1, decode: percent },
   { pid: 0x33, name: "Barometric pressure", key: "baro", unit: "kPa", bytes: 1, decode: A },
+  lambdaByCurrent(0x34, 1, 1),
+  lambdaByCurrent(0x35, 1, 2),
+  lambdaByCurrent(0x36, 1, 3),
+  lambdaByCurrent(0x37, 1, 4),
+  lambdaByCurrent(0x38, 2, 1),
+  lambdaByCurrent(0x39, 2, 2),
+  lambdaByCurrent(0x3a, 2, 3),
+  lambdaByCurrent(0x3b, 2, 4),
   { pid: 0x42, name: "Control module voltage", key: "ecu_volts", unit: "V", bytes: 2, decode: (b) => AB(b) / 1000 },
   { pid: 0x46, name: "Ambient air temperature", key: "ambient", unit: "°C", bytes: 1, decode: temp },
 ];
+
+/** The first byte of PID 03, by SAE J1979: one bit set at a time. */
+const FUEL_STATUS: Record<number, { text: string; open: boolean }> = {
+  1: { text: "open loop, engine not warm enough", open: true },
+  2: { text: "closed loop", open: false },
+  4: { text: "open loop, engine load or fuel cut", open: true },
+  8: { text: "open loop, system fault", open: true },
+  16: { text: "closed loop, fault in an O2 sensor", open: false },
+};
+
+/** `fuel_status` in words; a value that is none of the standard's says so. */
+export const fuelStatusText = (v: number): string => FUEL_STATUS[v]?.text ?? "not a status the standard names";
+/** Whether `fuel_status` says the engine is not correcting the mixture by its O2 sensors, so that its fuel trims are no measure of it. */
+export const isOpenLoop = (v: number): boolean => FUEL_STATUS[v]?.open === true;
+
+/** The fuel trims' keys. */
+export const TRIM_KEYS: ReadonlySet<string> = new Set(["stft_b1", "ltft_b1", "stft_b2", "ltft_b2"]);
+
+/** km/h as mph, one decimal. */
+export const mph = (kmh: number): number => Math.round((kmh / 1.609344) * 10) / 10;
 
 /** A PID by its key (`rpm`) or its hex (`0C`, `0x0c`), case ignored. */
 export function pidByKey(keyOrHex: string): PidDef | undefined {

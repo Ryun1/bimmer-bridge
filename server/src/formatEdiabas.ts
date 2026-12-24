@@ -596,10 +596,14 @@ export function formatJobRaw(r: JobResult): string {
 
 const RUNNABLE_REVIEW = new Set(["not_required", "passed", "reviewed"]);
 
-/** Combine the agent's verdict with the Mac's own: a job is runnable only if both allow it. */
-function verdictText(agent: AgentVerdict, mac: Verdict | null): { runnable: boolean; text: string } {
+/** What the pre-flight says of a job's code (base64): why the telegram gate refuses it, or null when it does not say so. */
+export type WouldRefuse = (code: string | null | undefined) => string | null;
+
+/** Combine the agent's verdict with the Mac's own, then the pre-flight's (`refused`): a job is runnable only if none refuses it. */
+function verdictText(agent: AgentVerdict, mac: Verdict | null, refused: string | null = null): { runnable: boolean; text: string } {
   if (mac && !mac.allowed) return { runnable: false, text: `not allowed (Mac policy rule ${mac.rule}${mac.reason ? `: ${cleanText(mac.reason, 300)}` : ""})` };
   if (!agent.allowed) return { runnable: false, text: `not allowed (${cleanText(agent.rule, 60)})` };
+  if (refused !== null) return { runnable: false, text: `would be refused before sending: ${cleanText(refused, 200)}` };
   const review = cleanText(agent.review, 30);
   if (RUNNABLE_REVIEW.has(review)) return { runnable: true, text: "runnable" };
   if (review === "needs_review") return { runnable: false, text: "needs review (its description suggests more than a read; the user decides)" };
@@ -607,20 +611,21 @@ function verdictText(agent: AgentVerdict, mac: Verdict | null): { runnable: bool
   return { runnable: false, text: `not runnable (review ${review || "unknown"})` };
 }
 
-export function formatDescribeList(d: DescribeList, filter: string | undefined, mac: (job: string) => Verdict | null): string {
+/** `refused`: the pre-flight's word on each job, in the list's order (the file's jobs only: the engine's own describe gives no code). */
+export function formatDescribeList(d: DescribeList, filter: string | undefined, mac: (job: string) => Verdict | null, refused: (string | null)[] = []): string {
   const n = d.jobs.length;
-  const runnable = d.jobs.filter((j) => verdictText(j.verdict, mac(j.name)).runnable).length;
+  const verdicts = d.jobs.map((j, i) => verdictText(j.verdict, mac(j.name), refused[i]));
+  const runnable = verdicts.filter((v) => v.runnable).length;
   const variant = d.variant && d.variant.toUpperCase() !== d.ecu.toUpperCase() ? ` (variant ${valueText(d.variant, 64)})` : "";
   const out = [
     `${cleanName(d.ecu)}${variant}: ${plural(n, "job")}${filter ? ` matching "${cleanText(filter, 64)}"` : ""}, ${runnable} runnable through the bridge.`,
   ];
   const cut = cutOffText(d);
   if (cut) out.push(cut);
-  for (const j of d.jobs) {
-    const v = verdictText(j.verdict, mac(j.name));
+  d.jobs.forEach((j, i) => {
     const comment = j.comment ? ` — ${cleanText(j.comment, 160)}` : "";
-    out.push(`${cleanName(j.name)} [${v.text}]${comment}`);
-  }
+    out.push(`${cleanName(j.name)} [${verdicts[i]!.text}]${comment}`);
+  });
   return out.join("\n");
 }
 
@@ -672,8 +677,8 @@ function hashLines(d: DescribeJob, engineConfig: string | undefined): string[] {
 }
 
 /** A job ediabasd on this Mac described; the approval line names its config. */
-export function formatDescribeJob(d: DescribeJob, mac: Verdict | null, engineConfig?: string): string {
-  const v = verdictText(d.verdict, mac);
+export function formatDescribeJob(d: DescribeJob, mac: Verdict | null, engineConfig?: string, refused: string | null = null): string {
+  const v = verdictText(d.verdict, mac, refused);
   const variant = d.variant && d.variant.toUpperCase() !== d.ecu.toUpperCase() ? ` (variant ${valueText(d.variant, 64)})` : "";
   const out = [`${cleanName(d.ecu)}${variant} ${cleanName(d.job)}: ${v.text}`];
   out.push(`Description: ${d.comment ? cleanText(d.comment, 600) : "(none)"}`);
@@ -698,8 +703,8 @@ const MAX_TABLE_NAMES = 80;
 
 const SENDS_NOTE = "(sends: from each job's code by the bridge's analyser; shown only, it decides nothing, and a clean result is not a proof)";
 
-export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null): string {
-  const [head, ...rest] = formatDescribeList(d, filter, mac).split("\n");
+export function formatDescribeFileList(d: DescribeFileList, filter: string | undefined, mac: (job: string) => Verdict | null, wouldRefuse: WouldRefuse = () => null): string {
+  const [head, ...rest] = formatDescribeList(d, filter, mac, d.jobs.map((j) => wouldRefuse(j.code))).split("\n");
   const info = ["ECU", "REVISION", "ECUCOMMENT"]
     .map((k) => (d.info[k] ? `${k} ${cleanText(d.info[k]!, 120)}` : null))
     .filter((x) => x !== null);
@@ -720,8 +725,8 @@ export function formatDescribeFileList(d: DescribeFileList, filter: string | und
   return out.join("\n");
 }
 
-export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null, engineConfig?: string): string {
-  const [head, desc, ...rest] = formatDescribeJob(d, mac, engineConfig).split("\n");
+export function formatDescribeFileJob(d: DescribeFileJob, mac: Verdict | null, engineConfig?: string, wouldRefuse: WouldRefuse = () => null): string {
+  const [head, desc, ...rest] = formatDescribeJob(d, mac, engineConfig, wouldRefuse(d.code)).split("\n");
   const s = sendsText(d.code);
   const what = s.text.replace(/^sends:? /, "");
   const line = `Sends: ${s.flagged ? "! " : ""}${what}${s.flagged ? ": more than a read" : ""} ${SENDS_NOTE.replace("each job's", "the job's")}`;

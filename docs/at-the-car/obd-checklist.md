@@ -40,12 +40,15 @@ After the general checklist comes the owner's next visit, for the reader's Bluet
     its fix ([obd.md](../obd.md#bluetooth-le-ble) has the LE ones).
   - `[obd_bus_init_failed]`: the reader answered but found no car: ignition position 2, ask
     again; if it keeps failing, try a fixed `protocol` ([obd.md](../obd.md#settings)).
-  - `[obd_timeout]`: note the line it names, ask once more.
+  - `[obd_timeout]`: note the line it names, ask once more. For `spp` naming `ATZ`: do not ask
+    again; forget the reader, pair it again, then ask once.
   - With the key out the car may still answer: the E61 did, 15 minutes after a cable session.
 - [ ] Engine running: `obd_read` with `rpm` and `coolant`, then `obd_read_dtcs`. Watch for:
       codes only, with no text; the DME's own text is a cable read.
 - [ ] A short log: `obd_log_start` (the `drive` preset), a few minutes, then `obd_log_stop`.
       Watch for: the summary's gap lines.
+- [ ] `spp`: within a minute or two of that stop, `obd_read` with `rpm`. Watch for: a value, with no new
+      pairing (since 2026-12-24 a stopped log leaves the reader open; not yet run at the car).
 - [ ] Take the reader out when done, and always before the cable goes in. Watch for: it stays out
       when the car is parked ([obd.md](../obd.md#battery)).
 

@@ -1,5 +1,6 @@
 import { cleanText } from "../errors.js";
-import { storedTime } from "../formatCommon.js";
+import { formatKm, storedTime } from "../formatCommon.js";
+import { fuelStatusText, isOpenLoop, mph, TRIM_KEYS } from "./pids.js";
 import type { SessionListing } from "./summary.js";
 
 /**
@@ -84,6 +85,8 @@ export interface LogStatusResult {
   gaps: number;
   pids: { pid: string; key: string; name: string; unit: string; ratePerSec: number; last?: { v: number; t: string; src?: string } }[];
   endReason?: string | null;
+  /** The time limit it was started with; absent with none, or from an older recorder. */
+  maxMinutes?: number;
   /** The live page's address, while the recorder serves it (also after the log has ended). */
   dashboardUrl?: string;
 }
@@ -94,6 +97,9 @@ export interface LogStopResult {
   starting?: boolean;
   session?: string;
   endReason?: string | null;
+  /** How long it ran, and the time limit it was started with (absent with none). Both absent from an older recorder. */
+  elapsedMs?: number;
+  maxMinutes?: number;
   summary?: string;
 }
 
@@ -110,7 +116,11 @@ function num(v: number): string {
   return String(Math.round(v * 1000) / 1000);
 }
 
-function withUnit(v: number, unit: string): string {
+/** A PID's value with its unit: speed and distance in miles first, a coded value with what it means. */
+function withUnit(v: number, unit: string, key: string): string {
+  if (key === "fuel_status") return `${num(v)} (${fuelStatusText(v)})`;
+  if (unit === "km/h") return `${num(mph(v))} mph (${num(v)} km/h)`;
+  if (unit === "km") return formatKm(v);
   return unit === "" ? num(v) : `${num(v)} ${unit}`;
 }
 
@@ -135,7 +145,12 @@ export function portVoltsWarning(volts: number | null, warnBelowVolts: number | 
   return `WARNING: battery ${volts} V (${PORT_VOLTS_SOURCE}) is below ${warnBelowVolts} V: keep this read short; there is no charger at the car.`;
 }
 
-export function formatHealth(h: HealthResult, warnBelowVolts: number | undefined): string {
+/** The VIN's last characters, enough to tell the car by; the whole of it only when asked for (`how`: with what). */
+function vinText(vin: string, full: boolean, how: string): string {
+  return full ? t(vin, 17) : `ends in ${t(vin, 17).slice(-4)} (the rest is not shown; ${how} prints it)`;
+}
+
+export function formatHealth(h: HealthResult, warnBelowVolts: number | undefined, fullVin = false, how = "fullVin: true"): string {
   const out: string[] = [];
   const warning = portVoltsWarning(h.volts, warnBelowVolts);
   if (warning !== null) out.push(warning);
@@ -152,7 +167,7 @@ export function formatHealth(h: HealthResult, warnBelowVolts: number | undefined
     if (other.length > 0) out.push(`Also supported, not in this bridge's PID table: ${other.map((s) => t(s.pid, 4)).join(", ")}.`);
     if (READ_THOUGH_UNLISTED.some((pid) => !h.supported.some((s) => s.pid === pid))) out.push(UNLISTED_NOTE);
   }
-  out.push(h.vin === null ? "VIN (09 02): no answer." : `VIN (09 02): ${t(h.vin, 17)}`);
+  out.push(h.vin === null ? "VIN (09 02): no answer." : `VIN (09 02): ${vinText(h.vin, fullVin, how)}`);
   out.push(h.log.running ? `OBD log: running (${t(h.log.session ?? "", 120)}).` : "OBD log: none running.");
   out.push(UNPLUG_LINE);
   return out.join("\n");
@@ -167,12 +182,19 @@ function noData(status: string | undefined): string {
 }
 
 function valueLine(v: ReadValue): string {
-  return `${t(v.name)} (${t(v.key, 20)}, ${t(v.pid, 4)}): ${v.value === null ? noData(v.status) : withUnit(v.value, t(v.unit, 10))}`;
+  return `${t(v.name)} (${t(v.key, 20)}, ${t(v.pid, 4)}): ${v.value === null ? noData(v.status) : withUnit(v.value, t(v.unit, 10), v.key)}`;
+}
+
+/** Said under fuel trims read together with a fuel system status of open loop. */
+function openLoopNote(values: ReadValue[]): string[] {
+  const status = values.find((v) => v.key === "fuel_status")?.value ?? null;
+  if (status === null || !isOpenLoop(status) || !values.some((v) => TRIM_KEYS.has(v.key) && v.value !== null)) return [];
+  return [`These fuel trims were read in open loop (${fuelStatusText(status)}): the engine is not correcting by its O2 sensors then, so they say little about the mixture.`];
 }
 
 export function formatRead(r: ReadResult, warnBelowVolts: number | undefined): string {
   const warning = portVoltsWarning(r.volts ?? null, warnBelowVolts);
-  return [...(warning === null ? [] : [warning]), "OBD current data (service 01):", ...r.values.map(valueLine)].join("\n");
+  return [...(warning === null ? [] : [warning]), "OBD current data (service 01):", ...r.values.map(valueLine), ...openLoopNote(r.values)].join("\n");
 }
 
 function codesBySource(list: { source: string; codes: string[] }[]): string {
@@ -198,6 +220,7 @@ export function formatDtcs(d: DtcResult, warnBelowVolts: number | undefined): st
     out.push(`Freeze frame (02, frame 00)${of}, stored with ${t(d.freezeFrame.dtc, 8)}:`);
     if (d.freezeFrame.values.length === 0) out.push("  no values answered");
     for (const v of d.freezeFrame.values) out.push(`  ${valueLine(v)}`);
+    for (const note of openLoopNote(d.freezeFrame.values)) out.push(`  ${note}`);
     if (d.freezeFrame.incomplete === true) out.push("  the reader stopped answering, so the rest of the freeze frame was not asked");
   }
   return out.join("\n");
@@ -246,20 +269,29 @@ export function formatLogStatus(s: LogStatusResult | null): string {
       ...liveLine(s.dashboardUrl),
     ].join("\n");
   }
-  const out = [`OBD log running: ${sessionLine(s)}, ${duration(s.elapsedMs ?? 0)} so far.`, counts];
+  const elapsed = s.elapsedMs ?? 0;
+  const limit =
+    s.maxMinutes === undefined ? "." : ` of ${s.maxMinutes} min; it stops by itself in ${duration(Math.max(0, s.maxMinutes * 60_000 - elapsed))}, so do not stop it before that unless the user asks.`;
+  const out = [`OBD log running: ${sessionLine(s)}, ${duration(elapsed)} so far${limit}`, counts];
   for (const p of s.pids) {
-    const last = p.last === undefined ? "no value yet" : `last ${withUnit(p.last.v, t(p.unit, 10))}${p.last.src === undefined ? "" : ` (module ${t(p.last.src, 4)})`} at ${storedTime(p.last.t)}`;
+    const last = p.last === undefined ? "no value yet" : `last ${withUnit(p.last.v, t(p.unit, 10), p.key)}${p.last.src === undefined ? "" : ` (module ${t(p.last.src, 4)})`} at ${storedTime(p.last.t)}`;
     out.push(`  ${t(p.key, 20)} (${t(p.pid, 4)}) ${t(p.name)}: ${num(p.ratePerSec)} a second, ${last}`);
   }
   out.push(...liveLine(s.dashboardUrl));
   return out.join("\n");
 }
 
+/** ` at 1 min 52 s of 4 min` for a log that was stopped before its time limit. */
+function cutShort(r: LogStopResult): string {
+  if (r.maxMinutes === undefined || r.elapsedMs === undefined || r.elapsedMs >= r.maxMinutes * 60_000) return "";
+  return ` at ${duration(r.elapsedMs)} of ${r.maxMinutes} min`;
+}
+
 /** `r` null: no recorder was running, so nothing was stopped. Every answer ends with STOP_UNPLUG_LINE: the reader may still be in the port. */
 export function formatLogStop(r: LogStopResult | null): string {
   if (r === null) return `No OBD log was running (the OBD recorder is not running), so nothing was stopped.\n\n${STOP_UNPLUG_LINE}`;
   if (r.stopped) {
-    const head = `OBD log stopped: ${t(r.session ?? "", 120)} (${t(r.endReason ?? "stopped", 80)}).`;
+    const head = `OBD log stopped: ${t(r.session ?? "", 120)} (${t(r.endReason ?? "stopped", 80)}${cutShort(r)}).`;
     const waiting = r.starting === true ? ["A new OBD log was waiting to start after it: that one was stopped before it recorded anything."] : [];
     return [head, ...waiting, ...(r.summary === undefined || r.summary === "" ? [] : [r.summary]), STOP_UNPLUG_LINE].join("\n\n");
   }

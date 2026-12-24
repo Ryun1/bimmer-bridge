@@ -8,6 +8,10 @@ describe("presets", () => {
     expect(COLDSTART_MAX_MINUTES).toBe(10);
   });
 
+  it("warmidle: both banks' trims with what they are read against, and the O2 sensors after the cats", () => {
+    expect(presetWeights("warmidle")).toEqual({ rpm: 2, stft_b1: 2, stft_b2: 2, load: 1, coolant: 1, ltft_b1: 1, ltft_b2: 1, maf: 1, timing: 1, o2_b1s2: 1, o2_b2s2: 1, fuel_status: 1 });
+  });
+
   it("every preset that logs fuel trims also logs what obd_log_compare joins them to: rpm, load, coolant and the fuel system status", () => {
     for (const [name, list] of Object.entries(PRESETS)) {
       const keys = list.map((p) => p.key);

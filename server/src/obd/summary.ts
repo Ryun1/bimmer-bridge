@@ -2,7 +2,7 @@ import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } fr
 import { basename, join } from "node:path";
 import { BridgeError, cleanText } from "../errors.js";
 import { localTime } from "../formatCommon.js";
-import { pidByKey } from "./pids.js";
+import { fuelStatusText, isOpenLoop, mph, pidByKey, TRIM_KEYS } from "./pids.js";
 import { SESSION_FORMAT, type EndLine, type ErrorLine, type GapLine, type HeaderLine, type SampleLine, type SessionLine } from "./sessionFile.js";
 
 /**
@@ -395,6 +395,32 @@ export function bucketSeconds(spanSec: number, rows: number, askedSec?: number):
   return { sec: NICE_BUCKETS_SEC.find((b) => spanSec / b <= rows) ?? NICE_BUCKETS_SEC[NICE_BUCKETS_SEC.length - 1] ?? 86_400, note: "" };
 }
 
+const SPEED_PID = "0D";
+
+/** The file holds km/h; the summary shows mph. */
+const inMph = (l: SampleLine): SampleLine => (l.pid === SPEED_PID ? { ...l, v: mph(l.v) } : l);
+
+/** ` at 01:52 of 04:00` for a log that ended before the time limit in its header. */
+function limitText(header: HeaderLine, endM: number): string {
+  const limit = typeof header.maxMinutes === "number" ? header.maxMinutes * 60_000 : null;
+  return limit === null || endM >= limit ? "" : `, at ${clock(endM)} of ${clock(limit)}`;
+}
+
+/** What the engine's fuel system status (coded, so its mean says nothing) read, and a word on the trims when some of it was open loop. */
+function fuelStatusLines(series: Series[]): string[] {
+  const status = series.find((x) => x.info.key === "fuel_status");
+  if (status === undefined) return [];
+  const counts = new Map<number, number>();
+  for (const x of status.samples) counts.set(x.v, (counts.get(x.v) ?? 0) + 1);
+  const out = [`Fuel system status: ${[...counts].map(([v, n]) => `${num(v)} (${fuelStatusText(v)}) ${n} of ${status.samples.length} readings`).join("; ")}.`];
+  const open = status.samples.filter((x) => isOpenLoop(x.v));
+  const last = open[open.length - 1];
+  if (open[0] !== undefined && last !== undefined && series.some((x) => TRIM_KEYS.has(x.info.key))) {
+    out.push(`Open loop was read first at ${off(open[0].m)} and last at ${off(last.m)}: the engine does not correct by its O2 sensors then, so fuel trims read in open loop say little about the mixture.`);
+  }
+  return out;
+}
+
 /** Summarises a session as text, at most about 6 000 characters with the default buckets. */
 export function summarise(s: Session, opts: SummaryOptions = {}): string {
   const th: Thresholds = { ...DEFAULT_THRESHOLDS, ...opts.thresholds };
@@ -402,7 +428,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   const windowed = opts.from !== undefined || opts.to !== undefined;
   const inWin = (m: number) => m >= fromM && m <= toM;
 
-  const samples = s.lines.filter(isSample).filter((l) => typeof l.v === "number" && inWin(l.m));
+  const samples = s.lines.filter(isSample).filter((l) => typeof l.v === "number" && inWin(l.m)).map(inMph);
   const errors = s.lines.filter(isError).filter((l) => inWin(l.m));
   const gaps = s.lines.filter(isGap).filter((g) => g.m1 >= fromM && g.m0 <= toM);
   const end = s.lines.find(isEnd);
@@ -424,7 +450,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
     byPid.set(id, one);
   }
   const infoOf = (pid: string, module: string | null): PidInfo => {
-    const i = pidInfo(pid);
+    const i = pid === SPEED_PID ? { ...pidInfo(pid), unit: "mph" } : pidInfo(pid);
     if (module === null) return i;
     return { ...i, key: `${i.key}/${module}`, name: `${i.name}, module ${module}` };
   };
@@ -493,7 +519,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
     events.push({ m: g.m0, text: `${off(g.m0)}–${off(g.m1)} gap ${Math.round(gapLengthMs(g) / 1000)} s: ${cleanText(g.reason, 120)}${att}${why}` });
   }
   const terminal: Event[] = [];
-  if (end !== undefined && inWin(end.m)) terminal.push({ m: end.m, text: `${off(end.m)} end: ${cleanText(end.reason, 120)}` });
+  if (end !== undefined && inWin(end.m)) terminal.push({ m: end.m, text: `${off(end.m)} end: ${cleanText(end.reason, 120)}${limitText(s.header, end.m)}` });
   if (!s.ended && toM >= total) {
     const why = s.torn
       ? "ended without an end line: the last line is torn (the logger was killed mid-write)"
@@ -507,7 +533,7 @@ export function summarise(s: Session, opts: SummaryOptions = {}): string {
   if (eventLines.length === 0) eventLines.push("- none");
 
   const cold = s.header.preset === "coldstart" ? ["", ...coldStartLines(coldStart(s.lines), total > COLD_MINUTES_SHOWN * 60_000)] : [];
-  const fixed = [head, "", ...table, "", "Events:", ...eventLines, ...cold].join("\n");
+  const fixed = [head, "", ...table, ...fuelStatusLines(series), "", "Events:", ...eventLines, ...cold].join("\n");
   if (series.length === 0) return `${fixed}\n\nNo samples in this window.`;
 
   // Buckets: the smallest width that fits, unless the caller set one.

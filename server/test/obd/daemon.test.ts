@@ -296,15 +296,8 @@ describe("obdlogd", () => {
     expect(audits.filter((e) => e.tool === "obdlogd:read").map((e) => e.outcome)).toEqual(["obd_reader_unavailable", "ok"]);
   });
 
-  it("a read that arrives while a log is ending runs on the daemon's own session once the log's is closed, not refused", async () => {
-    // A slow ATPC holds the window open between the logger's end and the daemon letting go of the log.
-    await daemon({
-      openPort: async () => {
-        const e = new FakeElm(SCRIPT, { delayMs: 1, delayFor: { ATPC: 300 } });
-        elms.push(e);
-        return e;
-      },
-    });
+  it("a read that arrives while a log is ending, and one after it, run on the reader the log left open", async () => {
+    await daemon();
     const a = await client();
     const b = await client();
     await a.call("logStart", { pids: ["rpm"] });
@@ -317,9 +310,9 @@ describe("obdlogd", () => {
     expect((await early).values[0]?.value).toBe(90);
     expect(late.values[0]?.value).toBe(90);
     expect((await stop).stopped).toBe(true);
-    // The log's session closed (ATPC) before the daemon's own one opened.
-    expect(elms).toHaveLength(2);
-    expect(elms[0]?.written.at(-1)).toBe("ATPC");
+    // Issue of 2026-12-20 and 2026-12-24: on classic Bluetooth a second open gets no answer.
+    expect(elms).toHaveLength(1);
+    expect(elms[0]?.written).not.toContain("ATPC");
     expect(audits.filter((e) => e.tool === "obdlogd:read").map((e) => e.outcome)).toEqual(["ok", "ok"]);
   });
 
@@ -335,9 +328,73 @@ describe("obdlogd", () => {
     expect(elms[0]?.written).not.toContain("ATPC");
     await c.call("logStop");
     expect(sessionLines(started.session)[0]).toMatchObject({ preset: "warmup" });
-    // The log ended with the reader released.
+    // The log ended and left the reader open: a read, and a next log, need no new open.
+    expect((await c.call<{ values: { value: number | null }[] }>("read", { pids: ["rpm"] })).values[0]?.value).toBe(800);
+    await c.call("logStart", { pids: ["rpm"] });
+    await c.call("logStop");
     expect(elms).toHaveLength(1);
+    expect(elms[0]?.written).not.toContain("ATPC");
+  });
+
+  it("the reader a log left open is closed (ATPC) once it has not been used for a while, and by the recorder's own end", async () => {
+    await daemon({ sessionIdleMs: 50 });
+    const c = await client();
+    await c.call("logStart", { pids: ["rpm"] });
+    await c.call("logStop");
+    await until(() => elms[0]?.written.at(-1) === "ATPC");
+    for (const h of handles.splice(0)) await h.close();
+    const h = await daemon();
+    const d = await client();
+    await d.call("logStart", { pids: ["rpm"] });
+    await d.call("logStop");
+    expect(elms[1]?.written).not.toContain("ATPC");
+    await h.close();
+    expect(elms[1]?.written.at(-1)).toBe("ATPC");
+  });
+
+  it("the recorder's end while a log is being stopped does not hang, and closes the reader", async () => {
+    const h = await daemon();
+    const c = await client();
+    await c.call("logStart", { pids: ["rpm"] });
+    void c.call("logStop").catch(() => {});
+    await c.call("logStatus");
+    await h.close();
     expect(elms[0]?.written.at(-1)).toBe("ATPC");
+  });
+
+  it("a log with a time limit: the status and the stop say how far it got", async () => {
+    await daemon();
+    const c = await client();
+    await c.call("logStart", { pids: ["rpm"], maxMinutes: 4 });
+    expect(await c.call("logStatus")).toMatchObject({ running: true, maxMinutes: 4 });
+    const stopped = await c.call<{ elapsedMs: number; maxMinutes: number; summary: string }>("logStop");
+    expect(stopped.maxMinutes).toBe(4);
+    expect(stopped.elapsedMs).toBeLessThan(60_000);
+    expect(stopped.summary).toMatch(/end: stopped by the user, at 00:0\d of 04:00/);
+  });
+
+  it("an spp reader that opens and says nothing: the fix is a new pairing, not to ask again; a ble one keeps the general words", async () => {
+    const silent = { openPort: async () => new FakeElm({}, { silentFor: ["ATZ"] }), firstTimeoutMs: 60 };
+    const h = await daemon(silent);
+    const message = async () => (await rawCall({ v: PROTOCOL_VERSION, id: 1, op: "read", args: { pids: ["rpm"] } })) as { code?: string; message?: string };
+    const spp = await message();
+    expect(spp.code).toBe("obd_timeout");
+    expect(spp.message).toContain("Forget the reader");
+    expect(spp.message).toContain("1234");
+    expect(spp.message).not.toContain("Ask again once");
+    await h.close();
+    await daemon({ ...silent, reader: { kind: "ble", name: "X", service: "FFF0", helperPath: "/nonexistent/obd-ble" } });
+    const ble = await message();
+    expect(ble.code).toBe("obd_timeout");
+    expect(ble.message).toContain("Ask again once");
+    expect(ble.message).not.toContain("Forget");
+  });
+
+  it("an spp reader that spoke and then timed out is not told to pair again", async () => {
+    await daemon({ openPort: async () => new FakeElm({}, { silentFor: ["ATE0"] }), firstTimeoutMs: 200, lineTimeoutMs: 60 });
+    const r = (await rawCall({ v: PROTOCOL_VERSION, id: 1, op: "read", args: { pids: ["rpm"] } })) as { ok: boolean; message?: string };
+    expect(r.ok).toBe(false);
+    expect(r.message).not.toContain("Forget");
   });
 
   it("a health read, then a log start: one open, one set-up, and the header names the reader as health did", async () => {
@@ -1251,9 +1308,11 @@ describe("a log start in flight (issue #181)", () => {
     });
     const c = await client();
     const first = await c.call<{ session: string }>("logStart", { pids: ["rpm"] });
-    // It ends by itself (stopped here), and its port is slow to be released.
+    // It loses its link, is stopped while it waits to open a new one, and its port is slow to be released.
+    elms[0]?.close();
+    await until(async () => (await codeOfCall(c.call("read", { pids: ["rpm"] }))) === "obd_reader_unavailable");
     const ending = c.call("logStop");
-    await until(() => elms[0]?.written.at(-1) === "ATPC");
+    await until(async () => (await c.call<StatusResult>("logStatus")).running === false);
     const second = codeOfCall(c.call("logStart", { pids: ["coolant"] }));
     // It has reached the recorder: a status asked after it has been answered.
     await c.call("logStatus");
@@ -1433,7 +1492,8 @@ describe("a ble reader end to end over the fake helper (the default opener, no o
     expect(lines.filter((l) => l.type === undefined && l.pid === "0C" && l.v === 800).length).toBeGreaterThanOrEqual(6);
     expect(lines.at(-1)).toMatchObject({ type: "end", reason: "stopped by the user", gaps: 1 });
     expect(readFileSync(join(helperDir, "count"), "utf8")).toBe("3");
-    // The log's end closed the last session through the helper, and no helper is left.
+    // The log leaves the reader open; the recorder's end closes it through the helper, and no helper is left.
+    for (const h of handles.splice(0)) await h.close();
     expect(recorded().endsWith("ATPC\r")).toBe(true);
     expect(helperPids()).toEqual([]);
   });

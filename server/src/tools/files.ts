@@ -5,6 +5,8 @@ import { lookupFaultTexts } from "../faultText.js";
 import { findJobs } from "../findJobs.js";
 import { formatDescribeFileJob, formatDescribeFileList, formatDescribeJob, formatDescribeList, formatEcus, formatFileTable } from "../formatEdiabas.js";
 import type { PolicyGuard } from "../policy.js";
+import { gateRefusal } from "../preflight.js";
+import type { TelegramRule } from "../telegramRule.js";
 import { tool, type Tool } from "../toolDef.js";
 import { Name } from "./deps.js";
 
@@ -13,6 +15,8 @@ export interface FileToolDeps {
   policy: PolicyGuard;
   /** The config file the engine is started with, named where a job needs the owner's approval. */
   engineConfigPath: string | undefined;
+  /** The telegram rule the pre-flight judges a job with, loaded when first asked for. */
+  telegramRule: () => TelegramRule;
 }
 
 const Filter = z.string().min(1).max(64);
@@ -23,6 +27,7 @@ const commentCount = (d: DescribeList): number => d.jobs.filter((j) => j.comment
 
 export function fileTools(d: FileToolDeps): Tool[] {
   const { policy } = d;
+  const wouldRefuse = (code: string | null | undefined) => gateRefusal(d.telegramRule(), code);
   return [
     tool({
       name: "ediabas_list_ecus",
@@ -99,8 +104,8 @@ export function fileTools(d: FileToolDeps): Tool[] {
         if (a.fromFile === false) return describeByBackend();
         if (a.table !== undefined) return formatFileTable(await files.describeFileTable({ ecu: a.ecu, table: a.table, filter: a.filter }), a.filter);
         try {
-          if (a.job !== undefined) return formatDescribeFileJob(await files.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job), d.engineConfigPath);
-          const text = formatDescribeFileList(await files.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac);
+          if (a.job !== undefined) return formatDescribeFileJob(await files.describeFileJob({ ecu: a.ecu, job: a.job }), mac(a.job), d.engineConfigPath, wouldRefuse);
+          const text = formatDescribeFileList(await files.describeFileJobs({ ecu: a.ecu, filter: a.filter, code: true }), a.filter, mac, wouldRefuse);
           if (a.namesOnly !== true) return text;
           const [head, ...rest] = text.split("\n");
           return [head, "(namesOnly applies only with fromFile: false)", ...rest].join("\n");
@@ -149,18 +154,18 @@ export function fileTools(d: FileToolDeps): Tool[] {
         "Searches the job names, descriptions, arguments and results of several SGBD files for keywords, ranked by how many of your terms a job matches. " +
         "The engine reads the .prg files on this Mac: no cable, no car and nothing sent. " +
         "Terms are matched as case-insensitive substrings in the SGBD's own words, mostly German (e.g. SCHLUESSEL, FBD, FUNK, ANTENNE, OEL, NIVEAU, DEJUST, PUMPE): give several. " +
-        "Each job shows whether the policy allows it; `allowedOnly` hides refused jobs. Read-only.",
+        "Each job shows whether the policy allows it and whether the telegram check would refuse what it sends; `allowedOnly` hides refused jobs. Read-only.",
       input: {
         ecus: z.array(Name).min(1).max(10).describe("SGBD names, e.g. from ediabas_list_ecus."),
         terms: z.array(z.string().min(2).max(40)).min(1).max(8).describe("Keywords, ideally German, e.g. SCHLUESSEL, FBD."),
-        allowedOnly: z.boolean().optional().describe("Hide jobs the policy refuses (jobs needing review stay, marked)."),
+        allowedOnly: z.boolean().optional().describe("Hide jobs the policy or the telegram check refuses (jobs needing review stay, marked)."),
       },
       narrow: "Ask for fewer ECUs or add a term.",
       audit: (a) => ({ ecu: a.ecus.join(","), job: "(find jobs)" }),
       check: (a) => {
         for (const e of a.ecus) policy.checkShape(e);
       },
-      run: (a, { files }) => findJobs({ client: files, policy }, a.ecus, a.terms, a.allowedOnly ?? false),
+      run: (a, { files }) => findJobs({ client: files, policy, wouldRefuse }, a.ecus, a.terms, a.allowedOnly ?? false),
     }),
   ];
 }

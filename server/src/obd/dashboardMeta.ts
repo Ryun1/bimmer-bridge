@@ -38,7 +38,7 @@ const SCALES: Record<string, [number, number]> = {
 
 function scale(key: string): [number, number] | undefined {
   if (/^o2_b\d+s\d+$/.test(key)) return [0, 1.275];
-  if (/^lambda_b\d+s\d+$/.test(key)) return [0, 2];
+  if (/^lambda_(i_)?b\d+s\d+$/.test(key)) return [0, 2];
   return SCALES[key];
 }
 

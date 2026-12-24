@@ -5,7 +5,7 @@
  * load, coolant and the fuel system status (docs/history/specs/2026-12-21-obd-log-compare-design.md §5).
  */
 /** Every preset's name, for the tools', the recorder's and the CLI's checks. */
-export const PRESET_NAMES = ["drive", "warmup", "trims", "coldstart"] as const;
+export const PRESET_NAMES = ["drive", "warmup", "trims", "coldstart", "warmidle"] as const;
 export type PresetName = (typeof PRESET_NAMES)[number];
 
 /** A `coldstart` log with no `maxMinutes` stops after this many minutes (spec §9: key-on to about ten minutes of idle). */
@@ -56,6 +56,21 @@ export const PRESETS: Record<PresetName, { key: string; weight: number }[]> = {
     { key: "ltft_b1", weight: 1 },
     { key: "ltft_b2", weight: 1 },
     { key: "throttle", weight: 1 },
+    { key: "fuel_status", weight: 1 },
+  ],
+  // A warm engine left at idle: the trims with what they are read against, and the O2 sensors after the cats.
+  warmidle: [
+    { key: "rpm", weight: 2 },
+    { key: "stft_b1", weight: 2 },
+    { key: "stft_b2", weight: 2 },
+    { key: "load", weight: 1 },
+    { key: "coolant", weight: 1 },
+    { key: "ltft_b1", weight: 1 },
+    { key: "ltft_b2", weight: 1 },
+    { key: "maf", weight: 1 },
+    { key: "timing", weight: 1 },
+    { key: "o2_b1s2", weight: 1 },
+    { key: "o2_b2s2", weight: 1 },
     { key: "fuel_status", weight: 1 },
   ],
 };

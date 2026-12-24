@@ -125,7 +125,7 @@ miles first: `100,000 mi (160,935 km)`.
 ## References
 
 - `references/inpa-screens.md` — INPA screens and keys seen on the install the bridge was built on
-  (a 2005 E61's VM; built from real screenshots only).
+  (a 2005 E61's VM; built from real screenshots and one session's notes, each entry says which).
 - `references/standard-tools-screens.md` — NCS Expert, Tool32 and INPA module screens seen at
   the car on 2026-11-29: which keys read and which write, the Tool32 battery registration job,
   Mac fn-keys.

@@ -11,7 +11,10 @@ to set it up and use it. A checklist for a first run at the car:
 **Status:** the first run at the car was on 2026-12-20
 ([the record](history/results/2026-12-20-obd-first-run.md)). Over the reader's Bluetooth serial
 port the bridge read the car, but macOS gave it only one working open per pairing, so a log could
-not start. The bridge can also reach the reader over its Bluetooth LE side
+not start. On 2026-12-24, on a fresh pairing, a log did start over that port, on the reader a health
+read had left open: 1 min 52 s at warm idle, 448 readings (4.0 a second), no gaps. The next read, after the
+log had closed the reader, got no answer; since then a stopped log leaves it open (not yet run at the
+car). The bridge can also reach the reader over its Bluetooth LE side
 ([below](#bluetooth-le-ble)). That way is built and checked at the desk only: it has not yet run
 against the reader, which is powered only from the car. The first run's
 [results](history/results/2026-12-20-obd-first-run.md#results) win where they answer a point;
@@ -79,9 +82,11 @@ open after a pairing carried data; every later open got nothing until the reader
 and paired again ([the record](history/results/2026-12-20-obd-first-run.md#the-first-run-2026-12-20)).
 Until that is solved, each connection over SPP needs that pairing made again: in System Settings >
 Bluetooth, Forget `VEEPEAK`, wait for it under Nearby Devices, Connect with PIN `1234`, then make
-the one open (ask for `obd_health`) within a few seconds, and keep the calls less than a minute
-apart. `obd_log_start` within that minute goes on with the open reader, where it used to close it and
-open it again; so a log after `obd_health` needs only the one open. Not yet run at the car.
+the one open (ask for `obd_health`) within a few seconds, and keep the calls less than five minutes
+apart. `obd_log_start` within that time goes on with the open reader, so a log after `obd_health` needs only
+the one open (run at the car on 2026-12-24), and `obd_log_stop` leaves it open for the next call (not yet
+run at the car). A log that ends by itself with the engine off closes it. If the reader is closed, or
+drops, `[obd_timeout]` names `ATZ` and says to pair it again.
 
 ## Bluetooth LE (`ble`)
 
@@ -168,10 +173,10 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 
 | Tool | What it does |
 |---|---|
-| `obd_health` | first call: the reader, its protocol, the voltage at the port, which modules answer, the supported PIDs, the VIN if the car gives it, whether a log is running |
+| `obd_health` | first call: the reader, its protocol, the voltage at the port, which modules answer, the supported PIDs, the last characters of the VIN if the car gives it, whether a log is running |
 | `obd_read` | one reading of 1–12 PIDs (`rpm`, `coolant`, or hex such as `0C`) |
 | `obd_read_dtcs` | the warning lamp (MIL) and code count, in all and per module, stored and pending codes, the freeze frame and the module that holds it; codes only |
-| `obd_log_start` | starts a log: a preset (`drive`, the default; `warmup`; `trims`; `coldstart`) or a PID list, an optional label and time limit; gives the [live page](#the-live-page)'s address |
+| `obd_log_start` | starts a log: a preset (`drive`, the default; `warmup`; `trims`; `coldstart`; `warmidle`) or a PID list, an optional label and time limit; gives the [live page](#the-live-page)'s address |
 | `obd_log_status` | the running log: time so far, samples, gaps, rates, last values, and the live page's address |
 | `obd_log_stop` | stops the log and returns its summary |
 | `obd_log_list` | the recorded sessions, newest first |
@@ -184,6 +189,7 @@ log and no `obd_*` call) before the next `obd_*` call, or it goes on using the o
 | `warmup` | engine speed, coolant, intake air temperature, short- and long-term fuel trims, both banks, load, fuel system status |
 | `trims` | short- and long-term fuel trims and upstream O2 sensors, both banks, air flow, load, engine speed, coolant, fuel system status |
 | `coldstart` | engine speed (weight 4), short-term fuel trims both banks (3), load (2), coolant, intake air temperature, long-term fuel trims both banks, throttle, fuel system status (1 each); stops after 10 minutes unless `maxMinutes` is given |
+| `warmidle` | for a warm engine left at idle: engine speed and short-term fuel trims both banks (weight 2), load, coolant, long-term fuel trims both banks, air flow, timing advance, the O2 sensors after the cats, fuel system status (1 each) |
 
 K-line asks one PID per request. On the first run, engine idling, a request took about 250 ms
 (236 to 307 ms), so one pass over eight PIDs took about 2 s: about four requests a second in
@@ -328,7 +334,7 @@ and another module did; gaps, errors (`timeout`: no answer in time; `reader_busy
 was still on an earlier line) and the end are lines of their own. The header
 names the reader (its path, or for LE its name and service, with `transport` `bt-spp` or
 `bt-le`), its protocol, the preset and the PIDs. The header holds no VIN (`obd_health` shows
-it), and there is no location in the file. The recorder's socket, lock and own
+its last characters), and there is no location in the file. The recorder's socket, lock and own
 log are in `obd/` in the same folder.
 
 The summary (`obd_log_stop`, `obd_log_read`, the CLI's `summary`) is what Claude reads: a header,

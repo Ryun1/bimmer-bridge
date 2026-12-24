@@ -76,7 +76,7 @@ export interface RunningLog {
     runOneShot<T>(fn: (s: ElmSession) => Promise<T>): Promise<T>;
     stop(reason: string): void;
   };
-  /** Settles when the log has ended and closed its session. */
+  /** Settles when the log has ended, and has closed its session or left it open for the next call. */
   readonly done: Promise<void>;
 }
 
@@ -102,7 +102,8 @@ export function nextState(s: ReaderState, e: ReaderEvent): ReaderState {
     case "reopen":
       return s.name === "logging" ? { ...s, link: e.link } : s;
     case "log ended":
-      return s.name === "logging" && s.log === e.log ? { name: "closing", link: s.link } : s;
+      // `usable` says whether the log left its session open.
+      return s.name === "logging" && s.log === e.log ? released(s.link) : s;
     case "stop":
       return s.name === "opening" && s.for === "log" ? { name: "closing", link: s.link } : s;
     case "dropped":
@@ -167,13 +168,17 @@ class OpeningLink implements ReaderLink {
   private session: GentleSession | null = null;
   private closeAsked = false;
 
-  constructor(openPort: () => Promise<Port>, opts: ElmSessionOptions, onDropped: () => void) {
+  constructor(openPort: () => Promise<Port>, opts: ElmSessionOptions, onDropped: () => void, openError: (e: unknown) => unknown = (e) => e) {
     this.gone = new Promise((resolve) => {
       this.setGone = resolve;
     });
-    this.opened = this.open(openPort, opts, onDropped).finally(() => {
-      this.opening = false;
-    });
+    this.opened = this.open(openPort, opts, onDropped)
+      .catch((e: unknown) => {
+        throw openError(e);
+      })
+      .finally(() => {
+        this.opening = false;
+      });
     // Whoever asked for it may have gone.
     this.opened.catch(() => {});
   }
@@ -221,6 +226,8 @@ export interface ReaderOwnerOptions {
   session: ElmSessionOptions;
   /** With no log, the reader is released after this long without a one-shot. */
   unusedMs: number;
+  /** Puts an open's failure in words for this kind of reader (default: as it is). */
+  openError?: ((e: unknown) => unknown) | undefined;
 }
 
 /** A `logStart` that has been asked for and is not a log yet: waiting its turn, or opening the reader. */
@@ -270,7 +277,7 @@ export class ReaderOwner {
 
   /** A new link. The one before it is gone: `reader` and `reopen` see to that. */
   private connect(): ReaderLink {
-    const link: ReaderLink = new OpeningLink(this.opts.openPort, this.opts.session, () => this.transition({ type: "dropped", link }));
+    const link: ReaderLink = new OpeningLink(this.opts.openPort, this.opts.session, () => this.transition({ type: "dropped", link }), this.opts.openError);
     return link;
   }
 
@@ -304,7 +311,7 @@ export class ReaderOwner {
 
   /**
    * Runs a one-shot op: between two requests of the log that runs, else on the reader itself. A log
-   * that has ended is no log: the op then opens the reader again, once the log's session has closed.
+   * that has ended is no log: the op then has the reader the log left open, or opens it again once the log's session has closed.
    * `[obd_no_daemon]` once the recorder is closing.
    */
   oneShot<T>(fn: (s: ElmSession, info: ElmInfo) => Promise<T>): Promise<T> {
@@ -389,13 +396,15 @@ export class ReaderOwner {
   }
 
   /**
-   * The log has ended, and has closed its session: settles when the port is released, or at once when
-   * a new link was still on its way (a stop does not wait for a scan; that link is closed when it comes,
-   * and the next open waits for it).
+   * The log has ended. When it left its session open the reader is `ready` again, and this settles at once.
+   * When it has closed it: settles when the port is released, or at once when a new link was still on its
+   * way (a stop does not wait for a scan; that link is closed when it comes, and the next open waits for it).
    */
   async logEnded(log: RunningLog): Promise<void> {
     const s = this.state;
     this.transition({ type: "log ended", log });
+    // Left open: nothing to wait for. In a shutdown it is `shutdown` that closes it, after this.
+    if (s.name !== "idle" && s.link?.usable === true) return;
     if ((s.name === "logging" || s.name === "closing" || s.name === "shutdown") && s.link !== null && !s.link.opening) await s.link.gone;
   }
 

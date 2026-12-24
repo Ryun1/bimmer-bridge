@@ -257,7 +257,7 @@
   {
     "name": "ediabas_find_jobs",
     "title": "Find jobs by keyword in SGBD files",
-    "description": "Searches the job names, descriptions, arguments and results of several SGBD files for keywords, ranked by how many of your terms a job matches. The engine reads the .prg files on this Mac: no cable, no car and nothing sent. Terms are matched as case-insensitive substrings in the SGBD's own words, mostly German (e.g. SCHLUESSEL, FBD, FUNK, ANTENNE, OEL, NIVEAU, DEJUST, PUMPE): give several. Each job shows whether the policy allows it; `allowedOnly` hides refused jobs. Read-only.",
+    "description": "Searches the job names, descriptions, arguments and results of several SGBD files for keywords, ranked by how many of your terms a job matches. The engine reads the .prg files on this Mac: no cable, no car and nothing sent. Terms are matched as case-insensitive substrings in the SGBD's own words, mostly German (e.g. SCHLUESSEL, FBD, FUNK, ANTENNE, OEL, NIVEAU, DEJUST, PUMPE): give several. Each job shows whether the policy allows it and whether the telegram check would refuse what it sends; `allowedOnly` hides refused jobs. Read-only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -283,7 +283,7 @@
           "description": "Keywords, ideally German, e.g. SCHLUESSEL, FBD."
         },
         "allowedOnly": {
-          "description": "Hide jobs the policy refuses (jobs needing review stay, marked).",
+          "description": "Hide jobs the policy or the telegram check refuses (jobs needing review stay, marked).",
           "type": "boolean"
         }
       },
@@ -962,10 +962,16 @@
   {
     "name": "obd_health",
     "title": "Bluetooth OBD reader health",
-    "description": "Check the Bluetooth OBD-II reader: its device and ELM version, the protocol it settled on, the voltage at the OBD port (ATRV), the modules answering 0100, the PIDs the car supports, the VIN (09 02) and whether an OBD log is running. Call it first in an OBD session. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
+    "description": "Check the Bluetooth OBD-II reader: its device and ELM version, the protocol it settled on, the voltage at the OBD port (ATRV), the modules answering 0100, the PIDs the car supports, the VIN's last characters (09 02) and whether an OBD log is running. Call it first in an OBD session. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
     "inputSchema": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "fullVin": {
+          "description": "Print the whole VIN: only when the user asks for it.",
+          "type": "boolean"
+        }
+      },
+      "$schema": "http://json-schema.org/draft-07/schema#"
     },
     "annotations": {
       "title": "Bluetooth OBD reader health",
@@ -981,7 +987,7 @@
   {
     "name": "obd_read",
     "title": "Read OBD current data",
-    "description": "Read 1-12 service 01 PIDs once, by key (rpm, coolant, load, stft_b1, …) or hex (0C): one line per PID with its name, value and unit, or NO DATA. obd_health lists the PIDs the car supports. While a log runs, the read goes between the log's own requests. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
+    "description": "Read 1-12 service 01 PIDs once, by key (rpm, coolant, load, stft_b1, …) or hex (0C): one line per PID with its name, value and unit, or NO DATA. obd_health lists the PIDs the car supports. Read fuel_status with any fuel trim: in open loop a trim says little. While a log runs, the read goes between the log's own requests. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1034,18 +1040,19 @@
   {
     "name": "obd_log_start",
     "title": "Start an OBD log",
-    "description": "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims, coldstart) or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID, and, when the live page is on, its address (a page on this Mac that shows the log as it records). The log ends with obd_log_stop, at its time limit (coldstart: 10 minutes unless maxMinutes is given), or by itself when the engine has been off for 10 minutes. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
+    "description": "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims, coldstart, warmidle) or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID, and, when the live page is on, its address (a page on this Mac that shows the log as it records). The log ends with obd_log_stop, at its time limit (coldstart: 10 minutes unless maxMinutes is given), or by itself when the engine has been off for 10 minutes. It talks to the car through the Bluetooth OBD reader (obdlogd owns it); read-only: every line is checked against policy/obd.json, and nothing can clear codes or change the car.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "preset": {
-          "description": "A PID set: drive (default), warmup, trims or coldstart (key-on idle and warm-up; stops after 10 minutes unless maxMinutes says otherwise). Not with pids.",
+          "description": "A PID set: drive (default), warmup, trims, coldstart (key-on idle and warm-up; stops after 10 minutes unless maxMinutes says otherwise) or warmidle (a warm engine at idle). Not with pids.",
           "type": "string",
           "enum": [
             "drive",
             "warmup",
             "trims",
-            "coldstart"
+            "coldstart",
+            "warmidle"
           ]
         },
         "pids": {
@@ -1086,7 +1093,7 @@
   {
     "name": "obd_log_status",
     "title": "OBD log status",
-    "description": "Whether an OBD log is running: its session, time so far, samples, gaps, and each PID's rate and last value; or how the last one ended; and the live page's address while the recorder serves it. Asks the recorder only; nothing is sent to the car, and no recorder is started. Read-only.",
+    "description": "Whether an OBD log is running: its session, time so far and left before its time limit, samples, gaps, and each PID's rate and last value; or how the last one ended; and the live page's address while the recorder serves it. Asks the recorder only; nothing is sent to the car, and no recorder is started. Read-only.",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -1105,7 +1112,7 @@
   {
     "name": "obd_log_stop",
     "title": "Stop the OBD log",
-    "description": "Stop the running OBD log and return its summary (per-PID table, events, time buckets). With no log running it says so, with the last log's summary if the recorder ran one. Sends nothing to the car but the reader's close. Read-only.",
+    "description": "Stop the running OBD log and return its summary (per-PID table, events, time buckets). A log with a time limit ends by itself: check obd_log_status before stopping it early. The reader stays open for a few minutes for a next call. With no log running it says so, with the last log's summary if the recorder ran one. Sends nothing to the car. Read-only.",
     "inputSchema": {
       "type": "object",
       "properties": {}

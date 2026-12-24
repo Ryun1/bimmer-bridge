@@ -3,11 +3,11 @@
 *Recorded on the VM of a 2005 E61 550i (a BimmerGeeks INPA pack). Other installs have other
 INPA versions and scripts, so their screens and keys differ; read them from a fresh screenshot.*
 
-**Status: one screen recorded, the loader menu (desk, 2026-11-21).** No module screen has been
-seen through the bridge yet.
+**Status: the loader menu (desk, 2026-11-21, a `vm_screenshot`) and the engine module's menus (at the
+car, 2026-12-24, from that session's notes: the user drove INPA by hand, and no screenshot was kept).**
 
-This file is built only from real screenshots of INPA on that VM (`vm_screenshot`), with the
-date each was seen. Nothing from memory, forums or the web goes in: INPA's screens and function
+This file is built only from INPA as seen on that VM, from a real screenshot (`vm_screenshot`) or a real
+session's notes, each entry saying which, with the date. Nothing from memory, forums or the web goes in: INPA's screens and function
 keys come from scripts that differ by version and by car, so a remembered key can be wrong
 here and the wrong key can clear or activate something. Until a screen is recorded, read the
 labels from a fresh screenshot.
@@ -42,3 +42,18 @@ labels from a fresh screenshot.
 - **Seen:** 2026-11-21, at the desk, window 1016 x 833 captured with `printwindow`; fixture
   `inpa-open` (removed from the repo in 0.16.0; in git history at
   `87f25a3c^:dev/fixtures/inpa-open`). Eval 07 now uses the live screen, not this recording.
+
+### Engine (DME), "ME 9 For N62": the way in and the Status menu
+- **How the user got here:** E60 → Engine → *ME 9 For N62* → a "Versions do not match" message → OK →
+  `F5` Status.
+- **What it shows:** a menu; the readings are on the pages it opens. Read from it that day: the oil level,
+  the roughness per cylinder and the lambda pages.
+- **Keys on screen,** as noted (the notes flag none as writing; what a page's own keys do was not
+  recorded, so read them from a fresh screenshot):
+  - `F1` and `F2` digital 1 and 2; `F3`, `F4`, `F5` analog 1, 2, 3: `F4` has the roughness per
+    cylinder, `F5` lambda; `F10` End.
+  - `Shift`+`F1` FS freeze frame; `Shift`+`F2` power management; `Shift`+`F3` FGR;
+    `Shift`+`F4` Oil values. `Shift`+`F4` is only on the button bar, not in the list on the screen.
+- **The oil level** is on `Shift`+`F4`. The bridge refuses the DME's job for it
+  (`N62_TUE` `STATUS_MESSWERTE_OEL`): it also sends a `$30` telegram that is not on the reviewed list.
+- **Seen:** 2026-12-24, at the car, by the user; from the session's notes, no screenshot.

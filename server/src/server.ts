@@ -249,7 +249,7 @@ export function buildServer(parts: ServerParts): McpServer {
       pinNotes: parts.pinNotes,
       enginePinLine: () => parts.enginePinLine?.() ?? null,
     }),
-    ...fileTools({ policy, engineConfigPath: parts.engineConfigPath }),
+    ...fileTools({ policy, engineConfigPath: parts.engineConfigPath, telegramRule: () => (telegramRule ??= TelegramRule.load()) }),
     ...reportTools(deps, guard.heldMeanings),
     ...carTools(deps, guard.meanings),
     ...moduleRunTools(deps),

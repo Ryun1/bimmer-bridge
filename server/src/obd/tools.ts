@@ -67,7 +67,7 @@ export const LogStartInput = {
   preset: z
     .enum(PRESET_NAMES)
     .optional()
-    .describe(`A PID set: drive (default), warmup, trims or coldstart (key-on idle and warm-up; stops after ${COLDSTART_MAX_MINUTES} minutes unless maxMinutes says otherwise). Not with pids.`),
+    .describe(`A PID set: drive (default), warmup, trims, coldstart (key-on idle and warm-up; stops after ${COLDSTART_MAX_MINUTES} minutes unless maxMinutes says otherwise) or warmidle (a warm engine at idle). Not with pids.`),
   pids: z.array(PidName).min(1).max(MAX_PIDS).optional().describe("Your own PID list (1-12 keys or hex), weight 1 each. Not with preset."),
   label: z.string().max(40).optional().describe("A label for the session file name (at most 40 characters; default the preset)."),
   maxMinutes: z.number().int().min(1).max(600).optional().describe("Stop the log after this many minutes (1-600)."),
@@ -152,8 +152,8 @@ export class ObdActions {
     }
   }
 
-  async health(): Promise<string> {
-    return formatHealth(await this.call<HealthResult>("health"), this.deps.warnBelowVolts);
+  async health(fullVin = false, how?: string): Promise<string> {
+    return formatHealth(await this.call<HealthResult>("health"), this.deps.warnBelowVolts, fullVin, how);
   }
 
   async read(pids: string[]): Promise<string> {
@@ -287,11 +287,12 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
       title: "Bluetooth OBD reader health",
       description:
         "Check the Bluetooth OBD-II reader: its device and ELM version, the protocol it settled on, the voltage at the OBD port (ATRV), the modules answering 0100, " +
-        "the PIDs the car supports, the VIN (09 02) and whether an OBD log is running. Call it first in an OBD session." +
+        "the PIDs the car supports, the VIN's last characters (09 02) and whether an OBD log is running. Call it first in an OBD session." +
         TALKS_TO_CAR,
+      inputSchema: { fullVin: z.boolean().optional().describe("Print the whole VIN: only when the user asks for it.") },
       annotations: { title: "Bluetooth OBD reader health", ...toCar },
     },
-    async () => run("obd_health", () => actions.health()),
+    async (a) => run("obd_health", () => actions.health(a.fullVin === true)),
   );
 
   server.registerTool(
@@ -300,7 +301,7 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
       title: "Read OBD current data",
       description:
         "Read 1-12 service 01 PIDs once, by key (rpm, coolant, load, stft_b1, …) or hex (0C): one line per PID with its name, value and unit, or NO DATA. " +
-        "obd_health lists the PIDs the car supports. While a log runs, the read goes between the log's own requests." +
+        "obd_health lists the PIDs the car supports. Read fuel_status with any fuel trim: in open loop a trim says little. While a log runs, the read goes between the log's own requests." +
         TALKS_TO_CAR,
       inputSchema: { pids: z.array(PidName).min(1).max(MAX_PIDS).describe("1-12 PID keys (rpm, coolant, …) or hex (0C).") },
       annotations: { title: "Read OBD current data", ...toCar },
@@ -326,7 +327,7 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
     {
       title: "Start an OBD log",
       description:
-        "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims, coldstart) " +
+        "Start recording OBD data to a session file in the background (obdlogd keeps recording when this call returns): a preset (drive, warmup, trims, coldstart, warmidle) " +
         "or your own PIDs, an optional label and time limit. Returns the session name, the PIDs with their weights and an estimated rate per PID, " +
         "and, when the live page is on, its address (a page on this Mac that shows the log as it records). " +
         `The log ends with obd_log_stop, at its time limit (coldstart: ${COLDSTART_MAX_MINUTES} minutes unless maxMinutes is given), or by itself when the engine has been off for 10 minutes.` +
@@ -342,7 +343,7 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
     {
       title: "OBD log status",
       description:
-        "Whether an OBD log is running: its session, time so far, samples, gaps, and each PID's rate and last value; or how the last one ended; " +
+        "Whether an OBD log is running: its session, time so far and left before its time limit, samples, gaps, and each PID's rate and last value; or how the last one ended; " +
         "and the live page's address while the recorder serves it. " +
         "Asks the recorder only; nothing is sent to the car, and no recorder is started. Read-only.",
       annotations: { title: "OBD log status", ...readOnly },
@@ -355,8 +356,9 @@ export function registerObdTools(server: McpServer, run: ObdRun, actions: ObdAct
     {
       title: "Stop the OBD log",
       description:
-        "Stop the running OBD log and return its summary (per-PID table, events, time buckets). With no log running it says so, with the last log's summary " +
-        "if the recorder ran one. Sends nothing to the car but the reader's close. Read-only.",
+        "Stop the running OBD log and return its summary (per-PID table, events, time buckets). A log with a time limit ends by itself: check obd_log_status before stopping it early. " +
+        "The reader stays open for a few minutes for a next call. With no log running it says so, with the last log's summary " +
+        "if the recorder ran one. Sends nothing to the car. Read-only.",
       annotations: { title: "Stop the OBD log", ...toCar },
     },
     async () => run("obd_log_stop", () => actions.logStop()),

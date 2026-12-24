@@ -394,6 +394,16 @@ describe("readings of two modules", () => {
     expect(rows.find((r) => r[0] === "time")).toEqual(["time", "rpm", "rpm/18", "speed/18"]);
   });
 
+  it("speed is in mph; the fuel system status is in words, with the open-loop stretch when trims were logged", () => {
+    const lines = [rd(0, "03", 1), rd(500, "06", 0), rd(1000, "0D", 100), rd(9000, "03", 1), rd(60_000, "03", 2), rd(61_000, "0D", 50)];
+    const text = summarise(session(lines));
+    expect(text.split("\n").find((l) => l.startsWith("0D"))?.trim().split(/\s{2,}/)).toEqual(["0D", "speed", "mph", "2", expect.any(String), "31.1", "46.6", "62.1", "31.1", "Vehicle speed"]);
+    expect(text).toContain("Fuel system status: 1.00 (open loop, engine not warm enough) 2 of 3 readings; 2.00 (closed loop) 1 of 3 readings.");
+    expect(text).toContain("Open loop was read first at +00:00 and last at +00:09");
+    expect(summarise(session(lines.filter((l) => l.pid !== "06")))).not.toContain("Open loop was read");
+    expect(summarise(session(lines.filter((l) => l.pid !== "03")))).not.toContain("Fuel system status");
+  });
+
   it("the cold-start tables are the engine's readings alone", () => {
     expect(coldStart([rd(0, "05", 20), rd(1000, "05", 90, "18"), rd(2000, "05", 22)])).toMatchObject({ coolant: [{ mean: 21 }], to80: { lastC: 22 } });
     const text = summarise({ ...session([rd(0, "05", 20), rd(1000, "05", 90, "18"), rd(2000, "05", 22), rd(3000, "0D", 5, "18")]), header: { type: "header", format: "bimmer-bridge-obdlog", version: 1, session: "s", preset: "coldstart", started: "2026-12-15T09:00:00.000Z" } });
