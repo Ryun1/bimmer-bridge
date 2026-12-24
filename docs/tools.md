@@ -249,7 +249,11 @@ not seen sent)`, worst kind first; `sends nothing the code shows`; `sends: not d
 code`; `sends: code not returned`. A `! ` before `sends` (`    ! sends …` in the list, `Sends: !
 …` for one job) and a line ending `: more than a read` mark that the code shows a write, control,
 define or session service, whatever the verdict says. This is shown only: it changes no verdict,
-and a clean result is not a proof. A job refused by `deny.ecuJob` shows the reason from
+and a clean result is not a proof. The verdict itself also asks the
+[pre-flight telegram check](safety.md#the-pre-flight-telegram-check), on the job's code: a job it
+would stop is not runnable, `would be refused before sending: sends $30 0E (…); the telegram gate
+refuses it`, after a policy refusal and before the review. A job it cannot judge keeps its verdict
+(a run checks it again), and `fromFile: false`, which gives no code, does not ask it. A job refused by `deny.ecuJob` shows the reason from
 `policy/deny-reasons.json` (`not allowed (Mac policy rule deny.ecuJob: sends $31 2A (start routine); …)`;
 `ediabas_find_jobs` likewise).
 
@@ -302,7 +306,8 @@ sent to the car)`.
 ### `ediabas_find_jobs`
 
 Searches SGBDs for jobs whose name, description, arguments or results contain a term. No cable,
-nothing sent to the car. Engine request: `describeFile` with `detail: true`, one read per ECU.
+nothing sent to the car. Engine request: `describeFile` with `detail: true` and `code: true`, one
+read per ECU.
 
 **Arguments.**
 
@@ -310,10 +315,11 @@ nothing sent to the car. Engine request: `describeFile` with `detail: true`, one
 |---|---|---|---|
 | `ecus` | 1 to 10 SGBD names | required | the files to search |
 | `terms` | 1 to 8 keywords of 2 to 40 characters | required | case-insensitive substrings; the SGBD's words are mostly German |
-| `allowedOnly` | boolean | false | hide jobs the policy refuses; needs-review jobs stay, marked |
+| `allowedOnly` | boolean | false | hide jobs the policy or the telegram check refuses; needs-review jobs stay, marked |
 
 **Returns**, per ECU, the matching jobs ranked by terms matched then name, at most 25 (`… N more;
-add a term or narrow ecus`). Each shows the Mac policy verdict (then the engine's if it differs),
+add a term or narrow ecus`). Each shows the Mac policy verdict (then the engine's if it differs; or `would be
+refused before sending: …`, as `ediabas_describe` says it, when the telegram check would stop the job),
 the description's first line, `args:` and up to 6 `matching results:`; then `ediabas_describe ECU
 job=<JOB> shows what a job sends.` Each ECU's first line ends `(read from the SGBD file; nothing
 sent to the car)`. Every ECU name is shape-checked before anything is sent.
@@ -977,7 +983,11 @@ an op of the recorder, `obdlogd` ([The OBD recorder](#the-obd-recorder)). Every 
 
 Checks the reader. Recorder op: `health`.
 
-**Arguments.** None.
+**Arguments.**
+
+| Argument | Type and range | Default | Meaning |
+|---|---|---|---|
+| `fullVin` | boolean | false | print the whole VIN |
 
 **Returns** the reader's path, ELM version (`ATI`), protocol (`ATDPN`), the voltage at the OBD port
 (`ATRV`; first a
@@ -986,7 +996,8 @@ line when it is below `battery.warnBelowVolts`), the modules answering `0100`, t
 key and name (then the supported ones not in the bridge's table, by hex, and, when one of 06 to 09
 and 11 is not in the car's list,
 `PIDs the car does not list are still read when asked: on this car the engine answers 06 to 09 and 11 though its list omits them.`),
-the VIN (`09 02`) or "no answer", whether a log runs; the last line is always
+the VIN (`09 02`), its last four characters only unless `fullVin` is true (`ends in 1234 (the rest is
+not shown; fullVin: true prints it)`), or "no answer", whether a log runs; the last line is always
 `Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.`
 
 ### `obd_read`
@@ -1002,7 +1013,15 @@ Reads PIDs once. Recorder op: `read`.
 **Returns** the port voltage (`ATRV`) is read first: below `battery.warnBelowVolts` the answer
 starts with the same `WARNING: battery …` line as `obd_health`. Then one line per PID: name, key,
 hex, value and unit, or `NO DATA` (with why when the reader said something else, or nothing in
-time).
+time). Speed prints in mph with km/h in brackets, a distance in miles with km. `fuel_status` prints its
+code and what it means: 1 open loop, engine not warm enough; 2 closed loop; 4 open loop, engine load or
+fuel cut; 8 open loop, system fault; 16 closed loop, fault in an O2 sensor. When fuel trims are read
+together with an open-loop status, a last line says that they say little about the mixture. The freeze
+frame and `obd_log_status` print values the same way.
+
+PIDs 34 to 3B (`lambda_i_b1s1` … `lambda_i_b2s4`) give the equivalence ratio of a wide-band O2 sensor
+that reports a current; the current itself is not decoded. The owner's DME lists 34 and 38: that
+they are the sensors before the cats of banks 1 and 2 is the standard's numbering, not yet checked at the car.
 
 When several modules answer a PID the value is the engine module's (`12`), else the first one's.
 
@@ -1035,7 +1054,7 @@ Starts a log. Recorder op: `logStart`.
 
 | Argument | Type and range | Default | Meaning |
 |---|---|---|---|
-| `preset` | `drive`, `warmup`, `trims`, `coldstart` | `drive` | a PID set; `coldstart` (key-on idle and warm-up): no `maxMinutes` means 10 |
+| `preset` | `drive`, `warmup`, `trims`, `coldstart`, `warmidle` | `drive` | a PID set; `coldstart` (key-on idle and warm-up): no `maxMinutes` means 10; `warmidle`: a warm engine at idle |
 | `pids` | 1–12 keys or hex | none | your own PID list, weight 1 each |
 | `label` | ≤ 40 characters | the preset | a label for the session file name |
 | `maxMinutes` | integer, 1–600 | none | stop the log after this many minutes |
@@ -1046,7 +1065,7 @@ every 10 s, and how the log ends (`obd_log_stop`, the time limit, or 10 minutes 
 off). With the live page on, one more line gives its address
 ([the live page](#the-obd-recorder)).
 
-When the reader is still open from a call in the last minute, the car is asked once (`0100`) before
+When the reader is still open from an earlier call or log ([The OBD recorder](#the-obd-recorder)), the car is asked once (`0100`) before
 the log starts, as it is when the reader is opened: the ignition may be off since. With `NO DATA` it
 is asked once more, as a reader whose bus went quiet may only then try to open it again.
 
@@ -1061,7 +1080,8 @@ The running log. Recorder op: `logStatus`. Never starts a recorder.
 
 **Arguments.** None.
 
-**Returns** the running log: session, preset, label, start, time so far, samples, gaps, each PID's
+**Returns** the running log: session, preset, label, start, time so far (with a time limit also `of 4 min; it stops by itself in 2 min 08 s,
+so do not stop it before that unless the user asks`), samples, gaps, each PID's
 rate and last value (the engine's; until it gives one, the first other module's that did, marked
 `(module 18)`); else how the last one ended; with no recorder, "No OBD log is running (the OBD
 recorder is not running)." While the live page is up, the running log's answer and the ended one's
@@ -1073,7 +1093,9 @@ Stops the running log. Recorder op: `logStop`. Never starts a recorder.
 
 **Arguments.** None.
 
-**Returns** `OBD log stopped: {session} ({reason}).` and the session's summary; with no log running,
+**Returns** `OBD log stopped: {session} ({reason}).` and the session's summary (a log stopped before its
+time limit: `(stopped by the user at 1 min 52 s of 4 min)`, and the summary's end event says the same). The
+reader stays open for the next call ([The OBD recorder](#the-obd-recorder)). With no log running,
 `No OBD log was running, so nothing was stopped.` (then the last log's summary if the recorder ran
 one), or `No OBD log was running (the OBD recorder is not running), so nothing was stopped.`; for a log that
 was still starting, `The OBD log was still starting (the reader was being opened), so it was stopped
@@ -1113,7 +1135,9 @@ end line).
 
 **Returns** the summary: a header, a per-PID table, events (thresholds, with the port voltage's low
 mark at `battery.warnBelowVolts`, else 12.2 V; steps; gaps; the end or its absence) and
-min/mean/max per time bucket. Readings of a module other than the engine (`src` in the file) have a
+min/mean/max per time bucket. Speed is in mph (the file, the `pids` table and the CLI's CSV hold km/h).
+Under the table a log with `fuel_status` has a line that counts its readings by meaning, and, when it
+holds fuel trims too, one that says when open loop was first and last read. Readings of a module other than the engine (`src` in the file) have a
 row and a bucket column of their own, `rpm/18` for module `18`'s `rpm`; a log of 0.17.0 has no `src`,
 so there another module's value can stand among the engine's ([The OBD recorder](#the-obd-recorder)). For a `coldstart` log, after the events, `Cold start (readings
 only):` (then a `Modules:` line when another module's readings were left out or used) with idle speed per 10 s for 2 minutes, coolant per minute with its calculated rise and the
@@ -1546,7 +1570,17 @@ notes that as a gap `reader restarted` with no attempts (the link was not opened
 first line that met the restart, and goes on. A reader that does not echo after a restart is not set
 up again: nothing it says can be read as data then, and the log has none until the 10 minutes
 without an answer from the car end it.
-A reader that takes none of its settings counts as one that stopped answering. With no log running the session is closed after the
+A reader that takes none of its settings counts as one that stopped answering.
+
+*How long the reader stays open.* A call, a log that `obd_log_stop` ended and one that reached its time limit
+leave the reader open for the next call. Its keep-alives on the K-line go on meanwhile, so the engine and
+gearbox modules can stay awake that much longer with the key out; unplugging the reader ends it. Unused, it is closed after 5 minutes for `spp` and 1 minute for
+`ble`, with `ATPC` first, and when the recorder exits. A log that ends by itself with the engine off
+closes it at once, so that the car can sleep. On classic Bluetooth the Veepeak answers only on the
+first open after a pairing, so a closed one needs a new pairing: when an `spp` reader opens and says nothing
+at all, the `obd_timeout` says so in place of "ask again".
+
+With no log running the session is closed after the
 call, so the next one opens the reader afresh. In a log an unsent PID is an error line with status
 `reader_busy`, one the reader did not answer in time `timeout`. A client that finds the
 recorder on its way out starts a new one, trying again each second for up to 3 s.
@@ -1605,7 +1639,7 @@ never its folder. A viewer does not keep the recorder up (the five-minute idle e
 unchanged), and a viewer's failure never fails, stalls or changes the log. With
 `"dashboard": false` there is no listener: the recorder listens on its Unix socket alone.
 
-**The CLI.** `bimmer-bridge-obdlog health | read <pid…> | dtcs | start [--preset P] [--label L]
+**The CLI.** `bimmer-bridge-obdlog health [--full-vin] | read <pid…> | dtcs | start [--preset P] [--label L]
 [--max-minutes N] | status | stop | list | summary <session> | export <session> [--out FILE] |
 compare <a> <b>` (`server/dist/obdlog.js`; an install's `bin/bimmer-bridge-obdlog`) reads the same
 settings file and talks to the same recorder. `export` has no tool: it saves a log as CSV, one row
@@ -1966,7 +2000,7 @@ text). Codes (also the audit outcome):
 | `obd_line_refused` | Mac (recorder) | `policy/obd.json` refuses the line (service 04 clear codes, any service it does not list, a header command): nothing was sent. Never retry it or look for another way to send it |
 | `obd_busy` | Mac (recorder) | a log is already running (stop it with `obd_log_stop` first); a log is still recording in a recorder of an earlier bridge version, which this version cannot talk to: it ends by itself when the engine has been off for 10 minutes or at its time limit, and only a Claude session that was open before the update and has not been restarted can stop it sooner (`obd_log_stop`); this session runs an earlier bridge version than the recorder: the user restarts Claude, and a log that is running goes on; or the recorder is connected but still working on the call (no answer within 60 s, 120 s for `obd_read_dtcs` and `obd_health`): the reader is slow or stopped answering. The recorder goes on with the call, so its lines may still be sent and a log being started may still start (`obd_log_status` says). Ask again shortly |
 | `obd_no_daemon` | Mac | the OBD recorder (`obdlogd`) did not start or stopped answering; the message names its log, `<dataDir>/obd/obdlogd.log`. Or it was closing when the request came, and did not do it. Ask again once; if it keeps failing, the user restarts Claude |
-| `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Or it was still working on an earlier line (a bus search can take over 10 s), and this one was not sent; or it has stopped answering. Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. Inside `obd_read`, a PID that times out or was not sent is `NO DATA` instead, with which |
+| `obd_timeout` | Mac (recorder) | the reader did not answer one line in time; nothing more was sent to it (nothing is written "to unstick" it). Or it was still working on an earlier line (a bus search can take over 10 s), and this one was not sent; or it has stopped answering. Ask again once; if it keeps timing out, the car may have switched the bus off or the reader lost power. For an `spp` reader that opened and said nothing, not even to its reset (`ATZ`): do not ask again; the user forgets the reader in System Settings > Bluetooth, pairs it again (the Veepeak's PIN is 1234), then asks once. Inside `obd_read`, a PID that times out or was not sent is `NO DATA` instead, with which |
 | `obd_version_mismatch` | recorder | between the server and a recorder of an earlier bridge version: the server replaces an idle one by itself; it does not reach a tool (a recording one, or one of a later version, is `obd_busy`) |
 
 ### `engine_unavailable` in full

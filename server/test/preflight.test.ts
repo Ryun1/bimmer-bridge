@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Preflight, judgeCode, nativeHealthStamp, preflightStamp, wouldLatchError, type PreflightVerdict } from "../src/preflight.js";
+import { Preflight, gateRefusal, judgeCode, nativeHealthStamp, preflightStamp, wouldLatchError, type PreflightVerdict } from "../src/preflight.js";
 import { TelegramRule } from "../src/telegramRule.js";
 import type { DescribeFileJob } from "../src/apiTypes.js";
 import { createPreflight } from "../src/preflight.js";
@@ -33,6 +33,18 @@ const near = (op: number, by: number) => {
 const JUMP = 0x0b;
 const JZ = 0x10;
 const eoj = [0x1d, 0x00];
+
+describe("gateRefusal (ediabas_describe, ediabas_find_jobs)", () => {
+  const b64 = (...sends: number[][]) => code(...sends).toString("base64");
+  it("names the send the gate refuses; null for one it allows, for one it cannot read whole, and with no code", () => {
+    // The DME's oil job: `30 0E 01` is not among the reviewed telegrams.
+    expect(gateRefusal(rule, b64(send([0x83, 0x12, 0xf1, 0x30, 0x0e, 0x01])))).toBe("sends $30 0E (InputOutputControlByLocalIdentifier); the telegram gate refuses it");
+    expect(gateRefusal(rule, b64(send(READ_IDENT)))).toBeNull();
+    expect(gateRefusal(rule, b64(send(NVE_BORDNETZ)))).toBeNull();
+    expect(gateRefusal(rule, b64(send(READ_IDENT, 1)))).toBeNull();
+    for (const none of [null, undefined, ""]) expect(gateRefusal(rule, none)).toBeNull();
+  });
+});
 
 describe("judgeCode on code that jumps or cannot be followed", () => {
   const START_ROUTINE = moveS0([0x83, 0x12, 0xf1, 0x31, 0x01, 0x01]);

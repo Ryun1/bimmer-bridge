@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DescribeFileList } from "../src/apiTypes.js";
 import { BridgeError, engineError } from "../src/errors.js";
 import { findJobs } from "../src/findJobs.js";
+import type { WouldRefuse } from "../src/formatEdiabas.js";
 import type { Verdict } from "../src/policy.js";
 
 type J = DescribeFileList["jobs"][number];
@@ -18,11 +19,13 @@ function list(ecu: string, jobs: J[]): DescribeFileList {
 function stub(
   read: (q: { ecu: string; detail?: boolean | undefined }) => DescribeFileList | Error,
   mac: (job: string) => Verdict = () => ({ allowed: true, rule: "allow.prefix:STATUS_", screen: true }),
+  wouldRefuse: WouldRefuse = () => null,
 ) {
   const reads: { ecu: string; detail?: boolean | undefined }[] = [];
   return {
     reads,
     deps: {
+      wouldRefuse,
       policy: {
         checkShape: (ecu: string) => {
           if (!/^[A-Za-z0-9_]+$/.test(ecu)) throw new BridgeError("job_not_allowed", "refused");
@@ -42,6 +45,22 @@ function stub(
 }
 
 describe("findJobs", () => {
+  it("a job whose code the telegram check would stop says so, and allowedOnly hides it", async () => {
+    const jobs = [job("STATUS_MESSWERTE_OEL", { code: "bad" }), job("STATUS_FASTA6", { comment: "OEL", code: "ok" }), job("BOS_RESET_OEL", { code: "bad" })];
+    const s = stub(
+      () => list("N62_TUE", jobs),
+      (name) => (name === "BOS_RESET_OEL" ? { allowed: false, rule: "deny.substring:RESET", screen: false } : { allowed: true, rule: "allow.pattern", screen: true }),
+      (code) => (code === "bad" ? "sends $30 0E (InputOutputControlByLocalIdentifier); the telegram gate refuses it" : null),
+    );
+    const text = await findJobs(s.deps, ["N62_TUE"], ["OEL"], false);
+    expect(text).toContain("STATUS_MESSWERTE_OEL  [1 term]  would be refused before sending: sends $30 0E (InputOutputControlByLocalIdentifier); the telegram gate refuses it");
+    expect(text).toContain("STATUS_FASTA6  [1 term]  allowed (rule allow.pattern)");
+    expect(text).toContain("BOS_RESET_OEL  [1 term]  refused (rule deny.substring:RESET)");
+    const only = await findJobs(s.deps, ["N62_TUE"], ["OEL"], true);
+    expect(only).toContain("(2 refused hidden)");
+    expect(only).not.toContain("STATUS_MESSWERTE_OEL");
+  });
+
   it("ranks by terms matched across name, comment, args and results", async () => {
     const s = stub(() =>
       list("CAS_4", [
@@ -56,7 +75,7 @@ describe("findJobs", () => {
       ]),
     );
     const text = await findJobs(s.deps, ["CAS_4"], ["fbd", "antenne", "schluessel", "funk"], false);
-    expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }]);
+    expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true, code: true }]);
     const lines = text.split("\n");
     expect(lines[0]).toContain("3 of 4 jobs match FBD, ANTENNE, SCHLUESSEL, FUNK");
     expect(lines[1]).toBe("  STATUS_FBD_FELDSTAERKE  [3 terms]  allowed (rule allow.prefix:STATUS_)");
@@ -96,7 +115,7 @@ describe("findJobs", () => {
   it("an engine without detail falls back and names the engine, not the VM", async () => {
     const s = stub((q) => (q.detail ? engineError("bad_request", "unknown key", { parameter: "detail" }) : list("CAS_4", [job("STATUS_FBD", { comment: "x" })])));
     const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], false);
-    expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }, { ecu: "CAS_4" }]);
+    expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true, code: true }, { ecu: "CAS_4", code: true }]);
     expect(text).toContain("results not searched: this ediabasd's describeFile has no detail (rebuild or reinstall the bridge so the server and the engine come from the same build, from a source checkout with scripts/update-mac.sh, and restart Claude with Cmd+Q)");
     expect(text).toContain("STATUS_FBD  [1 term]");
     expect(text).not.toContain("VM");
@@ -105,7 +124,7 @@ describe("findJobs", () => {
   it("a result name is found and the per-ECU line names the SGBD file, not the VM", async () => {
     const s = stub(() => list("CAS_4", [job("STATUS_X", { results: [{ name: "STAT_FBD_WERT", type: "int", comment: "" }] })]));
     const text = await findJobs(s.deps, ["CAS_4"], ["FBD"], false);
-    expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true }]);
+    expect(s.reads).toEqual([{ ecu: "CAS_4", detail: true, code: true }]);
     expect(text).toContain("STATUS_X  [1 term]");
     expect(text).toContain("matching results: STAT_FBD_WERT");
     expect(text.split("\n")[0]).toBe("CAS_4: 1 of 1 jobs match FBD (read from the SGBD file; nothing sent to the car).");

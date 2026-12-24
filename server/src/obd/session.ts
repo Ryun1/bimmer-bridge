@@ -157,6 +157,13 @@ interface Ended {
   verdict: Verdict;
 }
 
+/** `[obd_timeout]` from `init`: the port opened, and the reader has not said one thing since, `ATZ` included. */
+export class SilentReaderError extends BridgeError {
+  constructor(message: string) {
+    super("obd_timeout", message);
+  }
+}
+
 export class ElmSession {
   private readonly timeoutMs: number;
   private readonly firstTimeoutMs: number;
@@ -209,7 +216,12 @@ export class ElmSession {
   }
 
   private async setUp(): Promise<ElmInfo> {
-    await this.settled("ATZ", this.firstTimeoutMs);
+    try {
+      await this.settled("ATZ", this.firstTimeoutMs);
+    } catch (e) {
+      if (e instanceof BridgeError && e.code === "obd_timeout" && this.last === null && saysNothing(this.text)) throw new SilentReaderError(e.message);
+      throw e;
+    }
     // Also after a good banner: it can be that of an ATZ the last session left running. And of ATE0
     // `E0` can be left, a request, so not even that is written to a reader that may be busy.
     await this.inStep();

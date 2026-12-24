@@ -245,6 +245,19 @@ refused by name, the same decision as `STATUS_WAKEUP_HISTORY`; the telegram
 rule is unchanged. Since 0.14.0 the MCP server's pre-flight would also stop it before sending
 (`[job_would_latch]`).
 
+**`N62_TUE`, the oil level: `STATUS_MESSWERTE_OEL` is refused, `STATUS_MESSWERTE` may hold it.** Read
+from the file on 2026-12-24; neither has been run by the bridge.
+- `STATUS_MESSWERTE_OEL` ("Auslesen von Oelwerten") sends `$22 40 00` for the short- and long-term means
+  (`STAT_OELNIV_KURZMITTEL_WERT`, `STAT_OELNIV_LANGMITTEL_WERT`), then `$30 0E 01` for the sensor's level,
+  temperature and permittivity. `30 0E 01` to the DME (address `12`) is not a reviewed `$30` telegram, so
+  the pre-flight refuses the whole job before anything is sent, and `ediabas_describe` says so.
+- `STATUS_MESSWERTE` (allowed, no arguments) sends `$22 40 00` alone. It names no oil result, but returns the
+  raw reply, `_TEL_ANTWORT`. By the file's `BETRIEBSWTAB` the means are bytes 45 (short, `OZNIVKRZT`)
+  and 46 (long, `OZNIVLANGT`), counted from the reply's `62`, × 0.29296875 mm. Not confirmed on the car:
+  check the count first with coolant, byte 18 × 0.75 − 48 °C, against `STAT_TMOT_WERT` of the same run, then
+  the means against INPA's Oil values page. Until both agree, give no oil level from it.
+- INPA shows the level (skill `bmw-standard-tools`, `references/inpa-screens.md`).
+
 **Key material: refused.** `STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`,
 `STATUS_MECHANISCHER_SCHLUESSELCODE`, `STATUS_TRANSPONDER_PAGE` and `STATUS_XTRSP_TEST_DATA` return
 secret keys, the ISN, the mechanical key code or raw transponder data (the audit, with one result

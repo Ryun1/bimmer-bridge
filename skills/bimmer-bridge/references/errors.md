@@ -256,7 +256,10 @@ on the path to the car.
 - **`[obd_timeout]`**: the reader did not answer one line in time; nothing more was sent to it. Or
   it was still working on an earlier line, and this one was not sent (the message says which), or it has stopped answering.
   Ask again once; if it keeps timing out, the car may have switched the bus off or the reader
-  lost power: tell the user. (Inside `obd_read`, a PID that times out or was not sent is `NO DATA` instead.)
+  lost power: tell the user. When the message says the serial port opened but the reader did not answer
+  `ATZ`, do not ask again: over `spp` the Veepeak answers only on the first open after a pairing (seen
+  2026-12-20 and 2026-12-24). The user forgets it in System Settings > Bluetooth, connects it again (PIN
+  1234), and you then ask once, within a few seconds. (Inside `obd_read`, a PID that times out or was not sent is `NO DATA` instead.)
 - **`[obd_line_refused]`**: the bridge's OBD line policy refuses the line (clearing codes, any
   service it does not list, a header command); nothing was sent. A refusal: never retry it or
   look for another way to send it.

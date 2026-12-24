@@ -765,6 +765,16 @@ describe("answers read from the SGBD file: where they came from", () => {
     expect(native).not.toContain("ProgramData");
   });
 
+  it("a job the telegram check would stop is not runnable, in the list, its count and alone; a policy refusal is named first", () => {
+    const refuse = () => "sends $30 0E (x); the telegram gate refuses it";
+    const text = formatDescribeFileList(list, undefined, () => null, refuse);
+    expect(text).toContain("1 job, 0 runnable through the bridge.");
+    expect(text).toContain("FS_LESEN [would be refused before sending: sends $30 0E (x); the telegram gate refuses it] — x");
+    expect(formatDescribeFileJob(job, null, undefined, refuse).split("\n")[0]).toBe("NVE_65 STATUS_X: would be refused before sending: sends $30 0E (x); the telegram gate refuses it");
+    const denied = { allowed: false, rule: "deny.ecuJob", screen: false };
+    expect(formatDescribeFileJob(job, denied, undefined, refuse).split("\n")[0]).toBe("NVE_65 STATUS_X: not allowed (Mac policy rule deny.ecuJob)");
+  });
+
   it("formatFileTable: the engine on this Mac", () => {
     expect(formatFileTable(table, undefined).split("\n")[1]).toBe(NATIVE_LINE);
   });

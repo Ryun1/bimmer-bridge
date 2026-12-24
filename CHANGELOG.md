@@ -54,6 +54,28 @@ the car.
 - On Linux, a scan for programs holding the cable that runs out of descriptors or memory refuses
   the cable, as on a Mac, instead of missing a holder.
 
+**From the reader's log at the car on 2026-12-24.** None of it has been run at the car yet.
+
+- A stopped log, and one that reached its time limit, leave the OBD reader open for the next call; the
+  log used to close it, and over classic Bluetooth the Veepeak did not answer again until it was paired
+  anew. Unused, an `spp` reader is now closed after 5 minutes (it was 1; `ble` keeps 1); until then its keep-alives can keep the engine and gearbox modules
+  awake with the key out, which unplugging it ends. A log that ends with the engine off still closes it
+  at once.
+- When an `spp` reader opens and says nothing at all, `[obd_timeout]` tells the user to pair it again in
+  place of "Ask again once".
+- `ediabas_describe` and `ediabas_find_jobs` ask the pre-flight telegram check too: a job it would stop
+  shows `would be refused before sending: …` with the send, is not counted as runnable, and
+  `allowedOnly` hides it. `N62_TUE` `STATUS_MESSWERTE_OEL` (oil values, which also sends `$30 0E 01`) was shown as
+  runnable; a run was always stopped before sending. No rule has changed.
+- A preset `warmidle`; PIDs 34 to 3B, the wide-band O2 sensors that report a current.
+- `fuel_status` prints what it means, and fuel trims read or logged in open loop are pointed out.
+- `obd_log_status` says how long a log with a time limit has left; `obd_log_stop` and the summary say when
+  one was stopped before it (`at 1 min 52 s of 4 min`).
+- `obd_read`, the freeze frame, `obd_log_status` and the summary give speed in mph; the session files keep
+  km/h.
+- `obd_health` prints the VIN's last four characters; `fullVin: true`, or
+  `bimmer-bridge-obdlog health --full-vin`, prints it all.
+
 **The Zig engine's `jobs` takes `startWithinSeconds`**: once the request has run that long, no
 further item starts (each is `not_run`); a running job is not cut. The sweep and the census
 send it with each group of modules, below ([docs/api.md](docs/api.md#jobs); difference D75 in

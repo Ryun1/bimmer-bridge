@@ -17,11 +17,11 @@ export function noReaderMessage(settingsName: string): string {
 
 export const USAGE = [
   "usage: bimmer-bridge-obdlog <command>",
-  "  health                    the reader, the port voltage, the supported PIDs and the VIN",
+  "  health [--full-vin]       the reader, the port voltage, the supported PIDs and the VIN (its last characters, or all of it)",
   "  read <pid…>               read 1-12 PIDs once, by key (rpm, coolant) or hex (0C)",
   "  dtcs                      the MIL, stored and pending codes and the freeze frame (codes only)",
   "  start [--preset P] [--label L] [--max-minutes N]",
-  "                            start a log (preset drive, warmup, trims or coldstart; default drive)",
+  "                            start a log (preset drive, warmup, trims, coldstart or warmidle; default drive)",
   "  status                    the running log, or how the last one ended",
   "  stop                      stop the log and print its summary",
   "  list                      the log sessions, newest first",
@@ -53,12 +53,13 @@ async function dispatch(argv: string[], actions: ObdActions): Promise<string> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "health":
+      if (rest.length > 1 || (rest.length === 1 && rest[0] !== "--full-vin")) throw new UsageError("health takes --full-vin or nothing");
+      return actions.health(rest.length === 1, "--full-vin");
     case "dtcs":
     case "status":
     case "stop":
     case "list":
       if (rest.length > 0) throw new UsageError(`${cmd} takes no arguments`);
-      if (cmd === "health") return actions.health();
       if (cmd === "dtcs") return actions.dtcs();
       if (cmd === "status") return actions.logStatus();
       if (cmd === "stop") return actions.logStop();
@@ -70,7 +71,7 @@ async function dispatch(argv: string[], actions: ObdActions): Promise<string> {
     case "start": {
       const f = flags(rest);
       const preset = f["--preset"];
-      if (preset !== undefined && !isPresetName(preset)) throw new UsageError("--preset is drive, warmup, trims or coldstart");
+      if (preset !== undefined && !isPresetName(preset)) throw new UsageError("--preset is drive, warmup, trims, coldstart or warmidle");
       const label = f["--label"];
       if (label !== undefined && label.length > 40) throw new UsageError("--label is at most 40 characters");
       const mm = f["--max-minutes"];

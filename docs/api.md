@@ -134,7 +134,8 @@ and on the E61 one such run latched the old gate. From the file there are no tel
   pre-flight telegram check, [safety.md](safety.md#the-pre-flight-telegram-check)) and keeps the
   code's verdict and the job's result descriptions (for value meanings) in
   `<dataDir>/preflight-cache.json`, so each `ECU:JOB` is read once per engine version, and again
-  whenever the SGBD file it was read from changes.
+  whenever the SGBD file it was read from changes. `ediabas_describe` and `ediabas_find_jobs` read it too,
+to show the same check's word on a job; they keep nothing.
 - `detail: true` (default false; the job list only): each listed job also carries `arguments` and
   `results`, as `?job=` gives them (`[ { name, type, comment } ]`); without `detail` both are
   left out of the JSON. `detail` with `job` or `table` is `bad_request`. An older engine, which

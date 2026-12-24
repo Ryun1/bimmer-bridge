@@ -9,7 +9,7 @@ import { BridgeError, cleanText } from "../errors.js";
 import { openBlePort } from "./blePort.js";
 import { Dashboard, type DashboardEvent, type DashboardOptions } from "./dashboard.js";
 import { dashboardPids } from "./dashboardMeta.js";
-import { Logger, type LoggerObserver, type LoggerStatus } from "./logger.js";
+import { Logger, STOPPED_BY_USER, type LoggerObserver, type LoggerStatus } from "./logger.js";
 import { takeLock, type Lock } from "./lock.js";
 import { hex2, line, pidDef, pidLines, readDtcs, readHealth, readPids } from "./ops.js";
 import { pidByKey, type PidDef } from "./pids.js";
@@ -18,7 +18,7 @@ import { openSppPort, type Port } from "./port.js";
 import { PRESET_NAMES, PRESETS, type PresetName } from "./presets.js";
 import { LineSplitter, lockPath, obdDir, OPS, PROTOCOL_VERSION, sessionsDir, socketPath, type Op, type Response } from "./protocol.js";
 import { ReaderOwner, type RunningLog } from "./readerOwner.js";
-import type { ElmSession } from "./session.js";
+import { SilentReaderError, type ElmSession } from "./session.js";
 import { SessionWriter, type EndLine, type SessionLine } from "./sessionFile.js";
 import { readSession, summarise } from "./summary.js";
 
@@ -110,11 +110,27 @@ export interface DaemonHandle {
 
 const DEFAULT_IDLE_EXIT_MS = 300_000;
 const DEFAULT_SESSION_IDLE_MS = 60_000;
+/** Longer on classic Bluetooth, where a reader that has been closed does not answer again until it is paired anew. */
+const DEFAULT_SPP_SESSION_IDLE_MS = 300_000;
 /** The live page's start is awaited in logStart with the reader open: past this it counts as failed, so it can never stall a log. */
 const DASHBOARD_START_TIMEOUT_MS = 2000;
 const VOLTS_EVERY_SEC = 10;
 const MAX_PIDS = 12;
 const codeOf = (e: unknown) => (e instanceof BridgeError ? e.code : "internal_error");
+
+/**
+ * A reader on classic Bluetooth that opened and then said nothing at all. On the one this was built with only the
+ * first open after a pairing carries data (2026-12-20, 2026-12-24), so asking again alone does not help.
+ */
+function sppOpenError(e: unknown): unknown {
+  if (!(e instanceof SilentReaderError)) return e;
+  return new BridgeError(
+    "obd_timeout",
+    "The OBD reader's Bluetooth serial port opened, but the reader did not answer ATZ, its reset. Nothing was sent to the car. " +
+      "Do not ask again yet: over this kind of connection the Veepeak answers only on the first open after it is paired. " +
+      "The user needs to open System Settings > Bluetooth, Forget the reader, connect it again (the Veepeak's PIN is 1234) with the ignition on, and then ask once, within a few seconds.",
+  );
+}
 
 /** A session file's line as the live page's event: an `error` line is `readfail` (never `error`); the `type` is dropped; the header is not sent. */
 function lineEvent(l: SessionLine): { event: DashboardEvent; data: object } | null {
@@ -153,6 +169,8 @@ interface LogRun extends RunningLog {
   path: string;
   preset: string;
   label: string;
+  /** The time limit it was started with. */
+  maxMinutes: number | undefined;
   done: Promise<void>;
   /** Holds off the Mac's sleep while it runs. */
   awake: KeepAwakeHold;
@@ -256,7 +274,8 @@ class Daemon implements DaemonHandle {
         ...(opts.lineTimeoutMs === undefined ? {} : { timeoutMs: opts.lineTimeoutMs }),
         ...(opts.firstTimeoutMs === undefined ? {} : { firstTimeoutMs: opts.firstTimeoutMs }),
       },
-      unusedMs: opts.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS,
+      unusedMs: opts.sessionIdleMs ?? (opts.reader.kind === "spp" ? DEFAULT_SPP_SESSION_IDLE_MS : DEFAULT_SESSION_IDLE_MS),
+      ...(opts.reader.kind === "spp" ? { openError: sppOpenError } : {}),
     });
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve;
@@ -618,6 +637,7 @@ class Daemon implements DaemonHandle {
         path: writer.path,
         preset,
         label,
+        maxMinutes: a.maxMinutes,
         info: reader.info,
         endReason: null,
         done: Promise.resolve(),
@@ -683,7 +703,7 @@ class Daemon implements DaemonHandle {
     const run = this.log;
     const t0 = performance.now();
     if (run !== null) run.stopRequested = true;
-    const { starting } = this.reader.stop("stopped by the user");
+    const { starting } = this.reader.stop(STOPPED_BY_USER);
     if (run === null) {
       if (starting) {
         // Answered at once: the start ends by itself when its open does, and closes what it opened.
@@ -695,7 +715,16 @@ class Daemon implements DaemonHandle {
     }
     await run.done;
     await this.audit({ time: new Date(), tool: "obdlogd:logStop", outcome: "ok", durationMs: performance.now() - t0, job: starting ? `${run.session} (starting)` : run.session });
-    return { stopped: true, ...(starting ? { starting } : {}), session: run.session, endReason: run.endReason, summary: this.summary(run) };
+    const { elapsedMs } = run.logger.status();
+    return {
+      stopped: true,
+      ...(starting ? { starting } : {}),
+      session: run.session,
+      endReason: run.endReason,
+      elapsedMs: Math.round(elapsedMs),
+      ...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }),
+      summary: this.summary(run),
+    };
   }
 
   private summary(run: LogRun): string {
@@ -727,6 +756,7 @@ class Daemon implements DaemonHandle {
       samples: st.samples,
       gaps: st.gaps,
       pids,
+      ...(run.maxMinutes === undefined ? {} : { maxMinutes: run.maxMinutes }),
       ...(st.running ? {} : { endReason: run.endReason }),
       ...this.dashboardField(),
     };

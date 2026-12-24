@@ -8,6 +8,7 @@ import type { AgentVerdict, DescribeFileList } from "./apiTypes.js";
 import type { SgbdFiles } from "./backend.js";
 import { BridgeError, cleanText, errorText, toBridgeError } from "./errors.js";
 import { cleanName } from "./formatCommon.js";
+import type { WouldRefuse } from "./formatEdiabas.js";
 import type { PolicyGuard, Verdict } from "./policy.js";
 
 /** At most this many jobs print per ECU. */
@@ -22,6 +23,8 @@ const READ_FROM = "read from the SGBD file; nothing sent to the car";
 export interface FindJobsDeps {
   client: Pick<SgbdFiles, "describeFileJobs">;
   policy: Pick<PolicyGuard, "checkShape" | "evaluate">;
+  /** The pre-flight's word on a job's code: why it would not be sent, or null. */
+  wouldRefuse: WouldRefuse;
 }
 
 type Job = DescribeFileList["jobs"][number];
@@ -51,12 +54,13 @@ function agentState(v: AgentVerdict): string {
   return "allowed";
 }
 
-/** Mac verdict, then the agent's if it says something else. */
-function verdictText(mac: Verdict, agent: AgentVerdict): { text: string; refused: boolean } {
+/** Mac verdict, then the agent's if it says something else, or the pre-flight's (`gate`) when it would stop the job. */
+function verdictText(mac: Verdict, agent: AgentVerdict, gate: string | null): { text: string; refused: boolean } {
   const m = macState(mac);
   const a = agentState(agent);
   const refused = !mac.allowed || !agent.allowed;
   if (!mac.allowed) return { text: m, refused };
+  if (agent.allowed && gate !== null) return { text: `would be refused before sending: ${cleanText(gate, 200)}`, refused: true };
   // Mac allowed: say the engine's word when it is more than "allowed".
   return { text: a === "allowed" ? m : `${m}; engine: ${a}`, refused };
 }
@@ -76,7 +80,7 @@ function score(job: Job, terms: string[]): Hit["score"] {
 function hitFor(job: Job, terms: string[], ecu: string, deps: FindJobsDeps): Hit | null {
   const n = score(job, terms);
   if (n === 0) return null;
-  const v = verdictText(deps.policy.evaluate({ ecu, job: job.name }), job.verdict);
+  const v = verdictText(deps.policy.evaluate({ ecu, job: job.name }), job.verdict, deps.wouldRefuse(job.code));
   const results = (job.results ?? [])
     .filter((r) => has(r.name, terms).size > 0 || has(r.comment, terms).size > 0)
     .map((r) => `${cleanName(r.name)}${r.comment ? ` — ${cleanText(r.comment, 120)}` : ""}`);
@@ -100,10 +104,10 @@ function jobLines(h: Hit, searchedDetail: boolean): string[] {
 /** Reads one ECU's job list with detail; an agent older than 0.12.0 or an engine without detail rejects it, so ask again without. */
 async function read(deps: FindJobsDeps, ecu: string): Promise<{ list: DescribeFileList; detail: boolean }> {
   try {
-    return { list: await deps.client.describeFileJobs({ ecu, detail: true }), detail: true };
+    return { list: await deps.client.describeFileJobs({ ecu, detail: true, code: true }), detail: true };
   } catch (e) {
     if (!(e instanceof BridgeError) || e.code !== "bad_request") throw e;
-    return { list: await deps.client.describeFileJobs({ ecu }), detail: false };
+    return { list: await deps.client.describeFileJobs({ ecu, code: true }), detail: false };
   }
 }
 

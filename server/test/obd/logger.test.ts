@@ -187,6 +187,21 @@ describe("Logger", () => {
     expect(new Set(r.elms[0]?.written.slice(11))).toEqual(new Set(["ATRV", "010C", "0105"]));
   });
 
+  it.each([
+    ["its time limit", "duration reached", 750, false],
+    ["the engine off", "engine off", 0, true],
+  ])("a log that ends by %s: whether it closes the reader", async (_what, reason, rpm, closes) => {
+    const r = rig([(c) => ({ "010C": costs(c, 5_000, rpmReply(rpm)) })], { weights: { rpm: 1 }, maxDurationMs: rpm === 0 ? 3_600_000 : 25_000 });
+    let closed = false;
+    const running = r.logger.run();
+    await Promise.resolve();
+    await Promise.resolve();
+    r.elms[0]?.onClose(() => (closed = true));
+    await running;
+    expect(lastLine(r.lines()).reason).toBe(reason);
+    expect(closed).toBe(closes);
+  });
+
   it("status reports counts, rates per PID and the last values", async () => {
     const r = rig([(c) => ({ "010C": costs(c, 500, rpmReply(1000)) })], { weights: { rpm: 1 }, maxDurationMs: 600_000 });
     const before = r.logger.status();

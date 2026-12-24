@@ -323,11 +323,28 @@ describe("the tools against obdlogd on FakeElm", () => {
     expect(lines).toContain("Voltage: 12.6 V (ATRV, at the OBD port).");
     expect(lines).toContain("Modules answering 0100: 10.");
     expect(lines).toContain("  rpm (0C): Engine speed");
-    expect(lines).toContain(`VIN (09 02): ${VIN}`);
+    expect(lines).toContain(`VIN (09 02): ends in ${VIN.slice(-4)} (the rest is not shown; fullVin: true prints it)`);
+    expect(r.text).not.toContain(VIN);
+    expect((await call("obd_health", { fullVin: true })).text.split("\n")).toContain(`VIN (09 02): ${VIN}`);
     expect(lines).toContain("OBD log: none running.");
     expect(lines.at(-1)).toBe(UNPLUG_LINE);
     expect(UNPLUG_LINE).toBe("Unplug the reader when the car is parked: it draws up to 15 mA with no power switch.");
     expect(r.text).not.toMatch(/WARNING/);
+  });
+
+  it("obd_health from the shell: --full-vin prints the whole VIN, and the masked line names that option", async () => {
+    await daemon();
+    const actions = new ObdActions(obdDeps());
+    const run = async (...args: string[]) => {
+      const out: string[] = [];
+      const code = await runObdCli(["health", ...args], actions, { out: (t) => void out.push(t), err: (t) => void out.push(t) });
+      return { code, text: out.join("\n") };
+    };
+    const masked = await run();
+    expect(masked.text).toContain(`ends in ${VIN.slice(-4)} (the rest is not shown; --full-vin prints it)`);
+    expect(masked.text).not.toContain(VIN);
+    expect((await run("--full-vin")).text).toContain(`VIN (09 02): ${VIN}`);
+    expect((await run("--full")).code).toBe(2);
   });
 
   it("obd_health on a ble reader names it '<name> (Bluetooth LE)', never undefined or a path", async () => {

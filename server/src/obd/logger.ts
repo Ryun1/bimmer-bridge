@@ -117,6 +117,12 @@ function pidRequest(policy: ObdPolicy, key: string): PidRequest {
   return { def, hex: hex2(def.pid), line: built.line };
 }
 
+/** `stop`'s reason for `obd_log_stop`. */
+export const STOPPED_BY_USER = "stopped by the user";
+export const DURATION_REACHED = "duration reached";
+/** The ends that leave the reader open for the next call. Any other (engine off, an error, the recorder's own end) closes it, so that the car can sleep. */
+const KEEPS_READER: ReadonlySet<string> = new Set([STOPPED_BY_USER, DURATION_REACHED]);
+
 /**
  * A one-shot the logger could not run because the log has ended (or ended before the one-shot's
  * turn): the daemon runs it on its own session instead. Not a reason to refuse the read.
@@ -350,7 +356,7 @@ export class Logger {
       return "engine off, low voltage";
     }
     if (offSince !== null && m - offSince >= this.engineOffStopMs) return "engine off";
-    if (this.maxDurationMs !== undefined && m - this.startMono >= this.maxDurationMs) return "duration reached";
+    if (this.maxDurationMs !== undefined && m - this.startMono >= this.maxDurationMs) return DURATION_REACHED;
     return null;
   }
 
@@ -566,12 +572,19 @@ export class Logger {
       // Told even when a full disk took no end line: the log is over, and a page must not go on saying it records.
       this.observe((o) => o.line(end));
       this.deps.writer.close();
-      try {
-        this.session?.close();
-      } catch {
-        // Already closed.
-      }
+      const session = this.session;
       this.session = null;
+      if (session !== null) {
+        session.onSetUpAgain = null;
+        // Left open, it is its owner's again: on classic Bluetooth a reader that is closed cannot be opened again without a new pairing.
+        if (!KEEPS_READER.has(reason)) {
+          try {
+            session.close();
+          } catch {
+            // Already closed.
+          }
+        }
+      }
       const pending = this.oneShots;
       this.oneShots = [];
       for (const job of pending) {

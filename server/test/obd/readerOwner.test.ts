@@ -45,7 +45,7 @@ describe("the reader's states", () => {
     { event: { type: "not begun", keep: true }, to: { "logging, not begun": STATES.ready } },
     { event: { type: "not begun", keep: false }, to: { "logging, not begun": CLOSING } },
     { event: { type: "reopen", link: NEW }, to: { "logging, not begun": { name: "logging", link: NEW, log: null }, logging: { name: "logging", link: NEW, log: LOG } } },
-    { event: { type: "log ended", log: LOG }, to: { logging: CLOSING } },
+    { event: { type: "log ended", log: LOG }, to: { logging: STATES.ready } },
     { event: { type: "log ended", log: { ...LOG } }, as: "another log ended", to: {} },
     { event: { type: "stop" }, to: { "opening for a log": CLOSING } },
     { event: { type: "dropped", link: L }, to: { ready: CLOSING, "ready, in use": CLOSING } },
@@ -79,6 +79,8 @@ describe("the reader's states", () => {
     const dead = link(false);
     expect(nextState({ name: "ready", link: dead, inUse: true }, { type: "done" })).toEqual({ name: "closing", link: dead });
     expect(nextState({ name: "logging", link: dead, log: null }, { type: "not begun", keep: true })).toEqual({ name: "closing", link: dead });
+    // The log closed its session, or lost it.
+    expect(nextState({ name: "logging", link: dead, log: LOG }, { type: "log ended", log: LOG })).toEqual({ name: "closing", link: dead });
   });
 });
 

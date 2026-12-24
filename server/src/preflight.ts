@@ -191,6 +191,16 @@ export function judgeCode(rule: TelegramRule, code: Buffer): { verdict: Verdict;
   return { verdict: "clear", detail: `${checked} request${checked === 1 ? "" : "s"} checked; the telegram gate allows each` };
 }
 
+/**
+ * For the desk views of a job (ediabas_describe, ediabas_find_jobs): why the telegram gate refuses
+ * its code (base64), or null when that cannot be said. Null is no promise: a run is checked again.
+ */
+export function gateRefusal(rule: TelegramRule, code: string | null | undefined): string | null {
+  if (!code) return null;
+  const v = judgeCode(rule, Buffer.from(code, "base64"));
+  return v.verdict === "would_latch" ? v.detail : null;
+}
+
 const VERDICTS: readonly string[] = ["clear", "would_latch", "not_checked"];
 
 function isVerdict(v: unknown): v is PreflightVerdict {
