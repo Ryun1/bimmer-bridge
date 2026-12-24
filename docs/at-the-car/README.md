@@ -177,6 +177,23 @@ before the bridge sends them. INPA and the bridge never have the cable at the sa
 - [ ] Write both sets of values, and the trace's request lines, into the skill's job cookbook and
       the note of the entry in `policy/telegrams.json`.
 
+## The DME's rear O2 voltages and the battery sensor's identity: first run
+
+**Not yet run.** `30 48 01` and `30 45 01` to the DME rest on the SGBD files ([safety.md](../safety.md)).
+Do it in the same visit as the oil values, INPA first; `TraceSize` must be large enough to keep the page (on
+2026-12-24 1024 kept only the last seconds: the owner sets 16384).
+
+- [ ] Engine warm and idling. In INPA, the DME's lambda page (`F5` Status, then `F5`): write down both rear
+      O2 voltages, close INPA, copy `ifh.trc`.
+- [ ] In the trace, watch for: `83 12 F1 30 48 01` and `83 12 F1 30 45 01`. If INPA sent another `$30`
+      telegram for the rear sensors, stop here: the entries are reviewed again first.
+- [ ] The cable back to the Mac, `bridge_health`, `ediabas_vehicle_status`, then `ediabas_jobs` with `N62_TUE`
+      `STATUS_L_SONDE_H`, `STATUS_L_SONDE_2_H` and `IDENT_IBS`. Watch for: `JOB_STATUS` `OKAY` from each, and
+      voltages near INPA's.
+  - `[frame_refused]`: the job sent something else. Stop as [above](#ignition-on).
+- [ ] Write the values into the skill's job cookbook and the note of each entry in `policy/telegrams.json`.
+      Leave out the battery sensor's serial number.
+
 ## Afterwards
 
 - [ ] `bridge_health` at the desk. Watch for: a `WARNING: LATCHED` line; if there is one, decide

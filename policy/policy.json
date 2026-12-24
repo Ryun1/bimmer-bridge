@@ -1,11 +1,12 @@
 {
   "version": 8,
-  "revision": "2026-12-12: FA restricted; its offline vehicle-order decoder FA_STREAM2STRUCT allowed with a Windows-1252 byte argument of up to 400 characters (allow.byteArgs). 2026-12-03 (0.14.0): CAS jobs that would latch ($31, $30) and CAS key-material jobs refused; NVE_65 STATUS_PAIRING refused (sends 31 FA).",
+  "revision": "2026-12-24: IDENT_IBS, the battery sensor's identification ($22 40 21), allowed. 2026-12-12: FA restricted; its offline vehicle-order decoder FA_STREAM2STRUCT allowed with a Windows-1252 byte argument of up to 400 characters (allow.byteArgs).",
   "namePattern": "^[A-Za-z0-9_]{1,64}$",
   "maxArgLength": 200,
   "allow": {
     "globalExact": [
       "IDENT",
+      "IDENT_IBS",
       "INFO",
       "FS_LESEN",
       "FS_LESEN_DETAIL",

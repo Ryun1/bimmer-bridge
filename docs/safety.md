@@ -559,7 +559,7 @@ only. The reasons are quoted as the file has them: "the agent" in them is the en
 | `NVE_65` `STATUS_PAIRING` | would latch | sends 31 FA; the gate refuses it and latches the agent (0.10.0) |
 
 The `$30` of `STATUS_CAS_DIAGNOSE` is report-current-state, read-like by content, but the
-telegram rule allows `$30` only as three reviewed exact telegrams (for `NVE_65`, `IHKA60` and the DME), so on
+telegram rule allows `$30` only as five reviewed exact telegrams (for `NVE_65`, `IHKA60` and, three of them, the DME), so on
 the CAS the gate would refuse it and latch: the same decision as for `STATUS_WAKEUP_HISTORY`.
 `$31` and `$30` stay refused on the CAS by the telegram rule too.
 
@@ -572,7 +572,16 @@ sensor (in the M engines' files also the battery sensor). In `N62_TUE` itself ev
 **The same bytes are not a read everywhere:** in the controller's file `zbe_60_2` (address `67`) they switch
 on a test mode (`_SCHALTPUNKT_PRUEFMODUS`, which the job policy refuses by name too). So the entry's
 address matters as much as its bytes.
-The rule goes by address, so it holds for any engine computer at `12`. The gate matches all three bytes:
+
+The DME's `30 48 01` and `30 45 01` are the rear O2 sensors' voltages, bank 1 and bank 2 (`N62_TUE`
+`STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H`; each job sends that one request and nothing else). They
+were added on the owner's word on 2026-12-24 on the same footing: from the SGBD files, not from a trace.
+In the same 1,245 files an engine computer's job with either request is always a `STATUS_` job: the
+rear O2 voltage or a block of raw analogue readings. INPA's own page for this engine runs both jobs.
+`30 45 01` was already on the list for `IHKA60` at address `78`, where it reads another value; each
+entry holds for its own address only.
+
+The rule goes by address, so these entries hold for any engine computer at `12`. The gate matches all three bytes:
 any other parameter, one more byte or another address is refused
 (`policy/cases/telegram-cases.json`).
 
@@ -593,6 +602,10 @@ each with what it sends.
 Version 8 of the policy added the `FA` rules: `FA` became a restricted ECU, and its offline
 decoder `FA_STREAM2STRUCT` may take a Windows-1252 byte argument of up to 400 characters
 (`allow.byteArgs`).
+
+`IDENT_IBS` joined the names allowed on every ECU on 2026-12-24, on the owner's word: the battery
+sensor's part number, serial number and versions. In the owner's SGBD files each telegram found in a job of that
+name is `$22 40 21`, a plain read. The policy's version stays 8, as its shape did not change.
 
 ## The pre-flight telegram check
 

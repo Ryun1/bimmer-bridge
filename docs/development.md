@@ -317,8 +317,8 @@ prints `not latched (<path>)` looked at another directory ([reference/engine/REA
 
 The frame gate enforces the shared telegram rule ([api.md "Telegram rule"](api.md#telegram-rule)):
 a `$30`/`$31` read runs only once its exact telegram is on `policy/telegrams.json`
-(`NVE_65 STATUS_BORDNETZSPANNUNG`, `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG` and
-`N62_TUE STATUS_MESSWERTE_OEL` are). The others are
+(`NVE_65 STATUS_BORDNETZSPANNUNG`, `IHKA60 STATUS_VERBRAUCHERREDUZIERUNG`, and
+`N62_TUE`'s `STATUS_MESSWERTE_OEL`, `STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H` are). The others are
 refused. `tools/sessions/gate-refused.json` lists the jobs whose first telegram the gate refuses,
 as the gate screen wrote them under job policy version 5 (`policyVersion`): 243 `refused` pairs
 (ECU, job and the telegram's service byte) and 7 `unscreened` jobs, each with its reason

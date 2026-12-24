@@ -62,6 +62,13 @@ trace; not run at the car ([safety.md](docs/safety.md), [the first
 run](docs/at-the-car/README.md#the-dmes-oil-values-first-run)). The engine and the server must be of the
 same build: run `scripts/update-mac.sh` and restart Claude.
 
+**Two more reads that INPA has, for the same engine computer.** The telegram rule has a fourth and a fifth reviewed
+`$30` telegram, `30 48 01` and `30 45 01` to address `12`: the rear O2 sensor voltages, bank 1 and bank 2
+(`N62_TUE` `STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H`, refused until now). The job policy allows
+`IDENT_IBS`, the battery sensor's part number, serial number and versions, a plain `$22` read. As with
+the oil values: from the SGBD files, not run at the car ([the first
+run](docs/at-the-car/README.md#the-dmes-rear-o2-voltages-and-the-battery-sensors-identity-first-run)).
+
 **From the reader's log at the car on 2026-12-24.** None of it has been run at the car yet.
 
 - A stopped log, and one that reached its time limit, leave the OBD reader open for the next call; the

@@ -239,7 +239,7 @@ CAS:STATUS_ELV_HISTORY_AUS_BUFFER@529758fed593
 **Why `STATUS_CAS_DIAGNOSE` is refused although `$30 01 01` reads.** `ediabas_describe` showed it
 runnable (`allow.pattern`) with `! sends $30 … : more than a read`. `$30` is input/output control;
 with `01` ("report current state") it is read-like by content. But the telegram rule allows `$30`
-only as two reviewed exact telegrams, for `NVE_65` (address `57`) and `IHKA60` (`78`), and none for
+only as reviewed exact telegrams, for `NVE_65` (address `57`), `IHKA60` (`78`) and the DME (`12`), and none for
 the CAS (address `40`). Sent, the gate would refuse it and the bridge would latch. So it is
 refused by name, the same decision as `STATUS_WAKEUP_HISTORY`; the telegram
 rule is unchanged. Since 0.14.0 the MCP server's pre-flight would also stop it before sending
@@ -258,6 +258,16 @@ bridge, so record here what the first run returns.
 - `STATUS_MESSWERTE` sends the first request alone. It names no oil result, but by the file's `BETRIEBSWTAB`
   its raw reply, `_TEL_ANTWORT`, holds the two means at bytes 45 and 46, counted from the reply's `62`,
   × 0.29296875 mm (not confirmed at the car).
+
+**`N62_TUE` `STATUS_L_SONDE_H`, `STATUS_L_SONDE_2_H` and `IDENT_IBS`.** Read from the file on 2026-12-24; not
+yet run by the bridge, so record here what the first run returns.
+- The rear O2 sensor voltages (after the catalytic converter), bank 1 (`STAT_L_SONDE_H_WERT`) and bank 2
+  (`STAT_L_SONDE_2_H_WERT`), each with its unit in `…_EINH`. They send `$30 48 01` and `$30 45 01`, reviewed exact
+  telegrams to the DME; a bridge older than that refuses the jobs. One reading is a moment, not a verdict on a
+  catalytic converter.
+- `IDENT_IBS`: the battery sensor's part number (`ID_BMW_NR`), serial number (`SERIENNUMMER`), hardware (`HW_REF`)
+  and program versions (`ZIF_PROGRAMMSTAND`, `ZIF_STATUS`). It sends `$22 40 21`. A bridge older than that answers
+  `[job_not_allowed]`.
 
 **Key material: refused.** `STATUS_EWS4_SK`, `STATUS_ISN`, `STATUS_SCHLUESSEL_DATEN`,
 `STATUS_MECHANISCHER_SCHLUESSELCODE`, `STATUS_TRANSPONDER_PAGE` and `STATUS_XTRSP_TEST_DATA` return

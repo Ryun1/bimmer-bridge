@@ -566,7 +566,7 @@ test "every case in policy/cases/policy-cases.json" {
         note: ?[]const u8 = null,
     };
     const file = try std.json.parseFromSliceLeaky(struct { comment: []const u8, cases: []const Case }, a, @embedFile("policy_cases"), .{});
-    try testing.expectEqual(@as(usize, 386), file.cases.len);
+    try testing.expectEqual(@as(usize, 390), file.cases.len);
     const p = try embedded(a);
     try testing.expect(p.loaded());
     var failed: usize = 0;
@@ -606,7 +606,7 @@ test "the built-in policy" {
     const p = try embedded(arena.allocator());
     try testing.expect(p.loaded());
     try testing.expectEqual(@as(?u32, 8), p.version);
-    try testing.expect(std.mem.startsWith(u8, p.revision.?, "2026-12-12: "));
+    try testing.expect(std.mem.startsWith(u8, p.revision.?, "2026-12-24: "));
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(@embedFile("policy_json"), &digest, .{});
     try testing.expectEqualStrings(&std.fmt.bytesToHex(digest, .lower), &p.sha256.?);

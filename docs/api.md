@@ -708,9 +708,10 @@ sending. A telegram is judged with the protocol (concept) last set for the inter
    session).
 5. **Exact.** Otherwise allowed only when an `exact` entry has the frame's target address
    (byte 1) and exactly its data bytes (checksum excluded). Each entry is a reviewed telegram,
-   for example `57` / `30 91 01 01` for `NVE_65` `STATUS_BORDNETZSPANNUNG`. There are three: that one,
-   `78` / `30 45 01` for `IHKA60` `STATUS_VERBRAUCHERREDUZIERUNG`, and `12` / `30 0E 01` for the oil
-   sensor in `N62_TUE` `STATUS_MESSWERTE_OEL`. The addressing
+   for example `57` / `30 91 01 01` for `NVE_65` `STATUS_BORDNETZSPANNUNG`. There are five: that one,
+   `78` / `30 45 01` for `IHKA60` `STATUS_VERBRAUCHERREDUZIERUNG`, and three to the DME at `12`, all for
+   `N62_TUE`: `30 0E 01` for the oil sensor (`STATUS_MESSWERTE_OEL`), and `30 48 01` and `30 45 01` for
+   the rear O2 sensor voltages (`STATUS_L_SONDE_H`, `STATUS_L_SONDE_2_H`). The addressing
    mode (physical or functional, byte 0) is not part of the match.
 6. Anything else → `service`.
 7. **Both framings.** A frame allowed by steps 3–5 is read once more with the other framing

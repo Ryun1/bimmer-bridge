@@ -290,10 +290,101 @@
   },
   {
    "concept": "010F",
-   "frame": "83 12 F1 30 45 01",
+   "frame": "83 12 F1 30 48 01",
+   "allowed": true,
+   "reason": null,
+   "note": "exact: N62_TUE STATUS_L_SONDE_H, the rear O2 sensor voltage, bank 1"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 48 00",
    "allowed": false,
    "reason": "service",
-   "note": "the IHKA's telegram to the DME"
+   "note": "the rear O2 sensor id, bank 1, with return control to the ECU: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 48 04",
+   "allowed": false,
+   "reason": "service",
+   "note": "the rear O2 sensor id, bank 1, with reset to default: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 48 07",
+   "allowed": false,
+   "reason": "service",
+   "note": "the rear O2 sensor id, bank 1, with short term adjustment: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 48 08",
+   "allowed": false,
+   "reason": "service",
+   "note": "the rear O2 sensor id, bank 1, with long term adjustment: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 12 F1 30 48 01 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the exact data plus one more byte is not exact"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 45 01",
+   "allowed": true,
+   "reason": null,
+   "note": "exact: N62_TUE STATUS_L_SONDE_2_H, the rear O2 sensor voltage, bank 2 (the same bytes as the IHKA's, an entry of its own)"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 45 00",
+   "allowed": false,
+   "reason": "service",
+   "note": "the rear O2 sensor id, bank 2, with return control to the ECU: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 45 04",
+   "allowed": false,
+   "reason": "service",
+   "note": "the rear O2 sensor id, bank 2, with reset to default: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 45 07",
+   "allowed": false,
+   "reason": "service",
+   "note": "the rear O2 sensor id, bank 2, with short term adjustment: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 12 F1 30 45 08",
+   "allowed": false,
+   "reason": "service",
+   "note": "the rear O2 sensor id, bank 2, with long term adjustment: only 01, report current state, is reviewed"
+  },
+  {
+   "concept": "010F",
+   "frame": "84 12 F1 30 45 01 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the exact data plus one more byte is not exact"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 78 F1 30 48 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's telegram to the IHKA: not on the exact list"
+  },
+  {
+   "concept": "010F",
+   "frame": "83 40 F1 30 45 01",
+   "allowed": false,
+   "reason": "service",
+   "note": "the DME's and the IHKA's telegram to the CAS: not on the exact list"
   },
   {
    "concept": "010F",

@@ -127,7 +127,7 @@ describe("policy loading", () => {
     const g = PolicyGuard.load();
     expect(g.error).toBeNull();
     expect(g.version).toBe(8);
-    expect(g.revision).toMatch(/^2026-12-12: /);
+    expect(g.revision).toMatch(/^2026-12-24: /);
   });
 
   it("reads descriptionScreen.ignore (the agent runs the screen; the Mac only validates it)", () => {
