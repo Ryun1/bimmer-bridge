@@ -7,25 +7,57 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-On main since 0.17.0; the version stays 0.17.0 until a release is made.
+Nothing on main since 0.18.0 yet.
 
-**Update from 0.17.0** (a source checkout; the other installs:
-[install.md](docs/install.md#updating)).
+## What changed in 0.18.0
 
-1. Stop any OBD log first (`obd_log_stop`). A log that still runs in the old recorder is not cut
-   off, but a restarted Claude cannot stop it: it ends at its time limit, or when the engine has been
-   off for 10 minutes, and until then the `obd_*` tools that need the recorder answer `obd_busy`.
-2. Run `scripts/update-mac.sh`. This first time the old script still does the whole run, and it does not
-   put the old build back when a step fails; from the next run on the new one does. If it fails, run
-   it again.
-3. Restart Claude Desktop (Cmd+Q, then open it) and every Claude Code session. One that was not
+**Update if you use a Bluetooth OBD reader (`obdReader`) with 0.17.0: that release could clear the
+car's fault codes by accident.** After a request timed out, 0.17.0 waited at most 3 s and then wrote
+the next one, though the reader could still be working. An ELM327 reader that is written to while it
+works can drop the start of the line, and what is left of the request `0104` can be `04`, clear codes
+(it also clears the freeze frame and resets the readiness monitors), after the line policy has passed
+it. This is what is known of ELM327 readers; it was found in a review, and has not been seen or
+measured on a real one. Now a request goes out only to a reader that has answered every line before
+it, or has given its name again since. One narrow case is left, and
+[safety.md](docs/safety.md#the-obd-reader-optional-obdreader) names it. The K+DCAN cable's path is
+not affected. Until you update, do not use the `obd_*` tools of 0.17.0.
+
+The rest of the release: a visit to the car as one file (`ediabas_visit_report`), a live page of an
+OBD log, a log as CSV or as a chart, a sweep that reads the idents in the same pass, and the fixes from a
+review of the whole repo. The job policy (version 8), the telegram rule (version 2) and the OBD line
+policy (version 1) are unchanged from 0.17.0. The server has one more tool, `ediabas_visit_report`:
+twenty-four, and the nine `obd_*` tools when `obdReader` is set (thirty-three in all).
+
+**At the car.** Nothing in this release has been run over the cable: the last cable session was on
+2026-12-20, before 0.17.0. That holds for the engine and cable layer fixes, the grouped sweep and
+the shorter holder check. The Bluetooth reader had one short session, on 2026-12-24 over Bluetooth
+Classic, with main as it was on 22 December: a health read, then a log of 1 min 52 s at warm idle
+on the same open reader (448 readings, no gaps). The changes made after it ("From the reader's log at
+the car", below) have not been at the car, and nothing has over Bluetooth LE.
+
+**Update from 0.17.0**, by how the bridge was installed ([install.md](docs/install.md#updating)).
+For every install, stop any OBD log first (`obd_log_stop`). A log that still runs in the old recorder is
+not cut off, but a restarted Claude cannot stop it: it ends at its time limit, or when the engine has
+been off for 10 minutes, and until then the `obd_*` tools that need the recorder answer `obd_busy`.
+
+- **A checkout whose own server you run:** run `scripts/update-mac.sh`. This first time the old script
+  still does the whole run, and it does not put the old build back when a step fails; from the next run
+  on the new one does. If it fails, run it again.
+- **Homebrew:** `brew update`, then `brew upgrade bimmer-bridge`, once the formula on `main` names
+  this release (a commit shortly after the release is published).
+- **A Linux tarball:** unpack the new one beside the old, point the registration at its launcher,
+  and remove the old folder.
+
+Then:
+
+1. Restart Claude Desktop (Cmd+Q, then open it) and every Claude Code session. One that was not
    restarted still runs the old version, and its `obd_*` tools say so once the new recorder runs.
-4. At the desk, before the next visit to the car, warm the pre-flight cache from the repo root:
-   `node --import ./tools/ts-resolve.mjs tools/preflight-check.ts warm`. It opens no cable
+2. From a checkout, at the desk and before the next visit to the car, warm the pre-flight cache from
+   the repo root: `node --import ./tools/ts-resolve.mjs tools/preflight-check.ts warm`. It opens no cable
    ([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)).
-5. Build the skills again with `skills/install.sh --no-link` and upload the new `bimmer-bridge` one on
-   claude.ai (**Upload new version**).
-6. `EDIABAS_HISTORY_FILE` can go from the config, if it is there: nothing uses it.
+3. Upload the release's two `.skill` files on claude.ai (**Upload new version**); a checkout builds
+   them with `skills/install.sh --no-link`.
+4. `EDIABAS_HISTORY_FILE` can go from the config, if it is there: nothing uses it.
 
 The stored car sessions and OBD logs of 0.17.0 and earlier are still read. An OBD log of 0.17.0 does
 not say which module answered, so its tables can hold another module's value (the gearbox's, say) as
@@ -123,7 +155,8 @@ as the session file (no VIN, no location). Two new optional keys in `obdReader`:
 false` turns it off (the Unix socket alone, as before), and `"dashboardPort"` fixes its port. This
 changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-optional-obdreader)).
 `tools/obd-dashboard-demo.ts` serves the page with made-up data at the desk
-([obd.md](docs/obd.md#the-live-page)). Not yet run at the car.
+([obd.md](docs/obd.md#the-live-page)). At the car on 2026-12-24 the recorder started it beside the
+log; there is no record of the page being used there.
 
 **Fixes in the server's checks around a send.**
 
@@ -138,7 +171,7 @@ changes the reader path's rule 6 ([safety.md](docs/safety.md#the-obd-reader-opti
   the frame gate still judges it. The analyser also reads most of the opcodes 0x95 to 0xB7 it
   stopped at before (ten of them still end the reading), so it can now refuse a job for a send that comes after one. As before, each send is
   judged as BMW-FAST, so a read framed for KWP2000* can be refused though the gate would allow it.
-  The saved verdicts are judged again once (step 4 above).
+  The saved verdicts are judged again once (step 2 above).
 - **`ediabas_read_faults` and `ediabas_vehicle_status` stop after a final error of one read**, as
   the sweep does: after a `job_timeout`, say, the second request, the fault details and the voltage
   sources are not sent. What was read is shown, and what was not sent is named
@@ -185,7 +218,8 @@ is now replaced at the first call. One that is recording is left alone, and the 
 log ends. A Claude session that still runs the earlier version is told to restart, and does not
 replace the newer recorder.
 
-**OBD reader and recorder fixes.** Tested at the desk with a fake reader; not yet run at the car.
+**OBD reader and recorder fixes.** Tested at the desk with a fake reader. The session of 2026-12-24 ran
+with them, but only a log that goes on with the open reader is known to have been put to the test.
 
 - `obd_read_dtcs` took the first module's answer, and on the E61 the gearbox answers before the
   engine: it could say the warning light was off with it on, and that no freeze frame was stored when
@@ -210,7 +244,8 @@ replace the newer recorder.
   session left: a new session asks the reader its name (`ATI`) before anything but the reset, and
   again after any answer that was not its line's, in time or late (an empty one, or the banner of a
   reader that restarted by itself, is not a request's), or anything it says between two lines. A reader written to while it works can lose the
-  start of a line, and what is left of a request can be another one. Opening takes about a
+  start of a line, and what is left of a request can be another one: of `0104`, `04`, clear codes (the
+  top of these notes). Opening takes about a
   second longer. A reader that cannot be brought in step fails with `[obd_reader_unavailable]`, and
   one that gives a name the bridge does not know as an ELM327's fails with that name in the message.
 - A new call that finds the recorder on its way out starts another one, and no longer fails with
