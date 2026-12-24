@@ -56,6 +56,13 @@ on the path to the car.
   the engine's own version of this: it found its libkline is not its own. The same fix; nothing
   can be read until then.
 
+- **`[policy_unavailable]`**: the MCP server could not load its job policy file, so every
+  `ediabas_*` tool refuses. Nothing was sent. The user reinstalls the bridge, or restores
+  `policy/policy.json` in the checkout, and restarts Claude. Do not retry before that.
+- **`[bad_response]`**: the engine answered a request that runs no job in a form the MCP server cannot
+  read; the two may be different versions. No job ran. The user updates the bridge, so that both come
+  from the same build, and restarts Claude.
+
 ## The cable
 
 - **`[cable_not_found]`**: the cable is not on this machine. If the Windows VM in UTM may have it,
@@ -171,6 +178,13 @@ on the path to the car.
 
 ## Jobs and results
 
+- **`[invalid_arguments]`**: the call was refused before anything was sent. The message says why:
+  correct that and call again. When it says the call came at the wrong time (a sweep, census or drain
+  read with no car session open), do what it names first.
+- **`[bad_request]`**: the engine rejected the request as malformed. Check the arguments; never send it
+  again unchanged. From `ediabas_sweep` or `ediabas_census` it stops the run for good: the engine may
+  be older than the MCP server, so the user updates the bridge and restarts Claude, and only then is
+  the run started again with `restart: true`.
 - **`[ediabas_error]`: read the hint, which depends on EDIABAS's code.** The cable codes (12
   `IFH-0002`, 13 `IFH-0003`) mean check the cable and the OBD plug before blaming the ECU; the
   voltage codes (17, 25, 47) mean stop reading until a charger is on; 19 `IFH-0009` is the ECU not

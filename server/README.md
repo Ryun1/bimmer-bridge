@@ -14,21 +14,8 @@ server's, [`watch/server/`](../watch/server/README.md).
 The tools are all read-only (`readOnlyHint: true`) except `car_log_add` and `car_log_remove`,
 which write the Mac's car log file and send nothing; the tools that send jobs to the car, the five
 `obd_*` tools that talk to the reader, and those two are not marked idempotent. The `obd_*` tools
-are there only when the settings file has `obdReader`. The contract, with every tool, argument and
-error code and how many tools there are, is [docs/tools.md](../docs/tools.md).
-
-| Tool | What it does |
-|---|---|
-| `bridge_health` | this server's version, the engine's (`ediabasd health`), the engine pin, the Ecu folder, the cable's state, the frame gate's list and the job policy on both sides, the approved jobs, and a `WARNING` line for anything that stops a read (a latch, another holder of the cable, a mismatch) |
-| `bridge_logs_list` / `bridge_logs_read` | the engine's own files (its audit log, variants and latch; job traces; cable recordings) in the folders its `health` reports; read a tail or a range, optionally grep (a plain substring). Traces and recordings start with a note that they hold the VIN |
-| `ediabas_list_ecus`, `ediabas_describe` | SGBD (`prg`) and group (`grp`) names; an SGBD's jobs with whether each is runnable, or one job's description, hash, arguments, results and what it sends |
-| `ediabas_vehicle_status` | ignition, battery and cable voltage readings, and voltages from `voltageSources` in the settings when configured |
-| `ediabas_job`, `ediabas_jobs` | one allowed job, or 1–20 in one request, result sets as text (or the engine's JSON with `raw: true`); `timeoutSeconds` 1–60 |
-| `ediabas_read_faults`, `ediabas_watch`, `ediabas_sweep`, `ediabas_census` | fault memory of 1–20 ECUs; one status job watched for changes; `FS_LESEN` or `IDENT` of every expected module, one module at a time, over several calls |
-| `ediabas_drain_read` | the daily battery-drain read (the `KGM_60` history blocks and `N62_TUE` battery jobs, `N62_TUE`'s fault memory and up to 5 more modules', `KGM_60`'s fault and info memory, with details) in up to three steps over several calls, skipping what the car session already holds; when complete, the comparison with the previous read |
-| `ediabas_fault_text`, `ediabas_find_jobs`, `ediabas_changes`, `ediabas_session_report`, `ediabas_fault_history`, `ediabas_module_check`, `ediabas_trend` | read SGBD files or the stored sessions only; nothing is sent to the car |
-| `car_log_add`, `car_log_list`, `car_log_remove` | the owner's dated car log (`<dataDir>/car-log.json`): fuses out and in, locked, drives; listed with the bridge's own sessions and the fuses out now. A file on the Mac only; nothing is sent to the car |
-| `obd_health`, `obd_read`, `obd_read_dtcs`, `obd_log_start`, `obd_log_stop`, `obd_log_status`, `obd_log_list`, `obd_log_read`, `obd_log_compare` | only with `obdReader` set: the Bluetooth OBD reader's health, PIDs read once, the MIL with stored and pending codes and the freeze frame, and a drive log (start, stop, status, list, read, compare two logs); through the recorder, nothing is sent to the K+DCAN cable |
+are there only when the settings file has `obdReader`. Every tool, one line each, is in the table at
+the top of [docs/tools.md](../docs/tools.md), the contract: its arguments, answers and error codes.
 
 **The OBD reader.** The `obd_*` tools reach the reader (over the Mac's serial device for it, or
 over Bluetooth LE through the `obd-ble` helper) through the recorder `obdlogd`

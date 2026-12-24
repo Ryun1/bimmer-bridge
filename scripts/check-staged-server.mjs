@@ -48,6 +48,7 @@ const EXPECTED_TOOLS = [
   "ediabas_sweep",
   "ediabas_trend",
   "ediabas_vehicle_status",
+  "ediabas_visit_report",
   "ediabas_watch",
 ];
 

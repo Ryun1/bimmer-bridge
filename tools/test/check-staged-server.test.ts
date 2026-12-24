@@ -4,7 +4,7 @@
 // tool or answers bridge_health without the engine's lines. The real staged server is checked by
 // release.sh and CI's "Release build" jobs, never built by a test.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,31 +12,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const script = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), "scripts", "check-staged-server.mjs");
 
-const ALL_TOOLS = [
-  "bridge_health",
-  "bridge_logs_list",
-  "bridge_logs_read",
-  "car_log_add",
-  "car_log_list",
-  "car_log_remove",
-  "ediabas_census",
-  "ediabas_changes",
-  "ediabas_describe",
-  "ediabas_drain_read",
-  "ediabas_fault_history",
-  "ediabas_fault_text",
-  "ediabas_find_jobs",
-  "ediabas_job",
-  "ediabas_jobs",
-  "ediabas_list_ecus",
-  "ediabas_module_check",
-  "ediabas_read_faults",
-  "ediabas_session_report",
-  "ediabas_sweep",
-  "ediabas_trend",
-  "ediabas_vehicle_status",
-  "ediabas_watch",
-];
+// The tools a server without `obdReader` registers, from the list server/test/toolsList.test.ts pins.
+const pinned = new URL("../../server/test/data/tools-list.json", import.meta.url);
+const ALL_TOOLS = (JSON.parse(readFileSync(pinned, "utf8")) as { name: string }[]).map((t) => t.name).filter((n) => !n.startsWith("obd_"));
 const GOOD_HEALTH = [
   "MCP server 9.8.7, started 2026-12-14 02:47:31; backend: native",
   "Engine: ediabasd-zig 9.8.7, libkline 0.1.0",
@@ -116,6 +94,15 @@ describe("scripts/check-staged-server.mjs, on fake prefixes", () => {
     const r = check();
     expect(r.status).toBe(1);
     expect(r.out).toContain("tools/list lacks ediabas_read_faults");
+  });
+
+  it("requires every tool the server registers without obdReader, and no other", () => {
+    fakeServer([], GOOD_HEALTH);
+    const r = check();
+    expect(r.status).toBe(1);
+    const lacks = /tools\/list lacks (.+) \(it has: none\)/.exec(r.out);
+    expect(lacks, r.out).not.toBeNull();
+    expect(lacks![1]!.split(", ").sort()).toEqual([...ALL_TOOLS].sort());
   });
 
   it.each([
