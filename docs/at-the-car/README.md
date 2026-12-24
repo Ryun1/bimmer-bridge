@@ -181,7 +181,7 @@ before the bridge sends them. INPA and the bridge never have the cable at the sa
 
 **Not yet run.** `30 48 01` and `30 45 01` to the DME rest on the SGBD files ([safety.md](../safety.md)).
 Do it in the same visit as the oil values, INPA first; `TraceSize` must be large enough to keep the page (on
-2026-12-24 1024 kept only the last seconds: the owner sets 16384).
+2026-12-24 1024 kept only the last seconds: the owner sets 32767, and `TraceHistory = 20` to keep the older files).
 
 - [ ] Engine warm and idling. In INPA, the DME's lambda page (`F5` Status, then `F5`): write down both rear
       O2 voltages, close INPA, copy `ifh.trc`.
