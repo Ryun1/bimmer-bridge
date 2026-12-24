@@ -110,11 +110,13 @@ steps: [docs/install.md](docs/install.md).
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Release 0.17.0 is the latest: job policy version 8, telegram rule version 2, OBD line policy
-version 1, and one backend, the bridge's own engine on this machine. New in it: the optional
-Bluetooth OBD reader, the car log and the daily drain read. Of these, only the reader over
-Bluetooth Classic has been at the car, once; the reader over Bluetooth LE, the car log and the
-drain read have not ([CHANGELOG.md](CHANGELOG.md#what-changed-in-0170)).
+Release 0.18.0 is the latest: job policy version 8, telegram rule version 2, OBD line policy
+version 1, and one backend, the bridge's own engine on this machine. **If you use a Bluetooth OBD
+reader with 0.17.0, update:** that release could clear the car's fault codes by accident after a
+request times out ([CHANGELOG.md](CHANGELOG.md#what-changed-in-0180)). New in 0.18.0: a visit to
+the car as one file, a live page of an OBD log, and a sweep that reads the idents in the same pass.
+Nothing new in it has been run over the cable yet; its Bluetooth Classic side had one short
+session at the car, before the last fixes, and its Bluetooth LE side has had none.
 
 The VM backend is removed, and a setting that asks for it is refused
 ([install.md](docs/install.md#if-you-used-the-vm-backend)); to keep using the VM backend,

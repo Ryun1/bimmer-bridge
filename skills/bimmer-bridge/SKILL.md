@@ -63,7 +63,8 @@ detail of `ediabas_describe`, are in `references/car-tools.md`.
 
 Names are base names; the prefix differs between Claude Code and the desktop app. The bridge may
 be older than this skill: the OBD reader (`obd_*`), the car log (`car_log_*`) and the drain read
-(`ediabas_drain_read`) are from release 0.17.0, and `bridge_health` gives the version (the
+(`ediabas_drain_read`) are from release 0.17.0, the visit report (`ediabas_visit_report`) from
+0.18.0, and `bridge_health` gives the version (the
 `obd_*` tools also need `obdReader` in the settings). If a tool listed here is missing from the
 session, ask the user to update the bridge and restart Claude. Never get a missing result another
 way.
