@@ -156,6 +156,45 @@ at the car: [history/](../history/README.md).
       plugged into the car overnight. Log it with `car_log_add` (the charger off, the car locked,
       a fuse back in).
 
+## The DME's oil values: first run
+
+**The trace is done (2026-12-26): INPA sent `83 12 F1 30 0E 01`**
+([results](../history/results/2026-12-26-car-session.md)). **The bridge's own run is not.** It needs INPA's
+page again only for the values, with the engine warm: on 2026-12-26 it was cold and off. INPA and the bridge never have the cable at the same time.
+
+- [ ] In the VM, the owner sets `IfhTrace = 3` in `C:\EDIABAS\BIN\EDIABAS.INI` if it is not (INPA closed).
+- [ ] The engine warm, at idle or just stopped with the ignition on, the car level. The cable passed to the VM.
+- [ ] Start INPA, go straight to the DME's Oil values page (`F5` Status, then `Shift`+`F4`), write down every
+      value with its unit, and close INPA.
+- [ ] Copy `C:\EDIABAS\TRACE\ifh.trc` at once: the next tool can overwrite it. It can hold the VIN, so it
+      stays on this Mac.
+- [ ] In the trace, the requests to the DME (`8x 12 F1 …`) while the page was open. Watch for:
+      `83 12 F1 30 0E 01`. If INPA sent another `$30` telegram for the page, or none, stop here: the entry
+      is reviewed again before the bridge runs the job.
+- [ ] The cable back to the Mac, `bridge_health`, `ediabas_vehicle_status`, then `ediabas_job` `N62_TUE`
+      `STATUS_MESSWERTE_OEL`. Watch for: `JOB_STATUS` `OKAY` and five `STAT_OEL…_WERT` values near INPA's.
+  - `[frame_refused]`: the job sent something else. Stop as [above](#ignition-on).
+- [ ] Write both sets of values, and the trace's request lines, into the skill's job cookbook and
+      the note of the entry in `policy/telegrams.json`.
+
+## The DME's rear O2 voltages and the battery sensor's identity: first run
+
+**The trace is done (2026-12-26): INPA sent `83 12 F1 30 48 01` and `83 12 F1 30 45 01`**
+([results](../history/results/2026-12-26-car-session.md)). **The bridge's own run is not.**
+Do it in the same visit as the oil values, INPA first; `TraceSize` must be large enough to keep the page (on
+2026-12-24 1024 kept only the last seconds: the owner sets 32767, and `TraceHistory = 20` to keep the older files).
+
+- [ ] Engine warm and idling. In INPA, the DME's lambda page (`F5` Status, then `F5`): write down both rear
+      O2 voltages, close INPA, copy `ifh.trc`.
+- [ ] In the trace, watch for: `83 12 F1 30 48 01` and `83 12 F1 30 45 01`. If INPA sent another `$30`
+      telegram for the rear sensors, stop here: the entries are reviewed again first.
+- [ ] The cable back to the Mac, `bridge_health`, `ediabas_vehicle_status`, then `ediabas_jobs` with `N62_TUE`
+      `STATUS_L_SONDE_H`, `STATUS_L_SONDE_2_H` and `IDENT_IBS`. Watch for: `JOB_STATUS` `OKAY` from each, and
+      voltages near INPA's.
+  - `[frame_refused]`: the job sent something else. Stop as [above](#ignition-on).
+- [ ] Write the values into the skill's job cookbook and the note of each entry in `policy/telegrams.json`.
+      Leave out the battery sensor's serial number.
+
 ## Afterwards
 
 - [ ] `bridge_health` at the desk. Watch for: a `WARNING: LATCHED` line; if there is one, decide

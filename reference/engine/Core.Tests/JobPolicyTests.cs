@@ -119,7 +119,7 @@ public class JobPolicyTests
     {
         Assert.True(JobPolicy.Embedded.Loaded, JobPolicy.Embedded.LoadError);
         Assert.Equal(8, JobPolicy.Embedded.Version);
-        Assert.StartsWith("2026-12-12: ", JobPolicy.Embedded.Revision);
+        Assert.StartsWith("2026-12-24: ", JobPolicy.Embedded.Revision);
         Assert.Contains("lösch", JobPolicy.Embedded.ScreenTerms);
         Assert.Equal(["beschreibung", "umsetzer"], JobPolicy.Embedded.ScreenIgnore);
     }

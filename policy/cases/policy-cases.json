@@ -726,6 +726,38 @@
    "note": "double underscore still matches the pattern; the description screen decides"
   },
   {
+   "ecu": "N62_TUE",
+   "job": "IDENT_IBS",
+   "allowed": true,
+   "rule": "allow.global",
+   "screen": false,
+   "note": "the battery sensor's identification: sends $22 40 21"
+  },
+  {
+   "ecu": "D_MOTOR",
+   "job": "IDENT_IBS",
+   "allowed": true,
+   "rule": "allow.global",
+   "screen": false,
+   "note": "group name"
+  },
+  {
+   "ecu": "N62_TUE",
+   "job": "IDENT_IBS_X",
+   "allowed": false,
+   "rule": "default_deny",
+   "screen": false,
+   "note": "only the exact name is allowed"
+  },
+  {
+   "ecu": "TMODE",
+   "job": "IDENT_IBS",
+   "allowed": false,
+   "rule": "ecu_restricted",
+   "screen": false,
+   "note": "global names do not apply to a restricted ECU"
+  },
+  {
    "ecu": "NVE_65",
    "job": "IDENT_X",
    "allowed": false,

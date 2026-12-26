@@ -14,6 +14,25 @@ link targets are updated, so links still resolve). For the current layout and st
 - Docs: `server/README.md` links to [tools.md](docs/tools.md) instead of its own, outdated table;
   `architecture.md` and `development.md` are up to date with the code.
 
+**The DME's oil values can be read.** The telegram rule has a third reviewed `$30` telegram: `30 0E 01`
+to the engine computer (address `12`), the oil sensor's current state. With it `N62_TUE`
+`STATUS_MESSWERTE_OEL` is no longer refused: it gives the short- and long-term mean oil level, the
+sensor's level, the oil temperature and the permittivity.
+
+**Two more reads that INPA has, for the same engine computer.** The telegram rule has a fourth and a fifth
+reviewed `$30` telegram, `30 48 01` and `30 45 01` to address `12`: the rear O2 sensor voltages, bank 1 and
+bank 2 (`N62_TUE` `STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H`, refused until now). The job policy allows
+`IDENT_IBS`, the battery sensor's part number, serial number and versions, a plain `$22` read.
+
+The three `$30` entries come from the SGBD files, and INPA's trace at the car on 2026-12-26 shows INPA
+sending the same bytes ([the results](docs/history/results/2026-12-26-car-session.md)). The bridge itself has not run the four jobs at the car yet ([the first
+runs](docs/at-the-car/README.md#the-dmes-oil-values-first-run)). The engine and the server must be of the
+same build: run `scripts/update-mac.sh` and restart Claude.
+
+**At the car on 2026-12-26, with 0.18.0:** the first `ediabas_drain_read` and the first sweep with
+`census: true` each finished in one call, and the OBD reader answered a read after a log that had reached its
+time limit, with no new pairing.
+
 ## What changed in 0.18.0
 
 **Update if you use a Bluetooth OBD reader (`obdReader`) with 0.17.0: that release could clear the

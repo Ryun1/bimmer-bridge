@@ -5,6 +5,9 @@
   "adapterReads": ["FA", "FD", "FE"],
   "exact": [
     { "address": "57", "data": "30 91 01 01", "note": "NVE_65 STATUS_BORDNETZSPANNUNG: the voltage source; $30 report current state (2026-11-23 at the car)" },
-    { "address": "78", "data": "30 45 01", "note": "IHKA60 STATUS_VERBRAUCHERREDUZIERUNG: $30 report current state (2026-11-23 at the car)" }
+    { "address": "78", "data": "30 45 01", "note": "IHKA60 STATUS_VERBRAUCHERREDUZIERUNG: $30 report current state (2026-11-23 at the car)" },
+    { "address": "12", "data": "30 0E 01", "note": "N62_TUE STATUS_MESSWERTE_OEL: the oil sensor; $30 report current state (from the SGBD files, 2026-12-24; seen in INPA's trace at the car, 2026-12-26)" },
+    { "address": "12", "data": "30 48 01", "note": "N62_TUE STATUS_L_SONDE_H: the rear O2 sensor voltage, bank 1; $30 report current state (from the SGBD files, 2026-12-24; seen in INPA's trace at the car, 2026-12-26)" },
+    { "address": "12", "data": "30 45 01", "note": "N62_TUE STATUS_L_SONDE_2_H: the rear O2 sensor voltage, bank 2; $30 report current state (from the SGBD files, 2026-12-24; seen in INPA's trace at the car, 2026-12-26)" }
   ]
 }

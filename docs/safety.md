@@ -559,9 +559,35 @@ only. The reasons are quoted as the file has them: "the agent" in them is the en
 | `NVE_65` `STATUS_PAIRING` | would latch | sends 31 FA; the gate refuses it and latches the agent (0.10.0) |
 
 The `$30` of `STATUS_CAS_DIAGNOSE` is report-current-state, read-like by content, but the
-telegram rule allows `$30` only as two reviewed exact telegrams (for `NVE_65` and `IHKA60`), so on
+telegram rule allows `$30` only as five reviewed exact telegrams (for `NVE_65`, `IHKA60` and, three of them, the DME), so on
 the CAS the gate would refuse it and latch: the same decision as for `STATUS_WAKEUP_HISTORY`.
-`$31` and `$30` stay refused on the CAS by the telegram rule too. A key-material job is refused on
+`$31` and `$30` stay refused on the CAS by the telegram rule too.
+
+The DME's, `30 0E 01` to address `12`, is the oil sensor's current state (`N62_TUE`
+`STATUS_MESSWERTE_OEL`), added on the owner's word on 2026-12-24 from the SGBD files. INPA's trace at the
+car on 2026-12-26 shows INPA sending the same bytes for its Oil values page, and the DME answering
+([results](history/results/2026-12-26-car-session.md)). Of the 1,604 SGBD files in the owner's folder the engine lists the jobs of 1,245. In those, an
+engine computer's job with the request `30 0E 01` in its code is always a `STATUS_` job, and reads the oil
+sensor (in the M engines' files also the battery sensor). In `N62_TUE` itself every `$30` request with
+`01` is in a job that reads, and every one with `00`, `04`, `07` or `08` in a `STEUERN_` job.
+**The same bytes are not a read everywhere:** in the controller's file `zbe_60_2` (address `67`) they switch
+on a test mode (`_SCHALTPUNKT_PRUEFMODUS`, which the job policy refuses by name too). So the entry's
+address matters as much as its bytes.
+
+The DME's `30 48 01` and `30 45 01` are the rear O2 sensors' voltages, bank 1 and bank 2 (`N62_TUE`
+`STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H`; each job sends that one request and nothing else). They
+were added on the owner's word on 2026-12-24 on the same footing, and the same trace shows both, answered,
+for INPA's page of the O2 sensors.
+In the same 1,245 files an engine computer's job with either request is always a `STATUS_` job: the
+rear O2 voltage or a block of raw analogue readings. INPA's own page for this engine runs both jobs.
+`30 45 01` was already on the list for `IHKA60` at address `78`, where it reads another value; each
+entry holds for its own address only.
+
+The rule goes by address, so these entries hold for any engine computer at `12`. The gate matches all three bytes:
+any other parameter, one more byte or another address is refused
+(`policy/cases/telegram-cases.json`).
+
+A key-material job is refused on
 what its results return, not on its name: the audit that chose them, with the CAS jobs it left
 runnable, is a record in
 [history/research/2026-12-03-cas-key-material-audit.md](history/research/2026-12-03-cas-key-material-audit.md).
@@ -578,6 +604,10 @@ each with what it sends.
 Version 8 of the policy added the `FA` rules: `FA` became a restricted ECU, and its offline
 decoder `FA_STREAM2STRUCT` may take a Windows-1252 byte argument of up to 400 characters
 (`allow.byteArgs`).
+
+`IDENT_IBS` joined the names allowed on every ECU on 2026-12-24, on the owner's word: the battery
+sensor's part number, serial number and versions. In the owner's SGBD files each telegram found in a job of that
+name is `$22 40 21`, a plain read. The policy's version stays 8, as its shape did not change.
 
 ## The pre-flight telegram check
 
