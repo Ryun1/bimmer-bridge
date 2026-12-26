@@ -1,4 +1,5 @@
-// Every error code the server can produce is listed in docs/tools.md, the one home for codes.
+// Every error code the server can produce is listed in docs/tools.md, the one home for codes, and the
+// bimmer-bridge skill says what to do about each: in SKILL.md, or in its references/errors.md.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { LOCAL_ERROR_CODES } from "../src/errors.js";
@@ -21,5 +22,16 @@ describe("docs/tools.md lists every error code", () => {
 
   it.each([...LOCAL_ERROR_CODES, ...agentCodes])("%s", (code) => {
     expect(toolsMd).toContain(`\`${code}\``);
+  });
+});
+
+describe("the bimmer-bridge skill covers every error code", () => {
+  const skill = ["SKILL.md", "references/errors.md"]
+    .map((f) => readFileSync(new URL(`../../skills/bimmer-bridge/${f}`, import.meta.url), "utf8"))
+    .join("\n");
+
+  it.each([...new Set([...LOCAL_ERROR_CODES, ...agentCodes])])("%s", (code) => {
+    // As the skill writes a code: `[code]`, or `code` alone.
+    expect(skill.includes(`\`[${code}]\``) || skill.includes(`\`${code}\``)).toBe(true);
   });
 });

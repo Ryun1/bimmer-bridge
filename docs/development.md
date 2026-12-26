@@ -372,13 +372,14 @@ installs only the four rule files.
    are; `toolsList.test.ts` holds the whole tools/list answer to `data/tools-list.json`, rewritten
    with `npx vitest run test/toolsList.test.ts -u`), then run the MCP server's suite.
 4. Add it to `EXPECTED_TOOLS` in `scripts/check-staged-server.mjs`, which a release's staged server
-   must list.
+   must list (`tools/test/check-staged-server.test.ts` holds it to `data/tools-list.json`; the
+   `obd_*` tools are not in it, as the staged server runs without `obdReader`).
 5. Teach the skill: `skills/bimmer-bridge/SKILL.md` and the reference file it belongs in under
    `skills/bimmer-bridge/references/`, and the skill's short changelog
    (`skills/bimmer-bridge/references/changelog.md`). Skill reference files hold only what a real
-   session returned.
-6. Add it to the `## Unreleased` section of [CHANGELOG.md](../CHANGELOG.md), and to the table in
-   [server/README.md](../server/README.md#tools).
+   session returned. A new error code goes in `SKILL.md` or `references/errors.md` too:
+   `server/test/errorCodesDoc.test.ts` fails on one that neither names.
+6. Add it to the `## Unreleased` section of [CHANGELOG.md](../CHANGELOG.md).
 
 ### Allowing or refusing a job
 
@@ -429,7 +430,7 @@ The skills are instruction files with their own rules (see [skills/README.md](..
 `--no-link` skips the links. `scripts/make-skill-files.sh --out DIR` runs it with `--no-link` and copies
 the files a release uploads.
 
-The evals in `skills/evals/` are eight documents, each a prompt, what a good session does and what
+The evals in `skills/evals/` are documents, each a prompt, what a good session does and what
 counts as a failure. They are run by hand in a fresh Claude Code session at the desk, once with the
 skills and once without, against the replay engine (`ediabasd-replay`) on a recording of the
 owner's: no recording made at the car is committed, so none can run in CI.
@@ -726,5 +727,6 @@ From [PLAN.md section 12](history/PLAN.md#12-working-agreements-for-claude-code)
   after the owner confirms the cable is not plugged into the car.
 - Contracts first: change [api.md](api.md) or [tools.md](tools.md), then the code on both
   sides.
-- Skill reference files hold only what a real session returned, committed with the fixtures
-  they came from.
+- Skill reference files hold only what a real session returned. The recording it came from stays
+  with the owner: none made at the car is committed (the plan's rule, from when they were, asked for
+  both in one commit).
