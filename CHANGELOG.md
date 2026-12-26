@@ -7,7 +7,12 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-Nothing on main since 0.18.0 yet.
+- The `bimmer-bridge` skill says what to do about four more error codes: `bad_request`, `bad_response`,
+  `invalid_arguments` and `policy_unavailable`. A test now fails when the skill leaves out a code.
+- The release check requires `ediabas_visit_report`, and a test holds its tool list to the tools the
+  server registers. In 0.18.0 the check did not look for that tool.
+- Docs: `server/README.md` links to [tools.md](docs/tools.md) instead of its own, outdated table;
+  `architecture.md` and `development.md` are up to date with the code.
 
 ## What changed in 0.18.0
 
