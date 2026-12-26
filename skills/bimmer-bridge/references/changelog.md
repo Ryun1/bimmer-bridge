@@ -4,6 +4,15 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are `CHANGELOG.md` in the repo.
 `bridge_health` shows which version the MCP server and the engine run.
 
+- **0.18.0** (update the bridge; the job policy, version 8, is unchanged). **With a Bluetooth OBD
+  reader, 0.17.0 must be updated before the `obd_*` tools are used again:** after a request timed out
+  it could write to a reader still at work, which could turn a read into "clear codes". New things to
+  ask for: a visit to the car as one HTML file for a mechanic (`ediabas_visit_report`); a live page of
+  a log in the browser; a log as CSV (`bimmer-bridge-obdlog export`) or as a table to chart
+  (`obd_log_read` with `pids`); the idents in the same pass as the sweep (`ediabas_sweep` with
+  `census: true`). `obd_read_dtcs` now names the module each answer came from; 0.17.0 could give the
+  gearbox's as the engine's. A stopped log leaves the reader open for the next call.
+
 - **0.17.0** (update the bridge; the job policy, version 8, is unchanged). New things to ask for:
   log a drive with a Bluetooth OBD reader (`obd_*`, only with `obdReader` in the settings; a log
   outlives Claude), including a 10-minute cold-start log (`preset: "coldstart"`) and the fuel trims of two logs side by side (`obd_log_compare`); keep a dated car
