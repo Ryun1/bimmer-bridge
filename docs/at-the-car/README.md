@@ -158,9 +158,9 @@ at the car: [history/](../history/README.md).
 
 ## The DME's oil values: first run
 
-**Not yet run.** The telegram rule's entry for `30 0E 01` to the DME rests on the SGBD files
-([safety.md](../safety.md)). This checks it against INPA. INPA's trace comes first: it shows the bytes
-before the bridge sends them. INPA and the bridge never have the cable at the same time.
+**The trace is done (2026-12-26): INPA sent `83 12 F1 30 0E 01`**
+([results](../history/results/2026-12-26-car-session.md)). **The bridge's own run is not.** It needs INPA's
+page again only for the values, with the engine warm: on 2026-12-26 it was cold and off. INPA and the bridge never have the cable at the same time.
 
 - [ ] In the VM, the owner sets `IfhTrace = 3` in `C:\EDIABAS\BIN\EDIABAS.INI` if it is not (INPA closed).
 - [ ] The engine warm, at idle or just stopped with the ignition on, the car level. The cable passed to the VM.
@@ -179,7 +179,8 @@ before the bridge sends them. INPA and the bridge never have the cable at the sa
 
 ## The DME's rear O2 voltages and the battery sensor's identity: first run
 
-**Not yet run.** `30 48 01` and `30 45 01` to the DME rest on the SGBD files ([safety.md](../safety.md)).
+**The trace is done (2026-12-26): INPA sent `83 12 F1 30 48 01` and `83 12 F1 30 45 01`**
+([results](../history/results/2026-12-26-car-session.md)). **The bridge's own run is not.**
 Do it in the same visit as the oil values, INPA first; `TraceSize` must be large enough to keep the page (on
 2026-12-24 1024 kept only the last seconds: the owner sets 32767, and `TraceHistory = 20` to keep the older files).
 

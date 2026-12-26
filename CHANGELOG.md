@@ -14,6 +14,25 @@ link targets are updated, so links still resolve). For the current layout and st
 - Docs: `server/README.md` links to [tools.md](docs/tools.md) instead of its own, outdated table;
   `architecture.md` and `development.md` are up to date with the code.
 
+**The DME's oil values can be read.** The telegram rule has a third reviewed `$30` telegram: `30 0E 01`
+to the engine computer (address `12`), the oil sensor's current state. With it `N62_TUE`
+`STATUS_MESSWERTE_OEL` is no longer refused: it gives the short- and long-term mean oil level, the
+sensor's level, the oil temperature and the permittivity.
+
+**Two more reads that INPA has, for the same engine computer.** The telegram rule has a fourth and a fifth
+reviewed `$30` telegram, `30 48 01` and `30 45 01` to address `12`: the rear O2 sensor voltages, bank 1 and
+bank 2 (`N62_TUE` `STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H`, refused until now). The job policy allows
+`IDENT_IBS`, the battery sensor's part number, serial number and versions, a plain `$22` read.
+
+The three `$30` entries come from the SGBD files, and INPA's trace at the car on 2026-12-26 shows INPA
+sending the same bytes ([the results](docs/history/results/2026-12-26-car-session.md)). The bridge itself has not run the four jobs at the car yet ([the first
+runs](docs/at-the-car/README.md#the-dmes-oil-values-first-run)). The engine and the server must be of the
+same build: run `scripts/update-mac.sh` and restart Claude.
+
+**At the car on 2026-12-26, with 0.18.0:** the first `ediabas_drain_read` and the first sweep with
+`census: true` each finished in one call, and the OBD reader answered a read after a log that had reached its
+time limit, with no new pairing.
+
 ## What changed in 0.18.0
 
 **Update if you use a Bluetooth OBD reader (`obdReader`) with 0.17.0: that release could clear the
@@ -91,21 +110,6 @@ the car.
 - On Linux, a scan for programs holding the cable that runs out of descriptors or memory refuses
   the cable, as on a Mac, instead of missing a holder.
 
-**The DME's oil values can be read.** The telegram rule has a third reviewed `$30` telegram: `30 0E 01`
-to the engine computer (address `12`), the oil sensor's current state. With it `N62_TUE`
-`STATUS_MESSWERTE_OEL` is no longer refused: it gives the short- and long-term mean oil level, the
-sensor's level, the oil temperature and the permittivity. The entry rests on the SGBD files, not on a
-trace; not run at the car ([safety.md](docs/safety.md), [the first
-run](docs/at-the-car/README.md#the-dmes-oil-values-first-run)). The engine and the server must be of the
-same build: run `scripts/update-mac.sh` and restart Claude.
-
-**Two more reads that INPA has, for the same engine computer.** The telegram rule has a fourth and a fifth reviewed
-`$30` telegram, `30 48 01` and `30 45 01` to address `12`: the rear O2 sensor voltages, bank 1 and bank 2
-(`N62_TUE` `STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H`, refused until now). The job policy allows
-`IDENT_IBS`, the battery sensor's part number, serial number and versions, a plain `$22` read. As with
-the oil values: from the SGBD files, not run at the car ([the first
-run](docs/at-the-car/README.md#the-dmes-rear-o2-voltages-and-the-battery-sensors-identity-first-run)).
-
 **From the reader's log at the car on 2026-12-24.** None of it has been run at the car yet.
 
 - A stopped log, and one that reached its time limit, leave the OBD reader open for the next call; the
@@ -118,7 +122,7 @@ run](docs/at-the-car/README.md#the-dmes-rear-o2-voltages-and-the-battery-sensors
 - `ediabas_describe` and `ediabas_find_jobs` ask the pre-flight telegram check too: a job it would stop
   shows `would be refused before sending: …` with the send, is not counted as runnable, and
   `allowedOnly` hides it. `N62_TUE` `STATUS_MESSWERTE_OEL` (oil values, which also sends `$30 0E 01`) was shown as
-  runnable; a run was always stopped before sending.
+  runnable; a run was always stopped before sending. No rule has changed.
 - A preset `warmidle`; PIDs 34 to 3B, the wide-band O2 sensors that report a current.
 - `fuel_status` prints what it means, and fuel trims read or logged in open loop are pointed out.
 - `obd_log_status` says how long a log with a time limit has left; `obd_log_stop` and the summary say when

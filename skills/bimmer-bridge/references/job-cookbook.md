@@ -245,8 +245,9 @@ refused by name, the same decision as `STATUS_WAKEUP_HISTORY`; the telegram
 rule is unchanged. Since 0.14.0 the MCP server's pre-flight would also stop it before sending
 (`[job_would_latch]`).
 
-**`N62_TUE` `STATUS_MESSWERTE_OEL`, the oil values.** Read from the file on 2026-12-24; not yet run by the
-bridge, so record here what the first run returns.
+**`N62_TUE` `STATUS_MESSWERTE_OEL`, the oil values.** Read from the file on 2026-12-24; INPA sent the same
+`$30` request at the car on 2026-12-26, and the DME answered. Not yet run by the bridge, so record here what
+the first run returns.
 - It sends `$22 40 00` for the short- and long-term mean level (`STAT_OELNIV_KURZMITTEL_WERT`,
   `STAT_OELNIV_LANGMITTEL_WERT`, mm), then `$30 0E 01` for the sensor's own level
   (`STAT_OELNIV_SENSOR_WERT`, mm), temperature (`STAT_OELTEMP_SENSOR_WERT`, °C) and permittivity
@@ -259,8 +260,9 @@ bridge, so record here what the first run returns.
   its raw reply, `_TEL_ANTWORT`, holds the two means at bytes 45 and 46, counted from the reply's `62`,
   × 0.29296875 mm (not confirmed at the car).
 
-**`N62_TUE` `STATUS_L_SONDE_H`, `STATUS_L_SONDE_2_H` and `IDENT_IBS`.** Read from the file on 2026-12-24; not
-yet run by the bridge, so record here what the first run returns.
+**`N62_TUE` `STATUS_L_SONDE_H`, `STATUS_L_SONDE_2_H` and `IDENT_IBS`.** Read from the file on 2026-12-24; INPA
+sent the two `$30` requests at the car on 2026-12-26, and the DME answered. Not yet run by the bridge, so record
+here what the first run returns.
 - The rear O2 sensor voltages (after the catalytic converter), bank 1 (`STAT_L_SONDE_H_WERT`) and bank 2
   (`STAT_L_SONDE_2_H_WERT`), each with its unit in `…_EINH`. They send `$30 48 01` and `$30 45 01`, reviewed exact
   telegrams to the DME; a bridge older than that refuses the jobs. One reading is a moment, not a verdict on a
