@@ -671,7 +671,7 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   `job-cases.json` hold unchanged. The cost if rejected: every job pays up to a poll's sleep
   after it has finished. Kept wrongly: none known; a wake-up that is lost costs one poll's
   50 ms, as before, never a hang.
-- D75 (proposed, to be confirmed by Ryan; performance): `jobs` takes `startWithinSeconds`, a
+- D75 (confirmed by Ryan 2026-12-26; performance): `jobs` takes `startWithinSeconds`, a
   whole number of seconds, at least 1, read as `timeoutSeconds` is (`src/service/request.zig`,
   `wholeSeconds`). Once the request has run that long, each item not yet started is answered
   `not_run` with "The request reached its N s start limit before this job started."
@@ -679,7 +679,9 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   `null` is no limit. The reference has no such parameter: it refuses the key as an unknown
   property, as both engines do on `job`. It lets a client send several jobs as one request (one
   open of the cable) and still bound when the last one may start, which the server's sweep uses
-  for its groups of modules. No golden case drives it (the golden files are shared with the
+  for its groups of modules. At the car on 2026-12-26 a sweep of 43 modules sent it with every group and
+  finished in one call; no group reached the limit
+  ([results](../docs/history/results/2026-12-26-car-session.md)). No golden case drives it (the golden files are shared with the
   reference); the Zig files' own tests hold it (`service.zig`
   "startWithinSeconds: no item starts once the request has run that long", `request.zig` "jobs:
   startWithinSeconds is absent, null or a whole number of seconds"). The cost if
