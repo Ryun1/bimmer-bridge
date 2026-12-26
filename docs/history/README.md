@@ -29,6 +29,7 @@ names the records use.
 | Trip E: the Zig engine at the car | [results/m3-results.md, part 7](results/m3-results.md#part-7-trip-e); its result: [section 60](results/m3-results.md#60-result) |
 | Trip F: the Zig engine as the default, at the car | [results/m3-results.md, part 8](results/m3-results.md#part-8-trip-f); its result: [section 72](results/m3-results.md#72-result) |
 | The OBD reader's first run, 2026-12-20 | [results/2026-12-20-obd-first-run.md](results/2026-12-20-obd-first-run.md) |
+| The car session of 2026-12-26: first drain read and one-pass sweep, INPA's requests for PR #201 | [results/2026-12-26-car-session.md](results/2026-12-26-car-session.md) |
 | Decision: the bridge's own engine becomes the default | [specs/2026-12-04-native-default-design.md](specs/2026-12-04-native-default-design.md#intent) |
 | The deep review's fixes and architecture proposals 1 to 5, 2026-12-22: what was built, the decisions taken and what waits for the owner | [results/2026-12-22-review-fixes-and-architecture.md](results/2026-12-22-review-fixes-and-architecture.md) |
 | Decision: the Zig engine replaces the .NET engine | [the roadmap's P7](specs/2026-12-04-native-engine-remaining-roadmap.md#p7-switch-over), [plans/2026-12-05-zig-switch-over.md](plans/2026-12-05-zig-switch-over.md); the desk check: [results/m3-results.md, section 65](results/m3-results.md#65-the-switch-over-at-the-desk-plan-7-task-8) |
