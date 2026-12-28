@@ -459,7 +459,7 @@ code is listed in [tools.md](tools.md#errors).
 | **cable_in_use**, or `WARNING: <name> (pid <n>) has the cable open` | another program holds the cable: another `ediabasd`, a `kline` command, a terminal, another Claude session | Close it, then ask once more. Do not retry in a loop |
 | **cable_permission** | Linux: no udev rule or group for the cable | [On Linux](#what-you-need) |
 | **cable_unsupported** | the adapter is not an FTDI FT232R | Only that cable is supported |
-| **ediabas_error** `IFH-0003`, or 13 | no valid echo came back from the cable: its switch, the ignition, or the plug at either end. The first read after the cable is plugged in can fail this way with everything in order | Check the switch is on K-line, the ignition is on and the cable is seated; the request may have reached the car, so do not repeat it without deciding to |
+| **ediabas_error** `IFH-0003`, or 13 | no valid echo came back from the cable: its switch, the ignition, or the plug at either end. The first read after the cable is plugged in can fail this way with everything in order, also when `ediabas_vehicle_status` ran first | Check the switch is on K-line, the ignition is on and the cable is seated; the request may have reached the car, so do not repeat it without deciding to |
 | **ediabas_error** `IFH-0009` | the ECU did not answer: ignition off, module not fitted or asleep, or the SGBD does not match it | Check `ediabas_vehicle_status`, then decide before trying again |
 | **frame_refused** | the bridge is latched | [The latch](#the-latch-and-ediabasd-unlatch). Never retry |
 | **job_not_allowed**, **job_would_latch** | the job policy or the pre-flight refused the job | By design: the bridge only reads. Writes are done by hand in INPA or NCS Expert |

@@ -48,7 +48,8 @@ After the general checklist comes the owner's next visit, for the reader's Bluet
 - [ ] A short log: `obd_log_start` (the `drive` preset), a few minutes, then `obd_log_stop`.
       Watch for: the summary's gap lines.
 - [ ] `spp`: within a minute or two of that stop, `obd_read` with `rpm`. Watch for: a value, with no new
-      pairing (since 2026-12-24 a stopped log leaves the reader open; not yet run at the car).
+      pairing (since 2026-12-24 a stopped log leaves the reader open; at the car on 2026-12-26 this held
+      after a log that reached its time limit, and a log stopped by hand has not been tried).
 - [ ] Take the reader out when done, and always before the cable goes in. Watch for: it stays out
       when the car is parked ([obd.md](../obd.md#battery)).
 
