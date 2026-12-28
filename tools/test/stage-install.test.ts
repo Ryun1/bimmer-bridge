@@ -41,6 +41,7 @@ function fakeTree() {
   put("server/dist/index.js", "#!/usr/bin/env node\n");
   put("server/dist/obdlog.js", "#!/usr/bin/env node\n");
   put("server/dist/obdlogd.js", "#!/usr/bin/env node\n");
+  put("server/dist/setup.js", "#!/usr/bin/env node\n");
   const pkg = { name: "fake-mcp", version: "9.8.7", dependencies: { dep: "1.0.0" }, devDependencies: { vitest: "1.0.0", typescript: "1.0.0", "@types/node": "1.0.0" } };
   put("server/package.json", JSON.stringify(pkg));
   const lockPackages: Record<string, unknown> = { "": { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies } };
@@ -53,6 +54,7 @@ function fakeTree() {
   put("server/src/index.ts", "// source, not shipped\n");
   put("server/src/obdlog.ts", "// source, not shipped\n");
   put("server/src/obdlogd.ts", "// source, not shipped\n");
+  put("server/src/setup.ts", "// source, not shipped\n");
   put("config.local.example.json", "{}\n");
   put("config.local.json", '{"_": "the owner\'s settings, never shipped"}\n');
   put("skills/dist/bimmer-bridge.skill", "zip");
@@ -76,7 +78,7 @@ beforeEach(() => {
   // (OBD_BLE_PATH as "(unset)" when it is unset).
   writeFileSync(
     join(fakeBin, "node"),
-    `#!/bin/sh\nprintf '{"EDIABASD_PATH": "%s", "EDIABAS_LOCAL_CONFIG": "%s", "OBD_BLE_PATH": "%s", "argv0": "%s"}\\n' "$EDIABASD_PATH" "$EDIABAS_LOCAL_CONFIG" "\${OBD_BLE_PATH-(unset)}" "$1"\n`,
+    `#!/bin/sh\nprintf '{"EDIABASD_PATH": "%s", "EDIABAS_LOCAL_CONFIG": "%s", "OBD_BLE_PATH": "%s", "argv0": "%s", "args": ["%s", "%s"]}\\n' "$EDIABASD_PATH" "$EDIABAS_LOCAL_CONFIG" "\${OBD_BLE_PATH-(unset)}" "$1" "$2" "$3"\n`,
   );
   chmodSync(join(fakeBin, "node"), 0o755);
   // The fake uname: prints $FAKE_UNAME_S for -s (stageOn() puts it first on PATH).
@@ -135,15 +137,15 @@ function walk(dir: string): string[] {
   return out;
 }
 
-function runWithFakeNode(launcher: string, o: { cwd?: string; env?: Record<string, string> } = {}) {
-  const r = spawnSync(launcher, [], {
+function runWithFakeNode(launcher: string, o: { cwd?: string; env?: Record<string, string>; args?: string[] } = {}) {
+  const r = spawnSync(launcher, o.args ?? [], {
     encoding: "utf8",
     timeout: 20_000,
     cwd: o.cwd ?? tmp,
     env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: "/test-home", ...o.env },
   });
   expect(r.status, r.stderr).toBe(0);
-  const got = JSON.parse(r.stdout) as { EDIABASD_PATH: string; EDIABAS_LOCAL_CONFIG: string; OBD_BLE_PATH: string; argv0: string };
+  const got = JSON.parse(r.stdout) as { EDIABASD_PATH: string; EDIABAS_LOCAL_CONFIG: string; OBD_BLE_PATH: string; argv0: string; args: string[] };
   return { ...got, argv: [got.argv0] };
 }
 
@@ -155,6 +157,7 @@ describe("scripts/stage-install.sh", () => {
       "bin/kline",
       "bin/bimmer-bridge-mcp",
       "bin/bimmer-bridge-obdlog",
+      "bin/bimmer-bridge-setup",
       "libexec/bimmer-bridge/VERSION",
       "libexec/bimmer-bridge/policy/policy.json",
       "libexec/bimmer-bridge/policy/deny-reasons.json",
@@ -163,6 +166,7 @@ describe("scripts/stage-install.sh", () => {
       "libexec/bimmer-bridge/server/dist/index.js",
       "libexec/bimmer-bridge/server/dist/obdlog.js",
       "libexec/bimmer-bridge/server/dist/obdlogd.js",
+      "libexec/bimmer-bridge/server/dist/setup.js",
       "libexec/bimmer-bridge/server/package.json",
       "libexec/bimmer-bridge/server/node_modules/dep/package.json",
       "share/bimmer-bridge/config.local.example.json",
@@ -172,7 +176,7 @@ describe("scripts/stage-install.sh", () => {
       "share/doc/bimmer-bridge/README.md",
     ])
       expect(existsSync(join(prefix, p)), p).toBe(true);
-    for (const p of ["bin/ediabasd", "bin/kline", "bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) expect(statSync(join(prefix, p)).mode & 0o111, p).toBe(0o111);
+    for (const p of ["bin/ediabasd", "bin/kline", "bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog", "bin/bimmer-bridge-setup"]) expect(statSync(join(prefix, p)).mode & 0o111, p).toBe(0o111);
     expect(readFileSync(join(prefix, "libexec/bimmer-bridge/VERSION"), "utf8").trim()).toBe("9.8.7");
   });
 
@@ -182,9 +186,18 @@ describe("scripts/stage-install.sh", () => {
     expect(env.argv0).toBe(join(prefix, "libexec/bimmer-bridge/server/dist/obdlog.js"));
     expect(env.EDIABAS_LOCAL_CONFIG).toBe("/test-home/.config/bimmer-bridge/bridge.json");
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
-  });
+  }, STAGE_AND_RUN_MS);
 
-  it("on macOS stages the obd-ble helper as libexec/bimmer-bridge/obd-ble, mode 755, never in bin/, and both launchers set OBD_BLE_PATH to it", () => {
+  it("bimmer-bridge-setup runs the setup command with the same settings file as the server, and passes its options on", () => {
+    stageOk(prefix);
+    const env = runWithFakeNode(join(prefix, "bin/bimmer-bridge-setup"), { args: ["--check", "a b"] });
+    expect(env.argv0).toBe(join(prefix, "libexec/bimmer-bridge/server/dist/setup.js"));
+    expect(env.args).toEqual(["--check", "a b"]);
+    expect(env.EDIABAS_LOCAL_CONFIG).toBe("/test-home/.config/bimmer-bridge/bridge.json");
+    expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
+  }, STAGE_AND_RUN_MS);
+
+  it("on macOS stages the obd-ble helper as libexec/bimmer-bridge/obd-ble, mode 755, never in bin/, and every launcher sets OBD_BLE_PATH to it", () => {
     const r = stageOn("Darwin", prefix);
     expect(r.status, r.stderr).toBe(0);
     const helper = join(prefix, "libexec/bimmer-bridge/obd-ble");
@@ -192,8 +205,8 @@ describe("scripts/stage-install.sh", () => {
     expect(statSync(helper).mode & 0o777).toBe(0o755);
     // bin/ is what Homebrew links onto PATH: the relay stays behind the server's gate.
     expect(existsSync(join(prefix, "bin/obd-ble"))).toBe(false);
-    expect(readdirSync(join(prefix, "bin")).sort()).toEqual(["bimmer-bridge-mcp", "bimmer-bridge-obdlog", "ediabasd", "kline"]);
-    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) {
+    expect(readdirSync(join(prefix, "bin")).sort()).toEqual(["bimmer-bridge-mcp", "bimmer-bridge-obdlog", "bimmer-bridge-setup", "ediabasd", "kline"]);
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog", "bin/bimmer-bridge-setup"]) {
       expect(readFileSync(join(prefix, l), "utf8"), l).toContain("OBD_BLE_PATH");
       expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe(helper);
     }
@@ -213,7 +226,7 @@ describe("scripts/stage-install.sh", () => {
     const r = stageOn("Linux", prefix);
     expect(r.status, r.stderr).toBe(0);
     expect(walk(prefix).filter((f) => f.includes("obd-ble"))).toEqual([]);
-    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog", "bin/bimmer-bridge-setup"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
   }, STAGE_AND_RUN_MS);
 
   it("on Linux the helper is not required: a tree without it stages, saying nothing of it", () => {
@@ -227,12 +240,12 @@ describe("scripts/stage-install.sh", () => {
   it("on macOS a staged helper that is not executable is not handed on: the launchers leave OBD_BLE_PATH unset", () => {
     expect(stageOn("Darwin", prefix).status).toBe(0);
     chmodSync(join(prefix, "libexec/bimmer-bridge/obd-ble"), 0o644);
-    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog", "bin/bimmer-bridge-setup"]) expect(runWithFakeNode(join(prefix, l)).OBD_BLE_PATH, l).toBe("(unset)");
   }, STAGE_AND_RUN_MS);
 
-  it("an OBD_BLE_PATH the user set wins, in both launchers", () => {
+  it("an OBD_BLE_PATH the user set wins, in every launcher", () => {
     expect(stageOn("Darwin", prefix).status).toBe(0);
-    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog"]) {
+    for (const l of ["bin/bimmer-bridge-mcp", "bin/bimmer-bridge-obdlog", "bin/bimmer-bridge-setup"]) {
       expect(runWithFakeNode(join(prefix, l), { env: { OBD_BLE_PATH: "/x/obd-ble" } }).OBD_BLE_PATH, l).toBe("/x/obd-ble");
     }
   }, STAGE_AND_RUN_MS);
@@ -410,7 +423,7 @@ describe("scripts/stage-install.sh", () => {
     expect(existsSync(prefix)).toBe(false);
   });
 
-  it.each(["server/dist/index.js", "server/dist/obdlog.js", "server/dist/obdlogd.js"])("a tree without %s (the server, the OBD CLI, the OBD recorder) is not built: it stops, naming it", (entry) => {
+  it.each(["server/dist/index.js", "server/dist/obdlog.js", "server/dist/obdlogd.js", "server/dist/setup.js"])("a tree without %s (the server, the OBD CLI, the OBD recorder, the setup command) is not built: it stops, naming it", (entry) => {
     rmSync(join(tree, entry));
     const r = stage(prefix);
     expect(r.status).toBe(1);

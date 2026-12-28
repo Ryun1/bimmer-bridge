@@ -418,7 +418,8 @@ terminal, and they do not pass all of them; on macOS, so can the OBD reader's LE
   the port through `Port` directly, not through libkline's `Session`, so the frame gate, the
   latch, the holder check and the job policy do not apply to it; only the lock file and the
   exclusive open do (`Port.open`). The MCP server never runs it: `node:child_process` is imported
-  in five files of `server/src/` only: `nativeClient.ts` (the engine), `deps.ts` (the keep-awake
+  in six files of `server/src/` only: `nativeClient.ts` (the engine), `setup/checks.ts` (the
+  first-run setup, which starts `ediabasd health` and nothing else), `deps.ts` (the keep-awake
   command, `caffeinate` or `systemd-inhibit`, `keepAwake.ts`), and three of the OBD reader's,
   `obd/client.ts` (the recorder, `obdlogd`), `obd/daemon.ts` (`caffeinate` while a log runs) and
   `obd/blePort.ts` (the LE helper, `obd-ble`). None starts `kline`. The install and at-the-car
@@ -447,6 +448,9 @@ terminal, and they do not pass all of them; on macOS, so can the OBD reader's LE
   It is kept out of `bin/` for that reason (`scripts/stage-install.sh`): the server in front of
   it is the gate. The logger's command line, `bimmer-bridge-obdlog`, is not outside: it reaches
   the reader only through the recorder, whose line policy applies.
+- **The first-run setup**, `bimmer-bridge-setup` (`server/src/setup/`), starts one program, `ediabasd
+  health`, which looks the cable up without opening it. It sends nothing, runs no job, and never
+  replaces a file; with `--check` the only write is the engine's own audit line.
 - Any other process of the owner's user can open the cable itself (rule 1).
 
 ## Limits, accepted

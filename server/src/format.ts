@@ -67,7 +67,7 @@ export const REPLAY_WARNING = "WARNING: this engine is a replay build";
 export const REPLAY_NOTICE = "REPLAY BUILD: this answer comes from a recording, not from the car.";
 
 /** The cable's line in bridge_health, with what to do when it is not free. */
-function cableLine(c: NativeHealth["cable"]): string {
+export function cableLine(c: NativeHealth["cable"]): string {
   const field = (x: string) => truncate(clean(x), ENGINE_FIELD_MAX);
   const port = c.port ? field(c.port) : null;
   const latency = c.latency ? `latency ${field(c.latency)}` : "latency not applied yet (no session since the engine started)";
@@ -146,7 +146,7 @@ const HOLDERS_UNKNOWN_WARNING =
   "Then run bridge_health again; if this stays, restart Claude.";
 
 /** One warning per other program holding the cable, at most HOLDERS_SHOWN, then how many more. */
-function holderLines(holders: { pid: number; name: string }[]): string[] {
+export function holderLines(holders: { pid: number; name: string }[]): string[] {
   const lines = holders
     .slice(0, HOLDERS_SHOWN)
     .map((p) => `WARNING: ${truncate(clean(p.name), HOLDER_NAME_MAX)} (pid ${p.pid}) has the cable open. Close it before a session.`);

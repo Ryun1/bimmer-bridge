@@ -7,6 +7,12 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
+**First-run setup in one command.** `bimmer-bridge-setup` asks for the SGBD folder, writes the engine's
+config, checks the install and prints the lines that register it with Claude. It never changes a config
+that is there, does not open the cable and sends nothing. `bimmer-bridge-setup --check` tests an install and
+changes nothing (the engine adds a line to its audit log): run it first when something does not work ([install.md](docs/install.md#first-run-setup)).
+It also catches an SGBD folder with no SGBD file in it, which `ediabasd health` accepts.
+
 - The `bimmer-bridge` skill says what to do about four more error codes: `bad_request`, `bad_response`,
   `invalid_arguments` and `policy_unavailable`. A test now fails when the skill leaves out a code.
 - The release check requires `ediabas_visit_report`, and a test holds its tool list to the tools the

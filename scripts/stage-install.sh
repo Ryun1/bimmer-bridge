@@ -12,6 +12,7 @@
 #                                          there, when unset, then execs node (or --node) on the MCP
 #                                          server
 #   <prefix>/bin/bimmer-bridge-obdlog      the same launcher for the OBD logger's CLI (dist/obdlog.js)
+#   <prefix>/bin/bimmer-bridge-setup       the same launcher for the first-run setup (dist/setup.js)
 #   <prefix>/libexec/bimmer-bridge/obd-ble macOS only: the OBD reader's Bluetooth LE helper. Not in
 #                                          bin/, which Homebrew links onto PATH: it relays bytes to
 #                                          the reader, and only the server in front of it is the gate
@@ -138,6 +139,7 @@ required=(
   server/dist/index.js
   server/dist/obdlog.js
   server/dist/obdlogd.js
+  server/dist/setup.js
   server/package.json
   server/package-lock.json
   server/node_modules
@@ -253,7 +255,8 @@ cp "$repo/LICENSE" "$repo/NOTICE.md" "$repo/README.md" "$doc/"
 # nothing stops, and the server reads its default config.local.json under libexec/bimmer-bridge/
 # (an edge case: Claude always passes HOME). OBD_BLE_PATH, when unset, is libexec/bimmer-bridge/obd-ble
 # when that file is there (macOS); otherwise it stays unset. bimmer-bridge-obdlog, the OBD logger's CLI
-# (server/src/obdlog.ts), reads the same settings, so it gets the same launcher.
+# (server/src/obdlog.ts), and bimmer-bridge-setup, the first-run setup (server/src/setup.ts), read the
+# same settings, so they get the same launcher.
 # write_launcher NAME ENTRY WHAT: bin/NAME runs server/dist/ENTRY; WHAT names it in its messages.
 write_launcher() {
   local name="$1" entry="$2" what="$3" launcher="$prefix/bin/$1"
@@ -331,6 +334,7 @@ ENV
 }
 write_launcher bimmer-bridge-mcp index.js "the bimmer-bridge MCP server"
 write_launcher bimmer-bridge-obdlog obdlog.js "the bimmer-bridge OBD logger (bimmer-bridge-obdlog)"
+write_launcher bimmer-bridge-setup setup.js "the bimmer-bridge first-run setup (bimmer-bridge-setup)"
 
 staged="$(files_in "$prefix")" || die "could not list every file under $prefix"
 bad="$(printf '%s\n' "$staged" | forbidden_paths)"

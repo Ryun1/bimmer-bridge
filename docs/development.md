@@ -282,7 +282,8 @@ says):
    `config_error` naming the line to add (add it, then restart Claude). The Zig engine reads the
    config as strict JSON (decision D6): a comment or a trailing comma stops it. It then exits 78
    at start, with the reason in `engine_unavailable`, or, while running, keeps its previous
-   `reviewedJobs` and says why in `bridge_health`.
+   `reviewedJobs` and says why in `bridge_health`. `node server/dist/setup.js` writes the file for you,
+   and with `--check` tests what is there ([install.md](install.md#first-run-setup)).
 3. In `config.local.json`: `ediabasdPath` / `ediabasdConfig` if they are not the defaults
    ([install.md](install.md#the-bridges-settings)). A setting that asks for the VM is refused
    ([install.md](install.md#if-you-used-the-vm-backend)). Keys left from the .NET engine are a
@@ -559,6 +560,7 @@ the same layout:
 <prefix>/bin/kline                      the cable CLI (probe)
 <prefix>/bin/bimmer-bridge-mcp          launcher: sets EDIABASD_PATH and EDIABAS_LOCAL_CONFIG when unset, then execs node (or --node)
 <prefix>/bin/bimmer-bridge-obdlog       the same launcher for the OBD logger's CLI (dist/obdlog.js)
+<prefix>/bin/bimmer-bridge-setup        the same launcher for the first-run setup (dist/setup.js)
 <prefix>/libexec/bimmer-bridge/obd-ble  macOS only: the OBD reader's Bluetooth LE helper
 <prefix>/libexec/bimmer-bridge/VERSION
 <prefix>/libexec/bimmer-bridge/policy/  policy.json, deny-reasons.json, telegrams.json, obd.json

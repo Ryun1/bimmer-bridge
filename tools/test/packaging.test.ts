@@ -251,12 +251,13 @@ describe("scripts/make-source-archive.sh, on a scratch repository", () => {
 });
 
 describe("scripts/make-tarball.sh checks the unpacked tree for every entry stage-install.sh requires", () => {
-  it("each server/dist/*.js in stage-install.sh's required list (the server, the OBD CLI, the OBD recorder) is checked in the unpacked tarball", () => {
+  it("each server/dist/*.js in stage-install.sh's required list (the server, the OBD CLI, the OBD recorder, the setup command) is checked in the unpacked tarball", () => {
     const list = /^required=\(\n([\s\S]*?)^\)/m.exec(read("scripts/stage-install.sh"))?.[1] ?? "";
     const entries = list.split("\n").map((l) => l.trim()).filter((l) => /^server\/dist\/.+\.js$/.test(l));
-    expect(entries.sort()).toEqual(["server/dist/index.js", "server/dist/obdlog.js", "server/dist/obdlogd.js"]);
+    expect(entries.sort()).toEqual(["server/dist/index.js", "server/dist/obdlog.js", "server/dist/obdlogd.js", "server/dist/setup.js"]);
     const tarball = read("scripts/make-tarball.sh");
     for (const e of entries) expect(tarball, e).toContain(`libexec/bimmer-bridge/${e}`);
+    for (const l of ["bimmer-bridge-mcp", "bimmer-bridge-obdlog", "bimmer-bridge-setup"]) expect(tarball, l).toContain(` bin/${l}`);
   });
 });
 
