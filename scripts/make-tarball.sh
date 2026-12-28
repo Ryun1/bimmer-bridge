@@ -134,7 +134,7 @@ step "The tarball unpacked in another folder"
 mkdir "$work/unpacked"
 tar -xzf "$tarball" -C "$work/unpacked"
 u="$work/unpacked/$name"
-for f in bin/ediabasd bin/kline bin/bimmer-bridge-mcp bin/bimmer-bridge-obdlog; do
+for f in bin/ediabasd bin/kline bin/bimmer-bridge-mcp bin/bimmer-bridge-obdlog bin/bimmer-bridge-setup; do
   [ -x "$u/$f" ] || die "the unpacked tree has no executable $f"
 done
 if [ "$os" = macos ]; then
@@ -142,7 +142,7 @@ if [ "$os" = macos ]; then
   [ ! -e "$u/bin/obd-ble" ] || die "the unpacked tree has bin/obd-ble: the helper belongs under libexec/bimmer-bridge/ only"
 fi
 for f in libexec/bimmer-bridge/VERSION libexec/bimmer-bridge/policy/policy.json libexec/bimmer-bridge/policy/deny-reasons.json \
-  libexec/bimmer-bridge/policy/telegrams.json libexec/bimmer-bridge/policy/obd.json libexec/bimmer-bridge/server/dist/index.js libexec/bimmer-bridge/server/dist/obdlog.js libexec/bimmer-bridge/server/dist/obdlogd.js libexec/bimmer-bridge/server/package.json \
+  libexec/bimmer-bridge/policy/telegrams.json libexec/bimmer-bridge/policy/obd.json libexec/bimmer-bridge/server/dist/index.js libexec/bimmer-bridge/server/dist/obdlog.js libexec/bimmer-bridge/server/dist/obdlogd.js libexec/bimmer-bridge/server/dist/setup.js libexec/bimmer-bridge/server/package.json \
   share/bimmer-bridge/config.local.example.json share/doc/bimmer-bridge/LICENSE share/doc/bimmer-bridge/NOTICE.md \
   share/doc/bimmer-bridge/README.md; do
   [ -f "$u/$f" ] || die "the unpacked tree has no $f"
