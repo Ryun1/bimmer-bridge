@@ -80,13 +80,14 @@ expect(defaultStateDir({ XDG_STATE_HOME: "rel" }, "/h")).toBe("/h/.local/state/b
 ### Task 2: The checks, shared with the server
 
 **Files:**
-- Modify: `server/src/engineHealth.ts` (two exports), `server/src/server.ts:333-349` (uses them)
+- Modify: `server/src/engineHealth.ts` (three exports), `server/src/server.ts:286,333-349` (uses them)
 - Create: `server/src/setup/checks.ts`
 - Test: `server/test/setup/checks.test.ts`
 
 **Interfaces:**
 - Consumes: `countSgbd` (Task 1); `checkEngineHealth`, `EngineChecks`, `NativeHealth`, `checkEnginePin`, `loadConfig`.
 - Produces, in `engineHealth.ts`, moved out of `server.ts` unchanged in behaviour:
+  - `shellQuote(word: string): string` (`server.ts` re-exports it, so its importers stay as they are; `engineHealth.ts` must not import `server.ts`)
   - `unlatchCommandFor(config: Config): string`
   - `engineChecksFor(config: Config, parts: { policy: PolicyGuard; telegramsSha256: string | null; telegramRule: TelegramRule; macLatch: MacLatch }): EngineChecks`
 - Produces, in `checks.ts`:
@@ -111,7 +112,7 @@ expect(defaultStateDir({ XDG_STATE_HOME: "rel" }, "/h")).toBe("/h/.local/state/b
 
   `runHealth` gets three: a fake binary that prints JSON; one that exits 78 with `ediabasd: config: …`; a path that does not exist.
 - [ ] **Step 2: Run them.** `npx vitest run test/setup/checks.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Move the two functions into `engineHealth.ts`**, call them from `server.ts`, and run `npx vitest run test/wiring.test.ts test/nativeTools.test.ts test/server.test.ts test/engineTimeout.test.ts`. Expected: PASS, with no test changed.
+- [ ] **Step 3: Move the three functions into `engineHealth.ts`**, call them from `server.ts`, and run `npx vitest run test/wiring.test.ts test/nativeTools.test.ts test/server.test.ts test/engineTimeout.test.ts`. Expected: PASS, with no test changed.
 - [ ] **Step 4: Implement `checks.ts`.** `checkEngineHealth` is called with `sendsJobs: true`, and the thrown `BridgeError`'s message is the line. In a checkout the engine pin is checked too (`checkEnginePin`), as the server does before it starts the engine.
 - [ ] **Step 5: Run `npm run typecheck && npx vitest run test/setup`.** Expected: PASS.
 - [ ] **Step 6: Commit.** `Setup: the checks, with the server's own engine checks (#168)`
@@ -123,7 +124,7 @@ expect(defaultStateDir({ XDG_STATE_HOME: "rel" }, "/h")).toBe("/h/.local/state/b
 - Test: `server/test/setup/nextSteps.test.ts`
 
 **Interfaces:**
-- Consumes: `shellQuote` (`server.ts` uses it already).
+- Consumes: `shellQuote` from `engineHealth.ts` (Task 2).
 - Produces:
   - `type Install = { kind: "installed"; prefix: string } | { kind: "checkout"; repo: string }`
   - `installOf(entry: string, exists: (p: string) => boolean): Install`: `entry` is the real path of `setup.js`; under `libexec/bimmer-bridge/server/dist/` it is an install; a prefix `<b>/Cellar/bimmer-bridge/<version>` becomes `<b>/opt/bimmer-bridge` when `exists` finds the launcher there
