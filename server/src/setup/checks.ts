@@ -74,8 +74,13 @@ function lookOnly(): Pick<LatchFs, "mkdirSync" | "writeFileSync" | "unlinkSync">
   };
 }
 
-/** The checks in the order they are printed; the engine's are left out when it gave no health. */
-export function checksOf(loaded: ReturnType<typeof loadConfig>, run: HealthRun): Check[] {
+/** Why the server would start no engine with these settings, or undefined. */
+export function settingsStop(loaded: ReturnType<typeof loadConfig>): string | undefined {
+  return loaded.fatal ?? loaded.config.backendError;
+}
+
+/** The checks in the order they are printed. `run` is null when the engine was not asked, as the settings stop it (settingsStop). */
+export function checksOf(loaded: ReturnType<typeof loadConfig>, run: HealthRun | null): Check[] {
   const { config, warnings, fatal } = loaded;
   const out: Check[] = [];
   const add = (level: Check["level"], text: string) => out.push({ level, text });
@@ -84,6 +89,7 @@ export function checksOf(loaded: ReturnType<typeof loadConfig>, run: HealthRun):
   if (refused !== undefined) add("FAIL", refused);
   for (const w of warnings) if (refused === undefined || !w.startsWith(refused)) add("note", w);
 
+  if (run === null) return out;
   if ("failed" in run) {
     const path = config.ediabasdConfig;
     const fix = path !== undefined && configThere(path) ? `Fix ${path}, or what the message names, and run this again.` : "Run bimmer-bridge-setup with no option to write the engine's config.";
