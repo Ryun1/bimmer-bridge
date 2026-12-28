@@ -118,8 +118,12 @@ version 1, and one backend, the bridge's own engine on this machine. **If you us
 reader with 0.17.0, update:** that release could clear the car's fault codes by accident after a
 request times out ([CHANGELOG.md](CHANGELOG.md#what-changed-in-0180)). New in 0.18.0: a visit to
 the car as one file, a live page of an OBD log, and a sweep that reads the idents in the same pass.
-Nothing new in it has been run over the cable yet; its Bluetooth Classic side had one short
-session at the car, before the last fixes, and its Bluetooth LE side has had none.
+It ran at the car on 2026-12-26, engine off
+([the record](docs/history/results/2026-12-26-car-session.md)): over the cable the drain read and the
+sweep with the idents each finished in one call, and over Bluetooth Classic the reader answered
+after a log that had reached its time limit. The first module read after the cable was plugged in
+failed with `IFH-0003`, and the same read 19 s later was clean
+([install.md](docs/install.md#troubleshooting)). Bluetooth LE has not been run at the car.
 
 The VM backend is removed, and a setting that asks for it is refused
 ([install.md](docs/install.md#if-you-used-the-vm-backend)); to keep using the VM backend,

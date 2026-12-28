@@ -13,8 +13,10 @@ to set it up and use it. A checklist for a first run at the car:
 port the bridge read the car, but macOS gave it only one working open per pairing, so a log could
 not start. On 2026-12-24, on a fresh pairing, a log did start over that port, on the reader a health
 read had left open: 1 min 52 s at warm idle, 448 readings (4.0 a second), no gaps. The next read, after the
-log had closed the reader, got no answer; since then a stopped log leaves it open (not yet run at the
-car). The bridge can also reach the reader over its Bluetooth LE side
+log had closed the reader, got no answer; since then a stopped log leaves it open. On 2026-12-26 a
+read after a log that had reached its time limit was answered, with no new pairing
+([the record](history/results/2026-12-26-car-session.md)); after a log stopped by hand it has not
+been tried. The bridge can also reach the reader over its Bluetooth LE side
 ([below](#bluetooth-le-ble)). That way is built and checked at the desk only: it has not yet run
 against the reader, which is powered only from the car. The first run's
 [results](history/results/2026-12-20-obd-first-run.md#results) win where they answer a point;
@@ -84,8 +86,9 @@ Until that is solved, each connection over SPP needs that pairing made again: in
 Bluetooth, Forget `VEEPEAK`, wait for it under Nearby Devices, Connect with PIN `1234`, then make
 the one open (ask for `obd_health`) within a few seconds, and keep the calls less than five minutes
 apart. `obd_log_start` within that time goes on with the open reader, so a log after `obd_health` needs only
-the one open (run at the car on 2026-12-24), and `obd_log_stop` leaves it open for the next call (not yet
-run at the car). A log that ends by itself with the engine off closes it. If the reader is closed, or
+the one open (run at the car on 2026-12-24), and `obd_log_stop` leaves it open for the next call (at the
+car on 2026-12-26 it stayed open after a log that reached its time limit; a log stopped by hand has not been
+tried). A log that ends by itself with the engine off closes it. If the reader is closed, or
 drops, `[obd_timeout]` names `ATZ` and says to pair it again.
 
 ## Bluetooth LE (`ble`)
