@@ -12,7 +12,7 @@ import { silentFor } from "./carLogViews.js";
 import { CarSession } from "./carSession.js";
 import { type Config, type ExpectedModules, type VoltageSource, voltageSourceErrors } from "./config.js";
 import { createEngineGuard } from "./engineGuard.js";
-import { callCancelledCheck, checkEngineHealth, sentChecker, type EngineChecks } from "./engineHealth.js";
+import { callCancelledCheck, checkEngineHealth, engineChecksFor, sentChecker, unlatchCommandFor, type EngineChecks } from "./engineHealth.js";
 import { type EnginePinCheck, checkEnginePin } from "./enginePin.js";
 import { cleanText } from "./errors.js";
 import { enginePinLine } from "./format.js";
@@ -39,6 +39,8 @@ import { historyTools, moduleCheckTool, reportTools } from "./tools/stored.js";
 import type { TrendCode } from "./trend.js";
 import { VehicleOrderStore } from "./vehicleOrder.js";
 import { diskVersion as readDiskVersion } from "./versions.js";
+
+export { shellQuote } from "./engineHealth.js";
 
 export const SERVER_NAME = "bimmer-bridge";
 
@@ -282,11 +284,6 @@ export interface AppDeps {
   spawnObdlogd?: (daemonPath: string, configJson: string) => void;
 }
 
-/** A word as a POSIX shell reads it back: as it is when it is safe, else in single quotes. */
-export function shellQuote(word: string): string {
-  return /^[A-Za-z0-9_./@%+=:,-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
-}
-
 /** Wires config + system access into a ready server. */
 export function createAppServer(config: Config, deps: AppDeps): McpServer {
   const log = deps.log;
@@ -328,25 +325,12 @@ export function createAppServer(config: Config, deps: AppDeps): McpServer {
 
   // A config error (an engine path that is not absolute, a setting left over from the VM backend)
   // keeps the tools; no engine starts, and bridge_health and every ediabas_* tool report it.
-  // The same binary and config as the child: the config's stateDir decides the folder whose latch
-  // unlatch clears. There is a config path unless there is no home (the engine says so).
-  const unlatchCommand = config.ediabasdConfig
-    ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
-    : `${shellQuote(config.ediabasdPath)} unlatch`;
+  const unlatchCommand = unlatchCommandFor(config);
   const macLatch = new MacLatch({ now: deps.now ?? Date.now, log });
   // One rule for the pre-flight and the second check of what the engine sent.
   const telegramRule = TelegramRule.load();
   // One set of inputs for checkEngineHealth: the pre-flight (buildServer) and the fresh-child check below.
-  const engineChecks: EngineChecks = {
-    policySha256: policy.sha256,
-    telegramsSha256: telegramsSha256 ?? null,
-    ownerStore: common.ownerStore === true,
-    macLatch,
-    unlatchCommand,
-    engineConfigPath: config.ediabasdConfig,
-    settingsName: config.settingsName,
-    telegramRule: () => telegramRule,
-  };
+  const engineChecks = engineChecksFor(config, { policySha256: policy.sha256, telegramsSha256: telegramsSha256 ?? null, telegramRule, macLatch });
   const enginePin = deps.enginePin ?? ((binary: string) => checkEnginePin(binary));
   const verify = (binary: string) => () => {
     const r = enginePin(binary);

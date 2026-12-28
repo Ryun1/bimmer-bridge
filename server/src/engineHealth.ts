@@ -4,8 +4,9 @@
  * the engine says it sent after each (sentChecker).
  */
 import { callScope } from "./callState.js";
+import type { Config } from "./config.js";
 import { BridgeError, callCancelled, cleanText, configError, enginePolicyMismatch, engineWithoutPolicy, engineWithoutSentLog, gateMismatch, sentFrameRefused, sentRecordUnusable, telegramRuleUnavailable } from "./errors.js";
-import { type MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefusal, noPersistentLatchRefusal } from "./macLatch.js";
+import { type LatchFs, type MacLatch, bridgeStoppedSentence, latchConcept, latchFrame, latchedRefusal, noPersistentLatchRefusal } from "./macLatch.js";
 import { gateMatches, type NativeClientOptions, type NativeHealth } from "./nativeClient.js";
 import { framesDigest, judgeSent, sentFrames, type SentFinding } from "./sentCheck.js";
 import type { TelegramRule } from "./telegramRule.js";
@@ -53,6 +54,41 @@ export interface EngineChecks {
   settingsName?: string | undefined;
   /** The Mac's telegram rule, loaded once on first use. */
   telegramRule: () => TelegramRule;
+  /** How the latch folder is tried (noPersistentLatchRefusal); default node:fs, a real trial file. Only bimmer-bridge-setup, which sends no job, passes one that looks and writes nothing. */
+  latchFs?: Pick<LatchFs, "mkdirSync" | "writeFileSync" | "unlinkSync"> | undefined;
+}
+
+/** A word as a POSIX shell reads it back: as it is when it is safe, else in single quotes. */
+export function shellQuote(word: string): string {
+  return /^[A-Za-z0-9_./@%+=:,-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * The command that clears the latch: the same binary and config as the child, as the config's
+ * stateDir decides the folder whose latch unlatch clears. There is a config path unless there is
+ * no home (the engine says so).
+ */
+export function unlatchCommandFor(config: Config): string {
+  return config.ediabasdConfig
+    ? `${shellQuote(config.ediabasdPath)} --config ${shellQuote(config.ediabasdConfig)} unlatch`
+    : `${shellQuote(config.ediabasdPath)} unlatch`;
+}
+
+/** The checks' inputs for a loaded configuration: the server's (createAppServer) and bimmer-bridge-setup's are made here, so the two judge an engine alike. */
+export function engineChecksFor(
+  config: Config,
+  parts: { policySha256: string | null; telegramsSha256: string | null; telegramRule: TelegramRule; macLatch: MacLatch },
+): EngineChecks {
+  return {
+    policySha256: parts.policySha256,
+    telegramsSha256: parts.telegramsSha256,
+    ownerStore: config.ownerStore,
+    macLatch: parts.macLatch,
+    unlatchCommand: unlatchCommandFor(config),
+    engineConfigPath: config.ediabasdConfig,
+    settingsName: config.settingsName,
+    telegramRule: () => parts.telegramRule,
+  };
 }
 
 /**
@@ -83,7 +119,7 @@ export function checkEngineHealth(h: NativeHealth, c: EngineChecks, sendsJobs: b
     if (!replay && h.stateDirFrom === undefined)
       throw configError(engineBeforeStateDir(cleanText(h.engine), cleanText(h.version), h.stateDir ? cleanText(h.stateDir) : null, c.engineConfigPath));
     if (!replay && h.stateDirFrom !== "config") throw configError(stateFromEnvironment(h.stateDir ? cleanText(h.stateDir) : "(none)", c.engineConfigPath));
-    const noLatch = noPersistentLatchRefusal(h.latchPath, c.engineConfigPath);
+    const noLatch = noPersistentLatchRefusal(h.latchPath, c.engineConfigPath, c.latchFs);
     if (noLatch !== null) throw configError(noLatch);
     // The Mac's second check (C5) needs the engine's record of what it sent, and its own rule.
     if (h.sentLog !== 1) throw engineWithoutSentLog(h.engine, h.version);

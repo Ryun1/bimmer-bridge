@@ -154,6 +154,12 @@ function holderLines(holders: { pid: number; name: string }[]): string[] {
   return lines;
 }
 
+/** The cable as bimmer-bridge-setup tells it: bridge_health's cable line, then who else has it open. */
+export function cableNotes(cable: NativeHealth["cable"]): { free: boolean; lines: string[] } {
+  const others = [...holderLines(cable.holders ?? []), ...(cable.holdersFailed === true ? [HOLDERS_UNKNOWN_WARNING] : [])];
+  return { free: cable.state === "free" && others.length === 0, lines: [cableLine(cable), ...others.map((l) => l.replace(/^WARNING: /, ""))] };
+}
+
 /**
  * bridge_health: the Mac server, the native engine (a Note when it is not DEFAULT_ENGINE, a WARNING
  * when the Zig engine's version is not the Mac server's), the cable and who else holds it, the frame

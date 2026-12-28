@@ -1,0 +1,130 @@
+/**
+ * bimmer-bridge-setup's checks: the bridge's settings, the engine's health judged as the server
+ * judges it before a car tool, the SGBD folder's files and the cable. Nothing is written, the
+ * cable is not opened (the engine's `health` only looks it up) and nothing is sent.
+ */
+import { execFile } from "node:child_process";
+import { accessSync, constants, existsSync } from "node:fs";
+import { dirname } from "node:path";
+import type { loadConfig } from "../config.js";
+import { checkEngineHealth, engineChecksFor } from "../engineHealth.js";
+import { checkEnginePin, type EnginePinCheck } from "../enginePin.js";
+import { cleanText } from "../errors.js";
+import { cableNotes } from "../format.js";
+import { type LatchFs, MacLatch } from "../macLatch.js";
+import { CHILD_ENV_KEYS, NativeHealthSchema, type NativeHealth } from "../nativeClient.js";
+import { PolicyGuard, fileSha256 } from "../policy.js";
+import { SERVER_VERSION } from "../server.js";
+import { TelegramRule } from "../telegramRule.js";
+import { configThere } from "./configFile.js";
+import { countSgbd, ecuSubfolder } from "./folders.js";
+
+export type Check = { level: "ok" | "FAIL" | "note"; text: string };
+export type HealthRun = { health: NativeHealth } | { failed: string };
+
+const HEALTH_TIMEOUT_MS = 10_000;
+
+/**
+ * `ediabasd health` on `configPath`, or why it gave none: every line it wrote when it refused its
+ * config, or that it did not start. A build the engine pin refuses is not started, as in the server.
+ */
+export function runHealth(
+  binary: string,
+  configPath: string | undefined,
+  env: Record<string, string | undefined>,
+  pin: (binary: string) => EnginePinCheck = checkEnginePin,
+): Promise<HealthRun> {
+  const pinned = pin(binary);
+  if (!pinned.ok) return Promise.resolve({ failed: pinned.message });
+  const args = ["health", ...(configPath === undefined ? [] : ["--config", configPath])];
+  // The variables the server gives the engine, so the two runs read the same folders.
+  const childEnv = Object.fromEntries(CHILD_ENV_KEYS.flatMap((k) => (env[k] === undefined ? [] : [[k, env[k]]])));
+  return new Promise((done) => {
+    execFile(binary, args, { env: childEnv, timeout: HEALTH_TIMEOUT_MS }, (error, stdout, stderr) => {
+      if (error !== null) {
+        const lines = stderr.split("\n").map((l) => l.replace(/^ediabasd: /, "").trim()).filter((l) => l !== "");
+        const how = error.killed ? "gave no answer in 10 s" : typeof error.code === "string" ? `did not start (${error.code})` : `ended with code ${error.code ?? error.signal}`;
+        done({ failed: lines.length > 0 ? cleanText(lines.join("; "), 2000) : `${binary} ${how}` });
+        return;
+      }
+      try {
+        done({ health: NativeHealthSchema.parse(JSON.parse(stdout)) });
+      } catch {
+        done({ failed: `${binary} health gave something that is not an answer: is it the bridge's own ediabasd?` });
+      }
+    });
+  });
+}
+
+/** Tries the latch folder by its access rights only: a folder that is not there yet counts when it could be made. */
+function lookOnly(): Pick<LatchFs, "mkdirSync" | "writeFileSync" | "unlinkSync"> {
+  let couldMake: string | undefined;
+  const writable = (dir: string) => accessSync(dir, constants.W_OK | constants.X_OK);
+  return {
+    writeFileSync: (path) => {
+      if (dirname(path) !== couldMake) writable(dirname(path));
+    },
+    mkdirSync: (dir) => {
+      let above = dirname(dir);
+      while (!existsSync(above) && dirname(above) !== above) above = dirname(above);
+      writable(above);
+      couldMake = dir;
+    },
+    unlinkSync: () => {},
+  };
+}
+
+/** The checks in the order they are printed; the engine's are left out when it gave no health. */
+export function checksOf(loaded: ReturnType<typeof loadConfig>, run: HealthRun): Check[] {
+  const { config, warnings, fatal } = loaded;
+  const out: Check[] = [];
+  const add = (level: Check["level"], text: string) => out.push({ level, text });
+  if (fatal !== undefined) add("FAIL", fatal);
+  const refused = config.backendError;
+  if (refused !== undefined) add("FAIL", refused);
+  for (const w of warnings) if (refused === undefined || !w.startsWith(refused)) add("note", w);
+
+  if ("failed" in run) {
+    const path = config.ediabasdConfig;
+    const fix = path !== undefined && configThere(path) ? `Fix ${path}, or what the message names, and run this again.` : "Run bimmer-bridge-setup with no option to write the engine's config.";
+    add("FAIL", `the engine: ${run.failed}. ${fix}`);
+    return out;
+  }
+  const h = run.health;
+
+  const engine = `engine ${cleanText(h.engine, 80)} ${cleanText(h.version, 80)}`;
+  if (h.version.trim() === SERVER_VERSION) add("ok", engine);
+  else add("FAIL", `${engine}, but the server is ${SERVER_VERSION}: install or build the bridge again, so that both come from one build.`);
+
+  const policy = PolicyGuard.load();
+  const checks = engineChecksFor(config, {
+    policySha256: policy.sha256,
+    telegramsSha256: fileSha256() ?? null,
+    telegramRule: TelegramRule.load(),
+    macLatch: new MacLatch({ now: Date.now, log: () => {} }),
+  });
+  if (policy.error) add("FAIL", `the job policy could not be loaded (${policy.error}): install or build the bridge again.`);
+  try {
+    checkEngineHealth(h, { ...checks, latchFs: lookOnly() }, true);
+    add("ok", `engine and server hold the same rules; not latched; state folder ${cleanText(h.stateDir ?? "", 300)}`);
+  } catch (e) {
+    add("FAIL", e instanceof Error ? e.message : String(e));
+  }
+
+  const files = countSgbd(h.ecuPath);
+  if (files !== null && files > 0) add("ok", `${files} SGBD files in ${h.ecuPath}`);
+  else {
+    const inside = ecuSubfolder(h.ecuPath);
+    const where = files === null ? `the SGBD folder ${h.ecuPath} cannot be read` : `no .prg or .grp file in the SGBD folder ${h.ecuPath}`;
+    add("FAIL", `${where}. Set ecuPath in ${config.ediabasdConfig ?? "the engine's config"} to ${inside ?? "the folder that holds them"}.`);
+  }
+
+  const cable = cableNotes(h.cable);
+  for (const line of cable.lines) add(cable.free ? "ok" : "note", line);
+  return out;
+}
+
+/** One line a check, its level in a column of its own. */
+export function checkLines(checks: Check[]): string {
+  return checks.map((c) => `${c.level.padEnd(6)}${c.text}`).join("\n");
+}
