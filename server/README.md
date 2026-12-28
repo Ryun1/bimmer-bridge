@@ -61,7 +61,7 @@ Node 20+ to run it; Node 24+ to build and test.
 npm ci
 npm run typecheck
 npm test
-npm run build        # -> dist/index.js, dist/obdlogd.js and dist/obdlog.js (executable, #!/usr/bin/env node)
+npm run build        # -> dist/index.js, dist/obdlogd.js, dist/obdlog.js and dist/setup.js (executable, #!/usr/bin/env node)
 ```
 
 stdout is the MCP channel. All logging goes to stderr. `npm test` runs against a stub engine

@@ -37,8 +37,9 @@ answers `cable_permission`.
 Three ways: Homebrew (the usual one on a Mac), a release tarball (Linux), or from source. Each
 ends with the same layout under a folder, `<prefix>`:
 
-- `bin/` holds the launcher `bimmer-bridge-mcp`, the engine `ediabasd`, the cable test `kline`
-  and the OBD logger's CLI `bimmer-bridge-obdlog`;
+- `bin/` holds the launcher `bimmer-bridge-mcp`, the engine `ediabasd`, the cable test `kline`,
+  the OBD logger's CLI `bimmer-bridge-obdlog` and, from the next release, the first-run setup
+  `bimmer-bridge-setup`;
 - `libexec/bimmer-bridge/` holds the server, its runtime packages and the policy files, and on
   macOS the OBD reader's Bluetooth LE helper, `obd-ble`;
 - `share/bimmer-bridge/` holds `config.local.example.json` and the two `.skill` files, and
@@ -72,6 +73,7 @@ one fails), and depends on Homebrew's `node`. It installs:
 | `bin/bimmer-bridge-mcp` | the launcher Claude starts: it sets `EDIABASD_PATH` to the `ediabasd` beside it and `EDIABAS_LOCAL_CONFIG` to `bridge.json` (below) when they are unset, then runs the server with Homebrew's `node` by its path |
 | `bin/ediabasd`, `bin/kline` | the engine, and the cable CLI (`kline probe`) |
 | `bin/bimmer-bridge-obdlog` | from release 0.17.0: the Bluetooth OBD logger's CLI (`health`, `read`, `dtcs`, `start`, `status`, `stop`, `list`, `summary`), with the same settings handling as `bimmer-bridge-mcp`; it needs `obdReader` in `bridge.json` ([tools.md](tools.md#obd-bluetooth-reader)) |
+| `bin/bimmer-bridge-setup` | from the next release: [the first-run setup](#first-run-setup) and the install check |
 | `share/bimmer-bridge/` | `config.local.example.json` (every key of the bridge's settings) and `skills/*.skill` |
 
 `brew info bimmer-bridge` prints the same next steps as below (the formula's caveats). The
@@ -95,7 +97,7 @@ tar -xzf bimmer-bridge-<version>-linux-<arch>.tar.gz
 The folder it makes, `bimmer-bridge-<version>-linux-<arch>/`, can live anywhere: its
 `bin/bimmer-bridge-mcp` finds the folder from its own path (through symlinks too) and runs the
 `node` on `PATH`. It holds `bin/` (`bimmer-bridge-mcp`, `ediabasd`, `kline`,
-`bimmer-bridge-obdlog`), `libexec/` (the server, its runtime packages and the policy files) and
+`bimmer-bridge-obdlog`, and from the next release `bimmer-bridge-setup`), `libexec/` (the server, its runtime packages and the policy files) and
 `share/` (as above). `SHA256SUMS` checks
 that a download is intact, not who made it. The `PATH` Claude starts the launcher with can be
 shorter than your shell's, so a `node` that only your shell profile adds (nvm's, for one) may not
@@ -151,9 +153,37 @@ build", see [Coming from an older checkout](#coming-from-an-older-checkout).
 To run the checkout's own server without staging (when working on the bridge), see
 [development.md](development.md#running-the-bridge-from-a-checkout).
 
+## First-run setup
+
+**From the next release** (0.18.0 does not have it: write [the engine's config](#the-engines-config)
+by hand). In a terminal:
+
+```sh
+<prefix>/bin/bimmer-bridge-setup
+```
+
+With Homebrew also plain `bimmer-bridge-setup`; in a checkout `node server/dist/setup.js`. It asks for
+your SGBD folder and for a folder for the engine's latch and audit log, writes
+[the engine's config](#the-engines-config), checks the install, and prints the lines that register it with Claude
+and install the skills. A folder can be dragged into the terminal. `--ecu PATH` and `--state PATH`
+answer the two questions beforehand.
+
+- **It changes nothing that is there.** With a config in place it writes nothing: it says which folder
+  differs from the one you gave, and goes on to the checks. It registers nothing with Claude.
+- **It looks inside the SGBD folder.** `ediabasd health` accepts any folder that exists, so naming
+  `EDIABAS` in place of `EDIABAS/Ecu` would show only at the first read. Setup counts the `.prg` and
+  `.grp` files, and offers the `Ecu` folder inside.
+- **The cable is not opened and nothing is sent**, so it can be run with the cable in the car.
+
+`bimmer-bridge-setup --check` only checks: it asks nothing and changes nothing, but for the line the
+engine adds to its audit log, as for every request. Each line starts with
+`ok`, `note` or `FAIL`, and a `FAIL` says what to do. A cable that is not there is a `note`. The exit
+code is 0 when nothing failed, 1 when something did (or a config there differs from what you asked
+for), and 2 for a wrong option.
+
 ## The engine's config
 
-`ediabasd` needs a config file before its first read. Its default place is
+[The first-run setup](#first-run-setup) writes this file for you. By hand: `ediabasd` needs a config file before its first read. Its default place is
 `~/.config/bimmer-bridge/config.json` (`$XDG_CONFIG_HOME/bimmer-bridge/config.json` when
 `XDG_CONFIG_HOME` is an absolute path); `ediabasdConfig` in the bridge's settings names another.
 It is strict JSON: a comment or a trailing comma stops the engine, with a message that says so.
@@ -442,6 +472,10 @@ engine's config and `bridge.json` (`~/.config/bimmer-bridge/`), the engine's sta
 `recordDir`, which hold the VIN.
 
 ## Troubleshooting
+
+Start with `<prefix>/bin/bimmer-bridge-setup --check` (from the next release): it checks the settings,
+the engine, its config, the SGBD folder and the cable, and changes nothing. When you report a problem,
+include what it prints. It holds the paths of your folders, and no VIN.
 
 Tool errors carry a code (in **bold** below) and a message that already says what to do. Every
 code is listed in [tools.md](tools.md#errors).

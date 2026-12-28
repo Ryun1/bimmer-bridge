@@ -1,7 +1,8 @@
 /**
  * bimmer-bridge-setup: writes the engine's config for a new install, checks the install and prints
  * how to register it (docs/install.md, "First-run setup"). It never replaces a file, registers
- * nothing, does not open the cable and sends nothing; `--check` writes nothing at all.
+ * nothing, does not open the cable and sends nothing; `--check` writes no file of its own (the engine
+ * adds a line to its audit log, as for every request).
  */
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -22,7 +23,7 @@ export const USAGE = [
   "",
   "  --ecu PATH    the folder holding your .prg and .grp files (asked for when left out)",
   "  --state PATH  the folder for the engine's latch and audit log (asked for when left out)",
-  "  --check       only check this install: asks nothing and writes nothing",
+  "  --check       only check this install: asks nothing and changes nothing (the engine adds a line to its audit log)",
 ].join("\n");
 
 /** Asks one question: the answer's line, or null at the end of input or Ctrl-C. */

@@ -41,7 +41,8 @@ Claude. So setup looks inside the folder.
 
 Without a terminal, a question that would be asked is an error naming the option (exit 2).
 
-**`--check`** changes nothing and asks nothing: the checks only. It is what a user who reports a problem is asked
+**`--check`** changes nothing and asks nothing: the checks only. (Found while building: `ediabasd health` adds a line
+to the engine's audit log, as every request does, and makes the state folder for it. That stays.) It is what a user who reports a problem is asked
 to run. It cannot be given with `--ecu` or `--state`.
 
 ## The checks

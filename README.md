@@ -97,9 +97,12 @@ steps: [docs/install.md](docs/install.md).
 
    If you already ran a checkout's own server, see
    [Coming from an older checkout](docs/install.md#coming-from-an-older-checkout).
-2. Give the engine a config, `~/.config/bimmer-bridge/config.json`, with at least `"ecuPath"`
-   (the SGBD folder) and `"stateDir"` (an absolute folder for the latch and audit log), and check
-   it with `<prefix>/bin/ediabasd health` ([install.md](docs/install.md#the-engines-config)).
+2. Run `<prefix>/bin/bimmer-bridge-setup` (from the next release): it asks for the SGBD folder,
+   writes the engine's config, checks the install and prints the lines for step 4
+   ([install.md](docs/install.md#first-run-setup)). With 0.18.0, write the config by hand:
+   `~/.config/bimmer-bridge/config.json`, with at least `"ecuPath"` (the SGBD folder) and
+   `"stateDir"` (an absolute folder for the latch and audit log), and check it with
+   `<prefix>/bin/ediabasd health` ([install.md](docs/install.md#the-engines-config)).
 3. Plug the cable in, its switch on K-line. If a UTM virtual machine has the cable, take it back
    only as [install.md](docs/install.md#the-cable) says: nothing in the VM may be flashing or
    coding with it.

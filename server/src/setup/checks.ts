@@ -1,7 +1,8 @@
 /**
  * bimmer-bridge-setup's checks: the bridge's settings, the engine's health judged as the server
- * judges it before a car tool, the SGBD folder's files and the cable. Nothing is written, the
- * cable is not opened (the engine's `health` only looks it up) and nothing is sent.
+ * judges it before a car tool, the SGBD folder's files and the cable. The cable is not opened (the
+ * engine's `health` only looks it up) and nothing is sent. The one thing written is the engine's own:
+ * a line in its audit log, as for every request.
  */
 import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
@@ -10,7 +11,7 @@ import type { loadConfig } from "../config.js";
 import { checkEngineHealth, engineChecksFor } from "../engineHealth.js";
 import { checkEnginePin, type EnginePinCheck } from "../enginePin.js";
 import { cleanText } from "../errors.js";
-import { cableNotes } from "../format.js";
+import { cableLine, holderLines } from "../format.js";
 import { type LatchFs, MacLatch } from "../macLatch.js";
 import { CHILD_ENV_KEYS, NativeHealthSchema, type NativeHealth } from "../nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../policy.js";
@@ -125,9 +126,20 @@ export function checksOf(loaded: ReturnType<typeof loadConfig>, run: HealthRun |
     add("FAIL", `${where}. Set ecuPath in ${config.ediabasdConfig ?? "the engine's config"} to ${inside ?? "the folder that holds them"}.`);
   }
 
-  const cable = cableNotes(h.cable);
-  for (const line of cable.lines) add(cable.free ? "ok" : "note", line);
+  for (const c of cableChecks(h.cable)) out.push(c);
   return out;
+}
+
+/** The cable, never a failure: bridge_health's lines, but for the two that tell Claude what to ask the user. */
+function cableChecks(cable: NativeHealth["cable"]): Check[] {
+  const others = holderLines(cable.holders ?? []).map((l) => l.replace(/^WARNING: /, ""));
+  if (cable.holdersFailed === true) others.push("the engine could not check which programs have the cable open; car reads are refused while that check fails.");
+  const line =
+    cable.state === "absent"
+      ? 'no K+DCAN cable on this computer: plug it in before a read. If a Windows VM has it, read "The cable" in docs/install.md before you take it back.'
+      : cableLine(cable);
+  const level = cable.state === "free" && others.length === 0 ? "ok" : "note";
+  return [{ level, text: line }, ...others.map((text) => ({ level: "note" as const, text }))];
 }
 
 /** One line a check, its level in a column of its own. */

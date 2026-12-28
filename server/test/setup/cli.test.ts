@@ -204,7 +204,7 @@ describe("--check", () => {
     expect(await run(["--check"], [])).toBe(0);
     expect(snapshot()).toEqual(before);
     expect(out).toMatch(/^ok {4}engine/);
-    expect(out).toMatch(/^note {2}cable: absent/m);
+    expect(out).toMatch(/^note {2}no K\+DCAN cable/m);
     expect(out).not.toContain("claude mcp add");
   });
   it("with no config: a failure that names the command, and still nothing written", async () => {
@@ -236,6 +236,7 @@ describe("usage", () => {
   it("--help: exit 0", async () => {
     expect(await run(["--help"])).toBe(0);
     expect(out).toContain(USAGE);
+    expect(USAGE).toContain("the engine adds a line to its audit log");
   });
 });
 

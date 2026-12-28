@@ -68,6 +68,8 @@ describe("checksOf", () => {
     const r = checks({ cable });
     expect(texts(r, "FAIL")).toEqual([]);
     expect(texts(r, "note").join("\n")).toMatch(text);
+    // A person reads these at a terminal: bridge_health's words to Claude are not for them.
+    expect(texts(r, "note").join("\n")).not.toMatch(/the user|bridge_health/);
   });
 
   it("an SGBD folder with no SGBD file fails, naming an Ecu folder inside that has some", () => {
