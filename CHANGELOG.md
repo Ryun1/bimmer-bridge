@@ -7,6 +7,33 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
+Nothing on main since 0.19.0 yet.
+
+## What changed in 0.19.0
+
+A first-run setup command, `bimmer-bridge-setup`, and four more reads of the engine computer and its battery
+sensor. The telegram rule lets through three more exact telegrams and the job policy one more job; their
+version numbers (2 and 8) stay, and so does the OBD line policy (version 1). The tools are the same.
+
+**At the car.** 0.18.0 was at the car on 2026-12-26, engine off. What is new in 0.19.0 was not: the
+bridge has not run the four new reads there yet, and the setup command has been tried at the desk on a Mac
+only. Bluetooth LE has not been run at the car.
+
+**Update from 0.18.0**, by how the bridge was installed ([install.md](docs/install.md#updating)). Stop any
+OBD log first (`obd_log_stop`).
+
+- **A checkout whose own server you run:** run `scripts/update-mac.sh`.
+- **Homebrew:** `brew update`, then `brew upgrade bimmer-bridge`, once the formula on `main` names
+  this release (a commit shortly after the release is published).
+- **A Linux tarball:** unpack the new one beside the old, point the registration at its launcher,
+  and remove the old folder.
+
+Then restart Claude Desktop (Cmd+Q, then open it) and every Claude Code session, and upload the release's
+two `.skill` files on claude.ai (**Upload new version**). From a checkout, before the next visit to the car,
+warm the pre-flight cache at the desk
+([at-the-car](docs/at-the-car/README.md#before-going-to-the-car)): the telegram rule changed, so the saved
+verdicts are judged again. Your engine config needs no change.
+
 **First-run setup in one command.** `bimmer-bridge-setup` asks for the SGBD folder, writes the engine's
 config, checks the install and prints the lines that register it with Claude. It never changes a config
 that is there, does not open the cable and sends nothing. `bimmer-bridge-setup --check` tests an install and
@@ -17,6 +44,8 @@ It also catches an SGBD folder with no SGBD file in it, which `ediabasd health` 
   `invalid_arguments` and `policy_unavailable`. A test now fails when the skill leaves out a code.
 - The release check requires `ediabas_visit_report`, and a test holds its tool list to the tools the
   server registers. In 0.18.0 the check did not look for that tool.
+- The first car read after the cable is plugged in can still fail with `IFH-0003`; ask for it once more
+  ([install.md](docs/install.md#troubleshooting)).
 - Docs: `server/README.md` links to [tools.md](docs/tools.md) instead of its own, outdated table;
   `architecture.md` and `development.md` are up to date with the code.
 
@@ -33,7 +62,7 @@ bank 2 (`N62_TUE` `STATUS_L_SONDE_H` and `STATUS_L_SONDE_2_H`, refused until now
 The three `$30` entries come from the SGBD files, and INPA's trace at the car on 2026-12-26 shows INPA
 sending the same bytes ([the results](docs/history/results/2026-12-26-car-session.md)). The bridge itself has not run the four jobs at the car yet ([the first
 runs](docs/at-the-car/README.md#the-dmes-oil-values-first-run)). The engine and the server must be of the
-same build: run `scripts/update-mac.sh` and restart Claude.
+same build.
 
 **At the car on 2026-12-26, with 0.18.0:** the first `ediabas_drain_read` and the first sweep with
 `census: true` each finished in one call, and the OBD reader answered a read after a log that had reached its

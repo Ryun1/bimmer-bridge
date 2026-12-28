@@ -4,6 +4,13 @@ For "what changed" questions in a session without the repo. One to four lines pe
 full notes are `CHANGELOG.md` in the repo.
 `bridge_health` shows which version the MCP server and the engine run.
 
+- **0.19.0** (update the bridge, engine and server together; three more exact telegrams and one more job
+  are allowed). New things to ask for, on the N62 engine computer (`N62_TUE`): the oil level and temperature
+  (`STATUS_MESSWERTE_OEL`), the rear O2 sensor voltages (`STATUS_L_SONDE_H`, `STATUS_L_SONDE_2_H`) and the
+  battery sensor's part number (`IDENT_IBS`). The bridge had not run these four at the car when it was
+  released. `bimmer-bridge-setup`, run by the user in a terminal, writes the engine's config on a new
+  install; with `--check` it tests an install.
+
 - **0.18.0** (update the bridge; the job policy, version 8, is unchanged). **With a Bluetooth OBD
   reader, 0.17.0 must be updated before the `obd_*` tools are used again:** after a request timed out
   it could write to a reader still at work, which could turn a read into "clear codes". New things to
