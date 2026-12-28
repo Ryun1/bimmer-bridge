@@ -96,6 +96,13 @@ describe("with no config", () => {
     expect(out).toContain("claude mcp add");
     expect(err).toBe("");
   });
+  it("prints a registration that finds the config it wrote, with XDG_CONFIG_HOME set", async () => {
+    const xdg = join(home, "dots");
+    const env = { XDG_CONFIG_HOME: xdg, EDIABAS_LOCAL_CONFIG: join(xdg, "bimmer-bridge", "bridge.json"), EDIABASD_PATH: "/x/bin/ediabasd" };
+    expect(await run(["--ecu", ecu, "--state", state], null, { env })).toBe(0);
+    expect(existsSync(join(xdg, "bimmer-bridge", "config.json"))).toBe(true);
+    expect(out).toContain(`"env": ${JSON.stringify({ XDG_CONFIG_HOME: xdg })}`);
+  });
   it("asks for both, and an empty answer takes the state folder offered", async () => {
     expect(await run([], [`${ecu.replace(/ /g, "\\ ")} `, ""])).toBe(0);
     expect(asked).toHaveLength(2);

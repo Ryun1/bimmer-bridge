@@ -6,13 +6,13 @@
  */
 import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import type { loadConfig } from "../config.js";
-import { checkEngineHealth, engineChecksFor } from "../engineHealth.js";
+import { checkEngineHealth, engineChecksFor, unlatchCommandFor } from "../engineHealth.js";
 import { checkEnginePin, type EnginePinCheck } from "../enginePin.js";
-import { cleanText } from "../errors.js";
+import { BridgeError, cleanText } from "../errors.js";
 import { cableLine, holderLines } from "../format.js";
-import { type LatchFs, MacLatch } from "../macLatch.js";
+import { type LatchFs, MacLatch, latchWhy } from "../macLatch.js";
 import { CHILD_ENV_KEYS, NativeHealthSchema, type NativeHealth } from "../nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../policy.js";
 import { SERVER_VERSION } from "../server.js";
@@ -21,9 +21,12 @@ import { configThere } from "./configFile.js";
 import { countSgbd, ecuSubfolder } from "./folders.js";
 
 export type Check = { level: "ok" | "FAIL" | "note"; text: string };
-export type HealthRun = { health: NativeHealth } | { failed: string };
+/** `engine`: the engine itself did not run or answer, so its config is not to blame. */
+export type HealthRun = { health: NativeHealth } | { failed: string; engine?: true };
 
 const HEALTH_TIMEOUT_MS = 10_000;
+/** ediabasd's exit code for a config it refuses. */
+const EXIT_CONFIG = 78;
 
 /**
  * `ediabasd health` on `configPath`, or why it gave none: every line it wrote when it refused its
@@ -36,7 +39,7 @@ export function runHealth(
   pin: (binary: string) => EnginePinCheck = checkEnginePin,
 ): Promise<HealthRun> {
   const pinned = pin(binary);
-  if (!pinned.ok) return Promise.resolve({ failed: pinned.message });
+  if (!pinned.ok) return Promise.resolve({ failed: pinned.message.replace("Tell the user to run", "Run"), engine: true });
   const args = ["health", ...(configPath === undefined ? [] : ["--config", configPath])];
   // The variables the server gives the engine, so the two runs read the same folders.
   const childEnv = Object.fromEntries(CHILD_ENV_KEYS.flatMap((k) => (env[k] === undefined ? [] : [[k, env[k]]])));
@@ -45,13 +48,13 @@ export function runHealth(
       if (error !== null) {
         const lines = stderr.split("\n").map((l) => l.replace(/^ediabasd: /, "").trim()).filter((l) => l !== "");
         const how = error.killed ? "gave no answer in 10 s" : typeof error.code === "string" ? `did not start (${error.code})` : `ended with code ${error.code ?? error.signal}`;
-        done({ failed: lines.length > 0 ? cleanText(lines.join("; "), 2000) : `${binary} ${how}` });
+        done({ failed: lines.length > 0 ? cleanText(lines.join("; "), 2000) : `${binary} ${how}`, ...(error.code === EXIT_CONFIG ? {} : { engine: true as const }) });
         return;
       }
       try {
         done({ health: NativeHealthSchema.parse(JSON.parse(stdout)) });
       } catch {
-        done({ failed: `${binary} health gave something that is not an answer: is it the bridge's own ediabasd?` });
+        done({ failed: `${binary} health gave something that is not an answer: is it the bridge's own ediabasd?`, engine: true });
       }
     });
   });
@@ -93,6 +96,10 @@ export function checksOf(loaded: ReturnType<typeof loadConfig>, run: HealthRun |
   if (run === null) return out;
   if ("failed" in run) {
     const path = config.ediabasdConfig;
+    if (run.engine) {
+      add("FAIL", `the engine did not run: ${run.failed.replace(/\.$/, "")}. Install or build the bridge again if that does not say what to do.`);
+      return out;
+    }
     const fix = path !== undefined && configThere(path) ? `Fix ${path}, or what the message names, and run this again.` : "Run bimmer-bridge-setup with no option to write the engine's config.";
     add("FAIL", `the engine: ${run.failed}. ${fix}`);
     return out;
@@ -115,11 +122,20 @@ export function checksOf(loaded: ReturnType<typeof loadConfig>, run: HealthRun |
     checkEngineHealth(h, { ...checks, latchFs: lookOnly() }, true);
     add("ok", `engine and server hold the same rules; not latched; state folder ${cleanText(h.stateDir ?? "", 300)}`);
   } catch (e) {
-    add("FAIL", e instanceof Error ? e.message : String(e));
+    // The server's words for a latch tell Claude to leave it to the user, who is the one reading here.
+    if (h.latch && e instanceof BridgeError && e.code === "frame_refused")
+      add(
+        "FAIL",
+        `latched since ${cleanText(h.latch.at, 40)}: ${latchWhy(h.latch)}. Every job is refused until you clear it. Read what was refused first ` +
+          `("The latch" in docs/install.md), then run: ${unlatchCommandFor(config)}`,
+      );
+    else add("FAIL", e instanceof Error ? e.message : String(e));
   }
 
   const files = countSgbd(h.ecuPath);
-  if (files !== null && files > 0) add("ok", `${files} SGBD files in ${h.ecuPath}`);
+  if (!isAbsolute(h.ecuPath))
+    add("FAIL", `the SGBD folder ${h.ecuPath} is not an absolute path, so Claude would look for it in another folder. Set ecuPath in ${config.ediabasdConfig ?? "the engine's config"} to its whole path.`);
+  else if (files !== null && files > 0) add("ok", `${files} SGBD files in ${h.ecuPath}`);
   else {
     const inside = ecuSubfolder(h.ecuPath);
     const where = files === null ? `the SGBD folder ${h.ecuPath} cannot be read` : `no .prg or .grp file in the SGBD folder ${h.ecuPath}`;

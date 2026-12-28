@@ -12,7 +12,7 @@ import { DEFAULT_LOCAL_CONFIG_PATH, hostPathStyle, loadConfig } from "../config.
 import { type Check, type runHealth, checkLines, checksOf, settingsStop } from "./checks.js";
 import { codeOf, configText, configThere, placeConfig } from "./configFile.js";
 import { countSgbd, defaultStateDir, ecuSubfolder, typedPath } from "./folders.js";
-import { installOf, nextSteps } from "./nextSteps.js";
+import { carriedEnv, installOf, nextSteps, stableNode } from "./nextSteps.js";
 
 export const USAGE = [
   "usage: bimmer-bridge-setup [--ecu PATH] [--state PATH]",
@@ -125,7 +125,7 @@ async function run(options: Options, io: SetupIo): Promise<number> {
   const checks: Check[] = checksOf(loaded, stopped ? null : await io.health(binary, path, io.env));
   io.out(checkLines(checks));
   const failed = checks.some((c) => c.level === "FAIL");
-  if (!options.check && !failed) io.out(`\n${nextSteps(installOf(io.entry, existsSync), io.platform, io.node)}`);
+  if (!options.check && !failed) io.out(`\n${nextSteps(installOf(io.entry, existsSync), io.platform, stableNode(io.node, existsSync), carriedEnv(io.env, io.home, io.entry))}`);
   return failed || differs ? 1 : 0;
 }
 

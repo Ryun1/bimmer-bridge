@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
-import { checkEngineHealth, engineChecksFor } from "../../src/engineHealth.js";
+import { checkEngineHealth, engineChecksFor, unlatchCommandFor } from "../../src/engineHealth.js";
 import { MacLatch } from "../../src/macLatch.js";
 import type { NativeHealth } from "../../src/nativeClient.js";
 import { PolicyGuard, fileSha256 } from "../../src/policy.js";
@@ -105,7 +105,6 @@ describe("checksOf", () => {
 
   it.each([
     ["a state folder from the environment", { stateDirFrom: "environment" as const }],
-    ["a latch", { latch: { at: "2026-01-01T00:00:00Z", ecu: "X", job: "Y", what: "gate", reason: "service_not_allowed" } }],
     ["another job policy", { policySha256: "0".repeat(64) }],
     ["another telegram rule", { gate: { ruleVersion: 2, list: "000000000000", matches: true } }],
   ])("%s fails with the words a car tool would refuse with", (_what, o) => {
@@ -122,6 +121,31 @@ describe("checksOf", () => {
     }
     expect(refused).not.toBe("");
     expect(texts(checksOf(loaded, { health: h }), "FAIL")).toEqual([refused]);
+  });
+
+  it("a latch fails, telling the person at the terminal how to clear it", () => {
+    const loaded = load();
+    const [text, ...more] = texts(checks({ latch: { at: "2026-01-01T00:00:00Z", ecu: "X", job: "Y", what: "gate", reason: "service_not_allowed" } }, loaded), "FAIL");
+    expect(more).toEqual([]);
+    expect(text).toContain("latched since 2026-01-01T00:00:00Z");
+    expect(text).toContain(unlatchCommandFor(loaded.config));
+    expect(text).not.toMatch(/the user|the owner|Do not run/);
+  });
+
+  it("an SGBD folder that is not an absolute path fails: Claude starts the engine from another folder", () => {
+    const was = process.cwd();
+    process.chdir(home);
+    try {
+      expect(texts(checks({ ecuPath: "EDIABAS" }), "FAIL")).toEqual([expect.stringMatching(/EDIABAS is not an absolute path.*Set ecuPath/)]);
+    } finally {
+      process.chdir(was);
+    }
+  });
+
+  it("an engine that did not run is not put down to its config", () => {
+    const [text] = texts(checksOf(load(), { failed: "/x did not start (ENOENT)", engine: true }), "FAIL");
+    expect(text).toContain("/x did not start (ENOENT)");
+    expect(text).not.toMatch(/config/);
   });
 
   it("a setting that stops the engine fails with its own text, once", () => {
@@ -181,12 +205,12 @@ describe("runHealth", () => {
   });
   it("says so when there is no engine, or its answer is no health", async () => {
     const missing = join(home, "nothing");
-    expect(await runHealth(missing, "/c", process.env)).toEqual({ failed: `${missing} did not start (ENOENT)` });
+    expect(await runHealth(missing, "/c", process.env)).toEqual({ failed: `${missing} did not start (ENOENT)`, engine: true });
     expect((await runHealth(fake("echo '{}'"), "/c", process.env) as { failed: string }).failed).toMatch(/not an answer/);
   });
   it("does not start an engine the pin refuses", async () => {
     const p = fake(`touch '${join(home, "ran")}'`);
-    expect(await runHealth(p, "/c", process.env, () => ({ ok: false, message: "not the pinned build" }))).toEqual({ failed: "not the pinned build" });
+    expect(await runHealth(p, "/c", process.env, () => ({ ok: false, message: "not the pinned build" }))).toEqual({ failed: "not the pinned build", engine: true });
     expect(existsSync(join(home, "ran"))).toBe(false);
   });
 });
