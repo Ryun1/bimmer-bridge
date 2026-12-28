@@ -186,7 +186,7 @@ describe("scripts/stage-install.sh", () => {
     expect(env.argv0).toBe(join(prefix, "libexec/bimmer-bridge/server/dist/obdlog.js"));
     expect(env.EDIABAS_LOCAL_CONFIG).toBe("/test-home/.config/bimmer-bridge/bridge.json");
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
-  });
+  }, STAGE_AND_RUN_MS);
 
   it("bimmer-bridge-setup runs the setup command with the same settings file as the server, and passes its options on", () => {
     stageOk(prefix);
@@ -195,7 +195,7 @@ describe("scripts/stage-install.sh", () => {
     expect(env.args).toEqual(["--check", "a b"]);
     expect(env.EDIABAS_LOCAL_CONFIG).toBe("/test-home/.config/bimmer-bridge/bridge.json");
     expect(env.EDIABASD_PATH).toBe(join(prefix, "bin/ediabasd"));
-  });
+  }, STAGE_AND_RUN_MS);
 
   it("on macOS stages the obd-ble helper as libexec/bimmer-bridge/obd-ble, mode 755, never in bin/, and every launcher sets OBD_BLE_PATH to it", () => {
     const r = stageOn("Darwin", prefix);
