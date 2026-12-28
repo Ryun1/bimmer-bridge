@@ -71,6 +71,10 @@ at the car: [history/](../history/README.md).
       share the socket ([obd.md](../obd.md#one-obd-socket)).
 - [ ] Plug the K+DCAN cable into the computer and the car, its switch on K-line. Watch for:
       `cable: absent …` in `bridge_health` (every read then fails with `[cable_not_found]`).
+- [ ] The first read after the cable is plugged in is a sample for issue
+      [#220](https://github.com/Ryun1/bimmer-bridge/issues/220): with `recordDir` set, note the time of the
+      plug-in and whether that read worked. The engine waits up to 300 ms for the first echo (D80), not yet
+      checked at the car. If it fails with `IFH-0003`, do not repeat it by itself: tell the owner.
 - [ ] Keep the computer awake for the whole session: on power, lid open, and the Claude app open.
       The MCP server holds `caffeinate -i` on a Mac while a car session is open, which stops idle
       sleep but not sleep when the lid is closed.

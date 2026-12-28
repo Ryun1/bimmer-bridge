@@ -924,6 +924,8 @@ test "the echo is read with 100 ms and compared; a wrong or missing echo is IFH-
     // Missing: the drain read has EchoTimeout too (Obd:4143).
     try s.send("8212F11A801F");
     try s.miss(6, 120, 30);
+    // The first exchange of the open: read once more (README D80).
+    try s.miss(6, 180, 30);
     try s.miss(trans_buffer_size, 120, 30);
     // Wrong (one byte): the drain read has TimeoutStd (Obd:4152).
     try s.send("8212F11A801F");
@@ -1305,6 +1307,7 @@ test "transact: a request shorter than its header, or whose length byte disagree
     try n.init(fast_setter ++
         \\, {"op": "interbyte", "ms": 0}, {"op": "purge"}, {"op": "send", "hex": "8212F11A801F"},
         \\ {"op": "recv", "hex": "", "want": 6, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout"},
+        \\ {"op": "recv", "hex": "", "want": 6, "timeout_ms": 180, "tel_end_ms": 30, "reason": "timeout"},
         \\ {"op": "recv", "hex": "", "want": 2048, "timeout_ms": 120, "tel_end_ms": 30, "reason": "timeout"}]
     , true);
     defer n.deinit();
@@ -1312,6 +1315,115 @@ test "transact: a request shorter than its header, or whose length byte disagree
     try expectRaise(errors.ifh_0031, n.rig.obd.transmit(big, true));
     try expectRaise(errors.ifh_0003, n.rig.obd.transmit(big[0..trans_buffer_size], true));
     try n.expectAllUsed();
+}
+
+test "README D80: on the first exchange of an open, an echo that has not begun in 120 ms is waited for once more, 180 ms" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const answer = "82F1125A805F";
+    // The late echo (226 to 237 ms after the send at the car): the exchange goes on as with one in time.
+    var late: Script = .init(a);
+    try late.setter(&fast_block);
+    try late.send("8212F11A801F");
+    try late.miss(6, 120, 30);
+    try late.recv("8212F11A801F", 180, 30);
+    try late.answer(answer, 1220);
+    // The second exchange of the same open waits 120 ms alone, then drains.
+    try late.send("8212F11A801F");
+    try late.miss(6, 120, 30);
+    try late.miss(2048, 120, 30);
+    var b: Bench = undefined;
+    try b.init(try late.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    try testing.expectEqualStrings(answer, try hexOf(a, o.transmit(&ident5, true).response));
+    try expectRaise(errors.ifh_0003, o.transmit(&ident5, true));
+    try testing.expectEqual(Reason.ok, o.lastReason());
+    try testing.expect(!o.isLatched());
+    try b.expectAllUsed();
+
+    // No echo in the second wait either: IFH-0003 after the one drain, as before. A late echo that is not the
+    // request is a wrong echo. Neither is repeated, and neither latches.
+    for ([_]bool{ false, true }) |wrong| {
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.send("8212F11A801F");
+        try s.miss(6, 120, 30);
+        if (wrong) {
+            try s.recv("8212F11A8020", 180, 30);
+            try s.miss(2048, 1220, 30);
+        } else {
+            try s.miss(6, 180, 30);
+            try s.miss(2048, 120, 30);
+        }
+        var n: Bench = undefined;
+        try n.init(try s.json(), true);
+        defer n.deinit();
+        n.rig.obd.setCommRepeats(3);
+        try testing.expectEqual(SetResult.ok, try n.rig.obd.setCommParameter(&fast_block));
+        try expectRaise(errors.ifh_0003, n.rig.obd.transmit(&ident5, true));
+        try testing.expect(!n.rig.obd.isLatched());
+        try n.expectAllUsed();
+    }
+}
+
+test "README D80: a port opened again has a first exchange again" {
+    // Each request opens the port anew, and an open that sent nothing uses up no first exchange.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.send("8212F11A801F");
+    try s.miss(6, 120, 30);
+    try s.recv("8212F11A801F", 180, 30);
+    try s.answer("82F1125A805F", 1220);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    // The replay starts from the top at every open.
+    for (0..3) |_| {
+        try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+        try testing.expect(o.transmit(&ident5, true) == .response);
+        try b.expectAllUsed();
+        try testing.expect(o.disconnect());
+        o.clearCommParameter();
+        try testing.expect(o.connect());
+    }
+    try testing.expectEqual(4, o.sessions_opened);
+}
+
+test "README D80: a part of an echo, or a read that failed, is not waited for again; a cancel ends the second wait" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { hex: []const u8, reason: []const u8 }{ .{ .hex = "8212", .reason = "timeout" }, .{ .hex = "", .reason = "io" } }) |c| {
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.send("8212F11A801F");
+        try s.add("{{\"op\": \"recv\", \"hex\": \"{s}\", \"want\": 6, \"timeout_ms\": 120, \"tel_end_ms\": 30, \"reason\": \"{s}\"}}", .{ c.hex, c.reason });
+        try s.miss(2048, 120, 30);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectRaise(errors.ifh_0003, b.rig.obd.transmit(&ident5, true));
+        try b.expectAllUsed();
+    }
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    try s.send("8212F11A801F");
+    try s.miss(6, 120, 30);
+    try s.add("{{\"op\": \"recv\", \"hex\": \"\", \"want\": 6, \"timeout_ms\": 180, \"tel_end_ms\": 30, \"reason\": \"cancelled\"}}", .{});
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+    try testing.expect(b.rig.obd.transmit(&ident5, true) == .canceled);
+    try b.expectAllUsed();
 }
 
 test "transact: a header that says 0x800 or more is .NET's index exception, or with a by-user checksum a send the binding refuses" {
@@ -1576,6 +1688,8 @@ test "transmit: no retry after an echo failure" {
     // Missing: drain with EchoTimeout.
     try s.send("8212F11A801F");
     try s.miss(6, 120, 30);
+    // The first exchange of the open: read once more (README D80).
+    try s.miss(6, 180, 30);
     try s.miss(trans_buffer_size, 120, 30);
     // Wrong: drain with TimeoutStd.
     try s.send("8212F11A801F");
@@ -2317,6 +2431,8 @@ test "KWP2000*: a missing echo is IFH-0003 after a drain read with EchoTimeout, 
     try s.setterStar(&star_block);
     try s.sendBy(star_request_sent, 5);
     try s.miss(7, 120, 30);
+    // The first exchange of the open: read once more (README D80).
+    try s.miss(7, 180, 30);
     try s.miss(trans_buffer_size, 120, 30);
     try s.add("{{\"op\": \"interbyte\", \"ms\": 5}}", .{});
     try s.add("{{\"op\": \"purge\"}}", .{});

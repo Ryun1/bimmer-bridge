@@ -380,6 +380,8 @@ pub const Session = struct {
     /// A device send has written its bytes since the last receive: the next receive, when
     /// recorded, notes the tty's output queue at its start (outq_start).
     sent_since_receive: bool = false,
+    /// What `receivedNothing` answers: set by every receive.
+    received_nothing: bool = false,
 
     /// The latency the open applied ("1ms", "16ms" or "unsupported"); "" for a replay.
     /// On Linux "applied" is what the driver reports back, when it reports (labelFor).
@@ -737,6 +739,7 @@ pub const Session = struct {
     /// of this is asked: the receive makes exactly the system calls it made before. A query
     /// that fails is recorded as null and changes nothing else.
     pub fn receive(self: *Session, buf: []u8, timeout_ms: u32, tel_end_ms: u32) Reason {
+        self.received_nothing = false;
         if (self.cancelled.load(.acquire)) return self.done(.cancelled);
         const start_ns = libc.monotonicNs();
         var got: usize = buf.len;
@@ -764,6 +767,7 @@ pub const Session = struct {
                 }
             },
         }
+        self.received_nothing = res == .timeout and got == 0;
         if (self.rec) |*w| {
             const start_us = (start_ns -| w.start_ns) / std.time.ns_per_us;
             var extra: [Diag.max_text + 256]u8 = undefined;
@@ -777,6 +781,11 @@ pub const Session = struct {
             w.bytesEvent(.recv, if (res == .ok) buf else buf[0..got], extra[0..n]);
         }
         return self.done(res);
+    }
+
+    /// Whether the last receive ran out of time with no byte at all. False before any receive.
+    pub fn receivedNothing(self: *const Session) bool {
+        return self.received_nothing;
     }
 
     pub fn purge(self: *Session) Reason {
@@ -1536,6 +1545,32 @@ test "recorder writes what a successful receive asked for and when it started" {
     const t = try numberAfter(line, "\"t_us\":");
     const st = try numberAfter(line, "\"start_us\":");
     try testing.expect(st <= t);
+}
+
+test "receivedNothing: only after a receive that ran out of time with no byte" {
+    var pty = try Pty.open();
+    defer pty.close();
+    var lock = try TmpDir.create();
+    defer lock.cleanup();
+    const s = try openPty(&pty, &lock, null);
+    defer s.close();
+    try testing.expect(!s.receivedNothing());
+    var buf: [4]u8 = undefined;
+    try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+    try testing.expect(s.receivedNothing());
+    // A part of what was asked for.
+    _ = std.c.write(pty.master, &buf, 2);
+    try testing.expectEqual(Reason.timeout, s.receive(&buf, 200, 20));
+    try testing.expect(!s.receivedNothing());
+    // All of it.
+    _ = std.c.write(pty.master, &buf, 4);
+    try testing.expectEqual(Reason.ok, s.receive(&buf, 200, 20));
+    try testing.expect(!s.receivedNothing());
+    // Cancelled: nothing came, but not for want of time.
+    try testing.expectEqual(Reason.timeout, s.receive(&buf, 20, 20));
+    s.cancel(true);
+    try testing.expectEqual(Reason.cancelled, s.receive(&buf, 20, 20));
+    try testing.expect(!s.receivedNothing());
 }
 
 /// The first recv line of the recording at path, read into buf.

@@ -39,6 +39,11 @@ same build: run `scripts/update-mac.sh` and restart Claude.
 `census: true` each finished in one call, and the OBD reader answered a read after a log that had reached its
 time limit, with no new pairing.
 
+**The first read after plugging the cable in waits longer for the cable's echo.** That echo can come about
+230 ms late, and the engine gave up after 120 ms with `IFH-0003`. On the first exchange after the port is opened
+it now waits up to 300 ms when nothing came in the first 120. Nothing more is sent, and every other exchange is as
+before ([D80](ediabasd/DIFFERENCES.md#the-link-d41-to-d48-d80), issue #220). Not yet checked at the car.
+
 ## What changed in 0.18.0
 
 **Update if you use a Bluetooth OBD reader (`obdReader`) with 0.17.0: that release could clear the

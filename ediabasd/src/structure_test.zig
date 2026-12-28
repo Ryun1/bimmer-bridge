@@ -1122,6 +1122,8 @@ const link_session_members = [_][]const u8{
     "latencyLabel",
     // PR C, task C2: Obd.disconnect copies the session's sent log (S4) before handing it back.
     "sentFrames",
+    // README D80: whether the last receive ran out of time with no byte, a yes or no about it.
+    "receivedNothing",
 };
 
 /// The builtins that name a declaration or a field by a string, or give the type of a value:

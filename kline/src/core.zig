@@ -104,9 +104,9 @@ test "a session's port is reached by the field ungated_device and by no other fi
     // Its fields by name, as root.zig's test has its functions: a new one is a decision, made here.
     // The walk cannot tell a bare descriptor or an `*anyopaque` that leads to the port.
     const names = [_][]const u8{
-        "alloc",        "ungated_device",     "concept", "latched",    "refusal",       "last", "interbyte_ms", "line",
-        "line_concept", "cancelled",          "rec",     "rec_failed", "latency_label", "sent", "sent_bytes",   "max_frames",
-        "max_bytes",    "sent_since_receive",
+        "alloc",        "ungated_device",     "concept",          "latched",    "refusal",       "last", "interbyte_ms", "line",
+        "line_concept", "cancelled",          "rec",              "rec_failed", "latency_label", "sent", "sent_bytes",   "max_frames",
+        "max_bytes",    "sent_since_receive", "received_nothing",
     };
     const fields = @typeInfo(Session).@"struct".fields;
     try std.testing.expectEqual(names.len, fields.len);

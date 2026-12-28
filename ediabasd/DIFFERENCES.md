@@ -288,7 +288,7 @@ unbounded memory in Zig. No reference run reaches one.
   through its identification, and no branch that needs an ECU's answer; a block set after a reply,
   or by a job that takes an argument, is not seen.
 
-## The link (D41 to D48)
+## The link (D41 to D48, D80)
 
 The link adds these. Like D17 to D40 they are proposed, none confirmed:
 
@@ -420,6 +420,20 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   without end holds the job until its timeout, or for ever where there is none. Kept wrongly: a
   job whose module answers pending more than 4,096 times in one transmit gets the pending telegram
   as its answer where the reference would wait on.
+- D80 (chosen by Ryan on 2026-12-28, issue #220; to be checked at the car): the first exchange after
+  the port is opened waits longer for its echo. When upstream's echo read (`EchoTimeout` and
+  `AddRecTimeout`, 120 ms) ends and no byte came, the same read is made once more with 180 ms
+  (`src/link/obd.zig`'s `late_echo_timeout`), 300 ms in all; only then is the echo missing, and
+  `IFH-0003` follows after the drain, as upstream. Nothing more is sent. An echo in time, a part of
+  one, a wrong one, a read that failed for another reason, and every later exchange are as upstream,
+  call for call. The reason: after the cable is plugged into the Mac the first echo came 226 to
+  237 ms after the send ([the spike](../docs/history/spikes/2026-12-11-late-first-echo.md)). The cause
+  is not known. Two cases of `link-cases.json` in which no echo comes hold the reference's calls;
+  `src/testing/link_cases.zig` adds the second read to them. Held by the tests named "README D80"
+  (`obd_test.zig`) and "receivedNothing" (`kline/src/session.zig`). The cost if rejected: the first
+  read after a plug-in can fail with everything in order. Kept wrongly: a request with no echo at all
+  takes 180 ms longer to fail, and a recording of a first exchange without an echo, made by an
+  earlier engine, no longer replays strictly.
 
 ## The job service (D60 to D79)
 

@@ -1101,6 +1101,25 @@ test "link cases: on a strict replay of each case's calls the setter makes its f
     try testing.expectEqual(5, per_layer.get(.l5_kwp2000_star));
 }
 
+/// The two cases in which no echo ever comes: this engine's calls hold one more receive (README D80).
+const late_echo_cases = [_][]const u8{ "no echo", "a retry that is not made after an echo failure" };
+
+/// `c.strict` as this engine makes it: in the `late_echo_cases`, after the echo's receive that got
+/// nothing, the same receive with D80's 180 ms. The file keeps the .NET engine's calls.
+fn strictHere(a: std.mem.Allocator, c: LinkCase) ![]const std.json.Value {
+    for (late_echo_cases) |name| {
+        if (std.mem.eql(u8, name, c.name)) break;
+    } else return c.strict;
+    const at = for (c.strict, 0..) |e, i| {
+        if (std.mem.eql(u8, opOf(e).?, "recv")) break i;
+    } else return error.TestUnexpectedResult;
+    try testing.expectEqual(120, c.strict[at].object.get("timeout_ms").?.integer);
+    try testing.expectEqualStrings("", c.strict[at].object.get("hex").?.string);
+    var again: std.json.ObjectMap = try c.strict[at].object.clone(a);
+    try again.put(a, "timeout_ms", .{ .integer = 180 });
+    return std.mem.concat(a, std.json.Value, &.{ c.strict[0 .. at + 1], &.{.{ .object = again }}, c.strict[at + 1 ..] });
+}
+
 /// LinkCasesTests.Build's checks of one case, on this engine's link: on a strict replay of its
 /// expect.strict and on a lenient replay of its given.recording, the .NET engine's results and
 /// last reason, no mismatch, every event used, one open. One exception, as that test makes it
@@ -1111,7 +1130,7 @@ fn expectCase(a: std.mem.Allocator, dir: std.Io.Dir, c: LinkCase, index: usize, 
     for ([_]bool{ true, false }) |strict| {
         errdefer std.debug.print("on a {s} replay\n", .{if (strict) "strict" else "lenient"});
         const name = try std.fmt.allocPrint(a, "case-{s}-{d}-{}.jsonl", .{ @tagName(through), index, strict });
-        const out = try runCase(a, testing.io, dir, name, c, if (strict) c.strict else c.recording, strict, through);
+        const out = try runCase(a, testing.io, dir, name, c, if (strict) try strictHere(a, c) else c.recording, strict, through);
         try testing.expectEqualDeep(c.results, out.results);
         try testing.expectEqualStrings(c.last_reason, out.last_reason);
         try testing.expectEqual(null, out.mismatch);
