@@ -12,7 +12,7 @@ module. `ediabasd-net` is `reference/engine/ediabasd-net`, the .NET reference en
 ported from, which runs the service in `reference/engine/Core` on EdiabasLib and
 libkline and is never installed. Both are called `ediabasd`, take the same command line and
 config, and share the state directory. Each way the engine differs from the reference has a
-number, D1 to D79, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
+number, D1 to D80, in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); this file cites
 them by number (D69, D70, …), and the ones a client can see are under
 [Differences from the .NET reference engine](#differences-from-the-net-reference-engine).
 
@@ -477,6 +477,10 @@ way with everything in order; and that the request was sent, so it is not repeat
 user asks. The MCP server shows its own text in its place, from `details` (`server/src/errors.ts`,
 the native IFH-0003 advice), saying the same.
 
+"In time" is 120 ms, as EdiabasLib waits; on the first exchange after the port is opened, up to 300 ms
+when no byte came in the first 120 (D80). Each request opens the port anew, so its first exchange is
+one, as is the first after an SGBD's own hang-up and reconnect.
+
 ### A job that does not stop
 
 If a job is still busy 10 s after it was broken off (`break_grace_ms` in
@@ -799,7 +803,7 @@ of `_JOBCOMMENTS`. Checked against seven of the E61's files, a group file among 
 ## Differences from the .NET reference engine
 
 Where the engine answers otherwise than the .NET reference. Each is a numbered difference (D1 to
-D79) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
+D80) in [ediabasd/DIFFERENCES.md](../ediabasd/DIFFERENCES.md); the ones a client of this
 contract can see:
 - **D69, a refusal at the request's end.** A request at whose end the cable is latched by a
   frame-gate refusal, in its `ENDE` or in a job that ran out of time and stopped, is answered
@@ -817,6 +821,8 @@ contract can see:
   VM's agent and a restart of Windows. The `not_run` of a batch's items after such a job says
   "An earlier job did not stop after its break; no further jobs are started.", where the .NET
   engine's says "after apiBreak". The code, the status and the fields are the same.
+- **D80, the first echo.** The first exchange after the port is opened waits up to 300 ms for its echo,
+  where the .NET engine waits 120 ms and answers `IFH-0003` ([IFH-0003](#ifh-0003-no-valid-echo)).
 - **Audit lines** give `zig-stdio` or `zig-cli` as the remote address, where the .NET engine
   gives `stdio` or `cli`.
 - **`describe` of an unreadable file.** `describe` of a file the Ecu folder's listing shows but

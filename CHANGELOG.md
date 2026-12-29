@@ -7,7 +7,10 @@ link targets are updated, so links still resolve). For the current layout and st
 
 ## Unreleased
 
-Nothing on main since 0.19.0 yet.
+**The first read after plugging the cable in waits longer for the cable's echo.** That echo can come about
+230 ms late, and the engine gave up after 120 ms with `IFH-0003`. On the first exchange after the port is opened
+it now waits up to 300 ms when nothing came in the first 120. Nothing more is sent, and every other exchange is as
+before ([D80](ediabasd/DIFFERENCES.md#the-link-d41-to-d48-d80), issue #220). Not yet checked at the car.
 
 ## What changed in 0.19.0
 

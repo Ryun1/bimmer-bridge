@@ -53,9 +53,9 @@ test "kline exports the gated surface and nothing else" {
     // And the types among them, by their own public members. (That none of these reaches the port by
     // its type is core.zig's test.)
     try expectDecls(Session, &.{
-        "latencyLabel", "openReplay", "openReplayOpts", "replayMismatch", "replayRemaining", "sentFrames", "close",
-        "lastError",    "setLine",    "setDtr",         "setRts",         "getDsr",          "setBreak",   "setConcept",
-        "setInterByte", "send",       "receive",        "purge",          "cancel",
+        "latencyLabel", "openReplay", "openReplayOpts", "replayMismatch",  "replayRemaining", "sentFrames", "close",
+        "lastError",    "setLine",    "setDtr",         "setRts",          "getDsr",          "setBreak",   "setConcept",
+        "setInterByte", "send",       "receive",        "receivedNothing", "purge",           "cancel",
     });
     try expectDecls(session.SentFrame, &.{"Status"});
     inline for (.{ session.Reason, session.RefusalInfo, session.SentFrame.Status, LineSettings, Parity, cable_state.CableState }) |T| {

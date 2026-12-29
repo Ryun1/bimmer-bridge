@@ -47,6 +47,10 @@ pub const trans_buffer_size = 0x800;
 pub const add_rec_timeout = 20;
 /// EchoTimeout, Obd:164: how long the transmit waits for the cable's echo of a request.
 pub const echo_timeout = 100;
+/// How much longer the first exchange of an open waits for an echo of which no byte came within
+/// EchoTimeout (README D80, not upstream's): with AddRecTimeout 180 ms, 300 ms in all. After a
+/// plug-in into the Mac the first echo came 226 to 237 ms after the send.
+pub const late_echo_timeout = 160;
 /// The longest parameter block the setter takes (ruling P4-R14, README D40): a longer one is
 /// IFH-0041 before anything else. Upstream has no bound; its setter reads at most index 33
 /// (concept 0x010C) and ignores the rest.
@@ -345,6 +349,8 @@ pub const Obd = struct {
     sent_overflow: bool = false,
     /// How many sessions this Obd has taken from its opener.
     sessions_opened: u32 = 0,
+    /// The open session has sent a request (README D80); false again when a session is taken.
+    exchanged: bool = false,
 
     pub const CancelProbe = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, o: *Obd) void };
 
@@ -418,6 +424,7 @@ pub const Obd = struct {
         self.lockHandle();
         defer self.unlockHandle();
         self.session = s;
+        self.exchanged = false;
         self.sessions_opened += 1;
         if (self.cancel_pending.load(.acquire)) s.cancel(true);
         const label = s.latencyLabel();
@@ -763,7 +770,9 @@ pub const Obd = struct {
     /// before each send, then the purge); a failed send is IFH-0003. HasAdapterEcho (the binding
     /// answers true, KlineTransport.cs:224): the echo is read with EchoTimeout and TimeoutTelEnd
     /// and compared byte by byte; a missing echo is IFH-0003 after a drain read with
-    /// EchoTimeout, a wrong one IFH-0003 after a drain read with TimeoutStd. Null when the
+    /// EchoTimeout, a wrong one IFH-0003 after a drain read with TimeoutStd. One step is not
+    /// upstream's (README D80): on the session's first exchange, an echo of which nothing came is
+    /// read once more, with `late_echo_timeout`, before it counts as missing. Null when the
     /// request was sent and echoed; otherwise the attempt's answer. A cancel at the wait, the
     /// send or a read is `canceled` (ruling P4-F2). `send_length` past the send buffer is the
     /// binding's refusal (Io, IFH-0003) with nothing read outside it (`sendPrefix`).
@@ -775,7 +784,13 @@ pub const Obd = struct {
             .failed => return .{ .raise = errors.ifh_0003 },
             .canceled => return .canceled,
         }
-        switch (self.receiveAt(0, send_length, echo_timeout, p.timeout_tel_end)) {
+        const first = !self.exchanged;
+        self.exchanged = true;
+        var echo = self.receiveAt(0, send_length, echo_timeout, p.timeout_tel_end);
+        if (first and echo == .failed and self.receivedNothing()) {
+            echo = self.receiveAt(0, send_length, late_echo_timeout, p.timeout_tel_end);
+        }
+        switch (echo) {
             .ok => {},
             .failed => return self.drainThen(echo_timeout, p.timeout_tel_end, errors.ifh_0003),
             .canceled => return .canceled,
@@ -1068,6 +1083,11 @@ pub const Obd = struct {
         if (length == 0) return .ok;
         if (offset > self.rec_buffer.len or length > self.rec_buffer.len - offset) return self.check(.io);
         return self.receiveData(self.rec_buffer[offset..][0..length], timeout, timeout_tel_end);
+    }
+
+    /// Whether the last receive ran out of time with no byte at all (README D80).
+    fn receivedNothing(self: *const Obd) bool {
+        return if (self.session) |s| s.receivedNothing() else false;
     }
 
     // The binding's members (KlineTransport.Bind, KlineTransport.cs:210), one per cable call.
