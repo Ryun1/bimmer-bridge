@@ -1293,6 +1293,8 @@ test "cancel interrupts a blocked receive" {
     const end = libc.monotonicNs();
     t.join();
     try testing.expectEqual(Reason.cancelled, r);
+    // Nothing came, but the wait was cut short: not a timeout.
+    try testing.expect(!s.receivedNothing());
     // Nothing is ever written, so the only other way out is the receive's 5000 ms timeout.
     try c.check(end);
     // Cleared by the caller; then the port works again.

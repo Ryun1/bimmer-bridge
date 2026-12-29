@@ -71,7 +71,8 @@ at the car: [history/](../history/README.md).
       share the socket ([obd.md](../obd.md#one-obd-socket)).
 - [ ] Plug the K+DCAN cable into the computer and the car, its switch on K-line. Watch for:
       `cable: absent …` in `bridge_health` (every read then fails with `[cable_not_found]`).
-- [ ] The first read after the cable is plugged in is a sample for issue
+- [ ] The first module read after the cable is plugged in (not `ediabas_vehicle_status`, which sends no
+      telegram) is a sample for issue
       [#220](https://github.com/Ryun1/bimmer-bridge/issues/220): with `recordDir` set, note the time of the
       plug-in and whether that read worked. The engine waits up to 300 ms for the first echo (D80), not yet
       checked at the car. If it fails with `IFH-0003`, do not repeat it by itself: tell the owner.

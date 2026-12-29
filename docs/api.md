@@ -478,8 +478,8 @@ user asks. The MCP server shows its own text in its place, from `details` (`serv
 the native IFH-0003 advice), saying the same.
 
 "In time" is 120 ms, as EdiabasLib waits; on the first exchange after the port is opened, up to 300 ms
-when no byte came in the first 120 (D80). A request opens the port anew, so each request has one such
-exchange.
+when no byte came in the first 120 (D80). Each request opens the port anew, so its first exchange is
+one, as is the first after an SGBD's own hang-up and reconnect.
 
 ### A job that does not stop
 

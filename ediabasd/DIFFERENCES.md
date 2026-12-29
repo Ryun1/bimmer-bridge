@@ -290,7 +290,7 @@ unbounded memory in Zig. No reference run reaches one.
 
 ## The link (D41 to D48, D80)
 
-The link adds these. Like D17 to D40 they are proposed, none confirmed:
+The link adds these. Like D17 to D40, D41 to D48 are proposed, none confirmed; D80 was chosen by Ryan:
 
 - D41 (decision J; ruling P4-R8 d; proposed, to be confirmed by Ryan): an `xsetpar` of concept
   `0x0110` (D-CAN) answers `IFH-0014` at every block length (`src/link/params.zig`). The block is
@@ -432,8 +432,10 @@ The link adds these. Like D17 to D40 they are proposed, none confirmed:
   `src/testing/link_cases.zig` adds the second read to them. Held by the tests named "README D80"
   (`obd_test.zig`) and "receivedNothing" (`kline/src/session.zig`). The cost if rejected: the first
   read after a plug-in can fail with everything in order. Kept wrongly: a request with no echo at all
-  takes 180 ms longer to fail, and a recording of a first exchange without an echo, made by an
-  earlier engine, no longer replays strictly.
+  takes 180 ms longer to fail; as many wrong bytes as the request has, in the second read, are a wrong
+  echo, whose drain is the longer `TimeoutStd` one (`IFH-0003` all the same); and a recording in which
+  the first read got nothing replays strictly only on an engine with the same rule: one made before
+  D80 not on this engine, one made since not on the reference.
 
 ## The job service (D60 to D79)
 

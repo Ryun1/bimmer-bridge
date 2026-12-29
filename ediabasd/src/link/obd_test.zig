@@ -1370,7 +1370,7 @@ test "README D80: on the first exchange of an open, an echo that has not begun i
 }
 
 test "README D80: a port opened again has a first exchange again" {
-    // Each request opens the port anew, and an open that sent nothing uses up no first exchange.
+    // Each request opens the port anew.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1396,6 +1396,31 @@ test "README D80: a port opened again has a first exchange again" {
     try testing.expectEqual(4, o.sessions_opened);
 }
 
+test "README D80: a send that did not go out uses up no first exchange" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Script = .init(a);
+    try s.setter(&fast_block);
+    // Cancelled before the send: the inter-byte time and the purge only.
+    try s.add("{{\"op\": \"interbyte\", \"ms\": 0}}", .{});
+    try s.add("{{\"op\": \"purge\"}}", .{});
+    try s.send("8212F11A801F");
+    try s.miss(6, 120, 30);
+    try s.recv("8212F11A801F", 180, 30);
+    try s.answer("82F1125A805F", 1220);
+    var b: Bench = undefined;
+    try b.init(try s.json(), true);
+    defer b.deinit();
+    const o = &b.rig.obd;
+    try testing.expectEqual(SetResult.ok, try o.setCommParameter(&fast_block));
+    o.session.?.cancel(true);
+    try testing.expect(o.transmit(&ident5, true) == .canceled);
+    o.session.?.cancel(false);
+    try testing.expect(o.transmit(&ident5, true) == .response);
+    try b.expectAllUsed();
+}
+
 test "README D80: a part of an echo, or a read that failed, is not waited for again; a cancel ends the second wait" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -1405,6 +1430,21 @@ test "README D80: a part of an echo, or a read that failed, is not waited for ag
         try s.setter(&fast_block);
         try s.send("8212F11A801F");
         try s.add("{{\"op\": \"recv\", \"hex\": \"{s}\", \"want\": 6, \"timeout_ms\": 120, \"tel_end_ms\": 30, \"reason\": \"{s}\"}}", .{ c.hex, c.reason });
+        try s.miss(2048, 120, 30);
+        var b: Bench = undefined;
+        try b.init(try s.json(), true);
+        defer b.deinit();
+        try testing.expectEqual(SetResult.ok, try b.rig.obd.setCommParameter(&fast_block));
+        try expectRaise(errors.ifh_0003, b.rig.obd.transmit(&ident5, true));
+        try b.expectAllUsed();
+    }
+    {
+        // Only a part in the second read: IFH-0003 after the drain, with no third read.
+        var s: Script = .init(a);
+        try s.setter(&fast_block);
+        try s.send("8212F11A801F");
+        try s.miss(6, 120, 30);
+        try s.add("{{\"op\": \"recv\", \"hex\": \"8212\", \"want\": 6, \"timeout_ms\": 180, \"tel_end_ms\": 30, \"reason\": \"timeout\"}}", .{});
         try s.miss(2048, 120, 30);
         var b: Bench = undefined;
         try b.init(try s.json(), true);
