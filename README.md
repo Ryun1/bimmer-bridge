@@ -97,9 +97,9 @@ steps: [docs/install.md](docs/install.md).
 
    If you already ran a checkout's own server, see
    [Coming from an older checkout](docs/install.md#coming-from-an-older-checkout).
-2. Run `<prefix>/bin/bimmer-bridge-setup` (from the next release): it asks for the SGBD folder,
+2. Run `<prefix>/bin/bimmer-bridge-setup` (from release 0.19.0): it asks for the SGBD folder,
    writes the engine's config, checks the install and prints the lines for step 4
-   ([install.md](docs/install.md#first-run-setup)). With 0.18.0, write the config by hand:
+   ([install.md](docs/install.md#first-run-setup)). With an older release, write the config by hand:
    `~/.config/bimmer-bridge/config.json`, with at least `"ecuPath"` (the SGBD folder) and
    `"stateDir"` (an absolute folder for the latch and audit log), and check it with
    `<prefix>/bin/ediabasd health` ([install.md](docs/install.md#the-engines-config)).
@@ -113,12 +113,13 @@ steps: [docs/install.md](docs/install.md).
 <!-- STATUS: maintained by the coordinator -->
 ## Status
 
-Release 0.18.0 is the latest: job policy version 8, telegram rule version 2, OBD line policy
-version 1, and one backend, the bridge's own engine on this machine. **If you use a Bluetooth OBD
+Release 0.19.0 is the latest: job policy version 8, telegram rule version 2, OBD line policy
+version 1, and one backend, the bridge's own engine on this machine. New in it: a first-run setup
+command, and reads of the engine's oil values, rear O2 sensors and battery sensor, which the bridge has not
+run at the car yet ([CHANGELOG.md](CHANGELOG.md#what-changed-in-0190)). **If you use a Bluetooth OBD
 reader with 0.17.0, update:** that release could clear the car's fault codes by accident after a
-request times out ([CHANGELOG.md](CHANGELOG.md#what-changed-in-0180)). New in 0.18.0: a visit to
-the car as one file, a live page of an OBD log, and a sweep that reads the idents in the same pass.
-It ran at the car on 2026-12-26, engine off
+request times out ([CHANGELOG.md](CHANGELOG.md#what-changed-in-0180)). Release 0.18.0
+ran at the car on 2026-12-26, engine off
 ([the record](docs/history/results/2026-12-26-car-session.md)): over the cable the drain read and the
 sweep with the idents each finished in one call, and over Bluetooth Classic the reader answered
 after a log that had reached its time limit. The first module read after the cable was plugged in

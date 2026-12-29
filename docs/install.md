@@ -38,7 +38,7 @@ Three ways: Homebrew (the usual one on a Mac), a release tarball (Linux), or fro
 ends with the same layout under a folder, `<prefix>`:
 
 - `bin/` holds the launcher `bimmer-bridge-mcp`, the engine `ediabasd`, the cable test `kline`,
-  the OBD logger's CLI `bimmer-bridge-obdlog` and, from the next release, the first-run setup
+  the OBD logger's CLI `bimmer-bridge-obdlog` and, from release 0.19.0, the first-run setup
   `bimmer-bridge-setup`;
 - `libexec/bimmer-bridge/` holds the server, its runtime packages and the policy files, and on
   macOS the OBD reader's Bluetooth LE helper, `obd-ble`;
@@ -73,7 +73,7 @@ one fails), and depends on Homebrew's `node`. It installs:
 | `bin/bimmer-bridge-mcp` | the launcher Claude starts: it sets `EDIABASD_PATH` to the `ediabasd` beside it and `EDIABAS_LOCAL_CONFIG` to `bridge.json` (below) when they are unset, then runs the server with Homebrew's `node` by its path |
 | `bin/ediabasd`, `bin/kline` | the engine, and the cable CLI (`kline probe`) |
 | `bin/bimmer-bridge-obdlog` | from release 0.17.0: the Bluetooth OBD logger's CLI (`health`, `read`, `dtcs`, `start`, `status`, `stop`, `list`, `summary`), with the same settings handling as `bimmer-bridge-mcp`; it needs `obdReader` in `bridge.json` ([tools.md](tools.md#obd-bluetooth-reader)) |
-| `bin/bimmer-bridge-setup` | from the next release: [the first-run setup](#first-run-setup) and the install check |
+| `bin/bimmer-bridge-setup` | from release 0.19.0: [the first-run setup](#first-run-setup) and the install check |
 | `share/bimmer-bridge/` | `config.local.example.json` (every key of the bridge's settings) and `skills/*.skill` |
 
 `brew info bimmer-bridge` prints the same next steps as below (the formula's caveats). The
@@ -97,7 +97,7 @@ tar -xzf bimmer-bridge-<version>-linux-<arch>.tar.gz
 The folder it makes, `bimmer-bridge-<version>-linux-<arch>/`, can live anywhere: its
 `bin/bimmer-bridge-mcp` finds the folder from its own path (through symlinks too) and runs the
 `node` on `PATH`. It holds `bin/` (`bimmer-bridge-mcp`, `ediabasd`, `kline`,
-`bimmer-bridge-obdlog`, and from the next release `bimmer-bridge-setup`), `libexec/` (the server, its runtime packages and the policy files) and
+`bimmer-bridge-obdlog`, and from release 0.19.0 `bimmer-bridge-setup`), `libexec/` (the server, its runtime packages and the policy files) and
 `share/` (as above). `SHA256SUMS` checks
 that a download is intact, not who made it. The `PATH` Claude starts the launcher with can be
 shorter than your shell's, so a `node` that only your shell profile adds (nvm's, for one) may not
@@ -155,7 +155,7 @@ To run the checkout's own server without staging (when working on the bridge), s
 
 ## First-run setup
 
-**From the next release** (0.18.0 does not have it: write [the engine's config](#the-engines-config)
+**From release 0.19.0** (an older one does not have it: write [the engine's config](#the-engines-config)
 by hand). In a terminal:
 
 ```sh
@@ -473,7 +473,7 @@ engine's config and `bridge.json` (`~/.config/bimmer-bridge/`), the engine's sta
 
 ## Troubleshooting
 
-Start with `<prefix>/bin/bimmer-bridge-setup --check` (from the next release): it checks the settings,
+Start with `<prefix>/bin/bimmer-bridge-setup --check` (from release 0.19.0): it checks the settings,
 the engine, its config, the SGBD folder and the cable, and changes nothing. When you report a problem,
 include what it prints. It holds the paths of your folders, and no VIN.
 
